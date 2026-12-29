@@ -91,7 +91,7 @@ function mountWithHarness(
   hostPort.getSessionDocState = ({ pluginId, docName }) => sessions.get(`${pluginId}/${docName}`) ?? empty
   hostPort.getPluginSessionDoc = async (id, name) => sessions.get(`${id}/${name}`)?.value
   const none: never[] = []
-  hostPort.getConversations = () => none
+  hostPort.getConversationWorkingSet = () => none
   hostPort.getConversationPendingAsks = () => none
   hostPort.getModels = () => EMPTY_MODELS
   hostPort.isActionCatalogReady = () => true

@@ -7,13 +7,13 @@ const RUN_PAGE_SIZE = 20
 
 /** Live conversations invalidate a read. Rows and alerts always come from the server query. */
 export function useTriggerRunRevision(tags: ReadonlySet<string>): string {
-  const { getConversations, subscribeConversations } = usePluginClientHost()
+  const { getConversationWorkingSet, subscribeConversationWorkingSet } = usePluginClientHost()
   const getRevision = useMemo(() => {
-    let previous: ReturnType<typeof getConversations> | undefined
+    let previous: ReturnType<typeof getConversationWorkingSet> | undefined
     let revision = ''
     return () => {
       if (tags.size === 0) return ''
-      const live = getConversations()
+      const live = getConversationWorkingSet()
       if (live !== previous) {
         previous = live
         revision = JSON.stringify(live
@@ -22,8 +22,8 @@ export function useTriggerRunRevision(tags: ReadonlySet<string>): string {
       }
       return revision
     }
-  }, [getConversations, tags])
-  return useSyncExternalStore(subscribeConversations, getRevision, getRevision)
+  }, [getConversationWorkingSet, tags])
+  return useSyncExternalStore(subscribeConversationWorkingSet, getRevision, getRevision)
 }
 
 export function useTriggerRunPage(tag: string, cursor: string | undefined, manualRevision: number) {

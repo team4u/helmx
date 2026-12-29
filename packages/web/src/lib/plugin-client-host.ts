@@ -41,7 +41,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
   const openWithAsk = (open: () => void, conversationId?: number, askId?: string): void => {
     if (askId === undefined) return open()
     const { pendingAsks } = store.getLiveState()
-    const read = (id: number) => store.requestActions.conversationSummaries.getConversationSummaryState(id)?.summary ?? store.getConversationSummary(id)
+    const read = (id: number) => getConversationSummaryState(id)?.summary
     if (conversationId === undefined || !selectAskDockPendingAsks(pendingAsks, read, conversationId).some(ask => ask.id === askId)) {
       store.actions.pushNotice({ type: 'notification', level: 'warning', title: store.ttInternal('composer.ask.unavailable') })
       return
@@ -75,8 +75,8 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
     getLocale: store.getLocale,
     getTranslate,
     subscribePrefs: sub((s) => s.prefs, (a, b) => a.theme === b.theme && a.locale === b.locale),
-    getConversations: store.getConversations,
-    subscribeConversations: sub((s) => s.live.conversations),
+    getConversationWorkingSet: store.getConversationWorkingSet,
+    subscribeConversationWorkingSet: sub((s) => s.live.conversations),
     getConversationSummaryState,
     subscribeConversationSummaryState,
     reloadConversationSummary,

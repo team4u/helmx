@@ -372,7 +372,7 @@ export function makeSwarmClientHostPort(opts: { convs: ConversationSummary[]; sn
   return createProxyMock(
     {
       getAuthenticated: () => opts.authenticated ?? true, getTheme: () => 'dark',
-      getConversations: () => snapshot, getConversationSummary: (id: number) => snapshot.find((c) => c.id === id),
+      getConversationWorkingSet: () => snapshot, getConversationSummary: (id: number) => snapshot.find((c) => c.id === id),
       getConversationSummaryState: (id: number) => summaryStates.get(id),
       getConversationPendingAsks: () => EMPTY_ASKS,
       getPluginDocValue: (k: string) => (k === `${SWARM_PLUGIN_ID}/index` ? opts.indexDoc : undefined),

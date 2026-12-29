@@ -1,6 +1,6 @@
 /**
  * @helmx/plugin-client 标准共享 hooks 与宿主导航端口测试：
- * useConversations / useConversation / openConversationInSplit / openTarget / openAgentStandby。
+ * useConversationWorkingSet / useConversation / openConversationInSplit / openTarget / openAgentStandby。
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
@@ -12,7 +12,7 @@ import type { ConversationSummary } from '@helmx/protocol'
 import { createPluginClientHostPort } from '../src/lib/plugin-client-host.js'
 import { UiStateStore } from '@helmx/ui'
 import { createMemoryUiStateStorage, makeTestStore, stubStoreActions } from './helpers/store.js'
-import { createPluginClientContext, PluginClientContext, useConversation, useConversations } from '@helmx/plugin-client'
+import { createPluginClientContext, PluginClientContext, useConversation, useConversationWorkingSet } from '@helmx/plugin-client'
 import type { HelmxExternalStore, HelmxStoreActions } from '../src/lib/helmx-store.js'
 import { COMPOSER_DRAFT_KEY, standbyDraftScopeKey } from '../src/conversation/composer-persistence.js'
 import {
@@ -78,9 +78,9 @@ test('a summary subscription observes only its conversation, including when a li
   assert.deepEqual(seen, ['shared', 'child', 'shared', 'child', 'parent'])
 })
 
-test('useConversations / useConversation：引用一致性、按需加载、防重复、过滤透传、空 ID 与 force reload', async () => {
+test('useConversationWorkingSet / useConversation：引用一致性、按需加载、防重复、过滤透传、空 ID 与 force reload', async () => {
   const convs = [summary(1, 'idle'), summary(2, 'working')]
-  assert.equal(renderProbe(makeTestStore({ conversations: convs }), useConversations), convs)
+  assert.equal(renderProbe(makeTestStore({ conversations: convs }), useConversationWorkingSet), convs)
 
   // 缺失时自动加载一次
   const calls: Array<{ id: number; force: boolean }> = []

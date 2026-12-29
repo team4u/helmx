@@ -212,7 +212,7 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
     return states.get(projectId)!
   }
   h.port.subscribeSessionDoc = (_key, listener) => { membershipListeners.add(listener); return () => membershipListeners.delete(listener) }
-  h.port.subscribeConversations = () => assert.fail('Projects must not subscribe to all conversation summaries')
+  h.port.subscribeConversationWorkingSet = () => assert.fail('Projects must not subscribe to all conversation summaries')
   const invalidateProject = (projectId = 'alpha') => act(async () => {
     revision++
     h.publishDoc('query-revision', { generation: 'test', revision, base: 0, byProject: { [projectId]: revision } })

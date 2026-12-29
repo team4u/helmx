@@ -113,7 +113,7 @@ function createAcpUiHarness(opts?: {
     getTheme: () => 'light' as const,
     getLocale: () => locale,
     getTranslate: () => translate,
-    getConversations: () => [],
+    getConversationWorkingSet: () => [],
     getConversationPendingAsks: () => [],
     getPluginsSnapshot: () => ({ plugins: [], screens: [] }),
     getNodes: () => nodes,

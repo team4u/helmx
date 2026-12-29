@@ -80,15 +80,15 @@ function catalogField<T>(
   }
 }
 
-function useConversationsCatalog() {
+function useConversationWorkingSetCatalog() {
   const port = useContext(PluginClientHostContext)
-  return useHostSubscription(port, port?.subscribeConversations, port?.getConversations, undefined, UNDEFINED_SNAPSHOT)
+  return useHostSubscription(port, port?.subscribeConversationWorkingSet, port?.getConversationWorkingSet, undefined, UNDEFINED_SNAPSHOT)
 }
 
 const catalogs = {
   node: catalogField(useOptionalHostNodes, buildNodeSelectOptions),
   profile: catalogField(useOptionalHostProfiles, buildProfileSelectOptions),
-  conversation: catalogField(useConversationsCatalog, (conversations, value, copy, spec) => buildResourceSelectOptions(
+  conversation: catalogField(useConversationWorkingSetCatalog, (conversations, value, copy, spec) => buildResourceSelectOptions(
     conversations.map(({ id, title }) => ({ id: String(id), label: title ? `${title} (#${id})` : `#${id}` })),
     value, { allowUnset: spec.allowUnset, unsetLabel: spec.unsetLabel ?? copy.unsetOption },
   )),

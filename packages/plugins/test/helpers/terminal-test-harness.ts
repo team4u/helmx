@@ -704,7 +704,7 @@ export function createTerminalHostPort(options?: TerminalHostHarnessOptions): Te
   const translate = (text: Parameters<typeof resolveLocalizedText>[0]) => resolveLocalizedText(text, locale)
   const hostPort = createProxyMock({
     getAuthenticated: () => true, getTheme: () => theme, getLocale: () => locale, getTranslate: () => translate,
-    getConversations: () => [], getConversationPendingAsks: () => [], getPluginsSnapshot: () => pluginsSnapshot,
+    getConversationWorkingSet: () => [], getConversationPendingAsks: () => [], getPluginsSnapshot: () => pluginsSnapshot,
     getNodes: () => nodes, listNodeDirs: async () => ({ path: '/workspace', entries: [] }), getProfiles: () => profiles,
     getPluginDocValue: (k: string) => docs.get().get(k), hasPluginDoc: (k: string) => docs.get().has(k),
     subscribePluginDoc: (_key: string, listener: () => void) => docs.subscribe(listener),

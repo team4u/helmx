@@ -52,7 +52,7 @@ export function makeStubHostPort(overrides: Partial<PluginClientHostPort> = {}):
   return createProxyMock(
     {
       getAuthenticated: () => true, getTheme: () => 'dark', getLocale: () => 'en',
-      getConversations: () => EMPTY_ARR, getConversationPendingAsks: () => EMPTY_ARR,
+      getConversationWorkingSet: () => EMPTY_ARR, getConversationPendingAsks: () => EMPTY_ARR,
       getPluginsSnapshot: () => EMPTY_PLUGINS, getNodes: () => EMPTY_ARR,
       getSessionDocState: () => ({ hasValue: false, deleted: false, connected: false }),
       slots: { collectItems: () => [], renderItem: () => null },

@@ -51,9 +51,9 @@ function setup() {
       if (input.q) return { total: 0, items: [] }
       return { total: 31, items: input.offset ? items.slice(1) : items }
     } })
-  h.port.subscribeConversations = () => assert.fail('Artifacts and resources must not subscribe to all summaries')
+  h.port.subscribeConversationWorkingSet = () => assert.fail('Artifacts and resources must not subscribe to all summaries')
   const queryMembers: NonNullable<typeof h.port.queryConversationTrees> = async input => archiveQueryResponse(input, {
-    ...h.store.getLiveState(), conversations: [...h.store.getConversations(), ...state.cold], activePlugins: new Set([pluginId]),
+    ...h.store.getLiveState(), conversations: [...h.store.getConversationWorkingSet(), ...state.cold], activePlugins: new Set([pluginId]),
     uiContributions: [{ pluginId, surface: 'sidebar.item', spec: { id: 'projects', label: 'Projects', target: 'screen:builtin:projects/projects',
       conversationGroups: { doc: 'directory', membershipDoc: 'membership', membershipField: 'projectId', label: 'Project', groupParam: 'projectId' } } }],
     membershipReader: () => id => members[id] ?? null,

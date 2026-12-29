@@ -47,8 +47,8 @@ function fixture(items: WorkView[], options: {
   const summaryState = new WeakMap<ConversationSummary, { summary: ConversationSummary }>()
   const host = createProxyMock<PluginClientHostPort>({
     getAuthenticated: () => true,
-    getConversations: options.coldSummaries ? () => empty : conversations.get,
-    subscribeConversations: options.coldSummaries ? () => assert.fail('Related work must subscribe by conversation ID') : conversations.subscribe,
+    getConversationWorkingSet: options.coldSummaries ? () => empty : conversations.get,
+    subscribeConversationWorkingSet: options.coldSummaries ? () => assert.fail('Related work must subscribe by conversation ID') : conversations.subscribe,
     getConversationSummary: (id: number) => options.coldSummaries ? undefined : conversations.get().find(summary => summary.id === id),
     getConversationSummaryState: (id: number) => {
       const summary = conversations.get().find(value => value.id === id)

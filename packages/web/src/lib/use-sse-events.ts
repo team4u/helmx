@@ -31,7 +31,7 @@ import {
   applyTransientLiveDeltaFrame,
   applyTransientLiveFrame,
   extractDocErrorPluginId,
-  evictConversationDetails,
+  removeConversation,
   withoutKeys,
   isPluginSummaryActive,
   omitPluginDocLoadErrors,
@@ -100,9 +100,6 @@ function observeOptionalEpoch(serverTime: unknown): void {
 function handleSnapshotFrame(payload: unknown, ctx: FrameHandlerContext): void {
   if (ctx.streamState.mode !== null) throw new Error('Live connection received a duplicate snapshot control frame')
   const snap = payload as HelmxSnapshot
-  if (!snap || typeof snap !== 'object' || typeof snap.bootId !== 'string' || snap.bootId === '') {
-    throw new Error('Invalid kernel live snapshot format (no valid bootId)')
-  }
   const { store, unreadSync } = ctx
   const prevLive = store.getLiveState()
   // Validate the replacement before invalidating any retained resource.
@@ -146,14 +143,14 @@ function handleSnapshotFrame(payload: unknown, ctx: FrameHandlerContext): void {
   )
 
   store.observeConversationSnapshot(snap, nextLive.conversations)
-  store.updateLive(() => sparse ? { ...nextLive, conversationDetails: { ...prevDetails, ...nextLive.conversationDetails } } : nextLive)
+  store.updateLive(() => nextLive)
   if (snap.uiPreferences !== undefined) {
     const parsed = parseUiPreferencesOrNull(snap.uiPreferences)
     if (parsed !== null) store.applyServerUiPreferences(parsed)
   }
   observeOptionalEpoch(snap.serverTime)
   observeLiveFrameClocks(snap.conversationLives)
-  const cursor = store.sseCursor = { bootId: snap.bootId, seq: snap.seq }
+  store.sseCursor = { bootId: snap.bootId, seq: snap.seq }
   store.setKernelBootId(snap.bootId)
 
   store.setConversationArtifacts(prev => withoutKeys(prev, Object.keys(prev).map(Number).filter(missingFromSnapshot)))
@@ -169,7 +166,7 @@ function handleSnapshotFrame(payload: unknown, ctx: FrameHandlerContext): void {
   for (const id of nextConvIds) if (readTargets.has(id) || store.hasDetailListeners(id)) detailTargets.add(id)
   for (const id of detailTargets) refreshSnapshotReader(id, readTargets.has(id), prevLive.seq < 0, ctx)
 
-  if (sparse && verifySparseSnapshot(cursor, nextConvIds, prevLive.conversations, ctx) && store.getHomeLandingPending()) return
+  if (sparse && verifySparseSnapshot(nextConvIds, prevLive.conversations, ctx) && store.getHomeLandingPending()) return
   ctx.announceLive()
 }
 
@@ -188,36 +185,29 @@ function refreshSnapshotReader(id: number, visible: boolean, initial: boolean, {
   }
 }
 
-function verifySparseSnapshot(cursor: SseCursor, nextIds: ReadonlySet<number>, previous: ConversationSummary[], ctx: FrameHandlerContext): boolean {
+function verifySparseSnapshot(nextIds: ReadonlySet<number>, previous: ConversationSummary[], ctx: FrameHandlerContext): boolean {
   const { store, signal, unreadSync } = ctx
   const ids = [...store.collectConversationSnapshotTargets()].filter(id =>
     Number.isSafeInteger(id) && id > 0 && !nextIds.has(id) && !store.isConversationKnownDeleted(id))
   if (ids.length === 0) return false
-  const previousById = conversationIndex(previous)
-  const fallbacks = new Map(ids.map(id => [id, previousById.get(id)]))
+  const fallbacks = conversationIndex(previous)
   const epoch = store.requests.sessionEpoch
   const invalidateResume = () => {
     // Replaying events alone cannot finish a cancelled sparse directory check.
     if (epoch === store.requests.sessionEpoch) store.sseCursor = null
   }
   signal.addEventListener('abort', invalidateResume, { once: true })
-  void store.requestActions.conversationSummaries.verifySnapshot(ids, cursor, signal, (id, summary, seq) => {
+  void store.requestActions.conversationSummaries.verifySnapshot(ids, signal, (id, summary, seq) => {
     if (summary) {
-      store.navActions.observeConversationUpsert(id)
+      store.observeConversationUpsert(id, seq)
       store.updateLive(live => ({ ...live, conversations: changeSummary(live.conversations, id, summary) }))
       if (isAnchoredConversationProgressed(summary)) detachAnchoredStandbyDraft(id)
       const visible = unreadSync.visibleConversationIds().includes(id)
       if (visible || store.hasDetailListeners(id)) refreshSnapshotReader(id, visible, false, ctx)
     } else {
       const fallback = store.getConversationDetail(id) ?? fallbacks.get(id)
-      store.observeConversationDeletion(id, seq)
-      store.requestActions.conversationSummaries.observeFrame(id, seq, true)
-      store.updateLive(live => evictConversationDetails({
-        ...live,
-        conversationLives: withoutKeys(live.conversationLives, [id]),
-        pendingAsks: live.pendingAsks.filter(ask => ask.conversationId !== id),
-      }, [id]))
-      cleanUpDeletedConversation(id, fallback, ctx)
+      store.updateLive(live => removeConversation(live, id))
+      cleanUpDeletedConversation(id, seq, fallback, ctx)
     }
   }).then(() => {
     signal.removeEventListener('abort', invalidateResume)
@@ -259,8 +249,6 @@ function handleResumedFrame(payload: unknown, ctx: FrameHandlerContext): void {
 
 function dispatchFrameSideEffects(
   event: HelmxEvent,
-  deletedId: number | undefined,
-  deletedSummary: ConversationSummary | undefined,
   archivedSummary: ConversationSummary | undefined,
   configOnlyPluginChange: boolean,
   ctx: FrameHandlerContext,
@@ -273,7 +261,7 @@ function dispatchFrameSideEffects(
     const plan = planNotificationEventDelivery({
       event,
       locale: prefs.locale,
-      conversations: store.getConversations(),
+      conversations: store.getConversationWorkingSet(),
       primaryTarget: nav.primaryTarget,
       rightStage: nav.rightStage,
       rightCollapsed: nav.rightCollapsed,
@@ -327,7 +315,6 @@ function dispatchFrameSideEffects(
   }
   if (event.type === 'conversation.upsert' && 'conversation' in event) {
     const conv = event.conversation
-    store.navActions.observeConversationUpsert(conv.id)
     if (isAnchoredConversationProgressed(conv)) detachAnchoredStandbyDraft(conv.id)
     const clearedSeq = unreadSync.unreadClearedSeq.current.get(conv.id)
     if (!conv.unread && clearedSeq !== undefined && conv.stateChangeSeq > clearedSeq) {
@@ -354,10 +341,10 @@ function dispatchFrameSideEffects(
       }
     }
   }
-  if (deletedId !== undefined) cleanUpDeletedConversation(deletedId, deletedSummary, ctx)
 }
 
-function cleanUpDeletedConversation(id: number, summary: ConversationSummary | undefined, { store, unreadSync }: FrameHandlerContext): void {
+function cleanUpDeletedConversation(id: number, seq: number, summary: ConversationSummary | undefined, { store, unreadSync }: FrameHandlerContext): void {
+  store.observeConversationDeletion(id, seq)
   unreadSync.unreadClearInFlight.current.delete(id)
   unreadSync.unreadClearedSeq.current.delete(id)
   const dropKeys = store.requests.abortConversation(id)
@@ -398,16 +385,10 @@ function handleEventFrame(payload: unknown, ctx: FrameHandlerContext): void {
     ctx.announceLive()
   }
   if (frame.seq <= oldSeq) return
-  if (changed) {
-    store.observeConversationUpsert(changed.id, frame.seq)
-    store.requestActions.conversationSummaries.observeFrame(changed.id, frame.seq, false)
-  }
-  if (deletedId !== undefined) {
-    store.observeConversationDeletion(deletedId, frame.seq)
-    store.requestActions.conversationSummaries.observeFrame(deletedId, frame.seq, true)
-  }
+  if (changed) store.observeConversationUpsert(changed.id, frame.seq)
+  if (deletedId !== undefined) return cleanUpDeletedConversation(deletedId, frame.seq, deletedSummary, ctx)
   // A plugin.changed frame keeps the contribution array only for a config-only change.
-  dispatchFrameSideEffects(event, deletedId, deletedSummary, archivedSummary, uiContributions === prevLive.uiContributions, ctx)
+  dispatchFrameSideEffects(event, archivedSummary, uiContributions === prevLive.uiContributions, ctx)
 }
 
 export function useSseEvents({ store, authenticated, logout, unreadSync }: UseSseEventsOptions): void {

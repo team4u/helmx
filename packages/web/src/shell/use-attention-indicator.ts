@@ -9,7 +9,7 @@ import {
   useActiveModal,
   useAuthenticated,
   useConversationBackgroundSlice,
-  useConversations,
+  useConversationWorkingSet,
   usePlugins,
   useHelmxSelector,
   useGroupedUi,
@@ -65,7 +65,7 @@ export function mergeActivityConversations(live: readonly ConversationSummary[],
 
 /** Unscoped live summaries plus retained activity references, with badge state for the same set. */
 export function useActivityConversations(referencedIds?: ReadonlySet<number>, enabled = true) {
-  const live = useConversations()
+  const live = useConversationWorkingSet()
   const liveById = conversationIndex(live)
   const asks = useHelmxSelector(s => s.pendingAsksByConv)
   const { workbenchPanels } = useGroupedUi()

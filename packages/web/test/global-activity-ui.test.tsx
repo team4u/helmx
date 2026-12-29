@@ -140,7 +140,7 @@ describe('global-activity-ui', () => {
       assert.deepEqual(patches.find(patch => patch.path === '/api/conversations/20')?.body, { unread: false, expectedStateSeq: 8 })
       assert.deepEqual(patches.find(patch => patch.path.includes('mark_read'))?.body, { input: { runId: 'standalone' } })
       assert.equal(items.activityItems.some(item => item.activity?.bucket === 'unread_done'), false)
-      assert.deepEqual(store.getConversations().map(c => c.id).sort((a, b) => a - b), [10, 11, 20])
+      assert.deepEqual(store.getConversationWorkingSet().map(c => c.id).sort((a, b) => a - b), [10, 11, 20])
     })
   })
 
@@ -214,7 +214,7 @@ describe('global-activity-ui', () => {
       assert.deepEqual(reads, [10, 11, 14])
       assert.deepEqual(attention.background.get(14), { active: true, summary: '' })
       assert.equal(attention.background.has(16), false)
-      assert.deepEqual(store.getConversations().map(c => c.id), [1])
+      assert.deepEqual(store.getConversationWorkingSet().map(c => c.id), [1])
 
       await docEvent('scoped', { jobs: {} })
       await waitForCondition(() => activity.items.length === 1 && activity.items[0]?.id === 'conv:14')
@@ -274,7 +274,7 @@ describe('global-activity-ui', () => {
         await act(async () => { mustQuery(document, '[data-idx="0"]').dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 10 })) })
         assert.ok(document.querySelector('[data-idx="0"][aria-selected="true"]'))
         assert.ok(editor.isConnected && document.activeElement === editor && editor.value === 'Keep this draft')
-        const conversations = store.getConversations()
+        const conversations = store.getConversationWorkingSet()
         const subset = conversations.filter(c => c.id <= 59 || c.id === 101 || c.id === 131)
         await commitLive(store, { conversations: subset })
         const remounted = mustQuery<HTMLInputElement>(document, '.omnibox-rename-form input')

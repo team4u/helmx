@@ -89,7 +89,7 @@ describe('omnibox-modal', () => {
     assert.deepEqual(ids, ['[42]'])
     await actKey(getInput(), 'Enter')
     assert.deepEqual(store.getSnapshot().primaryTarget, { kind: 'conversation', conversationId: 42 })
-    assert.deepEqual(store.getConversations().map(item => item.id), [1])
+    assert.deepEqual(store.getConversationWorkingSet().map(item => item.id), [1])
     await unmount()
   })
 
@@ -151,7 +151,7 @@ describe('omnibox-modal', () => {
     await store.getSnapshot().notices.find(notice => notice.action?.label === 'Undo')?.action?.onAction()
     assert.deepEqual(patches, [{ tags: ['review'], expectedStateSeq: 5 }, { tags: ['review', 'added', ARCHIVED_TAG], expectedStateSeq: 7 }])
     assert.equal(summaryReads, 1)
-    assert.deepEqual(store.getConversations(), [local])
+    assert.deepEqual(store.getConversationWorkingSet(), [local])
   })
 
   test('Pinyin, initials and compact title search bring cold history into the ranked rows', async () => {
@@ -187,7 +187,7 @@ describe('omnibox-modal', () => {
     await actKey(input, 'Enter')
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: silent.id })
     assert.deepEqual(queries, examples.map(([q]) => q))
-    assert.deepEqual(store.getConversations().map(summary => summary.id), [1])
+    assert.deepEqual(store.getConversationWorkingSet().map(summary => summary.id), [1])
   })
 
   test('cold message and plugin hits preserve entry anchors and symbolic conversation targets', async () => {

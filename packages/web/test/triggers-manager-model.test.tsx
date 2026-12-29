@@ -252,7 +252,7 @@ describe('triggers-manager-model', () => {
         await click(mustQuery(row, '.helmx-list-row-trigger'))
         assert.deepEqual(h.logs.splitScreens, ['conversation:903'])
         assert.deepEqual(h.logs.screens, ['conversation:903'])
-        assert.deepEqual(h.store.getConversations().map(c => c.id), [901])
+        assert.deepEqual(h.store.getConversationWorkingSet().map(c => c.id), [901])
       })
     })
   })

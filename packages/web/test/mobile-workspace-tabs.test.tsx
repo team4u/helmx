@@ -200,7 +200,7 @@ describe('mobile-workspace-tabs', () => {
     assert.ok(row(rightKey)?.textContent?.includes('Older main topic'))
     assert.ok(row(rightKey)?.querySelector('[data-tone="blocked"]'))
     assert.deepEqual(requestedIds.sort((a, b) => a - b), [21, 22])
-    assert.deepEqual(store.getConversations().map(summary => summary.id), [1])
+    assert.deepEqual(store.getConversationWorkingSet().map(summary => summary.id), [1])
   })
 
   test('320px 会话顶栏保留讨论锚点、关联和大纲，标签数上移时可从菜单恢复工作台', async t => {
@@ -309,7 +309,7 @@ describe('mobile-workspace-tabs', () => {
     assert.ok(!store.getNavSlice().rightOpen && !sheet.querySelector('.helmx-tab-switcher-group-close'))
     await clickAndFlush(closeButtons()[1]!)
     assert.equal(store.getRightStage().tabs.length, 0)
-    assert.equal(store.getConversations().find((conv) => conv.id === 2)?.status, 'working')
+    assert.equal(store.getConversationWorkingSet().find((conv) => conv.id === 2)?.status, 'working')
     assert.equal(store.getWorkspaceTabs().strip.activeKey, 'c/1')
     assert.ok(!store.getNavSlice().rightOpen && sheet.isConnected && closeButtons().length === 1)
   })

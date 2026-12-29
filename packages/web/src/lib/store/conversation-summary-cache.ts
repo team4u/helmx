@@ -8,18 +8,12 @@ import { sseClientTimings, type SseCursor } from '../live-state.js'
 const BATCH_SIZE = 32
 const MISSING: ConversationSummaryState = { missing: true }
 
-async function readScopedSummaries(ids: number[], signal: AbortSignal) {
-  const page = await coreRpc.call('conversations.list', { conversationIds: ids, limit: ids.length, withWatermark: true }, { signal })
-  const watermark = page?.watermark
-  if (!watermark || typeof watermark.bootId !== 'string' || !watermark.bootId ||
-      !Number.isSafeInteger(watermark.seq) || watermark.seq < 0 || !Array.isArray(page.conversations)) {
-    throw new CoreRpcError('invalid_response', 'Invalid event watermark or page for a scoped conversation summary read', 502)
-  }
-  const byId = new Map(page.conversations.map(summary => [summary.id, summary]))
-  if (page.nextCursor !== undefined || byId.size !== page.conversations.length || [...byId.keys()].some(id => !ids.includes(id))) {
-    throw new CoreRpcError('invalid_response', 'Unexpected result for a scoped conversation summary read', 502)
-  }
-  return { byId, watermark }
+function batches(ids: readonly number[]) {
+  return Array.from({ length: Math.ceil(ids.length / BATCH_SIZE) }, (_, i) => ids.slice(i * BATCH_SIZE, (i + 1) * BATCH_SIZE))
+}
+
+function covers(watermark: SseCursor, cursor: SseCursor) {
+  return watermark.bootId === cursor.bootId && watermark.seq >= cursor.seq
 }
 
 type Listener = () => void
@@ -28,26 +22,65 @@ interface Subscription {
   published?: ConversationSummaryState
   cold?: { state: ConversationSummaryState; watermark: SseCursor }
   loadError?: ConversationSummaryState
-  batch?: SummaryBatch
   frame?: { seq: number; deleted: boolean }
 }
-interface SummaryBatch {
-  key: string
-  pending: Map<number, Subscription>
+interface Verification {
+  signal: AbortSignal
+  apply: (id: number, summary: ConversationSummary | undefined, seq: number) => void
+}
+interface Batch {
+  controller: AbortController
+  ids: Set<number>
+  verifying: boolean
 }
 
 export function createConversationSummaryCache(store: HelmxExternalStore) {
-  const { requests } = store
   const subscriptions = new Map<number, Subscription>()
+  const pending = new Map<number, Batch>()
   const liveStates = new WeakMap<ConversationSummary, ConversationSummaryState>()
-  let nextBatch = 0
-  let verifyingIds: Set<number> | undefined
+  let session = new AbortController()
   let scheduled = false
-  let hasPendingObservation = false
-  let loggedOut = false
+  let observed = false
+
+  async function readPage(ids: number[], ...signals: AbortSignal[]) {
+    const signal = AbortSignal.any([session.signal, AbortSignal.timeout(sseClientTimings.idleTimeoutMs), ...signals])
+    const expected = store.sseCursor ?? store.getConversationSnapshotCursor()
+    signal.throwIfAborted()
+    const page = await coreRpc.call('conversations.list', { conversationIds: ids, limit: ids.length, withWatermark: true }, { signal })
+    signal.throwIfAborted()
+    const watermark = page?.watermark
+    if (!watermark || typeof watermark.bootId !== 'string' || !watermark.bootId || !Number.isSafeInteger(watermark.seq) ||
+        watermark.seq < 0 || !Array.isArray(page.conversations) || page.nextCursor !== undefined) {
+      throw new CoreRpcError('invalid_response', 'Invalid scoped conversation summary page or watermark', 502)
+    }
+    const bootId = store.sseCursor?.bootId ?? store.getAuthSlice().kernelBootId
+    if (!store.getAuthenticated() || (bootId !== null && bootId !== watermark.bootId) || (expected && !covers(watermark, expected))) {
+      throw new CoreRpcError('conversation_query_rows_changed', 'The connection changed while reading conversation summaries', 409)
+    }
+    const byId = new Map(page.conversations.map(summary => [summary.id, summary]))
+    if (byId.size !== page.conversations.length || [...byId.keys()].some(id => !ids.includes(id))) {
+      throw new CoreRpcError('invalid_response', 'Unexpected result for a scoped conversation summary read', 502)
+    }
+    return { byId, watermark }
+  }
+
+  async function readConversationSummaries(ids: readonly number[]): Promise<ReadonlyMap<number, ConversationSummary>> {
+    // Mutations need a fresh read, even when a view is retaining an older result.
+    const { signal } = session
+    const pages = []
+    for (const batch of batches([...new Set(ids)])) {
+      pages.push(await readPage(batch))
+      signal.throwIfAborted()
+    }
+    const summaries = new Map<number, ConversationSummary>()
+    for (const { byId, watermark } of pages) {
+      for (const [id, summary] of byId) if (!store.isConversationQueryRowObsolete(id, watermark)) summaries.set(id, summary)
+    }
+    return summaries
+  }
 
   const getConversationSummaryState = (id: number): ConversationSummaryState | undefined => {
-    if (loggedOut || !store.getAuthenticated()) return
+    if (session.signal.aborted || !store.getAuthenticated()) return
     const entry = subscriptions.get(id)
     if (entry && (entry.frame?.deleted || store.isConversationKnownDeleted(id))) return MISSING
     if (entry?.cold) return entry.cold.state
@@ -59,91 +92,51 @@ export function createConversationSummaryCache(store: HelmxExternalStore) {
   }
 
   function publish(id: number, entry: Subscription): void {
-    if (entry.listeners.size === 0) return
+    if (!entry.listeners.size) return
     const state = getConversationSummaryState(id)
-    if (!state && !entry.batch) scheduleRead()
+    if (!state && !pending.has(id)) scheduleRead()
     if (state === entry.published) return
     entry.published = state
     for (const listener of entry.listeners) listener()
   }
 
-  function cancelRead(id: number, entry: Subscription): void {
-    const batch = entry.batch
+  function cancel(id: number): void {
+    const batch = pending.get(id)
     if (!batch) return
-    entry.batch = undefined
-    batch.pending.delete(id)
-    if (batch.pending.size === 0) requests.abortRequestKey(batch.key)
+    pending.delete(id)
+    batch.ids.delete(id)
+    if (!batch.ids.size) batch.controller.abort()
   }
 
-  function readBatch(ids: number[]): void {
-    const batch: SummaryBatch = { key: `summaries:${++nextBatch}`, pending: new Map() }
-    for (const id of ids) {
-      const entry = subscriptions.get(id)!
-      entry.batch = batch
-      batch.pending.set(id, entry)
-    }
-    const finish = (apply: (id: number, entry: Subscription) => void) => {
-      for (const [id, entry] of batch.pending) {
-        batch.pending.delete(id)
-        entry.batch = undefined
-        if (entry.listeners.size === 0) continue
-        apply(id, entry)
-        publish(id, entry)
-      }
-    }
-    const fail = (loadError: string) => {
-      const state: ConversationSummaryState = { loadError }
-      finish((id, entry) => { if (!getConversationSummaryState(id)) entry.loadError = state })
-    }
-    void requests.runControlled({
-      key: batch.key,
-      exec: async ({ signal, isStale }) => {
-        const { byId, watermark } = await readScopedSummaries(ids, signal)
-        if (isStale()) return
-        const bootId = store.sseCursor?.bootId
-        if (bootId !== undefined && bootId !== watermark.bootId) {
-          throw new CoreRpcError('invalid_response', 'Invalid event watermark or page for a scoped conversation summary read', 502)
-        }
-        finish((id, entry) => {
-          if (entry.frame && entry.frame.seq > watermark.seq) return
+  async function load(ids: number[], verification?: Verification) {
+    const batch: Batch = { controller: new AbortController(), ids: new Set(ids), verifying: !!verification }
+    for (const id of ids) pending.set(id, batch)
+    const { signal } = session
+    const signals = verification ? [verification.signal, batch.controller.signal] : [batch.controller.signal]
+    const result = await readPage(ids, ...signals).catch(error => ({ loadError: errorText(error) }))
+    if (signal.aborted) return
+    store.runInBatch(() => {
+      const retained = verification && store.collectConversationSnapshotTargets()
+      for (const id of batch.ids) {
+        pending.delete(id)
+        if (verification?.signal.aborted) continue
+        const entry = subscriptions.get(id)
+        if ('loadError' in result) {
+          if (entry && !getConversationSummaryState(id)) entry.loadError = result
+        } else {
+          const { watermark, byId } = result
           const summary = byId.get(id)
-          entry.cold = { watermark, state: summary ? { summary } : MISSING }
-        })
-      },
-      onError: error => fail(errorText(error)),
-      onSettled: () => fail('Conversation summary read was interrupted'),
+          const latest = entry?.cold && covers(entry.cold.watermark, watermark)
+            ? entry.cold : { watermark, state: summary ? { summary } : MISSING }
+          if (entry && (entry.frame?.seq ?? -1) <= latest.watermark.seq) entry.cold = latest
+          if (retained?.has(id)) verification?.apply(id, latest.state.summary, latest.watermark.seq)
+        }
+      }
     })
-  }
-
-  async function verifySnapshot(
-    ids: number[], snapshot: SseCursor, streamSignal: AbortSignal,
-    apply: (id: number, summary: ConversationSummary | undefined, seq: number) => void,
-  ): Promise<void> {
-    const pending = verifyingIds = new Set(ids)
-    const deadline = AbortSignal.timeout(sseClientTimings.idleTimeoutMs)
-    const reads: Array<Promise<unknown>> = []
-    for (let offset = 0; offset < ids.length; offset += BATCH_SIZE) {
-      const batchIds = ids.slice(offset, offset + BATCH_SIZE)
-      reads.push(requests.runControlled({
-        key: `summaries:${++nextBatch}`,
-        exec: async ({ signal, isStale }) => {
-          const combined = AbortSignal.any([signal, streamSignal, deadline])
-          const { byId, watermark } = await readScopedSummaries(batchIds, combined)
-          if (combined.aborted || isStale() || !store.getAuthenticated() ||
-              store.sseCursor?.bootId !== snapshot.bootId || watermark.bootId !== snapshot.bootId || watermark.seq < snapshot.seq) return
-          store.runInBatch(() => {
-            const retained = store.collectConversationSnapshotTargets()
-            for (const id of batchIds) {
-              if (pending.delete(id) && retained.has(id)) apply(id, byId.get(id), watermark.seq)
-            }
-          })
-        },
-      }))
-    }
-    await Promise.all(reads)
-    if (verifyingIds === pending) {
-      verifyingIds = undefined
-      if (!streamSignal.aborted) scheduleRead()
+    // A multi-ID subscriber must see the entire page on its first notification.
+    for (const id of batch.ids) {
+      const entry = subscriptions.get(id)
+      if (entry) publish(id, entry)
     }
   }
 
@@ -153,104 +146,71 @@ export function createConversationSummaryCache(store: HelmxExternalStore) {
     queueMicrotask(() => {
       scheduled = false
       const { authenticated, ssePhase } = store.getAuthSlice()
-      if (loggedOut || !authenticated || ssePhase === 'reconnecting') return
-      const ids = [...subscriptions]
-        .filter(([id, entry]) => entry.listeners.size > 0 && !entry.batch && !verifyingIds?.has(id) && !getConversationSummaryState(id))
-        .map(([id]) => id)
-      for (let offset = 0; offset < ids.length; offset += BATCH_SIZE) readBatch(ids.slice(offset, offset + BATCH_SIZE))
+      if (session.signal.aborted || !authenticated || ssePhase === 'reconnecting' || ssePhase === 'connecting') return
+      const ids = [...subscriptions].filter(([id, entry]) => entry.listeners.size && !pending.has(id) && !getConversationSummaryState(id)).map(([id]) => id)
+      for (const batch of batches(ids)) void load(batch)
     })
   }
 
-  const cancelSnapshotVerification = (id: number): void => { verifyingIds?.delete(id) }
+  const verifySnapshot = (ids: number[], signal: AbortSignal, apply: Verification['apply']) =>
+    Promise.all(batches(ids).map(batch => load(batch, { signal, apply })))
+  const cancelSnapshotVerification = (id: number): void => { if (pending.get(id)?.verifying) cancel(id) }
 
-  // Called for accepted frames inside the SSE batch. Even an identical upsert carries a new sequence.
+  // Even an identical upsert advances the watermark for this ID.
   function observeFrame(id: number, seq: number, deleted: boolean): void {
     cancelSnapshotVerification(id)
     const entry = subscriptions.get(id)
     if (!entry) return
-    hasPendingObservation = true
+    observed = true
     entry.frame = { seq, deleted }
     if (entry.cold && (deleted || entry.cold.watermark.seq < seq)) entry.cold = undefined
     entry.loadError = undefined
   }
 
-  requests.onSessionReset = (scope, snapshot) => {
-    hasPendingObservation = true
-    loggedOut = scope === 'logout'
-    verifyingIds = undefined
+  function reset(scope: 'snapshot' | 'logout' | 'reconnecting', snapshot?: SseCursor) {
+    session.abort()
+    if (scope !== 'logout') session = new AbortController()
+    pending.clear()
+    observed = true
     for (const [id, entry] of subscriptions) {
-      cancelRead(id, entry)
-      const watermark = entry.cold?.watermark
-      if (!snapshot || watermark?.bootId !== snapshot.bootId || watermark.seq < snapshot.seq) entry.cold = undefined
-      entry.frame = undefined
       entry.loadError = undefined
-      if (loggedOut) publish(id, entry)
+      if (scope === 'reconnecting') continue
+      if (!snapshot || !entry.cold || !covers(entry.cold.watermark, snapshot)) entry.cold = undefined
+      entry.frame = undefined
+      if (scope === 'logout') publish(id, entry)
     }
   }
+  store.requests.onSessionReset = reset
   store.zustand.subscribe(({ auth, summaryById }, previous) => {
-    if (!hasPendingObservation && auth === previous.auth && summaryById === previous.summaryById) return
-    hasPendingObservation = false
-    if (auth.authenticated && !previous.auth.authenticated) loggedOut = false
-    const lostAuth = !auth.authenticated && previous.auth.authenticated
-    const reconnecting = auth.ssePhase === 'reconnecting' && previous.auth.ssePhase !== 'reconnecting'
-    for (const [id, entry] of subscriptions) {
-      if (lostAuth || reconnecting) {
-        cancelRead(id, entry)
-        entry.loadError = undefined
-      }
-      if (lostAuth) {
-        entry.cold = undefined
-        entry.frame = undefined
-      }
-      publish(id, entry)
-    }
+    if (!observed && auth === previous.auth && summaryById === previous.summaryById) return
+    if (auth.authenticated !== previous.auth.authenticated) {
+      if (auth.authenticated) session = new AbortController()
+      else if (!session.signal.aborted) reset('logout')
+    } else if (auth.ssePhase === 'reconnecting' && previous.auth.ssePhase !== 'reconnecting') reset('reconnecting')
+    observed = false
+    for (const [id, entry] of subscriptions) publish(id, entry)
   })
 
-  const subscribeConversationSummaryState = (id: number, listener: Listener): (() => void) => {
-    let entry = subscriptions.get(id)
-    if (!entry) {
-      entry = { listeners: new Set(), published: getConversationSummaryState(id) }
-      subscriptions.set(id, entry)
-    }
-    const retained = entry
-    // A caller may subscribe the same listener more than once.
-    const notifyListener = () => listener()
-    retained.listeners.add(notifyListener)
-    if (!retained.batch && !getConversationSummaryState(id)) scheduleRead()
+  function subscribeConversationSummaryState(id: number, listener: Listener): () => void {
+    const entry = subscriptions.get(id) ?? { listeners: new Set<Listener>(), published: getConversationSummaryState(id) }
+    subscriptions.set(id, entry)
+    const notify = () => listener()
+    entry.listeners.add(notify)
+    if (!pending.has(id) && !getConversationSummaryState(id)) scheduleRead()
     return () => {
-      if (!retained.listeners.delete(notifyListener) || retained.listeners.size > 0) return
+      if (!entry.listeners.delete(notify) || entry.listeners.size) return
       // A changed ID set can re-subscribe to the same ID during this React commit.
       queueMicrotask(() => {
-        if (retained.listeners.size > 0 || subscriptions.get(id) !== retained) return
+        if (entry.listeners.size || subscriptions.get(id) !== entry) return
         subscriptions.delete(id)
-        cancelRead(id, retained)
+        if (!pending.get(id)?.verifying) cancel(id)
       })
     }
   }
 
-  async function readConversationSummaries(ids: readonly number[]): Promise<ReadonlyMap<number, ConversationSummary>> {
-    const summaries = new Map<number, ConversationSummary>()
-    const expected = store.sseCursor
-    const epoch = requests.sessionEpoch
-    const bootId = expected?.bootId ?? store.getAuthSlice().kernelBootId
-    const signal = AbortSignal.timeout(sseClientTimings.idleTimeoutMs)
-    for (let offset = 0; offset < ids.length; offset += BATCH_SIZE) {
-      const batch = ids.slice(offset, offset + BATCH_SIZE)
-      const { byId, watermark } = await readScopedSummaries(batch, signal)
-      if (epoch !== requests.sessionEpoch || !store.getAuthenticated() || (bootId !== null && watermark.bootId !== bootId) ||
-          (expected && watermark.seq < expected.seq)) {
-        throw new CoreRpcError('conversation_query_rows_changed', 'The connection changed while reading conversation summaries', 409)
-      }
-      for (const [id, summary] of byId) {
-        if (!store.isConversationQueryRowObsolete(id, watermark)) summaries.set(id, summary)
-      }
-    }
-    return summaries
-  }
-
-  const reloadConversationSummary = (id: number): void => {
+  function reloadConversationSummary(id: number): void {
     const entry = subscriptions.get(id)
-    if (!entry || entry.frame?.deleted || entry.batch || store.getConversationSummary(id)) return
+    if (!entry || pending.has(id) || store.getConversationSummary(id)) return
     entry.cold = undefined
     entry.loadError = undefined
     publish(id, entry)

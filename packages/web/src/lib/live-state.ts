@@ -77,10 +77,7 @@ export function retainConversationWorkingSet(state: LiveState, retained: Readonl
   const changed = summaryChange(state.conversations)?.after?.id
   const ids = selectConversationWorkingSet({
     ordered: state.conversations, read: id => byId.get(id), targets: conversationWorkingSetTargets(state.uiContributions),
-    required: [
-      ...retained, ...state.pendingAsks.map(ask => ask.conversationId), ...Object.keys(state.conversationLives).map(Number),
-      ...conversationTrackingCandidates(trackingDocs), ...(changed === undefined ? [] : [changed]),
-    ],
+    required: [...retained, ...conversationTrackingCandidates(trackingDocs), ...(changed === undefined ? [] : [changed])],
     isActive: summary => summary.status === 'working' || summary.status === 'blocked' || summary.status === 'error' ||
       summary.pendingAskCount > 0 || summary.contextUsage?.compacting === true || background.has(summary),
     hasGroupMembership: summary => summary.hasGroupMembership === true,
@@ -230,13 +227,13 @@ function withAuthoritativeSummaryFlags(
 
 export function applySnapshot(previous: LiveState, snapshot: HelmxSnapshot): LiveState {
   if (
-    typeof snapshot.bootId !== 'string' || !snapshot.bootId || !Number.isSafeInteger(snapshot.seq) || snapshot.seq < 0 ||
+    !snapshot || typeof snapshot.bootId !== 'string' || !snapshot.bootId || !Number.isSafeInteger(snapshot.seq) || snapshot.seq < 0 ||
     !Array.isArray(snapshot.conversations) || !Array.isArray(snapshot.pendingAsks) || !Array.isArray(snapshot.plugins) || !Array.isArray(snapshot.ui) ||
     (snapshot.conversationLives !== undefined && !Array.isArray(snapshot.conversationLives)) ||
     (snapshot.pluginDocs !== undefined && !Array.isArray(snapshot.pluginDocs))
   ) throw new Error('Invalid kernel live snapshot format')
   const conversationLives = indexLives(snapshot.conversationLives ?? [], 'Invalid kernel live snapshot format')
-  const conversationDetails: Record<number, ConversationDetail> = {}
+  const conversationDetails: Record<number, ConversationDetail> = snapshot.conversationCoverage === 'sparse' ? { ...previous.conversationDetails } : {}
   const previousById = conversationIndex(previous.conversations)
   const conversations = snapshot.conversations.map((conv) => {
     const old = previousById.get(conv.id)
@@ -485,6 +482,15 @@ function indexLives(items: readonly ConversationLive[], error: string) {
 export const applyResumedConversationLives = (state: LiveState, conversationLives: Record<number, ConversationLive>): LiveState =>
   Object.keys(conversationLives).length === 0 && Object.keys(state.conversationLives).length === 0 ? state : { ...state, conversationLives }
 
+export function removeConversation(state: LiveState, id: number): LiveState {
+  return evictConversationDetails({
+    ...state,
+    conversations: changeSummary(state.conversations, id),
+    conversationLives: withoutKeys(state.conversationLives, [id]),
+    pendingAsks: state.pendingAsks.filter(ask => ask.conversationId !== id),
+  }, [id])
+}
+
 export interface ApplyEventOptions { readonly pendingDetailIds?: Pick<ReadonlySet<number>, 'has'>; readonly reading?: boolean }
 
 export function applyEventFrame(state: LiveState, frame: HelmxEventFrame, opts?: ApplyEventOptions): LiveState {
@@ -514,13 +520,7 @@ export function applyEventFrame(state: LiveState, frame: HelmxEventFrame, opts?:
       }
       break
     case 'conversation.deleted':
-      if ('conversationId' in event) {
-        const id = event.conversationId
-        next.conversations = changeSummary(state.conversations, id)
-        next.conversationLives = withoutKeys(state.conversationLives, [id])
-        next.pendingAsks = state.pendingAsks.filter(a => a.conversationId !== id)
-        return evictConversationDetails(next, [id])
-      }
+      if ('conversationId' in event) return removeConversation(next, event.conversationId)
       break
     case 'conversation.entry':
       if ('entry' in event) return applyConversationEntry(next, event.conversationId, event.entry, { detailPending: opts?.pendingDetailIds?.has(event.conversationId) === true, reading: opts?.reading })

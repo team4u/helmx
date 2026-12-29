@@ -5,6 +5,7 @@ import { test } from 'vitest'
 import { useConversation, useConversationSummaries, type ConversationHookResult, type ConversationSummariesResult } from '@helmx/plugin-client'
 import { deferred } from '@helmx/test-kit'
 import { createPluginClientHostPort } from '../src/lib/plugin-client-host.js'
+import { useRetainedConversationSummaries } from '../src/lib/store/use-retained-conversation-summaries.js'
 import { applyEventFrame, applySnapshot } from '../src/lib/live-state.js'
 import { ensureHappyDom } from './helpers/dom-harness.js'
 import { jsonOk, withFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
@@ -51,7 +52,7 @@ test('scoped and single-ID hooks share cold reads, report failures, and release 
       assert.equal(single.summary?.title, 'Cold summary')
       assert.equal(single.detail, undefined)
       assert.deepEqual(scoped.byId.get(2), { summary: cold })
-      assert.deepEqual(store.getConversations(), [warm])
+      assert.deepEqual(store.getConversationWorkingSet(), [warm])
 
       const before = scoped.byId
       await rerender(<Probe ids={[1, 2]} watch={2} />)
@@ -68,6 +69,37 @@ test('scoped and single-ID hooks share cold reads, report failures, and release 
       assert.equal(scoped.byId.size, 0)
       assert.equal(port.getConversationSummaryState(2), undefined)
       assert.equal(port.getConversationSummaryState(3), undefined)
+    })
+  })
+})
+
+test('Web lineage and explicit plugin IDs share reads, reject stale absence and release replaced ancestors', async () => {
+  const child = makeConversation(3, { parentConversationId: 2, forkedFrom: { conversationId: 1 } })
+  const store = makeTestStore({ conversations: [child] })
+  const watermark = { bootId: 'boot', seq: 7 }
+  store.observeConversationSnapshot({ ...watermark, conversationCoverage: 'sparse' }, [child])
+  let retained!: ReturnType<typeof useRetainedConversationSummaries>, scoped!: ConversationSummariesResult
+  function Probe() {
+    retained = useRetainedConversationSummaries(new Set([3]), 'parents-and-forks')
+    scoped = useConversationSummaries([2])
+    return null
+  }
+  const first = deferred<Response>()
+  let reply = first.promise
+  await withFetchJson({ '/api/conversations': () => reply }, async ({ calls }) => {
+    await withStoreRoot(store, <Probe />, async () => {
+      assert.deepEqual(calls.map(readIds), [[2, 1]])
+      assert.ok(retained.pending.has(3))
+      await act(async () => first.resolve(jsonOk({ conversations: [], watermark: { ...watermark, seq: 6 } })))
+      assert.ok(scoped.byId.get(2)?.loadError)
+      assert.equal(scoped.byId.get(2)?.missing, undefined)
+      reply = Promise.resolve(jsonOk({ conversations: [makeConversation(2, { parentConversationId: 3 })], watermark }))
+      await act(async () => scoped.reload())
+      assert.deepEqual(retained.summaries.map(c => c.id), [3, 2])
+      await act(async () => store.updateLive(s => ({ ...s, conversations: [makeConversation(3)] })))
+      assert.deepEqual(retained.summaries.map(c => c.id), [3])
+      assert.equal(store.requestActions.conversationSummaries.getConversationSummaryState(1), undefined)
+      assert.equal(scoped.byId.get(2)?.summary?.id, 2)
     })
   })
 })
@@ -99,7 +131,7 @@ test('SSE updates and deletions supersede members of a pending batch while other
     assert.deepEqual(port.getConversationSummaryState(9), { missing: true })
     assert.equal(port.getConversationSummaryState(10)?.summary?.title, 'From HTTP')
     assert.deepEqual(port.getConversationSummaryState(11), { summary: newer })
-    assert.deepEqual(store.getConversations().map(c => c.title).sort(), ['New via SSE', 'Older SSE'])
+    assert.deepEqual(store.getConversationWorkingSet().map(c => c.title).sort(), ['New via SSE', 'Older SSE'])
     for (const stop of stops) stop()
   })
 })
@@ -111,16 +143,18 @@ test.each(['reconnect', 'snapshot', 'logout'] as const)('%s invalidates pending 
   const first = makeConversation({ id: 8, title: 'Old result' })
   const latest = makeConversation({ id: 8, title: 'Current result' })
   let reply = stale.promise
-  await withFetchJson([{ match: call => call.pathname === '/api/conversations', respond: () => reply }], async ({ calls }) => {
+  await withFetchJson({ '/api/conversations': (call: RecordedFetchCall) => readIds(call)[0] === 9
+    ? stale.promise.then(() => jsonOk({ conversations: [], watermark: { bootId: 'old-boot', seq: 10 } })) : reply }, async ({ calls }) => {
     const stop = port.subscribeConversationSummaryState(8, () => {})
     try {
       await Promise.resolve()
-      assert.deepEqual(calls.map(readIds), [[8]])
+      const oneShot = assert.rejects(store.requestActions.conversationSummaries.readConversationSummaries([9, 9]), { name: 'AbortError' })
+      assert.deepEqual(calls.map(readIds), [[8], [9]])
       reply = Promise.resolve(jsonOk({ conversations: [latest], watermark: { bootId: 'new-boot', seq: 0 } }))
       if (transition === 'reconnect') {
         store.setSseConnectionMeta({ ssePhase: 'reconnecting' })
         await Promise.resolve()
-        assert.equal(calls.length, 1)
+        assert.equal(calls.length, 2)
         store.setSseConnectionMeta({ ssePhase: 'connected' })
       } else if (transition === 'snapshot') {
         store.runInBatch(() => {
@@ -133,12 +167,13 @@ test.each(['reconnect', 'snapshot', 'logout'] as const)('%s invalidates pending 
         store.finishLogoutStateReset()
         await act(async () => stale.resolve(jsonOk({ conversations: [first], watermark: { bootId: 'old-boot', seq: 10 } })))
         assert.equal(port.getConversationSummaryState(8), undefined)
-        assert.equal(calls.length, 1)
+        assert.equal(calls.length, 2)
         await store.onAuthenticated('another-session')
       }
       await act(async () => stale.resolve(jsonOk({ conversations: [first], watermark: { bootId: 'old-boot', seq: 10 } })))
-      assert.equal(calls[0]?.signal?.aborted, true)
-      assert.deepEqual(calls.map(readIds), [[8], [8]])
+      await oneShot
+      assert.ok(calls[0]?.signal?.aborted && calls[1]?.signal?.aborted)
+      assert.deepEqual(calls.map(readIds), [[8], [9], [8]])
       assert.deepEqual(port.getConversationSummaryState(8), { summary: latest })
     } finally { stop() }
   }, { token: 'test-session' })

@@ -262,7 +262,7 @@ describe('btw-client-interactions', () => {
     const renderCard = () => e(BtwJoinReportCard, { entry: joinEntry, conversationId: 10 })
     let subscriptions = 0
     const port = cardHarness.hostPort
-    port.subscribeConversations = port.subscribeConversationDetail = port.subscribeConversationLive = port.subscribeConversationPendingAsks = () => assert.fail('Unexpected content subscription')
+    port.subscribeConversationWorkingSet = port.subscribeConversationDetail = port.subscribeConversationLive = port.subscribeConversationPendingAsks = () => assert.fail('Unexpected content subscription')
     const subscribe = port.subscribeConversationSummary
     port.subscribeConversationSummary = (id, notify) => {
       assert.equal(id, 88)

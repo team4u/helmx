@@ -348,7 +348,7 @@ test('Runs 页签筛选与批量恢复；统一排序、StatusLight 槽位、Run
     await actClick(buttonByText(ui.container, 'Runs'))
     await rerender()
     assert.deepEqual([props.params['tab'], [...ui.container.querySelectorAll('.helmx-list-row[data-run-id]')].map((el) => el.getAttribute('data-run-id'))], ['runs', ['wf_blocked', 'wf_running', 'wf_new_done', 'wf_old_fail']])
-    assert.deepEqual(h.port.getConversations(), [])
+    assert.deepEqual(h.port.getConversationWorkingSet(), [])
     assert.ok(ui.container.querySelector('[data-run-id="wf_blocked"] .helmx-status-light[data-tone="blocked"]'))
     assert.match(ui.container.querySelector('.helmx-list-row[data-run-id="wf_running"]')?.textContent ?? '', /code-review\/workflows\/review\.js/)
 

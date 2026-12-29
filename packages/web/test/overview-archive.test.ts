@@ -122,7 +122,7 @@ test('归档总览批量恢复后按 ID 撤销冷会话', async () => {
     await act(async () => undo.onAction())
     assert.equal(summaryReads, 1)
     assert.ok(current.tags.includes(ARCHIVED_TAG))
-    assert.deepEqual(store.getConversations(), [])
+    assert.deepEqual(store.getConversationWorkingSet(), [])
   }))
 })
 
@@ -315,7 +315,7 @@ test('归档搜索使用真实子命中与服务端祖先路径，丢弃旧筛�
   await withFetchJson({ 'POST /api/conversations/query': async (call: RecordedFetchCall) => {
     requests.push(call)
     const input = query(call)
-    const snapshot = archiveQueryFixture(store, input, [...store.getConversations(), parent, grandchild])
+    const snapshot = archiveQueryFixture(store, input, [...store.getConversationWorkingSet(), parent, grandchild])
     if (input.groupKey && !input.q) await first.promise
     else if (input.q && requests.length === 3) throw new Error('archive unavailable')
     return { ...snapshot, seq: input.q ? 4 : 90 }

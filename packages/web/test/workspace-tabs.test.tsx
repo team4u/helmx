@@ -680,7 +680,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       assert.ok(committed.querySelector('.helmx-status-light-working .status-dot-working') !== null)
 
       await actClick(committed.querySelector('.helmx-tab-strip-close'))
-      assert.deepEqual([host.querySelector('[data-tab-key="c/99"]'), deleteCalls, store.getConversations().some((c) => c.id === 99)], [null, [], true])
+      assert.deepEqual([host.querySelector('[data-tab-key="c/99"]'), deleteCalls, store.getConversationWorkingSet().some((c) => c.id === 99)], [null, [], true])
       assert.deepEqual(store.getPrimaryTarget(), notes({ folder: 'work', note: 'two.md' }))
 
       await actDo(() => store.updateLive((s) => ({ ...s, plugins: [mkPlugin('builtin:notes', { enabled: false, status: 'disabled' })], uiContributions: [] })))

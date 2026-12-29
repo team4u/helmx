@@ -8,16 +8,17 @@ import type {
   HostModelsSlice, HostNodesSlice, HostProfilesSlice, UsePluginsResult,
 } from '@helmx/protocol/browser'
 import { isPosInt } from './client-utils.js'
-import { PluginClientHostContext, usePluginClientHost, type ConversationSummaryState, type PluginClientClockPort } from './host-port.js'
+import { PluginClientHostContext, usePluginClientHost, type ConversationSummaryState, type PluginClientClockPort, type PluginClientConversationPort } from './host-port.js'
 import { UNDEFINED_SNAPSHOT, useHostSubscription, useKeyedHostSubscription } from './internal/hooks.js'
 import { useRequiredPluginContextBase } from './plugin-context.js'
 
 const EMPTY_PLUGIN_CONFIG: Readonly<Record<string, unknown>> = Object.freeze({})
 const EMPTY_PENDING_ASKS: AskSpec[] = Object.freeze([]) as unknown as AskSpec[]
 
-export function useConversations(): ConversationSummary[] {
+/** Bounded live working set. Absence does not imply deletion. */
+export function useConversationWorkingSet(): ConversationSummary[] {
   const port = usePluginClientHost()
-  return useSyncExternalStore(port.subscribeConversations, port.getConversations, port.getConversations)
+  return useSyncExternalStore(port.subscribeConversationWorkingSet, port.getConversationWorkingSet, port.getConversationWorkingSet)
 }
 
 export interface ConversationSummariesResult {
@@ -26,34 +27,56 @@ export interface ConversationSummariesResult {
   reload: () => void
 }
 
+type SummaryPort = Pick<PluginClientConversationPort, 'subscribeConversationSummaryState' | 'getConversationSummaryState' | 'reloadConversationSummary'>
+type ReadSummary = SummaryPort['getConversationSummaryState']
+
+/** @internal The host also follows parent/fork links. Retain exactly the IDs read by the selector. */
+export function useConversationSummarySelection<T>(port: SummaryPort | undefined, targets: Iterable<number>, select: (ids: number[], read: ReadSummary) => T) {
+  const key = [...new Set(targets)].sort((a, b) => a - b).join(',')
+  const { getSnapshot, reload, watched } = useMemo(() => {
+    const ids = key ? key.split(',').map(Number) : []
+    const watched = new Map<number, ConversationSummaryState | undefined>()
+    const read = (id: number) => {
+      const state = port?.getConversationSummaryState(id)
+      watched.set(id, state)
+      return state
+    }
+    let snapshot = select(ids, read)
+    function getSnapshot() {
+      for (const [id, state] of watched) {
+        if (port?.getConversationSummaryState(id) === state) continue
+        watched.clear()
+        snapshot = select(ids, read)
+        break
+      }
+      return snapshot
+    }
+    return { getSnapshot, watched, reload() { for (const id of ids) port?.reloadConversationSummary(id) } }
+  }, [port, key, select])
+  getSnapshot()
+  const dependencies = [...watched.keys()].join(',')
+  const subscribe = useCallback((listener: () => void) => {
+    const stops = port && dependencies ? dependencies.split(',').map(id => port.subscribeConversationSummaryState(Number(id), listener)) : []
+    return () => { for (const stop of stops) stop() }
+  }, [port, dependencies])
+  return { value: useSyncExternalStore(subscribe, getSnapshot, getSnapshot), reload }
+}
+
+function selectSummaries(ids: number[], read: ReadSummary) {
+  const byId = new Map<number, ConversationSummaryState>()
+  for (const id of ids) {
+    const state = read(id)
+    if (state) byId.set(id, state)
+  }
+  return byId
+}
+
 /** Read and subscribe to a set of explicitly identified conversations. */
 export function useConversationSummaries(conversationIds: readonly number[]): ConversationSummariesResult {
   const port = usePluginClientHost()
   if (!conversationIds.every(isPosInt)) throw new TypeError('Conversation IDs must be positive safe integers')
-  const idsKey = [...new Set(conversationIds)].sort((a, b) => a - b).join(',')
-  const { subscribe, getSnapshot, reload } = useMemo(() => {
-    const ids = idsKey ? idsKey.split(',').map(Number) : []
-    let snapshot = new Map<number, ConversationSummaryState>()
-    return {
-      subscribe(listener: () => void) {
-        const stops = ids.map(id => port.subscribeConversationSummaryState(id, listener))
-        return () => { for (const stop of stops) stop() }
-      },
-      getSnapshot() {
-        let next: Map<number, ConversationSummaryState> | undefined
-        for (const id of ids) {
-          const state = port.getConversationSummaryState(id)
-          if (state === snapshot.get(id)) continue
-          next ??= new Map(snapshot)
-          if (state) next.set(id, state)
-          else next.delete(id)
-        }
-        return (snapshot = next ?? snapshot)
-      },
-      reload() { for (const id of ids) port.reloadConversationSummary(id) },
-    }
-  }, [port, idsKey])
-  return { byId: useSyncExternalStore(subscribe, getSnapshot, getSnapshot), reload }
+  const { value: byId, reload } = useConversationSummarySelection(port, conversationIds, selectSummaries)
+  return { byId, reload }
 }
 
 export function useHostModels(): HostModelsSlice | undefined {

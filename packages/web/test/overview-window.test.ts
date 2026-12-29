@@ -69,7 +69,7 @@ test.each(['ordinary', 'archive', 'project'] as const)('%s 总览连续浏览 50
     assert.equal(current.loadedCount, TOTAL)
     assert.equal(peak, OVERVIEW_HOT_ROW_BUDGET)
     assert.equal(visited.size, 100)
-    assert.equal(store.getConversations().length, 0)
+    assert.equal(store.getConversationWorkingSet().length, 0)
     const slot = current.sections[0]!.slots[117]!
     assert.equal(slot.card, undefined)
     assert.ok(slot.id !== undefined)

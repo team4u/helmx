@@ -194,7 +194,7 @@ function runPluginShortcut(ctx: ShortcutContext): void {
       store.actions.pushNotice({ type: 'notification', level: 'error', title: t('modals.palette.cmdFailed'), body: err instanceof Error ? err.message : String(err) })
     })
   } else if (spec.target && !spec.target.trim().startsWith('command:')) {
-    const target = resolveTargetString(spec.target, store.getConversations())
+    const target = resolveTargetString(spec.target, store.getConversationWorkingSet())
     if (target) store.actions.openTarget(target, panel === 'split' ? { split: true } : undefined)
   }
 }

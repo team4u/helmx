@@ -95,7 +95,7 @@ describe('ask-dock', () => {
       await renderAskDock(store)
       assert.deepEqual(cardTitles(), ['审批 ask-grand'])
       assert.deepEqual([...requests], [111, 11])
-      assert.deepEqual(store.getConversations().map(summary => summary.id), [1])
+      assert.deepEqual(store.getConversationWorkingSet().map(summary => summary.id), [1])
     })
   })
 

@@ -170,7 +170,7 @@ test('batch undo verifies evicted summaries and only reverts the original archiv
       return jsonOk({ ...first, tags: [], stateChangeSeq: 4 })
     }, () => action.onAction())
     assert.deepEqual(writes, [{ tags: [], expectedStateSeq: 3 }])
-    assert.deepEqual(store.getConversations(), [])
+    assert.deepEqual(store.getConversationWorkingSet(), [])
   } finally { store.dispose() }
 })
 

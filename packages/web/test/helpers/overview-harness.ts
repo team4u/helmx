@@ -136,7 +136,7 @@ export function archiveQueryResponse(input: ConversationTreeQuery, { conversatio
   return readConversationTreeQuery(input, prepared, index, { bootId, seq, redact, read: id => byId.get(id)! })
 }
 
-export function archiveQueryFixture(store: HelmxExternalStore, input: ConversationTreeQuery, conversations = store.getConversations()) {
+export function archiveQueryFixture(store: HelmxExternalStore, input: ConversationTreeQuery, conversations = store.getConversationWorkingSet()) {
   const live = store.getLiveState()
   return archiveQueryResponse(input, {
     ...live, conversations, profiles: store.getProfilesSlice().profiles,

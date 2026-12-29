@@ -20,7 +20,7 @@ import {
 } from '../lib/right-stage-model.js'
 import {
   HelmxExternalStoreContext, useConversationArtifacts, useConversationBackgroundSlice,
-  useConversationDetail, useConversations, useConversationSummary, useFocusedPanel, useGroupedUi, useHelmxExternalStore, useHelmxSelector,
+  useConversationDetail, useConversationWorkingSet, useConversationSummary, useFocusedPanel, useGroupedUi, useHelmxExternalStore, useHelmxSelector,
   useLocationTargets, usePluginDocsSubset, usePlugins, useRememberedRightDrafts, useRememberedRightConversationIds, useRightLocked,
   useRightMaximized, useRightStage, useRightTabMeta, useStoreActions, useUiPreferences,
 } from '../lib/store-context.js'
@@ -363,7 +363,7 @@ export function RightStageShell({
   const focusedPanel = useFocusedPanel()
   const rightMaximized = useRightMaximized()
   const rightLocked = useRightLocked()
-  const liveConversations = useConversations()
+  const liveConversations = useConversationWorkingSet()
   const liveById = useHelmxSelector(s => s.summaryById)
   const { snapshot: backgroundSnapshot } = useConversationBackgroundSlice()
   const groupedUi = useGroupedUi()

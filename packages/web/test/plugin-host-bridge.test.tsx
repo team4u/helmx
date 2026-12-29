@@ -9,7 +9,7 @@ import { act } from 'react'
 import { CopyButton, ModelBadge, SearchBox, Select, useModelDisplay } from '@helmx/ui'
 import {
   PluginClientContext, PluginClientHostContext, PluginSlot, createPluginClientContext,
-  useConversation, useConversations, useHostModels, useHostNodes, useHostProfiles,
+  useConversation, useConversationWorkingSet, useHostModels, useHostNodes, useHostProfiles,
   usePluginConfig, usePluginContext, usePluginDoc, usePluginLocale, usePluginTranslator, usePlugins, useSharedNowMs,
   type PluginClientHostPort,
 } from '@helmx/plugin-client'
@@ -55,7 +55,7 @@ describe('plugin-host-bridge', () => {
     const probes = [
       probe('conv1', () => { lastConv1Text = useConversation(1).live?.text ?? ''; return null }),
       probe('conv2', () => { void useConversation(2); return null }),
-      probe('convsList', () => { void useConversations(); return null }),
+      probe('convsList', () => { void useConversationWorkingSet(); return null }),
       probe('plugins', () => { void usePlugins(); return null }),
       probe('config', () => { void usePluginConfig(); return null }),
       probe('docP1', () => { void usePluginDoc('state'); return null }),
