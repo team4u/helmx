@@ -42,6 +42,11 @@ CREATE TABLE IF NOT EXISTS helmx_conversations (
   run_duration_ms INTEGER NOT NULL DEFAULT 0, run_started_at INTEGER, failure_ack_task_id INTEGER,
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS helmx_conversation_requests (
+  request_key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, input_id TEXT NOT NULL,
+  conversation_id INTEGER, result_json TEXT
+);
+CREATE INDEX IF NOT EXISTS helmx_conversation_requests_conv ON helmx_conversation_requests (conversation_id);
 CREATE TABLE IF NOT EXISTS helmx_asks (
   id TEXT PRIMARY KEY, conversation_id INTEGER NOT NULL, owner_plugin_id TEXT, spec TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending', result TEXT, expected_state_seq INTEGER,

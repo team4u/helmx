@@ -6,6 +6,7 @@ import type { HelmxDatabase } from './sqlite.js'
 import { AskRepo, type AskRow } from './store/ask-repo.js'
 import { ArtifactRepo, type ArtifactRow } from './store/artifact-repo.js'
 import { ConversationRepo, summaryOf, type ConvMeta, type ConversationListPosition, type ConversationSummaryInput } from './store/conversation-repo.js'
+import { ConversationRequestRepo } from './store/conversation-request-repo.js'
 import { FtsRepo } from './store/fts-repo.js'
 import { PluginDocRepo, PluginKvRepo, PluginSessionDocRepo } from './store/scoped-json-mirror-repo.js'
 import { SeqRepo } from './store/seq-repo.js'
@@ -23,6 +24,7 @@ interface HelmxStoreOptions {
 export class HelmxStore {
   private readonly db: HelmxDatabase['db']
   private readonly queue: SqliteMirrorQueue
+  readonly conversationRequests: ConversationRequestRepo
   private readonly convRepo: ConversationRepo
   private readonly askRepo: AskRepo
   private readonly artifactRepo: ArtifactRepo
@@ -43,6 +45,7 @@ export class HelmxStore {
       onError: options.onError, onDiagnostic: options.onDiagnostic, redact: options.redact, fallbackRedact: () => this.ftsRedact,
     })
     this.tombstoneRepo = new TombstoneRepo(this.queue)
+    this.conversationRequests = new ConversationRequestRepo(this.queue, id => this.isDeleted(id), options.redact ?? (text => this.ftsRedact(text)))
     this.convRepo = new ConversationRepo(this.queue, (id) => this.tombstoneRepo.isDeleted(id))
     this.askRepo = new AskRepo(this.queue)
     this.artifactRepo = new ArtifactRepo(this.queue)
@@ -87,12 +90,12 @@ export class HelmxStore {
   setConvOwnership(id: number, owner: ConversationOwnership): boolean {
     return this.convRepo.setOwnership(id, owner)
   }
-  upsertConv(meta: ConvMeta): void {
+  upsertConv(meta: ConvMeta, creationKey?: string): void {
     this.convRepo.upsert(meta, {
       redactTitle: (t) => this.ftsRedact(t),
       recordTitleChangeOverlay: (id, t) => this.ftsRepo.recordTitleChangeOverlay(id, t),
       updateTitleInTx: (tx, id, t) => this.ftsRepo.updateTitleInTx(tx, id, t),
-    })
+    }, creationKey === undefined ? undefined : tx => this.conversationRequests.bindCreationInTx(tx, creationKey, meta.id))
   }
   deleteConv(id: number, opts?: { preserveArtifacts?: boolean }): void {
     this.queue.assertWritable()
@@ -109,6 +112,7 @@ export class HelmxStore {
       this.db.transaction(async (tx) => {
         await this.tombstoneRepo.insertInTx(tx, id, Date.now(), retainedParentId)
         await this.convRepo.deleteInTx(tx, id)
+        await this.conversationRequests.clearResultsInTx(tx, id)
         await this.askRepo.deleteByConversationInTx(tx, id)
         if (!preserveArtifacts) await this.artifactRepo.deleteByConversationInTx(tx, id)
         await this.ftsRepo.deleteByConversationInTx(tx, id)

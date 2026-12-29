@@ -276,6 +276,10 @@ export const conversations = {
     },
     skipSchemaValidation: true,
     validateInput: (input, ctx) => {
+      const requestId = flagValue<string>(ctx.flags, 'request-id')
+      if (requestId !== undefined && !REQUEST_SCHEMA_PATTERNS.id.test(requestId)) {
+        throw new CliError('--request-id expects a client-generated identifier such as a UUID', 'invalid_flag_value')
+      }
       const model = flagValue<string>(ctx.flags, 'model')
       if (model !== undefined) {
         const trimmed = model.trim()

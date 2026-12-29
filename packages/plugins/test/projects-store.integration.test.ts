@@ -156,6 +156,32 @@ test('restart keeps a damaged project and its membership without blocking health
   await assertRejectsCode(() => action('current', { conversationId: id }), 'invalid_project_record', 500)
 })
 
+test('first send replays before scope checks and stale drafts cannot move or rejoin an empty conversation', async t => {
+  const { kernel: { plugins, conversations }, faux } = await openMinimalRuntime([createProjectsPlugin()], { t })
+  const project = await plugins.invokeAction(pluginId, 'create', { name: 'First' }) as Project
+  const other = await plugins.invokeAction(pluginId, 'create', { name: 'Other' }) as Project
+  const meta = { [pluginId]: { scopeId: project.id } }
+  const send = (conversationId: number, requestId: string, scope = meta) => plugins.invokeAction('core:conversations', 'send', {
+    conversationId, requestId, text: 'first question', meta: scope,
+  })
+  const { id } = await conversations.createConversation({})
+  faux.setResponses([fauxAssistantMessage('received')])
+  const first = await send(id, 'first')
+  await conversations.waitForIdle(id)
+  await plugins.invokeAction(pluginId, 'attach', { conversationId: id, projectId: other.id, fromProjectId: project.id })
+  assert.deepEqual(await send(id, 'first'), first)
+  await assertRejectsCode(() => send(id, 'first', { [pluginId]: { scopeId: other.id } }), 'request_id_conflict', 409)
+  await assertRejectsCode(() => send(id, 'new'), 'input_blocked')
+  const empty = await conversations.createConversation({})
+  const target = { conversationId: empty.id, projectId: project.id }
+  await plugins.invokeAction(pluginId, 'attach', target)
+  await plugins.invokeAction(pluginId, 'detach', target)
+  await assertRejectsCode(() => send(empty.id, 'stale'), 'input_blocked')
+  assert.equal(conversations.getConversation(empty.id).hasGroupMembership, false)
+  await plugins.invokeAction(pluginId, 'attach', target)
+  assert.equal(conversations.getConversation(empty.id).hasGroupMembership, true)
+})
+
 test('personal input respects durable group membership when Projects is disabled, including across restart', async t => {
   const dataDir = await useTempDir(t, 'helmx-project-independent-')
   const first = await openMinimalRuntime([createProjectsPlugin()], { t, dataDir })

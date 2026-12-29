@@ -66,12 +66,13 @@ type ScopedConvMutation = ConvMutation & { expectedScope?: string }
 type DetailInput = ConvIdInput & (ConversationDetailOptions | { view: 'summary' })
 type SendInput = ConvMutation & Pick<ConversationInput, 'text' | 'meta' | 'whenBusy' | 'whenPendingAsk' | 'references'> & {
   wait?: boolean
+  requestId?: string
   attachments?: string[]
   model?: string
   thinkingLevel?: '' | ModelThinkingLevel
   modelScope?: Assets.PromptModelScope
 }
-type RewriteInput = Omit<SendInput, 'whenBusy'> & { entryId: number; expectedStateSeq: number }
+type RewriteInput = Omit<SendInput, 'whenBusy' | 'requestId'> & { entryId: number; expectedStateSeq: number }
 type TemplateInput = IdInput & RequestBody<'templateSave'>
 
 const OMNIBOX_QP = ['limit', 'locale', 'conversationId', 'surface', 'pluginId', 'screenId', 'profileId', 'entityId', 'surfaceParams'] as const
