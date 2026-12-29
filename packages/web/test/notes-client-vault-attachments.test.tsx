@@ -256,7 +256,7 @@ describe('notes-client-vault-attachments', () => {
       await actClick(buttonByText(stageHost, 'Cancel'))
       await actClick(buttonByText(stageHost, 'Keep editing'))
       assert.equal(crud.addedCalls.length, 0)
-      await actClick(buttonByText(stageHost, 'Link Folder'))
+      await actClick(buttonByText(stageHost, 'Link'))
       assert.deepEqual(crud.addedCalls, [{ path: '/vaults/personal', label: 'Personal KB' }])
       assert.equal(getParams()['vault'], 'personal')
 
@@ -383,7 +383,7 @@ describe('notes-client-vault-attachments', () => {
       await actClick(findByText(document, '[role="option"]', 'gpu-box'))
       await actType(stageHost.querySelector<HTMLInputElement>('input[placeholder="/path/to/your/notes"]')!, '/srv/remote-docs')
       await actType(stageHost.querySelector<HTMLInputElement>('input[placeholder="Defaults to folder name"]')!, 'Remote Docs')
-      await actClick(buttonByText(stageHost, 'Link Folder'))
+      await actClick(buttonByText(stageHost, 'Link'))
       assert.deepEqual(crud.addedCalls, [{ nodeId: 'gpu-box', path: '/srv/remote-docs', label: 'Remote Docs' }])
     })
   })

@@ -35,7 +35,7 @@ export function NoteMenuItems({ path, title, actions, close, split, onNavigate }
           {t(NOTES_COPY.openInRightSplit)}
         </DropdownMenuItem>
       )}
-      {rename && <DropdownMenuItem icon="edit-3" onSelect={select(rename)}>{t(NOTES_COPY.renameNote)}</DropdownMenuItem>}
+      {rename && <DropdownMenuItem icon="pencil" onSelect={select(rename)}>{t(NOTES_COPY.rename)}</DropdownMenuItem>}
       {move && <DropdownMenuItem icon="folder" onSelect={select(move)}>{t(NOTES_COPY.moveNote)}</DropdownMenuItem>}
       {remove && (split || rename || move) && <DropdownMenuSeparator />}
       {remove && <DropdownMenuItem icon="trash-2" danger onSelect={select(remove)}>{t(NOTES_COPY.delete)}</DropdownMenuItem>}

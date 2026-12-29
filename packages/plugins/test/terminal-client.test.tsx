@@ -624,10 +624,10 @@ describe('builtin:terminal client frontend', () => {
         await actClick(splitBtn)
         assert.deepEqual(harness.openSplitCalls, ['screen:builtin:changes/inspector?conv=42'])
         await openMenuByKey(container, 'terminal-more-menu-trigger')
-        await actClick(mustButtonByText(byTestId(container, 'terminal-more-menu'), '关闭终端', { includes: true, selector: '[role="menuitem"]' }))
-        const confirmBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) => (b.textContent ?? '').trim() === '关闭终端' && b.getAttribute('aria-label') === null)
-        assert.ok(confirmBtn !== undefined)
-        await actClick(confirmBtn)
+        await actClick(mustButtonByText(byTestId(container, 'terminal-more-menu'), '关闭', { selector: '[role="menuitem"]' }))
+        const confirm = mustQuery(container, '[role="alertdialog"]')
+        assertTextMatches(confirm.textContent ?? '', ['关闭终端？', '终止节点上的复用器会话'])
+        await actClick(mustButtonByText(confirm, '关闭'))
         assert.ok(harness.actionCalls.some((c) => c.actionId === 'close'))
       },
       { multiDocHosted: true, active: true },
@@ -844,6 +844,10 @@ describe('builtin:terminal client frontend', () => {
     await withMountedTerminal(React.createElement(PresetManagerDialog, { open: true, inline: true, presets, onClose: () => {} }), harness, async ({ container }) => {
       await actClick(mustButtonByText(container, 'P1', { includes: true }))
       assert.ok(mustButtonByText(container, '保存').disabled)
+      await actClick(mustButtonByText(container, '删除'))
+      const confirm = mustQuery(container, '[role="alertdialog"]')
+      assertTextMatches(confirm.textContent ?? '', ['删除预设？', 'P1 (p1)'])
+      await actClick(mustButtonByText(confirm, '取消'))
       const name = mustQuery<HTMLInputElement>(container, 'input[placeholder="My CLI Agent"]')
       await actType(name, 'Updated')
       await actClick(mustButtonByText(container, '取消'))
@@ -1074,8 +1078,10 @@ describe('builtin:terminal client frontend', () => {
       const openMore = async () => { await actFlush(1); await openMenuByKey(hostActionsSlot, 'terminal-more-menu-trigger'); return byTestId(document.body, 'terminal-more-menu') }
       const menu = await openMore()
       assert.ok(menu.querySelector('.helmx-dropdown-label') === null)
+      assert.equal(byTestId(menu, 'terminal-menu-duplicate').getAttribute('aria-label'), 'Duplicate Terminal')
+      assert.equal(mustQuery(menu, '[aria-label="Close Terminal"]').textContent?.trim(), 'Close')
       assertTextMatches(menu.textContent ?? '', [
-        'Find', 'Links', 'Select Text', 'Rename', 'Clear Screen', 'Redraw', 'Manage Presets', 'Show Bottom Keybar', 'Restart', 'Close Terminal',
+        'Find', 'Links', 'Select Text', 'Rename', 'Clear Screen', 'Redraw', 'Manage Presets', 'Show Bottom Keybar', 'Restart', 'Duplicate', 'Close',
       ], ['local · /workspace/helmx', 'Increase Font Size', 'Decrease Font Size'])
       await actClick(mustButtonByText(menu, 'Links', { includes: true, selector: '[role="menuitem"]' }))
       byTestId(container, 'terminal-url-drawer')
@@ -1518,10 +1524,60 @@ describe('builtin:terminal client frontend', () => {
       await actType(titleInput, 'New title')
       assert.ok(!mustButtonByText(container, '保存').disabled)
       await actClick(mustButtonByText(container, '取消'))
+      await actClick(mustButtonByText(container, '继续编辑'))
+      assert.equal(titleInput.value, 'New title')
+      await actKey(titleInput, 'Escape')
+      await actClick(mustButtonByText(container, '放弃修改'))
+      assert.ok(!titleInput.isConnected)
       assert.ok(!harness.actionCalls.some(call => call.actionId === 'rename'))
       await actClick(trigger)
       assert.deepEqual(harness.openScreenCalls, ['screen:builtin:terminal/workspace?id=term-active'])
       assert.ok(!EMOJI_RE.test(container.textContent ?? '') && container.querySelector('select') === null && container.querySelector('input[type="search"]') === null)
+    })
+  })
+
+  test('Terminal rename guards unchanged and repeated submits, preserves failed drafts and retries with Enter', async () => {
+    const item = makeTerminalViewItem({ id: 'runner', title: 'Build' })
+    const first = deferred()
+    const writes: unknown[] = []
+    const harness = createHarness({ locale: 'en', docs: makeScreenDocs([item]), onAction: (id, input) => {
+      if (id === 'list') return { items: [item] }
+      if (id === 'rename') {
+        writes.push(input)
+        if (writes.length === 1) return first.promise
+      }
+      return { ok: true }
+    } })
+    await withOverview(harness, async container => {
+      await openMenuByKey(container, 'terminal-overview-actions-runner')
+      await clickTestId(document.body, 'terminal-overview-rename-runner')
+      const dialog = mustQuery(container, '[role="dialog"]')
+      const input = mustQuery<HTMLInputElement>(dialog, 'input')
+      const save = mustButtonByText(dialog, 'Save')
+      assert.ok(save.disabled)
+      assert.equal(mustQuery<HTMLLabelElement>(dialog, 'label').htmlFor, input.id)
+      await actType(input, ' Build ')
+      await actKey(input, 'Enter')
+      await actKey(input, 'Enter', { ctrlKey: true })
+      assert.ok(save.disabled && input.isConnected)
+      await actType(input, ' Release ')
+      await actKey(input, 'Enter', { isComposing: true })
+      assert.deepEqual(writes, [])
+      await act(() => {
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }))
+        save.click()
+      })
+      assert.deepEqual(writes, [{ id: 'runner', title: 'Release' }])
+      assert.ok(input.disabled && save.disabled && mustButtonByText(dialog, 'Cancel').disabled)
+      await actKey(input, 'Escape')
+      assert.ok(input.isConnected && !container.querySelector('[role="alertdialog"]'))
+      await act(async () => first.reject(new Error('rename denied')))
+      assert.match(mustQuery(dialog, '[role="alert"]').textContent ?? '', /rename denied/)
+      assert.equal(input.value, ' Release ')
+      assert.ok(!save.disabled)
+      await actKey(input, 'Enter')
+      assert.equal(writes.length, 2)
+      assert.ok(!dialog.isConnected)
     })
   })
 
@@ -1539,7 +1595,7 @@ describe('builtin:terminal client frontend', () => {
         await openMenuByKey(container, 'terminal-more-menu-trigger')
         const menu = byTestId(container, 'terminal-more-menu')
         assert.equal(menu.querySelector('[role="menuitem"]')?.getAttribute('data-testid'), 'terminal-menu-new-terminal')
-        assertTextMatches(menu.textContent ?? '', ['管理预设', '快捷按键与宏'], ['查找', '提取链接', '选择文本', '字体放大', '重绘终端', '重启终端', '关闭终端'])
+        assertTextMatches(menu.textContent ?? '', ['管理预设', '快捷按键与宏'], ['查找', '提取链接', '选择文本', '字体放大', '刷新画面', '重启', '关闭'])
       },
       { hosted: true, multiDocHosted: true, active: true },
     )
@@ -2073,9 +2129,9 @@ describe('builtin:terminal client frontend', () => {
       await actKey(rowMenuTrigger, 'Enter')
       await actClick(mustQuery<HTMLElement>(document.body, '[data-testid^="terminal-sidebar-close-"]'))
       assert.equal(mobileCloseCalls, 0)
-      const confirmBtn = [...mounted.container.querySelectorAll<HTMLButtonElement>('button')].find((b) => (b.textContent ?? '').trim() === 'Close Terminal' && b.className.includes('btn-danger'))
-      assert.ok(confirmBtn !== undefined)
-      await actClick(confirmBtn)
+      const confirm = mustQuery(mounted.container, '[role="alertdialog"]')
+      assertTextMatches(confirm.textContent ?? '', ['Close terminal?', 'terminates the node-side multiplexer session'])
+      await actClick(mustButtonByText(confirm, 'Close'))
       assert.ok(harness.actionCalls.some((c) => c.actionId === 'close'))
       assert.equal(mobileCloseCalls, 1)
       await mounted.rerender(

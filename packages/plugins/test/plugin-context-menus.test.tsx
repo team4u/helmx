@@ -156,7 +156,7 @@ describe('built-in plugin context menus', () => {
     const fileBtn = fileRow.querySelector<HTMLButtonElement>('.notes-tree-file')!
 
     const btnFolderItems = await openButtonMenu(childDirRow!.querySelector<HTMLButtonElement>('.notes-tree-more-btn')!)
-    assert.deepEqual(btnFolderItems, ['New note here', 'New subfolder', 'Rename / Move', 'Delete folder'])
+    assert.deepEqual(btnFolderItems, ['New note here', 'New subfolder', 'Rename / Move', 'Delete'])
 
     const childEv = await openContextMenu(childDirRow!, { clientX: 142, clientY: 94 })
     assert.equal(childEv.defaultPrevented, true)

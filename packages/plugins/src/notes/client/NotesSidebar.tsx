@@ -91,8 +91,8 @@ export function NotesSidebar(props: NotesSidebarProps): ReactNode {
         {onCreateNoteInFolder ? <DropdownMenuItem icon="plus" onSelect={act(() => onCreateNoteInFolder(node.path))}>{t(NOTES_COPY.newNoteInFolder)}</DropdownMenuItem> : null}
         {onRequestCreateFolder ? <DropdownMenuItem icon="folder" onSelect={act(() => onRequestCreateFolder(node.path))}>{t(NOTES_COPY.newSubfolder)}</DropdownMenuItem> : null}
         {hasCreate && hasManage ? <DropdownMenuSeparator /> : null}
-        {onRequestRenameFolder ? <DropdownMenuItem icon="edit-3" onSelect={act(() => onRequestRenameFolder(node.path))}>{t(NOTES_COPY.renameFolder)}</DropdownMenuItem> : null}
-        {onRequestDeleteFolder ? <DropdownMenuItem icon="trash-2" danger onSelect={act(() => onRequestDeleteFolder(node.path, node.count ?? 0))}>{t(NOTES_COPY.deleteFolder)}</DropdownMenuItem> : null}
+        {onRequestRenameFolder ? <DropdownMenuItem icon="pencil" onSelect={act(() => onRequestRenameFolder(node.path))}>{t(NOTES_COPY.renameFolder)}</DropdownMenuItem> : null}
+        {onRequestDeleteFolder ? <DropdownMenuItem icon="trash-2" danger onSelect={act(() => onRequestDeleteFolder(node.path, node.count ?? 0))}>{t(NOTES_COPY.delete)}</DropdownMenuItem> : null}
       </>
     )
   }

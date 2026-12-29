@@ -3,14 +3,14 @@
  * and close/rename modals. Exports only React components and TS types (Fast Refresh compliant).
  */
 import { TERMINAL_SHORTCUTS } from '../shortcuts.js'
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import {
-  Button, Callout, ConfirmDialog, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal,
-  DropdownMenuSeparator, DropdownMenuTrigger, EditorActions, IconButton, Input, ModalDialog, PointDropdownMenu, StatusLight,
-  formatShortcutDisplay, isImeComposingEvent, type HelmxIconName,
+  Button, ConfirmDialog, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal,
+  DropdownMenuSeparator, DropdownMenuTrigger, EditorActions, Field, IconButton, Input, ModalDialog, PointDropdownMenu, StatusLight,
+  formatShortcutDisplay, isImeComposingEvent, type DropdownMenuItemProps, type HelmxIconName,
 } from '@helmx/ui'
-import { usePluginTranslator } from '@helmx/plugin-client'
-import { TERMINAL_COPY, type TerminalListItem, type TerminalStatusPresentation } from './types.ts'
+import { usePluginAction, usePluginTranslator } from '@helmx/plugin-client'
+import { formatErrorMessage, TERMINAL_COPY, type TerminalListItem, type TerminalStatusPresentation } from './types.ts'
 import { TERMINAL_INPUT_COPY } from './keybindings.ts'
 import { DesktopShortcutPopover } from './ShortcutDialogs.tsx'
 import type { TerminalActions, TerminalViewportControls, useTerminalItemMenus } from './live-docs.ts'
@@ -22,8 +22,9 @@ function TerminalActionMenuItems({ item, menus: { testIdPrefix, actions }, close
 }): ReactNode {
   const { onOpenSplitTerminal, onRequestRestart, onRequestNewFromTerminal, onRequestRename, onRequestClose } = actions
   const t = usePluginTranslator()
-  const action = (id: string, icon: HelmxIconName, title: keyof typeof TERMINAL_COPY, run?: (target: TerminalListItem) => void) => run && (
+  const action = (id: string, icon: DropdownMenuItemProps['icon'], title: keyof typeof TERMINAL_COPY, run?: (target: TerminalListItem) => void) => run && (
     <DropdownMenuItem icon={icon} danger={id === 'close'} data-testid={`${testIdPrefix}-${id}-${item.id}`}
+      aria-label={id === 'close' ? t(TERMINAL_COPY.closeTerminal) : undefined}
       onSelect={() => { closeMenu(); run(item) }}>
       {t(TERMINAL_COPY[title])}
     </DropdownMenuItem>
@@ -33,9 +34,9 @@ function TerminalActionMenuItems({ item, menus: { testIdPrefix, actions }, close
       {action('split', 'columns', 'openInRightSplit', onOpenSplitTerminal && (target => onOpenSplitTerminal(target.id)))}
       {item.processState === 'exited' && action('restart', 'rotate-cw', 'restart', onRequestRestart)}
       {action('new-from', 'copy', 'newFromTerminal', onRequestNewFromTerminal)}
-      {action('rename', 'edit-3', 'rename', onRequestRename)}
+      {action('rename', 'pencil', 'rename', onRequestRename)}
       <DropdownMenuSeparator />
-      {action('close', 'x', 'closeTerminal', onRequestClose)}
+      {action('close', 'trash-2', 'close', onRequestClose)}
     </>
   )
 }
@@ -135,15 +136,54 @@ export function TerminalDialogFooter({
   )
 }
 
+function TerminalRenameDialog({ item, inline, onClose }: {
+  item: TerminalListItem; inline?: boolean; onClose: () => void
+}) {
+  const t = usePluginTranslator()
+  const [draft, setDraft] = useState(item.title)
+  const [discard, setDiscard] = useState(false)
+  const rename = usePluginAction({ formatError: formatErrorMessage, onSuccess: onClose })
+  const title = draft.trim()
+  const dirty = title !== item.title.trim()
+  const canSave = dirty && !!title && !rename.pending && !discard
+  const submit = () => {
+    if (canSave) void rename.run('rename', { id: item.id, title })
+  }
+  const requestClose = () => {
+    if (rename.pending) return
+    if (dirty) setDiscard(true)
+    else onClose()
+  }
+  return (
+    <ModalDialog open inline={inline} size="sm" title={t(TERMINAL_COPY.rename)} initialFocus="first-field"
+      dirty={dirty} onClose={requestClose} closeDisabled={rename.pending} onSubmit={submit}
+      footer={<EditorActions onCancel={requestClose} cancelLabel={t(TERMINAL_COPY.cancel)}
+        onSave={submit} saveLabel={t(TERMINAL_COPY.save)} saveDisabled={!canSave} saving={rename.pending} />}
+    >
+      <Field label={t(TERMINAL_COPY.renameLabel)} error={rename.error && <span role="alert">{rename.error}</span>} required>
+        <Input value={draft} disabled={rename.pending} placeholder={t(TERMINAL_COPY.renamePlaceholder)}
+          onChange={event => { setDraft(event.target.value); rename.clearError() }}
+          onKeyDown={event => {
+            if (event.key !== 'Enter' || event.ctrlKey || event.metaKey || isImeComposingEvent(event)) return
+            event.preventDefault()
+            submit()
+          }} />
+      </Field>
+      <ConfirmDialog open={discard} onOpenChange={setDiscard} inline={inline} danger
+        title={t(TERMINAL_COPY.discardTitle)} confirmText={t(TERMINAL_COPY.discard)}
+        cancelText={t(TERMINAL_COPY.keepEditing)} onConfirm={onClose} />
+    </ModalDialog>
+  )
+}
+
 export function TerminalActionDialogs({ actions, inline, showItemContext }: {
   actions: TerminalActions
   inline?: boolean
   showItemContext?: boolean
 }): ReactNode {
   const t = usePluginTranslator()
-  const { pendingCloseItem: item, renaming: pending, renameDraft: value, renameError: error, confirmRename } = actions
+  const { pendingCloseItem: item, renamingItem } = actions
   const cancelClose = () => actions.setPendingCloseItem(null)
-  const cancelRename = () => actions.setRenamingItem(null)
   return (
     <>
       <ConfirmDialog
@@ -151,32 +191,13 @@ export function TerminalActionDialogs({ actions, inline, showItemContext }: {
         onOpenChange={(open) => !open && cancelClose()}
         title={t(TERMINAL_COPY.confirmCloseTitle)}
         description={showItemContext && item ? `${item.title} (${item.nodeId} · ${item.cwd}) — ${t(TERMINAL_COPY.confirmCloseDesc)}` : t(TERMINAL_COPY.confirmCloseDesc)}
-        confirmText={t(TERMINAL_COPY.closeTerminal)}
+        confirmText={t(TERMINAL_COPY.close)}
         cancelText={t(TERMINAL_COPY.cancel)}
         danger pending={actions.closing} inline={inline}
         onConfirm={() => item && void actions.executeClose(item)}
         onCancel={cancelClose}
       />
-      <ModalDialog
-        open={actions.renamingItem !== null} onClose={cancelRename} closeDisabled={pending} size="sm" title={t(TERMINAL_COPY.rename)} inline={inline}
-        footer={
-          <EditorActions
-            onCancel={cancelRename} cancelLabel={t(TERMINAL_COPY.cancel)}
-            onSave={confirmRename} saveLabel={t(TERMINAL_COPY.save)} saveDisabled={value.trim() === ''} saving={pending}
-          />
-        }
-      >
-        {error && <Callout tone="err"><span role="alert">{error}</span></Callout>}
-        <Input
-          value={value} disabled={pending}
-          placeholder={t(TERMINAL_COPY.renamePlaceholder)}
-          onChange={(e) => actions.setRenameDraft(e.target.value)}
-          onKeyDown={(e) => {
-            if (isImeComposingEvent(e)) return
-            if (e.key === 'Enter' && value.trim() !== '') { e.preventDefault(); void confirmRename() }
-          }}
-        />
-      </ModalDialog>
+      {renamingItem && <TerminalRenameDialog key={renamingItem.id} item={renamingItem} inline={inline} onClose={actions.cancelRename} />}
     </>
   )
 }
