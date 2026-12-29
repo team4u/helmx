@@ -18,7 +18,8 @@ export function WorktreeActionsSlot({ worktreeId, branch, path, nodeId, onNaviga
   const ctx = usePluginContext()
   const locale = usePluginLocale()
   const wt = worktreeId ?? (path ? `${nodeId || 'local'}:${path}` : undefined)
-  if (!wt) return null
+  const provider = useWorktreeProvider()
+  if (!wt || !provider?.actions.includes('inspect_worktree')) return null
   const label = chgInspectTitle(branch ?? wt, locale)
   return (
     <IconButton
@@ -37,9 +38,13 @@ interface ReportChangesProps {
   worktreeId: string; targetConversationId: number; reportedAt: number; jump: (target: string) => void
 }
 
-export function ReportChangesSlot(props: ReportChangesProps) {
+function useWorktreeProvider() {
   const { plugins } = usePlugins()
-  const provider = plugins.find(p => p.id === WORKTREE_PLUGIN_ID && p.enabled && !p.error && (!p.status || p.status === 'active'))
+  return plugins.find(p => p.id === WORKTREE_PLUGIN_ID && p.enabled && !p.error && (!p.status || p.status === 'active'))
+}
+
+export function ReportChangesSlot(props: ReportChangesProps) {
+  const provider = useWorktreeProvider()
   return provider?.actions.includes('inspect_worktree') && provider.actions.includes('list_worktrees')
     ? <ReportChanges key={props.worktreeId} {...props} /> : null
 }

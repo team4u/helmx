@@ -142,7 +142,8 @@ function historyFixture() {
     await actClick(buttonByText(dialog(), /Review design/))
   }
   const view = (conversationId = 1) => {
-    const work = { ...task, title: task.text, workId: task.workId, updatedAt: 40, phase: state.phase, summary: 'Audit' }
+    const work = { ...task, title: task.text, workId: task.workId, updatedAt: 40, phase: state.phase, summary: 'Audit',
+      ...(state.phase === 'waiting' && { ask: { conversationId: 2, askId: 'pending' } }) }
     const items = [...Array.from({ length: 10 }, (_, i) => ({ ...work, title: `Newer ${i}`, workId: String(i).repeat(32) })), work]
     return <Dialog conversationId={conversationId} mobile={false} close={() => { state.closed = true }}
       related={{ data: { items, total: items.length, unavailable: [] }, retry: () => assert.fail('Unexpected refresh') }} />
@@ -471,6 +472,14 @@ test('a rename or project move requires a fresh choice, and a pending handoff lo
     assert.deepEqual(h.writes()[0]?.expectedOwnerScope, scope)
     await act(async () => pending.resolve())
     assert.doesNotMatch(dialog().textContent!, /Confirm handoff/)
+  })
+})
+
+test('work history signals a pending question without a running execution', async () => {
+  const h = historyFixture()
+  h.state.phase = 'waiting'
+  await h.withMount(h.view(), () => {
+    assert.ok(dialog().querySelector('[data-tone="blocked"][aria-label="Waiting"]'))
   })
 })
 

@@ -541,6 +541,8 @@ test('unread belongs to the matching completion, even when another submission us
       assert.match(stateOf(rowFor(container, `[${unread}]`)), /未读完成/)
     }
     checkUnread(1, 2)
+    await h.updateConversation({ ...worker, status: 'working', quiet: true })
+    checkUnread(1, 2)
     await h.updateConversation({ ...worker, completionSeq: 2 })
     assert.equal(tone(rowFor(container, '[2]')), 'done')
     checkUnread(2, 1)

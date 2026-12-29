@@ -215,6 +215,9 @@ test('summarizeAttentionTrees, composeAttentionSummary, palette sorting, backgro
   assert.deepEqual(selectRecentConversationsForPalette(palConvs, undefined, 10, bg1).map((c) => c.id), [5, 6, 2, 1, 3, 4, 7])
   assert.deepEqual(selectRecentConversationsForPalette(palConvs, undefined, 10).map((c) => c.id), [5, 6, 2, 3, 1, 4, 7])
   assert.deepEqual(selectRecentConversationsForPalette(palConvs, 6, 3, bg1).map((c) => c.id), [5, 2, 1])
+  assert.deepEqual(selectRecentConversationsForPalette([
+    conv(1, 'working', { quiet: true, unread: true, updatedAt: 10 }), conv(2, 'working', { updatedAt: 20 }), conv(3, 'working', { pendingAskCount: 1 }),
+  ], undefined).map(c => c.id), [3, 1, 2])
   assert.deepEqual(selectRecentConversationsForPalette([conv(8, 'done', { unread: true, updatedAt: 9900 }), conv(9, 'done', { unread: true, updatedAt: 8000 })], undefined, 10, new Map([[8, { active: true, summary: '1 Running' }]])).map((c) => c.id), [9, 8])
   assert.deepEqual(selectRecentConversationsForPalette([conv(10, 'idle', { updatedAt: 1000 }), conv(11, 'done', { ownedBy: 'helmx', unread: true, updatedAt: 9999 }), conv(12, 'working', { ownedBy: 'helmx', updatedAt: 9998 }), conv(13, 'error', { ownedBy: 'helmx', updatedAt: 9500 }), conv(14, 'blocked', { ownedBy: 'helmx', pendingAskCount: 1, updatedAt: 9600 })], undefined, 10).map((c) => c.id), [14, 13, 10])
 

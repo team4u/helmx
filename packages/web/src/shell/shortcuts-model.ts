@@ -19,7 +19,7 @@ import { hasVisibleOverlayElement, isElementVisibleInDocument } from '@helmx/ui'
 import { isImeComposing } from '../lib/ime.js'
 import { readStorageItem, writeStorageItem } from '../lib/storage.js'
 import type { ActiveModal, FocusedPanel, QualifiedUiSpec, ResolvedTarget, RightStageFrame } from '../lib/types.js'
-import { collectEnabledPluginIds, isHumanSelectableProfile, type ConversationBackgroundIndex } from './conversation-status-model.js'
+import { collectEnabledPluginIds, isHumanSelectableProfile, isVisibleRun, isWaitingForUser, unreadCompletion, type ConversationBackgroundIndex } from './conversation-status-model.js'
 import { buildNewTopicCandidates, type AgentStandingsInput } from './sidebar-model.js'
 
 export const SIDEBAR_COLLAPSED_STORAGE_KEY = 'helmx:sidebar-collapsed'
@@ -348,22 +348,21 @@ export function buildShortcutCatalog(input: BuildShortcutCatalogInput): Shortcut
   ]
 }
 
+export function resolveAttentionTier(c: ConversationSummary, background?: ConversationBackgroundIndex) {
+  if (c.status === 'error' || isWaitingForUser(c)) return 0
+  if (background?.get(c.id)?.active) return 2
+  return unreadCompletion(c) ? 1 : isVisibleRun(c) ? 2 : 3
+}
+
 export function selectRecentConversationsForPalette(
   conversations: ReadonlyArray<ConversationSummary>,
   activeConversationId: number | undefined,
   limit = 5,
   background?: ConversationBackgroundIndex,
 ): ConversationSummary[] {
-  const tier = (c: ConversationSummary): number => {
-    if (c.status === 'error' || c.status === 'blocked') return 0
-    const bg = background?.get(c.id)?.active === true
-    if (c.status === 'done' && c.unread && !bg) return 1
-    if (c.status === 'working' || bg) return 2
-    return 3
-  }
   return conversations
     .filter((c) => !isConversationArchived(c) && c.id !== activeConversationId && !(c.parentConversationId === undefined && c.ownedBy === 'helmx' && c.status !== 'error' && c.status !== 'blocked' && c.pendingAskCount <= 0))
     .slice()
-    .sort((a, b) => tier(a) - tier(b) || b.updatedAt - a.updatedAt || b.id - a.id)
+    .sort((a, b) => resolveAttentionTier(a, background) - resolveAttentionTier(b, background) || b.updatedAt - a.updatedAt || b.id - a.id)
     .slice(0, limit)
 }

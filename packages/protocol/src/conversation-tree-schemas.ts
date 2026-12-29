@@ -63,11 +63,11 @@ export const conversationTreeQuerySchema = s.object({
 const summary = CONVERSATION_DTO_SCHEMAS.summary.properties
 const selectionRoot = {
   id: POS, ownedBy: field.choice(['human', 'helmx'] as const), status: summary.status, parentConversationId: summary.parentConversationId,
-  pinned: summary.pinned, unread: summary.unread, tags: summary.tags, stateChangeSeq: summary.stateChangeSeq,
+  pinned: summary.pinned, unread: summary.unread, quiet: summary.quiet, tags: summary.tags, stateChangeSeq: summary.stateChangeSeq,
 }
 const cardConversation = s.object({
   ...selectionRoot, title: summary.title, profileId: summary.profileId, nodeId: field.nonEmpty, cwd: summary.cwd,
-  model: summary.model, thinkingLevel: summary.thinkingLevel, hasGroupMembership: summary.hasGroupMembership, quiet: summary.quiet,
+  model: summary.model, thinkingLevel: summary.thinkingLevel, hasGroupMembership: summary.hasGroupMembership,
   pendingAskCount: summary.pendingAskCount, pendingAskSince: summary.pendingAskSince, completionSeq: summary.completionSeq,
   failureTaskId: summary.failureTaskId, lastEntryId: summary.lastEntryId,
   runStartedAt: summary.runStartedAt, runDurationMs: summary.runDurationMs,

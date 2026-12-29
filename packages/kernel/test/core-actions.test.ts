@@ -904,7 +904,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const now = Date.parse('2027-01-02T02:00:00Z')
     const yesterday = Date.parse('2026-12-31T20:00:00Z')
     const summaries = [
-      { id: 10, status: 'done', unread: true, updatedAt: now },
+      { id: 10, status: 'working', quiet: true, unread: true, updatedAt: now },
       { id: 11, parentConversationId: 10, status: 'working', quiet: true, doing: 'internal progress', updatedAt: now },
       { id: 20, updatedAt: yesterday },
       { id: 21, parentConversationId: 20, status: 'working', doing: 'public progress', runStartedAt: now - 1000, updatedAt: now },
@@ -949,6 +949,8 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.deepEqual([rootMatch?.hasError, rootMatch?.hasWaiting, rootMatch?.representative.id, rootMatch?.targetConversationId], [true, true, 23, 20])
     for (const q of ['#22', '#40', 'child failure']) assert.equal(query({ q, rootsOnly: true }).page, null)
     assert.equal(query({ profileId: 'assistant' }).page?.rows[0]?.targetConversationId, 20)
+    const selected = query({ groupKey: 'bucket:unread_done', selectionOnly: true }).page!.selection![0]!.root
+    assert.partialDeepStrictEqual(selected, { id: 10, quiet: true, unread: true, status: 'working' })
     assert.equal(query({ viewedConversationIds: [10] }).counts.unread_done, 0)
     assert.equal(query({ q: 'internal progress' }).page, null)
     assert.deepEqual(query({ q: 'child failure' }).page?.rows.map(row => row.rowId), [23])

@@ -108,10 +108,11 @@ test('verified work details open the exact run and preview its child without ano
   const h = fixture(true)
   const target = 'screen:builtin:workflow/library?tab=runs&run=wf_exact'
   const executions = [{ kind: 'workflow', id: 'wf_exact', title: 'Device checks', status: 'running', target, childConversationIds: [9] }]
-  h.state.task = { ...dispatch, ...{ executions } }
+  h.state.task = { ...dispatch, revision: 2, ...{ executions: [...executions, { kind: 'swarm', id: 'group', title: 'Earlier board', status: 'idle', revision: 1 }] } }
   let closed = 0
   await h.withMount(<Detail {...props} toolName="collaboration_dispatch" presentationMeta={request} onClose={() => { closed++ }} />, async ({ container }) => {
     assert.match(container.textContent!, /Device checks/)
+    assert.match(container.textContent!, /旧版 · 第 1 版/)
     await actClick(mustQuery<HTMLButtonElement>(container, 'button[aria-label="预览会话 #9"]'))
     assert.equal(closed, 1)
     assert.deepEqual(h.logs.previews, [[9]])

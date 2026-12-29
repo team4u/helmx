@@ -82,7 +82,7 @@ export function BranchCard({ project, relation, work, workReady, refreshWork, pe
   const showConclusion = conclusion && !attention && !progress
   const hideResult = change?.resolved && work?.phase === 'completed' && !peer.unread && !change.completionSeq && !attention
     && !work.requiresUser && !work.executionFailed && !work.notification && work.delivery !== 'stored' && work.delivery !== 'pending'
-  const excerpt = !hideResult && (work ? workRowSummary(work, attention, peer, restricted) : attention?.text || progress || conclusion?.text)
+  const excerpt = !hideResult && (work ? workRowSummary(work, attention, !!restricted || peer.status !== 'working' || !!change?.completionSeq) : attention?.text || progress || conclusion?.text)
   const handoff = work && work.ownerConversationId !== source
   const owner = handoff && (work.ownerConversationId ? t(`Owner #${work.ownerConversationId}`, `负责人 #${work.ownerConversationId}`) : t('No owner', '暂无负责人'))
   const provenance = [source !== conversation.id && !incoming && t(`From #${source}`, `来源 #${source}`), owner,

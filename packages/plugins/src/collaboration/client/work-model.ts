@@ -10,7 +10,7 @@ type Text = ReturnType<typeof useText>
 
 export function workSignal(work: WorkSummary, worker?: ConversationSummary, unread = false) {
   if (work.executionFailed || worker?.status === 'error') return 'failed'
-  if (work.requiresUser || worker?.status === 'blocked' || worker?.pendingAskCount) return 'blocked'
+  if (work.ask || work.requiresUser || worker?.status === 'blocked' || worker?.pendingAskCount) return 'blocked'
   if (unread) return 'done'
   if (worker?.status === 'working' && !worker.quiet || work.phase === 'active' && work.runIds?.length) return 'working'
 }

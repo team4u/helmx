@@ -212,7 +212,7 @@ type Query = ReturnType<typeof prepareConversationTreeQuery>
 type Tracking = ReturnType<typeof projectConversationTracking>
 type Activity = Pick<ConversationTreeRow, 'targetConversationId' | 'activeSourceId' | 'activeDescendantCount' | 'hasError' | 'hasWaiting' |
   'waitingSince' | 'runningSince' | 'compacting' | 'backgroundActive' | 'trackedAttention' | 'trackedFailure' | 'attentionIds'>
-type Detail = { status: TreeMember['status']; representativeId: number; descendants?: number[]; activity?: Activity }
+type Detail = { status: TreeMember['status']; quiet?: true; representativeId: number; descendants?: number[]; activity?: Activity }
 interface ConversationTreeIndex {
   sections: ReadonlyMap<string, ConversationTreeRows>
   profileNames: ReadonlyMap<string, string>
@@ -268,7 +268,7 @@ function treeFacts(meta: RootMeta, branch: number[] | undefined, query: Query, s
     if (ids.length) activity.attentionIds = ids
   }
   const detail = branch || activity || root.status !== idleStatus(root)
-    ? { status: root.status, representativeId: representative.id, descendants, activity } : undefined
+    ? { status: root.status, quiet: root.quiet, representativeId: representative.id, descendants, activity } : undefined
   return { root, members, representative, background, detail, bucket, position: rootPosition(root, bucket), tracking: follow }
 }
 
@@ -331,7 +331,7 @@ function projectSelection(hit: Hit, index: ConversationTreeIndex, query: Query, 
   const detail = index.details.get(hit.rootId)
   const root = hit.rowId === hit.rootId ? required(index.meta(hit.rootId)) : undefined
   const fields = rowFields(hit, detail, query, root)
-  return root && root.parentConversationId === undefined ? { ...fields, root: selectionRoot(root, detail?.status ?? idleStatus(root), redact) } : fields
+  return root && root.parentConversationId === undefined ? { ...fields, root: { ...selectionRoot(root, detail?.status ?? idleStatus(root), redact), ...(detail?.quiet && { quiet: true as const }) } } : fields
 }
 
 function projectRow(hit: Hit, index: ConversationTreeIndex, read: ReadConversation, query: Query, redact: Redact): ConversationTreeRow {
@@ -514,7 +514,7 @@ function rowIndex(query: Query, snapshot: QuerySnapshot) {
       details.set(root.id, detail)
       estimatedRowBytes += (detail.activity ? 384 : 144) + 8 * ((detail.descendants?.length ?? 0) + (detail.activity?.attentionIds?.length ?? 0))
       // Ancestor and representative changes invalidate cards without disturbing pagination.
-      projection += JSON.stringify([detail.status, detail.representativeId, detail.activity])
+      projection += JSON.stringify([detail.status, detail.quiet, detail.representativeId, detail.activity])
       for (const c of members) if (c !== root) projection = extendRevision(projection, `:${c.id},${c.parentConversationId},${c.stateChangeSeq}`)
     }
     // Date grouping can place a root and its matching descendants in different groups.

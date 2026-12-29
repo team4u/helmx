@@ -12,7 +12,7 @@ export interface ChangesViews {
 export const changesConversation = (id: number, overrides: Partial<ConversationSummary> = {}) =>
   makeConversation({ id, title: `Session ${id}`, profileId: 'assistant', ownedBy: 'human', cwd: `/repo/conv-${id}`, model: 'faux/faux-1', stateChangeSeq: 1, completionSeq: 1, createdAt: 1000, updatedAt: 1000, ...overrides })
 
-export const worktreePlugin = makePlugin({ id: 'builtin:worktree', name: { en: 'Managed Worktrees', 'zh-CN': '受管工作树' }, version: '0.1.0', status: 'active' })
+export const worktreePlugin = makePlugin({ id: 'builtin:worktree', actions: ['inspect_worktree', 'list_worktrees', 'inspect_worktree_file'], name: { en: 'Managed Worktrees', 'zh-CN': '受管工作树' }, version: '0.1.0', status: 'active' })
 export interface ChangesOptions {
   locale?: HelmxLocale
   conversationId?: number

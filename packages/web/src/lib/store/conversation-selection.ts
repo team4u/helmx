@@ -33,8 +33,8 @@ function conversationSelection(store: HelmxExternalStore, query: ConversationQue
       loaded += segment.rows.length
       for (const { row, seq } of segment.rows) {
         if (row.rowId !== row.root.id || row.root.parentConversationId !== undefined) continue
-        const { id, ownedBy, status, pinned, unread, tags, stateChangeSeq } = row.root
-        roots.push({ root: { id, ownedBy, status, pinned, unread, tags, stateChangeSeq }, seq, groupKey: key, projectionRevision,
+        const { id, ownedBy, status, pinned, unread, quiet, tags, stateChangeSeq } = row.root
+        roots.push({ root: { id, ownedBy, status, pinned, unread, quiet, tags, stateChangeSeq }, seq, groupKey: key, projectionRevision,
           bucket: row.bucket, subtreeRevision: row.subtreeRevision, descendantCount: row.descendantCount })
       }
     }

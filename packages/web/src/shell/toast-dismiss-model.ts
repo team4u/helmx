@@ -16,7 +16,7 @@ import {
   type ToastNotice,
 } from '../lib/types.js'
 import { clearConvError, markConvRead, markPluginRead, type OmniboxDismissIndicatorAction } from '../omnibox/item-helpers.js'
-import { collectEnabledPluginIds, conversationSubtreeIds } from './conversation-status-model.js'
+import { collectEnabledPluginIds, conversationSubtreeIds, unreadCompletion } from './conversation-status-model.js'
 import {
   findScreenItem,
   resolveScreenActivitySource,
@@ -88,7 +88,7 @@ function resolveConversationDismissAction(
   const subtree = conversationSubtreeIds(conversations, [conversationId])
   const erroredIds = conversations.filter((c) => c.status === 'error' && subtree.has(c.id)).map((c) => c.id)
   if (erroredIds.length) return clearConvError(erroredIds)
-  return targetConv.status === 'done' && targetConv.unread === true ? markConvRead(conversationId) : null
+  return unreadCompletion(targetConv) ? markConvRead(conversationId) : null
 }
 
 function dismissSource(target: Extract<ResolvedTarget, { kind: 'screen' }>, screens: ToastDismissModelInput['screens']) {

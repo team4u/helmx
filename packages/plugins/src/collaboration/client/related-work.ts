@@ -1,5 +1,5 @@
 import type { ConversationSummary, ConversationTrackingDoc } from '@helmx/protocol/browser'
-import type { ConversationAttention } from '@helmx/plugin-client'
+import { isUnreadConversationResult, type ConversationAttention } from '@helmx/plugin-client'
 import { previewConversation, topicKey, type Branch, type DiscussionTopic, type WorkBranch } from './topic-model.ts'
 import { phaseStatus, workSignal, type WorkSummary } from './work-model.ts'
 import type { useText } from './model.ts'
@@ -45,7 +45,7 @@ export function relatedRows(topics: Branch<DiscussionTopic>[], workBranches: Wor
     const live = verified && !restricted && work.phase === 'active' && !work.requiresUser && !work.executionFailed
       && unique(worker.id, worker.runSubmissionId, work.workId) && worker.runSubmissionId === work.submissionId
     const ask = verified && work.phase === 'waiting' && work.ask && previewConversation(work.ask.conversationId, worker, get) ? work.ask : undefined
-    const completionSeq = verified && !incoming && !work.local && work.phase === 'completed' && peer.status === 'done' && peer.unread
+    const completionSeq = verified && !incoming && !work.local && work.phase === 'completed' && isUnreadConversationResult(peer)
       && work.completionSeq && peer.completionSeq === work.completionSeq ? work.completionSeq : undefined
     const executionFailed = ready ? work.executionFailed : undefined
     const change = {
@@ -72,11 +72,11 @@ export function workRowStatus(work: WorkSummary, worker: ConversationSummary | u
 }
 
 // Active summaries may be the original requirement, and a blocked target's text may be live activity.
-export function workRowSummary(work: WorkSummary, attention: ReturnType<typeof useAttentionTarget>, peer: ConversationSummary, restricted?: boolean) {
+export function workRowSummary(work: WorkSummary, attention: ReturnType<typeof useAttentionTarget>, showResult: boolean) {
   if (attention) return attention.action?.askId || attention.failed ? attention.text : undefined
   if (work.phase === 'blocked' || work.phase === 'uncertain') return work.summary
   if (!work.reportId || (work.phase !== 'completed' && work.phase !== 'review')) return
-  if (restricted || peer.status !== 'working') return work.summary
+  if (showResult) return work.summary
 }
 
 type AssignmentRow = ReturnType<typeof relatedRows>['assignments'][number]

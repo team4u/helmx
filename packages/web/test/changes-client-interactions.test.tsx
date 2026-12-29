@@ -260,6 +260,8 @@ describe('changes-client-interactions', () => {
       worktreeId: SAMPLE_WORKTREE_INSPECT.record.id, path: SAMPLE_WORKTREE_INSPECT.record.path,
       branch: SAMPLE_WORKTREE_INSPECT.record.branch, nodeId: 'local',
     })
+    const disabled = createChangesHarness({ conversationId: 1, worktreeEnabled: false, onAction: handleSampleAction })
+    await disabled.withMount(swarmSlot(), ({ container }) => { assert.ok(!container.querySelector('button')) })
     await h.withMount(e('div', null, e(C.ChangesWorkbenchPanel, { conversation: conv }), swarmSlot()), async ({ container, rerender }) => {
       const text = container.textContent ?? ''
       assert.ok(!EMOJI_RE.test(text) && !text.includes('Full view') && !text.includes('Managed worktrees'))

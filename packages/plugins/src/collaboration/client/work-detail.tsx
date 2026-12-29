@@ -87,7 +87,7 @@ function DeliveryDetails({ task, conversationId, ready, refresh }: Pick<DetailPr
 export function WorkExecutionDetails({ task, jump, close }: Navigation & { task: WorkDetail }) {
   const report = currentReport(task)
   return <>
-    {!!task.executions?.length && <ExecutionRows executions={task.executions} jump={jump} close={close} />}
+    {!!task.executions?.length && <ExecutionRows revision={task.revision} executions={task.executions} jump={jump} close={close} />}
     {report && task.worktreeId && <PluginSlot name="result-changes" slotProps={{
       worktreeId: task.worktreeId, targetConversationId: task.targetConversationId, reportedAt: report.createdAt, jump,
     }} />}
