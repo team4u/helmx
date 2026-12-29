@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import type { ConversationEntry, ConversationSummary } from '@helmx/protocol/browser'
 import { isConversationTailTrimmed } from '../conversation/entry-window-model.js'
 import { coreRpc } from '../lib/api.js'
+import { isQuiet } from '../lib/quiet-turn.js'
 import { useConversationSummary, useHelmxExternalStore, useHelmxSelector } from '../lib/store-context.js'
 
 const ENTRY_LIMIT = 8
@@ -16,14 +17,20 @@ interface TailRequest {
 // share one request until the last reader leaves, including during a live update.
 const requests = new WeakMap<object, Map<string, TailRequest>>()
 
-async function fetchTail(id: number, signal: AbortSignal, quiet: boolean, lastEntryId?: number) {
-  // A long internal review can fill the entire compact window after the last public reply.
-  const detail = await coreRpc.call('conversations.get', quiet
-    ? { conversationId: id, view: 'dialogue', turns: 1 }
-    : { conversationId: id, limit: ENTRY_LIMIT, view: 'compact' }, { signal })
+async function fetchTail(id: number, signal: AbortSignal, quiet: boolean, lastEntryId?: number): Promise<ConversationEntry[]> {
+  let hidden = EMPTY
+  if (!quiet) {
+    const page = await coreRpc.call('conversations.get', { conversationId: id, limit: ENTRY_LIMIT, view: 'compact' }, { signal })
+    if (!('entries' in page)) throw new Error('Expected a conversation timeline')
+    if (!page.entries.length || !page.entries.every(isQuiet)) return page.entries
+    // After a restart only entries may retain the quiet stamp. Keep the last ID for result validation.
+    if (page.lastEntryId !== lastEntryId || page.newerCursor) return EMPTY
+    hidden = page.entries
+  }
+  const detail = await coreRpc.call('conversations.get', { conversationId: id, view: 'dialogue', turns: 1 }, { signal })
   if (!('entries' in detail)) throw new Error('Expected a conversation timeline')
-  if (quiet && (detail.lastEntryId !== lastEntryId || detail.newerCursor)) return EMPTY
-  return detail.entries
+  if (detail.lastEntryId !== lastEntryId || detail.newerCursor || !detail.entries.length) return EMPTY
+  return hidden.length ? [...detail.entries, ...hidden] : detail.entries
 }
 
 export function useTaskPreviewTail(id: number | undefined, card?: ConversationSummary) {
@@ -32,8 +39,12 @@ export function useTaskPreviewTail(id: number | undefined, card?: ConversationSu
   const quiet = summary?.quiet === true
   const cached = useHelmxSelector((state) => id === undefined ? undefined : state.live.conversationDetails[id])
   const current = !quiet && cached && !isConversationTailTrimmed(cached) && cached.lastEntryId === summary?.lastEntryId && cached.completionSeq === summary?.completionSeq
-  const tail = useMemo(() => current ? cached.entries.slice(-ENTRY_LIMIT) : undefined, [current, cached])
-  const key = summary?.lastEntryId && !current ? `${id}:${summary.lastEntryId}:${summary.completionSeq}:${quiet}` : undefined
+  const tail = useMemo(() => {
+    if (!current) return
+    const entries = cached.entries.slice(-ENTRY_LIMIT)
+    return entries.length && entries.every(isQuiet) ? undefined : entries
+  }, [current, cached])
+  const key = summary?.lastEntryId && !tail ? `${id}:${summary.lastEntryId}:${summary.completionSeq}:${quiet}` : undefined
   const [snapshot, setSnapshot] = useState<{ key: string; entries: ConversationEntry[] }>()
   useEffect(() => {
     if (!store || !key || id === undefined) return

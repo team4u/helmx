@@ -74,7 +74,7 @@ export function canMarkResultRead(input: ResolveConversationStatusLightInput) {
 
 export function conversationSubtreeStatus(
   root: ConversationSummary, conversations: readonly ConversationSummary[], background?: ConversationBackgroundIndex,
-  attention?: ReadonlyMap<number, 'blocked' | 'failed'>,
+  attention?: ReadonlyMap<number, 'blocked' | 'failed'>, pending?: ReadonlyMap<number, readonly unknown[]>,
 ) {
   const byId = conversationIndex(conversations)
   const ids = conversationSubtreeIds(conversations, [root.id], true)
@@ -85,7 +85,7 @@ export function conversationSubtreeStatus(
     const member = id === root.id ? root : byId.get(id)!
     members.push(member)
     const request = attention?.get(id)
-    blocked ||= request === 'blocked'
+    blocked ||= request === 'blocked' || !!pending?.get(id)?.length
     failed ||= request === 'failed'
     const act = background?.get(id)
     if (act?.active) {

@@ -858,6 +858,29 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.deepEqual(result.page?.selection?.map(hit => [hit.root?.id, hit.root?.status, hit.descendantCount]), [[3, 'error', 0], [1, 'idle', 1]])
   })
 
+  it('protects the unread parent while a child approval is flushing before its tracker update', async t => {
+    const k = await useCoreRuntime(t)
+    const child = await k.conversations.createConversation({ title: 'review', parentConversationId: 1 })
+    await k.conversations.updateConversation(1, { unread: true })
+    const gate = deferred<void>()
+    const flush = k['store'].flushPublic.bind(k['store'])
+    const paused = vi.spyOn(k['store'], 'flushPublic').mockImplementationOnce(async () => { await gate.promise; await flush() })
+    const approval = k.asks.createAsk({ id: 'pending-review', conversationId: child.id, kind: 'approval', title: 'Confirm', inputSchema: { type: 'object' } })
+    try {
+      await waitFor(() => k.asks.pendingCount(child.id) === 1)
+      assert.equal(k.conversations.getConversation(child.id).pendingAskCount, 0)
+      await apiErr(k, 'PATCH', '/api/conversations/1', 409, 'conversation_result_not_ready', { unread: false })
+      assert.equal(k.conversations.getConversation(1).unread, true)
+    } finally {
+      paused.mockRestore()
+      gate.resolve()
+      await waitFor(() => k.conversations.getConversation(child.id).pendingAskCount === 1)
+      await k.asks.cancelAsk('pending-review')
+      await approval
+    }
+    await expectApi(k, 'PATCH', '/api/conversations/1', { unread: false })
+  })
+
   it('reclassifies cached roots when public workbench activity and tracking docs change', async (t) => {
     const k = await openTestRuntime(t, { buildProvider: createPluginBuildProvider(), prefix: 'helmx-overview-facts-' })
     const root = await k.conversations.createConversation({ title: 'tracked overview root' })

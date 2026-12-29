@@ -235,6 +235,9 @@ export const isNarrowViewportForSplit = (): boolean =>
 export const isInlineRightStageViewport = (): boolean =>
   typeof window !== 'undefined' && (typeof window.matchMedia === 'function' ? window.matchMedia(`(min-width: ${RIGHT_STAGE_INLINE_MIN_WIDTH}px)`).matches : typeof window.innerWidth === 'number' && window.innerWidth >= RIGHT_STAGE_INLINE_MIN_WIDTH)
 
+export const primaryPaneVisible = (rightOpen: boolean, maximized: boolean, inline = isInlineRightStageViewport()): boolean =>
+  !rightOpen || (inline && !maximized)
+
 export const shouldOpenCenterInRightSplit = (isSplit: boolean | undefined, rightTabCount: number): boolean =>
   isSplit === true || (rightTabCount === 0 && isInlineRightStageViewport())
 

@@ -6,9 +6,17 @@ import { canMarkResultRead, conversationSubtreeStatus } from '../shell/backgroun
 import { isPageActive } from './browser-notification.js'
 import { activeRightStageFrame } from './right-stage-model.js'
 import { errorText } from './error-text.js'
-import type { HelmxExternalStore } from './helmx-store.js'
+import type { HelmxExternalStore, HelmxZustandState } from './helmx-store.js'
+import { collectViewedConversationIds } from '../shell/attention-model.js'
+import { useRightMaximized } from './store-context.js'
+import { useMinWidthMediaQuery } from './use-media-query.js'
 import { ensureConversationArtifacts } from './sync-watermarks.js'
-import { modalConversationId, type ActiveModal, type ResolvedTarget, type RightStageState } from './types.js'
+import { primaryPaneVisible, RIGHT_STAGE_INLINE_MIN_WIDTH, type ActiveModal, type ResolvedTarget, type RightStageState } from './types.js'
+
+function resultReady(state: HelmxZustandState, summary?: ConversationSummary) {
+  return !!summary?.unread && summary.status === 'done' && canMarkResultRead(conversationSubtreeStatus(summary,
+    state.live.conversations, state.conversationBackground.snapshot.byConversation, state.workspaceTabs.trackedAttention, state.pendingAsksByConv))
+}
 
 export interface UseUnreadSyncOptions {
   store: HelmxExternalStore
@@ -32,22 +40,18 @@ export function useUnreadSync({
   const unreadClearInFlight = useRef(new Set<number>())
   const unreadClearedSeq = useRef(new Map<number, number>())
 
+  const primaryVisible = primaryPaneVisible(rightOpen, useRightMaximized(), useMinWidthMediaQuery(RIGHT_STAGE_INLINE_MIN_WIDTH))
+  const becameReady = useRef(new Set<number>())
   const visibleConversationIds = useCallback((): number[] => {
-    const ids = new Set<number>()
-    const primary = store.getPrimaryTarget()
-    if (primary.kind === 'conversation') ids.add(primary.conversationId)
-    if (store.getRightOpen()) {
-      const activeRight = activeRightStageFrame(store.getRightStage())
-      if (activeRight?.kind === 'conversation') ids.add(activeRight.conversationId)
-    }
-    const modalConvId = modalConversationId(store.getActiveModal())
-    if (modalConvId !== undefined) ids.add(modalConvId)
-    return [...ids]
+    const nav = store.getNavSlice()
+    return [...collectViewedConversationIds({ primaryTarget: primaryPaneVisible(nav.rightOpen, nav.rightMaximized) ? nav.primaryTarget : null,
+      rightTarget: nav.rightTarget, activeModal: nav.activeModal })]
   }, [store])
 
   const resetUnreadSync = useCallback(() => {
     unreadClearInFlight.current.clear()
     unreadClearedSeq.current.clear()
+    becameReady.current.clear()
   }, [])
 
   const clearVisibleConversationUnread = useCallback(
@@ -59,20 +63,19 @@ export function useUnreadSync({
         if (clearedSeq !== undefined && summary.stateChangeSeq > clearedSeq) unreadClearedSeq.current.delete(id)
         return
       }
-      const state = store.getState()
-      if (summary.status !== 'done') return
-      const tree = conversationSubtreeStatus(summary, state.live.conversations, state.conversationBackground.snapshot.byConversation, state.workspaceTabs.trackedAttention)
-      if (!canMarkResultRead(tree)) return
+      if (!resultReady(store.getState(), summary)) return
       if (!store.getAuthenticated() || !isPageActive() || unreadClearInFlight.current.has(id)) return
       if (clearedSeq !== undefined && summary.stateChangeSeq <= clearedSeq) return
       const epoch = store.requests.sessionEpoch
       const requestedSeq = summary.stateChangeSeq
+      becameReady.current.delete(id)
       unreadClearInFlight.current.add(id)
       void conversationsApi
         .patch(id, { unread: false, expectedStateSeq: requestedSeq })
         .then((updated) => {
           if (epoch !== store.requests.sessionEpoch) return
           unreadClearInFlight.current.delete(id)
+          becameReady.current.delete(id)
           const ackSeq = Math.max(
             requestedSeq,
             typeof updated?.stateChangeSeq === 'number' && updated.unread === false ? updated.stateChangeSeq : requestedSeq,
@@ -97,7 +100,7 @@ export function useUnreadSync({
           // A new execution may have started between the visible frame and the write.
           if (err instanceof CoreRpcError && (err.code === 'conversation_result_not_ready' || err.code === 'state_seq_conflict')) {
             const latest = store.getConversationSummary(id)
-            if (latest && latest.stateChangeSeq > requestedSeq && visibleConversationIds().includes(id)) clearUnread(id, latest)
+            if (latest && (becameReady.current.delete(id) || latest.stateChangeSeq > requestedSeq) && visibleConversationIds().includes(id)) clearUnread(id, latest)
             return
           }
           store.pushNotice({
@@ -125,7 +128,14 @@ export function useUnreadSync({
         ensureConversationArtifacts(store, right.conversationId)
       }
     }
-  }, [authenticated, primaryTarget, rightOpen, rightStage, activeModal, store, visibleConversationIds, clearVisibleConversationUnread])
+    // Child runs, pending asks and plugin projections can settle without a root upsert.
+    const subscriptions = visible.map(id => store.zustand.subscribe(s => resultReady(s, s.summaryById.get(id)), ready => {
+      if (!ready || !visibleConversationIds().includes(id)) return
+      if (unreadClearInFlight.current.has(id)) becameReady.current.add(id)
+      else clearVisibleConversationUnread(id)
+    }))
+    return () => { for (const unsubscribe of subscriptions) unsubscribe() }
+  }, [authenticated, primaryTarget, primaryVisible, rightOpen, rightStage, activeModal, store, visibleConversationIds, clearVisibleConversationUnread])
 
   useEffect(() => {
     if (!authenticated || typeof document === 'undefined' || typeof window === 'undefined') return

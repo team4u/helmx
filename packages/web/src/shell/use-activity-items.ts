@@ -8,6 +8,13 @@ import { executeMarkAllDoneActivityRead, executeOmniboxDismissAction, readActivi
 import { buildGlobalActivityScopeItems } from './activity-model.js'
 import { resolveOmniboxItemDismissAction } from '../omnibox/item-helpers.js'
 
+// A new result or error can replace the dismissed one without an intervening idle frame.
+function dismissKey(item: OmniboxItem) {
+  const activity = item.activity
+  return JSON.stringify([item.id, activity?.statusTone, activity?.erroredConversationIds, activity?.unreadConversationId,
+    item.conv?.stateChangeSeq, activity?.updatedAt])
+}
+
 export function useActivityItems(globalActivity: GlobalActivitySummary, showFeedback: ActivityDismissDeps['pushNotice']) {
   const store = useHelmxExternalStore()
   const workspaceTabs = useWorkspaceTabs()
@@ -19,14 +26,14 @@ export function useActivityItems(globalActivity: GlobalActivitySummary, showFeed
   useEffect(() => {
     setOptimisticallyDismissedIds((prev) => {
       if (prev.size === 0) return prev
-      const liveIds = new Set(rawActivityItems.filter(item => resolveOmniboxItemDismissAction(item)).map(item => item.id))
+      const liveIds = new Set(rawActivityItems.map(dismissKey))
       const next = new Set([...prev].filter((id) => liveIds.has(id)))
       return next.size === prev.size ? prev : next
     })
   }, [rawActivityItems])
 
   const activityItems = useMemo(
-    () => (optimisticallyDismissedIds.size === 0 ? rawActivityItems : rawActivityItems.filter(i => !optimisticallyDismissedIds.has(i.id) || !resolveOmniboxItemDismissAction(i))),
+    () => (optimisticallyDismissedIds.size === 0 ? rawActivityItems : rawActivityItems.filter(i => !optimisticallyDismissedIds.has(dismissKey(i)))),
     [rawActivityItems, optimisticallyDismissedIds],
   )
   const mutateDismissed = (ids: ReadonlyArray<string>, add: boolean) => {
@@ -39,13 +46,14 @@ export function useActivityItems(globalActivity: GlobalActivitySummary, showFeed
 
   const dismissItemIndicatorFromOmnibox = useCallback(async (item: OmniboxItem): Promise<void> => {
     const action = resolveOmniboxItemDismissAction(item)
-    if (!action || dismissInFlightRef.current.has(item.id)) return
-    dismissInFlightRef.current.add(item.id)
-    if (item.activity !== undefined) mutateDismissed([item.id], true)
+    const key = dismissKey(item)
+    if (!action || dismissInFlightRef.current.has(key)) return
+    dismissInFlightRef.current.add(key)
+    if (item.activity !== undefined) mutateDismissed([key], true)
     try {
       const ok = await executeOmniboxDismissAction(action, { getConversation: id => readActivityConversation(store, id), invokePluginAction: actions.invokePluginAction, pushNotice: showFeedback, t })
-      if (!ok && item.activity !== undefined) mutateDismissed([item.id], false)
-    } finally { dismissInFlightRef.current.delete(item.id) }
+      if (!ok && item.activity !== undefined) mutateDismissed([key], false)
+    } finally { dismissInFlightRef.current.delete(key) }
   }, [store, actions.invokePluginAction, showFeedback, t])
 
   const markAllDoneActivityReadFromOmnibox = useCallback(async (): Promise<void> => {
@@ -53,10 +61,13 @@ export function useActivityItems(globalActivity: GlobalActivitySummary, showFeed
     const batchKey = '__batch:mark-all-done-read__'
     if (!doneItems.length || dismissInFlightRef.current.has(batchKey)) return
     dismissInFlightRef.current.add(batchKey)
-    mutateDismissed(doneItems.map((i) => i.id), true)
+    mutateDismissed(doneItems.map(dismissKey), true)
     try {
       const failedIds = await executeMarkAllDoneActivityRead(activityItems, { getConversation: id => readActivityConversation(store, id), invokePluginAction: actions.invokePluginAction, pushNotice: showFeedback, t })
-      if (failedIds.length > 0) mutateDismissed(failedIds, false)
+      if (failedIds.length > 0) {
+        const failed = new Set(failedIds)
+        mutateDismissed(doneItems.filter(i => failed.has(i.id)).map(dismissKey), false)
+      }
     } finally { dismissInFlightRef.current.delete(batchKey) }
   }, [activityItems, store, actions.invokePluginAction, showFeedback, t])
 

@@ -96,7 +96,7 @@ export function RelatedConversations({ items, relations, actions, include, sourc
     <ConversationList key={scopeKey} sections={sections} toggleGroup={toggle} anchorKey={scopeKey ?? String(currentId)}
       viewed={sources.viewed} scopeKey={scopeKey} onTarget={req => open(req.conversationId, req.highlightEntryId)}
       onSplit={id => { actions.onLeave(); host.openConversationInSplit(id) }}
-      embedded={{ ...expandedCards, resolvedTracking: resolved, viewerId: sources.scope?.id, receipt: id => {
+      embedded={{ ...expandedCards, resolvedTracking: resolved, viewerId: sources.scope?.id, directories: sources.directories, receipt: id => {
         const card = details.get(id)
         return !card?.visible && card?.resultShown ? card.root.completionSeq : undefined
       }, preview: actions.onPreview, previewLabel: copy.preview, leave: actions.onLeave, focusedRequest: actions.pinned,

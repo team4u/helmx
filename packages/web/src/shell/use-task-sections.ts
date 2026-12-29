@@ -11,6 +11,7 @@ import {
 import { useRetainedConversationSummaries } from '../lib/store/use-retained-conversation-summaries.js'
 import type { OmniboxItem } from '../omnibox/types.js'
 import type { GlobalActivityGroup } from './activity-model.js'
+import { useReadingTargets, useViewedConversations } from './use-attention-indicator.js'
 import { useStandbyTabLabels } from './use-standby-tab-labels.js'
 import { resolveConversationTabStatus, resolveWorkspaceTabTarget, type WorkspaceTabsControllerState } from './workspace-tabs-model.js'
 
@@ -91,6 +92,8 @@ export function useTaskSections(
   const workspace = useWorkspaceTabs()
   const rightStage = useRightStage()
   const primary = usePrimaryTarget()
+  const reading = useReadingTargets()
+  const viewed = useViewedConversations(reading)
   const displayTab = useStandbyTabLabels(workspace, scope === 'open')
   const displayRightTab = useStandbyTabLabels(rightStage, scope === 'open')
   const ids = useMemo(() => {
@@ -115,12 +118,12 @@ export function useTaskSections(
       const summary = target?.kind === 'conversation' ? byId.get(target.conversationId) : undefined
       if (!summary) return displayTab(tab)
       const label = summary.title.trim() || t('conv.labelWithId', { id: summary.id })
-      const { statusTone, statusLabel } = resolveConversationTabStatus(summary, tab.key === workspace.strip.activeKey,
+      const { statusTone, statusLabel } = resolveConversationTabStatus(summary, viewed.has(summary.id),
         snapshot.byConversation, conversations, t, workspace.trackedAttention)
       return { ...tab, label, title: label, statusTone, statusLabel }
     })
     const rightItems = buildRightStageTabStripItems({
-      rightStage: { ...rightStage, activeKey: '' }, conversations, groupedUi, locale, t, dynamicMetaByKey,
+      rightStage: reading.rightStage ?? { ...rightStage, activeKey: '' }, conversations, groupedUi, locale, t, dynamicMetaByKey,
       dirtyTabKeys: new Set([...dynamicMetaByKey].filter(([, meta]) => meta.dirty).map(([key]) => key)),
       background: snapshot.byConversation, trackedAttention: workspace.trackedAttention,
       primaryConversationId: primary.kind === 'conversation' ? primary.conversationId : undefined,
@@ -128,5 +131,5 @@ export function useTaskSections(
     return buildOpenSections(workspace, groups, rightStage, rightItems.map(displayRightTab), groupedUi.screens, {
       open: t('shell.tabs.openTabs'), right: t('common.workbench'),
     }, tabs)
-  }, [scope, activityItems, activityGroups, workspace, groups, rightStage, displayTab, displayRightTab, primary, retained, live, snapshot, dynamicMetaByKey, groupedUi, locale, t])
+  }, [scope, activityItems, activityGroups, workspace, groups, rightStage, displayTab, displayRightTab, primary, viewed, reading, retained, live, snapshot, dynamicMetaByKey, groupedUi, locale, t])
 }

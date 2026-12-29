@@ -447,7 +447,8 @@ export function assembleRuntimeServices(
           directories: [...conversationTreeDirectories(plugins, 'en', redact).directories.values()],
           byId: { has: key => !!store.getConv(key), get: key => store.getConv(key) && read(key) },
         })
-        if (conversationActivityBucket(facts, hasUnreadConversationResult(root), attention.has(id)) !== 'unread_done') {
+        // The ask index is updated before the public flush advances the summary tracker.
+        if (ids.some(member => asks.pendingCount(member) > 0) || conversationActivityBucket(facts, hasUnreadConversationResult(root), attention.has(id)) !== 'unread_done') {
           throw new HelmxError('conversation_result_not_ready', 'Only a completed conversation result can be marked read', 409, { conversationId: id })
         }
       },

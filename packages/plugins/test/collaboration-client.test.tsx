@@ -354,7 +354,7 @@ test('running work wins over unread results while an idle execution holds its pl
   const peer = { ...worker, status: 'done' as const, unread: true, completionSeq: 5 }
   const unread = item('Unread', { phase: 'completed', completionSeq: 5 })
   for (const running of [true, false]) {
-    const run = item('Swarm', { runIds: ['group'], ...(running && { hasRunningExecution: true as const }) })
+    const run = item('Swarm', { phase: 'review', runIds: ['group'], ...(running && { hasRunningExecution: true as const }) })
     const h = fixture([unread, run], { peer })
     await dom.withMountedRoot(h.view(), async () => {
       assert.equal(h.row(running ? 'Swarm' : 'Unread').getAttribute('data-signal'), running ? 'working' : 'done')

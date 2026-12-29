@@ -56,6 +56,26 @@ test('a quiet review longer than the compact window still locates the public res
   } finally { call.mockRestore(); store.dispose() }
 })
 
+test('after restart a compact window of quiet entries still resolves the previous public result', async () => {
+  const { coreRpc } = await import('../src/lib/api.js')
+  const { resultPreview } = await import('../src/assistant/result-preview.js')
+  const conversation = makeConversation(1, { lastEntryId: 53, status: 'done', unread: true })
+  const hidden = makeConversationDetail({ ...conversation, entries: Array.from({ length: 8 }, (_, i) => ({ ...makeAssistantEntry('Private', { id: 46 + i }), quiet: true as const })) })
+  const reply = makeConversationDetail({ ...conversation, entries: [makeAssistantEntry('Public', { id: 5 })] })
+  const call = vi.spyOn(coreRpc, 'call').mockResolvedValueOnce(hidden).mockResolvedValueOnce(reply)
+  const store = makeTestStore({ conversations: [conversation], conversationDetails: { 1: hidden } })
+  function Preview() {
+    const result = resultPreview({ source: conversation }, useTaskPreviewTail(1))
+    return <span>{result?.entryId} {result?.text}</span>
+  }
+  try {
+    await withStoreRoot(store, <Preview />, async ({ container }) => {
+      assert.deepEqual(call.mock.calls[1]?.[1], { conversationId: 1, view: 'dialogue', turns: 1 })
+      assert.equal(container.textContent, '5 Public')
+    })
+  } finally { call.mockRestore(); store.dispose() }
+})
+
 test('compact replies stay local and a failed refresh clears stale entries', async () => {
   const { coreRpc } = await import('../src/lib/api.js')
   const conversation = makeConversation(1, { lastEntryId: 5, status: 'done' })

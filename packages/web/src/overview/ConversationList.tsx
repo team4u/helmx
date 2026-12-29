@@ -57,6 +57,7 @@ type ListRequest = { ask: AskSpec; context?: string; isCurrent?: () => boolean }
 interface EmbeddedList {
   resolvedTracking?: ResolvedConversationTracking
   viewerId?: number
+  directories: readonly ConversationDirectory[]
   receipt: (id: number) => number | undefined
   preview: (id: number) => void
   previewLabel: string
@@ -469,7 +470,7 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
   const sectionIdPrefix = useId()
   const store = useHelmxExternalStore()
   const { pushNotice } = useStoreActions()
-  const checkScope = useConversationScopeCheck(scopeKey)
+  const checkScope = useConversationScopeCheck(scopeKey, embedded?.directories)
   // Embedded work can expose a receipt outside the viewer's group. Only that receipt is exempt.
   const scopeForRead = useCallback((id: number) => embedded?.receipt(id) === undefined ? scopeKey : undefined, [embedded, scopeKey])
   const checkTargets = useCallback<NonNullable<ReturnType<typeof useConversationScopeCheck>>>((ids, knownRootId, path) => {

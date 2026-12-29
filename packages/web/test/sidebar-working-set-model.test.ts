@@ -113,6 +113,11 @@ test('scoped blockers outrank running and completed trees in overview and sideba
     ['Needs attention', 5], ['Running', 1], ['Completed', 1], ['Idle', 3],
   ])
   const { attention } = projectConversationTracking({ docs: [doc], directories: [] })
+  const scope = { pluginId: 'projects', id: 'archived' }
+  const work = { workId: 'queued', title: 'Review', sourceConversationId: 5, targetConversationId: 9, phase: 'review', updatedAt: 1, requiresUser: true, scope }
+  const archived = projectConversationTracking({ docs: [{ byConversation: {}, work: [work] }], byId: new Map(conversations.map(c => [c.id, c])),
+    directories: [{ pluginId: scope.pluginId, byConversation: new Map([[9, { id: scope.id, archived: true }]]) }] })
+  assert.equal(archived.attention.has(9), true)
   const background = new Map([[7, { active: true, summary: 'Compacting' }]])
   const base = liveCards(conversations, { background })
   const cards = liveCards(conversations, { attention, background })

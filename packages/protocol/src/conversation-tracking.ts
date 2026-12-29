@@ -77,7 +77,8 @@ export function* openConversationWork(doc: Record<string, unknown>, directories:
     if (!scope) return !c.hasGroupMembership && !directories.some(directory => directory.byConversation.has(c.id))
     return directories.some(directory => {
       const group = directory.byConversation.get(c.id)
-      return directory.pluginId === scope.pluginId && group?.id === scope.id && !group.archived
+      // Archiving a project retains membership and does not settle outstanding work.
+      return directory.pluginId === scope.pluginId && group?.id === scope.id
     })
   }
   for (const work of doc.work) {

@@ -21,7 +21,7 @@ export function useConversationActivity(conversationId?: number) {
   const directoryIssue = useMemo(() => catalogIssue ?? (membership.error ? { status: 'error' as const, retry: membership.retry }
     : membership.pending ? { status: 'loading' as const } : undefined), [catalogIssue, membership.error, membership.pending, membership.retry])
   const { background, pendingBadgeDocs } = useActivityBackground()
-  const viewed = useViewedConversations(useReadingTargets(true))
+  const viewed = useViewedConversations(useReadingTargets())
   const project = useMemo(() => rootId === undefined ? undefined : projectOf(directories, rootId), [directories, rootId])
   const scope = useMemo(() => conversationId === undefined || rootId === undefined ? undefined : { id: conversationId, rootId, project, conversation },
     [conversationId, rootId, project, conversation])

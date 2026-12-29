@@ -6,7 +6,7 @@ import { createPortal } from 'react-dom'
 import { afterEach, test, vi } from 'vitest'
 import { ARCHIVED_TAG, CONVERSATION_THREADS_SLOT, OVERVIEW_CARD_META_SLOT, type ConversationThreadsSlotProps } from '@helmx/protocol/browser'
 import { actClick, actKey, actType, buttonByText, ensureHappyDom, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
-import { deferred, makeAsk, makeAssistantEntry, makeEntry, makeConversation, makeConversationDetail, makePlugin, makeTestStore, makeUserEntry } from './helpers/fixtures.js'
+import { deferred, makeAsk, makeAssistantEntry, makeEntry, makeConversation, makeConversationDetail, makePlugin, makeTestStore, makeUserEntry, stubStoreActions } from './helpers/fixtures.js'
 import { waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { withFetchJson } from './helpers/fetch-stub.js'
 import { withOverviewStoreRoot } from './helpers/overview-harness.js'
@@ -28,14 +28,15 @@ const directory = {
   revision: 1, groups: [{ id: 'one', label: 'Alpine' }, { id: 'two', label: 'Canyon' }],
   byConversation: { 1: 'one', 3: 'one', 4: 'two' },
 }
-function setup() {
+function setup(point = false) {
   seedPluginClientModule(pluginId, 'follow.tsx', { Badge: () => null })
   const done = makeConversation(3, { title: 'Audit', status: 'done', unread: true, lastEntryId: 32, stateChangeSeq: 14 })
   const child = makeConversation(2, { parentConversationId: 1, ownedBy: 'helmx', title: 'Review', status: 'blocked', pendingAskCount: 2 })
   return makeTestStore({
     locale: 'zh-CN', profiles: [{ id: 'assistant', name: '个人助手' }, { id: 'coder', name: '编码' }], plugins: [makePlugin({ id: pluginId, clientHashes: { 'follow.tsx': 'seeded' } })],
     uiContributions: [
-      { pluginId, surface: 'sidebar.item', spec: { id: 'teams', label: 'Teams', target: 'screen:team/list', conversationGroups: { doc: 'groups', label: 'Team', groupParam: 'team' } } },
+      { pluginId, surface: 'sidebar.item', spec: { id: 'teams', label: 'Teams', target: 'screen:team/list', conversationGroups: { doc: 'groups', label: 'Team', groupParam: 'team',
+        ...(point && { membershipDoc: 'membership', membershipField: 'teamId' }) } } },
       { pluginId, surface: 'plugin.slot', spec: { id: 'follow', target: OVERVIEW_CARD_META_SLOT, trackingDoc: 'follow', client: { module: 'follow.tsx', export: 'Badge' } } },
     ],
     pluginDocs: {
@@ -961,7 +962,7 @@ test('overview and related agree on the unread status of a collapsed workbench t
     conversations: [makeConversation(2, { status: 'done', unread: true })] })
   await withOverviewStoreRoot(store, <><ConversationOverview /><ChangesButton /></>, async ({ host }) => {
     await actClick(mustQuery(host, '.conversation-changes-trigger'))
-    assert.ok(!document.querySelector('.overview-mark-all-read-btn,.overview-unread-mark-btn'))
+    for (const root of [host, mustQuery(document, '[role="dialog"]')]) assert.ok(root.querySelector('.overview-mark-all-read-btn,.overview-unread-mark-btn'))
     assert.ok(!store.getNavSlice().rightOpen)
   }, { tooltip: true })
 })
@@ -1012,12 +1013,18 @@ test('a cited result never borrows a previous assistant reply from the same tail
   })
 })
 
-test('queued project receipts stop if the viewer leaves the project while earlier requests are in flight', async () => {
-  const store = setup()
+test.each(['session', 'directory'])('queued %s project receipts stop if the viewer leaves while earlier requests are in flight', async mode => {
+  const store = setup(mode === 'session')
   const done = Array.from({ length: 7 }, (_, i) => makeConversation(i + 2, { status: 'done', unread: true, stateChangeSeq: 11 }))
   const group = { ...directory, byConversation: Object.fromEntries([1, ...done.map(c => c.id)].map(id => [id, 'one'])) }
+  let moved = false
+  const doc = () => mode === 'session' ? { groups: group.groups, membership: 'session', revision: moved ? 2 : 1 }
+    : moved ? { ...group, byConversation: { ...group.byConversation, 1: 'two' } } : group
+  stubStoreActions(store, { readGroupMemberships: async ({ conversationIds }) => ({ items: conversationIds.map(conversationId => ({
+    conversationId, status: 'known', groupId: moved && conversationId === 1 ? 'two' : 'one',
+  })) }) })
   store.updateLive(s => ({ ...s, conversations: [makeConversation(1, { profileId: 'coder' }), ...done], pendingAsks: [],
-    pluginDocs: { 'team/groups': group, 'team/follow': { byConversation: {} } } }))
+    pluginDocs: { 'team/groups': doc(), 'team/follow': { byConversation: {} } } }))
   const release = deferred<void>()
   const patch = vi.spyOn(conversationsApi, 'patch').mockImplementation(async id => {
     await release.promise
@@ -1029,8 +1036,9 @@ test('queued project receipts stop if the viewer leaves the project while earlie
     await actClick(buttonByText(dialog, /整个项目/))
     await actClick(buttonByText(dialog, /全部标已读/))
     assert.equal(patch.mock.calls.length, 6)
+    moved = true
     act(() => store.updateLive(s => ({ ...s, pluginDocs: { ...s.pluginDocs,
-      'team/groups': { ...group, byConversation: { ...group.byConversation, 1: 'two' } },
+      'team/groups': doc(),
     } })))
     await act(async () => release.resolve())
     assert.equal(patch.mock.calls.length, 6)

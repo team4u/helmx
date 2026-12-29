@@ -113,7 +113,7 @@ function OverviewContent({ isSplit, active, title, fixedScope, params: overviewP
   const { openTarget, openRightConversation, setScreenParams } = useStoreActions()
   const previewConversation = useConversationPreview()
   const { background } = useActivityBackground()
-  const viewedConversationIds = useViewedConversations(useReadingTargets(true))
+  const viewedConversationIds = useViewedConversations(useReadingTargets())
   const byId = useHelmxSelector(state => state.summaryById)
   const plugins = usePlugins()
   const groupedUi = useGroupedUi()
