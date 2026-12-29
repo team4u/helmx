@@ -17,7 +17,7 @@ import {
   type BuildPluginClientBundleDirResult,
   type PrebuiltClientManifest,
 } from '@helmx/protocol'
-import { useTempDir } from '@helmx/test-kit/node'
+import { useTempDir, waitFor } from '@helmx/test-kit/node'
 import { pruneDist } from '../../../scripts/lib/prune-dist.mjs'
 
 const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -134,6 +134,31 @@ const copyOpts = (
 })
 
 describe('copy-plugin-clients incremental fingerprint caching', () => {
+  test('concurrent worktrees share alpha while distinct beta fingerprints build independently', async t => {
+    const { copyAndPrebuildPluginClients } = await copyClientsModPromise
+    const root = useTempDir(t, 'helmx-plugin-flights-')
+    const casRoot = path.join(root, 'cas')
+    const a = createPluginsFixture(path.join(root, 'a'), { withChunkInAlpha: true })
+    const b = createPluginsFixture(path.join(root, 'b'), { withChunkInAlpha: true })
+    b.pluginsModule.setBetaExport('BetaViewAlt')
+    const calls: string[] = []
+    const build = async (opts: BuildPluginClientBundleDirOptions) => {
+      calls.push(opts.pluginId)
+      if (opts.pluginId === 'builtin:alpha') {
+        await waitFor(() => calls.filter(id => id === 'builtin:beta').length >= 2)
+      }
+      return fakeBuildBundle(opts)
+    }
+    const run = (fixture: typeof a, force = false) =>
+      copyAndPrebuildPluginClients(copyOpts(fixture, build, { casRoot, force }))
+    const results = await Promise.all([run(a), run(b)])
+    assert.deepEqual(calls.sort(), ['builtin:alpha', 'builtin:beta', 'builtin:beta'])
+    assert.deepEqual(results.flatMap(r => r.cached), ['alpha'])
+    assert.deepEqual(results.flatMap(r => r.rebuilt).sort(), ['alpha', 'beta', 'beta'])
+    for (const fixture of [a, b]) assert.deepEqual((await run(fixture)).cached, ['alpha', 'beta'])
+    assert.deepEqual((await run(b, true)).rebuilt, ['alpha', 'beta'])
+  })
+
   test('flat client entry and adjacent CSS are staged, compiled, cached, and pruned', async t => {
     const { copyAndPrebuildPluginClients } = await copyClientsModPromise
     const fixture = createPluginsFixture(useTempDir(t, 'helmx-copy-clients-flat-'))
@@ -332,6 +357,39 @@ describe('copy-plugin-clients incremental fingerprint caching', () => {
 })
 
 describe('pruneDist & build-web incremental caching', () => {
+  test('concurrent web builds restore verified outputs, retry failed builds and bypass waiting on CI or disabled CAS', async t => {
+    const { runWebBuild } = await buildWebModPromise
+    const root = useTempDir(t, 'helmx-web-flights-')
+    const calls: string[] = []
+    const run = (name: string, env: NodeJS.ProcessEnv = {}, force = false) => {
+      const repoRoot = path.join(root, name)
+      const pkgRoot = path.join(repoRoot, 'packages/web')
+      writeFixtureFile(pkgRoot, 'src/main.ts', 'export const app = 1')
+      return runWebBuild({
+        repoRoot, pkgRoot, quiet: true, force, env: { HELMX_SHARED_CAS_DIR: path.join(root, 'shared'), ...env },
+        runVite: async () => {
+          calls.push(name)
+          writeFixtureFile(pkgRoot, 'dist/index.html', '<script src="/main.js"></script>')
+          if (name !== 'broken') writeFixtureFile(pkgRoot, 'dist/main.js', name)
+        },
+      })
+    }
+    const [a, b] = await Promise.all([run('a'), run('b')])
+    assert.deepEqual([a.status, b.status, calls], ['built', 'cached', ['a']])
+    assert.equal(readFileSync(path.join(root, 'b/packages/web/dist/main.js'), 'utf8'), 'a')
+    assert.equal((await run('b', {}, true)).status, 'built')
+
+    const retryEnv = { VITE_TARGET: 'retry' }
+    const [, retried] = await Promise.all([
+      assert.rejects(run('broken', retryEnv), /incomplete dist output/), run('retry', retryEnv),
+    ])
+    assert.equal(retried.status, 'built')
+    for (const env of [{ CI: 'true', VITE_TARGET: 'ci' }, { HELMX_SHARED_CAS: '0' }]) {
+      const builds = await Promise.all([run('c', env), run('d', env)])
+      assert.deepEqual(builds.map(r => r.status), ['built', 'built'])
+    }
+  })
+
   test('pruneDist preserves live dist-client, prunes ghosts, excludes dist-client from keptJsCount, and wipes on HELMX_CLEAN_DIST=1', (t) => {
     const dir = useTempDir(t, 'helmx-prune-dist-client-')
     const buildInfo = path.join(dir, 'cache/plugins.tsbuildinfo')

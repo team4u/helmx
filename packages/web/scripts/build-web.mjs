@@ -28,6 +28,7 @@ import {
   saveDirectoryToCas,
   saveFileToCas,
 } from '../../../scripts/lib/shared-cas.mjs';
+import { withFlight } from '../../../scripts/lib/singleflight.mjs';
 
 const SCHEMA_VERSION = 2;
 /** Dependency, VCS and nested dist directories are never web build inputs or outputs (pruned at every depth). */
@@ -192,7 +193,7 @@ function writeCacheRecordAtomic(cacheFile, record) {
  * artifact in local + cross-worktree CAS. Preserves the exact `globalThis.__helmx_shared_react`
  * singleton and `import('lucide-react')` lazy browser semantics.
  */
-async function ensurePrebuiltLucideVendor({ pkgRoot, repoRoot, casRoot }) {
+async function ensurePrebuiltLucideVendor({ pkgRoot, repoRoot, casRoot, flightRoot, force, signal }) {
   let lucideVersion = 'unknown';
   let esbuildMod;
   try {
@@ -216,61 +217,48 @@ async function ensurePrebuiltLucideVendor({ pkgRoot, repoRoot, casRoot }) {
   const fileName = `vendor-lucide-${vendorKey}.js`;
   const localCacheFile = join(repoRoot, 'node_modules', '.cache', 'helmx-build', fileName);
 
-  if (!isRegularFile(localCacheFile)) {
-    const restored = restoreFileFromCas({
-      casRoot,
-      namespace: 'web-lucide-vendor',
-      key: vendorKey,
-      destFile: localCacheFile,
-    });
-    if (!restored) {
-      const built = await esbuildMod.build({
-        stdin: {
-          contents: "export * from 'lucide-react';",
-          resolveDir: pkgRoot,
-          loader: 'js',
-        },
-        bundle: true,
-        minify: true,
-        format: 'esm',
-        platform: 'browser',
-        mainFields: ['module', 'browser', 'main'],
-        target: 'es2023',
-        write: false,
-        plugins: [
-          {
-            name: 'helmx-shared-react-shim',
-            setup(b) {
-              b.onResolve({ filter: /^react$/ }, () => ({ path: 'react', namespace: 'helmx-shared-react' }));
-              b.onLoad({ filter: /.*/, namespace: 'helmx-shared-react' }, () => ({
-                contents: 'module.exports = globalThis.__helmx_shared_react;',
-                loader: 'js',
-              }));
-            },
-          },
-        ],
-      });
-      const out = built.outputFiles?.[0];
-      if (!out) return null;
-      mkdirSync(dirname(localCacheFile), { recursive: true });
-      const tmp = `${localCacheFile}.${process.pid}.${Date.now()}.tmp`;
-      writeFileSync(tmp, out.contents);
-      renameSync(tmp, localCacheFile);
-      saveFileToCas({
-        casRoot,
-        namespace: 'web-lucide-vendor',
-        key: vendorKey,
-        srcFile: localCacheFile,
-        maxEntries: 4,
-      });
-    }
-  }
+  const vendor = { fileName, url: `/assets/${fileName}`, localCacheFile };
+  const cas = { casRoot, namespace: 'web-lucide-vendor', key: vendorKey };
+  const restore = () => isRegularFile(localCacheFile) || restoreFileFromCas({ ...cas, destFile: localCacheFile });
+  if (!force && restore()) return vendor;
 
-  return {
-    fileName,
-    url: `/assets/${fileName}`,
-    localCacheFile,
-  };
+  return withFlight({ casRoot: flightRoot, key: `${cas.namespace}:${cas.key}`, signal }, async () => {
+    if (flightRoot && restore()) return vendor;
+    const built = await esbuildMod.build({
+      stdin: {
+        contents: "export * from 'lucide-react';",
+        resolveDir: pkgRoot,
+        loader: 'js',
+      },
+      bundle: true,
+      minify: true,
+      format: 'esm',
+      platform: 'browser',
+      mainFields: ['module', 'browser', 'main'],
+      target: 'es2023',
+      write: false,
+      plugins: [
+        {
+          name: 'helmx-shared-react-shim',
+          setup(b) {
+            b.onResolve({ filter: /^react$/ }, () => ({ path: 'react', namespace: 'helmx-shared-react' }));
+            b.onLoad({ filter: /.*/, namespace: 'helmx-shared-react' }, () => ({
+              contents: 'module.exports = globalThis.__helmx_shared_react;',
+              loader: 'js',
+            }));
+          },
+        },
+      ],
+    });
+    const out = built.outputFiles?.[0];
+    if (!out) return null;
+    mkdirSync(dirname(localCacheFile), { recursive: true });
+    const tmp = `${localCacheFile}.${process.pid}.${Date.now()}.tmp`;
+    writeFileSync(tmp, out.contents);
+    renameSync(tmp, localCacheFile);
+    saveFileToCas({ ...cas, srcFile: localCacheFile, maxEntries: 4 });
+    return vendor;
+  });
 }
 
 /**
@@ -288,11 +276,15 @@ export async function runWebBuild(options = {}) {
   const argv = options.argv ?? [];
   const force = options.force === true || argv.includes('--force') || argv.includes('-f') || env.HELMX_CLEAN_DIST === '1';
   const quiet = options.quiet === true;
-  const casRoot = options.casRoot !== undefined ? options.casRoot : resolveSharedCasRoot(repoRoot, env);
+  const casRoot = options.casRoot !== undefined && env.HELMX_SHARED_CAS !== '0'
+    ? options.casRoot
+    : resolveSharedCasRoot(repoRoot, env);
 
   const fingerprint = computeWebBuildFingerprint({ pkgRoot, repoRoot, env });
+  const cas = { casRoot, namespace: 'web-dist', key: fingerprint };
+  const flightRoot = force || env.CI === 'true' || env.CI === '1' ? null : casRoot;
 
-  if (!force) {
+  function restore() {
     const cached = readCacheRecord(cacheFile);
     if (cached && cached.fingerprint === fingerprint) {
       const check = verifyWebDistOutputs(distDir, {
@@ -313,12 +305,7 @@ export async function runWebBuild(options = {}) {
       }
     }
 
-    const restored = restoreDirectoryFromCas({
-      casRoot,
-      namespace: 'web-dist',
-      key: fingerprint,
-      destDir: distDir,
-    });
+    const restored = restoreDirectoryFromCas({ ...cas, destDir: distDir });
     if (restored) {
       const check = verifyWebDistOutputs(distDir, { publicDir });
       if (check.ok) {
@@ -340,14 +327,21 @@ export async function runWebBuild(options = {}) {
         };
       }
     }
+    return null;
+  }
+
+  if (!force) {
+    const hit = restore();
+    if (hit) return hit;
   } else {
     rmSync(cacheFile, { force: true });
     rmSync(distDir, { recursive: true, force: true });
   }
 
-  const useDefaultVite = options.runVite === undefined;
-  const lucideVendor = useDefaultVite
-    ? await ensurePrebuiltLucideVendor({ pkgRoot, repoRoot, casRoot })
+  // Finish the independent vendor flight before acquiring the dist flight.
+  const signal = options.signal;
+  const lucideVendor = options.runVite === undefined
+    ? await ensurePrebuiltLucideVendor({ pkgRoot, repoRoot, casRoot, flightRoot, force, signal })
     : null;
 
   const runVite =
@@ -376,6 +370,13 @@ export async function runWebBuild(options = {}) {
       }
     });
 
+  const build = () => buildWebDist({ runVite, distDir, publicDir, cacheFile, cas, force, quiet });
+  if (!flightRoot) return build();
+  return withFlight({ casRoot, key: `${cas.namespace}:${cas.key}`, signal }, () => restore() ?? build());
+}
+
+async function buildWebDist({ runVite, distDir, publicDir, cacheFile, cas, force, quiet }) {
+  const fingerprint = cas.key;
   try {
     await runVite();
   } catch (err) {
@@ -395,13 +396,7 @@ export async function runWebBuild(options = {}) {
     fingerprint,
     outputs,
   });
-  saveDirectoryToCas({
-    casRoot,
-    namespace: 'web-dist',
-    key: fingerprint,
-    srcDir: distDir,
-    maxEntries: 6,
-  });
+  saveDirectoryToCas({ ...cas, srcDir: distDir, maxEntries: 6 });
 
   if (!quiet) {
     console.log(
