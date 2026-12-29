@@ -28,7 +28,7 @@ import {
   createGitTemplate,
   type GitTemplate,
   makeConversationSummary,
-  makeFauxModels,
+  makeFauxModels, visitTestConversations,
   type FauxProviderHandle,
 } from './plugin-test-env.js'
 
@@ -316,6 +316,7 @@ export async function openWorkflowPluginHost(options: {
     ...createPluginHostBackendFixture(),
     dispatchTrigger: async () => {}, deliverAgentReport: async () => {},
     createConversation: async () => ({}) as never, listConversations: () => [],
+    visitConversations: options => visitTestConversations(backend.listConversations(), options),
     getConversation: (id: number) => makeConversationSummary({ id, cwd: options.repoDir, model: '', createdAt: 1, updatedAt: 1 }),
     updateConversation: async () => ({}) as never,
     getConversationOwnership: (id: number) => (id === 1 ? 'human' : 'helmx'),
