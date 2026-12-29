@@ -76,13 +76,16 @@ export function watchTopicSession(store: UiStateStore, allowed: () => boolean) {
     if (saved) store.set(key, saved, session)
     else store.clear(key, session)
   }
-  const unsubscribe = subscribeStandbyDrafts(({ drafts }, previous) => {
+  return subscribeStandbyDrafts(({ drafts }, previous) => {
     for (const [id, draft] of drafts) {
       const before = previous.drafts.get(id)
       if (before !== draft && (!draft.selection || draft.selection === before?.selection)) persist(id, draft)
     }
     if (drafts.size < previous.drafts.size) for (const id of previous.drafts.keys()) if (!drafts.has(id)) persist(id)
   })
+}
+
+export function guardTopicUnload(store: UiStateStore) {
   const guard = (event: BeforeUnloadEvent) => {
     const unsafe = standbyDirtyDraftKeys().some(id => {
       const d = getStandbyDraft(id)
@@ -90,9 +93,6 @@ export function watchTopicSession(store: UiStateStore, allowed: () => boolean) {
     })
     if (unsafe) { event.preventDefault(); event.returnValue = true }
   }
-  if (typeof window !== 'undefined') window.addEventListener('beforeunload', guard)
-  return () => {
-    unsubscribe()
-    if (typeof window !== 'undefined') window.removeEventListener('beforeunload', guard)
-  }
+  window.addEventListener('beforeunload', guard)
+  return () => window.removeEventListener('beforeunload', guard)
 }

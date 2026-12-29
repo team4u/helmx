@@ -100,7 +100,9 @@ function templateApi({ createId = 99, submissionIdPrefix = 's' }: { createId?: n
 
 function withConvApiStub<T>(opts: Parameters<typeof templateApi>[0], fn: (calls: ReturnType<typeof templateApi>['calls']) => Promise<T>) {
   const { stubs, calls } = templateApi(opts)
-  return withApiStubs(conversationsApi, stubs, () => fn(calls))
+  const id = opts?.createId ?? 99
+  return withFetchJson({ [`/api/conversations/${id}?view=summary`]: makeConv(id) }, () =>
+    withApiStubs(conversationsApi, stubs, () => fn(calls)))
 }
 
 const mountStandby = async (store: ReturnType<typeof makeStore>, profileId = 'notes') => {
@@ -193,7 +195,7 @@ describe('TemplateSlotComposer & starter integration', () => {
 
   test('Tab/Shift+Tab cycling, required validation, IME guards, Esc unwrap/clear, Radix Select enum, and valid submit', async () => {
     await withConvApiStub({ createId: 99 }, async ({ submitted }) => {
-      const m = await mountStandby(makeStore())
+      let m = await mountStandby(makeStore())
       const starterBtns = m.host.querySelectorAll<HTMLButtonElement>('.timeline-starter-btn')
       await actClick(starterBtns[1])
 
@@ -228,6 +230,9 @@ describe('TemplateSlotComposer & starter integration', () => {
       await flushMacrotask(10)
       assert.deepEqual([submitted.length, submitted[0]![1].text], [1, '提炼以下内容要点存入 inbox（出处：无）：\n第一条要点\n第二条要点'])
 
+      // Successful submit consumed the first draft. Continue editing in a new one.
+      m.unmount()
+      m = await mountStandby(makeStore())
       // IME guards + Esc dropdown/clear/unwrap + Radix Select + Edit/Clear buttons
       const organizeBtn = m.host.querySelectorAll<HTMLButtonElement>('.timeline-starter-btn')[2]!
       await actClick(organizeBtn)

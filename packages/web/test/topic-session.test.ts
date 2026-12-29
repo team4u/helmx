@@ -8,6 +8,7 @@ import { makeTestStore, createMemoryUiStateStorage } from './helpers/store.js'
 import { ensureHappyDom } from './helpers/dom-harness.js'
 import { makeConversation } from './helpers/fixtures.js'
 import { configureTopic, getStandbyDraft, resetStandbyDrafts, updateStandbyDraft, clearStandbyDraft } from '../src/conversation/agent-standby/standby-drafts.js'
+import { guardTopicUnload } from '../src/conversation/agent-standby/standby-session.js'
 import { formatLocationHash, parseLocationHash } from '../src/lib/url-hash-model.js'
 import { startNewTopic } from '../src/shell/contextual-new-topic.js'
 import { draftAddress, standbyDraftScopeKey } from '../src/conversation/composer-persistence.js'
@@ -143,7 +144,7 @@ test('工作台关闭未发话题后，通过最近关闭恢复到主标签', as
   assert.equal(getStandbyDraft(target.draftId).text, 'parked')
 })
 
-test('草稿刷新只恢复本窗口完整内容、模型、环境及会话内上传记录，旧地址不能更换归属', async () => {
+test('草稿刷新只恢复本窗口完整内容、模型、环境及会话内上传记录，旧地址不能更换归属', async t => {
   const sessionStorage = createMemoryUiStateStorage()
   const localStorage = createMemoryUiStateStorage()
   const create = () => makeTestStore({ ...options, uiState: new UiStateStore({ sessionStorage, localStorage }) })
@@ -157,13 +158,16 @@ test('草稿刷新只恢复本窗口完整内容、模型、环境及会话内�
     payload: { text: 'previous version', attachments: ['art-1'], meta: { team: { scopeId: 'beta' } } } }
   updateStandbyDraft(a.draftId, { text: 'only in session', conversationId: 19, pendingRequest, thinkingLevelSynced: true, uploaded: [upload], model: 'vendor/model',
     envCustomized: true, envNodeId: 'gpu', envCwd: '/work', thinkingLevel: 'high' })
+  const stop = guardTopicUnload(store.uiState)
   const warn = () => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
   assert.ok(store.uiState.isSaved(address(a.draftId), 'session'))
   assert.equal(warn(), false)
   assert.ok(![...localStorage.data.values()].some(value => value.includes(a.draftId) || value.includes('only in session')))
+  stop()
   store.dispose()
   resetStandbyDrafts()
   const restored = create()
+  t.onTestFinished(guardTopicUnload(restored.uiState))
   restored.actions.openTarget(a)
   assert.deepEqual(topic(restored), current)
   const draft = getStandbyDraft(a.draftId)
