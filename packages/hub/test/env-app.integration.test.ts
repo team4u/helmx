@@ -1,8 +1,10 @@
 /**
- * 跨节点真实守护进程（createNodeDaemon + startHub + createHelmx）端到端集成测试。
+ * 跨节点真实守护进程（createNodeDaemon + startHub + assembleHub）端到端集成测试。
  */
 import { fauxToolMsg as tc } from '@helmx/kernel/testing'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
+import { createWorkflowPlugin } from '@helmx/plugins/workflow'
+import { createWorktreePlugin } from '@helmx/plugins/worktree'
 import { initGitRepo } from '@helmx/test-kit/git'
 import { PROCESS_SCAN_SUPPORTED, cleanupAllowingUnverifiedUsage } from '@helmx/test-kit/node'
 import assert from 'node:assert/strict'
@@ -22,7 +24,10 @@ async function openNodeTestEnv() {
   const [hubDir, nodeDir, remoteCwd] = [join(root, 'hub'), join(root, 'node'), join(root, 'remote-workspace')]
   await Promise.all([mkdir(hubDir, { recursive: true }), mkdir(nodeDir, { recursive: true }), mkdir(remoteCwd, { recursive: true })])
 
-  const hubEnv = await openHubTestEnv({ transport: 'http', dataDir: hubDir, cwd: hubDir, swallowCloseError: true })
+  const hubEnv = await openHubTestEnv({
+    transport: 'http', dataDir: hubDir, cwd: hubDir, swallowCloseError: true,
+    builtinFactories: [createWorkflowPlugin, createWorktreePlugin],
+  })
   const cliEnv = { HELMX_HUB_URL: hubEnv.hubUrl, HELMX_TOKEN: hubEnv.token, HELMX_DATA_DIR: join(root, 'client') }
   const cli = async (args: string[]) => {
     let out = '', err = ''
@@ -106,7 +111,7 @@ test('跨节点后台原生 subagent：真实 WS 节点分配 worktree、执行�
   await waitFor(async () => (await inspectRun()).run.status !== 'running', { timeoutMs: 10_000, intervalMs: 20 })
   assert.equal((await inspectRun()).run.status, 'completed')
 
-  const subMsg = (await kernel.conversations.getConversationDetail(parent.id, { limit: 50 })).entries
+  const subMsg = detail.entries
     .filter((e) => e.kind === 'pi.tool-result').flatMap((e) => (Array.isArray(e.model) ? e.model : []) as Array<{ toolName?: string; content?: Array<{ text?: string }>; details?: { execution?: { worktree?: { id?: string } } } }>)
     .find((m) => m.toolName === 'subagent')!
   const wtId = (JSON.parse(subMsg.content?.[0]?.text ?? '{}') as { execution?: { worktree?: { id?: string } } }).execution?.worktree?.id!
@@ -149,7 +154,6 @@ test('节点全链路贯通：CLI、真实模型工具、Gate 与 Profile 子代
   await mkdir(wsDir, { recursive: true })
   const { kernel } = env.hubEnv
 
-  assert.equal(kernel.plugins.list().find((p) => p.id === 'builtin:herdr'), undefined)
   const listed = await env.cli(['nodes', 'list', '--json'])
   assert.ok(listed.code === 0 && JSON.parse(listed.out).some((n: { id: string; online: boolean }) => n.id === 'integration-node' && n.online))
 

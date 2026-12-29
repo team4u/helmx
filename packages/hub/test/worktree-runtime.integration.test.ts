@@ -37,15 +37,6 @@ import {
 
 const workspace = gitSuite('worktree-runtime')
 
-function sharedRuntime(name: string) {
-  let env: GitRuntime
-  beforeAll(async () => {
-    env = await workspace(name).open()
-    return () => env.close().catch(() => {})
-  })
-  return () => env
-}
-
 const createParent = async (env: GitRuntime, title: string) =>
   (await env.kernel.conversations.createConversation({ title, profileId: 'assistant', cwd: env.repo })).id
 
@@ -67,27 +58,25 @@ async function findLastToolResult(kernel: GitRuntime['kernel'], convId: number, 
   return [...detail.entries].reverse().find((e) => e.kind === 'pi.tool-result' && JSON.stringify(e.model ?? '').includes(needle))
 }
 
-describe('worktree-runtime integration', { concurrent: true }, () => {
-describe('builtin:worktree disable matrix', { sequential: true }, () => {
+describe('worktree-runtime integration', { sequential: true }, () => {
+  let env: GitRuntime
+  beforeAll(async () => {
+    env = await workspace('shared').open()
+    return () => env.close()
+  })
+
   it('停用 builtin:worktree：cleanup_worktree 工具即时消失、非隔离 subagent 正常、isolation:worktree 显式 unsupported_runtime 不静默降级', async () => {
-    const env = await workspace('t-disable-matrix').open()
+    await env.kernel.plugins.disable('builtin:worktree')
     try {
-      await env.kernel.plugins.disable('builtin:worktree')
       assert.ok(!env.kernel.plugins.listTools().some((t) => t.name === 'cleanup_worktree'))
       env.faux.setResponses([fauxAssistantMessage('plain subagent done')])
       assert.equal(await env.kernel.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'plain task' } as AgentSpawnRequest), 'plain subagent done')
       await assert.rejects(() => env.kernel.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'iso', isolation: 'worktree' } as AgentSpawnRequest), isHelmxErr('unsupported_runtime'))
-      await env.kernel.plugins.enable('builtin:worktree')
-      assert.ok(env.kernel.plugins.listTools().some((t) => t.name === 'cleanup_worktree'))
-    } finally { await env.close().catch(() => {}); rmSync(env.dir, { recursive: true, force: true }) }
+    } finally { await env.kernel.plugins.enable('builtin:worktree') }
+    assert.ok(env.kernel.plugins.listTools().some((t) => t.name === 'cleanup_worktree'))
   })
-})
-
-describe('shared-worktree-core', { sequential: true }, () => {
-  const runtime = sharedRuntime('shared')
 
   it('spawnAgent isolation:worktree: 真实隔离树 + 托管 worktreeId + gate 在树内执行 + cleanup 默认保留分支', async () => {
-    const env = runtime()
     const parentId = await createParent(env, 't1')
     let resolved: AgentExecutionInfo | undefined
     env.faux.setResponses([
@@ -116,28 +105,7 @@ describe('shared-worktree-core', { sequential: true }, () => {
     assert.ok(!existsSync(wt.path) && execFileSync('git', ['branch', '--list', wt.branch], { cwd: env.repo, encoding: 'utf8' }).includes(wt.branch))
   })
 
-  it('subagent 工具链：isolation:worktree 创建真实隔离树，tool 输出与 details 同步包含 worktree 元数据', async () => {
-    const env = runtime()
-    const parentId = await createParent(env, 't1b')
-    assert.ok((await runTurn(env, parentId, 'derive isolated subagent', [
-      fauxToolMsg('subagent', { prompt: 'isolated task', isolation: 'worktree', background: false }),
-      fauxAssistantMessage('subagent complete'),
-      fauxAssistantMessage('main turn complete'),
-    ])).includes('main turn complete'))
-
-    const toolEntry = await findLastToolResult(env.kernel, parentId, '"subagent"')
-    const msg = (toolEntry?.model as Array<{ content?: Array<{ text?: string }>; details?: { execution?: { worktree?: { id?: string } } } }> | undefined)?.[0]
-    const payload = JSON.parse(msg?.content?.[0]?.text ?? '{}') as { execution?: { worktree?: { id?: string; path?: string; branch?: string } } }
-    assert.ok(payload.execution?.worktree?.path && payload.execution.worktree.branch && payload.execution.worktree.id)
-    assert.equal(msg?.details?.execution?.worktree?.id, payload.execution.worktree.id)
-
-    const child = env.kernel.conversations.listConversations().find((c) => c.parentConversationId === parentId)!
-    assertSiblingWorktreeDir(env.dir, child.cwd)
-    assert.ok(existsSync(child.cwd))
-  })
-
   it('gate failed / model schema failed：保留 worktree 与未提交产物，gate 失败后 lease 释放可显式 force 清理', async () => {
-    const env = runtime()
     // 1. gate failed
     const p1 = await createParent(env, 't2a')
     let res1: AgentExecutionInfo | undefined
@@ -170,7 +138,6 @@ describe('shared-worktree-core', { sequential: true }, () => {
   })
 
   it('运行中占用（worktree_in_use）与运行中取消（abort）：取消前 force 清理被拒、取消后产物保留且 lease 释放可清理', async () => {
-    const env = runtime()
     const parentId = await createParent(env, 't2c-t3')
     let entered = false
     const held = heldResponse(() => { entered = true })
@@ -202,7 +169,6 @@ describe('shared-worktree-core', { sequential: true }, () => {
   })
 
   it('cleanup_worktree HTTP 边界校验（400/401/404）与正常清理全链路', async (t) => {
-    const env = runtime()
     const credential = env.kernel.processTokens.createProcessToken()
     t.onTestFinished(() => credential.dispose())
     const { call } = hubTestClient(createHubHandler(env.kernel), 'http://127.0.0.1:3202', credential.token)
@@ -245,7 +211,6 @@ describe('shared-worktree-core', { sequential: true }, () => {
   })
 
   it('未接管外部 agentType 显式 unsupported_runtime；isolation:worktree + agentType:tier/coder 分配前 validation_error 零孤儿树', async () => {
-    const env = runtime()
     const p1 = await createParent(env, 't5d')
     await assert.rejects(() => env.kernel.agentSpawn.spawnAgent({ parentConversationId: p1, prompt: 'ext', agentType: 'test:unclaimed' } as AgentSpawnRequest), isHelmxErr('unsupported_runtime', undefined, /test:unclaimed/))
 
@@ -262,7 +227,6 @@ describe('shared-worktree-core', { sequential: true }, () => {
   })
 
   it('同子会话并发 resume 互斥（subagent_in_use），首个 gate 与结构化输出正常完成且不派生多余子会话', async () => {
-    const env = runtime()
     const parentId = await createParent(env, 't6')
     let childId = 0, firstWtPath = ''
     env.faux.setResponses([fauxAssistantMessage('one round complete')])
@@ -295,13 +259,8 @@ describe('shared-worktree-core', { sequential: true }, () => {
     assert.deepEqual(await first, { answer: 'a resume answer proposal' })
     assert.equal(env.kernel.conversations.listConversations().filter((c) => c.parentConversationId === parentId).length, 1)
   })
-})
-
-describe('createHelmx background subagent + abort + fork', { sequential: true }, () => {
-  const runtime = sharedRuntime('bg-shared')
 
   it('background subagent(isolation:worktree, gate)：运行中清理被拒、释放 gate 后终态并向父会话幂等回报 runId/worktreeId', async () => {
-    const env = runtime()
     const parentId = await createParent(env, 't9')
     const releaseFile = join(env.repo, '.helmx-test-release.txt')
     const gateCommand = `timeout 10 sh -c 'while ! test -f ${shellQuotedFilePath(releaseFile)}; do sleep 0.01; done'`
@@ -359,7 +318,6 @@ describe('createHelmx background subagent + abort + fork', { sequential: true },
   })
 
   it('sync subagent(isolation:worktree) 被父会话 abort 时在 tool result 与 details 中保留 worktree 元数据且可按 worktreeId 清理', async () => {
-    const env = runtime()
     const parentId = await createParent(env, 't-sync-wt-abort')
     let childEntered = false
     let releaseChildHang: (() => void) | undefined
@@ -404,19 +362,27 @@ describe('createHelmx background subagent + abort + fork', { sequential: true },
     } finally { releaseChildHang?.() }
   })
 
-  it('HTTP user fork worktree 子会话在清理前后均映射为 repoRoot 的顶层 human 会话并可继续运行', async () => {
-    const env = runtime()
+  it('同步 subagent 返回一致的 worktree 元数据，HTTP user fork 在清理前后均映射到 repoRoot 并可继续运行', async () => {
     const userToken = await createFastTestUserToken(env.dataDir)
     const parentId = await createParent(env, 't-wt-fork-cwd')
-    await runTurn(env, parentId, 'spawn worktree child for fork', [
+    const reply = await runTurn(env, parentId, 'spawn worktree child for fork', [
       fauxToolMsg('subagent', { prompt: 'fork task', isolation: 'worktree', background: false }, { id: 'call-wt-fork-src' }),
       fauxAssistantMessage('worktree child finished'),
       fauxAssistantMessage('parent settled after child'),
       fauxAssistantMessage('forked after cleanup turn reply'),
     ])
+    assert.equal(reply, 'parent settled after child')
+    const toolEntry = await findLastToolResult(env.kernel, parentId, '"call-wt-fork-src"')
+    const msg = (toolEntry?.model as Array<{ content?: Array<{ text?: string }>; details?: { execution?: { worktree?: { id?: string } } } }> | undefined)?.[0]
+    const payload = JSON.parse(msg?.content?.[0]?.text ?? '{}') as { execution?: { worktree?: { id?: string; path?: string; branch?: string } } }
+    const wt = payload.execution?.worktree
+    assert.ok(wt?.path && wt.branch && wt.id)
+    assert.equal(msg?.details?.execution?.worktree?.id, wt.id)
     const child = env.kernel.conversations.listConversations().find((c) => c.parentConversationId === parentId)!
     assert.equal(child.ownedBy, 'helmx')
     assertSiblingWorktreeDir(env.dir, child.cwd)
+    assert.ok(existsSync(child.cwd))
+    assert.equal(wt.path, child.cwd)
 
     const { call } = hubTestClient(createHubHandler(env.kernel), 'http://127.0.0.1:3202', userToken)
     const forkChild = async (title: string) => {
@@ -441,5 +407,4 @@ describe('createHelmx background subagent + abort + fork', { sequential: true },
     const after = await forkChild('fork after wt cleanup')
     assert.equal(await runTurn(env, after.id, 'continue in durable repoRoot'), 'forked after cleanup turn reply')
   })
-})
 })
