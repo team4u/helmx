@@ -1,5 +1,5 @@
-import { formatErrorMessage, useGroupMemberPage, useEnvironmentCheck, usePluginContext, usePluginDocState, usePluginLocale, usePluginQuery, useScreenParams } from '@helmx/plugin-client'
-import type { Project, ProjectDirectory, ProjectQueryRevision, ProjectResource } from '../contracts.ts'
+import { formatErrorMessage, useEnvironmentCheck, usePluginContext, usePluginDocState, usePluginLocale, usePluginQuery, useScreenParams } from '@helmx/plugin-client'
+import type { Project, ProjectQueryRevision, ProjectResource } from '../contracts.ts'
 
 import { PROJECT_QUERY_REVISION_DOC, projectConversationsTarget, projectResourcesTarget } from '../navigation.js'
 export { projectConversationsTarget, projectResourcesTarget, projectsTarget } from '../navigation.js'
@@ -70,10 +70,4 @@ export function useProjectQueryRevision(projectId?: string) {
   const revision = changes && `${changes.generation}/${projectId === undefined
     ? changes.revision : (Object.hasOwn(changes.byProject, projectId) ? changes.byProject[projectId] : changes.base)}`
   return { ...doc, revision }
-}
-
-export function useProjectMemberSummaries(projectId: string, directory?: ProjectDirectory) {
-  const { pluginId } = usePluginContext()
-  const page = useGroupMemberPage(pluginId, 'directory', directory ? projectId : undefined, directory?.revision)
-  return { ...page, rows: page.rows?.map(row => row.root) ?? [] }
 }

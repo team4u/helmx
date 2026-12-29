@@ -2,7 +2,9 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { act } from 'react'
 import { test } from 'vitest'
-import { useConversation, useConversationSummaries, type ConversationHookResult, type ConversationSummariesResult } from '@helmx/plugin-client'
+import { useConversation, useConversationQuery, useConversationSummaries, type ConversationHookResult, type ConversationSummariesResult } from '@helmx/plugin-client'
+import type { ConversationTreeQuery } from '@helmx/protocol/browser'
+import { archiveQueryFixture } from './helpers/overview-harness.js'
 import { deferred } from '@helmx/test-kit'
 import { createPluginClientHostPort } from '../src/lib/plugin-client-host.js'
 import { useRetainedConversationSummaries } from '../src/lib/store/use-retained-conversation-summaries.js'
@@ -22,6 +24,98 @@ function readIds(call: RecordedFetchCall): number[] {
   assert.equal(params.get('withWatermark'), 'true')
   return ids
 }
+
+test('SDK paging follows row cursors and group slices in both directions, then resets on revision and reconnect', async () => {
+  const store = makeTestStore({ kernelBootId: 'boot' })
+  const cold = [makeConversation(1, { createdAt: 1 }), makeConversation(2, { createdAt: 2 }), makeConversation(3, { ownedBy: 'helmx' })]
+  let page!: ReturnType<typeof useConversationQuery>
+  function Probe({ revision }: { revision?: number }) {
+    page = useConversationQuery(revision ? { scope: 'independent', nodeId: 'local', limit: 1 } : undefined, revision)
+    return null
+  }
+  const ids = () => page.rows?.map(row => row.root.id)
+  const pending = deferred<Response>()
+  let delay = false
+  const inputs: ConversationTreeQuery[] = []
+  await withFetchJson({ 'POST /api/conversations/query': ({ json }: RecordedFetchCall) => {
+    const input = json as ConversationTreeQuery
+    inputs.push(input)
+    if (delay) return pending.promise
+    const { metadataRevision, metadataOffset, ...filters } = input
+    const reply = archiveQueryFixture(store, filters, cold)
+    if (input.groupKey) return reply
+    if (metadataOffset) {
+      assert.equal(metadataRevision, reply.metadataRevision)
+      return { ...reply, groups: reply.groups.slice(metadataOffset) }
+    }
+    return { ...reply, groups: reply.groups.slice(0, 1), nextMetadataOffset: 1 }
+  } }, async ({ calls }) => withStoreRoot(store, <Probe />, async ({ rerender }) => {
+    assert.equal(page.pending, false)
+    assert.equal(inputs.length, 0)
+    await rerender(<Probe revision={1} />)
+    assert.deepEqual(ids(), [2])
+    await rerender(<Probe revision={1} />)
+    assert.equal(inputs.length, 1)
+    await act(async () => page.next!())
+    assert.deepEqual(ids(), [1])
+    assert.ok(inputs[1]?.after && inputs[1].rowsRevision)
+    await act(async () => page.next!())
+    assert.deepEqual(ids(), [3])
+    assert.equal(page.next, undefined)
+    assert.equal(inputs[2]?.metadataOffset, 1)
+    assert.equal(inputs[3]?.groupKey, 'partition:automated')
+    assert.ok(inputs.slice(1).every(i => i.rowsRevision === inputs[1]!.rowsRevision && i.nodeId === 'local'))
+    await act(async () => page.previous!())
+    assert.deepEqual(ids(), [1])
+    await rerender(<Probe revision={2} />)
+    assert.deepEqual(ids(), [2])
+    assert.equal(page.previous, undefined)
+    delay = true
+    await act(async () => page.next!())
+    const prior = calls.at(-1)!
+    await act(async () => store.setSseConnected(false))
+    assert.ok(prior.signal?.aborted)
+    assert.equal(page.rows, undefined)
+    assert.equal(page.next, undefined)
+    delay = false
+    await act(async () => store.setSseConnected(true))
+    assert.deepEqual(ids(), [2])
+    assert.equal(inputs.at(-1)?.rowsRevision, undefined)
+    await act(async () => pending.resolve(jsonOk(archiveQueryFixture(store, {}, [makeConversation(99)]))))
+    assert.deepEqual(ids(), [2])
+    assert.equal(store.getConversationWorkingSet().length, 0)
+  }))
+})
+
+test('SDK discards an expired cursor, retries a host cancellation once and leaves a manual retry on repeated invalidation', async () => {
+  const store = makeTestStore()
+  let page!: ReturnType<typeof useConversationQuery>
+  function Probe() {
+    page = useConversationQuery({ scope: 'independent', limit: 1 })
+    return null
+  }
+  const conversations = [makeConversation(1), makeConversation(2)]
+  const inputs: ConversationTreeQuery[] = []
+  await withFetchJson({ 'POST /api/conversations/query': ({ json }: RecordedFetchCall) => {
+    const input = json as ConversationTreeQuery
+    inputs.push(input)
+    if (inputs.length === 2) throw new DOMException('Snapshot reset', 'AbortError')
+    if (inputs.length === 4 || inputs.length === 5) return jsonOk({ error: { code: 'conversation_query_rows_changed', message: 'Order changed' } }, 409)
+    return archiveQueryFixture(store, input, conversations)
+  } }, async () => withStoreRoot(store, <Probe />, async () => {
+    await act(async () => page.next!())
+    assert.equal(inputs.length, 3)
+    assert.equal(inputs[2]?.after, undefined)
+    assert.equal(page.previous, undefined)
+    await act(async () => page.next!())
+    assert.equal(inputs.length, 5)
+    assert.equal(page.pending, false)
+    assert.match(page.error ?? '', /Order changed/)
+    assert.equal(page.rows, undefined)
+    await act(async () => page.retry())
+    assert.ok(page.next && !page.error && !page.pending)
+  }))
+})
 
 test('scoped and single-ID hooks share cold reads, report failures, and release unused summaries', async () => {
   const warm = makeConversation({ id: 1 })

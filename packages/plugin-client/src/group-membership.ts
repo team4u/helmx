@@ -1,4 +1,8 @@
-import { CONVERSATION_GROUP_MEMBERSHIP_LIMIT, isPlainObject, type ConversationGroupMembership, type ConversationGroupMembershipRequest, type ConversationTreeRow } from '@helmx/protocol/browser'
+import {
+  CONVERSATION_GROUP_MEMBERSHIP_LIMIT, CONVERSATION_TREE_DEFAULT_LIMIT, CoreRpcError, isPlainObject,
+  type ConversationGroupMembership, type ConversationGroupMembershipRequest, type ConversationSummary,
+  type ConversationTreeQuery, type ConversationTreeQueryResult, type ConversationTreeRow,
+} from '@helmx/protocol/browser'
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { formatErrorMessage, isPosInt } from './client-utils.js'
 import { usePluginClientHost } from './host-port.js'
@@ -64,59 +68,120 @@ export function useGroupMembershipBatch(sources: readonly GroupMembershipSource[
     pending: !current && sources.length > 0 && ids.some(isPosInt), retry }
 }
 
-export function useDirectoryMembership(pluginId: string | undefined, name: string | undefined, directory: GroupMembershipDirectory | undefined, ids: readonly number[]) {
+function useReadEpoch() {
   const host = usePluginClientHost()
-  const epoch = useSyncExternalStore<string | boolean | null>(host.subscribeGroupMemberships ?? host.subscribeAuthenticated,
-    host.getGroupMembershipEpoch ?? host.getAuthenticated, host.getGroupMembershipEpoch ?? host.getAuthenticated)
+  const read = host.getGroupMembershipEpoch ?? host.getAuthenticated
+  const epoch = useSyncExternalStore<string | boolean | null>(host.subscribeGroupMemberships ?? host.subscribeAuthenticated, read, read)
+  return { host, epoch, connected: epoch !== null && epoch !== false }
+}
+
+export function useDirectoryMembership(pluginId: string | undefined, name: string | undefined, directory: GroupMembershipDirectory | undefined, ids: readonly number[]) {
+  const { host, epoch, connected } = useReadEpoch()
   const read = useMemo<GroupMembershipRead>(() => (input, signal) => {
     if (!host.readGroupMemberships) return Promise.reject(new Error('Group membership reads are unavailable'))
     return host.readGroupMemberships(input, signal)
   }, [host, epoch, directory])
   const point = directory?.membership === 'session'
-  const lookup = useGroupMembershipBatch(point && pluginId && name ? [{ pluginId, name, revision: directory?.revision }] : [], ids, read, epoch !== null && epoch !== false)
+  const lookup = useGroupMembershipBatch(point && pluginId && name ? [{ pluginId, name, revision: directory?.revision }] : [], ids, read, connected)
   const values = lookup.values?.get(`${pluginId}/${name}`)
   const get: GroupMembershipLookup = id => point ? values?.get(id) : directory?.byConversation ? directory.byConversation[id] ?? null : undefined
   return { ...lookup, get, status: (id: number) => get(id) !== undefined ? 'known' as const : lookup.unavailable?.get(`${pluginId}/${name}`)?.get(id) }
 }
 
-type GroupPagePosition = { groupKey: string; after?: string; rowsRevision: string; following: readonly string[] }
+type DirectoryKey = `groups:${string}/${string}`
+export type ConversationQuery = Pick<ConversationTreeQuery,
+  'q' | 'source' | 'bucket' | 'profileId' | 'nodeId' | 'project' | 'locale' | 'timeZone' | 'viewedConversationIds' | 'rootsOnly' | 'includeDirectoryMatches' | 'limit'> & {
+  scope?: 'independent' | `${DirectoryKey}/${string}`
+  groupBy?: 'status' | 'profile' | 'node' | 'project' | 'date' | DirectoryKey
+}
 
-/** Read a single page from the server's scoped conversation query. */
-export function useGroupMemberPage(pluginId: string | undefined, doc: string | undefined, groupId: string | undefined, revision?: number, nodeId?: string) {
-  const host = usePluginClientHost()
-  const epoch = useSyncExternalStore<string | boolean | null>(host.subscribeGroupMemberships ?? host.subscribeAuthenticated,
-    host.getGroupMembershipEpoch ?? host.getAuthenticated, host.getGroupMembershipEpoch ?? host.getAuthenticated)
-  const key = pluginId && doc && groupId ? `groups:${pluginId}/${doc}` as const : undefined
-  const scope = key ? `${key}/${groupId}` : undefined
-  const request = useMemo(() => key && scope && epoch !== null && epoch !== false ? { key, scope, revision, epoch, nodeId } : undefined, [key, scope, revision, epoch, nodeId])
-  const [cursor, setCursor] = useState<{ request: typeof request; pages: (GroupPagePosition | undefined)[] }>()
-  const pages = cursor?.request === request ? cursor?.pages : undefined
-  const position = pages?.at(-1)
-  const [state, setState] = useState<{ request: typeof request; position?: GroupPagePosition; rows?: ConversationTreeRow[]; next?: GroupPagePosition; error?: string }>()
-  const [attempt, setAttempt] = useState(0)
+type Catalog = Pick<ConversationTreeQueryResult, 'groups' | 'rowsRevision' | 'metadataRevision' | 'nextMetadataOffset'>
+type Position = { catalog: Catalog; index: number; after?: string; previous?: Position }
+
+// Keep only cursor history. Fetch another catalog slice only when crossing its last group.
+function catalog({ groups, rowsRevision, metadataRevision, nextMetadataOffset }: ConversationTreeQueryResult): Catalog {
+  return { groups, rowsRevision, metadataRevision, nextMetadataOffset }
+}
+
+const changed = () => new CoreRpcError('conversation_query_rows_changed', 'Conversation results changed', 409)
+
+function cardChanged(root: ConversationTreeRow['root'], live: ConversationSummary) {
+  return live.title !== root.title || live.hasGroupMembership !== root.hasGroupMembership || live.pinned !== root.pinned ||
+    live.parentConversationId !== root.parentConversationId || (live.ownedBy ?? 'human') !== root.ownedBy ||
+    live.tags.length !== root.tags.length || live.tags.some((tag, index) => tag !== root.tags[index])
+}
+
+async function readPage(read: (fields: ConversationTreeQuery) => Promise<ConversationTreeQueryResult>, at?: Position) {
+  if (at && !at.catalog.groups[at.index]) {
+    const { rowsRevision, metadataRevision, nextMetadataOffset } = at.catalog
+    if (!metadataRevision || !nextMetadataOffset) throw changed()
+    const more = await read({ groupsOnly: true, rowsRevision, metadataRevision, metadataOffset: nextMetadataOffset })
+    if (more.metadataRevision !== metadataRevision || !more.groups.length ||
+        more.nextMetadataOffset !== undefined && more.nextMetadataOffset <= nextMetadataOffset) throw changed()
+    at = { ...at, catalog: catalog(more), index: 0 }
+  }
+  const reply = await read(at ? { groupKey: at.catalog.groups[at.index]!.key, after: at.after, rowsRevision: at.catalog.rowsRevision } : {})
+  const { page } = reply
+  at ??= { catalog: catalog(reply), index: 0 }
+  if (page?.groupKey !== at.catalog.groups[at.index]?.key) throw changed()
+  const next = page?.nextCursor ? { ...at, after: page.nextCursor, previous: at }
+    : at.catalog.groups[at.index + 1] || at.catalog.nextMetadataOffset ? { catalog: at.catalog, index: at.index + 1, previous: at } : undefined
+  return { rows: page?.rows ?? [], next }
+}
+
+/** One server page at a time. Passing undefined suspends discovery and clears the cursor. */
+export function useConversationQuery(query: ConversationQuery | undefined, revision?: string | number) {
+  const { host, epoch, connected } = useReadEpoch()
+  const key = query && JSON.stringify(query)
+  const request = useMemo(() => key && connected ? {
+    input: { source: 'all', rootsOnly: true, limit: CONVERSATION_TREE_DEFAULT_LIMIT, ...JSON.parse(key) as ConversationQuery, includeOptions: false } as const,
+    epoch,
+  } : undefined, [host, key, revision, epoch, connected])
+  const [cursor, move] = useState<{ request: typeof request; position?: Position; restarted?: boolean }>({ request })
+  if (cursor.request !== request) move({ request })
+  const { position } = cursor
+  const [state, setState] = useState<{ cursor: typeof cursor; rows?: ConversationTreeRow[]; next?: Position; error?: string }>()
   useEffect(() => {
     if (!request) return
     const controller = new AbortController()
-    const run = async () => {
-      if (!host.queryConversationTrees) throw new Error('Scoped conversation reads are unavailable')
-      const result = await host.queryConversationTrees({ scope: request.scope, groupBy: request.key, nodeId: request.nodeId,
-        groupKey: position?.groupKey, after: position?.after, rowsRevision: position?.rowsRevision,
-        rootsOnly: true, source: 'all', includeOptions: false, limit: 50 }, controller.signal)
-      if (request.epoch && typeof request.epoch === 'string' && result.bootId !== request.epoch) throw new Error('Conversation query belongs to an earlier connection')
-      const page = result.page
-      const following = position?.following ?? result.groups.slice(1).map(group => group.key)
-      const next = page?.nextCursor ? { groupKey: page.groupKey, after: page.nextCursor, rowsRevision: result.rowsRevision, following }
-        : following[0] ? { groupKey: following[0], rowsRevision: result.rowsRevision, following: following.slice(1) } : undefined
-      if (!controller.signal.aborted) setState({ request, position, rows: page?.rows ?? [], next })
+    const { signal } = controller
+    const read = async (fields: ConversationTreeQuery) => {
+      if (!host.queryConversationTrees) throw new Error('Conversation queries are unavailable')
+      const reply = await host.queryConversationTrees({ ...request.input, ...fields }, signal)
+      signal.throwIfAborted()
+      if (typeof request.epoch === 'string' && request.epoch && reply.bootId !== request.epoch ||
+          fields.rowsRevision && reply.rowsRevision !== fields.rowsRevision) throw changed()
+      // A live update can precede the first subscription while the page is in flight.
+      for (const { root } of reply.page?.rows ?? []) {
+        const live = host.getConversationSummary(root.id)
+        if (live && live.stateChangeSeq > root.stateChangeSeq && cardChanged(root, live)) throw changed()
+      }
+      return reply
     }
-    void run().catch(error => {
-      if (!controller.signal.aborted) setState({ request, position, error: formatErrorMessage(error) })
+    void readPage(read, position).then(page => {
+      if (!signal.aborted) setState({ cursor, ...page })
+    }, error => {
+      if (signal.aborted) return
+      // A snapshot may cancel the shared read without changing this reader's connection ID.
+      const stale = error?.name === 'AbortError' || ['conversation_query_rows_changed', 'conversation_query_catalog_changed', 'conversation_query_metadata_changed'].includes(error?.code)
+      if (stale && !cursor.restarted) move({ request, restarted: true })
+      else setState({ cursor, error: formatErrorMessage(error) || 'Conversation query failed' })
     })
     return () => controller.abort()
-  }, [host, request, position, attempt])
-  const current = request && state?.request === request && state.position === position ? state : undefined
-  return { rows: current?.rows, error: current?.error, pending: !!scope && !current,
-    retry: () => { setCursor(undefined); setState(undefined); setAttempt(n => n + 1) }, previous: pages && pages.length > 1
-      ? () => setCursor({ request, pages: pages.slice(0, -1) }) : undefined,
-    next: current?.next ? () => setCursor({ request, pages: [...(pages ?? [undefined]), current.next] }) : undefined }
+  }, [host, request, cursor, position])
+  const current = cursor.request === request && state?.cursor === cursor ? state : undefined
+  useEffect(() => {
+    // This subscription observes SSE only. Retaining every card via summary state would fetch every cold ID again.
+    const stops = current?.rows?.map(({ root }) => host.subscribeConversationSummary(root.id, () => {
+      const live = host.getConversationSummary(root.id)
+      if (!live || live.stateChangeSeq >= root.stateChangeSeq && cardChanged(root, live)) {
+        move(active => active === cursor ? { request, position } : active)
+      }
+    }))
+    return () => stops?.forEach(stop => stop())
+  }, [host, request, cursor, position, current])
+  return { rows: current?.rows, error: current?.error, pending: !!query && !current,
+    retry: () => move({ request, position }),
+    previous: position?.previous ? () => move({ request, position: position.previous }) : undefined,
+    next: current?.next ? () => move({ request, position: current.next }) : undefined }
 }
