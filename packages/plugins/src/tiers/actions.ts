@@ -8,5 +8,5 @@ export type ActionFields<I, O> = Pick<ActionManifest, 'id' | 'description' | 'vi
 
 export function managementActions(ctx: HelmxPluginContext) {
   return <I, O>(spec: ActionFields<I, O> & { handler: PluginActionSpec<NoInfer<I>, NoInfer<O>>['handler'] }) =>
-    ctx.action<I, O>({ ...spec, ...(spec.visibility === 'ui' ? {} : { exposeToPrompt: false }) })
+    ctx.action<I, O>({ ...spec, exposeToPrompt: false })
 }

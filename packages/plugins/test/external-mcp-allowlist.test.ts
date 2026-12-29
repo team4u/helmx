@@ -28,7 +28,9 @@ function createAllowlistTestCtx(opts: { planModeActive?: () => boolean; extraAct
     act('core:conversations', 'list', { idempotent: true }), act('core:conversations', 'delete', { idempotent: false }),
     act('core:models', 'list', { idempotent: true }), act('core:asks', 'list', { idempotent: true }),
     act('core:asks', 'answer'), act('core:asks', 'cancel'), act('core:auth', 'login'), act('core:credentials', 'set'),
-    act('core:nodes', 'issue'), act('core:providers', 'set'), act('core:plugins', 'install'),
+    act('core:nodes', 'issue'), act('core:providers', 'list', { idempotent: true }), act('core:providers', 'set'),
+    act('core:omnibox', 'search', { idempotent: true }), act('core:omnibox', 'suggest', { idempotent: true }),
+    act('core:plugins', 'install'), act('core:plugins', 'update'), act('core:plugins', 'remove'),
     act(WORKFLOW_PLUGIN_ID, 'subagent', { idempotent: false }), act(WORKFLOW_PLUGIN_ID, 'run_graph', { idempotent: false }), act(WORKFLOW_PLUGIN_ID, 'runs', { idempotent: true }),
     act(SWARM_PLUGIN_ID, 'board_read', { idempotent: true }), act(SWARM_PLUGIN_ID, 'board_post', { idempotent: false }),
     act(SWARM_PLUGIN_ID, 'board_status', { idempotent: true }), act(SWARM_PLUGIN_ID, 'inspect_worker', { idempotent: true }),
@@ -70,7 +72,7 @@ test('T9 external-mcp-allowlist: denylist, top-level vs restricted vs empty vs c
   assert.equal(MAX_EXTERNAL_MCP_ALLOW_ACTIONS, 512)
   for (const [p, a, exp] of [
     ['core:asks', 'answer', true], ['core:asks', 'cancel', true], ['core:credentials', 'set', true], ['core:auth', 'login', true],
-    ['core:nodes', 'issue', true], ['core:providers', 'set', true], ['core:plugins', 'install', true], ['core:conversations', 'list', false],
+    ['core:nodes', 'issue', true], ['core:providers', 'set', false], ['core:plugins', 'install', false], ['core:conversations', 'list', false],
   ] as const) assert.equal(isBlacklistedExternalMcpAction(p, a), exp)
 
   let planMode = false
@@ -79,7 +81,10 @@ test('T9 external-mcp-allowlist: denylist, top-level vs restricted vs empty vs c
   for (const ok of ['core:conversations.list', 'core:conversations.delete', 'core:models.list', 'core:asks.list', `${WORKFLOW_PLUGIN_ID}.subagent`, `${WORKFLOW_PLUGIN_ID}.run_graph`, `${WORKFLOW_PLUGIN_ID}.runs`, `${SWARM_PLUGIN_ID}.dispatch_worker`, `${WORKTREE_PLUGIN_ID}.cleanup_worktree`, 'builtin:plan.get', 'builtin:plan.set_mode', 'builtin:steps.get', 'builtin:steps.clear', 'builtin:tiers.list', 'builtin:notes.search', 'builtin:notes.save']) {
     assert.ok(topDefault.includes(ok), ok)
   }
-  const permanentlyForbidden = ['core:asks.answer', 'core:asks.cancel', 'core:auth.login', 'core:credentials.set', 'core:nodes.issue', 'core:providers.set', 'core:plugins.install', `${SWARM_PLUGIN_ID}.complete_board_members`, `${WORKTREE_PLUGIN_ID}.acquire_worktree`, 'builtin:steps.dismiss', 'builtin:tiers.replace', 'builtin:disabled-plugin.ping']
+  const reads = ['core:providers.list', 'core:omnibox.search', 'core:omnibox.suggest']
+  const writes = ['core:providers.set', 'core:plugins.install', 'core:plugins.update', 'core:plugins.remove']
+  for (const key of [...reads, ...writes]) assert.ok(topDefault.includes(key), key)
+  const permanentlyForbidden = ['core:asks.answer', 'core:asks.cancel', 'core:auth.login', 'core:credentials.set', 'core:nodes.issue', `${SWARM_PLUGIN_ID}.complete_board_members`, `${WORKTREE_PLUGIN_ID}.acquire_worktree`, 'builtin:steps.dismiss', 'builtin:tiers.replace', 'builtin:disabled-plugin.ping']
   for (const no of permanentlyForbidden) assert.equal(topDefault.includes(no), false, no)
 
   const topRestricted = await synthesizeExternalProfileAllowActions(ctx, { profile: { id: 'notes-only', name: 'N', skills: ['notes'] } as Profile, conversationId: 1, isTopLevel: true })
@@ -96,8 +101,8 @@ test('T9 external-mcp-allowlist: denylist, top-level vs restricted vs empty vs c
 
   planMode = true
   const topPlan = await synthesizeExternalProfileAllowActions(ctx, { profile: { id: 'assistant', name: 'A' } as Profile, conversationId: 1, isTopLevel: true })
-  for (const ok of ['core:conversations.list', 'core:models.list', 'builtin:notes.search', 'builtin:plan.get', 'builtin:steps.get', `${WORKFLOW_PLUGIN_ID}.runs`]) assert.ok(topPlan.includes(ok))
-  for (const no of ['core:conversations.delete', 'builtin:notes.save', `${WORKFLOW_PLUGIN_ID}.subagent`, `${WORKFLOW_PLUGIN_ID}.run_graph`, `${SWARM_PLUGIN_ID}.dispatch_worker`, 'builtin:plan.set_mode', 'builtin:steps.clear']) assert.equal(topPlan.includes(no), false)
+  for (const ok of [...reads, 'core:conversations.list', 'core:models.list', 'builtin:notes.search', 'builtin:plan.get', 'builtin:steps.get', `${WORKFLOW_PLUGIN_ID}.runs`]) assert.ok(topPlan.includes(ok))
+  for (const no of [...writes, 'core:conversations.delete', 'builtin:notes.save', `${WORKFLOW_PLUGIN_ID}.subagent`, `${WORKFLOW_PLUGIN_ID}.run_graph`, `${SWARM_PLUGIN_ID}.dispatch_worker`, 'builtin:plan.set_mode', 'builtin:steps.clear']) assert.equal(topPlan.includes(no), false)
   assert.deepEqual(await synthesizeExternalProfileAllowActions(ctx, { profile: { id: 'assistant', name: 'A' } as Profile, conversationId: 1, isTopLevel: true, applyConversationGuards: false }), topDefault)
 
   const boardActs = [`${SWARM_PLUGIN_ID}.board_post`, `${SWARM_PLUGIN_ID}.board_read`, `${SWARM_PLUGIN_ID}.board_status`, `${SWARM_PLUGIN_ID}.inspect_worker`]
@@ -176,7 +181,8 @@ test('T10 workflow MCP parity actions: native tools, human background default + 
 
   mode = 'immediate'
   assert.deepEqual(await subagentAction.handler({ prompt: 'Sync' }, { conversationId: 2 }), { ok: true, result: 'sync-ok', execution: { conversationId: 99, nodeId: 'local', effectiveCwd: dataDir } })
-  await assertRejectsCode(async () => runGraphAction.handler({ conversationId: 2, script: 'return { answer: 42 }' }, { conversationId: 1 }), 'validation_error', 400)
+  await assertRejectsCode(async () => runGraphAction.handler({ conversationId: 2, script: 'return { answer: 42 }' },
+    { conversationId: 1, callerPrincipal: 'test:restricted' }), 'conversation_scope_violation', 403)
 
   const script = 'export const meta = { name: "graph-bg", description: "parity test" }\nreturn { answer: 42 }'
   const gBg = (await runGraphAction.handler({ script, label: 'graph-bg' }, { conversationId: 1 })) as { ok: boolean; background?: boolean; summary?: { id: string } }

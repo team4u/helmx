@@ -6,7 +6,7 @@ import { dispatchDiagnostic, dispatchMeta, requestConflict, type DispatchInput }
 import { identity, keyOf, parentLink, status, submissionKey, type Dispatch, type DispatchLedger, type Draft } from './dispatch-ledger.js'
 import type { DispatchScope } from './dispatch-scope.js'
 import { assertActive, assertAvailable, assertCanDispatch, assertFreshPeer, assertOnline, bindPeer, environmentOf, isolatePeer, resolvePeer, scopeChanged, selectTarget, verifyDispatchEnvironment } from './dispatch-target.js'
-import { caller, topLevel } from './member.js'
+import { memberId, topLevel } from './member.js'
 import { provenance, workReferences, type registerWorkActions } from './work-actions.js'
 import { invalidWork, type createWorkIndex } from './work-index.js'
 
@@ -45,7 +45,7 @@ function fingerprintOf(input: DispatchInput, context: PluginActionContext) {
 
 function dispatchRequest(ctx: HelmxPluginContext, ledger: DispatchLedger, params: DispatchInput, context: PluginActionContext) {
   const input = { ...params, whenBusy: params.whenBusy ?? 'followUp', isolation: params.isolation ?? 'inherit' }
-  const sourceConversationId = caller(input.sourceConversationId, context)
+  const sourceConversationId = memberId(input.sourceConversationId, context)
   const source = topLevel(ctx, sourceConversationId)
   const provider = scopeProvider(ctx)
   const origin = provider?.impl.resolve(source.id)
@@ -79,7 +79,7 @@ function planDispatch(
   assertSource()
   const { existing, destination, defaults, checkDestination } = selectTarget(ctx, input, previous, provider, origin)
   if (existing?.id === source.id) throw new HelmxError('validation_error', 'Dispatch requires a different target conversation', 400)
-  const bound = index.boundTask(source.id, context.turnInputs?.map(i => i.id), input.parentWorkId)
+  const bound = context.conversationId === source.id ? index.boundTask(source.id, context.turnInputs?.map(i => i.id), input.parentWorkId) : undefined
   if (bound && input.parentWorkId && input.parentWorkId !== bound.dispatchId) throw invalidWork('Parent does not match the assigned input')
   const parent = work.validateParent(input.parentWorkId ?? bound?.dispatchId, source.id, existing?.id)
   if (existing && previous) verifyDispatchEnvironment(previous, existing)
@@ -90,8 +90,8 @@ function planDispatch(
   if (previous && (!sameScope(scope, previous.scope) || !sameScope(sourceScope, previous.sourceScope) || !sameScope(targetScope, previous.targetScope))) {
     throw scopeChanged()
   }
-  if (targetScope && context.authKind !== 'user' && (input.attachments?.length || input.references?.length || context.files?.length)) {
-    throw new HelmxError('conversation_scope_violation', 'Cross-project dispatch requires a self-contained brief. Only a user can share files or references.', 403)
+  if (targetScope && context.callerPrincipal && (input.attachments?.length || input.references?.length || context.files?.length)) {
+    throw new HelmxError('conversation_scope_violation', 'Scoped callers cannot share materials across projects.', 403)
   }
   const independent = !!provider && !origin && !destination
   const text = host.redact(input.text)
@@ -104,22 +104,23 @@ function planDispatch(
     ...(input.sourceEntryId && { sourceEntryId: input.sourceEntryId }),
     ...(independent && { independent: true }),
     ...(scope && { scope }), dispatchId, fingerprint, sourceConversationId: source.id,
+    ...(context.conversationId !== undefined && context.conversationId !== source.id && { dispatchedByConversationId: context.conversationId }),
     createdAt: Date.now(), updatedAt: Date.now(), text, state: 'preparing', revision: 1,
     ...(title && { named: true }),
     title: title ? host.redact(title) : deriveWorkTitle(text), ...provenance(context),
     ...(sourceScope && { sourceScope }), ...(targetScope && { targetScope }),
     ...parentLink(parent),
     // Launch approval provenance stays internal. Only explicitly shared draft references go to the peer.
-    references: workReferences(context.turnReferences, parent?.references, context.authKind === 'user' ? input.references : undefined),
+    references: workReferences(context.turnReferences, parent?.references, input.references),
   }
   const checkCreation = () => {
     context.signal?.throwIfAborted()
     assertSource()
     checkDestination()
-    assertCanDispatch(ctx, source.id)
+    assertCanDispatch(ctx, source.id, context.conversationId)
   }
   const resolve = (target?: ConversationSummary) => resolvePeer(ctx, destination, source, { ...input, title: draft.title }, target,
-    init => ledger.createPeer(draft, init, checkCreation), context.signal)
+    init => ledger.createPeer(draft, init, checkCreation), context.signal, context.conversationId)
   // Check the snapshot before every mutation and again after reading source files.
   function checkTarget(task: Dispatch, target: ConversationSummary) {
     context.signal?.throwIfAborted()
@@ -131,7 +132,7 @@ function planDispatch(
     if (current.stateChangeSeq !== target.stateChangeSeq) {
       throw new HelmxError('conversation_state_conflict', 'Conversation changed during dispatch preparation', 409)
     }
-    assertCanDispatch(ctx, source.id)
+    assertCanDispatch(ctx, source.id, context.conversationId)
     verifyDispatchEnvironment(task, current)
     assertAvailable(current, input.whenBusy === 'reject')
     assertOnline(ctx, current.nodeId ?? 'local')
@@ -192,7 +193,9 @@ async function sendToPeer(
     },
     whenPendingAsk: 'reject' as const, expectedStateSeq: current.stateChangeSeq,
   }
-  await host.deliverAgentReport(target.id, `[Dispatch from #${source.id}]\n${task.text}\n\nDispatch ID ${dispatchId}, revision ${task.revision}. ${guidance}`, opts)
+  const sender = task.dispatchedByConversationId === undefined ? `#${source.id}`
+    : `#${task.dispatchedByConversationId} on behalf of #${source.id}`
+  await host.deliverAgentReport(target.id, `[Dispatch from ${sender}]\n${task.text}\n\nDispatch ID ${dispatchId}, revision ${task.revision}. ${guidance}`, opts)
 }
 
 export function createDispatchAdmission(ctx: HelmxPluginContext, ledger: DispatchLedger, deps: {
@@ -223,7 +226,7 @@ export function createDispatchAdmission(ctx: HelmxPluginContext, ledger: Dispatc
       const entry = await host.invokeAction('core:conversations', 'entry', { conversationId: source.id, entryId: input.sourceEntryId })
       if (isJsonObject(entry) && entry.kind === 'helmx.input' && isJsonObject(entry.data) && entry.data.origin === 'human') humanSource = true
     }
-    assertCanDispatch(ctx, source.id)
+    assertCanDispatch(ctx, source.id, context.conversationId)
     if (previous && (previous.state === 'pending' || await confirm(previous))) {
       if (status(previous) === 'closed') throw closed()
       topLevel(ctx, previous.targetConversationId)

@@ -85,7 +85,7 @@ test('contracts, pure helpers & manifest registration', async t => {
     placement: 'log', line: [{ source: 'meta', summary: 'summary' }],
     detailClient: { module: 'index.tsx', export: 'StepsToolDetail' },
   })
-  assert.deepEqual([m.actions.find((a) => a.id === 'get')?.idempotent, m.actions.find((a) => a.id === 'dismiss')?.visibility, m.actions.every((a) => a.exposeToPrompt === false)], [true, 'ui', true])
+  assert.deepEqual([m.actions.find((a) => a.id === 'get')?.idempotent, m.actions.find((a) => a.id === 'dismiss')?.visibility, m.actions.every((a) => a.exposeToPrompt === false)], [true, 'public', true])
 })
 
 test('update_steps tool, actions, redaction, scope guards & lifecycle convergence (turn_settled, input, reset, rewind, hydrate)', async t => {
@@ -109,7 +109,7 @@ test('update_steps tool, actions, redaction, scope guards & lifecycle convergenc
   const d1 = h.readSessionDoc(1)!
   assert.deepEqual([d1.version, d1.dismissed, d1.allTerminal, d1.steps[0]?.title], [1, false, false, 'Inspect [REDACTED] setup'])
 
-  assert.equal(((await h.host.invokeAction(STEPS_PLUGIN_ID, 'dismiss', { conversationId: 1 })) as StepsSessionView).dismissed, true)
+  assert.equal(((await h.host.invokeAction(STEPS_PLUGIN_ID, 'dismiss', { conversationId: 1 }, { conversationId: 2 }, { surface: 'run_action' })) as StepsSessionView).dismissed, true)
   assert.equal(h.readSessionDoc(1)?.dismissed, true)
   await h.updateSteps([{ title: 'Inspect [REDACTED] setup', status: 'done' }, { title: 'Write plugin core', status: 'done' }, { title: 'Run verify', status: 'done' }])
   assert.deepEqual([h.readSessionDoc(1)!.version, h.readSessionDoc(1)!.dismissed, h.readSessionDoc(1)!.allTerminal], [2, false, true])

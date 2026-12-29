@@ -194,8 +194,8 @@ export function createTiersPlugin(): PluginDefinition {
       })
 
       mutate({
-        id: 'replace', description: 'Atomically replace the entire active model tiers table (used by the Model Tiers UI editor)',
-        visibility: 'ui', inputSchema: REPLACE_INPUT_SCHEMA, outputSchema: LIST_OUTPUT_SCHEMA,
+        id: 'replace', description: 'Atomically replace the entire active model tiers table',
+        inputSchema: REPLACE_INPUT_SCHEMA, outputSchema: LIST_OUTPUT_SCHEMA,
       }, (input, cur) => applyRoster(cur, normalizeTiersRecord(input.tiers), input.force))
 
       mutate({

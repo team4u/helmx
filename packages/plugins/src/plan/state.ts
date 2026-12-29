@@ -195,7 +195,14 @@ export function createPlanStateManager(ctx: HelmxPluginContext) {
     conversationId: number,
     current: PlanConversationRecord | undefined,
     content: Pick<PlanDraftSummary, 'title' | 'markdown'>,
+    expectedVersion?: number,
   ): Promise<PlanConversationRecord & { draft: PlanDraftSummary }> => {
+    const currentVersion = current?.draft?.version ?? 0
+    if (expectedVersion !== undefined && expectedVersion !== currentVersion) {
+      throw new HelmxError('plan_draft_conflict', `Plan draft conflict: expected v${expectedVersion}, current is v${currentVersion}`, 409, {
+        expectedVersion, currentVersion,
+      })
+    }
     if (current?.draft?.title === content.title && current.draft.markdown === content.markdown) {
       return { ...current, draft: current.draft }
     }
@@ -204,7 +211,7 @@ export function createPlanStateManager(ctx: HelmxPluginContext) {
     const previousDraft = resolveNextPreviousDraft(current)
     const next = {
       ...rest,
-      draft: { ...content, version: (current?.draft?.version ?? 0) + 1, updatedAt: Date.now() },
+      draft: { ...content, version: currentVersion + 1, updatedAt: Date.now() },
       ...(previousDraft ? { previousDraft } : {}),
     }
     await commitRecord(conversationId, current, next)
@@ -345,21 +352,9 @@ export function createPlanStateManager(ctx: HelmxPluginContext) {
         if (!current?.draft && mode !== 'planning') {
           throw new HelmxError('validation_error', 'Cannot update plan draft when no draft exists and conversation is not in planning mode', 400, { conversationId })
         }
-        const currentVersion = current?.draft?.version ?? 0
-        if (input.expectedVersion !== undefined) {
-          if (!Number.isSafeInteger(input.expectedVersion) || input.expectedVersion < 0) {
-            throw new HelmxError('validation_error', 'expectedVersion must be a non-negative integer', 400)
-          }
-          if (currentVersion !== input.expectedVersion) {
-            throw new HelmxError('plan_draft_conflict', `Plan draft conflict: expected v${input.expectedVersion}, current is v${currentVersion}`, 409, {
-              expectedVersion: input.expectedVersion,
-              currentVersion,
-            })
-          }
-        }
         const validated = validateAndRedactPlanDraft(input.title, input.markdown, (text) => ctx.host.redact(text))
         if (!validated.ok) throw new HelmxError('validation_error', validated.message, 400, { conversationId })
-        return toPlanSessionView(await saveDraft(conversationId, current, { title: validated.title, markdown: validated.markdown }))
+        return toPlanSessionView(await saveDraft(conversationId, current, { title: validated.title, markdown: validated.markdown }, input.expectedVersion))
       }),
     markExpectedHandoffReset: (conversationId: number) => {
       expectedHandoffResets.set(conversationId, (expectedHandoffResets.get(conversationId) ?? 0) + 1)

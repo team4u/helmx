@@ -114,21 +114,18 @@ export const PLUGIN_CORE_OPERATIONS = [
     description: 'Install and register an external plugin package from npm, git, or local path',
     inputSchema: REQUEST_SCHEMAS.pluginInstall,
     cli: { positional: reqPos('source', 'source') },
-    action: false,
   }),
   defineCoreOp('plugins.update', {
     description: 'Update an installed external plugin package and reload when files changed',
     inputSchema: withIdSchema(REQUEST_SCHEMAS.pluginUpdate),
     http: { ...ID_PATH, bodySchema: REQUEST_SCHEMAS.pluginUpdate },
     cli: { positional: optPos('id', 'id'), sharedCommand: true, http: { bodyMode: 'required' } },
-    action: false,
   }),
   defineCoreOp('plugins.remove', {
     description: 'Remove a managed external plugin package and delete its Hub install directory',
     inputSchema: CORE_ID_INPUT_SCHEMA,
     http: ID_PATH,
     cli: { positional: ID_POS },
-    action: false,
   }),
 ] as const satisfies readonly CoreOperationSpec[]
 

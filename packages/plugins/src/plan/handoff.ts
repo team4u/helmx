@@ -7,7 +7,7 @@ import {
   s, type Infer, type PluginActionContext, type ConversationEntry, type ConversationSummary, type HelmxPluginContext, type Profile,
 } from '@helmx/protocol'
 import { textBlocks } from '../conversation-text.js'
-import { resolveTargetConversationId } from '../shared-helpers.js'
+import { resolveConversationTarget } from '../shared-helpers.js'
 import {
   describeEvidenceInput, evidenceEntryModel, evidenceInputRole, evidenceReplySource, formatEvidenceSpeaker, isVisibleEvidenceEntry,
   selectConversationEvidence, type ConversationEvidenceRole, type ConversationEvidenceSelection,
@@ -341,7 +341,7 @@ async function resolveSourcePlan({ ctx, state, sourceConv }: ResolvedHandoffRequ
 export async function resolveHandoffRequest(
   ctx: HelmxPluginContext, state: PlanStateManager, input: StandaloneHandoffInput, context: PluginActionContext,
 ) {
-  const sourceConversationId = resolveTargetConversationId(input.conversationId, context)
+  const sourceConversationId = resolveConversationTarget(input.conversationId, context)
   const enforceSourceCwdScope = context.authKind !== 'user' && (context.conversationId !== undefined || context.authKind === 'process')
   const { signal } = context
   if (state.isStopping()) throw new HelmxError('plugin_stopping', 'builtin:plan is stopping', 409, { conversationId: sourceConversationId })
@@ -369,6 +369,13 @@ export async function resolveHandoffRequest(
   // Without an explicit `@<profileId>` / `--profile-id` the handoff targets the source conversation's own profile (fresh context).
   const targetProfileId = explicitProfileId ?? parsedArgs.profileId ?? sourceConv.profileId
   const resolved = await resolveAndCheckHandoffTarget(ctx, sourceConv.id, targetProfileId, { enforceSourceCwdScope })
+  // Selecting another conversation's history must not replace the actual caller's workspace boundary.
+  if (context.conversationId !== undefined && context.conversationId !== sourceConv.id) {
+    await ctx.host.resolveSpawnTarget({
+      parentConversationId: context.conversationId, profileId: targetProfileId, fork: false,
+      requestNodeId: resolved.nodeId, requestCwd: resolved.cwd,
+    })
+  }
   const redact = (text: string) => ctx.host.redact(text)
   return { ctx, state, input, signal, sourceConv, resolved, goal: redact(rawGoal).trim(), model, thinkingLevel, redact }
 }

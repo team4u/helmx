@@ -111,7 +111,7 @@ test('项目成员按事件向指定助手汇报一次，禁止转发 agent 输�
   }, source)
   await assertRejectsCode(() => plugins.invokeAction(work, 'brief_assistant', {
     assistantConversationId: assistant, scope, sourceEntryId, summary: 'Export failed',
-  }, { conversationId: id }, { surface: 'http', authKind: 'process' }), 'brief_source_invalid')
+  }, { conversationId: id }, { surface: 'http', authKind: 'process', callerPrincipal: 'acp' }), 'brief_source_invalid')
   await assertRejectsCode(() => call('brief_assistant', {
     assistantConversationId: next, scope, sourceEntryId, summary: 'Export failed',
   }, id), 'brief_route_changed')
@@ -120,10 +120,11 @@ test('项目成员按事件向指定助手汇报一次，禁止转发 agent 输�
     await assertRejectsCode(() => brief(id, ambiguous), 'brief_route_changed')
   }
   faux.setResponses([fauxAssistantMessage('I will check the export.')])
-  const first = await brief()
+  const alert = { conversationId: id, assistantConversationId: assistant, scope, sourceEntryId, summary: 'Export failed' }
+  const first = await plugins.invokeAction(work, 'brief_assistant', alert, { conversationId: next }, { surface: 'run_action' }) as Awaited<ReturnType<typeof brief>>
   await conversations.waitForIdle(assistant)
   assert.ok(!first.replayed)
-  const prior = await brief()
+  const prior = await plugins.invokeAction(work, 'brief_assistant', alert, { conversationId: next }, { surface: 'http', authKind: 'process' }) as Awaited<ReturnType<typeof brief>>
   assert.ok(prior.replayed)
   assert.equal(first.submissionId, prior.submissionId)
   await assertRejectsCode(() => call('brief_assistant', {
@@ -275,7 +276,7 @@ test('咨询忙碌的会话时使用全新上下文，原回合和并行咨询�
 
 test('等待断开不重投，可显式停止原请求，重启后回放结果、取消及删除来源时的对账', async t => {
   const { assistant, member, call, plugins, faux, conversations, dataDir, close } = await setup(t)
-  const { scope } = await member('Docs')
+  const { scope, conversationId: remote } = await member('Docs')
   const request = { requestId: 'cancel' }
   const input = { targetScope: scope, text: 'Inspect the file', ...request }
   const ready = deferred(), finish = deferred()
@@ -286,7 +287,8 @@ test('等待断开不重投，可显式停止原请求，重启后回放结果�
     await ready.promise
     controller.abort()
     await assertRejectsCode(() => pending, 'aborted')
-    const state = await call<{ status: string; executionConversationId: number }>('consult_status', request)
+    const selected = { ...request, conversationId: assistant }
+    const state = await call<{ status: string; executionConversationId: number }>('consult_status', selected, remote)
     assert.equal(state.status, 'running')
     const id = state.executionConversationId
     assert.equal(conversations.getConversation(id).ownedBy, 'helmx')
@@ -301,7 +303,8 @@ test('等待断开不重投，可显式停止原请求，重启后回放结果�
     await assertRejectsCode(() => call('dispatch', { targetConversationId: id, text: 'Do later', requestId: 'to-temp' }), 'consult_transient')
     await assertRejectsCode(() => call('dispatch', { text: 'Do later', requestId: 'from-temp' }, id), 'consult_transient')
     await assertRejectsCode(() => plugins.disable(work, { force: true }), 'plugin_has_live_tasks')
-    const abort = call<{ status: string }>('consult_cancel', request)
+    await assertRejectsCode(() => plugins.invokeAction(work, 'consult_cancel', selected, { conversationId: id }, { surface: 'run_action' }), 'self_mutation_forbidden')
+    const abort = call<{ status: string }>('consult_cancel', selected, remote)
     finish.resolve()
     assert.equal((await abort).status, 'cancelled')
   } finally { finish.resolve() }

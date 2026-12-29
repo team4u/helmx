@@ -33,8 +33,8 @@ const listInput = s.object({
   preview: s.optional(s.boolean()),
   limit: s.optional(s.integer({ minimum: 0, maximum: 100 })), offset: s.optional(s.integer({ minimum: 0 })),
 })
-const identity = { scope, dispatchId: id, sourceConversationId: cid, targetConversationId: cid }
-const reportKeys = { reportId: id, kind, entryId }
+const identity = { scope, dispatchId: id, sourceConversationId: cid, targetConversationId: cid, dispatchedByConversationId: s.optional(cid) }
+const reportKeys = { reportId: id, kind, entryId, reportedByConversationId: s.optional(cid) }
 const recipientConversationId = s.optional(cid)
 const reportFields = {
   ...identity, ...reportKeys, revision: cid, evidence: s.optional(evidence), delivery: s.enum(['pending', 'delivered', 'stored']),
@@ -71,16 +71,19 @@ function assertTargetInput(input: DispatchInput, context: PluginActionContext) {
     }
     return
   }
-  const share = context.authKind === 'user' && !context.callerPrincipal && input.expectedScope !== undefined
-  if (!share && context.files?.length) throw new HelmxError('validation_error', 'Sharing files with an existing conversation requires a user and expectedScope', 400)
-  const key = Object.keys(input).find(k => Object.hasOwn(creationFields, k) && !(share && k === 'references'))
+  if (context.files?.length || input.attachments !== undefined || input.references !== undefined) {
+    if (context.callerPrincipal) throw new HelmxError('forbidden', 'Scoped callers cannot share materials with an existing conversation', 403)
+    if (input.expectedScope === undefined) throw new HelmxError('validation_error', 'Sharing files or references with an existing conversation requires expectedScope', 400)
+  }
+  const key = Object.keys(input).find(k => Object.hasOwn(creationFields, k) && k !== 'references' && k !== 'attachments')
   if (key) throw new HelmxError('validation_error', `${key} applies only when creating a conversation`, 400)
 }
 
 type Route = Omit<DispatchIdentity, 'revision' | 'next' | 'worktreeId'>
 // All delivery, tool and receipt projections share only these routing fields.
-export function dispatchRoute({ scope, dispatchId, sourceConversationId, targetConversationId }: Route) {
-  return { ...(scope && { scope }), dispatchId, sourceConversationId, targetConversationId }
+export function dispatchRoute({ scope, dispatchId, sourceConversationId, targetConversationId, dispatchedByConversationId }: Route) {
+  return { ...(scope && { scope }), dispatchId, sourceConversationId, targetConversationId,
+    ...(dispatchedByConversationId !== undefined && { dispatchedByConversationId }) }
 }
 export function dispatchMeta(task: Route) {
   return { renderer: 'collaboration:dispatch', ...dispatchRoute(task) }
@@ -88,7 +91,7 @@ export function dispatchMeta(task: Route) {
 export function reportMeta(report: Omit<ReportOutput, 'next'>) {
   return {
     renderer: 'collaboration:report', ...dispatchRoute(report), reportId: report.reportId, kind: report.kind,
-    ...pickDefinedFields(report, 'entryId', 'recipientConversationId'),
+    ...pickDefinedFields(report, 'entryId', 'recipientConversationId', 'reportedByConversationId'),
   }
 }
 
@@ -102,7 +105,7 @@ export function registerDispatchActions(ctx: HelmxPluginContext, handlers: {
     collaboration_dispatch: { parameter: 'profileId', purpose: 'new conversation for an authorized independent assignment with review' },
   }))
   ctx.action<DispatchInput, DispatchIdentity>({
-    id: 'dispatch', acceptsFiles: true, exposeToPrompt: false, description: 'Delegate independent work asynchronously. Check open work first. Amend ongoing work or reuse the relevant conversation for follow-ups. Require clear authorization, never infer it from questions or vague remarks. Give the work a short title even when reusing a conversation. Put the full requirements in text. Use targetScope {pluginId,id} to create a peer with project defaults. For an existing conversation pass targetConversationId without creation fields such as profileId. With both, the conversation must belong to that project. Omit both targets to create in your scope. Share only authorized text across projects. Retry with the same requestId and unchanged arguments, including title. Returns admission, revision and next actor before completion. Reports arrive automatically. Do not poll or register work_wait for the dispatch itself.',
+    id: 'dispatch', acceptsFiles: true, exposeToPrompt: false, description: 'Delegate independent work asynchronously. Check open work first. Amend ongoing work or reuse the relevant conversation for follow-ups. Require clear authorization, never infer it from questions or vague remarks. Give the work a short title even when reusing a conversation. Put the full requirements in text. Use targetScope {pluginId,id} to create a peer with project defaults. For an existing conversation pass targetConversationId without creation fields such as profileId. With both, the conversation must belong to that project. Omit both targets to create in your scope. Set sourceConversationId to select another source. To share attachments or references with an existing peer, pin expectedScope (null if independent). Share only authorized materials. Retry with the same requestId and unchanged arguments, including title. Returns admission, revision and next actor before completion. Reports arrive automatically. Do not poll or register work_wait for the dispatch itself.',
     promptGuidelines: ['Supply a short title in the user’s language, e.g. "Unify conversation status", even with targetConversationId. Keep internal IDs out of the title and put the full brief in text.'],
     inputSchema: dispatchInput, outputSchema: dispatchOutput, exposeAsTool: { name: 'collaboration_dispatch' }, scope: { topLevelOnly: true },
     handler(input, context) {
@@ -115,7 +118,7 @@ export function registerDispatchActions(ctx: HelmxPluginContext, handlers: {
     presentationMetaSchema: s.object({ ...identity, renderer: s.literal('collaboration:dispatch') }), projectPresentationMeta: (_, out) => dispatchMeta(out),
   })
   ctx.action<ReportInput, ReportOutput>({
-    id: 'report', exposeToPrompt: false, description: 'Report only on a work item assigned to this conversation. Supply its current revision, verified evidence and a concise summary. Use blocked for a concrete obstacle and result for completed work. Reuse requestId on retries. Check delivery and next actor, then wait for review or updated requirements.',
+    id: 'report', exposeToPrompt: false, description: 'Report on work assigned to conversationId (defaults to the current conversation). Supply its current revision, verified evidence and a concise summary. Use blocked for a concrete obstacle and result for completed work. Reuse requestId on retries. Check delivery and next actor, then wait for review or updated requirements.',
     inputSchema: reportInput, outputSchema: reportOutput, exposeAsTool: { name: 'collaboration_report' }, scope: { topLevelOnly: true },
     presentationMetaSchema: s.object({ ...identity, renderer: s.literal('collaboration:report'), delivery: reportFields.delivery, ...reportKeys, recipientConversationId }),
     projectPresentationMeta: (_, out) => ({ ...reportMeta(out), delivery: out.delivery }), handler: handlers.report,

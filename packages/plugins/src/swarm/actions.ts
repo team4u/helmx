@@ -1,11 +1,11 @@
 /**
  * builtin:swarm single-point action & model-tool declarations.
  */
-import type { ConversationScope, HelmxPluginContext, MaybePromise, PluginActionContext, Schema } from '@helmx/protocol'
+import type { HelmxPluginContext, MaybePromise, PluginActionContext, Schema } from '@helmx/protocol'
 import { turnInputIds } from '../contracts.js'
 import { DIRECT_WORK_GUIDELINE } from '../dispatch-guidelines.js'
 import {
-  BOARD_POST_LABELS, COORDINATOR_SCOPE, HISTORY_PARTICIPANT_SCOPE, PARTICIPANT_SCOPE, isMemberStandby, memberDisplayRef, readCallerPrincipal,
+  BOARD_POST_LABELS, isMemberStandby, memberDisplayRef, readCallerPrincipal,
   type BoardPost, type BoardViewDoc, type RetainedWorktreeInfo, type SwarmCoordinator, type UncleanedWorktreeInfo,
 } from './contracts.js'
 import * as Schemas from './action-schemas.js'
@@ -101,7 +101,7 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
   const { boardPost, boardRead, boardStatus, completeBoardMembers } = createBoardHandlers(ctx, coordinator)
 
   function registerTool<TIn, TOut>(spec: {
-    id: string; cli: string; command?: string; description: string; scope?: ConversationScope; idempotent?: boolean
+    id: string; cli: string; command?: string; description: string; idempotent?: boolean
     promptSnippet?: string; promptGuidelines?: string[]; inputSchema: Schema<TIn>; outputSchema: Schema<TOut>
     handler: (input: TIn, context: PluginActionContext) => MaybePromise<TOut>
     formatOutput: (input: NoInfer<TIn>, output: NoInfer<TOut>) => string
@@ -126,7 +126,7 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
 
   registerTool({
     id: 'create_group', cli: 'Create an active swarm collaboration group',
-    description: 'Start a peer swarm collaboration board on the current top-level human conversation (unlocks swarm_* tools; default cap is 12 concurrent active workers per group—check maxWorkersPerGroup in the output and batch/archive finished idle workers when coordinating larger workloads). Use only for open-ended multi-round peer collaboration (live peer handoffs, writer/reviewer loops, or reshaping the squad mid-flight), not for one-off concurrent role division, a single subtask, or a fixed pipeline.',
+    description: 'Start a peer swarm collaboration board on the current or specified top-level human conversation (unlocks swarm_* tools; default cap is 12 concurrent active workers per group—check maxWorkersPerGroup in the output and batch/archive finished idle workers when coordinating larger workloads). Use only for open-ended multi-round peer collaboration (live peer handoffs, writer/reviewer loops, or reshaping the squad mid-flight), not for one-off concurrent role division, a single subtask, or a fixed pipeline.',
     promptGuidelines: [
       // 自包含措辞：不点名其他插件工具名，避免其他插件停用后留下过期推荐。
       DIRECT_WORK_GUIDELINE,
@@ -143,14 +143,14 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
     id: 'update_group', exposeToPrompt: false,
     cli: { command: ['swarm', 'update-group'], description: 'Update swarm collaboration group metadata' },
     description: 'Update the active swarm collaboration group title or objective.',
-    scope: COORDINATOR_SCOPE, inputSchema: Schemas.updateGroupInputSchema, outputSchema: Schemas.createGroupOutputSchema,
+    inputSchema: Schemas.updateGroupInputSchema, outputSchema: Schemas.createGroupOutputSchema,
     handler: (input: Schemas.UpdateGroupInput, c) => updateGroup(input, c.conversationId, readCallerPrincipal(c)),
   })
 
   registerTool({
     id: 'dispatch_worker', cli: 'Recruit a named swarm peer worker',
     description: 'Recruit a named peer role into the active swarm collaboration group with optional worktree isolation, clean-anchor conversation forking, model/effort override, and optional wake: false standby recruitment (bounded by maxWorkersPerGroup, default 12 active workers—archive finished idle workers via swarm_archive_worker to free slots). By default starts the worker asynchronously in the background and returns immediately; with wake: false, records the brief on the board without starting a turn so its first peer handoff or coordinator wakeup delivers both together.',
-    scope: COORDINATOR_SCOPE, inputSchema: Schemas.dispatchInputSchema, outputSchema: Schemas.dispatchWorkerOutputSchema,
+    inputSchema: Schemas.dispatchInputSchema, outputSchema: Schemas.dispatchWorkerOutputSchema,
     handler: (input, c) => dispatchWorker(input, c.conversationId, c.signal, callKeyOf(c), readCallerPrincipal(c)),
     formatOutput: (_i, r) => `Dispatched @${r.name} (#${r.workerConversationId})${r.wake ? '' : ' [standby, wake=false]'} in group ${r.groupId}${r.worktreeId ? `, worktree=${r.worktreeId}` : ''}, brief=#${r.postSeq} (activeWorkers=${r.activeWorkerCount}/${r.maxWorkersPerGroup}, remaining=${r.remainingWorkerSlots}).`,
     projectPresentationMeta: (_i, r) => ({
@@ -165,7 +165,7 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
   registerTool({
     id: 'board_post', cli: 'Publish a post to the swarm collaboration board',
     description: 'Publish a structured message on the swarm collaboration board with deterministic target resolution and orthogonal wake control (handoff and done posts from worktree members automatically attach a worktree snapshot).',
-    scope: PARTICIPANT_SCOPE, inputSchema: Schemas.boardPostInputSchema, outputSchema: Schemas.boardPostOutputSchema,
+    inputSchema: Schemas.boardPostInputSchema, outputSchema: Schemas.boardPostOutputSchema,
     handler: (input, c) => boardPost(input, c.conversationId, c.signal, callKeyOf(c), readCallerPrincipal(c)),
     formatOutput: (_i, r) => {
       const base = `Posted #${r.post.seq} [${r.post.kind}] -> ${(r.post.resolvedTargets.length > 0 ? r.post.resolvedTargets : r.post.to).join(', ')} (wake=${r.post.wake}).`
@@ -184,7 +184,7 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
   registerTool({
     id: 'board_read', cli: 'Read posts from the swarm collaboration board',
     description: 'Read bounded pages of board posts. Use sinceSeq for forward reads, beforeSeq for older pages, and seqs for exact references. Preserve filters when following the returned cursor.',
-    idempotent: true, scope: HISTORY_PARTICIPANT_SCOPE, inputSchema: Schemas.boardReadInputSchema, outputSchema: Schemas.boardReadOutputSchema,
+    idempotent: true, inputSchema: Schemas.boardReadInputSchema, outputSchema: Schemas.boardReadOutputSchema,
     handler: (input, c) => boardRead(input, c.conversationId, readCallerPrincipal(c)),
     formatOutput: (_i, r) => r.postChunk ? [r.postChunk.text, ...(r.postChunk.nextOffset !== undefined ? [`Continue with postOffset=${r.postChunk.nextOffset}`] : [])].join('\n') : [
       `Board ${r.groupId} (headSeq=${r.headSeq}, returned=${r.posts.length})`,
@@ -218,7 +218,7 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
   registerTool({
     id: 'board_status', cli: 'Inspect swarm collaboration group board status',
     description: 'Inspect live swarm collaboration group status, member cursors and live states, activeWorkingMembers, and retained worktrees. Use swarm_board_read for messages.',
-    idempotent: true, scope: HISTORY_PARTICIPANT_SCOPE, inputSchema: Schemas.boardStatusInputSchema, outputSchema: Schemas.boardStatusOutputSchema,
+    idempotent: true, inputSchema: Schemas.boardStatusInputSchema, outputSchema: Schemas.boardStatusOutputSchema,
     handler: (input, c) => boardStatus(input, c.conversationId, readCallerPrincipal(c)),
     formatOutput: (_i, r) => formatBoardStatusSummary(r),
     projectPresentationMeta: (_i, r) => ({
@@ -235,7 +235,7 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
   registerTool({
     id: 'abort_worker', cli: 'Abort an in-flight swarm worker turn in place',
     description: 'Stop an in-flight swarm worker turn in place while preserving its conversation history and managed worktree hold for follow-up correction.',
-    scope: COORDINATOR_SCOPE, inputSchema: Schemas.workerIdInputSchema, outputSchema: Schemas.abortWorkerOutputSchema,
+    inputSchema: Schemas.workerIdInputSchema, outputSchema: Schemas.abortWorkerOutputSchema,
     handler: (input, c) => abortWorker(input, c.conversationId, c.signal, readCallerPrincipal(c)),
     formatOutput: (_i, r) => {
       const ref = `#${r.workerConversationId}`
@@ -261,7 +261,7 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
   registerTool({
     id: 'switch_worker_model', command: 'switch-model', cli: 'Switch a swarm worker conversation model (live or idle)',
     description: 'Switch an active swarm worker conversation to another model (or tier/<id>) and optional thinking effort in place while preserving its conversation history. Works on both idle and working workers: by default (restart: false) hot-switches live so the next LLM request uses the new model without interrupting in-flight tools; pass restart: true to abort a stuck/working/blocked turn, switch model, and wake immediately on the new model.',
-    scope: COORDINATOR_SCOPE, inputSchema: Schemas.switchModelInputSchema, outputSchema: Schemas.switchModelOutputSchema,
+    inputSchema: Schemas.switchModelInputSchema, outputSchema: Schemas.switchModelOutputSchema,
     handler: (input, c) => switchWorkerModel(input, c.conversationId, callKeyOf(c), c.signal, readCallerPrincipal(c)),
     formatOutput: (_i, r) => {
       const modeNote = r.appliedMode === 'live' ? ' (live hot-switch: takes effect on the next LLM request)' : r.appliedMode === 'restarted' ? ' (aborted in-flight turn and restarted on new model)' : ''
@@ -279,7 +279,7 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
   registerTool({
     id: 'inspect_worker', cli: 'Inspect a swarm worker',
     description: "Read a swarm worker's recent timeline summary, artifact list, and bound worktreeId.",
-    idempotent: true, scope: PARTICIPANT_SCOPE, inputSchema: Schemas.workerIdInputSchema, outputSchema: Schemas.inspectWorkerOutputSchema,
+    idempotent: true, inputSchema: Schemas.workerIdInputSchema, outputSchema: Schemas.inspectWorkerOutputSchema,
     handler: (input, c) => inspectWorker(input, c.conversationId, readCallerPrincipal(c)),
     formatOutput: (_i, r) => formatInspectWorkerSummary(r),
     projectPresentationMeta: (_i, r) => ({
@@ -294,7 +294,7 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
   registerTool({
     id: 'archive_worker', cli: 'Archive an idle swarm worker',
     description: 'Archive an idle swarm worker (verifying worktree merge safety and releasing worktree holds when applicable; pass allowUnverifiedUsage: true on nodes without process-usage scanning if you have verified no process holds the directory).',
-    scope: COORDINATOR_SCOPE, inputSchema: Schemas.archiveWorkerInputSchema, outputSchema: Schemas.archiveWorkerOutputSchema,
+    inputSchema: Schemas.archiveWorkerInputSchema, outputSchema: Schemas.archiveWorkerOutputSchema,
     handler: (input, c) => archiveWorker(input, c.conversationId, c.signal, readCallerPrincipal(c)),
     formatOutput: (_i, r) => {
       const ref = r.name ? `@${r.name} (#${r.workerConversationId})` : `#${r.workerConversationId}`
@@ -312,7 +312,7 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
   registerTool({
     id: 'close_group', cli: 'Close a swarm collaboration group',
     description: 'Close the swarm collaboration group in full-cleanup mode or retain-branches mode (keepWorktree: true releases holds and preserves modified branches in retainedWorktrees; force: true closes past the uncommitted/unmerged guard, discarding unmerged member worktree content; on nodes without process-usage scanning, clean worktrees release holds and remain listed in uncleanedWorktrees unless allowUnverifiedUsage: true is explicitly passed).',
-    scope: COORDINATOR_SCOPE, inputSchema: Schemas.closeGroupInputSchema, outputSchema: Schemas.closeGroupOutputSchema,
+    inputSchema: Schemas.closeGroupInputSchema, outputSchema: Schemas.closeGroupOutputSchema,
     handler: (input, c) => closeGroup(input, c.conversationId, c.signal, readCallerPrincipal(c)),
     formatOutput: (_i, r) => {
       const parts: string[] = []
@@ -342,8 +342,10 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
 
   ctx.action({
     id: 'complete_board_members', description: 'List mentionable swarm collaboration board roles for composer @ completion.',
-    visibility: 'ui', idempotent: true, scope: PARTICIPANT_SCOPE, inputSchema: Schemas.completerInputSchema, outputSchema: Schemas.completerOutputSchema,
-    handler: (input: Schemas.CompleterInput, c: PluginActionContext) => completeBoardMembers(input, c.conversationId),
+    visibility: 'public', exposeToPrompt: false, idempotent: true, readOnly: true,
+    cli: { command: ['swarm', 'complete-board-members'] },
+    inputSchema: Schemas.completerInputSchema, outputSchema: Schemas.completerOutputSchema,
+    handler: (input: Schemas.CompleterInput, c: PluginActionContext) => completeBoardMembers(input, c.conversationId, readCallerPrincipal(c)),
   })
   return { closeGroup }
 }

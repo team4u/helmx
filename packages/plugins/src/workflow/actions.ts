@@ -9,6 +9,7 @@ import {
   type HelmxPluginContext,
   type Infer,
   type PluginActionCliPositionalSpec,
+  type PluginActionContext,
   type PluginActionSpec,
   type Schema,
 } from '@helmx/protocol'
@@ -22,6 +23,7 @@ import {
   workflowOutputSchema,
   workflowToolInputSchema,
 } from './dispatch-core.js'
+import { hasLaunchTarget } from './runs/launch.js'
 import { WORKFLOW_REFERENCE_INPUT } from './references.js'
 import type { RunsProjection } from './projection.js'
 import { isResumableFailedRun } from './execution-status.js'
@@ -69,7 +71,16 @@ const MARK_READ_OUTPUT_SCHEMA = s.object({
   cleared: s.integer({ minimum: 0, description: 'Number of unread standalone runs cleared' }),
 })
 
+const EXECUTION_TARGET = {
+  conversationId: s.optional(s.integer({ minimum: 1, description: 'Use this conversation’s execution environment. Defaults to the caller for new launches and reads.' })),
+  standalone: s.optional(s.boolean({ description: 'Use an independent environment even in a conversation. Implied by nodeId, cwd or profileId. Mutually exclusive with conversationId.' })),
+  nodeId: s.optional(s.string({ minLength: 1, description: 'Standalone compute node ID (default local)' })),
+  cwd: s.optional(s.string({ minLength: 1, description: 'Absolute standalone working directory on the target node' })),
+  profileId: s.optional(s.string({ minLength: 1, description: 'Standalone profile ID for skill visibility and agent execution' })),
+}
+
 const SAVE_INPUT_SCHEMA = s.object({
+  ...EXECUTION_TARGET,
   script: s.optional(s.string({ minLength: 1, description: 'Full inline script source (mutually exclusive with scriptPath and skill)' })),
   scriptPath: s.optional(
     s.string({ minLength: 1, description: 'Script file path to read on target node (relative paths resolve against conversation or explicit cwd; mutually exclusive with script and skill)' }),
@@ -77,17 +88,12 @@ const SAVE_INPUT_SCHEMA = s.object({
   skill: s.optional(WORKFLOW_SKILL_SOURCE_SCHEMA),
   name: s.optional(s.string({ description: 'Save name (optional; defaults to meta.name; rejected when it disagrees with meta.name)' })),
   overwrite: s.optional(s.boolean({ description: 'Overwrite a definition with the same name (refused by default)' })),
-  nodeId: s.optional(
-    s.string({ minLength: 1, description: 'Target compute node ID for standalone scriptPath or skill reads (defaults to local; forbidden in conversation context)' }),
-  ),
-  cwd: s.optional(
-    s.string({ minLength: 1, description: 'Absolute working directory for standalone scriptPath or workspace skill reads (forbidden in conversation context)' }),
-  ),
 })
 
 const RUNS_INPUT_SCHEMA = s.object({
   workId: WORK_ID_INPUT,
-  conversationId: s.optional(s.integer({ minimum: 1, description: 'Filter by conversation' })),
+  conversationId: s.optional(s.integer({ minimum: 1, description: 'Filter by conversation (defaults to caller)' })),
+  all: s.optional(s.boolean({ description: 'Search across all conversations and standalone runs' })),
   savedName: s.optional(s.string({ minLength: 1, description: 'Filter by saved workflow name' })),
   presetId: s.optional(s.string({ minLength: 1, description: 'Filter by workflow preset ID' })),
   triggerKind: s.optional(s.enum(['cron', 'webhook'], { description: 'Filter by automation trigger kind' })),
@@ -117,10 +123,7 @@ const RUN_ACTION_INPUT_SCHEMA = s.object({
   dateRules: s.optional(WORKFLOW_DATE_RULES_SCHEMA),
   notify: s.optional(WORKFLOW_NOTIFY_SCHEMA),
   resumeFromRunId: s.optional(s.string({ description: 'Existing runId to resume either a DSL workflow run from its last checkpoint or a failed/aborted background subagent run' })),
-  conversationId: s.optional(s.integer({ minimum: 1, description: 'Target conversation (omit for standalone run; CLI uses --current; mutually exclusive with nodeId/cwd/profileId)' })),
-  nodeId: s.optional(s.string({ description: 'Target node ID for standalone runs (defaults to local; mutually exclusive with conversationId)' })),
-  cwd: s.optional(s.string({ description: 'Working directory for standalone runs (mutually exclusive with conversationId)' })),
-  profileId: s.optional(s.string({ description: 'Profile ID for standalone runs (mutually exclusive with conversationId)' })),
+  ...EXECUTION_TARGET,
   wait: s.optional(s.boolean({ description: 'Wait for the terminal state and return the latest run (failed/aborted throw)' })),
 })
 
@@ -179,15 +182,29 @@ export interface WorkflowActionDeps extends WorkflowDispatchDeps {
   projection?: Pick<RunsProjection, 'taskPage' | 'childLinks' | 'markStandaloneRunRead' | 'markAllStandaloneRunsRead'>
 }
 
-function assertConversationIdConsistent(inputConvId: number | undefined, contextConvId: number | undefined): void {
-  if (inputConvId !== undefined && contextConvId !== undefined && inputConvId !== contextConvId) {
-    throw new HelmxError(
-      'validation_error',
-      `conversationId 冲突：输入指定 ${String(inputConvId)} 与调用上下文 ${contextConvId} 不一致，请显式统一`,
-      400,
-      { inputConversationId: inputConvId, contextConversationId: contextConvId },
-    )
+function checkScope(context: PluginActionContext, target: number | undefined): void {
+  if (context.callerPrincipal && (target === undefined || target !== context.conversationId)) {
+    throw new HelmxError('conversation_scope_violation', '受限主体只能操作绑定会话的工作流', 403)
   }
+}
+
+function historyTarget(input: Infer<typeof RESUME_FAILED_INPUT_SCHEMA>, context: PluginActionContext, byTrigger = false) {
+  const { conversationId, standalone, all } = input
+  if ((standalone === true && all) || (conversationId !== undefined && (standalone || all || byTrigger))) {
+    throw new HelmxError('validation_error', 'conversationId、standalone 与 all 互斥，触发器仅支持独立运行', 400)
+  }
+  const target = standalone || all || byTrigger ? undefined : conversationId ?? context.conversationId
+  checkScope(context, target)
+  return target
+}
+
+function launchContext(context: PluginActionContext, target: number | undefined) {
+  return compactObj({
+    callerConversationId: context.conversationId,
+    inputIds: target === context.conversationId ? turnInputIds(context) : undefined,
+    turnReferences: context.turnReferences,
+    signal: context.signal,
+  })
 }
 
 export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowActionDeps): void {
@@ -205,9 +222,33 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     })
   }
 
-  const requireTargetConversationId = (inputConvId: number | undefined, contextConvId: number | undefined): number => {
-    assertConversationIdConsistent(inputConvId, contextConvId)
-    const target = inputConvId ?? contextConvId
+  async function checkEnvironment(context: PluginActionContext, target: number | undefined, operation: 'run' | 'save' = 'run') {
+    checkScope(context, target)
+    if (context.conversationId === undefined || context.conversationId === target) return
+    if (operation === 'run') assertCanSpawn(context.conversationId)
+    const { profileId } = ctx.host.getConversation(context.conversationId)
+    if ((await ctx.host.profiles.get(profileId))?.restrictToCwd) {
+      throw new HelmxError('path_outside_workspace', '当前 Profile 限制在工作目录内，不能改用其他执行环境', 403)
+    }
+  }
+
+  async function executionTarget(operation: 'run' | 'save', input: Infer<typeof RUN_ACTION_INPUT_SCHEMA>, context: PluginActionContext) {
+    const priorId = input.resumeFromRunId ?? input.rerunFromRunId
+    const independent = input.standalone || hasLaunchTarget(input)
+    const prior = priorId === undefined ? undefined : workflows.findRunHeader(priorId)
+    if (independent && (input.conversationId !== undefined || prior?.conversationId !== undefined || input.standalone === false)) {
+      throw new HelmxError('validation_error', '独立执行环境与会话目标互斥，不能更改历史运行的会话归属', 400)
+    }
+    // A replay belongs to its original target, including a standalone run without a parent.
+    const implicit = priorId === undefined ? context.conversationId : prior?.conversationId
+    const target = independent ? undefined : input.conversationId ?? implicit
+    await checkEnvironment(context, target, operation)
+    return target
+  }
+
+  const requireTargetConversationId = (inputConvId: number | undefined, context: PluginActionContext): number => {
+    const target = inputConvId ?? context.conversationId
+    checkScope(context, target)
     if (target === undefined) {
       throw new HelmxError('validation_error', '缺少目标会话 conversationId（需在会话或 MCP 上下文调用，或显式传入 conversationId / --current）', 400)
     }
@@ -222,7 +263,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
   })
 
   action('get', WORKFLOW_NAME_INPUT_SCHEMA, GET_OUTPUT_SCHEMA, {
-    description: 'Read the full definition of a saved workflow (read-only source and metadata; Web/AI are read-only, no editing)',
+    description: 'Read the source and metadata of a saved workflow.',
     idempotent: true, readOnly: true,
     cli: { description: 'Read a saved workflow definition (read-only source and metadata)', positional: [{ field: 'name', required: true }] },
     async handler(input) {
@@ -243,8 +284,10 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       description: 'Save a workflow definition (positional reads a local script file; also supports --script-path, --skill, --node-id, --cwd)',
       positional: [{ field: 'name', readFileInto: 'script' }],
     },
-    handler: (input, context) =>
-      workflows.save(input, context.conversationId !== undefined ? { conversationId: context.conversationId } : undefined),
+    async handler(input, context) {
+      const conversationId = await executionTarget('save', input, context)
+      return workflows.save(input, { conversationId })
+    },
   })
 
   action('delete', WORKFLOW_NAME_INPUT_SCHEMA, DELETE_OUTPUT_SCHEMA, {
@@ -254,24 +297,17 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
   })
 
   action('runs', RUNS_INPUT_SCHEMA, RUNS_OUTPUT_SCHEMA, {
-    description: 'List workflow and subagent run records with optional conversationId, workId, savedName, presetId, triggerKind, triggerId, standalone, status, query, and pagination filters',
+    description: 'List workflow and subagent runs. Defaults to the current conversation. Choose conversationId, standalone=true or all=true to override the scope.',
     idempotent: true, readOnly: true,
     cli: { description: 'List workflow run records' },
     async handler(input, context) {
-      const { conversationId, savedName, presetId, triggerKind, triggerId, standalone, status, q, limit, before, order, offset: rawOffset } = input
-      assertConversationIdConsistent(conversationId, context.conversationId)
-      if (standalone === true && (conversationId !== undefined || context.conversationId !== undefined)) {
-        throw new HelmxError('validation_error', 'standalone 与 conversationId / --current 互斥，请仅指定其一', 400, {
-          conversationId,
-          contextConversationId: context.conversationId,
-        })
-      }
+      const { savedName, presetId, triggerKind, triggerId, standalone, status, q, limit, before, order, offset: rawOffset } = input
       // An explicit trigger selects standalone runs even when the query came from a conversation.
       const byTrigger = triggerKind !== undefined || triggerId !== undefined
-      if (byTrigger && (conversationId !== undefined || input.workId !== undefined || standalone === false)) {
+      if (byTrigger && (input.workId !== undefined || standalone === false)) {
         throw new HelmxError('validation_error', '触发器运行属于独立工作流，不能同时指定会话、工作或 standalone=false', 400)
       }
-      const filter = byTrigger ? undefined : conversationId ?? context.conversationId
+      const filter = historyTarget(input, context, byTrigger)
       if (before !== undefined && (rawOffset !== undefined || limit === undefined)) {
         throw new HelmxError('validation_error', '使用 before 时须指定 limit，且不能指定 offset', 400)
       }
@@ -315,7 +351,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     description: 'List top-level workflow and subagent tasks for a conversation, including their child tasks. The first page includes active tasks and the latest history.',
     idempotent: true, readOnly: true,
     handler(input, context) {
-      const id = requireTargetConversationId(input.conversationId, context.conversationId)
+      const id = requireTargetConversationId(input.conversationId, context)
       ctx.host.getConversation(id)
       if (deps.projection === undefined) throw new HelmxError('workflow_projection_unavailable', '工作流任务索引不可用', 503)
       return compactObj(deps.projection.taskPage(id, 20, input.before, input.focusRunId))
@@ -329,31 +365,39 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     description: 'Resolve child conversation candidates for exact parent conversation and tool call pairs within a task subtree',
     idempotent: true, readOnly: true,
     handler(input, context) {
-      const id = requireTargetConversationId(input.conversationId, context.conversationId)
+      const id = requireTargetConversationId(input.conversationId, context)
       ctx.host.getConversation(id)
       if (deps.projection === undefined) throw new HelmxError('workflow_projection_unavailable', '工作流子会话关联索引不可用', 503)
       return deps.projection.childLinks(id, input.pairs)
     },
   })
 
+  function checkRunScope(context: PluginActionContext, runId: string) {
+    if (context.callerPrincipal) checkScope(context, workflows.findRunHeader(runId.trim())?.conversationId)
+  }
+
   action('inspect', RUN_ID_INPUT_SCHEMA, RUN_OUTPUT_SCHEMA, {
     description: 'Inspect a single workflow or subagent run by runId (status, steps, child executions, result, and error)',
     idempotent: true, readOnly: true,
     cli: { description: 'Inspect a single workflow run', positional: RUN_ID_POSITIONAL },
-    handler: async (input) => runViewById(workflows, input.runId),
+    handler(input, context) {
+      checkRunScope(context, input.runId)
+      return runViewById(workflows, input.runId)
+    },
   })
 
   action('abort', RUN_ID_INPUT_SCHEMA, RUN_OUTPUT_SCHEMA, {
     description: 'Abort an active workflow or background subagent run by runId and return its updated run state',
     cli: { description: 'Abort a workflow run', positional: RUN_ID_POSITIONAL },
-    async handler(input) {
-      await workflows.abort(input.runId)
+    async handler(input, context) {
+      checkRunScope(context, input.runId)
+      await workflows.abort(input.runId, context.authKind === 'user' ? undefined : context.conversationId)
       return runViewById(workflows, input.runId)
     },
   })
 
   action('run', RUN_ACTION_INPUT_SCHEMA, RUN_OUTPUT_SCHEMA, {
-    description: 'Start a workflow run (standalone by default when conversationId is omitted; pass conversationId or CLI --current to attach to a conversation)',
+    description: 'Run a workflow in the current or specified conversation, or independently with standalone=true or nodeId/cwd/profileId. Without a caller, new runs default to standalone. Replay uses the recorded target.',
     cli: {
       description: 'Start a workflow run (standalone by default; pass --current or --conversation-id to attach a conversation)',
       positional: [{ field: 'name', readFileInto: 'script' }],
@@ -363,21 +407,13 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       resultExtract: { path: ['run', 'result'], requiresFlag: 'wait' },
     },
     async handler(input, context) {
-      const { wait, ...request } = input
-      if (request.label !== undefined && (typeof request.label !== 'string' || request.label.trim() === '')) {
-        throw new HelmxError('validation_error', 'label 必须为非空字符串', 400, { label: request.label })
+      const target = await executionTarget('run', input, context)
+      const { wait, standalone: _standalone, ...request } = input
+      if (target !== undefined) {
+        request.conversationId = target
+        assertCanSpawn(target)
       }
-      assertConversationIdConsistent(request.conversationId, context.conversationId)
-      if (context.conversationId !== undefined) {
-        if (request.nodeId !== undefined || request.cwd !== undefined || request.profileId !== undefined) {
-          throw new HelmxError('validation_error', '在会话上下文中不允许指定 nodeId/cwd/profileId（目标由会话决定）', 400)
-        }
-        request.conversationId ??= context.conversationId
-      }
-      const priorId = request.resumeFromRunId ?? request.rerunFromRunId
-      const target = request.conversationId ?? (priorId !== undefined ? workflows.findRunHeader(priorId)?.conversationId : undefined)
-      if (target !== undefined) assertCanSpawn(target)
-      const started = await workflows.run(request, { notifyBoundWork: wait !== true, inputIds: turnInputIds(context), turnReferences: context.turnReferences, signal: context.signal })
+      const started = await workflows.run(request, { ...launchContext(context, target), notifyBoundWork: wait !== true })
       if (wait === true) {
         await workflows.wait(started.id)
         const terminal = workflows.getRun(started.id)
@@ -420,21 +456,23 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
   }
 
   action('steer', STEER_INPUT_SCHEMA, STEER_OUTPUT_SCHEMA, {
-    description: 'Add mid-run guidance to a running background subagent: native sub-conversations go through the kernel guarded port with atomic ownership and CAS watermark rechecks. Only runs with kind=subagent and status=running are supported; DSL workflows and human ownership are rejected. Within a conversation only the initiating conversation itself or its ancestors may steer. steered=true only means delivery succeeded, not that the guidance was executed; timeouts and disconnects are not retried automatically.',
+    description: 'Add mid-run guidance to a running background subagent: native sub-conversations go through the kernel guarded port with atomic ownership and CAS watermark rechecks. Only runs with kind=subagent and status=running are supported; DSL workflows and human ownership are rejected. steered=true only means delivery succeeded, not that the guidance was executed; timeouts and disconnects are not retried automatically.',
     cli: { description: 'Steer a running background subagent back on course', positional: RUN_ID_POSITIONAL },
     exposeAsTool: {
       name: WORKFLOW_STEER_TOOL_NAME,
-      description: 'Inject mid-run guidance into a running background subagent (kind=subagent, status=running) initiated by this conversation or a descendant.',
+      description: 'Inject mid-run guidance into a running background subagent (kind=subagent, status=running) by runId.',
     },
-    handler: (input, context) =>
-      steerBackgroundSubagent(
+    handler(input, context) {
+      checkRunScope(context, input.runId)
+      return steerBackgroundSubagent(
         {
           ...runPorts,
           submitInputGuarded: (id, prompt, opts, guard) => ctx.host.submitInputGuarded(id, prompt, opts, guard),
         },
         input,
         compactObj({ conversationId: context.conversationId, signal: context.signal }),
-      ),
+      )
+    },
   })
 
   action('switch_model', SWITCH_MODEL_INPUT_SCHEMA, SWITCH_MODEL_OUTPUT_SCHEMA, {
@@ -461,6 +499,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       return compactObj({ runId, nodeId, conversationId, model, appliedMode, effort, attempt, summary })
     },
     async handler(input, context) {
+      checkRunScope(context, input.runId)
       return switchWorkflowModel(
         {
           ...runPorts,
@@ -478,20 +517,16 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     description: 'Batch resume recoverable failed workflows and background subagents for a conversation, standalone runs, or across all runs. Entries in skipped include a reason and distinguish ineligible runs (not_resumable) from errors during recovery (failed).',
     cli: { description: 'Batch resume recoverable failed workflows and background subagents for a conversation, standalone runs, or globally' },
     async handler(input, context) {
-      const { conversationId: reqConvId, standalone, all } = input
-      assertConversationIdConsistent(reqConvId, context.conversationId)
-      const explicitConvId = reqConvId ?? context.conversationId
-      const selectedCount = (explicitConvId !== undefined ? 1 : 0) + (standalone === true ? 1 : 0) + (all === true ? 1 : 0)
-      if (selectedCount > 1) {
-        throw new HelmxError('validation_error', 'conversationId / --current、standalone 与 all 三者互斥，请仅指定其一', 400, { conversationId: reqConvId, standalone, all })
-      }
-      if (selectedCount === 0) {
+      const { standalone, all } = input
+      const target = historyTarget(input, context)
+      if (!standalone && !all && target === undefined) {
         throw new HelmxError('validation_error', '缺少目标范围：需要提供 conversationId、standalone: true、all: true 或在 CLI 使用 --current', 400)
       }
 
+      await checkEnvironment(context, target)
       const summaries = workflows
         .listRuns()
-        .filter((item) => item.status === 'failed' && (all === true || (standalone === true ? item.conversationId === undefined : item.conversationId === explicitConvId)))
+        .filter(item => item.status === 'failed' && (all || item.conversationId === target))
         .sort((a, b) => a.createdAt - b.createdAt)
 
       const resumed: WorkflowRunSummary[] = []
@@ -504,7 +539,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
             continue
           }
           if (item.conversationId !== undefined) assertCanSpawn(item.conversationId)
-          resumed.push(await workflows.run({ resumeFromRunId: item.id }, { inputIds: turnInputIds(context), turnReferences: context.turnReferences, signal: context.signal }))
+          resumed.push(await workflows.run({ resumeFromRunId: item.id }, launchContext(context, item.conversationId)))
         } catch (error) {
           skipped.push({ runId: item.id, reason: errorMessageOf(error), kind: 'failed' })
         }
@@ -518,11 +553,13 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     cli: { description: 'Spawn a subagent for a self-contained task attached to a conversation (--current or --conversation-id)', timeoutMs: 0 },
     async handler(input, context) {
       const { conversationId: inputConvId, ...rest } = input
+      const conversationId = requireTargetConversationId(inputConvId, context)
+      await checkEnvironment(context, conversationId)
       return executeSubagentDispatch(
         ctx,
         deps,
         rest,
-        compactObj({ conversationId: requireTargetConversationId(inputConvId, context.conversationId), inputIds: turnInputIds(context), signal: context.signal }),
+        { conversationId, ...launchContext(context, conversationId) },
       )
     },
   })
@@ -532,10 +569,12 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     cli: { description: 'Run a deterministic SubagentWorkflow graph attached to a conversation (--current or --conversation-id)', timeoutMs: 0, jsonFileFields: ['args'] },
     async handler(input, context) {
       const { conversationId: inputConvId, ...rest } = input
+      const conversationId = requireTargetConversationId(inputConvId, context)
+      await checkEnvironment(context, conversationId)
       return executeWorkflowGraphDispatch(
         deps,
         rest,
-        compactObj({ conversationId: requireTargetConversationId(inputConvId, context.conversationId), inputIds: turnInputIds(context), signal: context.signal, turnReferences: context.turnReferences }),
+        { conversationId, ...launchContext(context, conversationId) },
       )
     },
   })

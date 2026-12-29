@@ -1865,7 +1865,7 @@
     },
     {
       "qualifiedId": "builtin:follow-up:generate",
-      "visibility": "ui",
+      "visibility": "public",
       "inputFields": [
         "completionSeq",
         "conversationId",
@@ -2090,6 +2090,18 @@
       ]
     },
     {
+      "qualifiedId": "builtin:notes:download_asset",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "expectedSha256",
+        "limit",
+        "offset",
+        "path",
+        "vault"
+      ]
+    },
+    {
       "qualifiedId": "builtin:notes:edit",
       "visibility": "public",
       "inputFields": [
@@ -2271,6 +2283,14 @@
       "qualifiedId": "builtin:notes:vaults",
       "visibility": "public",
       "inputFields": []
+    },
+    {
+      "qualifiedId": "builtin:notes:watch",
+      "visibility": "public",
+      "inputFields": [
+        "timeoutMs",
+        "vault"
+      ]
     },
     {
       "qualifiedId": "builtin:openui:present",
@@ -2621,7 +2641,7 @@
     },
     {
       "qualifiedId": "builtin:steps:dismiss",
-      "visibility": "ui",
+      "visibility": "public",
       "inputFields": [
         "conversationId"
       ]
@@ -2705,7 +2725,7 @@
     },
     {
       "qualifiedId": "builtin:swarm:complete_board_members",
-      "visibility": "ui",
+      "visibility": "public",
       "inputFields": [
         "conversationId",
         "query"
@@ -2953,6 +2973,14 @@
       ]
     },
     {
+      "qualifiedId": "builtin:terminal:redraw",
+      "visibility": "public",
+      "inputFields": [
+        "expectedGeneration",
+        "id"
+      ]
+    },
+    {
       "qualifiedId": "builtin:terminal:rename",
       "visibility": "public",
       "inputFields": [
@@ -2961,7 +2989,25 @@
       ]
     },
     {
+      "qualifiedId": "builtin:terminal:resize",
+      "visibility": "public",
+      "inputFields": [
+        "cols",
+        "expectedGeneration",
+        "id",
+        "rows"
+      ]
+    },
+    {
       "qualifiedId": "builtin:terminal:restart",
+      "visibility": "public",
+      "inputFields": [
+        "expectedGeneration",
+        "id"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:terminal:resync",
       "visibility": "public",
       "inputFields": [
         "expectedGeneration",
@@ -2981,6 +3027,17 @@
         "requestId",
         "steps",
         "text"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:terminal:upload_attachment",
+      "visibility": "public",
+      "inputFields": [
+        "artifactId",
+        "conversationId",
+        "filename",
+        "id",
+        "sourcePath"
       ]
     },
     {
@@ -3025,7 +3082,7 @@
     },
     {
       "qualifiedId": "builtin:tiers:replace",
-      "visibility": "ui",
+      "visibility": "public",
       "inputFields": [
         "force",
         "tiers"
@@ -3204,7 +3261,7 @@
     },
     {
       "qualifiedId": "builtin:workflow:complete_workflows",
-      "visibility": "ui",
+      "visibility": "public",
       "inputFields": [
         "query"
       ]
@@ -3304,6 +3361,7 @@
         "script",
         "scriptPath",
         "skill",
+        "standalone",
         "wait",
         "workId"
       ]
@@ -3330,6 +3388,7 @@
       "qualifiedId": "builtin:workflow:runs",
       "visibility": "public",
       "inputFields": [
+        "all",
         "before",
         "conversationId",
         "limit",
@@ -3349,13 +3408,16 @@
       "qualifiedId": "builtin:workflow:save",
       "visibility": "public",
       "inputFields": [
+        "conversationId",
         "cwd",
         "name",
         "nodeId",
         "overwrite",
+        "profileId",
         "script",
         "scriptPath",
-        "skill"
+        "skill",
+        "standalone"
       ]
     },
     {
@@ -3947,6 +4009,38 @@
       ]
     },
     {
+      "qualifiedId": "core:omnibox:search",
+      "visibility": "public",
+      "inputFields": [
+        "contextOnly",
+        "conversationId",
+        "entityId",
+        "limit",
+        "locale",
+        "pluginId",
+        "profileId",
+        "q",
+        "screenId",
+        "surface",
+        "surfaceParams"
+      ]
+    },
+    {
+      "qualifiedId": "core:omnibox:suggest",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "entityId",
+        "limit",
+        "locale",
+        "pluginId",
+        "profileId",
+        "screenId",
+        "surface",
+        "surfaceParams"
+      ]
+    },
+    {
       "qualifiedId": "core:plugins:config_catalog",
       "visibility": "public",
       "inputFields": []
@@ -4009,6 +4103,14 @@
       ]
     },
     {
+      "qualifiedId": "core:plugins:install",
+      "visibility": "public",
+      "inputFields": [
+        "enable",
+        "source"
+      ]
+    },
+    {
       "qualifiedId": "core:plugins:list",
       "visibility": "public",
       "inputFields": []
@@ -4028,9 +4130,24 @@
       ]
     },
     {
+      "qualifiedId": "core:plugins:remove",
+      "visibility": "public",
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
       "qualifiedId": "core:plugins:rescan",
       "visibility": "public",
       "inputFields": []
+    },
+    {
+      "qualifiedId": "core:plugins:update",
+      "visibility": "public",
+      "inputFields": [
+        "id",
+        "source"
+      ]
     },
     {
       "qualifiedId": "core:preferences:ui_get",
@@ -4111,6 +4228,18 @@
         "system",
         "tags",
         "thinkingLevel"
+      ]
+    },
+    {
+      "qualifiedId": "core:providers:list",
+      "visibility": "public",
+      "inputFields": []
+    },
+    {
+      "qualifiedId": "core:providers:set",
+      "visibility": "public",
+      "inputFields": [
+        "providers"
       ]
     },
     {

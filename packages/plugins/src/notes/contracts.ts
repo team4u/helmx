@@ -167,6 +167,18 @@ export const COMPLETE_NOTES_OUTPUT_SCHEMA = s.object({
   ),
 })
 
+export const WATCH_INPUT_SCHEMA = s.object({
+  ...VAULT_OPT,
+  timeoutMs: s.optional(s.integer({ minimum: 1, maximum: 300_000, description: 'Maximum wait in milliseconds (default 30000)' })),
+})
+export const WATCH_OUTPUT_SCHEMA = s.object({
+  vault: s.string(), nodeId: s.string(),
+  status: s.enum(['changed', 'timeout'] as const),
+  paths: s.array(s.string(), { description: 'Changed or removed Markdown paths relative to the Vault' }),
+  tree: s.boolean({ description: 'Refresh the Vault index' }),
+  overflow: s.boolean({ description: 'Change paths may be incomplete. Re-read the Vault index.' }),
+})
+
 export const INDEX_INPUT_SCHEMA = s.object({
   live: s.optional(s.boolean({ description: 'Use the active Vault subscription for index freshness' })),
   ...VAULT_OPT,

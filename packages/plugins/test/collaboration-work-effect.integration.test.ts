@@ -115,6 +115,24 @@ test('work effect pins a real approval and caller, blocks self-approval, duplica
   assert.equal(f.uncertain(), false)
 })
 
+test('remote work effect stores receipts on the worker and binds approval and execution to the real caller', async t => {
+  const f = await setup(t)
+  const { id: actor } = await f.kernel.conversations.createConversation({})
+  const target = { conversationId: f.conversationId }
+  const pending = f.host.invokeAction(owner, 'work_effect', { ...draft, ...target }, { conversationId: actor }, { surface: 'run_action' })
+  await waitFor(() => f.kernel.asks.listPendingByConversation(actor).length === 1)
+  const ask = f.kernel.asks.listPendingByConversation(actor)[0]!
+  assert.equal(JSON.parse(String(ask.description)).workerConversationId, target.conversationId)
+  assert.deepEqual(f.kernel.asks.listPendingByConversation(target.conversationId), [])
+  const answer = { id: ask.id, expectedStateSeq: ask.expectedStateSeq, decision: 'approve', answers: {} }
+  await assertRejectsCode(() => f.host.invokeAction('core:asks', 'answer', answer, { conversationId: actor }, { surface: 'run_action' }), 'self_mutation_forbidden')
+  await f.kernel.asks.answerAsk(ask.id, { decision: answer.decision, answers: {}, expectedStateSeq: ask.expectedStateSeq })
+  const effect = await pending
+  assert.equal(f.submitted[0]?.context.conversationId, actor)
+  assert.deepEqual(await f.list(), [effect])
+  assert.deepEqual(await f.host.invokeAction(owner, 'work_effects', { workId, ...target }, { conversationId: actor }), { items: [effect] })
+})
+
 test('decline, abort, revised work, guard or account changes invalidate the old approval before execution', async t => {
   const f = await setup(t)
   const declined = f.submit()
@@ -159,7 +177,8 @@ test('only explicit public non-secret providers can participate, with host valid
   for (const actionId of ['ordinary', 'ui', 'private']) await assertRejectsCode(() => f.submit({ actionId }), 'work_effect_unavailable')
   await assertRejectsCode(() => f.submit({ pluginId: 'core:asks', actionId: 'answer' }), 'work_effect_unavailable')
   await assertRejectsCode(() => f.submit({ actionId: 'password' }), 'forbidden')
-  await assertRejectsCode(() => f.submit({ conversationId: f.conversationId + 1 }), 'validation_error')
+  const other = await f.kernel.conversations.createConversation({})
+  await assertRejectsCode(() => f.submit({ conversationId: other.id }), 'stale_work')
   await assertRejectsCode(() => f.submit({ actionId: 'scoped' }), 'conversation_scope_violation')
   f.options.guarded = 'plugin'
   await assertRejectsCode(() => f.submit(), 'guard_denied')
@@ -350,9 +369,11 @@ for (const local of [false, true]) test(`${local ? '已交接的本地工作' : 
     const read = async () => (await host.invokeAction(owner, 'work', { conversationId: source }) as { items: WorkView[] }).items
     assert.equal((await read())[0]?.phase, 'uncertain')
     const lookup = (conversationId: number, id = askId) => host.invokeAction(owner, 'work_effect_check', { workId: dispatchId, askId: id, conversationId }) as Promise<Result>
-    await assertRejectsCode(() => lookup(other), 'conversation_scope_violation')
+    await assertRejectsCode(() => host.invokeAction(owner, 'work_effect_check', { workId: dispatchId, askId, conversationId: worker },
+      { conversationId: other }, { surface: 'run_action' }), 'not_found')
+    assert.equal((await lookup(other)).receiptId, 'confirmed')
     const history = await host.invokeAction(owner, 'work_effects', { workId: dispatchId, conversationId: source }) as { items: Result[] }
-    assert.equal(history.items.find(row => row.status === 'uncertain')?.askId, askId)
+    assert.equal(history.items.find(row => row.status === 'confirmed' && row.askId === askId)?.receiptId, 'confirmed')
     if (firstId) assert.equal((await lookup(source, firstId)).receiptId, 'first')
     assert.equal((await lookup(source)).receiptId, 'confirmed')
     assert.equal((await lookup(source)).receiptId, 'confirmed')

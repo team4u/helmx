@@ -37,7 +37,7 @@ export function registerWorkOwnerCandidates(ctx: HelmxPluginContext, resolveOwne
   function project(conversation: ConversationSummary, snapshot: Awaited<ReturnType<typeof readDirectory>>,
     groups: ReadonlyMap<string, ProjectDirectory['groups'][number]>, currentOwnerId?: number): Infer<typeof candidate> | undefined {
     const { id, title, profileId } = conversation
-    if (id === currentOwnerId || conversation.ownedBy !== 'human') return
+    if (id === currentOwnerId) return
     const binding = resolveOwnerBinding(conversation)
     if (!binding) return
     const scope = binding.scope ?? null
@@ -63,7 +63,7 @@ export function registerWorkOwnerCandidates(ctx: HelmxPluginContext, resolveOwne
     let { pinned, cursor, revision: expected } = after ?? { pinned: true }
     for (;;) {
       signal?.throwIfAborted()
-      const query = { ownedBy: 'human', level: 'top', pinned, cursor, withRevision: true, limit: limit - items.length } satisfies ConversationListQuery
+      const query = { level: 'top', pinned, cursor, withRevision: true, limit: limit - items.length } satisfies ConversationListQuery
       const page = await ctx.host.invokeAction('core:conversations', 'list', query) as ConversationListPage
       if (!page.revision) throw new HelmxError('invalid_response', 'Conversation list revision is missing', 502)
       const revision = createHash('sha256').update(JSON.stringify([page.revision, directory.revision, currentOwnerId, term])).digest('base64url')
@@ -91,7 +91,7 @@ export function registerWorkOwnerCandidates(ctx: HelmxPluginContext, resolveOwne
 
   ctx.action<Infer<typeof input>, WorkOwnerCandidatePage>({
     id: 'work_owner_candidates', readOnly: true, idempotent: true, exposeToPrompt: false,
-    description: 'List eligible human root conversations for a work handoff, excluding currentOwnerId. Search with q or verify one candidateId. Pass next as after with the same query. If the list changed, restarted marks a fresh first page.',
+    description: 'List eligible top-level conversations for a work handoff, excluding currentOwnerId. Search with q or verify one candidateId. Pass next as after with the same query. If the list changed, restarted marks a fresh first page.',
     inputSchema: input, outputSchema: output,
     async handler(input, { signal }) {
       const page = await readPage(input, signal)

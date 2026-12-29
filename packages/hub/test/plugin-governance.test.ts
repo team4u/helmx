@@ -312,15 +312,15 @@ test('createHelmx 全部内置插件的只读契约投影完整暴露 presentati
 
     const swarm = get('builtin:swarm')
     assert.ok(swarm.tools.length === 10 && swarm.tools.every((x) => x.sourceKind === 'action' && x.presentationMetaSchema !== undefined))
-    assert.equal(act('builtin:swarm', 'complete_board_members')?.visibility, 'ui')
+    assert.equal(act('builtin:swarm', 'complete_board_members')?.visibility, 'public')
 
     assert.ok(get('builtin:worktree').tools.some((x) => x.name === 'cleanup_worktree' && x.sourceKind === 'action' && x.qualifiedId === 'builtin:worktree.cleanup_worktree' && x.presentationMetaSchema !== undefined))
     assert.deepEqual([act('builtin:worktree', 'cleanup_worktree')?.toolName, act('builtin:worktree', 'acquire_worktree')?.visibility, act('builtin:worktree', 'release_worktree_hold')?.visibility], ['cleanup_worktree', 'internal', 'internal'])
 
-    assert.deepEqual([act('builtin:tiers', 'replace')?.visibility, get('builtin:tiers').tools.length], ['ui', 0])
+    assert.deepEqual([act('builtin:tiers', 'replace')?.visibility, get('builtin:tiers').tools.length], ['public', 0])
     assert.deepEqual([act('builtin:title', 'generate')?.exposeToPrompt, uiSpec('builtin:title', 'commandPalette')?.slash], [false, 'title'])
     const followUp = act('builtin:follow-up', 'generate')
-    assert.deepEqual([followUp?.visibility, followUp?.exposeToPrompt, followUp?.readOnly, get('builtin:follow-up').tools.length], ['ui', false, true, 0])
+    assert.deepEqual([followUp?.visibility, followUp?.exposeToPrompt, followUp?.readOnly, get('builtin:follow-up').tools.length], ['public', false, true, 0])
     assert.deepEqual(uiSpec('builtin:follow-up', 'plugin.slot')?.client, { module: 'client.tsx', export: 'FollowUpSuggestions' })
 
     assert.ok(['plan_save', 'plan_propose'].every((n) => get('builtin:plan').tools.some((x) => x.name === n && x.presentationMetaSchema !== undefined)))
@@ -335,7 +335,7 @@ test('createHelmx 全部内置插件的只读契约投影完整暴露 presentati
     assert.deepEqual([hCmd?.slash, hCmd?.acceptsArgs, hCmd?.argField, hCmd?.actionId, hCmd?.requiresClient, uiSpec('builtin:plan', 'workbench.panel')?.id], ['handoff', true, 'args', 'handoff_draft', true, 'plan'])
 
     assert.ok(get('builtin:steps').tools.some((x) => x.name === 'update_steps' && x.presentationMetaSchema !== undefined))
-    assert.deepEqual([act('builtin:steps', 'get')?.exposeToPrompt, act('builtin:steps', 'clear')?.exposeToPrompt, act('builtin:steps', 'dismiss')?.visibility], [false, false, 'ui'])
+    assert.deepEqual([act('builtin:steps', 'get')?.exposeToPrompt, act('builtin:steps', 'clear')?.exposeToPrompt, act('builtin:steps', 'dismiss')?.visibility], [false, false, 'public'])
     assert.deepEqual([uiSpec('builtin:steps', 'plugin.slot')?.target, uiSpec('builtin:steps', 'tool.view')?.id, uiSpec('builtin:steps', 'tool.view')?.placement], ['builtin:composer/dock', 'steps-tool-row', 'log'])
 
     assert.deepEqual([docFlags('builtin:port-forward', 'rules'), docFlags('builtin:port-forward', 'runtime')], [[true, true], [false, true]])
@@ -368,11 +368,11 @@ test('createHelmx 全部内置插件的只读契约投影完整暴露 presentati
 
     const notes = get('builtin:notes')
     assert.deepEqual([docFlags('builtin:notes', 'meta'), docFlags('builtin:notes', 'sources'), notes.tools.length], [[false, true], [true, true], 0])
-    assert.deepEqual(notes.actions.map((a) => a.id).sort(), ['add_vault', 'capture_conversation', 'complete_notes', 'create', 'create_folder', 'delete', 'delete_asset', 'delete_folder', 'edit', 'grep', 'history', 'import', 'import_asset', 'index', 'init_git', 'list_assets', 'read', 'read_text', 'remove_vault', 'rename', 'rename_folder', 'revision', 'save', 'search', 'update_vault', 'vaults'])
+    assert.deepEqual(notes.actions.map((a) => a.id).sort(), ['add_vault', 'capture_conversation', 'complete_notes', 'create', 'create_folder', 'delete', 'delete_asset', 'delete_folder', 'download_asset', 'edit', 'grep', 'history', 'import', 'import_asset', 'index', 'init_git', 'list_assets', 'read', 'read_text', 'remove_vault', 'rename', 'rename_folder', 'revision', 'save', 'search', 'update_vault', 'vaults', 'watch'])
     assert.ok(notes.actions.every((a) => a.visibility === 'public' && a.exposeToPrompt === false && a.cli?.command?.[0] === 'notes'))
     for (const id of ['read_text', 'grep']) assert.equal(act('builtin:notes', id)?.readOnly, true)
-    for (const id of ['vaults', 'complete_notes', 'index', 'search', 'read', 'history', 'revision', 'list_assets']) assert.equal(act('builtin:notes', id)?.idempotent, true)
-    for (const id of ['add_vault', 'update_vault', 'remove_vault', 'create', 'save', 'delete', 'capture_conversation', 'init_git', 'import', 'import_asset', 'delete_asset']) assert.equal(act('builtin:notes', id)?.idempotent, false)
+    for (const id of ['vaults', 'complete_notes', 'index', 'search', 'read', 'history', 'revision', 'list_assets', 'watch']) assert.equal(act('builtin:notes', id)?.idempotent, true)
+    for (const id of ['add_vault', 'update_vault', 'remove_vault', 'create', 'save', 'delete', 'capture_conversation', 'init_git', 'import', 'import_asset', 'delete_asset', 'download_asset']) assert.equal(act('builtin:notes', id)?.idempotent, false)
     assert.deepEqual([uiSpec('builtin:notes', 'screen')?.id, uiSpec('builtin:notes', 'composer.completer')?.id, notes.ui.filter((u) => u.surface === 'sidebar.item').length], ['library', 'note-references', 2])
     assert.deepEqual(notes.ui.filter((u) => u.surface === 'plugin.slot').map((u) => [u.spec.id, u.spec.target]), [
       ['notes-capture-menu-item', 'builtin:conversation/header'], ['notes-picker', 'builtin:notes/picker'],
@@ -394,10 +394,10 @@ test('createHelmx 全部内置插件的只读契约投影完整暴露 presentati
 
     const term = get('builtin:terminal')
     assert.deepEqual([term.tools.length, docFlags('builtin:terminal', 'identity'), docFlags('builtin:terminal', 'sessions'), docFlags('builtin:terminal', 'presets'), docFlags('builtin:terminal', 'preferences'), docFlags('builtin:terminal', 'summary')], [0, undefined, [true, true], [true, true], [true, true], [false, true]])
-    assert.deepEqual(term.actions.map((a) => a.id).sort(), ['clear', 'close', 'complete_terminals', 'create', 'duplicate', 'list', 'list_workspace_files', 'mark_read', 'preferences_get', 'preferences_save', 'preset_delete', 'preset_models', 'preset_save', 'presets_list', 'probe_node', 'prune_exited', 'read', 'recent_workspaces', 'rename', 'restart', 'send', 'wait'])
+    assert.deepEqual(term.actions.map((a) => a.id).sort(), ['clear', 'close', 'complete_terminals', 'create', 'duplicate', 'list', 'list_workspace_files', 'mark_read', 'preferences_get', 'preferences_save', 'preset_delete', 'preset_models', 'preset_save', 'presets_list', 'probe_node', 'prune_exited', 'read', 'recent_workspaces', 'redraw', 'rename', 'resize', 'restart', 'resync', 'send', 'upload_attachment', 'wait'])
     assert.ok(term.actions.every((a) => a.visibility === 'public' && a.exposeToPrompt === false && a.cli?.command?.[0] === 'terminal'))
     for (const id of ['list', 'probe_node', 'read', 'wait', 'presets_list', 'preset_models', 'list_workspace_files', 'mark_read', 'complete_terminals', 'preferences_get', 'recent_workspaces']) assert.equal(act('builtin:terminal', id)?.idempotent, true)
-    for (const id of ['create', 'duplicate', 'send', 'restart', 'rename', 'close', 'preset_save', 'preset_delete', 'preferences_save']) assert.equal(act('builtin:terminal', id)?.idempotent, false)
+    for (const id of ['create', 'duplicate', 'send', 'restart', 'rename', 'close', 'preset_save', 'preset_delete', 'preferences_save', 'redraw', 'resize', 'resync', 'upload_attachment']) assert.equal(act('builtin:terminal', id)?.idempotent, false)
     assert.deepEqual([uiSpec('builtin:terminal', 'sidebar.item')?.id, uiSpec('builtin:terminal', 'screen')?.id, uiSpec('builtin:terminal', 'workbench.panel')?.id, uiSpec('builtin:terminal', 'plugin.slot')?.target, uiSpec('builtin:terminal', 'settings.panel')?.id, uiSpec('builtin:terminal', 'composer.completer')?.id], ['terminal', 'workspace', 'terminal', 'builtin:node/detail-section', 'terminal-settings', 'terminal-references'])
     assert.deepEqual(term.ui.filter((u) => u.surface === 'commandPalette').map((u) => u.spec.id), ['clear-terminal', 'new-terminal', 'next-attention-terminal', 'open-macros', 'search-terminal', 'toggle-sendbox'])
   } finally { await app.close() }

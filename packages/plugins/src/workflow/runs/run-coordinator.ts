@@ -52,7 +52,7 @@ import { RunProgress } from '../dsl/progress.js'
 import { encodeBoundedJson, MAX_WORKER_MESSAGE_BYTES, WorkflowBudgetError } from '../budgets.js'
 import { WORKFLOW_PLUGIN_ID } from '../reference-model.js'
 import type { WorkflowLaunchConfirmation } from '../references.js'
-import { isAncestorOrSelf } from '../lineage.js'
+import { createSafeParentLookup, isAncestorOrSelf } from '../lineage.js'
 import { safeRedactDiagnostic, writeRedactedStderr } from './diagnostics.js'
 import { DslRunDriver } from './dsl-driver.js'
 import { hasLaunchTarget, prepareLaunchArgs, resolveLaunchOrigin, resolveLaunchTarget, resolveReplay } from './launch.js'
@@ -685,6 +685,7 @@ function validatePositiveCap(name: string, value: number): number {
 }
 
 interface WorkflowLaunchContext {
+  callerConversationId?: number
   parentToolCallId?: string
   notifyParentOnSettle?: boolean
   notifyBoundWork?: boolean
@@ -786,23 +787,22 @@ export class WorkflowService {
     await this.presets.flush()
   }
 
-  async save(request: WorkflowSaveRequest, context?: { conversationId?: number }): Promise<WorkflowSaveResult> {
+  async save(request: WorkflowSaveRequest & { profileId?: string }, context?: { conversationId?: number }): Promise<WorkflowSaveResult> {
     const convId = context?.conversationId
-    if (convId !== undefined && (request.nodeId !== undefined || request.cwd !== undefined)) {
-      throw new HelmxError('validation_error', '在会话上下文中不允许指定 nodeId/cwd（目标由会话决定）', 400, {
-        conversationId: convId,
-        nodeId: request.nodeId,
-        cwd: request.cwd,
-      })
+    if (convId !== undefined && hasLaunchTarget(request)) {
+      throw new HelmxError('validation_error', 'conversationId 与 nodeId/cwd/profileId 互斥', 400)
     }
     assertSingleScriptSource(request, false)
     let { script } = request
     if (script === undefined) {
       const parent = convId !== undefined ? this.requireConversation(convId, `会话 ${convId} 不存在，无法读取工作流脚本`) : undefined
-      const target = parent ?? { nodeId: assertValidNodeIdOption(request.nodeId), cwd: assertValidAbsoluteCwd(request.cwd) }
+      const target = parent ?? {
+        nodeId: assertValidNodeIdOption(request.nodeId), cwd: assertValidAbsoluteCwd(request.cwd),
+        profileId: await assertValidProfileId(request.profileId, this.core.host.hasProfile),
+      }
       script = (await this.core.resolveSource({ scriptPath: request.scriptPath, skill: request.skill }, convId, target)).script
-    } else if (request.nodeId !== undefined || request.cwd !== undefined) {
-      throw new HelmxError('validation_error', '使用内联 script 保存时不允许指定 nodeId/cwd', 400)
+    } else if (hasLaunchTarget(request)) {
+      throw new HelmxError('validation_error', '使用内联 script 保存时不允许指定 nodeId/cwd/profileId', 400)
     }
     return this.core.library.save(compactObj({ script, name: request.name, overwrite: request.overwrite }))
   }
@@ -1060,13 +1060,20 @@ export class WorkflowService {
     await Promise.all(pending)
   }
 
-  async abort(runId: string): Promise<void> {
+  async abort(runId: string, caller?: number): Promise<void> {
     const activeRun = this.core.activeRun(runId)
     if (activeRun === undefined) {
       this.core.repo.getHeader(runId)
       return
     }
-    await this.core.cancellation.cancelBoundary(`run:${runId}`, [...activeRun.childConversations], (run, isWithin, seeds) => {
+    const children = [...activeRun.childConversations]
+    if (caller !== undefined) {
+      const parentOf = createSafeParentLookup(id => this.core.host.getConversation(id))
+      if (children.some(child => isAncestorOrSelf(caller, child, parentOf))) {
+        throw new HelmxError('self_mutation_forbidden', '不能中止包含当前会话的运行', 409, { runId, caller })
+      }
+    }
+    await this.core.cancellation.cancelBoundary(`run:${runId}`, children, (run, isWithin, seeds) => {
       if (run === activeRun) return true
       for (const seed of seeds) {
         if ((run.conversationId !== undefined && isWithin(run.conversationId, seed)) || (run.carrierConversationId !== undefined && isWithin(run.carrierConversationId, seed))) {
@@ -1235,6 +1242,7 @@ export class WorkflowService {
       }
     }
 
+    const callerConversationId = context?.callerConversationId === conversationId ? undefined : context?.callerConversationId
     const parent = conversationId !== undefined ? this.requireConversation(conversationId, `会话 ${conversationId} 不存在，无法在其下运行工作流`) : undefined
     const sourceTarget = parent ?? target
     const { nodeId: sourceNodeId = 'local', cwd: sourceCwd } = sourceTarget
@@ -1306,6 +1314,9 @@ export class WorkflowService {
     const matchesLaunch = (ref: ContextReference) => ref.provider === WORKFLOW_PLUGIN_ID && ref.id === launchedName
     const referenced = (!resumesSnapshot && (request.reference !== undefined || context?.turnReferences?.some(matchesLaunch))) ||
       (work?.references?.some(matchesLaunch) && !(resumesSnapshot && replayHeader?.workId === work.workId && hasSourceSnapshot))
+    if (referenced && parent === undefined) {
+      throw new HelmxError('validation_error', '引用的工作流须绑定会话以确认运行参数和执行环境', 400)
+    }
     const approvalRequired = referenced && parent !== undefined && launchedName !== undefined
     if (approvalRequired) {
       if (this.confirmLaunch === undefined) {
@@ -1327,6 +1338,7 @@ export class WorkflowService {
       try {
         args = await this.confirmLaunch({
           target: parent,
+          callerConversationId,
           name: launchedName,
           inputSchema: meta?.inputSchema,
           args: encodedArgs === undefined ? undefined : JSON.parse(encodedArgs),
@@ -1373,6 +1385,7 @@ export class WorkflowService {
       runtime: meta?.runtime,
       name: this.core.redact(explicitLabel ?? resolvedPreset?.name ?? rerunHeader?.name ?? meta?.name ?? replayHeader?.name ?? skillDisplayName ?? (scriptBase || runId)),
       conversationId,
+      callerConversationId,
       carrierConversationId,
       ...target,
       parentToolCallId,

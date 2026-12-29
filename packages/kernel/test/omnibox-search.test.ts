@@ -25,6 +25,7 @@ import {
   runOmniboxSuggest,
 } from '../src/runtime/index.js'
 import { waitFor } from './helpers.js'
+import { rejectsCode } from './helpers/errors.js'
 import { apiCall } from './helpers/http-api.js'
 import { openTestRuntime } from './helpers/runtime-fixture.js'
 
@@ -127,6 +128,13 @@ test('GET /api/omnibox/search: E2E FTS5 + providers, disable lifecycle, current-
   assert.ok(omni.body.messages.length >= 1); assert.equal(omni.body.messagesUnavailable, undefined); assert.equal(omni.body.failedPlugins, undefined)
   assert.deepEqual(omni.body.pluginItems.map((i) => [i.id, i.score]), [['demo:tiers/tier-nebula', 100], ['demo:workflows/wf-nebula', 92]])
   assert.equal(omni.body.pluginItems[1]!.focusAnchor, 'wf:nebula')
+  const search = (input: unknown) => kernel.plugins.invokeAction('core:omnibox', 'search', input, { conversationId: 1 })
+  assert.deepEqual(await search({ q: 'nebula', limit: 5, locale: 'zh-CN', conversationId: conv.id }), omni.body)
+  for (const input of [
+    { q: '\0' }, { q: 'a'.repeat(1001) }, { q: Array.from({ length: 33 }, (_, i) => `t${i}`).join(' ') },
+    { q: 'ok', surfaceParams: '{broken' }, { q: 'ok', contextOnly: 'true' }, { q: 'ok', limit: 101 },
+  ]) await rejectsCode(search(input), 'validation_error', 400)
+  assert.equal(received.length, 4)
   for (const c of received) assert.deepEqual([c.query, c.limit, c.locale, c.conversationId], ['nebula', 5, 'zh-CN', conv.id])
 
   await kernel.plugins.disable('demo:tiers')
@@ -145,6 +153,7 @@ test('GET /api/omnibox/search: E2E FTS5 + providers, disable lifecycle, current-
   assert.equal(boosted.body.messages[0]!.conversationId, target.id)
   const convOnly = await apiCall<OmniboxSearchResponse>(kernel, 'GET', `/api/omnibox/search?q=quantum_beacon&surface=conversation&conversationId=${target.id}&contextOnly=true`)
   assert.ok(convOnly.body.messages.length >= 1 && convOnly.body.messages.every((m) => m.conversationId === target.id))
+  assert.deepEqual(await search({ q: 'quantum_beacon', surface: 'conversation', conversationId: target.id, contextOnly: true }), convOnly.body)
   const shortHits = (await kernel.conversations.search('量子', { conversationId: target.id, limit: 10 })).hits
   assert.ok(shortHits.length >= 1 && shortHits.every((m) => m.conversationId === target.id))
   for (const badId of [0, -1, 1.5, Number.NaN]) {
@@ -400,6 +409,14 @@ test('runOmniboxSuggest & GET /api/omnibox/suggest: affinity filtering, sorting,
   })
   const http = await apiCall<OmniboxSuggestResponse>(kernel, 'GET', `/api/omnibox/suggest?surface=models&surfaceParams=${encodeURIComponent(JSON.stringify({ mode: SECRET }))}`)
   assert.equal(http.status, 200); assert.equal(http.body.items[0]!.contextMatch, 'domain'); assert.equal(JSON.stringify(http.body).includes(SECRET), false)
+  const suggest = (input: unknown) => kernel.plugins.invokeAction('core:omnibox', 'suggest', input)
+  assert.deepEqual(await suggest({ surface: 'models', surfaceParams: JSON.stringify({ mode: SECRET }) }), http.body)
+  const cancelled = await kernel.plugins.invokeAction('core:omnibox', 'suggest', { surface: 'models' }, { signal: AbortSignal.abort() })
+  assert.deepEqual(cancelled, { surface: { kind: 'models' }, items: [], failedPlugins: ['demo:tiers'] })
+  for (const input of [{}, { surface: 'bad' }, { surface: 'models', surfaceParams: '{"constructor":"x"}' }]) {
+    await rejectsCode(suggest(input), 'validation_error', 400)
+  }
   await kernel.plugins.disable('demo:tiers')
+  assert.deepEqual(await suggest({ surface: 'models' }), { surface: { kind: 'models' }, items: [] })
   assert.deepEqual((await apiCall<OmniboxSuggestResponse>(kernel, 'GET', '/api/omnibox/suggest?surface=models')).body.items, [])
 })

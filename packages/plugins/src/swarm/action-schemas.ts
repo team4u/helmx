@@ -10,7 +10,7 @@ import {
 const posInt = (description?: string) => s.integer(description ? { minimum: 1, description } : { minimum: 1 })
 const nonNegInt = () => s.integer({ minimum: 0 })
 const nonNegNum = () => s.number({ minimum: 0 })
-const groupIdSchema = s.string({ minLength: 1, maxLength: 64, pattern: GROUP_ID_PATTERN })
+const groupIdSchema = s.string({ minLength: 1, maxLength: 64, pattern: GROUP_ID_PATTERN, description: 'Group ID from list_groups' })
 const memberNameSchema = s.string({ minLength: 1, maxLength: 32, pattern: MEMBER_NAME_PATTERN })
 export const workerIdSchema = posInt()
 
@@ -81,7 +81,7 @@ export const boardPostInputSchema = s.object({
   groupId: s.optional(groupIdSchema),
   to: s.array(s.string({ minLength: 1, maxLength: 64 }), {
     minItems: 1, maxItems: 200,
-    description: "Targets: 'coordinator', 'all' (coordinator/human only), or '<memberName>' (when wake is true, every listed target is woken—never include 'coordinator' or bystanders as a CC on a peer handoff)",
+    description: "Targets: 'coordinator', 'all' (except worker posts), or '<memberName>' (when wake is true, every listed target is woken—never include 'coordinator' or bystanders as a CC on a peer handoff)",
   }),
   kind: s.enum(['brief', 'handoff', 'review', 'comment', 'blocker', 'done'] as const, {
     description: "Message intent: 'brief' (task assignment), 'handoff' (peer delivery), 'review' (verification feedback), 'comment' (passive note, wake defaults false), 'blocker' (escalates to coordinator immediately), 'done' (final completion to coordinator)",
@@ -120,7 +120,7 @@ export const switchModelInputSchema = s.object({
   restart: s.optional(s.boolean({
     description: 'When true, abort an in-flight working/blocked worker turn, wait for settlement, switch model, and wake immediately on the new model; defaults to false (live hot-switch taking effect on the next LLM request without interrupting in-flight tools)',
   })),
-  prompt: s.optional(s.string({ minLength: 1, description: 'Optional resume instruction posted to the board as a coordinator brief to wake the member after switching model' })),
+  prompt: s.optional(s.string({ minLength: 1, description: 'Optional resume instruction posted to the board as a brief to wake the member after switching model' })),
 })
 
 export const archiveWorkerInputSchema = s.object({

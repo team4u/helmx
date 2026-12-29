@@ -39,19 +39,6 @@ export function createSafeParentLookup(
   }
 }
 
-export function assertCallerInRunScope(
-  prefix: 'steer' | 'switch_model',
-  runId: string,
-  caller: number | undefined,
-  runConversationId: number | undefined,
-  parentOf: (id: number) => number | undefined,
-  message: string,
-): void {
-  if (caller === undefined) return
-  if (runConversationId !== undefined && isAncestorOrSelf(runConversationId, caller, parentOf)) return
-  throw new HelmxError(`${prefix}_out_of_scope`, message, 403, { callerConversationId: caller, runConversationId, runId })
-}
-
 export function assertEligibleHelmxChild(
   ports: ChildEligibilityPorts,
   params: {

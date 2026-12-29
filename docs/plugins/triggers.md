@@ -7,7 +7,7 @@
 - **直接运行工作流**。纯脚本或 Action 工作流可以在没有会话和模型调用的情况下运行，包含 Agent 步骤的工作流按其定义调用模型。
 - **自动化任务不污染日常聊天**：默认每次触发都运行在独立标有 `ownedBy: 'helmx'` 的隔离会话中，主侧栏保持清爽，且会按保留上限自动清理旧记录。
 - **支持"单次隔离"与"长期专用"两种工作方式**：一次性巡检（`mode: 'isolated'`）每次干净起步、互不干扰；持续监控（`mode: 'dedicated'`）固定复用同一条后台会话，让助理记住历次检查上下文。
-- **Webhook 密钥永不进对话历史，防重放抗伪造**：要求 HMAC-SHA256 签名配合 5 分钟时间戳窗口与投递 ID 去重；密钥独立落盘于 `credentials.json` 并受全局脱敏保护，对话内的 `run_action` 无法触碰明文密钥。
+- **Webhook 签名验证**使用 HMAC-SHA256 签名、5 分钟时间戳窗口和投递 ID 去重。密钥单独存入 `credentials.json`，保存后受全局脱敏保护。会话中提交的文本由现有隐私掩码规则处理。
 
 ## 快速上手
 
@@ -137,7 +137,7 @@ curl -X POST "http://127.0.0.1:3202/api/plugins/builtin%3Atriggers/routes/webhoo
 | `cron_delete` | `helmx cron delete --id <id>` | 删除定时任务；已发起的在途投递自然结束，不会复活 |
 | `cron_trigger` | `helmx cron trigger --id <id>` | 立即触发一次。工作流目标返回 `{ triggered, runId }`，会话目标返回 `{ triggered, conversationId }`。失败时返回错误，后续调度不变 |
 | `webhook_list` | `helmx webhook list` | 列出所有 Webhook 端点元数据（不含密钥，`idempotent: true`） |
-| `webhook_create` | `helmx webhook create` | 必填 `--id`、`--secret`；可选 `--description` 与投递目标参数。工作流目标可传 `--workflow-preset-id`、`--notify` 和 `--pass-payload`。**严禁在会话上下文调用**（`run_action` / Workflow 调用报 `403 webhook_secret_context_forbidden`） |
+| `webhook_create` | `helmx webhook create` | 必填 `--id`、`--secret`；可选 `--description` 与投递目标参数。工作流目标可传 `--workflow-preset-id`、`--notify` 和 `--pass-payload`。支持通过 `run_action` 和 Workflow 创建，返回值不含密钥。 |
 | `webhook_update` | `helmx webhook update` | 必填 `--id` 与至少一项可更新字段（支持 `--description ""` 清空及切换投递模式/目标）；换代 `rev` 且不触碰已存密钥（禁止传入 `secret`），可在会话内 via `run_action` 安全调用 |
 | `webhook_delete` | `helmx webhook delete --id <id>` | 先落盘移除端点元数据下线入口，再清理 `credentials.json` 中对应密钥 |
 

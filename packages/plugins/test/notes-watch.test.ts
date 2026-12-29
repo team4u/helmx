@@ -74,6 +74,49 @@ test('visible Vault channels reconcile disk changes, including empty folders, at
   assert.ok((await index()).notes.some(n => n.path === 'new/recreated.md'))
 })
 
+test('public watch shares the reconciled Vault feed without a ticket and releases individual waiters', async t => {
+  const h = await openNotesTestVault(t, { files: { 'a.md': 'original' } })
+  const feed = await attachNotesWatch(h, { vault: 'default' })
+  t.onTestFinished(feed.close)
+  await waitFor(() => feed.frames[0]?.type === 'ready')
+  const abort = new AbortController()
+  const pending = h.invoke('watch', { timeoutMs: 5000 }, {}, { surface: 'run_action' })
+  const cancelled = h.invoke('watch', {}, { signal: abort.signal })
+  assert.deepEqual(await h.invoke('watch', { timeoutMs: 10 }), {
+    vault: 'default', nodeId: 'local', status: 'timeout', paths: [], tree: false, overflow: false,
+  })
+  abort.abort()
+  await assert.rejects(cancelled, { code: 'aborted' })
+  feed.close()
+  await writeFile(path.join(h.vaultDir, 'a.md'), 'external change')
+  assert.deepEqual(await pending, { vault: 'default', nodeId: 'local', status: 'changed', paths: ['a.md'], tree: true, overflow: false })
+  await assert.rejects(h.invoke('watch', { vault: 'unmounted' }), { code: 'not_found' })
+  await assert.rejects(h.invoke('watch', { timeoutMs: 0 }), { code: 'validation_error' })
+})
+
+test('standalone watch owns the listener until the last waiter leaves and rejects on unlink', async t => {
+  const h = await openNotesTestVault(t)
+  const external = path.join(h.dataDir, 'external')
+  await mkdir(external)
+  const vault = 'external'
+  await h.invoke('add_vault', { path: external, id: vault })
+  const fs = h.kernel.envFabric.scopedFs({ nodeId: 'local', rootPath: external })
+  const spy = vi.spyOn(h.kernel.envFabric, 'scopedFs').mockReturnValue(fs)
+  t.onTestFinished(() => spy.mockRestore())
+  const watch = vi.spyOn(fs, 'watch')
+  const first = h.invoke('watch', { vault, timeoutMs: 5000 })
+  await waitFor(() => watch.mock.calls.length === 1)
+  await h.invoke('index', { vault, live: true })
+  await h.invoke('create', { vault, title: 'Observed' })
+  assert.deepEqual((await first).paths, ['Observed.md'])
+  assert.ok(watch.mock.calls[0]?.[2]?.aborted)
+  const second = assert.rejects(h.invoke('watch', { vault, timeoutMs: 5000 }), { code: 'vault_changed' })
+  await waitFor(() => watch.mock.calls.length === 2)
+  await h.invoke('remove_vault', { id: vault })
+  await second
+  assert.ok(watch.mock.calls[1]?.[2]?.aborted)
+})
+
 test('Notes subscriptions resolve only mounted vaults, isolate writes and stop on unlink', async t => {
   const h = await openNotesTestVault(t)
   const external = path.join(h.dataDir, 'external')

@@ -31,10 +31,10 @@ import { createWorkspaceFileCache, posixBasename, rankWorkspaceFiles, scanWorksp
 import { compactOneLine, descendingSuggestScore, normalizeSearchLimit, rankSearchCandidates } from './search-utils.js'
 import { TERMINAL_WORKSPACE_RESOLVER_CAPABILITY_ID, type TerminalWorkspaceResolverCapability } from './contracts.js'
 import { createSerialQueue, getConversationOrUndefined } from './shared-helpers.js'
-import { MAX_TERMINAL_ATTACHMENT_BYTES, TERMINAL_ATTACHMENT_ROUTE_PATH, TerminalAttachmentStore, readAttachmentUploadStreamWithLimit } from './terminal/attachments.js'
+import { MAX_TERMINAL_ATTACHMENT_BYTES, TERMINAL_ATTACHMENT_ROUTE_PATH, TerminalAttachmentStore, readAttachmentSource, readAttachmentUploadStreamWithLimit, type TerminalAttachmentSource } from './terminal/attachments.js'
 import { TerminalManager, type TerminalExecResult, type TerminalNodeDescriptor, type TerminalPipeProvider } from './terminal/actor.js'
 import * as C from './terminal/contracts.js'
-import { applyPreferencesSave, extractTerminalFolderName, filterTerminalsByScope, normalizePreferencesDoc, normalizeWorkspaceCwd, type TerminalScopeGuardContext } from './terminal/presets.js'
+import { applyPreferencesSave, assertCreateAllowedByScope, extractTerminalFolderName, filterTerminalsByScope, normalizePreferencesDoc, normalizeWorkspaceCwd, type TerminalScopeGuardContext } from './terminal/presets.js'
 import { TERMINAL_SHORTCUTS } from './terminal/shortcuts.js'
 import { clampCols, clampRows } from './terminal/tmux-commands.js'
 
@@ -334,6 +334,7 @@ export function createTerminalPlugin(): PluginDefinition {
           manager.trackUnsubscribe(() => workspaceFileCache.clear())
           await ctx.host.skills.ensureSkill(loadManagedSkillAsset({
             pluginId: C.TERMINAL_PLUGIN_ID, skillId: C.TERMINAL_SKILL_ID, relativeDir: 'terminal/skill', missingErrorCode: 'terminal_skill_missing',
+            references: ['windows.md'],
           }))
         },
         async reconcile() {
@@ -572,6 +573,19 @@ export function createTerminalPlugin(): PluginDefinition {
       )
 
       reg(
+        'resize', 'resize', false, 'Resize the live terminal and return observed pane dimensions', 'Resize the live terminal',
+        C.RESIZE_INPUT_SCHEMA, C.VIEWPORT_OUTPUT_SCHEMA, (input, scope) => manager.syncViewport(input, scope),
+      )
+      reg(
+        'redraw', 'redraw', false, 'Trigger a TUI redraw without clearing scrollback', 'Redraw the live terminal',
+        C.VIEWPORT_INPUT_SCHEMA, C.VIEWPORT_OUTPUT_SCHEMA, (input, scope) => manager.syncViewport({ ...input, operation: 'redraw' }, scope),
+      )
+      reg(
+        'resync', 'resync', false, 'Reattach if needed, refresh connected views and return the redacted live screen', 'Resync live terminal views',
+        C.VIEWPORT_INPUT_SCHEMA, C.VIEWPORT_OUTPUT_SCHEMA, (input, scope) => manager.syncViewport({ ...input, operation: 'resync' }, scope),
+      )
+
+      reg(
         'clear', 'clear', false,
         'Clear terminal viewport and tmux scrollback history (redraws only when alternate screen is active)',
         'Clear screen and tmux scrollback history for a persistent terminal',
@@ -628,6 +642,54 @@ export function createTerminalPlugin(): PluginDefinition {
         },
       )
 
+      const uploadAttachment = async (
+        id: string, caller: TerminalScopeGuardContext | undefined, context: Pick<PluginActionContext, 'conversationId' | 'signal'>,
+        read: (session: C.TerminalSession) => Promise<TerminalAttachmentSource>,
+      ) => {
+        const session = manager.getOpenSession(id, caller)
+        const owner = session.conversationId === context.conversationId ? undefined : await resolveScopeGuard({ conversationId: session.conversationId })
+        manager.getOpenSession(id, owner)
+        assertNodeOnlineForSession(session, 'cannot store attachment')
+        // A terminal created by an unrestricted caller may have a symlinked cwd inside a restricted caller's workspace.
+        let canonicalCwd: string | undefined
+        for (const scope of [caller, owner]) {
+          if (!scope?.restricted) continue
+          const verified = await assertCreateAllowedByScope({
+            nodeId: session.nodeId, cwd: session.cwd, presets: [],
+            scope: { ...scope, canonicalizePath: provider.canonicalizePath },
+          })
+          if (!verified?.canonicalTarget || (canonicalCwd !== undefined && canonicalCwd !== verified.canonicalTarget)) {
+            throw new HelmxError('path_outside_workspace', 'Cannot verify the terminal attachment directory', 403)
+          }
+          canonicalCwd = verified.canonicalTarget
+        }
+        const target = canonicalCwd ? { ...session, cwd: canonicalCwd } : session
+        const source = await read(target)
+        const result = await attachmentStore.writeAttachment({
+          session: target, ...source, restricted: canonicalCwd !== undefined, signal: context.signal,
+          assertSessionStillOpen: () => {
+            for (const conversationId of [context.conversationId, session.conversationId]) {
+              if (conversationId !== undefined && !getConversationOrUndefined(ctx.host, conversationId)) {
+                throw new HelmxError('path_outside_workspace', `Cannot verify attachment scope for missing conversation #${conversationId}`, 403)
+              }
+            }
+            manager.getOpenSession(id, caller)
+            manager.getOpenSession(id, owner)
+          },
+        })
+        return { session, result }
+      }
+
+      reg(
+        'upload_attachment', 'upload-attachment', false,
+        'Store an authorized artifact or terminal workspace file as a managed attachment on the terminal node without sending input',
+        'Upload an artifact or workspace file to managed terminal storage',
+        C.UPLOAD_ATTACHMENT_INPUT_SCHEMA, C.UPLOAD_ATTACHMENT_OUTPUT_SCHEMA,
+        async (input, scope, context) => {
+          const { session, result } = await uploadAttachment(input.id, scope, context, target => readAttachmentSource(ctx.host, target, input, context))
+          return { id: session.id, nodeId: session.nodeId, ...result }
+        },
+      )
       // Binary Route: Uploaded / Pasted / Dropped Attachment
       ctx.route({
         method: 'POST',
@@ -636,30 +698,10 @@ export function createTerminalPlugin(): PluginDefinition {
           const id = (params['id'] ?? '').trim()
           if (id.length === 0) throw new HelmxError('validation_error', 'Terminal ID is required for attachment upload', 400)
           const rawFilename = new URL(req.url, 'http://localhost').searchParams.get('name') ?? undefined
-          const session = manager.getOpenSession(id)
-          const requireConv = (convId: number): ConversationSummary => {
-            const conv = getConversationOrUndefined(ctx.host, convId)
-            if (!conv) throw new HelmxError('path_outside_workspace', `path_outside_workspace: conversation #${convId} not found; refusing to store attachment with an unverified scope`, 403, { conversationId: convId, id: session.id })
-            return conv
-          }
-          let resolvedScope: TerminalScopeGuardContext | undefined
-          if (session.conversationId !== undefined) {
-            resolvedScope = await resolveScopeGuardForConversation(requireConv(session.conversationId))
-            manager.getOpenSession(id, resolvedScope)
-          }
-          assertNodeOnlineForSession(session, 'cannot store attachment')
-          const bytes = await readAttachmentUploadStreamWithLimit(req, MAX_TERMINAL_ATTACHMENT_BYTES, { allowEmpty: rawFilename !== undefined && rawFilename.trim().length > 0 })
-          const result = await attachmentStore.writeAttachment({
-            session, bytes,
-            ...(rawFilename !== undefined ? { filename: rawFilename } : {}),
-            ...(req.headers.get('content-type') !== null ? { contentType: req.headers.get('content-type')! } : {}),
-            restricted: resolvedScope?.restricted === true,
-            signal: req.signal,
-            assertSessionStillOpen: () => {
-              if (session.conversationId !== undefined) requireConv(session.conversationId)
-              manager.getOpenSession(id, resolvedScope)
-            },
-          })
+          const { result } = await uploadAttachment(id, undefined, { signal: req.signal }, async () => ({
+            bytes: await readAttachmentUploadStreamWithLimit(req, MAX_TERMINAL_ATTACHMENT_BYTES, { allowEmpty: !!rawFilename?.trim() }),
+            filename: rawFilename, contentType: req.headers.get('content-type') ?? undefined,
+          }))
           return new Response(JSON.stringify(result), { status: 201, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } })
         },
       })

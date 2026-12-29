@@ -1,6 +1,6 @@
 ---
 name: helmx-cli
-description: "Use when managing models, providers, plugins, or approval asks via core:* actions, running CLI-only helmx commands (plugins install/build, providers/credentials/auth, watch, api, Hub lifecycle), or authoring custom skills. Prefer run_action over bash when an action exists."
+description: "Use when searching Omnibox or managing models, providers, plugins, or approval asks via core:* actions, running CLI-only helmx commands (plugins build, credentials/auth, watch, api, Hub lifecycle), or authoring custom skills. Prefer run_action over bash when an action exists."
 managedByPlugin: core:host
 ---
 
@@ -8,7 +8,7 @@ managedByPlugin: core:host
 
 ## Environment and CLI ground rules
 
-1. **Action-first inside Agent turns (never shell out when an action exists)**: NEVER run `helmx` via `bash` when an equivalent `core:*` or plugin action exists — call `run_action` directly (JSON Schema validation, structured JSON output, and kernel safety guards). Discover reachable actions live via `run_action({ discover: true, pluginId?: "<pluginId>", query?: "<keyword>" })` (e.g. `pluginId: "core:"`, `pluginId: "builtin:"`), and inspect full schemas read-only via `run_action({ actionId, describe: true })`. Reserve `helmx` CLI in `bash` strictly for CLI-only operations (`plugins install/update/remove/init/types/build`, `nodes issue`, `nodes forward`, `providers/*`, `credentials/*`, `auth/*`, `env exec`, `artifacts get/put`, `conversations file/file-watch/watch`, `events watch`, `helmx api`, or Hub lifecycle) or terminal scripts for the user.
+1. **Action-first inside Agent turns (never shell out when an action exists)**: NEVER run `helmx` via `bash` when an equivalent `core:*` or plugin action exists — call `run_action` directly (JSON Schema validation, structured JSON output, and kernel safety guards). Discover reachable actions live via `run_action({ discover: true, pluginId?: "<pluginId>", query?: "<keyword>" })` (e.g. `pluginId: "core:"`, `pluginId: "builtin:"`), and inspect full schemas read-only via `run_action({ actionId, describe: true })`. Reserve `helmx` CLI in `bash` strictly for CLI-only operations (`plugins init/types/build`, `nodes issue`, `nodes forward`, `credentials/*`, `auth/*`, `env exec`, `artifacts get/put`, `conversations file/file-watch/watch`, `events watch`, `helmx api`, or Hub lifecycle) or terminal scripts for the user.
 2. Managed `bash` provides `helmx` (PATH-first) and session environment variables (usually no manual login needed):
    - `HELMX_ENV` (`1`), `HELMX_HUB_URL`, `HELMX_TOKEN` (managed secret token — never print or put in prompts).
    - `HELMX_CONVERSATION_ID`, `HELMX_CWD`, `HELMX_NODE_ID`, `HELMX_DATA_DIR` (local only).
@@ -24,6 +24,7 @@ managedByPlugin: core:host
 - **Hub daemon/service**: `helmx start [-d] [--channel <tag>] [--port <n>]`, `helmx stop`, `helmx restart`, `helmx update [--check] [--channel <tag>] --json`, `helmx service <install|uninstall|status>`. Run outside active Helmx turns.
 
 ### Conversations
+- Use `core:omnibox.search` with `{ q, surface?, conversationId?, contextOnly? }` to combine message and plugin results. Use `core:omnibox.suggest` with `{ surface }` for suggestions. Both accept `surfaceParams` as a JSON string of string pairs, plus `limit` (1–100) and `locale`. Check `failedPlugins` and, for search, `messagesUnavailable` before treating empty results as definitive.
 - **In-session (Action-first)**: load the `conversations` skill and call `core:conversations.*` via `run_action`. Reserve CLI for terminal scripts and CLI-only commands (`helmx conversations watch`, `helmx events watch`, `helmx conversations file`, `helmx conversations file-watch`, `helmx ask`).
 - **Terminal CLI reference**:
   - `helmx conversations list [--profile <id>] [--status <s>] [--tag <t>] [--owned-by human|helmx|all] [--level top|all] [--parent <id>] [--q <terms> [--fuzzy]] [--conversation-ids '[1,2]' [--with-watermark]] [--sort updatedAt|createdAt|id] [--limit N] [--cursor <c>]` includes the page's event stream `watermark` (`bootId`, `seq`) when `--with-watermark` is set. Use `--fuzzy` with `--q` of at most 512 characters to add Pinyin, initials, and title subsequence matches.
@@ -39,7 +40,7 @@ managedByPlugin: core:host
   - `helmx send [id | --current] ["<text>"] [--references <json> | --references-file <path|->] [--model <m>] [--thinking <l>] [--model-scope nextTurn|session] [--wait] [--when-busy ...]` / `helmx ask "<text>"` (CLI-only) / `helmx conversations withdraw [id] [--current] --submission-id <n> [--require-direct-human]` / `helmx conversations promote [id] [--current] --submission-id <n> [--require-direct-human]` / `helmx conversations queued-input [id] [--current] --submission-id <n>` / `helmx conversations continue [id] [--current] [--wait]` / `helmx conversations rewrite [id] [--current] --entry-id <n> --expected-state-seq <n> --text <text> [--wait]` / `helmx conversations watch <id> [--timeout <ms>] [--quiet]` (CLI-only, never self) / `helmx abort [id] [--current]` / `helmx events watch` (CLI-only)
   - Sending with `--model` or `--thinking` requires an idle conversation with an empty queue. After stopping a turn, continue or withdraw any retained inputs first.
   - `helmx search <query> [--conversation <id> | --conversation-ids '[3,7]'] [--profile <id>] [--owned-by human|helmx] [--top-level] [--tag <tag>] [--updated-after <ms>] [--updated-before <ms>] [--limit <n>] [--offset <n>] [--max-per-conversation <1..20>]` accepts up to 1000 positive IDs in one JSON array. Repeated IDs count once and `[]` matches nothing. The default cap is two hits per conversation except with `--conversation`.
-  - `helmx omnibox search <query> [--surface <kind>] [--plugin <id>] [--screen <id>] [--profile <id>] [--entity <id>] [--surface-params <json>] [--context-only] [--limit <n>] [--locale en|zh-CN] [--conversation <id> | --current]` / `helmx omnibox suggest --surface <kind> [--plugin <id>] [--screen <id>] [--profile <id>] [--entity <id>] [--surface-params <json>] [--limit <n>] [--locale en|zh-CN] [--conversation <id> | --current]` (CLI-only)
+  - `helmx omnibox search <query> [--surface <kind>] [--plugin <id>] [--screen <id>] [--profile <id>] [--entity <id>] [--surface-params <json>] [--context-only] [--limit <n>] [--locale en|zh-CN] [--conversation <id> | --current]` / `helmx omnibox suggest --surface <kind> [--plugin <id>] [--screen <id>] [--profile <id>] [--entity <id>] [--surface-params <json>] [--limit <n>] [--locale en|zh-CN] [--conversation <id> | --current]`
 
 ### Profiles, templates, and skills
 - **In-session (Action-first)**: load the `profiles` skill for `core:profiles.*`; for global prompt templates call `core:templates.list`, `core:templates.save`, and `core:templates.delete`. For skills, use `load_skill` for current-conversation loading, or call `core:skills.list`, `core:skills.catalog`, and `core:skills.read` for explicit node/workspace inspection; author or remove custom Hub skills via `core:skills.save` and `core:skills.delete` (rejects `managedByPlugin` spoofing, managed skills, and read-only external roots).
@@ -52,10 +53,10 @@ managedByPlugin: core:host
 
 ### Models and gateways
 - **In-session `run_action` (`core:models.*`, Action-first)**: `core:models.list`, `core:models.providers` (sanitized summaries), `core:models.refresh`, `core:models.test`, `core:models.override_counts` (unarchived conversation override counts, optional `profileId`), `core:models.default_get`, `core:models.default`, `core:models.filter` (disable set).
-- **CLI-only (`action: false`)**: `providers.*` and `credentials.*` are never exposed as `core:*` actions.
+- Read the current custom gateways with `core:providers.list` before calling `core:providers.set` with `{ providers: [...] }`. This replaces the entire list and reloads models. Keep keys and tokens out of gateway definitions. `credentials.*` remains CLI-only.
 - **Terminal CLI reference**:
   - `helmx models list [--q <keywords>]` (search by display label, provider or model ID, use `provider/modelId` for selection) / `helmx models default [--set <provider/model>] [--thinking <level>] [--model-thinking <provider/model=level>] [--compaction <provider/model>] [--compaction-thinking <level>]` / `helmx models providers` / `helmx models refresh [--provider <id>] [--providers <list>] [--force]` / `helmx models test <provider>` / `helmx models override-counts [--profile <id>]` / `helmx models filter [--provider <id> [--disable <modelId>... | --clear]]`
-  - `helmx providers list` / `helmx providers set --input <json>` (CLI-only, zero secrets) / `helmx credentials list` / `helmx credentials set <id> [--value <value>]` / `helmx credentials delete <id>` (CLI-only)
+  - `helmx providers list` / `helmx providers set --input <jsonArray>` (zero secrets) / `helmx credentials list` / `helmx credentials set <id> [--value <value>]` / `helmx credentials delete <id>` (CLI-only)
 
 ### Nodes and cross-machine execution
 - **In-session (Action-first)**: load the `nodes` skill for full node inspection, enrollment, upgrade, and forwarding runbooks via `core:nodes.*`.
@@ -63,7 +64,8 @@ managedByPlugin: core:host
 
 ### Plugins and actions
 - **In-session `run_action` (`core:plugins.*`, Action-first)**: read-only `core:plugins.list`, `core:plugins.config_catalog`, `core:plugins.manifest`, `core:plugins.doc`, `core:plugins.group_memberships`, `core:plugins.config_get`, `core:plugins.doctor`; mutating `core:plugins.config_set`, `core:plugins.enable`, `core:plugins.disable`, `core:plugins.reload`, `core:plugins.rescan`.
-- **CLI-only**: `helmx plugins install/update/remove` (`action: false`), local `helmx plugins init/types/build`, `helmx plugins client`, and continuous `helmx plugins doc ... --watch`.
+- Use `core:plugins.install` with `{ source, enable? }`, `core:plugins.update` with `{ id, source? }`, and `core:plugins.remove` with `{ id }`. Local paths resolve on the Hub. Install only trusted code and check `enableError` before reporting success. Removal deletes the managed Hub copy.
+- **CLI-only**: local `helmx plugins init/types/build`, `helmx plugins client`, and continuous `helmx plugins doc ... --watch`.
 - **Terminal CLI reference**:
   - `helmx plugins list` / `helmx plugins config-catalog` / `helmx plugins manifest <id>` / `helmx plugins enable <id>` / `helmx plugins disable <id> [--force]` (409 `plugin_in_use` allows `--force`; `liveTasks` still block) / `helmx plugins config <id> [--input <json>] [--set k=v] [--unset <key>]` / `helmx plugins client <id>`
   - `helmx plugins doctor <id|dir>` (static check + real client compile) / `helmx plugins reload <id>` (hot reload after doctor check) / `helmx plugins rescan`

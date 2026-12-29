@@ -23,7 +23,7 @@ export const OMNIBOX_CORE_OPERATIONS = [
       positional: reqPos('q', 'query'),
       flagAliases: { ...OMNIBOX_CONTEXT_FLAG_ALIASES, contextOnly: 'context-only' },
     },
-    action: false,
+    action: { idempotent: true, readOnly: true },
   }),
   defineCoreOp('omnibox.suggest', {
     description:
@@ -31,7 +31,7 @@ export const OMNIBOX_CORE_OPERATIONS = [
     inputSchema: REQUEST_SCHEMAS.omniboxSuggestQuery,
     http: { methodNotAllowed: true },
     cli: { flagAliases: { ...OMNIBOX_CONTEXT_FLAG_ALIASES } },
-    action: false,
+    action: { idempotent: true, readOnly: true },
   }),
 ] as const satisfies readonly CoreOperationSpec[]
 

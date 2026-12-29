@@ -62,7 +62,9 @@ export function createReportOutbox(
       requestId, quiet: true, meta: reportMeta({ ...report, recipientConversationId: id }), assertBeforeCommit: assertOwner,
       whenBusy: 'reject' as const, whenPendingAsk: 'reject' as const, expectedStateSeq: target.stateChangeSeq,
     }
-    await host.deliverAgentReport(id, `[${report.kind} from #${task.targetConversationId}]\n${report.summary}\n\nReport ${report.reportId} for work ${task.dispatchId}, revision ${report.revision}. Quiet review. ${guidance}`, opts)
+    const sender = report.reportedByConversationId === undefined ? `#${task.targetConversationId}`
+      : `#${report.reportedByConversationId} on behalf of #${task.targetConversationId}`
+    await host.deliverAgentReport(id, `[${report.kind} from ${sender}]\n${report.summary}\n\nReport ${report.reportId} for work ${task.dispatchId}, revision ${report.revision}. Quiet review. ${guidance}`, opts)
     const receipt = await received(id, requestId)
     if (!receipt) throw new HelmxError('report_not_admitted', `No submission recorded for report ${report.reportId}`, 409)
     admit(report, id, receipt)
@@ -138,6 +140,7 @@ export function createReportOutbox(
     const requestId = `collaboration:batch:${keyOf(id, rows.map(r => r.report.reportId))}`
     const facts = rows.map(({ task, report }) => ({
       workId: task.dispatchId, revision: task.revision, reportId: report.reportId, summary: compactOneLine(report.summary, 300),
+      reportedByConversationId: report.reportedByConversationId ?? task.targetConversationId,
     }))
     for (const { task, report } of rows) await beginAttempt(task, report, id, requestId)
     const ownerChanged = () => rows.some(({ task }) => recipient(task) !== id)

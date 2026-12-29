@@ -83,12 +83,12 @@ helmx workflows resume-failed --standalone
 - **`SubagentWorkflow`（确定性 JS DSL 编排）**：
   - 每次必须且仅提供四选一互斥脚本来源：`script`（内联）、`scriptPath`（按会话节点与 `cwd` 经 EnvFabric 跨节点读取，远端离线报 `409 node_offline` 绝不回退本机磁盘）、`name`（已保存工作流）或 `skill`（`{ skillId, path }`，经宿主 Skill 端口按 `Profile.skills` 白名单、插件启停与 [技能来源优先级](../guides/profiles-skills-memory.md#2-技能来源优先级与目录继承)直接读取，Agent 无需复读脚本源码），或传 `resumeFromRunId` 续跑；可选 `label` 与 JSON `args`（按脚本 `meta.inputSchema` 校验），新启动支持 `dateRules`。从 `skill` 启动的 run 展示名优先取 `meta.name` 其次 `skillId/path`，并将源码快照落入 `RunDetail` 与 `skillSource` 元信息以完整支持断点续跑与重启恢复。在独立 Worker 线程与受限 `node:vm` 上下文内运行。
 - **后台策略与汇报投递（`deliverAgentReport`）**：
-  - 默认策略严格按**当前会话归属**判定：`human` 会话缺省后台运行，完成后经 `ctx.host.deliverAgentReport` 自动把结果推回父会话（普通忙态用 `whenBusy: 'steer'`；若父会话在 `working` 且持有临时切模 `runtimeModelOverride: true`，改用 `whenBusy: 'followUp'` 排队送达以免打断临时模型回合；若父会话在级联取消边界内则跳过，已删除则发 `notification`）；`helmx` 自动化会话缺省同步等待，显式传 `background: true` 一律拒绝（`background_not_allowed`）。
+  - 默认策略按**目标父会话归属**判定：`human` 会话缺省后台运行，完成后经 `ctx.host.deliverAgentReport` 自动把结果推回父会话（普通忙态用 `whenBusy: 'steer'`；若父会话在 `working` 且持有临时切模 `runtimeModelOverride: true`，改用 `whenBusy: 'followUp'` 排队送达以免打断临时模型回合；若父会话在级联取消边界内则跳过，已删除则发 `notification`）；`helmx` 自动化会话缺省同步等待，显式传 `background: true` 一律拒绝（`background_not_allowed`）。
   - **派工后按需结束回合，禁止阻塞等待**：策略单一来源集中在 `packages/plugins/src/dispatch-guidelines.ts`——每回合注入 `prompt.tools.guidelines` 的 `BACKGROUND_DELEGATION_GUIDELINE` 定义后台行为规则（可继续独立工作；当后续推进依赖后台结果时简告用户并结束回合，由宿主自动投递结果并唤醒空闲会话；禁止通过轮询或阻塞把当前回合挂住），后台 `running` 句柄附带的 `BACKGROUND_STARTED_INSTRUCTION` 仅简洁重申当前状态与下一步动作；工具/参数描述与运行中拒绝消息各自聚焦用途、约束与诚实的通知语义，不在多个位置重复拷贝长段机制说明。
   - 同步 `subagent` 直走内核 `ctx.host.spawnAgent` 按 `(parentConversationId, parentToolCallId)` 幂等重连，不写 `WorkflowRun` 磁盘账本；后台 `subagent` 与 `SubagentWorkflow` 均由账本持久化跟踪。
 - **`workflow_steer`（动态在途纠偏）**：
-  - 通过 `steer` 动作的 `exposeAsTool` 仅在当前任务树存在运行中的 `kind: 'subagent'` 原生后台子代理时暴露给模型（DSL 多节点工作流及外部运行时执行不支持）；
-  - 仅限运行发起会话自身或祖先（以及人工 HTTP/CLI）调用，拒绝 `human` 归属会话与处于级联取消窗口的子树，经 `ctx.host.submitInputGuarded` 携带 `{ expectedOwnership: 'helmx', expectedStateSeq }` 在内核串行域原子复核后投递；返回 `steered: true` 仅代表投递成功，不自动重试超时或断连。
+  - 用 `runId` 指定运行中的原生后台子代理，允许跨会话插话。消息记录调用会话和实际父会话。DSL 多节点工作流及外部执行不支持插话。
+  - 目标必须属于运行的子树、归属 `helmx` 且未进入级联取消。`ctx.host.submitInputGuarded` 在提交时原子复核归属与 `expectedStateSeq`。`steered: true` 表示投递成功。
 - **`workflow_switch_model`（运行中热切换 / 原地重启切模）**：
   - 通过 `switch_model` 动作的 `exposeAsTool` 开放给有权编排的会话（叶子/`helmx` 会话在 `before_turn` 自动剥离，并在 `helmx.planning-orchestration-tools` 声明）；
   - 支持对单个后台子代理或指定 `nodeId` 的工作流原生 `agent()` 节点切换 `model`（`provider/model` 或 `tier/<id>`）与 `effort`；默认 `restart: false` 走运行中热切（`appliedMode: 'live'`，不中断在途工具，下一次 LLM 请求生效；若节点存在待审批 `AskDoc`，原子拒报 `409 ask_pending`）；仅单子代理运行支持 `restart: true`（在**同一个 `runId` 下原地中止当前回合、换模型并重启新回合**，完整保留 worktree hold 且不发假中止汇报；多步 DSL 工作流传 `restart: true` 显式报 `400` 拒绝）。
@@ -157,6 +157,7 @@ Cron 与 Webhook 可以绑定已保存的快捷预设，按原生流程校验参
 | 动作 ID | CLI 命令 | 说明 |
 | :--- | :--- | :--- |
 | `list` | `helmx workflows list` | 列出已保存定义（携带 `updatedAt` / `size` 与服务端投影的 `canRunWithoutArgs`：按与无参启动相同的「`{}` 补全 `default` 后校验」判定，未声明 `inputSchema` 恒 `true`、`metadataError` 条目恒 `false`，工作流库一键运行与全局搜索直跑只消费该字段；元数据非法条目保留并附 `metadataError`，`idempotent: true`） |
+| `complete_workflows` | `helmx workflows complete-workflows` | 公开只读动作。按可选的 `query` 查询可引用的已保存工作流。 |
 | `get` | `helmx workflows get <name>` | 读取完整定义源码与元数据（只读，`idempotent: true`） |
 | `save` | `helmx workflows save [file]` | 保存脚本为跨会话资产（`script` / 跨节点 `scriptPath` / `skill: { skillId, path }` 三选一互斥；位置参数支持读本地文件，亦支持 `--script-path` / `--skill` / `--node-id` / `--cwd`；缺省名取 `meta.name`；默认拒覆盖，需 `--overwrite`；保存前语法预检） |
 | `delete` | `helmx workflows delete <name>` | 删除已保存定义文件（不影响历史运行记录） |
@@ -174,7 +175,12 @@ Cron 与 Webhook 可以绑定已保存的快捷预设，按原生流程校验参
 | `resume_failed` | `helmx workflows resume-failed [--conversation-id <id> \| --current \| --standalone \| --all]` | 批量续跑可恢复的 `failed` 工作流与后台单子代理；支持仅扫独立运行（`--standalone`），不可恢复项记入 `skipped` |
 | `mark_read` | `helmx workflows mark-read [<runId> \| --all]` | 将单个或全部未读终态独立运行标为已读（`idempotent: true`；`WorkflowRunDrawer` 打开未读条目时自动调用并跨端同步清除） |
 
-`run`、`runs` 与 `resume_failed` 对 `conversationId` 与调用上下文 / `standalone` / 靶点（`nodeId`/`cwd`/`profileId`）冲突均报 `400 validation_error`；`resume_failed` 同时要求范围参数三选一互斥。
+### 从会话选择执行目标和历史范围
+
+- `run` 启动新运行、`save` 读取脚本时默认使用当前会话。传 `conversationId` 可选其他会话。传 `standalone: true` 或任一 `nodeId`、`cwd`、`profileId` 可独立执行，不能同时传 `conversationId`。例如 `run_action({ actionId: "builtin:workflow.run", input: { name: "report", standalone: true, nodeId: "build", cwd: "/srv/report", profileId: "ops" } })`。使用自带环境的预设时传 `standalone: true`。需要引用审批的启动必须绑定会话。
+- `subagent`、`run_graph`、`task_page` 和 `child_links` 通过 `conversationId` 选父会话，省略时使用当前会话。跨会话操作不会将调用方的回合输入 ID 绑定到目标工作。后台结果汇报给目标父会话。引用审批留在调用会话，审批卡标出目标会话和环境。脚本的插件动作沿用发起会话身份，`env.exec`、脚本读取和派工使用运行目标。
+- `runs` 和 `resume_failed` 默认限当前会话。可显式选择 `conversationId`、`standalone: true` 或 `all: true`。无调用会话时，查询默认全局，批量恢复须明确范围。`resume_failed` 按创建时间恢复并返回逐项跳过原因。通过 `runId` 检视、中止、纠偏和切模可以跨会话。重跑与续跑沿用原会话归属。
+- 受限主体按绑定会话校验。`restrictToCwd` 会阻止改用其他执行环境。派生深度、活跃协作组和 Plan 守卫继续生效。不能中止包含自身的运行或重启自身，不能自批。
 
 ### 相对日期规则
 
@@ -195,7 +201,7 @@ helmx workflows run --preset weekly-report --wait
 
 ### 独立运行与懒载体会话模型
 
-- **默认独立运行（`conversationId` 可选）**：省略 `conversationId` 时，纯 `action()` / `env.exec()` 脚本**零会话创建**，直接继承运行级 `nodeId` / `cwd`。
+- **独立运行**时，纯 `action()` / `env.exec()` 脚本不创建会话，直接继承运行级 `nodeId` / `cwd`。
 - **Single-flight 懒载体会话**：独立运行首次调用 `agent()` 时，并发合并（single-flight）懒创建至多 1 个 `ownedBy: 'helmx'` 根载体会话（`carrierConversationId`，标记 `['workflow', 'workflow:standalone', ...]` 并透传 `profileId`/`nodeId`/`cwd`）供子代理父链与 worktree 审计锚定；整个过程中不向人类对话静默投递汇报。
 
 ## 配置、数据边界与停用语义

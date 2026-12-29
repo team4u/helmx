@@ -233,20 +233,17 @@ export class ArtifactService {
       const storedName = `${id}-${safeName}`
       const dest = join(convDir, storedName)
       let size: number
-      if (declaredText) {
-        const safe = this.redactText(Buffer.from(input.bytes.buffer, input.bytes.byteOffset, input.bytes.byteLength).toString('utf8'), conversationId)
+      // A binary download can carry a text extension without being UTF-8 (for example, a GBK CSV).
+      const utf8 = declaredText && rawMime !== BINARY_MIME
+        ? Buffer.from(input.bytes.buffer, input.bytes.byteOffset, input.bytes.byteLength).toString('utf8')
+        : declaredText || this.stash ? tryDecodeUtf8WithoutNul(input.bytes) : undefined
+      const safe = utf8 === undefined ? undefined : this.redactText(utf8, conversationId)
+      if (safe !== undefined && safe !== utf8) {
         await atomicWriteFile(dest, safe)
         size = Buffer.byteLength(safe, 'utf8')
       } else {
-        const utf8 = this.stash ? tryDecodeUtf8WithoutNul(input.bytes) : undefined
-        const safe = utf8 !== undefined ? this.redactText(utf8, conversationId) : undefined
-        if (utf8 !== undefined && safe !== undefined && safe !== utf8) {
-          await atomicWriteFile(dest, safe)
-          size = Buffer.byteLength(safe, 'utf8')
-        } else {
-          await atomicWriteFile(dest, input.bytes)
-          size = input.bytes.byteLength
-        }
+        await atomicWriteFile(dest, input.bytes)
+        size = input.bytes.byteLength
       }
       const metadata: ArtifactMetadata = { id, conversationId, kind: 'upload', name: safeName, path: artifactRelPath(conversationId, storedName), mimeType, size, createdAt: Date.now() }
       this.repository.put(metadata)

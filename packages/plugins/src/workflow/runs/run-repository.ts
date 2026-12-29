@@ -354,6 +354,7 @@ function validateHeader(key: string, value: unknown): RunHeader {
   if (r['workId'] !== undefined || r['revision'] !== undefined) {
     if (r['conversationId'] === undefined || typeof r['workId'] !== 'string' || !WORK_ID_PATTERN.test(r['workId']) || !isPosInt(r['revision'])) fail('work binding invalid')
   }
+  if (r['callerConversationId'] !== undefined && !isPosInt(r['callerConversationId'])) fail('callerConversationId invalid')
   if (r['carrierConversationId'] !== undefined && !isPosInt(r['carrierConversationId'])) fail('carrierConversationId invalid')
   if (r['nodeId'] !== undefined && !isValidNodeId(r['nodeId'])) fail('nodeId invalid')
   for (const field of ['cwd', 'profileId', 'presetId', 'presetName']) {

@@ -30,6 +30,14 @@ export interface RetainedWorktreeInfo extends Infer<typeof retainedWorktreeSchem
 export interface UncleanedWorktreeInfo extends Infer<typeof uncleanedWorktreeSchema> {}
 export interface WorktreeHandoffSnapshot extends Infer<typeof worktreeSnapshotSchema> {}
 export interface BoardPost extends Infer<typeof boardPostSchema> {}
+
+export function externalConversationId(from: string): number | undefined {
+  const id = Number(/^conversation:([1-9]\d*)$/.exec(from)?.[1])
+  return Number.isSafeInteger(id) ? id : undefined
+}
+
+export const isExternalSender = (from: string) => from === 'external:unbound' || externalConversationId(from) !== undefined
+
 export interface BoardReceiptPost extends Omit<BoardPost, 'groupId' | 'resolvedTargets' | 'idempotencyKey'> {
   bodyTruncated?: boolean
 }

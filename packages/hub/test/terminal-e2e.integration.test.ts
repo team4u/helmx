@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync } from 'node:fs'
-import { mkdir, rmdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rmdir, symlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'vitest'
@@ -266,6 +266,16 @@ test('builtin:terminal full-stack E2E (POSIX tmux): local+remote node, WS ticket
   const readRes = await waitReadContains(kernel, termRemote.id, 'READ_OK_中文')
   assert.ok(readRes.offset === 0 && !readRes.alternateScreen && readRes.totalLines >= readRes.lines && readRes.content.includes('[REDACTED]') && !readRes.content.includes(SECRET))
 
+  const viewport = { id: termRemote.id, expectedGeneration: 1 }
+  const geometry = { id: termRemote.id, generation: 1, cols: 132, rows: 37, alternateScreen: false }
+  await assert.rejects(termAction(kernel, 'resize', { ...viewport, cols: 0, rows: 37 }), isErr('validation_error', 400))
+  await assert.rejects(termAction(kernel, 'redraw', { id: termRemote.id, expectedGeneration: 2 }), isErr('terminal_generation_conflict', 409))
+  assert.deepEqual(await termAction(kernel, 'resize', { ...viewport, cols: 132, rows: 37 }), geometry)
+  assert.deepEqual(await termAction(kernel, 'redraw', viewport), geometry)
+  const { content, ...observed } = await termAction<typeof geometry & { content: string }>(kernel, 'resync', viewport)
+  assert.deepEqual(observed, geometry)
+  assert.ok(content.includes('READ_OK_中文') && content.includes('[REDACTED]') && !content.includes(SECRET))
+
   // 5. wait (Hook @helmx_state wake + abort cancel) & summary doc badge
   const waitP = termAction<TerminalWaitResult>(kernel, 'wait', { id: termLocal.id, targets: ['needs_attention'], timeoutMs: 10_000 })
   assert.equal(spawnSync('tmux', ['-L', `helmx-${termLocal.ownerId}`, 'set-option', '-p', '-t', termLocal.tmuxSessionName, '@helmx_state', 'needs_attention:Approve production deploy'], { encoding: 'utf8' }).status, 0)
@@ -339,6 +349,10 @@ test('builtin:terminal full-stack E2E (POSIX tmux): local+remote node, WS ticket
     ['preferences_save', { upsertKeybindings: [{ id: 'kb-r', label: 'R', steps: [{ kind: 'text', value: 'echo r' }] }] }, scopedConv.id],
     ['complete_terminals', { conversationId: 999_999 }, undefined],
     ['list', {}, 999_999],
+    ['resize', { id: termLocal.id, cols: 80, rows: 24 }, scopedConv.id],
+    ['redraw', { id: termLocal.id }, scopedConv.id],
+    ['resync', { id: termRemote.id }, scopedConv.id],
+    ['upload_attachment', { id: termRemote.id, sourcePath: 'README.md' }, scopedConv.id],
     ['preset_save', { id: 'ghost', name: 'Ghost' }, 999_999],
     ['preferences_save', { removeKeybindingIds: ['kb-shift-tab'] }, 999_999],
   ] as const) {
@@ -366,6 +380,27 @@ test('builtin:terminal full-stack E2E (POSIX tmux): local+remote node, WS ticket
   await assert.rejects(termAction(kernel, 'read', { id: termLocal.id }, { conversationId: scopedConv.id }), scopeRefused)
   await assert.rejects(termAction(kernel, 'create', { nodeId: 'local', cwd: workDir }, { conversationId: scopedConv.id }), scopeRefused)
 
+  for (const id of ['upload_attachment', 'resize', 'redraw', 'resync']) {
+    const action = kernel.plugins.listActions().find(a => a.pluginId === TERMINAL_PLUGIN_ID && a.id === id)
+    assert.deepEqual([action?.visibility, action?.idempotent, action?.cli?.command], ['public', false, ['terminal', id.replace('_', '-')]])
+  }
+  const data = new Uint8Array([0, 255, 17, 42])
+  const artifact = await kernel.conversations.createArtifact(scopedConv.id, { name: 'blob.bin', bytes: data })
+  const upload = (args: Record<string, unknown>) => termAction<{ id: string; nodeId: string; restricted: boolean; path: string; size: number }>(
+    kernel, 'upload_attachment', { id: scopedTerm.id, ...args }, { conversationId: scopedConv.id },
+  )
+  const stored = await upload({ artifactId: artifact.id, filename: '../safe name.bin' })
+  assert.ok(stored.restricted && stored.nodeId === 'local' && stored.size === data.length && stored.path.endsWith('-safe_name.bin'))
+  assert.ok(stored.path.startsWith(join(scopedDir, '.helmx', 'terminal-attachments', scopedTerm.id)))
+  assert.deepEqual([...await readFile(stored.path)], [...data])
+  await writeFile(join(scopedDir, 'source.bin'), data)
+  assert.deepEqual([...await readFile((await upload({ sourcePath: 'source.bin' })).path)], [...data])
+  await symlink(join(workDir, 'README.md'), join(scopedDir, 'outside'))
+  await assert.rejects(upload({ sourcePath: 'outside' }), isErr('path_escape', 403))
+  await assert.rejects(upload({ sourcePath: '../README.md' }), isErr('validation_error', 400))
+  await assert.rejects(upload({ sourcePath: 'source.bin', artifactId: artifact.id }), isErr('validation_error', 400))
+  await assert.rejects(upload({ conversationId: openConv.id, artifactId: artifact.id }), isErr('artifact_forbidden', 403))
+
   const scopedSum = kernel.conversations.getConversation(scopedConv.id)
   await assert.rejects(termResolver.resolve({ purpose: 'input', reference: { provider: TERMINAL_PLUGIN_ID, id: termLocal.id, label: 'out' }, conversation: scopedSum, maxBytes: 4_096 }), scopeRefused)
   assert.ok((await termResolver.resolve({ purpose: 'input', reference: { provider: TERMINAL_PLUGIN_ID, id: scopedTerm.id, label: 'in' }, conversation: scopedSum, maxBytes: 4_096 })).content.startsWith(`[Terminal ${scopedTerm.id}`))
@@ -377,6 +412,15 @@ test('builtin:terminal full-stack E2E (POSIX tmux): local+remote node, WS ticket
   assert.ok(sSearch.length > 0 && sSearch.every((i) => i.id === `terminal:${scopedTerm.id}`))
   assert.deepEqual(await termSearch.suggest!({ surface: { kind: 'conversation', conversationId: 999_999 }, limit: 10 }, sig), [])
   assert.deepEqual(await termSearch.search({ query: 'Shell', limit: 10, conversationId: 999_999 }, sig), [])
+
+  await termAction(kernel, 'close', { id: scopedTerm.id })
+  assert.equal(existsSync(stored.path), false)
+
+  const linked = (await termAction<{ item: TerminalViewItem }>(kernel, 'create', { nodeId: 'local', cwd: scopedDir }, { conversationId: scopedConv.id })).item
+  const linkedFile = await termAction<{ restricted: boolean; path: string }>(kernel, 'upload_attachment', { id: linked.id, sourcePath: 'source.bin' }, { conversationId: openConv.id })
+  assert.ok(linkedFile.restricted && linkedFile.path.startsWith(join(scopedDir, '.helmx', 'terminal-attachments', linked.id)))
+  await termAction(kernel, 'close', { id: linked.id })
+  assert.equal(existsSync(linkedFile.path), false)
 
   // 9. Governance: inUse 409 vs --force disable (WS 4009, surfaces disappear, tmux stays alive) + Hub restart reconcile & offline handling
   await assert.rejects(kernel.plugins.disable(TERMINAL_PLUGIN_ID), isErr('plugin_in_use', 409))
@@ -402,7 +446,10 @@ test('builtin:terminal full-stack E2E (POSIX tmux): local+remote node, WS ticket
   assert.deepEqual(await termAction(k2, 'close', { id: termLocal.id }), { id: termLocal.id, closed: true, tombstoned: false })
   assert.equal(tmuxSocketExists(termLocal.ownerId, termLocal.tmuxSessionName), false)
 
-  for (const [act, inp] of [['list_workspace_files', { id: termRemote.id }], ['read', { id: termRemote.id, offset: 10 }], ['read', { id: termRemote.id, grep: 'E2E_LINE' }]] as const) {
+  for (const [act, inp] of [
+    ['list_workspace_files', { id: termRemote.id }], ['read', { id: termRemote.id, offset: 10 }], ['read', { id: termRemote.id, grep: 'E2E_LINE' }],
+    ['upload_attachment', { id: termRemote.id, sourcePath: 'README.md' }], ['resize', { ...viewport, cols: 80, rows: 24 }], ['redraw', viewport], ['resync', viewport],
+  ] as const) {
     await assert.rejects(termAction(k2, act, inp), isErr('node_offline', 409))
   }
   const offTail = await termAction<TerminalReadResult>(k2, 'read', { id: termRemote.id, lines: 20 })

@@ -5,7 +5,7 @@ import { active, clearWake, keyOf, reportView, type Dispatch, type DispatchLedge
 import type { DispatchLifecycle } from './dispatch-lifecycle.js'
 import type { DispatchScope } from './dispatch-scope.js'
 import { scopeChanged, verifyEnvironment } from './dispatch-target.js'
-import { caller, topLevel } from './member.js'
+import { memberId, topLevel } from './member.js'
 import type { registerWorkActions } from './work-actions.js'
 import type { registerWorkEffects } from './work-effect.js'
 import { assertRevision, invalidWork, type createWorkIndex } from './work-index.js'
@@ -45,7 +45,8 @@ export function createDispatchReports(ctx: HelmxPluginContext, ledger: DispatchL
     if (!active(task)) throw new HelmxError('dispatch_not_pending', `Dispatch ${task.dispatchId} is not waiting for a report`, 409)
   }
 
-  async function record(task: Dispatch, input: ReportInput, reportId: string, previous?: Report, askKey?: string, executionFailed?: boolean) {
+  async function record(task: Dispatch, input: ReportInput, reportId: string, previous?: Report, options: { askKey?: string; executionFailed?: boolean; reportedByConversationId?: number } = {}) {
+    const { askKey, executionFailed, reportedByConversationId } = options
     const summary = ctx.host.redact(input.summary)
     if (previous) {
       if (previous.revision !== input.revision || keyOf(previous.evidence) !== keyOf(input.evidence)
@@ -80,6 +81,7 @@ export function createDispatchReports(ctx: HelmxPluginContext, ledger: DispatchL
     const report: Report = {
       ...dispatchRoute(task), reportId, kind: input.kind, summary, createdAt: ledger.nextReportAt(task),
       ...(executionFailed && { executionFailed: true as const }),
+      ...(reportedByConversationId !== undefined && { reportedByConversationId }),
       ...(acknowledgedWake && { acknowledgedWake }),
       revision: input.revision, ...pickDefinedFields(input, 'entryId', 'evidence'),
       delivery: historical ? 'stored' : 'pending', ...(!historical && askKey && { askKey }),
@@ -104,7 +106,7 @@ export function createDispatchReports(ctx: HelmxPluginContext, ledger: DispatchL
   }
 
   async function report(input: ReportInput, context: PluginActionContext) {
-    const id = caller(input.conversationId, context)
+    const id = memberId(input.conversationId, context)
     const task = ledger.records.get(input.dispatchId)
     if (!task) throw new HelmxError('not_found', `Unknown dispatch ${input.dispatchId}`, 404)
     if (task.targetConversationId !== id) throw new HelmxError('conversation_scope_violation', `Dispatch ${task.dispatchId} is not assigned to #${id}`, 403)
@@ -122,14 +124,15 @@ export function createDispatchReports(ctx: HelmxPluginContext, ledger: DispatchL
       }
       if (input.entryId !== undefined) await ctx.host.invokeAction('core:conversations', 'entry', { conversationId: id, entryId: input.entryId })
     }
-    return { ...await record(task, input, reportId, previous), next: index.view(task).next }
+    const reportedByConversationId = context.conversationId !== id ? context.conversationId : undefined
+    return { ...await record(task, input, reportId, previous, { reportedByConversationId }), next: index.view(task).next }
   }
 
   // A turn may contain unrelated inputs. Only explicit reports can cite private text and evidence.
   function block(task: Dispatch, requestId: string, summary: string, askKey?: string, executionFailed?: boolean) {
     const reportId = keyOf(task.dispatchId, requestId)
     const input = { dispatchId: task.dispatchId, revision: task.revision, kind: 'blocked' as const, summary }
-    return record(task, input, reportId, ledger.findReport(task, reportId), askKey, executionFailed)
+    return record(task, input, reportId, ledger.findReport(task, reportId), { askKey, executionFailed })
   }
   return { report, block }
 }

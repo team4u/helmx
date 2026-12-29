@@ -39,7 +39,7 @@ export const PLAN_COPY = {
   loadError: { en: 'Failed to sync plan state.', 'zh-CN': '计划状态同步失败。' },
   retry: { en: 'Retry', 'zh-CN': '重试' },
   noConversation: { en: 'Select a conversation to view its plan.', 'zh-CN': '请选择一个会话以查看执行计划。' },
-  ineligibleConversation: { en: 'Plan mode is only available on top-level human conversations.', 'zh-CN': '仅顶层人类直连会话支持计划模式。' },
+  ineligibleConversation: { en: 'Plan mode is only available in top-level conversations.', 'zh-CN': '仅顶层会话支持计划模式。' },
   emptyTitle: { en: 'No plan draft yet', 'zh-CN': '暂无计划草稿' },
   emptyHint: { en: 'Enter plan mode to draft and review an implementation plan before making edits.', 'zh-CN': '进入计划模式后，可先起草并审阅执行计划再开始修改。' },
   draftEmptyMarkdown: { en: 'Plan draft body is empty.', 'zh-CN': '计划草稿内容为空。' },

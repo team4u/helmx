@@ -420,7 +420,7 @@ dispatchTest('复制附件后复核来源归属，失败重启后验证预留会
 
 dispatchTest('only top-level peers can delegate or report, and the dispatch guard, node, ask, busy and directory checks precede admission', async ({ f, h }) => {
   await assertRejectsCode(() => h.dispatch(request, 4), 'conversation_scope_violation')
-  await assertRejectsCode(() => h.dispatch({ ...request, sourceConversationId: 3 }), 'validation_error')
+  await assertRejectsCode(() => h.dispatch({ ...request, sourceConversationId: 4 }), 'conversation_scope_violation')
   await assertRejectsCode(() => h.dispatch({ ...request, targetConversationId: 4 }), 'conversation_scope_violation')
   await assertRejectsCode(() => h.dispatch({ ...request, targetConversationId: 1 }), 'validation_error')
   f.options.guard = true
@@ -441,12 +441,17 @@ dispatchTest('only top-level peers can delegate or report, and the dispatch guar
   await h.upsert(2, { cwd: '/repo-other' })
   await assertRejectsCode(() => h.dispatch(), 'path_outside_workspace')
   assert.equal(f.sent.length, 0)
+  await h.upsert(3, { profileId: 'reviewer' })
+  await assertRejectsCode(() => h.dispatch({ ...request, sourceConversationId: 3 }), 'path_outside_workspace')
   await h.upsert(2, { cwd: '/repo/sub' })
   const { dispatchId } = await h.dispatch({ ...request, whenBusy: 'steer' })
   assert.equal(f.sent[0]?.opts.whenBusy, 'steer')
   await assertRejectsCode(() => h.report(dispatchId, 'x', {}, 3), 'conversation_scope_violation')
-  await assertRejectsCode(() => h.report(dispatchId, 'x', { conversationId: 2 }, 3), 'validation_error')
   assert.ok(h.coordination.pending(2))
+  const receipt = await h.report(dispatchId, 'x', { conversationId: 2 }, 3)
+  assert.equal(receipt.targetConversationId, 2)
+  assert.equal(receipt.reportedByConversationId, 3)
+  assert.match(f.sent.at(-1)!.text, /from #3 on behalf of #2/)
 })
 
 dispatchTest('reports are durable before delivery and follow an explicit takeover across deletion and reboot, with no reply loop', async ({ f, h }) => {
@@ -1183,6 +1188,58 @@ dispatchTest('自动提问解除只更新对应委托，重放保留历史，不
   assert.equal(f.sent.length, 4)
 })
 
+dispatchTest('远程登记、查看、修订、等待和验收按指定参与方操作，保留实际调用会话', async ({ h, f }) => {
+  const { workId } = await h.work('create', { conversationId: 2, title: 'Check', text: 'Check', requestId: 'create' }, 3)
+  assert.equal((await h.query({ conversationId: 2 }, 3)).items[0]?.workId, workId)
+  const mutation = { workId, conversationId: 2, expectedRevision: 1 }
+  await h.work('wait', { ...mutation, requestId: 'wait', wait: { kind: 'message' } }, 3)
+  const amend = { ...mutation, requestId: 'edit', operation: 'amend', text: 'Check more' }
+  await h.host.invokeAction(COLLABORATION_PLUGIN_ID, 'work_update', amend,
+    { conversationId: 3, turnInputs: [{ id: 'third', origin: 'human' }] }, { surface: 'run_action' })
+  assert.equal(f.sent[0]?.id, 2)
+  const { reportId } = await h.report(workId, 'done', { conversationId: 2, revision: 2 }, 3)
+  const accept = { ...mutation, reportId, expectedRevision: 2, requestId: 'accept', operation: 'accept' }
+  assert.equal((await h.work('update', accept, 3)).phase, 'completed')
+  const record = (await h.list()).dispatches[0]!
+  assert.deepEqual(record.changes?.map(c => c.actor), [3, 3, 3])
+  assert.equal(record.reports[0]?.reportedByConversationId, 3)
+  assert.equal(record.decision?.actor, 3)
+  assert.equal(record.ownerConversationId, 2)
+})
+
+dispatchTest('委托执行方不能通过切换参与方验收自己的报告', async ({ h }) => {
+  const { dispatchId: workId } = await h.dispatch()
+  const { reportId } = await h.report(workId, 'ready')
+  await assertRejectsCode(() => h.work('update', {
+    workId, reportId, conversationId: 1, operation: 'accept', requestId: 'self', expectedRevision: 1,
+  }, 2), 'self_mutation_forbidden')
+  assert.equal((await h.accept(workId, reportId)).phase, 'completed')
+})
+
+dispatchTest('递归停止先核对整棵工作树，拒绝自毁不会改变父工作或其他子工作', async ({ h }) => {
+  const { workId } = await h.work('create', { title: 'root', text: 'root', requestId: 'root' })
+  await h.dispatch({ ...request, targetConversationId: 3, requestId: 'other', parentWorkId: workId })
+  const child = await h.dispatch({ ...request, parentWorkId: workId })
+  const before = await h.list()
+  const runSubmissionId = before.dispatches.find(row => row.dispatchId === child.dispatchId)!.submissionId
+  assert.ok(runSubmissionId)
+  await h.upsert(2, { status: 'working', runSubmissionId })
+  const initial = await h.list()
+  for (const operation of ['pause', 'cancel']) {
+    await assertRejectsCode(() => h.work('update', { workId, conversationId: 1, expectedRevision: 1, operation, requestId: operation }, 2), 'self_mutation_forbidden')
+    assert.deepEqual(await h.list(), initial)
+  }
+})
+
+dispatchTest('指定负责人不能让执行会话中止自己的回合', async ({ h }) => {
+  const { dispatchId: workId } = await h.dispatch()
+  await h.upsert(2, { status: 'working', runSubmissionId: 1 })
+  const input = { workId, conversationId: 1, expectedRevision: 1, operation: 'cancel', requestId: 'stop' }
+  await assertRejectsCode(() => h.host.invokeAction(COLLABORATION_PLUGIN_ID, 'work_update', input, { conversationId: 2 },
+    { surface: 'http', authKind: 'process' }), 'self_mutation_forbidden')
+  assert.equal((await h.query({ workId })).items[0]?.phase, 'active')
+})
+
 dispatchTest('第三个会话按原会话名或编号找到工作，查询不转移验收责任', async ({ h, f }) => {
   await h.upsert(2, { title: '移动端布局' })
   const { dispatchId } = await h.dispatch({ ...request, text: '调整输入框' })
@@ -1263,7 +1320,7 @@ dispatchTest('同一会话多件事分别认领、退回补证与验收，禁止
   assert.equal(projected().resultEntryId, 10)
   assert.equal(projected().submissionId, undefined)
   assert.equal(f.sent.at(-1)?.opts.quiet,true)
-  await assertRejectsCode(() => h.accept(workId,initial.reportId,2),'work_conflict')
+  await assertRejectsCode(() => h.accept(workId, initial.reportId, 2), 'self_mutation_forbidden')
   const next = await h.work('update',{workId,expectedRevision:1,operation:'amend',text:'补 320px 测试',requestId:'fix'})
   assert.equal(next.revision,2)
   await assertRejectsCode(() => h.accept(workId,initial.reportId),'work_revision_conflict')
@@ -1445,8 +1502,10 @@ dispatchTest('项目不可用、归属矛盾、不可执行或参数冲突均拒
     { workspaceId: 'missing' }, { workspaceId: 'repo', targetConversationId: 5 },
     { cwd: '/repo' }, { nodeId: 'local' }, { profileId: 'reviewer' },
   ]) await assertRejectsCode(() => send(patch), 'validation_error')
-  await assertRejectsCode(() => send({ attachments: ['private'] }), 'conversation_scope_violation')
-  await assertRejectsCode(() => send({ references: [{ provider: 'core:workspace', id: 'private', label: 'private' }] }), 'conversation_scope_violation')
+  const scoped = (extra: object) => h.host.invokeAction(COLLABORATION_PLUGIN_ID, 'dispatch', { ...projectRequest, ...extra },
+    { conversationId: 1 }, { surface: 'http', authKind: 'process', callerPrincipal: 'acp' })
+  await assertRejectsCode(() => scoped({ attachments: ['private'] }), 'conversation_scope_violation')
+  await assertRejectsCode(() => scoped({ references: [{ provider: 'core:workspace', id: 'private', label: 'private' }] }), 'conversation_scope_violation')
   project.archived = true
   await assertRejectsCode(() => send(), 'scope_archived')
   project.archived = false
@@ -1541,7 +1600,7 @@ dispatchTest('独立会话声明来源归属后在提交和重试时都拒绝已
   assert.equal(f.sent.length, 1)
 })
 
-dispatchTest('人工跨项目委托已有会话只接受正文、选定引用和文件', async ({ h, f }) => {
+dispatchTest('跨项目委托已有会话时，进程和用户共用来源校验、附件、引用及幂等键', async ({ h, f }) => {
   otherProject(f)
   const files = [{ name: 'selected.txt', mimeType: 'text/plain', bytes: new TextEncoder().encode('selected') }]
   const input = { ...projectRequest, expectedScope: scope }
@@ -1551,35 +1610,46 @@ dispatchTest('人工跨项目委托已有会话只接受正文、选定引用和
   await assertRejectsCode(() => send(config, 'process'), 'validation_error')
   await assertRejectsCode(() => send(config), 'validation_error')
   const references = [{ provider: 'core:workspace', id: 'selected', label: 'selected' }]
-  const pinned = { targetConversationId: 5, requestId: 'pinned', references }
-  await assertRejectsCode(() => send(pinned, 'process'), 'validation_error')
+  const upload = await h.backend.createArtifact!(1, { name: 'brief.txt', bytes: new TextEncoder().encode('brief') })
+  const pinned = { targetConversationId: 5, requestId: 'pinned', references, attachments: [upload.id] }
+  await assertRejectsCode(() => send({ ...pinned, expectedScope: null }, 'process'), 'dispatch_scope_changed')
+  await assertRejectsCode(() => h.dispatch({ ...projectRequest, ...pinned }), 'validation_error')
+  await assertRejectsCode(() => h.dispatch({ ...input, ...pinned, sourceConversationId: 3 }), 'not_found')
+  assert.equal(f.sent.length, 0)
+  await assertRejectsCode(() => h.host.invokeAction(COLLABORATION_PLUGIN_ID, 'dispatch', { ...input, ...pinned },
+    { conversationId: 1 }, { surface: 'http', authKind: 'process', callerPrincipal: 'acp' }), 'forbidden')
   for (const patch of [config, { model: config.model }, { nextTurnThinkingLevel: 'high' }]) {
     await assertRejectsCode(() => send({ ...pinned, ...patch }), 'validation_error')
   }
   const before = structuredClone(h.conversations.get(5))
-  const existing = await send(pinned)
+  const existing = await send(pinned, 'process')
   assert.deepEqual(await send(pinned), existing)
   assert.equal(existing.targetConversationId, 5)
   assert.deepEqual(h.conversations.get(5), before)
   assert.equal(f.sent.length, 1)
   assert.deepEqual(f.sent[0]?.opts.references, references)
-  assert.equal(f.sent[0]?.opts.attachments?.length, 1)
+  assert.equal(f.sent[0]?.opts.attachments?.length, 2)
+  assert.deepEqual(h.createdArtifacts.filter(a => a.conversationId === 5).map(a => a.text), ['brief', 'selected'])
   assert.equal(h.createdConversations.length, 0)
 })
 
-dispatchTest('跨项目只复制人工明确选择的资料，模型和进程不能代替用户授权', async ({ h, f }) => {
+dispatchTest('跨项目新会话支持模型、进程和用户从明确指定的来源复制附件', async ({ h, f }) => {
   otherProject(f)
   const upload = await h.backend.createArtifact!(1, { name: 'brief.txt', bytes: new TextEncoder().encode('brief') })
   const input = { ...projectRequest, attachments: [upload.id], expectedScope: scope }
   const files = [{ name: 'selected.txt', mimeType: 'text/plain', bytes: new TextEncoder().encode('selected') }]
+  const model = await h.host.executeTool('collaboration_dispatch', { ...input, sourceConversationId: 1, requestId: 'model' }, { conversationId: 3, callId: 'model' }) as DispatchIdentity
+  assert.equal(model.sourceConversationId, 1)
+  assert.equal(model.dispatchedByConversationId, 3)
+  assert.match(f.sent[0]!.text, /from #3 on behalf of #1/)
+  assert.equal(f.sent[0]?.opts.attachments?.length, 1)
   const context = { conversationId: 1, files }
-  await assertRejectsCode(() => h.host.executeTool('collaboration_dispatch', input, { conversationId: 1, callId: 'model' }), 'conversation_scope_violation')
-  await assertRejectsCode(() => h.host.invokeAction(COLLABORATION_PLUGIN_ID, 'dispatch', input, context, { surface: 'http', authKind: 'process' }), 'conversation_scope_violation')
-  assert.equal(h.createdConversations.length, 0)
+  const process = await h.host.invokeAction(COLLABORATION_PLUGIN_ID, 'dispatch', input, context, { surface: 'http', authKind: 'process' })
   const human = await h.host.invokeAction(COLLABORATION_PLUGIN_ID, 'dispatch', input, context, { surface: 'http', authKind: 'user' }) as DispatchIdentity
+  assert.deepEqual(process, human)
   const copies = h.createdArtifacts.filter(a => a.conversationId === human.targetConversationId)
   assert.deepEqual(copies.map(a => a.text), ['brief', 'selected'])
-  assert.deepEqual(f.sent[0]?.opts.attachments, copies.map(a => a.artifact.id))
+  assert.deepEqual(f.sent[1]?.opts.attachments, copies.map(a => a.artifact.id))
 })
 
 dispatchTest('锁内复核项目配置，重试不绕过角色变更或把已使用会话当成新会话', async ({ h, f }) => {
@@ -1626,7 +1696,7 @@ dispatchTest('跨项目结果待投递时目标迁出，重启后仅留存，不
   assert.deepEqual(f.sent.map(d => d.id), [5])
 })
 
-dispatchTest('只有人工明确选择的引用补入审批来源，目标输入不携带父工作的其他引用', async ({ f, h }) => {
+dispatchTest('所有明确选择的引用补入审批来源，目标输入不携带父工作的其他引用', async ({ f, h }) => {
   const selected = { provider: 'builtin:workflow', id: 'release', label: 'Release' }
   const inherited = { provider: 'builtin:workflow', id: 'parent', label: 'Parent' }
   const dispatch = (conversationId: number, input: object, authKind: 'user' | 'process') =>
@@ -1640,7 +1710,7 @@ dispatchTest('只有人工明确选择的引用补入审批来源，目标输入
   const binding = resumed.host.consumeCapability<WorkBindingCapability>(WORK_BINDING_CAPABILITY_ID)[0]!.impl
   assert.deepEqual(f.sent.map(d => d.opts.references), [[inherited], [selected], [selected]])
   assert.deepEqual(binding.resolve(human.targetConversationId, human.dispatchId)?.references, [inherited, selected])
-  assert.deepEqual(binding.resolve(process.targetConversationId, process.dispatchId)?.references, [inherited])
+  assert.deepEqual(binding.resolve(process.targetConversationId, process.dispatchId)?.references, [inherited, selected])
 })
 
 dispatchTest('目标删除后原请求不能重派或新建会话，去重记录随来源删除回收', async ({ h, f }) => {
@@ -1691,15 +1761,15 @@ dispatchTest('项目各会话都能查项目工作，个人助手得到全局计
   assert.equal(h.coordination.instruction(5), undefined)
 })
 
-dispatchTest('人工交接校验来源项目、接手身份和双重预期，竞争请求只能有一个成功', async ({ h, f }) => {
+dispatchTest('跨会话交接校验项目和双重预期，受限令牌不能交接，竞争请求只能有一个成功', async ({ h, f }) => {
   const { dispatchId: workId } = await h.dispatch()
   const input = { workId, operation: 'takeover', expectedRevision: 1, conversationId: 3, requestId: 'own' }
   const transfer = (params: object, authKind: 'user' | 'process' = 'user') =>
     h.host.invokeAction(COLLABORATION_PLUGIN_ID, 'work_update', params, {}, { surface: 'http', authKind })
   await assertRejectsCode(() => transfer(input), 'validation_error')
   const command = { ...input, expectedOwnerConversationId: 1, expectedOwnerVersion: 0, expectedOwnerScope: scope }
-  await assertRejectsCode(() => transfer(command, 'process'), 'forbidden', 403)
-  await assertRejectsCode(() => h.work('update', command, 3), 'forbidden', 403)
+  await assertRejectsCode(() => h.host.invokeAction(COLLABORATION_PLUGIN_ID, 'work_update', command, { conversationId: 3 },
+    { surface: 'http', authKind: 'process', callerPrincipal: 'acp' }), 'forbidden', 403)
   await assertRejectsCode(() => transfer({ ...command, expectedRevision: 2 }), 'work_revision_conflict')
   await assertRejectsCode(() => h.takeover(workId, 3, null), 'work_owner_conflict')
   await assertRejectsCode(() => h.takeover(workId, 4, 1), 'conversation_scope_violation')
@@ -1709,10 +1779,13 @@ dispatchTest('人工交接校验来源项目、接手身份和双重预期，竞
   await h.upsert(3, { tags: ['helmx:archived'] })
   await assertRejectsCode(() => transfer(command), 'conversation_scope_violation')
   await h.upsert(3, { tags: [] })
-  const [winner, loser] = await Promise.allSettled([transfer(command), h.takeover(workId, 2, 1)])
+  const remote = h.host.invokeAction(COLLABORATION_PLUGIN_ID, 'work_update', command, { conversationId: 5 }, { surface: 'run_action' })
+  const [winner, loser] = await Promise.allSettled([remote, h.takeover(workId, 2, 1)])
   assert.equal(winner.status, 'fulfilled')
   assert.ok(loser.status === 'rejected' && loser.reason.code === 'work_owner_conflict')
+  assert.deepEqual(await transfer(command, 'process'), winner.value)
   const next = await f.restart(h)
+  assert.equal((await next.list()).dispatches[0]?.changes?.[0]?.actor, 5)
   const replay = await next.takeover(workId, 3, 1, 'own')
   assert.equal(replay.ownerConversationId, 3)
   assert.equal(replay.revision, 1)

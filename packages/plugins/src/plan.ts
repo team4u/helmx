@@ -16,7 +16,7 @@ import {
 } from '@helmx/protocol'
 import { resolvePluginClientAssets } from './asset-paths.js'
 import { registerReadOnlyGuard } from './conversation-guards.js'
-import { resolveTargetConversationId } from './shared-helpers.js'
+import { resolveConversationTarget } from './shared-helpers.js'
 import {
   PLAN_ACTION_HANDOFF, PLAN_ACTION_HANDOFF_DRAFT, PLAN_BADGES_DOC, PLAN_COMMAND_ID, PLAN_COMMAND_SLASH, PLAN_ELIGIBLE_SCOPE,
   PLAN_HANDOFF_COMMAND_ID, PLAN_HANDOFF_COMMAND_SLASH,
@@ -121,7 +121,7 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
           ...publicAction, id, description: `${description} (--conversation-id or --current)`,
           inputSchema, outputSchema: PLAN_SESSION_VIEW_SCHEMA,
           ...(id === 'get' ? { idempotent: true, readOnly: true } : {}),
-          handler: (input, context) => run(resolveTargetConversationId(input.conversationId, context), input),
+          handler: (input, context) => run(resolveConversationTarget(input.conversationId, context), input),
         })
       }
       sessionAction('toggle', 'Toggle planning mode for a top-level conversation', selectorSchema, state.toggleMode)

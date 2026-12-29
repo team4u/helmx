@@ -11,7 +11,7 @@ import {
 } from './consult-target.js'
 import { keyOf } from './dispatch-ledger.js'
 import { assertOnline } from './dispatch-target.js'
-import { caller } from './member.js'
+import { memberId } from './member.js'
 
 const lookup = s.object(receiptFields)
 const statusSchema = s.object({
@@ -118,7 +118,7 @@ export function registerConsult(ctx: HelmxPluginContext) {
     return current
   }
 
-  async function execute(key: string, source: number, fingerprint: string, signal: AbortSignal, input?: ConsultInput): Promise<Advice> {
+  async function execute(key: string, source: number, fingerprint: string, signal: AbortSignal, input?: ConsultInput, actor = source): Promise<Advice> {
     let record = receipts.get(key)
     if (record) {
       if (record.fingerprint !== fingerprint) throw conflict()
@@ -135,15 +135,15 @@ export function registerConsult(ctx: HelmxPluginContext) {
         if (!input) throw interrupted()
         const target = pickDefinedFields(input, 'targetScope', 'targetConversationId', 'workspaceId', 'entryIds')
         const destination = route(ctx, source, target)
-        assertExecutable(ctx, source, target.targetConversationId)
+        assertExecutable(ctx, source, actor, target.targetConversationId)
         // Reserve before the first await. A retry must never launch a second execution, even during preparation.
         record = { source, fingerprint, target, anchor: destination.anchor, tag: `consult:${randomUUID()}`, materials: [] }
         await save(key, record)
         signal.throwIfAborted()
-        const question = await prepareQuestion(ctx, source, destination.scope, input, signal)
+        const question = await prepareQuestion(ctx, actor, destination.scope, input, signal)
         signal.throwIfAborted()
         if (verify(record).placement !== destination.placement) throw unavailable()
-        const instance = await createPeer(ctx, destination, input, record.tag, signal)
+        const instance = await createPeer(ctx, destination, input, record.tag, signal, actor)
         peer = instance
         record.messagesHash = question.messagesHash
         record.materials = question.materials
@@ -158,7 +158,7 @@ export function registerConsult(ctx: HelmxPluginContext) {
         const snapshot = record
         const check = (): undefined => {
           signal.throwIfAborted()
-          assertExecutable(ctx, source, target.targetConversationId)
+          assertExecutable(ctx, source, actor, target.targetConversationId)
           if (verify(snapshot).placement !== destination.placement) throw unavailable()
           if (selected && host.getConversation(selected.id).lastEntryId !== selected.lastEntryId) throw unavailable()
           const fresh = checkWorker(snapshot, instance)
@@ -212,14 +212,14 @@ export function registerConsult(ctx: HelmxPluginContext) {
     }
   }
 
-  function launch(key: string, source: number, fingerprint: string, input?: ConsultInput) {
+  function launch(key: string, source: number, fingerprint: string, input?: ConsultInput, actor = source) {
     const current = pending.get(key)
     if (current) {
       if (current.fingerprint !== fingerprint) throw conflict()
       return current.result
     }
     const controller = new AbortController()
-    const result = execute(key, source, fingerprint, controller.signal, input).finally(() => pending.delete(key))
+    const result = execute(key, source, fingerprint, controller.signal, input, actor).finally(() => pending.delete(key))
     pending.set(key, { source, fingerprint, controller, result })
     return result
   }
@@ -230,14 +230,14 @@ export function registerConsult(ctx: HelmxPluginContext) {
     presentationMetaSchema: s.object({ text: s.string(), model: s.string() }),
     projectPresentationMeta: (input, out) => ({ text: truncate(host.redact(input.text), 160), model: out.model }),
     handler(input, context) {
-      const source = caller(input.conversationId, context)
+      const source = memberId(input.conversationId, context)
       context.signal?.throwIfAborted()
       if (workers.has(source) || (input.targetConversationId && workers.has(input.targetConversationId))) {
         throw new HelmxError('consult_cycle', 'Return this answer to the caller before further consultation.', 409)
       }
       const fingerprint = keyOf(input.targetScope?.pluginId, input.targetScope?.id, input.targetConversationId,
         input.workspaceId, input.text, input.entryIds, input.resources?.map(r => [r.resourceId, r.path, r.query, r.offset]))
-      return wait(launch(keyFor(source, input.requestId), source, fingerprint, input), context.signal)
+      return wait(launch(keyFor(source, input.requestId), source, fingerprint, input, context.conversationId), context.signal)
     },
   })
   for (const cancel of [false, true]) {
@@ -247,10 +247,13 @@ export function registerConsult(ctx: HelmxPluginContext) {
       description: cancel ? 'Stop the original consultation. This does not undo external effects.' : 'Check a consultation by requestId without starting a new one.',
       inputSchema: lookup, outputSchema: statusSchema,
       async handler(input, context) {
-        const source = caller(input.conversationId, context)
+        const source = memberId(input.conversationId, context)
         const key = keyFor(source, input.requestId)
         const task = pending.get(key)
         if (cancel && task) {
+          if (context.authKind !== 'user' && context.conversationId !== undefined && receipts.get(key)?.execution === context.conversationId) {
+            throw new HelmxError('self_mutation_forbidden', 'Cannot cancel your own consultation', 409)
+          }
           task.controller.abort()
           await task.result.catch(() => {})
         }

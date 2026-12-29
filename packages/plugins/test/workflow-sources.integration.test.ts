@@ -299,7 +299,10 @@ describe('Skill × Workflow 伴生脚本直连与统一脚本来源集成', () =
       const { kits } = await kernel.plugins.invokeAction('builtin:skill-kits', 'status', scope) as SkillKitsStatusResponse
       assert.equal(kits.find(({ skillId }) => skillId === 'remote-kit')?.version, version)
     }
-    const savedRemoteStandalone = await wfSave(kernel, { scriptPath: '/remote-only/repo/scripts/deploy.js', nodeId: 'remote-box', overwrite: true })
+    const caller = { conversationId: localConv.id }
+    const savedRemoteStandalone = await wfSave(kernel, { scriptPath: 'scripts/deploy.js', nodeId: 'remote-box', cwd: '/remote-only/repo', overwrite: true }, caller)
+    assert.equal((await wfSave(kernel, { conversationId: remoteConv.id, scriptPath: 'scripts/deploy.js', overwrite: true }, caller)).workflow.name, 'remote-deploy')
+    await assertRejectsCode(() => wfSave(kernel, { profileId: 'limited', skill: { skillId: 'review-pack', path: 'workflows/review.js' } }, caller), 'skill_not_available', 403)
     assert.deepEqual({ created: savedRemoteStandalone.created, name: savedRemoteStandalone.workflow.name }, { created: false, name: 'remote-deploy' })
 
     for (const [input, context, code, status] of [

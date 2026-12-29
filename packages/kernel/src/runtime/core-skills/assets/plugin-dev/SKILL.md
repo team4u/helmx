@@ -52,21 +52,17 @@ helmx plugins doctor <absDir> --json
 
 ### Step 4 — Install, hot-update, or deliver as draft
 
-- **Install or idempotent local hot-update** (recommended):
-  ```bash
-  helmx plugins install <absDir> --enable --json
-  ```
-  First install copies into `<dataDir>/installed-plugins/<id>`, registers, and enables. Re-running from the **same canonical local source directory** atomically hot-updates in place, **preserves `ctx.doc` data**, and ensures `enabled: true` with no `enableError` (a different local directory reusing the same ID rejects honestly with `409 plugin_package_already_installed`).
+- **Install or hot-update** with `run_action({ actionId: "core:plugins.install", input: { source: absDir, enable: true } })`. Check `summary.enabled` and `enableError` since activation can fail after installation. Reusing the same canonical local source directory hot-updates the managed copy and preserves `ctx.doc` data. A different directory with the same ID returns `409 plugin_package_already_installed`. Use `core:plugins.update` with `{ id, source? }` to refresh a managed plugin or change its source.
 - **Hand-managed directory workflow**: place in `<dataDir>/installed-plugins/<dir>`, run `helmx plugins rescan`, `helmx plugins enable <id>`, and after code edits run `helmx plugins reload <id>` (runs `doctor` first; keeps old instance intact on failure). Disabling/uninstalling with in-flight tasks is rejected (`409 plugin_has_live_tasks`).
 - **Draft mode (review first)**: when asked to inspect code before installing, stop after `doctor` passes and summarize docs, actions, screens, and source path.
-- **Uninstall**: `helmx plugins remove <id> --yes` (deletes Hub copy and persisted docs; workspace source is untouched).
+- For terminal scripts use `helmx plugins install <absDir> --enable --json` or `helmx plugins update <id> --json`.
+- **Uninstall** with `run_action({ actionId: "core:plugins.remove", input: { id } })`. This deletes the managed Hub copy and leaves the workspace source untouched.
 - **L2 delivery**: after successful install, provide clear navigation steps (Plugin Center -> **With views** -> **Open view**, or use an inline UI card skill if present in `<available_skills>` linking to `screen:<appId>/main` and `plugins:<appId>`).
 
 ## 3. Boundary facts (state honestly)
 
 - **No sandbox**: installed plugins run as trusted in-process code inside the Hub with full host privileges; install only trusted sources.
-- **Hub host path boundary**: `helmx plugins doctor <absDir>` and `helmx plugins install <absDir>` read local paths on the **Hub host filesystem** (local node), not on a remote node; state this boundary honestly rather than guessing a Hub path.
-- **Managed copy, not symlink**: `install` copies source files into `<dataDir>/installed-plugins/<id>`; re-run `helmx plugins install <absDir> --enable` (or `helmx plugins update <id>`) to sync workspace edits.
+- **Hub host paths** for doctor, install and update must resolve on the Hub filesystem. Installation copies files into `<dataDir>/installed-plugins/<id>`. Repeat install or update to sync workspace edits.
 - **Never restart the Hub mid-turn**: finish delivering results first, then schedule any process restart.
 
 ## 4. Topic references on demand (all inside `plugin-dev`)

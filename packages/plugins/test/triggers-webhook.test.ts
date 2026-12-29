@@ -169,13 +169,13 @@ test('工厂注册、webhook CRUD、0600 凭据、stash 脱敏、校验边界与
   assert.deepEqual({ method: routes[0]!.method, pub: routes[0]!.public, path: routes[0]!.path }, {
     method: 'POST', pub: true, path: '/api/plugins/builtin%3Atriggers/routes/webhook/:id',
   })
-  const actions = h.host.listActions().filter((a) => a.pluginId === TRIGGERS_PLUGIN_ID)
+  const context = { conversationId: 1 }
+  const actions = h.host.listActions(context.conversationId).filter((a) => a.pluginId === TRIGGERS_PLUGIN_ID)
   for (const id of ['webhook_create', 'webhook_delete', 'webhook_list', 'webhook_update']) {
     const a = actions.find((x) => x.id === id)!
     assert.ok(a && a.exposeToPrompt === false)
   }
   const createM = actions.find((a) => a.id === 'webhook_create')!
-  assert.deepEqual(createM.scope, { conversationIds: [] })
   assert.equal(createM.promptGuidelines, undefined)
   assert.ok(h.backend.ensuredSkills.some((s) => s.id === 'triggers' && s.skillMd.includes('managedByPlugin: builtin:triggers')))
   const ui = h.host.listUi().filter((u) => u.pluginId === TRIGGERS_PLUGIN_ID)
@@ -184,7 +184,7 @@ test('工厂注册、webhook CRUD、0600 凭据、stash 脱敏、校验边界与
   assert.deepEqual((ui.find((u) => u.surface === 'screen')!.spec as { client: unknown }).client, { module: 'manager.tsx', export: 'TriggersManagerScreen' })
 
   const secret = 's3cret-value-不上-model'
-  const created = await wh<{ webhook: { id: string; hasSecret: boolean; createdAt: number } }>(h, 'webhook_create', { id: 'deploy', description: '部署回调', secret })
+  const created = await wh<{ webhook: { id: string; hasSecret: boolean; createdAt: number } }>(h, 'webhook_create', { id: 'deploy', description: `部署回调 ${secret}`, secret }, context)
   assert.ok(created.webhook.id === 'deploy' && created.webhook.hasSecret && Number.isFinite(created.webhook.createdAt) && !JSON.stringify(created).includes(secret))
   assert.equal(await h.credentials.getPluginSecret(TRIGGERS_PLUGIN_ID, webhookSecretKey('deploy')), secret)
   await assertCredentialsMode0600(h.dataDir)
@@ -193,15 +193,15 @@ test('工厂注册、webhook CRUD、0600 凭据、stash 脱敏、校验边界与
   assert.ok(h.stash.redact(`prefix ${secret} suffix`).includes('[REDACTED]') && h.docs.flushCount >= 1)
 
   for (const bad of [
+    { id: 'unresolved', secret: `{{HX_PASSWORD_${created.webhook.id}}}` },
     { id: 'bad id', secret: 'x'.repeat(32) }, { id: 'ok', secret: 'a\u0000b' }, { id: 'ok', secret: 'x'.repeat(600) },
     { id: 'ok', secret: 'x'.repeat(32), targetConversationId: 1, profileId: 'worker' },
     { id: 'ok', secret: 'x'.repeat(32), mode: 'dedicated', keepLast: 5 },
     { id: 'ok', secret: 'x'.repeat(32), targetConversationId: Number.MAX_SAFE_INTEGER + 1 },
     { id: 'ok', secret: 'x'.repeat(32), targetConversationId: 0 }, { id: 'ok', secret: 'x'.repeat(32), extra: 1 },
   ]) {
-    await rejectsCode(wh(h, 'webhook_create', bad), 'validation_error', 400)
+    await rejectsCode(wh(h, 'webhook_create', bad, context), 'validation_error', 400)
   }
-  await rejectsCode(wh(h, 'webhook_create', { id: 'ok', secret: 'x'.repeat(32) }, { conversationId: 1 }), 'conversation_scope_violation', 403)
   await rejectsCode(wh(h, 'webhook_create', { id: 'deploy', secret: 'y'.repeat(32) }), 'webhook_exists', 409)
 
   await wh(h, 'webhook_create', { id: 'b', secret: 'sb' })
@@ -232,7 +232,7 @@ test('工厂注册、webhook CRUD、0600 凭据、stash 脱敏、校验边界与
 
 test('公开路由：HTTP 语义、body 限流/UTF-8、关闭态、isolated/dedicated 模式与双向切换标签隔离', async (t) => {
   const h = await makeHarness(t)
-  await wh(h, 'webhook_create', { id: 'hook', secret: 'topsecret' })
+  await wh(h, 'webhook_create', { id: 'hook', secret: 'topsecret' }, { conversationId: 1 })
   const route = getWebhookRoute(h.host)
 
   assert.equal((await callWebhook(h.host, 'hook', 'hello', null)).status, 401)

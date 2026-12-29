@@ -5,7 +5,7 @@ import { PROJECT_CONTEXT_CAPABILITY_ID, PROJECTS_PLUGIN_ID, type ProjectContextC
 import { getConversationOrUndefined, listAllKvEntries } from '../shared-helpers.js'
 import { COLLABORATION_PLUGIN_ID, discussionBase } from '../collaboration/contracts.js'
 import { PROJECT_DIRECTORY_DOC, PROJECT_MEMBERSHIP_DOC } from '../projects/contracts.js'
-import { MEMORY_RELAY, type MemoryRelay, PROJECT_CONVENTIONS, PROJECT_MEMORY_CHANGED, type ProjectConventions } from './conventions.js'
+import { PROJECT_CONVENTIONS, PROJECT_MEMORY_CHANGED, type ProjectConventions } from './conventions.js'
 import type { DreamChangePreview } from './store.js'
 import type { DreamProfileRunRecord } from './dream.js'
 
@@ -119,24 +119,12 @@ export class ProjectMemory {
     })))
   }
 
-  // Model calls carry host-stamped inputs. A relay within its own project keeps the usual
-  // project tools, but it cannot grant access to the Profile or another project.
   checkTurnWrite(key: string, context: PluginActionContext, input: {
     projectId?: string; profileId?: string; scope?: 'profile' | 'project'; text?: string; topic?: string; description?: string
   }) {
     const id = projectIdOf(key)
     const inputs = context.turnInputs ?? []
     const foreign = referencesOtherProject(inputs, id)
-    if (inputs.some(i => i.origin !== 'human')) {
-      const target = context.conversationId
-      const request = inputs.length === 1 && inputs[0]
-      const localRelay = target && id && !foreign && request && request.origin === 'agent' && this.resolve(target) === id &&
-        this.ctx.consume<MemoryRelay>(MEMORY_RELAY).some(({ impl }) => {
-          const source = impl.parent(target, request.id)
-          return source !== undefined && this.resolve(source) === id
-        })
-      if (!localRelay) throw new HelmxError('memory_human_request_required', 'A forwarded or mixed turn cannot grant permission to change memory', 403)
-    }
     // Actions default to Profile even in project conversations. Do not let an omitted
     // selector silently promote a member's request to the Profile.
     const implicitProfile = !id && !input.profileId && !input.scope && context.conversationId !== undefined &&

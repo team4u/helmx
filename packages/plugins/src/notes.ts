@@ -28,7 +28,7 @@ import {
 } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import { compactOneLine, descendingSuggestScore, normalizeSearchLimit } from './search-utils.js'
-import { createSerialQueue, getConversationOrUndefined, resolveCatalogExecutionMode, resolveTargetConversationId } from './shared-helpers.js'
+import { createSerialQueue, getConversationOrUndefined, resolveCatalogExecutionMode, resolveConversationTarget } from './shared-helpers.js'
 import * as C from './notes/contracts.js'
 import { noteActions, type ActionInput, type ActionOutput, type NoteAction } from './notes/actions.js'
 import * as A from './notes/assets.js'
@@ -339,7 +339,10 @@ export function createNotesPlugin(): PluginDefinition {
         if (!vaults.length) return
         const affectedIds = vaults.map(v => v.id)
         indexSync.invalidateSyncTtl(affectedIds)
-        if (!online || replaced) for (const id of affectedIds) watches.release(id)
+        if (!online || replaced) {
+          const error = online ? undefined : new HelmxError('node_offline', `Node '${nodeId}' is offline`, 409, { nodeId })
+          for (const id of affectedIds) watches.release(id, error)
+        }
         if (online) {
           // A scan of the previous connection may still be in the index queue and refresh its TTL.
           await Promise.allSettled(vaults.map(v => indexSync.syncVault(v, v.id === C.NOTES_DEFAULT_VAULT_ID ? bound : signal)))
@@ -549,6 +552,13 @@ export function createNotesPlugin(): PluginDefinition {
         },
       })
 
+      registerVaultAction({
+        id: 'watch', idempotent: true,
+        description: 'Wait for the next reconciled note or directory change in a mounted Vault, or time out',
+        cli: { ...cli('watch', 'Wait for the next note or directory change in a Notes Vault'), timeoutMs: 0 },
+        handler: (input, target, context) => watches.wait(target, input.timeoutMs, context.signal),
+      })
+
       registerNotesAction({
         id: 'search', idempotent: true,
         description: 'Run hybrid full-text FTS5 and short-term search across mounted Notes Vaults',
@@ -726,7 +736,7 @@ export function createNotesPlugin(): PluginDefinition {
         description: 'Silently distill a conversation into a Markdown note with source conversation provenance using AI completion (--conversation-id or --current)',
         cli: cli('capture', 'Distill a conversation silently into a Markdown note with source provenance'),
         async handler(input, context) {
-          const conversationId = resolveTargetConversationId(input?.conversationId, context)
+          const conversationId = resolveConversationTarget(input.conversationId, context)
           const parsedArgs = Cap.parseCaptureArgs(input?.hint)
           return withResolvedVault(input?.vault?.trim() || parsedArgs.vault, async (target) => {
             const conv = ctx.host.getConversation(conversationId)
@@ -826,6 +836,18 @@ export function createNotesPlugin(): PluginDefinition {
             bumpMetaRev()
             return r
           }, { ensureDefaultSubdirs: true, signal: context.signal })
+        },
+      })
+
+      registerVaultAction({
+        id: 'download_asset', idempotent: false,
+        description: 'Download a Vault attachment to a conversation artifact. For files over 15 MiB request parts using offset, limit and the first result’s sha256 as expectedSha256.',
+        cli: cli('download-asset', 'Download a Vault attachment to a conversation artifact', 'path'),
+        async handler(input, target, context) {
+          const conversationId = resolveConversationTarget(input.conversationId, context)
+          const { relPath, file, ...range } = await A.readAssetForArtifact(target.fs, input, { allowAnyVaultFolder: !target.isDefault, signal: context.signal })
+          const { id, name, mimeType, size } = await ctx.host.createArtifact(conversationId, file)
+          return { vault: target.id, nodeId: target.nodeId, path: relPath, conversationId, artifactId: id, name, mimeType, size, ...range, target: `artifact:${id}` }
         },
       })
 

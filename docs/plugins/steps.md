@@ -26,6 +26,9 @@ helmx steps get --current --json
 
 # 手动清空当前会话残留的步骤清单
 helmx steps clear --current
+
+# 仅隐藏指定会话的当前版本，保留步骤内容
+helmx steps dismiss --conversation-id 1
 ```
 
 ## 核心能力与工作机制

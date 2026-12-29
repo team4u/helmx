@@ -1,9 +1,8 @@
 import type { HelmxPluginContext, MaybePromise, PluginActionContext } from '@helmx/protocol'
 import type { ActionFields } from '../tiers/actions.js'
-import { asConversationEntryEvent, asDeletedConversationId, ignoreConversationNotFound, resolveTargetConversationId } from '../shared-helpers.js'
+import { asConversationEntryEvent, asDeletedConversationId, ignoreConversationNotFound, resolveConversationTarget } from '../shared-helpers.js'
 import { CONTEXT_INVALIDATION_ENTRY_KINDS } from './session-contracts.js'
 
-/** Conversation actions reject conflicting targets. Mentions deliberately uses different precedence. */
 export function sessionAction<I extends { conversationId?: number }, O>(
   ctx: HelmxPluginContext,
   spec: ActionFields<I, O>,
@@ -11,7 +10,7 @@ export function sessionAction<I extends { conversationId?: number }, O>(
 ) {
   ctx.action<I, O>({
     ...spec, exposeToPrompt: false,
-    handler: (input, context) => run(resolveTargetConversationId(input.conversationId, context), input, context),
+    handler: (input, context) => run(resolveConversationTarget(input.conversationId, context), input, context),
   })
 }
 

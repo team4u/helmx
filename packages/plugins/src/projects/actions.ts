@@ -1,5 +1,5 @@
 import { s, type HelmxPluginContext, type Infer, type PluginActionSpec, type Schema } from '@helmx/protocol'
-import { resolveTargetConversationId } from '../shared-helpers.js'
+import { resolveConversationTarget } from '../shared-helpers.js'
 import {
   membershipSchema, projectConversationIdSchema, projectFields, projectIdSchema, projectSchema,
   type Project, type ProjectMembership,
@@ -61,7 +61,7 @@ export function registerProjectActions(ctx: HelmxPluginContext, store: ProjectSt
     ({ projectId }) => store.require(projectId))
   read('current', 'Resolve the project for a conversation or --current. Only top-level conversations have explicit membership.',
     current, currentResult, ({ conversationId }, context) => {
-      const id = conversationId ?? resolveTargetConversationId(undefined, context)
+      const id = resolveConversationTarget(conversationId, context)
       ctx.host.getConversation(id)
       return { project: store.resolve(id) ?? null, membership: store.membership(id) ?? null }
     })

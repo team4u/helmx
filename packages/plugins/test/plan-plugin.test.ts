@@ -278,7 +278,6 @@ test('actions: toggle, set_mode, get enforce scope guard, flush sessionDoc, upda
     ['toggle', { conversationId: 999 }, undefined, 'not_found'],
     ['get', { conversationId: 999 }, undefined, 'not_found'],
     ['toggle', {}, undefined, 'validation_error'],
-    ['toggle', { conversationId: 1 }, { conversationId: 2 }, 'validation_error'],
     ['toggle', { conversationId: 2 }, undefined, 'plan_unsupported_conversation'],
     ['set_mode', { conversationId: 2, mode: 'planning' }, undefined, 'plan_unsupported_conversation'],
   ] as const) await assertRejectsCode(() => h.act(action, input as Record<string, unknown>, ctx), code)
@@ -289,7 +288,7 @@ test('actions: toggle, set_mode, get enforce scope guard, flush sessionDoc, upda
   assert.deepEqual(await h.act('get', {}, { conversationId: 1 }), { mode: 'normal', awaitingApproval: false })
 
   const flushesBefore = h.sessionDocs.flushCount
-  assert.deepEqual(await h.act('toggle', {}, { conversationId: 1 }), { mode: 'planning', awaitingApproval: false })
+  assert.deepEqual(await h.act('toggle', { conversationId: 1 }, { conversationId: 2 }), { mode: 'planning', awaitingApproval: false })
   assert.ok(h.sessionDocs.flushCount > flushesBefore)
   assert.deepEqual(h.readSessionDoc(1), { mode: 'planning', awaitingApproval: false })
   assert.equal(h.readBadgesDoc().byConversation['1']?.tone, 'accent')

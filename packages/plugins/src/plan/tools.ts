@@ -62,7 +62,7 @@ function checkPlanningPrecondition(
 ): { ok: true; conv: ConversationSummary; current: PlanConversationRecord } | { ok: false; result: PluginToolResultEnvelope } {
   if (state.isStopping()) return { ok: false, result: toolError(`builtin:plan is stopping; cannot ${stoppingAction}.`) }
   const conv = ctx.host.getConversation(conversationId)
-  if (!isPlanConversationEligible(conv)) return { ok: false, result: toolError(`${toolName} is only allowed in top-level human conversations.`) }
+  if (!isPlanConversationEligible(conv)) return { ok: false, result: toolError(`${toolName} is only allowed in top-level conversations.`) }
   const current = state.getRecord(conversationId)
   if (!current || current.mode !== 'planning') return { ok: false, result: toolError(`${toolName} is only allowed while in planning mode.`) }
   return { ok: true, conv, current }
@@ -311,6 +311,7 @@ async function settlePlanProposal(
 }
 
 const PLAN_SAVE_INPUT_SCHEMA = s.object({
+  expectedVersion: s.optional(s.integer({ minimum: 0, description: 'Save only if the current draft version matches (0 for a new draft)' })),
   title: s.string({ minLength: 1, maxLength: PLAN_TITLE_MAX_CHARS, description: `Concise plan title (1-${PLAN_TITLE_MAX_CHARS} characters)` }),
   markdown: s.string({ minLength: 1, description: `Full self-contained implementation plan in Markdown (1-${PLAN_MARKDOWN_MAX_BYTES} UTF-8 bytes)` }),
 })
@@ -325,7 +326,7 @@ const PLAN_PROPOSE_INPUT_SCHEMA = s.object({
 export function registerPlanTools(ctx: HelmxPluginContext, state: PlanStateManager, getExecutionModel: () => string | undefined): void {
   ctx.tool<Infer<typeof PLAN_SAVE_INPUT_SCHEMA>>({
     name: PLAN_TOOL_SAVE,
-    description: 'Save or update the current plan draft (plan mode only, top-level human conversations only).',
+    description: 'Save or update the current plan draft (plan mode only, top-level conversations only).',
     promptGuidelines: [
       'Use plan_save only while in plan mode to record or refine a self-contained, review-friendly Markdown implementation plan before calling plan_propose; do not duplicate the plan body in chat.',
     ],
@@ -341,7 +342,7 @@ export function registerPlanTools(ctx: HelmxPluginContext, state: PlanStateManag
         const { current } = pre
         const lineCount = markdown.split(/\r?\n/).length
         const charCount = markdown.length
-        const saved = await state.saveDraft(conversationId, current, { title, markdown })
+        const saved = await state.saveDraft(conversationId, current, { title, markdown }, input.expectedVersion)
         const { version } = saved.draft
         const unchanged = version === current.draft?.version
         const prefix = unchanged

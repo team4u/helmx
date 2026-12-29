@@ -38,6 +38,10 @@ Inside Agent turns always call `run_action({ actionId, input })` (`describe: tru
 - `builtin:terminal.restart` (`{ id, expectedGeneration? }`) — respawn an exited terminal (keeping its private `command`, `args`, `env`, `model`) and increment `generation`.
 - `builtin:terminal.rename` (`{ id, title }`) — update the display title (`1..120` chars).
 - `builtin:terminal.close` (`{ id }`) — terminate and remove the terminal; deleted only after the node session is confirmed gone, otherwise kept as a `closing` tombstone (`tombstoned: true`) that `reconcile` retries.
+- `builtin:terminal.upload_attachment` (`{ id, artifactId?, conversationId?, sourcePath?, filename? }`) stores a file on the terminal node. Choose one source. Use `artifactId` for a readable conversation artifact and optionally specify its owning `conversationId`. Use `sourcePath` for a POSIX relative file path under the terminal cwd on its own node (up to 50 MiB). If either the caller or the terminal's linked conversation is restricted, storage stays in the workspace. Upload returns a managed `path` and sends no keystrokes. Quote the path appropriately if you later use `send`.
+- `builtin:terminal.resize` (`{ id, cols, rows, expectedGeneration? }`) sets 10–500 columns and 4–200 rows. It returns the observed geometry. A later focused browser resize can change it.
+- `builtin:terminal.redraw` (`{ id, expectedGeneration? }`) refreshes the display and preserves scrollback. It may also resume a directly launched non-shell TUI on POSIX.
+- `builtin:terminal.resync` (`{ id, expectedGeneration? }`) reattaches if needed, refreshes connected views and returns redacted live screen `content`, dimensions and `alternateScreen`. All three viewport actions require an online node.
 - `builtin:terminal.clear` (`{ id }`) — clear screen and scrollback on normal buffers (in `alternateScreen`, redraws only and reports `clearedHistory: false, alternateScreen: true`).
 - `builtin:terminal.prune_exited` (`{ nodeId?, onlyClean? }`) — batch-close exited terminals in scope (`onlyClean: true` keeps non-zero crash logs).
 - `builtin:terminal.presets_list` (`{}`) — effective built-in (`shell`, `agy`, `claude`, `codex`) and custom presets (private `command`/`args`/`env` never echoed).
@@ -67,32 +71,13 @@ You are the primary driver — do **not** bounce routine prompts back to the hum
 2. **`agentSignal`**: `kind` (`idle_hint | unknown | working | needs_attention`), `source` (`hook | osc_bell | tmux_meta | output_heuristic`), `confidence` (`high | medium | low`), optional sanitized `summary`. Arbitrary output bytes NEVER flip a terminal to `working`. Shell mode: `idle_hint` (`tmux_meta`) at the prompt, `unknown` while a foreground command runs. Agent mode: Hook `@helmx_state` (`high`) > OSC 9/777/99 / BEL (`needs_attention`) > throttled screen & OSC `paneTitle` rules (`PendingIdle` ~1.2s). Always `read` after `wait` returns `idle_hint` / `needs_attention` before acting. Windows has no `ps`-style descendant scanning: both axes rely on screen heuristics, OSC / BEL and control-channel metadata.
 3. **`unreadAttention`**: unread flag raised on `needs_attention`, exit, or completion while unfocused; focusing clears it without touching `needs_attention`.
 
-## Windows `psmux` Install & Verification Runbook
+## Windows `psmux`
 
-When `probe_node` reports `backend: 'psmux'` with `status: 'missing' | 'incompatible'` (the Web drawer's "Ask assistant to install" prefills it).
-
-1. **Target location**: `<nodeDataDir>\terminal\bin\psmux-<commitOrVer>-<arch>\psmux.exe` (exact path in `capabilities.managedBinDir` / `installHint`; `<arch>` = `capabilities.arch`). The image name **must stay `psmux.exe`** — psmux finds its server by image name, so a renamed binary starts a server the Hub can never reattach. Keep it out of `<dataDir>/bin`; `probe_node --refresh` re-probes it without restarting `helmx-node`.
-2. **Source — only one verifiable option today**: the approved build has **no official download and no pinned SHA256 manifest** (upstream only releases `v3.4.0` = `20aa1d7`, which **fails the gate**; the Helmx-hosted release + checksum manifest is not published yet), so never install the `v3.4.0` assets or `winget`/`scoop` packages. Build from the locked commit and verify the checkout first (`-V` embeds the git HEAD; dirty/shallow trees fail the gate):
-   ```powershell
-   git clone https://github.com/psmux/psmux.git; cd psmux
-   git checkout bfa1503cda5f10b87d168af7f51c2f7564447c07
-   git rev-parse HEAD   # must print bfa1503cda5f10b87d168af7f51c2f7564447c07
-   cargo install --path . --locked   # or: cargo install --git https://github.com/psmux/psmux.git --rev bfa1503cda5f10b87d168af7f51c2f7564447c07
-   ```
-   Once upstream publishes `psmux >= 3.4.1` prefer it (`winget install psmux` / `scoop install psmux`, then copy `psmux.exe` into the managed directory or leave it on `PATH`) and verify downloads against a published checksum; until a manifest exists, record `Get-FileHash -Algorithm SHA256 <psmux.exe>` in the report (informational).
-3. **`HELMX_PSMUX_PATH`** (optional, fail-closed): pins one binary; must be an absolute drive / UNC path named exactly `psmux.exe`. If missing or failing the gate the probe errors and **nothing else is probed**.
-4. **Verify**: `helmx terminal probe --node-id <nodeId> --refresh` must return `status: 'ready'` (`psmux 3.4.0 (bfa1503c ...)` or `>= 3.4.1`).
-
-### Windows Behaviour Notes
-
-- **Isolation**: `PSMUX_DATA_DIR=<nodeDataDir>\terminal\psmux-data` + `PSMUX_NO_WARM=1` per session (both reserved in `env` / preset saves); inherited `PSMUX_*_DEBUG`, `PSMUX_LATENCY_LOG`, `TMUX`, `PSMUX`, `SHELL` are stripped.
-- **Shell & cwd**: the managed `psmux.conf` pins the absolute `pwsh.exe` (preferred) or `powershell.exe` the probe found (`capabilities.defaultShell`). `cwd` must be an existing absolute drive (`C:\...`) or UNC (`\\server\share\...`) directory; drive-relative paths, NT prefixes, ADS and reserved device names are rejected.
-- **Commands**: psmux never searches `PATH` — presets need absolute `.exe` / `.cmd` / `.bat` / `.ps1` paths (npm shims like `%APPDATA%\npm\claude.cmd`; `.ps1` starts via PowerShell). `clear` runs `clear-history` via the CLI (rejected in control mode); `restart` uses `respawn-pane -k`.
-- **Attachments**: unrestricted remote Windows attachment caching returns `501 not_supported`; `restrictToCwd` conversations still upload into the workspace `.helmx/terminal-attachments/`.
+Read `references/windows.md` before installing or diagnosing `psmux` on a Windows node. It covers the approved build, installation directory, shell, working directory and attachment limits.
 
 ## Guardrails & Error Codes
 
 - **Backend availability**: POSIX nodes need `tmux >= 3.0` (`409 terminal_tmux_unavailable`); native Windows an approved `psmux` (`409 terminal_psmux_unavailable` / `terminal_psmux_incompatible`). Other platforms and non-`x64`/`arm64` Windows return `400 terminal_platform_unsupported`.
 - **Workspace restriction (`Profile.restrictToCwd`)**: restricted conversations only operate on same-node terminals inside the conversation `cwd` without overriding `command`; a missing/unreadable conversation or profile fails closed (`403 path_outside_workspace`). Global writes (`preset_save`, `preset_delete`, `preferences_save`) are refused (`403`) under `Profile.restrictToCwd`.
 - **Reserved environment variables**: `HELMX_TOKEN`, `HELMX_EXECUTION_SCOPE`, `HELMX_TERMINAL_ID`, `HELMX_TMUX_SOCKET`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `DYLD_INSERT_LIBRARIES`, `PSMUX_DATA_DIR`, `PSMUX_NO_WARM` are rejected (`400 validation_error`).
-- **Plan Mode**: write actions (`create`, `duplicate`, `send`, `restart`, `rename`, `close`, `clear`, `prune_exited`, `preset_save`, `preset_delete`, `preferences_save`) are blocked in read-only Plan Mode; the remaining read-only actions stay allowed.
+- **Plan Mode**: write actions (`create`, `duplicate`, `send`, `restart`, `rename`, `close`, `upload_attachment`, `resize`, `redraw`, `resync`, `clear`, `prune_exited`, `preset_save`, `preset_delete`, `preferences_save`) are blocked in read-only Plan Mode; the remaining read-only actions stay allowed.

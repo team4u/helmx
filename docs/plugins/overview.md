@@ -158,7 +158,8 @@ sequenceDiagram
 2. **第一方人类交互渠道（`ctx.humanChannel`）**：
    - 外部聊天终端（微信、飞书、Telegram、Discord 等）通过 `ctx.humanChannel(spec)` 获取 `HumanChannelHandle`，用于代表真实人类向对话投递消息。
    - 句柄面向 `ownedBy === 'human'` 会话（入口与提交前 `commitGuard` 复核，操作 `'helmx'` 会话报 `409 ownership_conflict`）；`submitInput` 由宿主盖章写入 `origin: 'human'` 与不可伪造的 `input.channel = { pluginId, externalMessageId?, externalThreadId?, senderName? }`（任何 `onInput` 钩子不得篡改 `input.channel`，违规报 `500 invalid_hook_result`）；启用即授权、停用或重载立即吊销（`409 plugin_context_expired`）。
-3. **动作调用、`process` 令牌与防自毁自批守卫**：
+3. **动作调用、`process` 令牌与防自毁自批守卫**
+   - Web、AI 和自动化共用公开业务 Action。会话类操作用 `conversationId` 选择目标，省略时使用当前会话。显式选择其他会话不会改变宿主记录的调用来源。工作汇报等需要表明执行者的操作仍由宿主校验实际身份。
    - 内置与外部插件均可通过 `ctx.host.invokeAction` 调用 `core:*` 与其他插件动作；会话内 `run_action` 与携带 `(nodeId, conversationId)` 作用域的 HTTP `process` 凭证与人工享有同等跨会话及宿主治理能力（含 `conversations.*`、`plugins.*`、`models.*`、`profiles.*`、`nodes.*`、`skills.*`、`templates.*`、`asks.answer/cancel` 与 Hub 更新）。
    - 内核在 `run_action` 与 HTTP `process` 凭证双端统一实施三条硬护栏：① `conversations.send` 锁定诚实来源 `origin: 'agent'`；② 对当前自身会话发起破坏性操作（`continue` / `abort` / `reset` / `delete` / 含自身的 `bulk_delete`）或自批自身会话的 `AskDoc`（`asks.answer`）一律返回 **`409 self_mutation_forbidden`**；③ 当会话处于只读 Plan Mode 时，经 `CONVERSATION_ACTION_GUARD_CAPABILITY_ID` 拦截非幂等写动作（`403 action_read_only_violation`）；此外 `credentials.*` 维持 `action: false` 以防明文密钥进入 LLM 工具上下文。
 4. **`SecretStash` 如实边界**：

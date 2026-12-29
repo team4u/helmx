@@ -6,7 +6,7 @@ import type { createReportOutbox } from './dispatch-outbox.js'
 import { recordSubmission, type createDispatchProgress } from './dispatch-progress.js'
 import type { DispatchScope } from './dispatch-scope.js'
 import { assertActive, bindPeer, scopeChanged } from './dispatch-target.js'
-import { caller, topLevel } from './member.js'
+import { memberId, topLevel } from './member.js'
 import type { registerWorkActions } from './work-actions.js'
 import { assertRevision, invalidWork } from './work-index.js'
 import type { registerWorkEffects } from './work-effect.js'
@@ -81,7 +81,7 @@ export function createDispatchLifecycle(ctx: HelmxPluginContext, ledger: Dispatc
   async function close({ dispatchId, conversationId, expectedRevision }: CloseDispatchInput, context: PluginActionContext) {
     const task = ledger.records.get(dispatchId)
     if (!task) throw new HelmxError('not_found', 'Unknown dispatch', 404)
-    if (directory.recipient(task) !== caller(conversationId, context)) throw invalidWork('Only the current owner can end follow-up')
+    if (directory.recipient(task) !== memberId(conversationId, context)) throw invalidWork('Only the current owner can end follow-up')
     assertRevision(task, expectedRevision)
     if (effects.uncertain(dispatchId) || task.local || task.waiting || work.children(task).length) throw invalidWork('Use work_update to resolve related commitments')
     if (active(task)) {

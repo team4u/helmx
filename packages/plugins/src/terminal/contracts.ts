@@ -562,6 +562,34 @@ export const PREFERENCES_OUTPUT_SCHEMA = s.object({
   updatedAt: num('Last update timestamp in epoch milliseconds'),
 })
 
+export const UPLOAD_ATTACHMENT_INPUT_SCHEMA = s.object({
+  id: str('Target terminal ID', { minLength: 1 }),
+  artifactId: optStr('Authorized conversation artifact to upload', { minLength: 1 }),
+  conversationId: optInt('Source conversation for artifactId (defaults to current conversation)', { minimum: 1 }),
+  sourcePath: optStr('POSIX relative path inside the terminal workspace on its own node, mutually exclusive with artifactId', { minLength: 1 }),
+  filename: optStr('Optional display filename before sanitization', { minLength: 1 }),
+}, { oneOf: [{ required: ['artifactId'] }, { required: ['sourcePath'] }], not: { required: ['sourcePath', 'conversationId'] } })
+export const UPLOAD_ATTACHMENT_OUTPUT_SCHEMA = s.object({
+  id: str('Terminal ID'), nodeId: str('Node hosting the stored file'),
+  path: str('Absolute managed attachment path on the terminal node'), filename: str('Stored filename'),
+  mime: str('Media type'), size: int('Size in bytes'), restricted: bool('Stored inside the restricted workspace'),
+})
+export type UploadAttachmentInput = Infer<typeof UPLOAD_ATTACHMENT_INPUT_SCHEMA>
+
+export const VIEWPORT_INPUT_SCHEMA = s.object({
+  id: str('Target terminal ID', { minLength: 1 }),
+  expectedGeneration: optInt('Reject stale requests after a restart', { minimum: 1 }),
+})
+export const RESIZE_INPUT_SCHEMA = s.extend(VIEWPORT_INPUT_SCHEMA, {
+  cols: int('Terminal width in columns', { minimum: MIN_TERMINAL_COLS, maximum: MAX_TERMINAL_COLS }),
+  rows: int('Terminal height in rows', { minimum: MIN_TERMINAL_ROWS, maximum: MAX_TERMINAL_ROWS }),
+})
+export const VIEWPORT_OUTPUT_SCHEMA = s.object({
+  id: str('Terminal ID'), generation: int('Current terminal generation'),
+  cols: int('Observed columns'), rows: int('Observed rows'), alternateScreen: bool('Whether the alternate buffer is visible'),
+  content: optStr('Redacted visible screen text returned on resync'),
+})
+
 // 18-21. clear / prune_exited / duplicate / recent_workspaces
 export const CLEAR_INPUT_SCHEMA = s.object({ id: str('Target terminal ID to clear screen and scrollback history') })
 export const CLEAR_OUTPUT_SCHEMA = s.object({

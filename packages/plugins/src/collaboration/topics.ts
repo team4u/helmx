@@ -10,7 +10,7 @@ import { anchorFields, readEntry } from './anchors.js'
 import { COLLABORATION_SCOPE_CAPABILITY_ID, cid, sameScope, scopeProvider, scopeSchema } from './contracts.js'
 import { discussionReferenceId, discussionSource, discussionTarget, hiddenMembership } from './discussion.js'
 import { keyOf } from './dispatch-ledger.js'
-import { caller, topLevel } from './member.js'
+import { caller, memberId, topLevel } from './member.js'
 
 const scope = s.nullable(scopeSchema)
 const targetScope = s.optional(scopeSchema)
@@ -271,7 +271,7 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
     description: 'Read linked independent discussions and their latest confirmed conclusions for this conversation. Conclusions are reference material only.',
     inputSchema: topicQuery, outputSchema: s.object({ topics: s.array(topic) }),
     handler({ conversationId, peerConversationId, preview: abbreviated }, context) {
-      topLevel(ctx, caller(conversationId, context))
+      topLevel(ctx, memberId(conversationId, context))
       const topics = [...related(conversationId)]
         .filter(row => peerConversationId === undefined ||
           (row.sourceConversationId === conversationId ? row.targetConversationId : row.sourceConversationId) === peerConversationId)
@@ -282,11 +282,11 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
 
   ctx.action<Infer<typeof bringBack>, DiscussionTopic>({
     id: 'bring_back', exposeToPrompt: false, inputSchema: bringBack, outputSchema: topic,
-    description: 'Save a confirmed, edited discussion conclusion for its source without sending input. Bind the caller to the discussion (conversationId) for the first save. Its source (sourceConversationId) may also revise an existing conclusion. Use the exact scope, targetScope if present, and latest conclusion timestamp (null initially) from topics. Reuse requestId on retries. Optionally choose one artifact from the discussion tree. Only remember the text as a project convention on explicit request.',
+    description: 'Save a confirmed, edited discussion conclusion for its source without sending input. Specify the linked discussion (conversationId) and its original source (sourceConversationId). Use the exact scope, targetScope if present, and latest conclusion timestamp (null initially) from topics. Reuse requestId on retries. Optionally choose one artifact from the discussion tree. Only remember the text as a project convention on explicit request.',
     handler(input, context) {
-      const actor = caller(undefined, context)
+      const scopedActor = context.callerPrincipal ? caller(undefined, context) : undefined
       const { conversationId: target, sourceConversationId: source, entryId, remember = false, expectedCreatedAt, scope } = input
-      if (actor !== target && actor !== source) throw new HelmxError('validation_error', '只能从讨论或其来源会话修订结论。', 400)
+      if (scopedActor !== undefined && scopedActor !== target && scopedActor !== source) throw new HelmxError('validation_error', '只能从讨论或其来源会话修订结论。', 400)
       writes.assertIdle()
       const owner = scopeProvider(ctx)?.impl
       const run = () => writes.enqueue(async () => {
@@ -297,7 +297,7 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
         if (!sameSource.length) throw new HelmxError('discussion_not_found', '这两个会话之间没有对应的讨论。', 404)
         const row = sameSource.find(r => sameScope(scope, r.scope) && sameScope(input.targetScope, r.targetScope))
         if (!row) throw scopeChanged()
-        if (actor !== target && !row.conclusion) throw new HelmxError('validation_error', '首次带回结论须从讨论会话发起。', 400)
+        if (scopedActor !== undefined && scopedActor !== target && !row.conclusion) throw new HelmxError('validation_error', '首次带回结论须从讨论会话发起。', 400)
         const check = () => {
           context.signal?.throwIfAborted()
           if (owner !== scopeProvider(ctx)?.impl || !sameScope(scope, row.scope) || !sameScope(input.targetScope, row.targetScope) || !valid(row)) throw scopeChanged()

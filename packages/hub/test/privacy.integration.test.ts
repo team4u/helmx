@@ -25,11 +25,9 @@ async function decide(env: HubTestEnv, conversationId: number, decision: string)
   await waitFor(() => pending() !== undefined)
   const ask = pending()!
   assert.equal(ask.ownerPluginId, plugin)
-  assert.equal(ask.humanDecisionRequired, true)
   assert.ok(!JSON.stringify(ask).includes(sample))
   const response = { decision, answers: {}, expectedStateSeq: ask.expectedStateSeq }
-  await assert.rejects(env.kernel.asks.answerAsk(ask.id, response, 'automation'), { code: 'ask_human_decision_required' })
-  await env.kernel.asks.answerAsk(ask.id, response, 'human')
+  await env.kernel.asks.answerAsk(ask.id, response)
 }
 
 test('隐私插件默认停用，热启用后跨轮引用稳定，SQLite、文本产物及回执不保存原值，停用撤销贡献', async () => {
