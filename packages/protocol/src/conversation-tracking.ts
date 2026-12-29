@@ -103,7 +103,7 @@ export function projectConversationTracking({ docs, directories, byId, scope, on
   for (const doc of docs) {
     if (!isPlainObject(doc) || !isPlainObject(doc.byConversation)) { complete = false; continue }
     if (doc.history !== undefined && !readConversationTrackingHistory(doc)) complete = false
-    available.push({ doc, byConversation: doc.byConversation })
+    available.push(doc)
     const scopes = isPlainObject(doc.attentionScopes) ? doc.attentionScopes : undefined
     for (const [key, value] of Object.entries(doc.byConversation)) {
       const id = parseCanonicalId(key)
@@ -111,7 +111,7 @@ export function projectConversationTracking({ docs, directories, byId, scope, on
       // A conversation remains open while any provider follows it.
       if (value === 'open' || (value === 'resolved' && !tracking.has(id))) tracking.set(id, value)
       const requests = scopes?.[key]
-      if (value !== 'open' || !Array.isArray(requests)) continue
+      if (!Array.isArray(requests)) continue
       if (requests.some(request => {
         if (request === null) return !scope?.group
         if (!isScope(request) || (scope && scope.group?.id !== request.id)) return false
@@ -119,10 +119,10 @@ export function projectConversationTracking({ docs, directories, byId, scope, on
       })) attention.add(id)
     }
   }
-  if (byId) for (const { doc, byConversation } of available) {
+  if (byId) for (const doc of available) {
     for (const work of openConversationWork(doc, directories, byId)) {
       const id = work.targetConversationId
-      if (work.ask || !byId.has(id) || byConversation[id] === 'resolved') continue
+      if (work.ask || !byId.has(id)) continue
       const target = work.scope ?? work.targetScope
       if (scope && (target?.id !== scope.group?.id || (target && target.pluginId !== scope.directory.pluginId))) continue
       if (work.executionFailed || needsConversationWorkAttention(work)) {
@@ -136,14 +136,13 @@ export function projectConversationTracking({ docs, directories, byId, scope, on
 }
 
 export function projectConversationAttention(
-  tree: { root: { id: number }; hasWaiting: boolean; hasError: boolean; bucket: string | null; targetConversationId: number },
+  tree: { root: { id: number }; hasWaiting: boolean; hasError: boolean; targetConversationId: number },
   attention: ReadonlySet<number> | undefined,
   failures: ReadonlySet<number> | undefined,
   pendingId: number | undefined,
 ) {
   const trackedFailure: true | undefined = failures?.has(tree.root.id) ? true : undefined
-  if (pendingId === undefined && !trackedFailure &&
-      (!(tree.bucket === null || tree.bucket === 'quiet' || tree.bucket === 'unread_done') || !attention?.has(tree.root.id))) return
+  if (pendingId === undefined && !trackedFailure && !attention?.has(tree.root.id)) return
   const trackedAttention: true | undefined = pendingId === tree.root.id || pendingId === undefined && !trackedFailure ? true : undefined
   return {
     bucket: 'needs_attention' as const,
