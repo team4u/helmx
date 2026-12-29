@@ -8,7 +8,7 @@ export function ConversationCard({ conversationId, bucket, ...props }: Component
   conversationId: number; bucket: OverviewCardBucket
 }) {
   return <TriageCard className={`overview-card overview-card-${bucket}`}
-    tone={bucket === 'needs_attention' ? 'attention' : bucket === 'running' ? 'running' : 'default'}
+    tone={bucket === 'needs_attention' ? 'attention' : 'default'}
     quiet={bucket === 'quiet' || bucket === 'archived'} headClassName="overview-card-head"
     triggerClassName="overview-card-open" titleClassName="overview-card-title" statusSlotClassName="overview-card-status-slot"
     leading={<span className="overview-card-id mono tabular-nums">#{conversationId}</span>}
