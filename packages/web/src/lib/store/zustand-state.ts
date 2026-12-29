@@ -110,6 +110,7 @@ export interface HelmxZustandState {
   hostModelsSlice: HostModelsSlice | undefined
   groupedUi: GroupedUiSpecs
   pluginsSnapshot: UsePluginsResult
+  conversationQueryVersion: number
   summaryById: ReadonlyMap<number, ConversationSummary>
   treeWorkspacesByConv: ReadonlyMap<number, ReadonlyArray<WorkspaceConversationNode>>
   pluginById: ReadonlyMap<string, PluginSummary>
@@ -222,6 +223,7 @@ export function createHelmxZustandStore(options: {
     hostModelsSlice: undefined,
     groupedUi,
     pluginsSnapshot: { plugins: live.plugins, screens: groupedUi.screens },
+    conversationQueryVersion: 0,
     summaryById: conversationIndex(live.conversations),
     treeWorkspacesByConv: new Map(),
     pluginById: new Map(),
