@@ -172,7 +172,7 @@ function useConversationRow(
       <InlineTitleInput
         draft={ctx.titleDraft}
         pending={pending}
-        ariaLabel={t('common.rename')}
+        ariaLabel={t('conv.pane.renameConversation')}
         onCommit={() => ctx.onCommitRename(conversation)}
         onCancel={() => ctx.onCancelRename(conversation.id)}
       />
@@ -446,10 +446,10 @@ const SidebarWorkingSetRootRow = memo(function SidebarWorkingSetRootRow({
               <HelmxIcon name={swipeUi.direction === 'left' ? 'archive' : card.root.pinned ? 'pin-off' : 'pin'} size={13} />
               <span>
                 {swipeUi.direction === 'left'
-                  ? t(pastThreshold ? 'shell.sidebar.swipeArchiveRelease' : 'shell.sidebar.swipeArchive')
+                  ? t(pastThreshold ? 'shell.sidebar.swipeArchiveRelease' : 'common.archive')
                   : card.root.pinned
-                    ? t(pastThreshold ? 'shell.sidebar.swipeUnpinRelease' : 'shell.sidebar.swipeUnpin')
-                    : t(pastThreshold ? 'shell.sidebar.swipePinRelease' : 'shell.sidebar.swipePin')}
+                    ? t(pastThreshold ? 'shell.sidebar.swipeUnpinRelease' : 'common.unpin')
+                    : t(pastThreshold ? 'shell.sidebar.swipePinRelease' : 'common.pin')}
               </span>
             </span>
           </div>

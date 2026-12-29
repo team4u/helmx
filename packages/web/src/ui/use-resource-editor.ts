@@ -117,7 +117,7 @@ export function useResourceEditor<TItem, TDraft>(spec: ResourceEditorSpec<TItem,
   })
 
   return {
-    draft, setDraft, patch, isDirty, saving: pending.get('form') === 'save', deleting: pending.get('form') === 'delete', busy: pending.size > 0 || spec.sections?.busy === true, error,
+    draft, baseline, setDraft, patch, isDirty, saving: pending.get('form') === 'save', deleting: pending.get('form') === 'delete', busy: pending.size > 0 || spec.sections?.busy === true, error,
     canDelete: spec.remove !== undefined && !isNew && item !== null,
     showDeleteConfirm: confirm === 'delete',
     requestDelete: () => setConfirm('delete'),

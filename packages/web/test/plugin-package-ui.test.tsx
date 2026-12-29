@@ -51,8 +51,8 @@ test('PluginInstallModal & PluginDetailDialog：SSR 安全提示、包管理区�
   assertMatches(modalHtml, [/Install plugin/, /run inside the Hub process/, /not sandboxed/, /Enable after install/, /helmx-modal-backdrop/, /helmx-modal-header/, /helmx-modal-footer/, /plugin-install-modal/])
   assert.doesNotMatch(modalHtml, /helmx-field-horizontal|[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u)
 
-  assertMatches(renderToString(drawerEl()), [/Package/, /npm:my-plugin@1\.0\.0/, /data-source-kind="npm"/, /Update plugin/, /Change source/, /Uninstall plugin/])
-  assert.doesNotMatch(renderToString(drawerEl({ plugin: makePlugin({ id: 'builtin:workflow', name: '工作流引擎', version: '1.2.0' }) })), /Package|Uninstall plugin/)
+  assertMatches(renderToString(drawerEl()), [/Package/, /npm:my-plugin@1\.0\.0/, /data-source-kind="npm"/, />Update</, /Change source/, />Uninstall</])
+  assert.doesNotMatch(renderToString(drawerEl({ plugin: makePlugin({ id: 'builtin:workflow', name: '工作流引擎', version: '1.2.0' }) })), /Package|>Uninstall</)
 
   const zhStore = makeTestStore({ locale: 'zh-CN' })
   const zhInstall = renderToString(e(HostStoreProviders, { value: zhStore }, modalEl()))
@@ -60,8 +60,8 @@ test('PluginInstallModal & PluginDetailDialog：SSR 安全提示、包管理区�
   assert.doesNotMatch(zhInstall, /Install plugin/)
 
   const zhDrawer = renderToString(e(HostStoreProviders, { value: zhStore }, drawerEl({ plugin: makeManagedPlugin({ name: { en: 'My Plugin', 'zh-CN': '我的外部插件' } }) })))
-  assertMatches(zhDrawer, [/包管理/, /来源/, /更换来源/, /已安装版本/, /安装时间/, /更新插件/, /卸载插件/])
-  assert.doesNotMatch(zhDrawer, /Update plugin/)
+  assertMatches(zhDrawer, [/包管理/, /来源/, /更换来源/, /已安装版本/, /安装时间/, />更新</, />卸载</])
+  assert.doesNotMatch(zhDrawer, />Update</)
 })
 
 test('PluginInstallModal：实时来源识别、安装提交（enable 开关）、502 失败与 422 doctor 检查', async () => {
@@ -125,7 +125,7 @@ test('PluginDetailDialog：受管包更新、换源与 422 诊断、卸载确认
   }, async () => {
     const store = makeTestStore()
     await withStoreRoot(store, drawerEl({ onPackageChanged: () => { pkgChanged++ } }), async ({ container }) => {
-      await actClick(buttonByText(container, 'Update plugin')!)
+      await actClick(buttonByText(container, /^Update$/)!)
       assert.deepEqual([updateCalls[0], pkgChanged], [{ id: 'my-plugin', source: undefined }, 1])
       assert.equal(container.querySelector('[role="dialog"] [role="status"]')?.textContent, '我的外部插件: Source unchanged at 1.0.0')
       assert.deepEqual(store.getNotices(), [])
@@ -133,12 +133,12 @@ test('PluginDetailDialog：受管包更新、换源与 422 诊断、卸载确认
       mode = 'changed'
       await actClick(buttonByText(container, 'Change source')!)
       await actType(container.querySelector<HTMLInputElement>('input[aria-label="Change source"]')!, 'npm:my-plugin@^2.0.0')
-      await actClick(buttonByText(container, 'Update plugin')!)
+      await actClick(buttonByText(container, /^Update$/)!)
       assert.deepEqual(updateCalls[1], { id: 'my-plugin', source: 'npm:my-plugin@^2.0.0' })
       assert.ok(container.querySelector('input[aria-label="Change source"]') === null)
 
       mode = 'doctor'
-      await actClick(buttonByText(container, 'Update plugin')!)
+      await actClick(buttonByText(container, /^Update$/)!)
       assert.match(container.querySelector('.plugin-install-doctor')?.textContent ?? '', /bad_entry: broken/)
     })
   })
@@ -152,18 +152,19 @@ test('PluginDetailDialog：受管包更新、换源与 422 诊断、卸载确认
     },
   }, async () => {
     await withMountedRoot(drawerEl({ plugin: makeManagedPlugin({ enabled: true }), onClose: () => { closeCount++ }, onPackageChanged: () => { removeChanged++ }, onRemoved: () => { closeCount++ } }), async ({ container }) => {
-      await actClick(buttonByText(container, 'Uninstall plugin')!)
+      await actClick(buttonByText(container, /^Uninstall$/)!)
       const box = container.querySelector('[role="alertdialog"]')!
-      assert.ok(container.querySelector('.helmx-modal-backdrop .plugin-remove-confirm') && /cannot be undone/.test(box.textContent ?? '') && removedId === '')
-      await actClick(buttonByText(box, 'Confirm uninstall')!)
+      assert.ok(container.querySelector('.helmx-modal-backdrop .plugin-remove-confirm') && removedId === '')
+      assert.match(box.textContent ?? '', /Uninstall plugin.*my-plugin.*cannot be undone/)
+      await actClick(buttonByText(box, /^Uninstall$/)!)
       assert.equal(removedId, 'my-plugin')
       assert.ok(closeCount >= 1 && removeChanged === 1)
     })
 
     fail409 = true; let removedCb = 0
     await withMountedRoot(drawerEl({ onRemoved: () => { removedCb++ } }), async ({ container }) => {
-      await actClick(buttonByText(container, 'Uninstall plugin')!)
-      await actClick(buttonByText(container.querySelector('[role="alertdialog"]')!, 'Confirm uninstall')!)
+      await actClick(buttonByText(container, /^Uninstall$/)!)
+      await actClick(buttonByText(container.querySelector('[role="alertdialog"]')!, /^Uninstall$/)!)
       assertMatches(container.querySelector('.callout-error')?.textContent ?? '', [/plugin_has_live_tasks/, /live tasks/])
       assert.ok(removedCb === 0 && container.querySelector('.helmx-modal') !== null)
     })
@@ -180,8 +181,8 @@ test('PluginDetailDialog：更新与启停互斥，延迟更新结算后恢复�
     getConfig: emptyConfig,
     update: async () => { updates++; return updates === 1 ? gate.promise : pendingUpdate.promise },
   }, () => withStoreRoot(store, drawerEl({ onToggleEnabled: async () => { toggles++ } }), async ({ container, rerender }) => {
-    const update = buttonByText(container, 'Update plugin')
-    const enable = buttonByText(container, 'Enable plugin')
+    const update = buttonByText(container, /^Update$/)
+    const enable = buttonByText(container, /^Enable$/)
     await act(async () => {
       update.click()
       enable.click()
@@ -192,12 +193,12 @@ test('PluginDetailDialog：更新与启停互斥，延迟更新结算后恢复�
     assert.ok(buttonByText(container, 'Updating').disabled)
 
     await act(async () => gate.resolve(updateResult('my-plugin')))
-    assert.equal(buttonByText(container, 'Update plugin').disabled, false)
+    assert.equal(buttonByText(container, /^Update$/).disabled, false)
     await actClick(enable)
     assert.equal(toggles, 1)
     assert.deepEqual(store.getNotices(), [])
 
-    await actClick(buttonByText(container, 'Update plugin'))
+    await actClick(buttonByText(container, /^Update$/))
     await rerender(drawerEl({ open: false }))
     await act(async () => pendingUpdate.resolve(updateResult('my-plugin', { version: '2.0.0' })))
     const [result] = store.getNotices()
@@ -222,8 +223,8 @@ test('PluginDetailDialog：延迟停用期间拦截更新按钮和快捷提交�
     },
   }), async ({ container }) => {
     await actClick(buttonByText(container, 'Change source'))
-    const update = buttonByText(container, 'Update plugin')
-    const disable = buttonByText(container, 'Disable plugin')
+    const update = buttonByText(container, /^Update$/)
+    const disable = buttonByText(container, /^Disable$/)
     await act(async () => {
       disable.click()
       update.click()

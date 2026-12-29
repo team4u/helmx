@@ -1166,7 +1166,7 @@ test('a stale relation cannot expose or acknowledge a moved peer, even before th
     assert.ok(buttonByText(dialog, 'Message history'))
     const { openDropdownTrigger } = await import('./helpers/overview-harness.js')
     await openDropdownTrigger(mustQuery(dialog, '[data-conversation-id="3"] [aria-haspopup="menu"]'))
-    const pin = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(el => el.textContent?.includes('置顶会话'))!
+    const pin = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(el => el.textContent?.trim() === '置顶')!
     assert.ok(pin)
     await act(async () => {
       change({ ...directory, byConversation: { ...directory.byConversation, 3: 'two' } })

@@ -147,7 +147,7 @@ export function archiveBatchNotice(
   t: WebMessageTranslator,
   action?: ToastNoticeAction,
 ): Omit<ToastNotice, 'id' | 'createdAt'> {
-  const verb = archived ? t('shell.archive.verbArchive') : t('shell.archive.verbRestore')
+  const verb = t(archived ? 'common.archive' : 'common.restore')
   const success = outcome.fulfilled === 1
     ? t(archived ? 'shell.archive.archivedOneInBatch' : 'shell.archive.restoredOneInBatch')
     : t(archived ? 'shell.archive.archivedMany' : 'shell.archive.restoredMany', { count: outcome.fulfilled })

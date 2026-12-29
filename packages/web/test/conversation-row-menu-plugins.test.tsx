@@ -70,10 +70,10 @@ test('sidebar root menus share scoped actions, keep host items, skip header-only
   await withStoreRoot(h.store, h.view, async ({ host }) => {
     assert.ok(!host.querySelector('[data-plugin-id]'))
     await actPointerDown(more(2))
-    for (const label of ['Pin conversation', 'Rename', 'Archive conversation', 'Delete conversation', 'Move to another project']) assert.ok(item(label), label)
+    for (const label of ['Pin', 'Rename', 'Archive', 'Delete', 'Move to another project']) assert.ok(item(label), label)
     assert.deepEqual(h.calls, [])
     await h.disable(projects)
-    assert.ok(!item('Move to another project') && item('Archive conversation'))
+    assert.ok(!item('Move to another project') && item('Archive'))
     assert.equal(h.titleRenders(), 0)
   }, { tooltip: true })
 })
@@ -217,7 +217,7 @@ test('a failed header module offers diagnostics alongside working actions and re
   seedPluginClientModule(projects, 'composer.tsx', {})
   await withStoreRoot(h.store, h.view, async () => {
     await actPointerDown(more(2))
-    assert.ok(item('Rename') && item('Archive conversation'))
+    assert.ok(item('Rename') && item('Archive'))
     await choose(`Failed to load plugin component (${projects})`)
     assert.match(h.store.getNotices().at(-1)?.body ?? '', /ProjectHeader/)
     seedPluginClientModule(projects, 'composer.tsx', projectClient)

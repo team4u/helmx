@@ -98,7 +98,7 @@ export function ProfileDetailDialog({
         }
         meta={!isNew && form.id ? <MonoId value={form.id} /> : undefined}
         aria-label={titleText} closeLabel={t('common.close')} initialFocus={isSystem ? 'container' : 'first-field'}
-        footer={<ResourceEditorFooter editor={editor} saveDisabled={saveDisabled} deleteLabel={t('profiles.drawer.delete')} />}
+        footer={<ResourceEditorFooter editor={editor} saveDisabled={saveDisabled} />}
       >
         {saveFeedback !== null && !editor.isDirty && !editor.busy && !editor.error && saveFeedback.id === (profile?.id ?? form.id.trim()) && (
           <StatusCallout tone="ok" role="status">{saveFeedback.message}</StatusCallout>
@@ -177,7 +177,7 @@ export function ProfileDetailDialog({
           </Card>
         )}
       </ModalDialog>
-      <ResourceEditorDialogs editor={editor} inline={inline} deleteTitle={t('profiles.drawer.delete')} deleteDescription={t('profiles.drawer.deleteConfirm.body', { name: form.name || form.id })} />
+      <ResourceEditorDialogs editor={editor} inline={inline} deleteTitle={t('profiles.drawer.delete')} deleteDescription={t('profiles.drawer.deleteConfirm.body', { name: editor.baseline.name || editor.baseline.id })} />
     </>
   )
 }

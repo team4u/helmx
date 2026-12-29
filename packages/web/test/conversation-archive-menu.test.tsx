@@ -99,14 +99,15 @@ async function mount(hash: string) {
 }
 const menuTrigger = (paneIndex = 0) => queryAllByRole<HTMLButtonElement>(document, 'button', { name: 'More conversation actions', exact: true })[paneIndex]!
 const openMenu = async (paneIndex = 0) => { const btn = menuTrigger(paneIndex); assert.ok(btn); await actPointerDown(btn) }
-const archiveMenuAction = async (label: string, paneIndex = 0) => { const btn = menuTrigger(paneIndex); assert.ok(btn); await openMenuAndClick(btn, label); await settle() }
+const archiveMenuAction = async (label: string, paneIndex = 0) => { const btn = menuTrigger(paneIndex); assert.ok(btn); await openMenuAndClick(btn, label, { exact: true }); await settle() }
 const pushUpsert = async (conv: ConversationSummary) => { await act(async () => { feed.emit?.(eventSeq++, { type: 'conversation.upsert', conversation: conv }); await flushMacrotask(0) }); await settle() }
 
 async function clickDelete(paneIndex: number, id: number): Promise<void> {
   const btn = document.querySelectorAll<HTMLButtonElement>('.pane-more-menu button[aria-label="More conversation actions"]')[paneIndex]
   assert.ok(btn, `第 ${paneIndex} 个会话窗格应有更多操作按钮`)
-  await openMenuAndClick(btn, 'Delete conversation')
-  await actClick(getByRole(document, 'button', { name: 'Delete conversation', exact: true, selector: '[role="alertdialog"] button' }))
+  await openMenuAndClick(btn, 'Delete', { exact: true })
+  assert.ok(getByRole(document, 'alertdialog').textContent?.includes(`Delete conversation #${id}?`))
+  await actClick(getByRole(document, 'button', { name: 'Delete', exact: true, selector: '[role="alertdialog"] button' }))
   await settle()
   assert.ok(pendingDelete, '真实 ConversationPane 应调用删除 API')
   assert.equal(pendingDelete.conversationId, id)
@@ -162,7 +163,7 @@ describe('conversation-archive-menu', () => {
     const tags = target.id === 1 ? ['important'] : []
     conversations = [summary(target.id, { ...target.env, tags })]
     await mount(`#/c/${target.id}`)
-    await archiveMenuAction('Archive conversation')
+    await archiveMenuAction('Archive')
     assert.deepEqual(patchRequests, [{ url: `/api/conversations/${target.id}`, method: 'PATCH', body: { tags: [...tags, ARCHIVED_TAG], expectedStateSeq: 1 } }])
     assert.ok(observed?.notices.some(n => n.title === `Conversation #${target.id} archived`))
     expectStandby()
@@ -172,7 +173,7 @@ describe('conversation-archive-menu', () => {
     conversations = [summary(1), summary(2)]
     await mount(stacked ? '#/c/1?right=wb/artifacts' : '#/c/1?right=c/2')
     if (stacked) { await actHashChange('#/c/1?right=c/2'); await settle() }
-    await archiveMenuAction('Archive conversation', 1)
+    await archiveMenuAction('Archive', 1)
     assert.equal(patchRequests[0]?.url, '/api/conversations/2')
     assert.deepEqual(observed?.primary, { kind: 'conversation', conversationId: 1 })
     if (stacked) assert.deepEqual(observed?.rightStage.tabs, [{ kind: 'workbench', tab: 'artifacts' }])
@@ -182,7 +183,7 @@ describe('conversation-archive-menu', () => {
   test('恢复已归档会话不导航', async () => {
     conversations = [summary(1, { tags: ['important', ARCHIVED_TAG] })]
     await mount('#/c/1')
-    await archiveMenuAction('Restore conversation')
+    await archiveMenuAction('Restore')
     assert.deepEqual(patchRequests, [{ url: '/api/conversations/1', method: 'PATCH', body: { tags: ['important'], expectedStateSeq: 1 } }])
     assert.deepEqual(observed?.primary, { kind: 'conversation', conversationId: 1 })
     assert.ok(observed?.notices.some((n) => n.title === 'Conversation #1 restored'))
@@ -210,7 +211,7 @@ describe('conversation-archive-menu', () => {
     assert.ok(queryByRole(document, 'alertdialog') === null)
 
     await actClick(deleteBtn); await settle()
-    await actClick(getByRole(getByRole(document, 'alertdialog'), 'button', { name: 'Delete conversation', exact: true })); await settle()
+    await actClick(getByRole(getByRole(document, 'alertdialog'), 'button', { name: 'Delete', exact: true })); await settle()
     assert.deepEqual(deleteRequests, ['/api/conversations/bulk-delete'])
     assert.ok(document.querySelectorAll('.overview-card').length === 0 && document.body.textContent?.includes('No archived conversations') && observed?.notices.some((n) => n.level === 'success' && n.title === 'Deleted 2 conversations'))
 
@@ -250,7 +251,7 @@ describe('conversation-archive-menu', () => {
     // 在途归档切换保护
     mounted?.unmount(); holdPatch = true
     conversations = [summary(1), summary(2)]
-    await mount('#/c/1'); await archiveMenuAction('Archive conversation')
+    await mount('#/c/1'); await archiveMenuAction('Archive')
     await act(async () => navigateTo?.({ kind: 'conversation', conversationId: 2 })); await settle()
     await act(async () => { for (const req of pendingPatches.splice(0)) req.complete(); await flushMacrotask(0) }); await settle()
     assert.deepEqual(observed?.primary, { kind: 'conversation', conversationId: 2 })
@@ -259,11 +260,11 @@ describe('conversation-archive-menu', () => {
     mounted?.unmount(); holdPatch = false
     conversations = [summary(1, { ownedBy: 'helmx' }), summary(2, { parentConversationId: 1 })]
     await mount('#/c/1'); await openMenu()
-    assert.equal(queryByRole(document, 'menuitem', { name: 'Archive conversation' }), null)
+    assert.equal(queryByRole(document, 'menuitem', { name: 'Archive' }), null)
     window.history.replaceState(null, '', '#/c/2')
     await mounted!.rerender(e(HelmxStoreProvider, null, e(App))); await settle()
     await openMenu()
-    assert.equal(queryByRole(document, 'menuitem', { name: 'Archive conversation' }), null)
+    assert.equal(queryByRole(document, 'menuitem', { name: 'Archive' }), null)
   })
 
   describe('conversation-delete-navigation', () => {

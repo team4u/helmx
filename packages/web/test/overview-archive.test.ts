@@ -526,7 +526,7 @@ test.each([false, true])('归档全选只纳入服务端直接命中的根，删
     assert.ok(version)
     await actClick(buttonByText(container, 'Delete (1)'))
     if (changed) server = [first!, { ...second!, title: 'Renamed' }, child]
-    await actClick(buttonByText(deleteDialog(), 'Delete conversation'))
+    await actClick(buttonByText(deleteDialog(), /^Delete$/))
     assert.equal(requests[2]?.groupsOnly, true)
     assert.equal(requests[2]?.rowsRevision, version)
     assert.deepEqual(deletes, changed ? [] : [{ ids: [2], expectedArchived: true, expectedSubtrees: [{ id: 2, revision: 'empty' }] }])
@@ -717,7 +717,7 @@ test('冷归档根的单条删除确认显示 HTTP 返回的级联数量', async
     () => withQueryOverview(store, async ({ container }) => {
       await openDropdownTrigger(container.querySelector<HTMLButtonElement>('.overview-card-actions button')!)
       await overviewSettle()
-      await actClick(dropdownMenuItems().find(item => item.textContent?.trim() === 'Delete conversation')!)
+      await actClick(dropdownMenuItems().find(item => item.textContent?.trim() === 'Delete')!)
       assert.match(deleteDialog().textContent ?? '', /Cascade deletes 1 derived sub-conversation/)
       assert.equal(store.getConversationSummary(root.id), undefined)
     }))

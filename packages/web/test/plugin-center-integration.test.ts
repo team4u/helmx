@@ -167,7 +167,7 @@ test('PluginCenter 启停按错误码反馈，列表通知和详情确认各自�
     assert.equal(store.getNotices().length, 3)
     assert.equal(store.getNotices()[2]?.body, 'plugin_dependency_not_enabled: Enable the required dependency first')
     await actClick(host.querySelector('[data-plugin-id="ext-disabled"]')!)
-    await actClick(buttonByText(host, 'Enable plugin')!)
+    await actClick(buttonByText(host, /^Enable$/)!)
     assert.equal(store.getNotices().length, 3)
     assert.equal(host.querySelectorAll('.callout-error').length, 1)
     assert.match(host.querySelector('.callout-error')?.textContent ?? '', /Enable the required dependency first/)
@@ -175,7 +175,7 @@ test('PluginCenter 启停按错误码反馈，列表通知和详情确认各自�
     disableError = inUse
     await actClick(host.querySelector('.helmx-modal button[aria-label="Close"]')!)
     await actClick(host.querySelector('[data-plugin-id="ext-active"]')!)
-    await actClick(buttonByText(host, 'Disable plugin')!)
+    await actClick(buttonByText(host, /^Disable$/)!)
     assert.equal(store.getNotices().length, 3)
     assert.ok(host.querySelector('.callout-error') === null)
     assert.match(host.querySelector('.callout-warn')?.textContent ?? '', /Nightly job/)
@@ -189,7 +189,7 @@ test('PluginCenter 启停按错误码反馈，列表通知和详情确认各自�
     assertMatches(host.querySelector('.callout-error')?.textContent ?? '', [/plugin_has_live_tasks/, /Wait for them to finish/])
 
     disableError = undefined
-    await actClick(buttonByText(host, 'Disable plugin')!)
+    await actClick(buttonByText(host, /^Disable$/)!)
     assert.ok(host.querySelector('.callout-error') === null)
     assert.equal(host.querySelector('[role="dialog"] [role="status"]')?.textContent, 'Disabled Active')
     assert.equal(store.getNotices().length, 3)
@@ -224,7 +224,7 @@ test.each(['summary first', 'response first'] as const)('PluginCenter 启用失�
       assert.equal(dialog().querySelectorAll('.callout-error').length, 1)
     }
 
-    await actClick(buttonByText(dialog(), 'Enable plugin'))
+    await actClick(buttonByText(dialog(), /^Enable$/))
     if (summaryFirst) await publish(failed)
     await act(async () => gate.reject(failure))
     assertSingleError()

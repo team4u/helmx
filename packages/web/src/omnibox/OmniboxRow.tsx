@@ -61,6 +61,8 @@ export function OmniboxRow({
   const isRenaming = rename !== undefined
   const renameDraft = rename?.draft ?? ''
   const renameSubmitting = rename?.submitting ?? false
+  const nextTitle = renameDraft.trim()
+  const canSaveRename = !renameSubmitting && nextTitle !== '' && nextTitle !== item.conv?.title
   const renameInputRef = useRef<HTMLInputElement | null>(null)
 
   useEffect(() => {
@@ -90,6 +92,7 @@ export function OmniboxRow({
   const dismissAction = onDismissIndicator !== undefined ? resolveOmniboxItemDismissAction(item) : null
   const hasQuickMenu = !isRenaming && (canPreview || canSplit || dismissAction !== null || canRename || canArchive || canCopyPath)
 
+  const menuLabel = hasQuickMenu ? t('modals.omnibox.action.moreActions', { label: item.title }) : ''
   const rowTitle = canSplit && item.secondaryAction !== undefined
     ? t('modals.omnibox.navRowTitleWithSecondary', { modEnter: formatModShortcut('Enter'), altEnter: formatShortcutDisplay('Alt+Enter'), secondary: item.secondaryAction.label })
     : canSplit ? navRowTitle : undefined
@@ -105,10 +108,8 @@ export function OmniboxRow({
 
   const submitRename = async (e: FormEvent) => {
     e.preventDefault(); e.stopPropagation()
-    if (renameSubmitting || !onCommitRename) return
-    const trimmed = renameDraft.trim()
-    if (!trimmed) { onCancelRename?.(); return }
-    await onCommitRename(item, trimmed)
+    if (!canSaveRename || !onCommitRename) return
+    await onCommitRename(item, nextTitle)
   }
 
   const handleRenameKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -134,12 +135,12 @@ export function OmniboxRow({
           <form className="omnibox-rename-form" onSubmit={(e) => { void submitRename(e) }} onClick={(e) => e.stopPropagation()}>
             <Input
               ref={renameInputRef} size="sm" className="omnibox-rename-input"
-              aria-label={t('common.rename')} placeholder={t('modals.omnibox.action.renamePlaceholder')}
+              aria-label={t('conv.pane.renameConversation')} placeholder={t('modals.omnibox.action.renamePlaceholder')}
               value={renameDraft} disabled={renameSubmitting}
               onChange={(e) => onRenameChange?.(e.target.value)} onKeyDown={handleRenameKeyDown}
             />
             <IconButton type="button" icon="x" size="xs" variant="ghost" disabled={renameSubmitting} label={t('modals.omnibox.action.renameCancel')} title={t('modals.omnibox.action.renameCancel')} onClick={() => onCancelRename?.()} />
-            <IconButton type="submit" icon="check" size="xs" variant="primary" disabled={renameSubmitting || renameDraft.trim() === ''} label={t('modals.omnibox.action.renameSave')} title={t('modals.omnibox.action.renameSave')} />
+            <IconButton type="submit" icon="check" size="xs" variant="primary" disabled={!canSaveRename} label={t('modals.omnibox.action.renameSave')} title={t('modals.omnibox.action.renameSave')} />
           </form>
         ) : (
           <span className="palette-hit-content">
@@ -192,13 +193,12 @@ export function OmniboxRow({
             <DropdownMenuTrigger asChild>
               <IconButton
                 icon="more" size="xs" variant="ghost" className="omnibox-row-more-btn" data-omnibox-row-more={item.id}
-                label={t('modals.omnibox.action.moreActions', { label: item.title })}
-                title={t('modals.omnibox.action.moreActions', { label: item.title })}
+                label={menuLabel} title={menuLabel}
                 onClick={(e) => e.stopPropagation()}
               />
             </DropdownMenuTrigger>
             <DropdownMenuPortal>
-              <DropdownMenuContent className="pane-more-popover" align="end" sideOffset={4} onClick={(e) => e.stopPropagation()}>
+              <DropdownMenuContent className="pane-more-popover" aria-label={menuLabel} align="end" sideOffset={4} onClick={(e) => e.stopPropagation()}>
                 {canPreview && <DropdownMenuItem icon="eye" shortcut={formatShortcutDisplay('Alt+P')} onSelect={() => onPreviewItem?.(item)}>{t('modals.omnibox.action.preview')}</DropdownMenuItem>}
                 {canSplit && <DropdownMenuItem icon="columns" shortcut={formatModShortcut('Enter')} onSelect={() => onExecute(item, { forceSplit: true })}>{t('common.openInWorkbench')}</DropdownMenuItem>}
                 {item.secondaryAction !== undefined && <DropdownMenuItem icon={item.secondaryAction.icon ?? 'arrow-right'} shortcut={formatShortcutDisplay('Alt+Enter')} onSelect={() => onExecute(item, { secondary: true })}>{item.secondaryAction.label}</DropdownMenuItem>}
@@ -206,7 +206,7 @@ export function OmniboxRow({
                 {(canRename || canArchive || canCloseTab) && <DropdownMenuSeparator className="popover-separator" />}
                 {dismissAction !== null && <DropdownMenuItem icon="check" shortcut={formatShortcutDisplay('Alt+M')} onSelect={() => onDismissIndicator?.(item)}>{t(dismissAction.labelKey)}</DropdownMenuItem>}
                 {canRename && <DropdownMenuItem icon="edit" shortcut={formatShortcutDisplay('Alt+R')} onSelect={() => onStartRename?.(item)}>{t('common.rename')}</DropdownMenuItem>}
-                {canArchive && <DropdownMenuItem icon={archived ? 'rotate-ccw' : 'archive'} onSelect={() => onToggleArchive?.(item)}>{t(archived ? 'modals.omnibox.action.restore' : 'modals.omnibox.action.archive')}</DropdownMenuItem>}
+                {canArchive && <DropdownMenuItem icon={archived ? 'rotate-ccw' : 'archive'} onSelect={() => onToggleArchive?.(item)}>{t(archived ? 'common.restore' : 'common.archive')}</DropdownMenuItem>}
                 {canCloseTab && <DropdownMenuItem icon="x" shortcut={formatShortcutDisplay('Alt+W')} onSelect={() => onCloseTab?.(item.workspaceTabKey!)}>{t('common.close')}</DropdownMenuItem>}
               </DropdownMenuContent>
             </DropdownMenuPortal>

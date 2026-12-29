@@ -121,8 +121,6 @@ export const modalsMessages = defineMessages({
   'modals.omnibox.action.renameSave': ['Save title', '保存名称'],
   'modals.omnibox.action.renameCancel': ['Cancel rename', '取消重命名'],
   'modals.omnibox.action.renamePlaceholder': ['Enter conversation title…', '输入会话标题…'],
-  'modals.omnibox.action.archive': ['Archive', '归档'],
-  'modals.omnibox.action.restore': ['Restore', '恢复会话'],
   'modals.omnibox.action.copyPath': ['Copy path', '复制路径'],
   'modals.omnibox.action.copiedPath': ['Path copied', '已复制路径'],
   'modals.omnibox.closeTabAria': ['Close tab {label}', '关闭标签页 {label}'],

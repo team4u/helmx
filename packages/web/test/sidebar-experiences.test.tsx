@@ -181,7 +181,7 @@ test('项目筛选中的侧栏菜单按展示版本标记已读，置顶和滑�
     await filterByProject(container, 'Alpha')
     const button = () => container.querySelector<HTMLButtonElement>('[data-conversation-id="1"] .nav-item-row-actions button[aria-haspopup="menu"]')
     await openMenuAndClick(button(), 'Mark read', { clickTrigger: true })
-    await openMenuAndClick(button(), 'Pin conversation', { clickTrigger: true })
+    await openMenuAndClick(button(), 'Pin', { clickTrigger: true })
     const expectedScope = 'groups:demo:teams/roster/a'
     const row = container.querySelector<HTMLElement>('[data-conversation-id="1"]')!
     await touch(row, 'touchstart', 80, 120)
@@ -719,7 +719,7 @@ test('pinning via row menu and trimmed duplicate meta + honest running status', 
     const runningMeta = pinnedRow.querySelector('.helmx-working-set-row-meta')!
     assert.ok(runningMeta.querySelector('.sidebar-overview-meta-profile')?.textContent === '编码专员' && pinnedRow.querySelector('.helmx-working-set-row-head time') === null)
 
-    await openMenuAndClick(dupRow.querySelector<HTMLButtonElement>('.nav-item-row-actions button[aria-haspopup="menu"]'), '置顶会话', { clickTrigger: true })
+    await openMenuAndClick(dupRow.querySelector<HTMLButtonElement>('.nav-item-row-actions button[aria-haspopup="menu"]'), '置顶', { clickTrigger: true })
     await flushMicrotasks()
     assert.deepEqual(patches[0], { id: 1, body: { pinned: true } })
   } finally { restore() }

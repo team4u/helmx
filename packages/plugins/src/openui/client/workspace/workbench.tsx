@@ -1,13 +1,14 @@
 import { useState, type ReactNode } from 'react'
 import {
-  Badge, EditorActions, ConfirmDialog, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, EmptyState,
-  Field, IconButton, Input, List, ListRow, ModalDialog, PaneToolbar, PointDropdownMenu, useContextMenuTrigger,
+  Badge, ConfirmDialog, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, EmptyState,
+  Field, IconButton, Input, List, ListRow, PaneToolbar, PointDropdownMenu, useContextMenuTrigger,
 } from '@helmx/ui'
 import { usePluginContext, usePluginLocale } from '@helmx/plugin-client'
 import type { WorkbenchPanelProps } from '@helmx/protocol/browser'
 import { shellTr } from '../shell-copy.ts'
-import { PINNED_CARD_TITLE_MAX_CHARS, PINNED_ENTRY_PARAM, type PinnedCardEntry } from './pinned-model.ts'
+import { containsCredential, PINNED_CARD_TITLE_MAX_CHARS, PINNED_ENTRY_PARAM, type PinnedCardEntry } from './pinned-model.ts'
 import { PinnedCardDetail } from './PinnedCardDetail.tsx'
+import { PinnedEditorDialog } from './PinnedEditorDialog.tsx'
 import { usePinnedCards } from './use-pinned-cards.ts'
 import './workbench.css'
 
@@ -59,8 +60,9 @@ function PinnedRow({ entry, onOpen, onDelete, onRename }: {
   const [name, setName] = useState(entry.title)
   const contextMenu = useContextMenuTrigger({ returnFocusSelector: '.helmx-list-row-trigger' })
   const close = (): void => setDialog(undefined)
-  const changed = Boolean(name.trim()) && name.trim() !== entry.title
-  const save = (): void => { if (changed && onRename(name.trim())) close() }
+  const title = name.trim()
+  const dirty = title !== entry.title
+  const secret = containsCredential(title)
   const label = shellTr(locale, 'cardActions')
   const items = <>
     <DropdownMenuItem icon="external-link" onSelect={onOpen}>{shellTr(locale, 'pinnedOpen')}</DropdownMenuItem>
@@ -79,13 +81,12 @@ function PinnedRow({ entry, onOpen, onDelete, onRename }: {
           <DropdownMenuContent portalled aria-label={label}>{items}</DropdownMenuContent>
         </DropdownMenu>} />
       <PointDropdownMenu {...contextMenu.menuProps} aria-label={label}>{items}</PointDropdownMenu>
-      {dialog === 'rename' && <ModalDialog open size="sm" title={shellTr(locale, 'pinnedRename')} onClose={close}
-        initialFocus="first-field" onSubmit={save} footer={<EditorActions onCancel={close} cancelLabel={shellTr(locale, 'cancel')}
-          onSave={save} saveLabel={shellTr(locale, 'save')} saveDisabled={!changed} />}>
-        <Field label={shellTr(locale, 'pinnedName')}>
+      {dialog === 'rename' && <PinnedEditorDialog title={shellTr(locale, 'pinnedRename')} onClose={close}
+        dirty={dirty} canSave={dirty && !!title && !secret} onSave={() => onRename(title)}>
+        <Field label={shellTr(locale, 'pinnedName')} error={secret ? shellTr(locale, 'pinSecret') : undefined}>
           <Input value={name} maxLength={PINNED_CARD_TITLE_MAX_CHARS} onChange={(e) => setName(e.target.value)} />
         </Field>
-      </ModalDialog>}
+      </PinnedEditorDialog>}
       {dialog === 'delete' && <ConfirmDialog open danger onOpenChange={(open) => { if (!open) close() }}
         title={shellTr(locale, 'pinnedDeleteConfirmTitle')} confirmText={shellTr(locale, 'pinnedDelete')}
         description={shellTr(locale, 'pinnedDeleteConfirmDescription', { title: entry.title })}

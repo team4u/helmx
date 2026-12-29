@@ -102,6 +102,7 @@ export function ConversationPaneActions({
           <DropdownMenuPortal>
             <DropdownMenuContent
               className="pane-more-popover conversation-menu-content" align="end" sideOffset={6}
+              aria-label={t('conv.row.menuAria', { id: conversation.id, label: t('conv.row.actions') })}
               onInteractOutside={() => { moreInteractedOutsideRef.current = true }}
               onCloseAutoFocus={(e) => {
                 if (suppressCloseFocusRef.current) { suppressCloseFocusRef.current = false; e.preventDefault(); return }
@@ -120,7 +121,7 @@ export function ConversationPaneActions({
               )}
               {!isSplit && <CompareConversationItem conversationId={conversation.id} onSelect={prepareDialog} />}
               <DropdownMenuItem className="popover-item" onSelect={() => { suppressCloseFocusRef.current = true; onRename() }}>
-                <span className="pane-more-item-label"><HelmxIcon name="edit" size={13} />{t('conv.pane.renameConversation')}</span>
+                <span className="pane-more-item-label"><HelmxIcon name="edit" size={13} />{t('common.rename')}</span>
               </DropdownMenuItem>
               <DropdownMenuItem className="popover-item" disabled={actionPending !== null || isCompacting} onSelect={() => void runAction('compact', () => conversationsApi.compact(conversation.id))}>
                 <span className="pane-more-item-label">
@@ -132,7 +133,7 @@ export function ConversationPaneActions({
                 <DropdownMenuItem className="popover-item" disabled={actionPending !== null} onSelect={onToggleArchive}>
                   <span className="pane-more-item-label">
                     <HelmxIcon name={archivePending ? 'loader' : archived ? 'rotate-ccw' : 'archive'} size={13} className={archivePending ? 'spin-slow' : undefined} />
-                    {archived ? t('conv.pane.restoreConversation') : t('conv.pane.archiveConversation')}
+                    {t(archived ? 'common.restore' : 'common.archive')}
                   </span>
                 </DropdownMenuItem>
               )}
@@ -146,7 +147,7 @@ export function ConversationPaneActions({
               </DropdownMenuItem>
               {isConversationDeletable(conversation) && (
                 <DropdownMenuItem className="popover-item popover-item-danger" danger onSelect={() => { suppressCloseFocusRef.current = true; onRequestDelete() }}>
-                  <span className="pane-more-item-label"><HelmxIcon name="trash-2" size={13} />{t('conv.pane.deleteConversation')}</span>
+                  <span className="pane-more-item-label"><HelmxIcon name="trash-2" size={13} />{t('common.delete')}</span>
                 </DropdownMenuItem>
               )}
             </DropdownMenuContent>

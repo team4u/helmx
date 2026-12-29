@@ -123,7 +123,7 @@ test.each(['重命名', '新建话题'])('ConversationPaneActions：%s关闭菜�
     await act(async () => { moreBtn.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })); moreBtn.click() })
     const items = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')]
     if (action === '重命名') {
-      await clickMenuItem(items.find(el => el.textContent?.includes('Rename conversation'))!)
+      await clickMenuItem(items.find(el => el.textContent?.trim() === 'Rename')!)
       await flushMacrotask(20)
       assert.ok(document.activeElement === host.querySelector<HTMLInputElement>('.pane-title-rename-input'))
       return

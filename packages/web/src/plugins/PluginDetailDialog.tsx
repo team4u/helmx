@@ -143,7 +143,7 @@ export function PluginDetailDialog({
                   )}
                   {plugin.required ? <Badge tone="neutral">{t('plugins.status.required')}</Badge> : (
                     <Button variant={plugin.enabled ? 'secondary' : 'primary'} size="sm" icon={plugin.enabled ? 'square' : 'play'} disabled={ops.actionBusy || busy} onClick={() => togglePlugin(plugin)}>
-                      {t(plugin.enabled ? 'plugins.drawer.disablePlugin' : 'plugins.drawer.enablePlugin')}
+                      {t(plugin.enabled ? 'common.disable' : 'common.enable')}
                     </Button>
                   )}
                 </Stack>
@@ -214,10 +214,10 @@ export function PluginDetailDialog({
                 <Stack direction="horizontal" gap="sm" align="center" wrap className="plugin-package-actions">
                   <Button size="sm" icon={<HelmxIcon name="refresh-cw" size={12} className={updating ? 'spin' : undefined} />}
                     disabled={busy || ops.actionBusy || (ops.editingSource && !isInstallSourceSubmittable(ops.sourceDraft))} onClick={() => requestReload(() => void ops.handleUpdatePackage())}>
-                    {t(updating ? 'plugins.package.updating' : 'plugins.package.updatePlugin')}
+                    {t(updating ? 'plugins.package.updating' : 'plugins.package.action.update')}
                   </Button>
                   <Button variant="danger" size="sm" icon="trash-2" disabled={busy || ops.actionBusy} onClick={() => ops.patch({ confirmRemoveOpen: true })}>
-                    {t(removing ? 'plugins.package.uninstalling' : 'plugins.package.uninstallPlugin')}
+                    {t(removing ? 'plugins.package.uninstalling' : 'plugins.package.action.uninstall')}
                   </Button>
                 </Stack>
                 {ops.updateDoctorReport && <PluginDoctorChecks report={ops.updateDoctorReport} />}
@@ -276,7 +276,7 @@ export function PluginDetailDialog({
               <Stack direction="vertical" gap="sm">
                 <Stack direction="horizontal" gap="xs" align="center" wrap>
                   <Button size="sm" variant="secondary" icon="play" disabled={diagnostics.testing} onClick={() => void diagnostics.runQuickTest()}>{t(diagnostics.testing ? 'plugins.diagnostics.runningQuickTest' : 'plugins.diagnostics.runQuickTest')}</Button>
-                  {isExternalPlugin && <Button size="sm" variant="secondary" icon="rotate-cw" disabled={busy || diagnostics.reloading || toggling} onClick={() => requestReload(() => void diagnostics.handleReloadPlugin())}>{t(diagnostics.reloading ? 'plugins.diagnostics.reloadingPlugin' : 'plugins.diagnostics.reloadPlugin')}</Button>}
+                  {isExternalPlugin && <Button size="sm" variant="secondary" icon="rotate-cw" disabled={busy || diagnostics.reloading || toggling} onClick={() => requestReload(() => void diagnostics.handleReloadPlugin())}>{t(diagnostics.reloading ? 'plugins.diagnostics.reloadingPlugin' : 'common.reload')}</Button>}
                 </Stack>
                 <HelperText>{t(isExternalPlugin ? 'plugins.diagnostics.quickTestDesc' : 'plugins.diagnostics.builtinDoctorNote')}</HelperText>
                 {diagnostics.testError && <StatusCallout tone="err" selectable>{diagnostics.testError}</StatusCallout>}
@@ -331,7 +331,7 @@ export function PluginDetailDialog({
           onOpenChange={(isOpen) => { if (!isOpen && !removing) ops.patch({ confirmRemoveOpen: false }) }}
           title={t('plugins.package.uninstallPlugin')}
           description={t('plugins.package.confirmUninstallBody', { name: (plugin ? resolveLocalizedText(plugin.name, locale) : '') || plugin?.id || '', id: plugin?.id ?? '' })}
-          confirmText={t(removing ? 'plugins.package.uninstalling' : 'plugins.package.confirmUninstall')}
+          confirmText={t(removing ? 'plugins.package.uninstalling' : 'plugins.package.action.uninstall')}
           cancelText={t('common.cancel')} danger pending={removing}
           onConfirm={() => void ops.handleRemovePackage()} onCancel={() => ops.patch({ confirmRemoveOpen: false })}
         />

@@ -47,7 +47,7 @@ export function TemplateDetailDialog({ template, isNew = false, open, onClose, i
         onSubmit={submit}
         meta={!isNew && form.id ? <MonoId value={form.id} /> : undefined}
         aria-label={titleText} closeLabel={t('common.close')}
-        footer={<ResourceEditorFooter editor={editor} saveDisabled={saveDisabled} deleteLabel={t('profiles.templates.drawer.delete')} />}
+        footer={<ResourceEditorFooter editor={editor} saveDisabled={saveDisabled} />}
       >
         {saveFeedback !== null && !editor.isDirty && !editor.busy && !editor.error && saveFeedback.id === (template?.id ?? form.id.trim()) && (
           <StatusCallout tone="ok" role="status">{saveFeedback.message}</StatusCallout>
@@ -93,7 +93,7 @@ export function TemplateDetailDialog({ template, isNew = false, open, onClose, i
           <HelperText className="profile-starters-syntax-hint">{t('profiles.templates.drawer.syntaxHint')}</HelperText>
         </Card>
       </ModalDialog>
-      <ResourceEditorDialogs editor={editor} inline={inline} deleteTitle={t('profiles.templates.drawer.delete')} deleteDescription={t('profiles.templates.drawer.deleteConfirm.body', { name: form.label || form.id })} />
+      <ResourceEditorDialogs editor={editor} inline={inline} deleteTitle={t('profiles.templates.drawer.delete')} deleteDescription={t('profiles.templates.drawer.deleteConfirm.body', { name: editor.baseline.label || editor.baseline.id })} />
     </>
   )
 }

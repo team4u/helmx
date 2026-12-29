@@ -40,7 +40,7 @@ export function BatchActionBar({
             </Button>
             {extraActions}
             <Button variant="danger" size="sm" pending={deleting} disabled={selectedCount === 0 || busy || deleteDisabled} title={deleteDisabled ? t('shell.batch.deleteOffline') : undefined} onClick={onRequestDelete}>
-              {deleting ? t('shell.batch.deleting') : t('shell.batch.deleteCount', { count: selectedCount })}
+              {deleting ? t('ui.editor.deleting') : t('shell.batch.deleteCount', { count: selectedCount })}
             </Button>
           </>
         }
@@ -49,7 +49,7 @@ export function BatchActionBar({
         open={confirmOpen} onOpenChange={onConfirmOpenChange}
         title={t('shell.batch.deleteConfirmTitle', { count: selectedCount })}
         description={t('common.irreversibleAction')}
-        confirmText={t('conv.pane.deleteConversation')}
+        confirmText={t('common.delete')}
         danger onConfirm={onConfirmDelete} onCancel={() => onConfirmOpenChange(false)}
       >
         {deleteConfirmChildren}

@@ -130,7 +130,7 @@ test('ConversationOverview 批量模式：文本选区守卫、选卡/退出、�
     assert.deepEqual([stub.deletes, stub.bulkDeletes], [[], []])
 
     await actClick(deleteBtn); await overviewSettle()
-    await actClick(buttonByText(document.querySelector('[role="alertdialog"]')!, 'Delete conversation')!); await overviewSettle()
+    await actClick(buttonByText(document.querySelector('[role="alertdialog"]')!, /^Delete$/)!); await overviewSettle()
     assert.deepEqual([stub.bulkDeletes, stub.deletes], [[[1, 2, 4]], []])
     assert.ok(store.getNotices().some((n) => n.level === 'success' && n.title === 'Deleted 3 conversations') && container.querySelector('.overview-batch-bar') === null)
   })
@@ -266,7 +266,7 @@ test('批量删除在下一批发出前复核最新目录', async () => {
   await withArchiveOverview(store, async ({ container }) => {
     await enterBatchSelectAll(container)
     await actClick(batchBarBtn(container, /^Delete/))
-    await actClick(buttonByText(document.querySelector('[role="alertdialog"]')!, 'Delete conversation'))
+    await actClick(buttonByText(document.querySelector('[role="alertdialog"]')!, /^Delete$/))
     await overviewSettle()
     assert.equal(sent.length, 1000)
     assert.ok(!sent.includes(1))
@@ -308,7 +308,7 @@ test('归档全选覆盖未加载页，确认时断线或恢复使确认失效�
     await actClick(batchBarBtn(container, 'Select all'))
     await request()
     assert.ok(dialog()?.textContent?.includes('Delete 1001 selected conversations?'))
-    await actClick(buttonByText(dialog()!, 'Delete conversation')!)
+    await actClick(buttonByText(dialog()!, /^Delete$/)!)
     await overviewSettle()
     assert.deepEqual(requests.map(r => [r.ids.length, r.expectedArchived]), [[1000, true], [1, true]])
     assert.deepEqual(requests.flatMap(r => r.ids), conversations.slice(1).reverse().map(c => c.id))
@@ -329,8 +329,8 @@ test('ConversationOverview 卡片菜单、归档分栏、新话题入口与分�
     assert.ok(cardById(container, 4)!.querySelector<HTMLButtonElement>(menuSel) !== null)
     await openDropdownTrigger(cardById(container, 1)!.querySelector<HTMLButtonElement>(menuSel)!); await overviewSettle()
     const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
-    assert.ok(items.some((i) => i.textContent?.includes('Delete conversation')))
-    await actClick(items.find((i) => i.textContent?.includes('Archive conversation'))!); await overviewSettle()
+    assert.ok(items.some((i) => i.textContent?.trim() === 'Delete'))
+    await actClick(items.find((i) => i.textContent?.trim() === 'Archive')!); await overviewSettle()
     assert.deepEqual(stub.patches.map((p) => p.id), [1])
     assert.ok(stub.patches[0]?.tags?.includes(ARCHIVED_TAG))
   })
@@ -352,7 +352,7 @@ test('ConversationOverview 卡片菜单、归档分栏、新话题入口与分�
     await waitForCondition(() => autoStore.getRightStage().tabs.length === 0 && document.querySelectorAll('.helmx-dropdown-content').length === 0)
     await flushMacrotask(0)
     await openDropdownTrigger(cards[1]!.querySelector<HTMLButtonElement>(menuSel)!)
-    await waitForCondition(() => dropdownMenuItems().some((el) => el.textContent?.includes('Delete')))
+    await waitForCondition(() => dropdownMenuItems().some((el) => el.textContent?.trim() === 'Delete'))
   })
 
   // 新话题：单角色直达、多角色下拉带 @node、无角色不渲染

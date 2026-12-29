@@ -462,7 +462,7 @@ export const Composer = memo(function Composer({
                       : sendState.recoverableDraft.kind === 'prefill' ? 'composer.send.recoverableBannerPrefill'
                       : sendState.recoverableDraft.kind === 'withdrawn' ? 'composer.send.recoverableBannerWithdrawn' : 'composer.send.recoverableBannerDraft')}
                   >
-                    <Button variant="secondary" size="xs" disabled={sendState.sendInFlight} onClick={sendState.restoreRecoverableDraft}>{t('composer.send.restoreDraft')}</Button>
+                    <Button variant="secondary" size="xs" disabled={sendState.sendInFlight} aria-label={t('composer.send.restoreDraft')} onClick={sendState.restoreRecoverableDraft}>{t('common.restore')}</Button>
                     <Button variant="ghost" size="xs" icon="x" onClick={sendState.dismissRecoverableDraft}>{t('composer.send.dismissDraft')}</Button>
                   </ComposerRecoveryBanner>
                 ) : sendState.savedSessionDraft !== null && sendState.editingEntryId === null ? (
@@ -471,7 +471,7 @@ export const Composer = memo(function Composer({
                     className="composer-session-draft-banner"
                     text={t('composer.draft.savedSessionBanner', { preview: sendState.savedSessionDraft.text.replace(/\s+/g, ' ').trim().slice(0, 48) || displayModel(sendState.savedSessionDraft.modelOverride?.model).title || sendState.savedSessionDraft.modelOverride?.thinkingLevel || sendState.savedSessionDraft.attachments?.[0]?.name || t('composer.queue.referencesCount', { count: sendState.savedSessionDraft.references.length }) })}
                   >
-                    <Button variant="secondary" size="xs" disabled={sendState.sendInFlight} onClick={sendState.restoreSavedSessionDraft}>{t('composer.send.restoreDraft')}</Button>
+                    <Button variant="secondary" size="xs" disabled={sendState.sendInFlight} aria-label={t('composer.send.restoreDraft')} onClick={sendState.restoreSavedSessionDraft}>{t('common.restore')}</Button>
                     <Button variant="ghost" size="xs" icon="x" onClick={sendState.dismissSavedSessionDraft}>{t('composer.send.dismissDraft')}</Button>
                   </ComposerRecoveryBanner>
                 ) : null}

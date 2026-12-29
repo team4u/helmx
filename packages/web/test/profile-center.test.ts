@@ -194,7 +194,7 @@ test('ProfileDetailDialog: SSR edit/system/new, ModelPickerControl, restrictToCw
   const editHtml = renderHtml(drawerEl({}), baseStore)
   assertMatches(editHtml, [
     /class="[^"]*helmx-modal[^"]*"/, '代码审查助手', 'code-reviewer', 'System prompt (SYSTEM.md)',
-    'Available skills allowlist', 'Save', /class="btn btn-danger btn-sm"[^>]*>[\s\S]*?Delete profile/,
+    'Available skills allowlist', 'Save', /class="btn btn-danger btn-sm"[^>]*>[\s\S]*?>Delete</,
   ])
   for (const forbidden of [/id="profile-form-desc"/, /长期记忆 \(MEMORY\.md\)/, /长期记忆/, /text-err/, /unconfigured-provider\/unconfigured-model/, /Unconfigured Model/, EMOJI_RE]) {
     assert.doesNotMatch(editHtml, forbidden)
@@ -202,12 +202,12 @@ test('ProfileDetailDialog: SSR edit/system/new, ModelPickerControl, restrictToCw
 
   const sysHtml = renderHtml(drawerEl({ profile: mockProfiles[1] }), baseStore)
   assertMatches(sysHtml, ['巡检看门狗', 'System'])
-  assert.doesNotMatch(sysHtml, /Delete profile/)
+  assert.doesNotMatch(sysHtml, />Delete</)
   assert.doesNotMatch(sysHtml, EMOJI_RE)
 
   const newHtml = renderHtml(drawerEl({ profile: null, isNew: true }), baseStore)
   assertMatches(newHtml, ['New agent profile', 'Letters, digits and hyphens'])
-  assert.doesNotMatch(newHtml, /Delete profile/)
+  assert.doesNotMatch(newHtml, />Delete</)
   assert.doesNotMatch(newHtml, EMOJI_RE)
 
   const boundModelHtml = renderHtml(drawerEl({ profile: { ...mockProfiles[3], model: 'claude-3-7-sonnet', defaultModel: 'claude-3-7-sonnet', thinkingLevel: 'xhigh' } }), baseStore)
@@ -303,14 +303,36 @@ test('ProfileCenter & TemplateDetailDialog: SSR en/empty/zh-CN, dual tabs, templ
   assert.doesNotMatch(tplCenter, EMOJI_RE)
 
   const tplEdit = renderHtml(e(TemplateDetailDialog, { template: sampleTemplates[0]!, isNew: false, open: true, inline: true, onClose: () => {} }), zhTplOpts)
-  assertMatches(tplEdit, ['深度代码评审', '删除模板', '保存', '@directory'])
+  assertMatches(tplEdit, ['深度代码评审', '>删除<', '保存', '@directory'])
   assert.doesNotMatch(tplEdit, /<select\b/i)
   assert.doesNotMatch(tplEdit, EMOJI_RE)
 
   const tplNew = renderHtml(e(TemplateDetailDialog, { template: null, isNew: true, open: true, inline: true, onClose: () => {} }), { locale: 'en', models: mockModels })
   assertMatches(tplNew, ['New global template', 'Save'])
-  assert.doesNotMatch(tplNew, /Delete template|<select\b/i)
+  assert.doesNotMatch(tplNew, />Delete<|<select\b/i)
   assert.doesNotMatch(tplNew, EMOJI_RE)
+})
+
+test('删除确认显示已保存的角色或模板名称，取消后保留改名草稿', async () => {
+  const profile = mockProfiles[2]
+  const template = { id: 'review', label: '代码评审', prompt: '检查代码' }
+  await withFetchStub(async () => new Response(JSON.stringify(profile)), async () => {
+    for (const [element, field, title, name] of [
+      [drawerEl({ profile }), '#profile-form-name', '删除角色', profile.name],
+      [e(TemplateDetailDialog, { template, open: true, inline: true, onClose: () => {} }), '#template-form-label', '删除模板', template.label],
+    ] as const) {
+      await withTestStore(element, { locale: 'zh-CN' }, async ({ container }) => {
+        const input = container.querySelector<HTMLInputElement>(field)!
+        await actType(input, '未保存的新名称')
+        await actClick(buttonByText(container, /^删除$/))
+        const dialog = container.querySelector('[role="alertdialog"]')!
+        assertMatches(dialog.textContent ?? '', [title, `「${name}」`, '此操作不可撤销'])
+        assert.ok(buttonByText(dialog, /^删除$/))
+        await actClick(buttonByText(dialog, /^取消$/))
+        assert.equal(input.value, '未保存的新名称')
+      })
+    }
+  })
 })
 
 // 4. Interactive ProfileDetailDialog tests

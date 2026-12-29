@@ -116,7 +116,7 @@ test('ProfileDetailDialog SSR: collapsible starters, invalid auto-expand, zh-CN 
   assert.doesNotMatch(expanded, EMOJI_RE)
 
   const zhEdit = renderDrawerHtml(profileWithStarters, false, 'zh-CN')
-  for (const s of ['角色 ID', '角色名称', '默认模型', '思考档位', '角色资料', '系统提示词 (SYSTEM.md)', '空白会话引导词', '添加引导词', '可用技能白名单', '删除角色', '保存']) {
+  for (const s of ['角色 ID', '角色名称', '默认模型', '思考档位', '角色资料', '系统提示词 (SYSTEM.md)', '空白会话引导词', '添加引导词', '可用技能白名单', '>删除<', '保存']) {
     assert.ok(zhEdit.includes(s), s)
   }
   assert.doesNotMatch(zhEdit, /id="profile-form-desc"|Empty-conversation starters|>Save</)

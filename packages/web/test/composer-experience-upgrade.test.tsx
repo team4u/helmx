@@ -372,14 +372,16 @@ describe('composer experience upgrades', () => {
       assert.equal(readComposerText(findVisibleComposerEditor(host)!), '')
       const banner = host.querySelector<HTMLElement>('.composer-session-draft-banner')!
       assert.ok(banner.textContent?.includes('unsent draft after reload'))
-      await actClick(buttonByText(banner, 'Restore draft'))
+      const restore = buttonByText(banner, /^Restore$/)
+      assert.equal(restore.getAttribute('aria-label'), 'Restore draft')
+      await actClick(restore)
       assert.equal(readComposerText(findVisibleComposerEditor(host)!), 'unsent draft after reload')
 
       // Switch A -> B -> C preserves B's draft and keeps C clean
       await show(convB); await flushAct()
       assert.deepEqual([readDraft(scopeA)?.text, readDraft(scopeB)?.text], ['unsent draft after reload', 'saved draft for B'])
       const bannerB = host.querySelector<HTMLElement>('.composer-session-draft-banner')!
-      await actClick(buttonByText(bannerB, 'Restore draft'))
+      await actClick(buttonByText(bannerB, /^Restore$/))
       assert.equal(readComposerText(findVisibleComposerEditor(host)!), 'saved draft for B')
       await show(convC); await flushAct()
       assert.deepEqual([readDraft(scopeC), readComposerText(findVisibleComposerEditor(host)!)], [null, ''])
