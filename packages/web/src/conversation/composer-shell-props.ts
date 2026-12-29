@@ -61,7 +61,7 @@ export function useComposerPrompts(options: {
   textareaRef: React.RefObject<HTMLTextAreaElement | null>
   read: () => ComposerContent | undefined
   warn: (reason: TemplateApplyReasonKey) => void
-  apply: (patch: Pick<ComposerContent, 'text' | 'templateSession'>, preset?: PromptTemplateModelPreset) => void
+  apply: (patch: Pick<ComposerContent, 'text' | 'templateSession'>, preset?: PromptTemplateModelPreset) => boolean | void
   autoSend: () => boolean
   deferFocus?: boolean
 }) {
@@ -71,7 +71,7 @@ export function useComposerPrompts(options: {
     const decision = resolve(current.text, !!current.templateSession, options.textareaRef.current, prompt, flags)
     if (decision.kind === 'blocked') return options.warn(decision.reasonKey)
     if (decision.kind === 'template') return options.apply({ text: decision.init.text, templateSession: decision.init.session }, preset)
-    options.apply({ text: decision.text, templateSession: undefined }, preset)
+    if (options.apply({ text: decision.text, templateSession: undefined }, preset) === false) return
     if (decision.shouldAutoSend && options.autoSend()) return
     const focus = () => focusComposerInputWithCaret(options.textareaRef, decision.nextCaret)
     if (options.deferFocus) requestAnimationFrame(focus)

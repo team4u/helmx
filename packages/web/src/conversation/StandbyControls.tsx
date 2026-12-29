@@ -17,7 +17,7 @@ import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import { ComposerEnvFields } from './ComposerEnvFields.js'
 import type { EnvDraft } from './composer-model.js'
-import { getStandbyDraft, topicById, conflictingTopic, updateStandbyDraft, type StandbyDraftState } from './agent-standby/standby-drafts.js'
+import { applyStandbyModelPatch, getStandbyDraft, topicById, conflictingTopic, updateStandbyDraft, type StandbyDraftState } from './agent-standby/standby-drafts.js'
 import {
   resolveStandbyEffectiveModel, resolveStandbyThinkingLevel, standbyEnvError, type StandbyDefaultEnv,
 } from './agent-standby/standby-model.js'
@@ -91,7 +91,7 @@ export function StandbyModelPicker({
     const expectedScope = draft.conversationId && standbyWriteScope(store, draft.conversationId, topicById(draftKey)?.draftScope)
     await patch({ ...patchBody, ...(expectedScope && { expectedScope }) }, failKey, () => {
       if (getStandbyDraft(draftKey).conversationId !== draft.conversationId) return
-      updateStandbyDraft(draftKey, {
+      applyStandbyModelPatch(store, draftKey, {
         ...draftPatch, thinkingLevelSynced: draft.conversationId === undefined ? undefined : true,
         templateModelRollback: undefined, error: null,
       })

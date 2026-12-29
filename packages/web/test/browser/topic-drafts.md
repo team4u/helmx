@@ -12,7 +12,7 @@ node packages/web/test/browser/topic-drafts.mjs
 node packages/web/test/browser/topic-drafts.mjs --reuse
 ```
 
-第一条脚本命令用于同路径对比。建议连续跑三次，按布局和阶段比较。第二条在桌面和手机上再次点「新话题」，验证地址和正文不变、没有新增 API 请求，刷新后仍可继续编辑。工作台继续验证移动与选区保留。也可以用 `--only desktop`、`--only mobile` 或 `--only workbench` 单跑。每次运行都会打印 `~/.helmx/topic-evidence-*` 目录，保留各阶段 `report.json` 和 PNG 截图。成功报告有 `passed: true`。失败时检查退出码、快照、失败截图与已完成阶段。每个场景使用独立的浏览器会话和临时 Hub 数据目录，结束后关闭浏览器与 Hub，清除测试数据。
+第一条脚本命令用于同路径对比。建议连续跑三次，按布局和阶段比较。第二条在桌面和手机上再次点「新话题」，验证地址和正文不变、没有新增 API 请求，刷新后仍可继续编辑。桌面还会改用工作目录为 `other` 的本地测试模型 `faux/alternate`，在默认目录另写一份话题，检查恢复默认模型时有冲突提示，标签栏新话题仍指向原稿。首发后核对服务端实际模型与目录，并从侧栏返回默认目录的原稿。工作台继续验证移动与选区保留。也可以用 `--only desktop`、`--only mobile` 或 `--only workbench` 单跑。每次运行都会打印 `~/.helmx/topic-evidence-*` 目录，保留各阶段 `report.json` 和 PNG 截图。成功报告有 `passed: true`。失败时检查退出码、快照、失败截图与已完成阶段。每个场景使用独立的浏览器会话和临时 Hub 数据目录，结束后关闭浏览器与 Hub，清除测试数据。
 
 ## 三轮实测
 
@@ -42,7 +42,7 @@ node packages/web/test/browser/topic-drafts.mjs --reuse
 ## 指标与边界
 
 - 桌面与工作台为 1480 × 920。手机使用 Chromium 的 iPhone 14 设备模拟，390 × 844，开启触控模拟。操作由 agent-browser 的点击和文本插入驱动，未覆盖真机软键盘、输入法组词或 Safari。
-- 隔离 Hub 仅装载笔记插件以提供手机新建菜单，另建 `writer` 角色确保可选角。唯一模型为内存中的 `faux/faux-1`，固定回复「本地验收完成」。脚本校验可见正文、Hash、会话数、模型调用数、服务端输入内容和最终回复。无外部模型推理耗时。
+- 隔离 Hub 仅装载笔记插件以提供手机新建菜单，另建 `writer` 角色确保可选角。共同路径使用内存中的 `faux/faux-1`，固定回复「本地验收完成」。脚本校验可见正文、Hash、会话数、模型调用数、服务端输入内容和最终回复。无外部模型推理耗时。
 - 从操作前至目标界面就绪后再观察 400 ms 并等待两个动画帧。首发等待目标窗格显示本地回复。计数取独立 Hub `request` 事件中路径以 `/api/` 开头的 HTTP 请求，包含窗口内的后台刷新。排除初始化、登录、静态文件与既有 SSE 流内事件。明细只记方法、路径与状态码。
 - CDP `Performance.getMetrics` 的 `LayoutCount` 和 `RecalcStyleCount` 分别统计整页布局与样式重算的增量。合计耗时取 `(ΔLayoutDuration + ΔRecalcStyleDuration) × 1000`，包括菜单、动画和两栏的影响。它只反映这两类浏览器工作，无法代表完整渲染、React 提交次数或操作延迟。主机负载会影响毫秒值，三轮范围仅供对照。
 - 首发中，创建会话和提交输入各 1 次 POST，读取新会话和产物列表各 2 次 GET，另有 1 次技能目录 GET 和 1 次会话 PATCH。切回原会话和移回工作台均各读一次原会话和技能目录。打开右侧总览有 2 次 `POST /api/conversations/query`。脚本只锁定一次创建、一次提交与业务结果，其他请求数量作为观测值。

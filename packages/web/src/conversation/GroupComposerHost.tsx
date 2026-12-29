@@ -40,6 +40,7 @@ function StandbyDraftPane({ isSplit, purpose, onPendingDraftChange, ...defaults 
   profileId: string; nodeId?: string; cwd?: string
 }) {
   const { draftScope } = defaults
+  const { t } = useWebLocale()
   const store = useHelmxExternalStore()
   // Keep only the address. The editor and the full standby page share the actual draft.
   const panel = isSplit ? 'split' : 'primary'
@@ -61,10 +62,11 @@ function StandbyDraftPane({ isSplit, purpose, onPendingDraftChange, ...defaults 
     if (held && held.draftScope?.pluginId === draftScope.pluginId && held.draftScope.id === draftScope.id) return held
     return resolveTopicDraft(destination, store)
   }, [purpose?.key, profileId, nodeId, cwd, draftScope.pluginId, draftScope.id, address, held, store])
-  const key = standbyDraftKey({ panel, ...target, purpose: purpose?.key })
+  const key = target && standbyDraftKey({ panel, ...target, purpose: purpose?.key })
   const draft = useStandbyDraft(key)
   const empty = canRestoreStandbyDraft(draft)
   useEffect(() => {
+    if (!target || !key) return
     // The child may have hydrated its saved text in the same commit.
     if (empty && saved && !isStandbyDraftDirty(key)) clear()
     if (!empty && (!saved || saved.draftId !== target.draftId || (selection && saved !== selection))) {
@@ -79,6 +81,7 @@ function StandbyDraftPane({ isSplit, purpose, onPendingDraftChange, ...defaults 
   }, [onPendingDraftChange, pending])
   const onSendingChange = purpose?.onSendingChange
   useEffect(() => { onSendingChange?.(draft.sending) }, [draft.sending, onSendingChange])
+  if (!target) return <Callout tone="warn">{t('composer.standby.ambiguousTarget')}</Callout>
   return <AgentStandbyPane {...target} isSplit={isSplit} embedded purpose={purpose && {
     key: purpose.key,
     select: ({ profileId, nodeId, cwd }) => select({ profileId, nodeId, cwd }),

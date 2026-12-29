@@ -71,12 +71,15 @@ async function scenario(layout) {
   const screenshot = name => browser('screenshot', join(output, `${layout}-${name}.png`))
   const trace = { layout, phases: [] }
   report.scenarios.push(trace)
-  const faux = makeFauxProvider({ tokenSize: { min: 16, max: 16 } })
+  const alternate = reuse && layout === 'desktop' ? join(root, 'other') : undefined
+  const faux = makeFauxProvider({ tokenSize: { min: 16, max: 16 }, ...(alternate && { models: [{ id: 'faux-1' }, { id: 'alternate' }] }) })
+  if (alternate) faux.provider.getModels().find(m => m.id === 'alternate').helmxDefaultCwd = alternate
   const reply = '本地验收完成'
   faux.setResponses([{ role: 'assistant', content: [{ type: 'text', text: reply }], stopReason: 'stop', timestamp: Date.now() }])
   let app, hub, probe
   try {
     await mkdir(cwd)
+    if (alternate) await mkdir(alternate)
     app = await assembleHub({ dataDir: root, cwd, externalSkillRoots: [], autoUpgradeNodes: false,
       providers: [faux.provider], model: 'faux/faux-1',
     }, terminal && workbench ? [createNotesPlugin, createTerminalPlugin] : [createNotesPlugin])
@@ -263,6 +266,31 @@ async function scenario(layout) {
       trace.reloadVerified = true
       await screenshot('reused')
     }
+    if (alternate) {
+      await phase('switchModel', async () => {
+        await click('会话模型', '.composer-model-button')
+        await choose('alternate')
+        await wait(`document.querySelector('.agent-standby-directory')?.textContent === ${JSON.stringify(alternate)}`)
+      })
+      const other = await phase('defaultDraft', async () => {
+        await startTopic()
+        await expectText('')
+        await type('乙稿记录')
+      })
+      assert.notEqual(target(other.hash).href, first.href)
+      const reset = await phase('resetConflict', async () => {
+        await switchTo('甲稿', `[data-tab-key="agent:draft:${first.searchParams.get('draft')}"]`)
+        await expectText(a)
+        await click('会话模型', '.composer-model-button')
+        await click('跟随角色默认', '.composer-model-reset')
+        await browser('wait', '--text', '目标已有草稿')
+        await screenshot('reset-conflict')
+        await click('新话题', '.workspace-tab-add-btn')
+        await expectText(a)
+      })
+      assert.equal(target(reset.hash).href, first.href)
+      assert.equal(reset.apiCount, 0)
+    }
     const sent = await phase('send', async () => {
       await click('发送', `${panel(workbench)} .agent-standby-pane .btn-send:not(:disabled)`)
       await wait(`document.querySelector('${panel(workbench)}').innerText.includes('${reply}')`)
@@ -276,6 +304,12 @@ async function scenario(layout) {
     assert.equal(sent.api.filter(r => r.method === 'POST' && r.path === '/api/conversations').length, 1)
     assert.equal(sent.api.filter(r => r.method === 'POST' && r.path === `/api/conversations/${created.id}/input`).length, 1)
     await screenshot('sent')
+    if (alternate) {
+      assert.equal(created.cwd, alternate)
+      assert.equal(created.model, 'faux/alternate')
+      trace.created = { model: created.model, cwd: created.cwd }
+      await phase('returnToDefault', async () => { await startTopic(); await expectText('乙稿记录') })
+    }
     if (workbench && terminal) {
       const { item: { id } } = await app.kernel.plugins.invokeAction('builtin:terminal', 'create', {
         nodeId: 'local', cwd, presetId: 'shell', command: '/bin/sh', title: 'Workspace test',

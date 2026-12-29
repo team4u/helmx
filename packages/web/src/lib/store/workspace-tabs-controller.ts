@@ -9,7 +9,7 @@ import { resetRecoverableDrafts } from '../../conversation/composer-recovery.js'
 import { clearPendingComposerInserts } from '../../conversation/composer-inserts.js'
 import { getComposerDirtySummary, subscribeComposerDirty } from '../../conversation/composer-dirty.js'
 import {
-  forgetTopic, isStandbyDraftDirty, matchingTopic, resolveTopicDraft, standbyDirtyDraftKeys, subscribeDirtyStandbyDrafts,
+  forgetTopic, isStandbyDraftDirty, matchingTopic, resolveTopicDraft, standbyDirtyDraftKeys, subscribeDirtyStandbyDrafts, topicForNavigation,
 } from '../../conversation/agent-standby/standby-drafts.js'
 import { createWebTranslator } from '../../i18n/catalog.js'
 import { tabAttention, trackingSources } from '../../overview/use-conversation-tracking.js'
@@ -390,8 +390,8 @@ export class StoreWorkspaceTabsController {
   }
 
   openPrimary = (target: ResolvedTarget, intent: PrimaryOpenIntent): void => {
-    const catalog = this.buildCatalog()
-    this.applyPrimaryOpen(target.kind === 'agent' ? resolveTopicDraft(target, this.store) : target, intent, catalog, { fresh: true })
+    const resolved = target.kind === 'agent' ? topicForNavigation(target, this.store) : target
+    if (resolved) this.applyPrimaryOpen(resolved, intent, this.buildCatalog(), { fresh: true })
   }
 
   private applyPrimaryOpen(target: ResolvedTarget, intent: PrimaryOpenIntent, catalog: WorkspaceTabsCatalog, opts: { fresh: boolean }): void {
@@ -596,7 +596,7 @@ export class StoreWorkspaceTabsController {
         !Array.from(this.tabs.owner.memory.values()).some(entry => pending(entry.stage))) return
     const assistant = assistantTarget(current)
     const destination = assistant.kind === 'agent' ? resolveTopicDraft(assistant, this.store) : assistant
-    if (destination.kind === 'assistant') return
+    if (!destination || destination.kind === 'assistant') return
 
     if (primary || rightTarget?.kind === 'assistant') this.store.pendingHistoryMode = 'replace'
     this.mapStages(stage => pending(stage)

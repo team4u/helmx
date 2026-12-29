@@ -19,7 +19,7 @@ import { PluginSlot, type ConversationDraftAction } from '@helmx/plugin-client'
 import type { ModelCatalogDefaults } from '../../lib/api.js'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import type { QualifiedCommand } from '../../lib/commands-model.js'
-import { useConversationDetail, useStoreActions } from '../../lib/store-context.js'
+import { useConversationDetail, useHelmxExternalStore, useStoreActions } from '../../lib/store-context.js'
 import { useHideKeyboardHints } from '../../lib/use-media-query.js'
 import { formatModShortcut } from '../../shell/shortcuts-model.js'
 import { standbySkillScope } from '../../skills/skill-scope-model.js'
@@ -35,7 +35,7 @@ import {
   useComposerInputHistory,
 } from '../composer-persistence.js'
 import {
-  canRestoreStandbyDraft, clearStandbyDraft, getStandbyDraft, releaseStandbyAnchor, topicById,
+  applyStandbyModelPatch, canRestoreStandbyDraft, clearStandbyDraft, getStandbyDraft, releaseStandbyAnchor, topicById,
   setStandbyDraftInputMeta, updateStandbyDraft, type StandbyDraftState,
 } from './standby-drafts.js'
 import { useComposerEdits } from '../use-composer-edits.js'
@@ -94,6 +94,7 @@ export function StandbyComposer({
   const { t } = useWebLocale()
   const hideShortcutHints = useHideKeyboardHints()
   const { openTarget, openArtifactPreview } = useStoreActions()
+  const store = useHelmxExternalStore()
   const draftPersistence = useComposerDraftPersistence()
   const persistenceScopeKey = standbyDraftScopeKey(draftKey)
   const historyConversation = action?.sourceConversationId ?? historyId
@@ -151,7 +152,7 @@ export function StandbyComposer({
     onPatch: patch => updateStandbyDraft(draftKey, patch),
     onClear() {
       const rollback = getStandbyDraft(draftKey).templateModelRollback
-      updateStandbyDraft(draftKey, { text: '', templateSession: undefined, ...rollback, templateModelRollback: undefined })
+      applyStandbyModelPatch(store, draftKey, { text: '', templateSession: undefined, ...rollback, templateModelRollback: undefined })
     },
   })
 

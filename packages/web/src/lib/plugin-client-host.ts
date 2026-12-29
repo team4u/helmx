@@ -186,6 +186,10 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
       const hasRefs = Array.isArray(options?.references) && options.references.length > 0
       const hasAppend = typeof options?.appendText === 'string' && options.appendText.trim() !== ''
       const t = createWebTranslator(store.getLocale())
+      if ((hasRefs || hasAppend) && !target.cwd && !store.getHostModelsSlice()) {
+        store.actions.pushNotice({ type: 'notification', level: 'warning', title: t('composer.standby.prefillNotReady') })
+        return false
+      }
       const active = split ? store.getRightTarget() : store.getPrimaryTarget()
       if (options?.onlyIfEmpty && active?.kind === 'agent' && active.draftId && getStandbyDraft(active.draftId).envCustomized &&
           isSameResolvedTarget({ ...active, draftId: undefined }, target)) {
