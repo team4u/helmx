@@ -36,7 +36,7 @@ import {
 const SETTLED_RUNS_PER_CONVERSATION = 64
 const MAX_IDLE_OBSERVATIONS = 128
 
-type IdleProjection = Pick<ConversationMirror, 'readingTurnId' | 'standaloneReply' | 'lastSettlementQuiet'> &
+type IdleProjection = Pick<ConversationMirror, 'runFirstEntry' | 'readingTurnId' | 'standaloneReply' | 'lastSettlementQuiet'> &
   { emptyLiveAt?: number }
 
 export interface TurnSettledListener {
@@ -142,8 +142,8 @@ export class ConversationTracker {
       m = new ConversationMirror()
       const projection = this.idleProjection.get(id)
       if (projection) {
-        const { emptyLiveAt, ...reading } = projection
-        Object.assign(m, reading)
+        const { emptyLiveAt, ...state } = projection
+        Object.assign(m, state)
         if (emptyLiveAt !== undefined) m.lastEmittedLive = { conversationId: id, text: '', tools: [], updatedAt: emptyLiveAt }
         this.idleProjection.delete(id)
       }
@@ -173,10 +173,12 @@ export class ConversationTracker {
         this.idleObservations.delete(oldest)
         const candidate = this.mirrors.get(oldest)
         if (!candidate || !this.canReclaimObservation(oldest, candidate)) continue
-        const { lastEmittedLive, lastSettlementQuiet, readingTurnId, standaloneReply } = candidate
-        // Preserve the event projection's reading anchor, quiet summary and empty-frame deduplication.
-        if (readingTurnId !== undefined || lastSettlementQuiet || lastEmittedLive !== undefined) {
-          this.idleProjection.set(oldest, { readingTurnId, standaloneReply, lastSettlementQuiet, emptyLiveAt: lastEmittedLive?.updatedAt })
+        const { lastEmittedLive, lastSettlementQuiet, readingTurnId, standaloneReply, runFirstEntry } = candidate
+        // A continue without queued input or failure can lack run.first. Keep the previous settlement's lower bound.
+        if (runFirstEntry !== undefined || readingTurnId !== undefined || lastSettlementQuiet || lastEmittedLive !== undefined) {
+          this.idleProjection.set(oldest, {
+            runFirstEntry, readingTurnId, standaloneReply, lastSettlementQuiet, emptyLiveAt: lastEmittedLive?.updatedAt,
+          })
         }
         this.mirrors.delete(oldest)
         candidate.detach?.()
