@@ -28,7 +28,7 @@ const topic = { sourceConversationId: 1, targetConversationId: 2, createdAt: 100
 const returned = { ...topic, sourceEntryId: 8, conclusion: { text: 'Tablet approved', entryId: 72, remembered: true, createdAt: 107 } }
 const incoming = { ...topic, sourceConversationId: 3, targetConversationId: 1, sourceEntryId: 5 }
 function fixture(topics: object[], relations: object[] = [], locale: 'en' | 'zh-CN' = 'zh-CN') {
-  const state = { topics, relations, requests: [] as object[], messages: [] as { messageId: string }[], replyDelay: undefined as Promise<void> | undefined, memoryFull: false,
+  const state = { topics, relations, requests: [] as object[], requestDelay: undefined as Promise<void> | undefined, messages: [] as { messageId: string }[], replyDelay: undefined as Promise<void> | undefined, memoryFull: false,
     fullReply: undefined as string | undefined, fullTopics: undefined as object[] | undefined, fail: false,
     delay: undefined as Promise<void> | undefined }
   let revision = 0
@@ -48,7 +48,11 @@ function fixture(topics: object[], relations: object[] = [], locale: 'en' | 'zh-
         if (!state.fullReply) throw new Error('Reply unavailable')
         return { id: input.entryId, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: state.fullReply }] }] }
       }
-      if (action === 'relations') return { items: state.relations, requests: input.peerConversationId ? state.requests.slice(Number(input.offset), Number(input.offset) + Number(input.limit)) : undefined }
+      if (action === 'relations') {
+        const requests = input.peerConversationId ? state.requests.slice(Number(input.offset), Number(input.offset) + Number(input.limit)) : undefined
+        if (requests) await state.requestDelay
+        return { items: state.relations, requests }
+      }
       if (action === 'messages') return { items: state.messages.filter(m => m.messageId === input.messageId), total: 1, unavailable: [] }
       if (action === 'mark_result_read') return { messageId: input.messageId, read: true }
       if (action === 'topics') {
@@ -374,6 +378,28 @@ test('同会话按需展开分页，打开一条结果仅确认对应消息，�
     assert.equal(reads().length, 1)
     await actClick(buttonByText(document.body, /证据 #4/))
     assert.deepEqual(h.logs.previews.at(-1), [4, 70])
+  })
+})
+
+test('跨范围后丢弃迟到的请求页，恢复后不显示上次展开的旧正文', async () => {
+  const peer = { conversationId: 4, updatedAt: 1, requestCount: 1, unreadCount: 0, activity: 'idle' }
+  const h = fixture([], [peer])
+  const old = deferred<void>()
+  h.state.requestDelay = old.promise
+  h.state.requests = [{ rootMessageId: 'root', latestMessageId: 'old', title: 'Private draft', activity: 'idle' }]
+  await h.withMount(<Related />, async ({ container }) => {
+    await actClick(buttonByText(container, /请求 · 1/))
+    assert.equal(h.logs.actions.at(-1)?.input.peerConversationId, 4)
+    h.state.relations = [{ conversationId: 4, restricted: true, updatedAt: 2 }]
+    await h.revise()
+    await act(async () => old.resolve())
+    assert.doesNotMatch(container.textContent!, /Private draft|请求 · 1/)
+    h.state.requestDelay = undefined
+    h.state.requests = [{ rootMessageId: 'root', latestMessageId: 'new', title: 'Current draft', activity: 'idle' }]
+    h.state.relations = [peer]
+    await h.revise()
+    assert.match(container.textContent!, /Current draft/)
+    assert.doesNotMatch(container.textContent!, /Private draft/)
   })
 })
 
