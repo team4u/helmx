@@ -31,6 +31,7 @@ export interface VerifiedBuiltSdkTypesSnapshot extends SnapshotLocations {
 }
 
 export interface WriteEmbeddedSdkTypesSnapshotOptions extends SnapshotLocationsOptions {
+  casRoot?: string | null
   force?: boolean
 }
 

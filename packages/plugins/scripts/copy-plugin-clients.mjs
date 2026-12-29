@@ -60,6 +60,7 @@ import {
   restoreDirectoryFromCas,
   saveDirectoryToCas,
 } from '../../../scripts/lib/shared-cas.mjs';
+import { withFlight } from '../../../scripts/lib/singleflight.mjs';
 
 const SCHEMA_VERSION = 3;
 const PACKAGE_DEP_FIELDS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies', 'overrides'];
@@ -396,12 +397,14 @@ export async function copyAndPrebuildPluginClients(options = {}) {
   const force =
     options.force === true || argv.includes('--force') || argv.includes('-f') || env.HELMX_CLEAN_DIST === '1';
   const quiet = options.quiet === true;
-  const casRoot = options.casRoot !== undefined ? options.casRoot : resolveSharedCasRoot(repoRoot, env);
+  const casRoot = options.casRoot !== undefined && env.HELMX_SHARED_CAS !== '0'
+    ? options.casRoot
+    : resolveSharedCasRoot(repoRoot, env);
   const cacheFile = resolve(
     options.cacheFile ??
       join(repoRoot, 'node_modules', '.cache', 'helmx-build', 'plugin-clients-fingerprint.json'),
   );
-  let buildBundle = options.buildBundle ?? null;
+  const flightRoot = force || env.CI === 'true' || env.CI === '1' ? null : casRoot;
 
   if (!existsSync(distPlugins)) {
     throw new Error(`[plugins] ${distPlugins} is missing; run the tsc build first`);
@@ -595,43 +598,33 @@ export async function copyAndPrebuildPluginClients(options = {}) {
       sharedInputsHash,
       includeEntryServerJs: buildHasNpmDeps,
     });
-    if (!force) {
-      const restored = restoreDirectoryFromCas({
-        casRoot,
-        namespace: 'plugin-client',
-        key: `${pluginDirName}-${buildFingerprint}`,
-        destDir: outDir,
-      });
-      if (restored) {
-        const casCheck = verifyPrebuiltClientDir(outDir, buildDef.id, buildRefs);
-        if (casCheck.ok) {
-          prebuiltDirs.add(pluginDirName);
-          cached.push(pluginDirName);
-          const modules = [...new Set(buildRefs.map((r) => r.module))];
-          totalModules += modules.length;
-          totalBytes += casCheck.totalBytes;
-          nextPluginsCache[pluginDirName] = {
-            pluginId: buildDef.id,
-            refs: buildRefs,
-            fingerprint: buildFingerprint,
-            fileSizes: casCheck.fileSizes,
-            hasNpmDeps: buildHasNpmDeps,
-          };
-          continue;
-        }
-        rmSync(outDir, { recursive: true, force: true });
-      }
-    }
-    rebuildQueue.push({ pluginDirName, outDir, buildDef, buildRefs });
+    rebuildQueue.push({ pluginDirName, outDir, buildDef, buildRefs, buildHasNpmDeps, buildFingerprint });
   }
 
-  if (rebuildQueue.length > 0) {
-    if (!buildBundle) {
-      ({ buildPluginClientBundleDir: buildBundle } = await import('@helmx/plugin-build'));
-    }
-    const builtItems = await Promise.all(
-      rebuildQueue.map(async (item) => {
-        const { pluginDirName, outDir, buildDef, buildRefs } = item;
+  // Each task publishes and releases its own bundle before the batch joins. Drain peers even on error.
+  const results = await Promise.allSettled(
+    rebuildQueue.map(async (item) => {
+      const { pluginDirName, outDir, buildDef, buildRefs, buildFingerprint } = item;
+      const cas = { casRoot, namespace: 'plugin-client', key: `${pluginDirName}-${buildFingerprint}` };
+      function restore() {
+        if (!restoreDirectoryFromCas({ ...cas, destDir: outDir })) return null;
+        const postCheck = verifyPrebuiltClientDir(outDir, buildDef.id, buildRefs);
+        if (postCheck.ok) return { item, postCheck, fromCache: true };
+        rmSync(outDir, { recursive: true, force: true });
+        return null;
+      }
+
+      if (!force) {
+        const hit = restore();
+        if (hit) return hit;
+      }
+      const flight = { casRoot: flightRoot, key: `${cas.namespace}:${cas.key}`, signal: options.signal };
+      return withFlight(flight, async () => {
+        if (flightRoot) {
+          const hit = restore();
+          if (hit) return hit;
+        }
+        const buildBundle = options.buildBundle ?? (await import('@helmx/plugin-build')).buildPluginClientBundleDir;
         const modules = [...new Set(buildRefs.map((r) => r.module))];
         const built = await buildBundle({
           pluginId: buildDef.id,
@@ -658,40 +651,27 @@ export async function copyAndPrebuildPluginClients(options = {}) {
           throw new Error(`[plugins] prebuilt dist-client verification failed for ${buildDef.id}: ${postCheck.reason}`);
         }
 
-        const finalHasNpmDeps = Object.keys(buildDef.npmDependencies ?? {}).length > 0;
-        const finalFingerprint = computePluginClientFingerprint({
-          pkgRoot,
-          pluginDirName,
-          pluginId: buildDef.id,
-          refs: buildRefs,
-          sharedInputsHash,
-          includeEntryServerJs: finalHasNpmDeps,
-        });
-        saveDirectoryToCas({
-          casRoot,
-          namespace: 'plugin-client',
-          key: `${pluginDirName}-${finalFingerprint}`,
-          srcDir: outDir,
-          maxEntries: 64,
-        });
-        return { item, built, postCheck, finalFingerprint, finalHasNpmDeps, modules };
-      }),
-    );
+        saveDirectoryToCas({ ...cas, srcDir: outDir, maxEntries: 64 });
+        return { item, postCheck, fromCache: false };
+      });
+    }),
+  );
 
-    for (const { item, built, postCheck, finalFingerprint, finalHasNpmDeps, modules } of builtItems) {
-      const { pluginDirName, buildDef, buildRefs } = item;
-      nextPluginsCache[pluginDirName] = {
-        pluginId: buildDef.id,
-        refs: buildRefs,
-        fingerprint: finalFingerprint,
-        fileSizes: postCheck.fileSizes,
-        hasNpmDeps: finalHasNpmDeps,
-      };
-      prebuiltDirs.add(pluginDirName);
-      rebuilt.push(pluginDirName);
-      totalModules += modules.length;
-      totalBytes += built.totalBytes;
-    }
+  for (const result of results) {
+    if (result.status === 'rejected') throw result.reason;
+    const { item, postCheck, fromCache } = result.value;
+    const { pluginDirName, buildDef, buildRefs, buildFingerprint, buildHasNpmDeps } = item;
+    nextPluginsCache[pluginDirName] = {
+      pluginId: buildDef.id,
+      refs: buildRefs,
+      fingerprint: buildFingerprint,
+      fileSizes: postCheck.fileSizes,
+      hasNpmDeps: buildHasNpmDeps,
+    };
+    prebuiltDirs.add(pluginDirName);
+    (fromCache ? cached : rebuilt).push(pluginDirName);
+    totalModules += Object.keys(postCheck.manifest.modules).length;
+    totalBytes += postCheck.totalBytes;
   }
 
   rebuilt.sort(compareAscii);
