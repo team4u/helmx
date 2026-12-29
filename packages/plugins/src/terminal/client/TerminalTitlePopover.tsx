@@ -95,7 +95,7 @@ export function TerminalTitlePopover({ terminal, presets, nodeNames, onRequestRe
         <span className="term-title-popover-heading-text">{terminal.title}</span>
         {onRequestRename ? (
           <IconButton
-            variant="ghost" size="xs" icon="edit-3" label={t(TERMINAL_COPY.rename)}
+            variant="ghost" size="xs" icon="pencil" label={t(TERMINAL_COPY.rename)}
             data-testid="terminal-title-popover-rename" onClick={onRequestRename}
           />
         ) : null}

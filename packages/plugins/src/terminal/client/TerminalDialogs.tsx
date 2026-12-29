@@ -523,7 +523,8 @@ export function PresetManagerDialog({ open, inline, presets, onClose }: PresetMa
         onConfirm={() => discard === 'dialog' ? onClose() : startEditing(null)} />
       <ConfirmDialog
           open={confirmDeleteId !== null && !stale} onOpenChange={(nextOpen) => !nextOpen && setConfirmDeleteId(null)}
-          title={t(TERMINAL_COPY.delete)} description={confirmDeleteId ?? ''} confirmText={t(TERMINAL_COPY.delete)} cancelText={t(TERMINAL_COPY.cancel)}
+          title={t(TERMINAL_COPY.deletePresetTitle)} description={baseline ? `${baseline.name} (${baseline.id})` : undefined}
+          confirmText={t(TERMINAL_COPY.delete)} cancelText={t(TERMINAL_COPY.cancel)}
           danger pending={deleting} inline={inline} onConfirm={() => void handleConfirmDelete()} onCancel={() => setConfirmDeleteId(null)}
         />
     </>

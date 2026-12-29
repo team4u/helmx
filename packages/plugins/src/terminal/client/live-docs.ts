@@ -501,8 +501,6 @@ export function useTerminalActions({ requestIdPrefix, onDuplicated, onClosed }: 
   const [pendingCloseItem, setPendingCloseItem] = useState<TerminalListItem | null>(null)
   const [closing, setClosing] = useState(false)
   const [renamingItem, setRenamingItem] = useState<TerminalListItem | null>(null)
-  const [renameDraft, setRenameDraft] = useState('')
-  const rename = usePluginAction({ formatError: formatErrorMessage, onSuccess: () => setRenamingItem(null) })
   const [confirmPruneOpen, setConfirmPruneOpen] = useState(false)
   const prune = usePluginAction({ formatError: formatErrorMessage, notifyError: true, onSuccess: () => setConfirmPruneOpen(false) })
 
@@ -536,16 +534,7 @@ export function useTerminalActions({ requestIdPrefix, onDuplicated, onClosed }: 
       if (item.processState === 'exited' && item.exitCode === 0) void executeClose(item)
       else setPendingCloseItem(item)
     },
-    renamingItem, setRenamingItem, renameDraft, setRenameDraft, renaming: rename.pending, renameError: rename.error,
-    startRename(item: TerminalListItem) {
-      setRenamingItem(item)
-      setRenameDraft(item.title)
-      rename.clearError()
-    },
-    confirmRename() {
-      const title = renameDraft.trim()
-      if (renamingItem && title) void rename.run('rename', { id: renamingItem.id, title })
-    },
+    renamingItem, startRename: setRenamingItem, cancelRename: () => setRenamingItem(null),
     confirmPruneOpen, setConfirmPruneOpen, pruningExited: prune.pending,
     confirmPruneExited: (nodeId = 'all') => prune.run('prune_exited', nodeId === 'all' ? {} : { nodeId }),
   }

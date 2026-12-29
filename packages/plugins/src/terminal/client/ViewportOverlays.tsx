@@ -80,8 +80,8 @@ export function TerminalMoreMenu({
             <DropdownMenuItem icon="search" shortcut={<Kbd size="sm" desktopOnly>{searchShortcut}</Kbd>} onSelect={() => controllerRef.current?.openSearch()}>{t(TERMINAL_COPY.search)}</DropdownMenuItem>
             <DropdownMenuItem icon="globe" onSelect={() => controllerRef.current?.openUrlExtractor()}>{t(TERMINAL_COPY.extractLinks)}</DropdownMenuItem>
             <DropdownMenuItem icon="copy" onSelect={() => controllerRef.current?.openSelectMode()}>{t(TERMINAL_COPY.selectText)}</DropdownMenuItem>
-            <DropdownMenuItem icon="edit-3" data-testid="terminal-menu-rename" onSelect={() => void actions.startRename(terminal)}>{t(TERMINAL_COPY.rename)}</DropdownMenuItem>
-            <DropdownMenuItem icon="copy" data-testid="terminal-menu-duplicate" onSelect={() => void actions.duplicate(terminal)}>{t(TERMINAL_COPY.duplicateTerminal)}</DropdownMenuItem>
+            <DropdownMenuItem icon="pencil" data-testid="terminal-menu-rename" onSelect={() => void actions.startRename(terminal)}>{t(TERMINAL_COPY.rename)}</DropdownMenuItem>
+            <DropdownMenuItem icon="copy" data-testid="terminal-menu-duplicate" aria-label={t(TERMINAL_COPY.duplicateTerminal)} onSelect={() => void actions.duplicate(terminal)}>{t(TERMINAL_COPY.duplicate)}</DropdownMenuItem>
             <DropdownMenuItem icon="layers" data-testid="terminal-menu-new-from-terminal" onSelect={() => void onRequestNewFromTerminal(terminal)}>{t(TERMINAL_COPY.newFromTerminal)}</DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem icon="eraser" shortcut={<Kbd size="sm" desktopOnly>{clearShortcut}</Kbd>} data-testid="terminal-menu-clear" onSelect={() => void controllerRef.current?.clearTerminal()}>{t(TERMINAL_COPY.clearTerminal)}</DropdownMenuItem>
@@ -120,7 +120,7 @@ export function TerminalMoreMenu({
             <DropdownMenuItem icon={themeMeta.icon} trailing={t(themeMeta.copy)} data-testid="terminal-menu-theme-mode" onSelect={() => controllerRef.current?.cycleThemeMode()}>{t(TERMINAL_COPY.themeModeLabel)}</DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem icon="rotate-cw" onSelect={() => void actions.restart(terminal)}>{t(TERMINAL_COPY.restart)}</DropdownMenuItem>
-            <DropdownMenuItem icon="trash-2" danger onSelect={() => void actions.requestClose(terminal)}>{t(TERMINAL_COPY.closeTerminal)}</DropdownMenuItem>
+            <DropdownMenuItem icon="trash-2" danger aria-label={t(TERMINAL_COPY.closeTerminal)} onSelect={() => void actions.requestClose(terminal)}>{t(TERMINAL_COPY.close)}</DropdownMenuItem>
           </>
         ) : globalItems}
       </DropdownMenuContent>

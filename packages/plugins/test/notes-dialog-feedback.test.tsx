@@ -146,8 +146,12 @@ test('Vault manage results stay with their window and concurrent vault actions k
   await dom.withMountedRoot(render('manage'), async ({ container, rerender }) => {
     const startActions = async (draft: string) => {
       await dom.actClick(container.querySelectorAll('button[aria-label="Rename"]')[0])
-      await dom.actType(mustQuery<HTMLInputElement>(container, '.notes-vault-rename-row input'), draft)
-      await dom.actClick(button(container, 'Save'))
+      const input = mustQuery<HTMLInputElement>(container, '.notes-vault-rename-row input')
+      await dom.actType(input, draft)
+      await React.act(() => {
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+        button(container, 'Save').click()
+      })
       await dom.actClick(container.querySelectorAll('button[aria-label="Unlink"]')[1])
       await dom.actClick(button(mustQuery(container, '[role="alertdialog"]'), 'Unlink'))
     }
@@ -183,6 +187,29 @@ test('Vault manage results stay with their window and concurrent vault actions k
     assert.equal(host.notices.length, 2)
     assert.equal(mustQuery<HTMLInputElement>(container, '.notes-vault-rename-row input').disabled, false)
     assert.equal(mustQuery<HTMLButtonElement>(container, 'button[aria-label="Unlink"]').disabled, false)
+  })
+})
+
+test('Link submits once with a localized verb and keeps the path after a failed request', async () => {
+  const host = createNotesDialogHost({}, { locale: 'zh-CN' })
+  const link = deferred<NotesVaultInfo>()
+  const paths: string[] = []
+  await dom.withMountedRoot(host.wrap(<VaultManagerDialog mode="link" locale="zh-CN" inline vaults={[]} activeVaultId="default"
+    onClose={noop} onSwitchMode={noop} onSelectVault={noop} onRemoveVault={async () => {}} onRenameVault={async () => assert.fail()}
+    onAddVault={({ path }) => { paths.push(path); return link.promise }} />), async ({ container }) => {
+    const input = mustQuery<HTMLInputElement>(container, 'input[placeholder="/path/to/your/notes"]')
+    const submit = button(container, '关联')
+    assert.ok(submit.disabled)
+    await dom.actType(input, '/work')
+    await React.act(() => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }))
+      submit.click()
+    })
+    assert.deepEqual(paths, ['/work'])
+    assert.ok(submit.disabled && input.disabled)
+    await React.act(async () => link.reject(new Error('link denied')))
+    assert.match(container.textContent ?? '', /link denied/)
+    assert.ok(!submit.disabled && input.value === '/work')
   })
 })
 
@@ -224,6 +251,12 @@ test('Note rename validates the title and locks the localized actions while savi
       onClose={() => { closed++ }} onRenameNote={(path, title) => { calls.push([path, title]); return rename.promise }} />,
     async ({ container }) => {
       const input = mustQuery<HTMLInputElement>(container, 'input')
+      assert.ok(button(container, '保存').disabled)
+      await dom.actType(input, '  Old  ')
+      assert.ok(button(container, '保存').disabled)
+      await dom.actKey(input, 'Enter')
+      await dom.actKey(input, 'Enter', { metaKey: true })
+      assert.equal(closed, 0)
       await dom.actType(input, '  ')
       assert.ok(button(container, '保存').disabled)
       assert.ok(!button(container, '取消').disabled)
@@ -232,7 +265,15 @@ test('Note rename validates the title and locks the localized actions while savi
       assert.equal(input.getAttribute('aria-invalid'), 'true')
       assert.deepEqual(calls, [])
       await dom.actType(input, '  New  ')
-      await dom.actClick(button(container, '保存'))
+      await dom.actClick(button(container, '取消'))
+      await dom.actClick(button(container, '继续编辑'))
+      assert.equal(input.value, '  New  ')
+      await dom.actKey(input, 'Enter', { isComposing: true })
+      assert.deepEqual(calls, [])
+      await React.act(() => {
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+        button(container, '保存').click()
+      })
       assert.deepEqual(calls, [['work/Old.md', 'New']])
       assert.equal(button(container, '保存').getAttribute('aria-busy'), 'true')
       assert.ok(button(container, '取消').disabled)
@@ -241,6 +282,37 @@ test('Note rename validates the title and locks the localized actions while savi
       assert.equal(closed, 1)
     },
   )
+})
+
+test('Folder rename compares normalized paths, preserves the draft across refresh and confirms discard', async () => {
+  let closed = 0
+  const calls: string[][] = []
+  const render = () => <FolderNameDialog inline locale="en" mode={{ kind: 'rename', folderPath: 'work/docs' }}
+    onClose={() => { closed++ }} onCreateFolder={async () => assert.fail('unexpected create')}
+    onRenameFolder={async (path, next) => { calls.push([path, next]); throw new Error('rename denied') }} />
+  await dom.withMountedRoot(render(), async ({ container, rerender }) => {
+    const input = mustQuery<HTMLInputElement>(container, 'input')
+    assert.ok(button(container, 'Save').disabled)
+    await dom.actType(input, ' /work//docs/ ')
+    await dom.actKey(input, 'Enter')
+    assert.ok(button(container, 'Save').disabled)
+    assert.equal(closed, 0)
+    await dom.actType(input, 'work/docs/child')
+    await dom.actClick(button(container, 'Save'))
+    assert.equal(input.getAttribute('aria-invalid'), 'true')
+    assert.deepEqual(calls, [])
+    await dom.actType(input, ' /work//manuals/ ')
+    await rerender(render())
+    await dom.actKey(input, 'Enter', { ctrlKey: true })
+    assert.deepEqual(calls, [['work/docs', 'work/manuals']])
+    assert.match(container.textContent ?? '', /rename denied/)
+    await dom.actKey(input, 'Escape')
+    await dom.actClick(button(container, 'Keep editing'))
+    assert.equal(input.value, ' /work//manuals/ ')
+    await dom.actClick(mustQuery(container, 'button[aria-label="Close"]'))
+    await dom.actClick(button(container, 'Discard changes'))
+    assert.equal(closed, 1)
+  })
 })
 
 test('Creating a folder uses its parent path and only enables Create for a nonblank name', async () => {
@@ -257,6 +329,30 @@ test('Creating a folder uses its parent path and only enables Create for a nonbl
   )
 })
 
+test('Moving to the vault root is a change, but searching or reselecting the current folder is not', async () => {
+  const moves: string[] = []
+  let closed = 0
+  const render = () => <MoveNoteDialog target={{ path: 'work/plan.md', title: 'Plan' }} folders={['work']} locale="en" inline
+    onClose={() => { closed++ }} onCreateFolder={async () => assert.fail('unexpected create')}
+    onMoveNote={async (_, folder) => { moves.push(folder) }} />
+  await dom.withMountedRoot(render(), async ({ container, rerender }) => {
+    const search = mustQuery<HTMLInputElement>(container, 'input')
+    const move = button(container, 'Move')
+    await dom.actType(search, 'work')
+    await dom.actClick(mustQuery(container, '[role="option"]'))
+    assert.ok(move.disabled)
+    await dom.actClick(button(container, 'Cancel'))
+    assert.equal(closed, 1)
+    await dom.actType(search, '')
+    await dom.actClick(button(container, 'Vault root (/)'))
+    await rerender(render())
+    assert.ok(!move.disabled)
+    await dom.actKey(search, 'Enter', { ctrlKey: true })
+    assert.deepEqual(moves, [''])
+    assert.equal(closed, 2)
+  })
+})
+
 test('Move shows the folder kept after a failed move and retries without creating it again', async () => {
   const firstMove = deferred()
   const created: string[] = []
@@ -270,9 +366,26 @@ test('Move shows the folder kept after a failed move and retries without creatin
       onMoveNote={async (path, folder) => { moves.push([path, folder]); if (moves.length === 1) await firstMove.promise }}
     />,
     async ({ container }) => {
+      const move = button(container, 'Move')
+      assert.ok(move.disabled)
       await dom.actClick(button(container, 'New folder'))
-      await dom.actType(mustQuery<HTMLInputElement>(container, 'input[placeholder="e.g. projects/alpha"]'), 'archive')
-      await dom.actClick(button(container, 'Move'))
+      const input = mustQuery<HTMLInputElement>(container, 'input[placeholder="e.g. projects/alpha"]')
+      await dom.actType(input, '/inbox/')
+      await dom.actKey(input, 'Enter')
+      assert.ok(move.disabled)
+      assert.equal(closed, 0)
+      await dom.actType(input, 'archive')
+      await dom.actClick(button(container, 'Cancel'))
+      await dom.actClick(button(container, 'Keep editing'))
+      assert.equal(input.value, 'archive')
+      await dom.actKey(input, 'Enter', { isComposing: true })
+      assert.deepEqual(created, [])
+      await React.act(() => {
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }))
+        move.click()
+      })
+      assert.ok(move.disabled && input.disabled && button(container, 'Cancel').disabled)
+      assert.ok(mustQuery<HTMLButtonElement>(container, '[role="option"]').disabled)
       assert.deepEqual(created, ['archive'])
       assert.doesNotMatch(container.textContent ?? '', /was kept/)
       await React.act(async () => { firstMove.reject(new Error('move denied')) })
@@ -280,6 +393,8 @@ test('Move shows the folder kept after a failed move and retries without creatin
       assert.match(container.querySelector('.callout-warn [role="status"]')?.textContent ?? '', /new folder "archive" was kept/)
       assert.equal(container.querySelector('[role="option"][aria-selected="true"]')?.textContent?.trim(), 'archive')
       assert.equal(closed, 0)
+      await dom.actClick(button(container, 'Cancel'))
+      await dom.actClick(button(container, 'Keep editing'))
       await dom.actClick(button(container, 'Move'))
       assert.deepEqual(created, ['archive'])
       assert.deepEqual(moves, [['inbox/todo.md', 'archive'], ['inbox/todo.md', 'archive']])

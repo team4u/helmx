@@ -54,20 +54,22 @@ function VaultManagerWindow({
   const t = usePluginTranslator()
   const hostNodes = useHostNodes()
   const [linkForm, setLinkForm] = useState<LinkFormState>(INITIAL_LINK_FORM)
-  const [renaming, setRenaming] = useState<{ vault: NotesVaultInfo; draft: string; busy: boolean } | null>(null)
-  const [pendingRenames, setPendingRenames] = useState<string[]>([])
+  const linking = useRef(false)
+  const [renaming, setRenaming] = useState<{ vault: NotesVaultInfo; draft: string } | null>(null)
+  const [pending, setPending] = useState<ReadonlyMap<string, 'rename' | 'unlink'>>(new Map())
   const [discard, setDiscard] = useState<() => void>()
   const [manageFeedback, setManageFeedback] = useState<Record<string, { message: string; tone: 'ok' | 'err' }>>({})
-  const manageWindow = useRef<symbol | null>(null)
+  const manageWindow = useRef<Map<string, 'rename' | 'unlink'> | null>(null)
   const [pendingUnlink, setPendingUnlink] = useState<NotesVaultInfo | null>(null)
-  const [unlinkingBusy, setUnlinkingBusy] = useState(false)
+  const unlinkingBusy = [...pending.values()].includes('unlink')
 
   const renameTarget = renaming && vaults.find(v => v.id === renaming.vault.id)
   const stale = renaming && renameTarget?.label !== renaming.vault.label
-  const renameDirty = renaming && renaming.draft.trim() !== renaming.vault.label
-  const canRename = !!renaming?.draft.trim() && !!renameDirty && !renaming.busy && !stale
-  const busy = unlinkingBusy || pendingRenames.length > 0 || linkForm.submitting
-  const dirty = mode === 'link' ? linkForm.nodeId !== 'local' || linkForm.path || linkForm.label : renameDirty && !renaming?.busy
+  const renameDirty = renaming && renaming.draft.trim() !== renaming.vault.label.trim()
+  const savingName = !!renaming && pending.has(renaming.vault.id)
+  const canRename = !!renaming?.draft.trim() && !!renameDirty && !savingName && !stale && !discard
+  const busy = pending.size > 0 || linkForm.submitting
+  const dirty = mode === 'link' ? linkForm.nodeId !== 'local' || linkForm.path || linkForm.label : renameDirty && !savingName
   const leave = (next: () => void) => dirty ? setDiscard(() => next) : next()
   const requestClose = () => leave(onClose)
   const cancelRename = () => leave(() => setRenaming(null))
@@ -98,17 +100,18 @@ function VaultManagerWindow({
 
   useIsomorphicLayoutEffect(() => {
     if (mode !== 'manage') return
-    manageWindow.current = Symbol()
-    setRenaming((current) => current?.busy ? { ...current, busy: false } : current)
-    setPendingRenames([])
+    manageWindow.current = new Map()
+    setPending(new Map())
     setPendingUnlink(null)
-    setUnlinkingBusy(false)
     return () => { manageWindow.current = null }
   }, [mode])
 
   const beginManageAction = (vault: NotesVaultInfo, operation: 'rename' | 'unlink', label: string) => {
-    const window = manageWindow.current
-    const isCurrent = () => window !== null && manageWindow.current === window
+    const writes = manageWindow.current
+    if (!writes || writes.has(vault.id)) return
+    writes.set(vault.id, operation)
+    setPending(new Map(writes))
+    const isCurrent = () => manageWindow.current === writes
     const key = `${operation}:${vault.id}`
     setManageFeedback((previous) => {
       const next = { ...previous }
@@ -122,6 +125,10 @@ function VaultManagerWindow({
     }
     return {
       isCurrent,
+      finish() {
+        writes.delete(vault.id)
+        if (isCurrent()) setPending(new Map(writes))
+      },
       succeed: (message: string) => report(message, 'ok'),
       fail: (err: unknown) => report(notesVaultActionFailed(label, vault.label, err, locale), 'err'),
     }
@@ -129,7 +136,8 @@ function VaultManagerWindow({
 
   const submitLink = async (): Promise<void> => {
     const trimmedPath = linkForm.path.trim()
-    if (trimmedPath === '' || linkForm.submitting) return
+    if (trimmedPath === '' || linking.current || discard) return
+    linking.current = true
     setLinkForm((prev) => ({ ...prev, submitting: true, error: undefined }))
     try {
       const trimmedLabel = linkForm.label.trim()
@@ -142,49 +150,47 @@ function VaultManagerWindow({
     } catch (err) {
       setLinkForm((prev) => ({ ...prev, error: notesActionFailed(err, locale) }))
     } finally {
+      linking.current = false
       setLinkForm((prev) => ({ ...prev, submitting: false }))
     }
   }
 
   const submitRename = async (vault: NotesVaultInfo): Promise<void> => {
     if (!canRename || !renaming || renaming.vault.id !== vault.id) return
+    const action = beginManageAction(vault, 'rename', t(NOTES_COPY.rename))
+    if (!action) return
     const trimmed = renaming.draft.trim()
-    setPendingRenames(ids => [...ids, vault.id])
-    const submitted = { ...renaming, busy: true }
-    setRenaming(submitted)
-    const action = beginManageAction(vault, 'rename', t(NOTES_COPY.vaultRenameAction))
     try {
       const updated = await onRenameVault(vault.id, trimmed)
       action.succeed(notesVaultRenamedNotice(updated.label, locale))
-      if (action.isCurrent()) setRenaming((current) => current === submitted ? null : current)
+      if (action.isCurrent()) setRenaming((current) => current === renaming ? null : current)
     } catch (err) {
       action.fail(err)
-      if (action.isCurrent()) setRenaming((current) => current === submitted ? { ...submitted, busy: false } : current)
     } finally {
-      if (action.isCurrent()) setPendingRenames(ids => ids.filter(id => id !== vault.id))
+      action.finish()
     }
   }
 
   const confirmUnlink = async (): Promise<void> => {
     const vault = pendingUnlink
     if (vault === null || unlinkingBusy) return
-    setPendingUnlink(null)
-    setUnlinkingBusy(true)
     const action = beginManageAction(vault, 'unlink', t(NOTES_COPY.vaultUnlinkAction))
+    if (!action) return
+    setPendingUnlink(null)
     try {
       await onRemoveVault(vault.id)
       action.succeed(notesVaultUnlinkedNotice(vault.label, locale))
     } catch (err) {
       action.fail(err)
     } finally {
-      if (action.isCurrent()) setUnlinkingBusy(false)
+      action.finish()
     }
   }
 
   if (mode === 'link') {
     return <>
       <ModalDialog size="md"
-        open onClose={requestClose} dirty={!!dirty} closeDisabled={busy} inline={inline} title={t(NOTES_COPY.linkVaultDrawerTitle)} initialFocus="first-field"
+        open onClose={requestClose} dirty={!!dirty} closeDisabled={busy} inline={inline} title={t(NOTES_COPY.linkFolder)} initialFocus="first-field"
         onSubmit={() => void submitLink()}
         footer={
           <EditorActions
@@ -236,7 +242,7 @@ function VaultManagerWindow({
           <>
             <div className="flex-1" />
             <Button variant="secondary" size="sm" disabled={busy} onClick={requestClose}>{t(NOTES_COPY.done)}</Button>
-            <Button variant="primary" size="sm" icon="plus" disabled={busy} onClick={() => leave(() => onSwitchMode('link'))}>{t(NOTES_COPY.manageVaultsAddButton)}</Button>
+            <Button variant="primary" size="sm" icon="plus" disabled={busy} onClick={() => leave(() => onSwitchMode('link'))}>{t(NOTES_COPY.linkFolder)}</Button>
           </>
         }
       >
@@ -244,7 +250,7 @@ function VaultManagerWindow({
           {Object.entries(manageFeedback).map(([key, { message, tone }]) => (
             <Callout key={key} tone={tone}><div className="break-word" role={tone === 'err' ? 'alert' : 'status'}>{message}</div></Callout>
           ))}
-          {stale && !renaming?.busy && <Callout tone="warn"><span role="alert">{t(NOTES_COPY.vaultRenameConflict)}</span></Callout>}
+          {stale && !savingName && <Callout tone="warn"><span role="alert">{t(NOTES_COPY.vaultRenameConflict)}</span></Callout>}
           <List>
             {(renaming && !renameTarget ? [...vaults, renaming.vault] : vaults).map((vault) => {
               const displayLabel = vault.isDefault ? t(NOTES_COPY.defaultVaultLabel) : vault.label
@@ -263,7 +269,7 @@ function VaultManagerWindow({
                               size="sm" value={renaming.draft}
                               onChange={(ev) => setRenaming((prev) => (prev !== null ? { ...prev, draft: ev.target.value } : null))}
                               placeholder={t(NOTES_COPY.vaultRenamePlaceholder)} aria-label={t(NOTES_COPY.vaultRenamePlaceholder)}
-                              disabled={renaming.busy} maxLength={80}
+                              disabled={savingName} maxLength={80}
                               onKeyDown={(ev) => {
                                 if (isImeComposingEvent(ev)) return
                                 if (ev.key === 'Enter' && !ev.ctrlKey && !ev.metaKey) { ev.preventDefault(); void submitRename(vault) }
@@ -273,7 +279,7 @@ function VaultManagerWindow({
                         }
                         onCancel={cancelRename} cancelLabel={t(NOTES_COPY.cancel)}
                         onSave={() => void submitRename(vault)} saveLabel={t(NOTES_COPY.save)}
-                        saveDisabled={!canRename} saving={renaming.busy}
+                        saveDisabled={!canRename} saving={savingName}
                       />
                     ) : (
                       <span className="notes-vault-row-title flex-wrap">
@@ -302,11 +308,11 @@ function VaultManagerWindow({
                         {!vault.isDefault ? (
                           <>
                             <IconButton
-                              variant="ghost" size="xs" icon="pencil" label={t(NOTES_COPY.vaultRenameAction)}
-                              disabled={unlinkingBusy || pendingRenames.includes(vault.id)}
-                              onClick={() => leave(() => setRenaming({ vault, draft: vault.label, busy: false }))}
+                              variant="ghost" size="xs" icon="pencil" label={t(NOTES_COPY.rename)}
+                              disabled={unlinkingBusy || pending.has(vault.id)}
+                              onClick={() => leave(() => setRenaming({ vault, draft: vault.label }))}
                             />
-                            <IconButton variant="ghost" size="xs" icon="trash-2" label={t(NOTES_COPY.vaultUnlinkAction)} disabled={unlinkingBusy || pendingRenames.includes(vault.id)} onClick={() => setPendingUnlink(vault)} />
+                            <IconButton variant="ghost" size="xs" icon="trash-2" label={t(NOTES_COPY.vaultUnlinkAction)} disabled={unlinkingBusy || pending.has(vault.id)} onClick={() => setPendingUnlink(vault)} />
                           </>
                         ) : null}
                       </div>
@@ -324,7 +330,7 @@ function VaultManagerWindow({
         onOpenChange={(open) => { if (!open && !unlinkingBusy) setPendingUnlink(null) }}
         title={t(NOTES_COPY.vaultUnlinkConfirmTitle)}
         description={pendingUnlink !== null ? notesVaultUnlinkConfirmBody(pendingUnlink.label, pendingUnlink.path, locale) : ''}
-        confirmText={t(NOTES_COPY.vaultUnlinkConfirmButton)} cancelText={t(NOTES_COPY.cancel)} danger
+        confirmText={t(NOTES_COPY.vaultUnlinkAction)} cancelText={t(NOTES_COPY.cancel)} danger
         pending={unlinkingBusy} inline={inline}
         onConfirm={() => void confirmUnlink()} onCancel={() => setPendingUnlink(null)}
       />

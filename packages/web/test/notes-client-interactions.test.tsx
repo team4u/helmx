@@ -705,7 +705,8 @@ describe('notes-client-interactions', () => {
       assert.equal(getParams()['path'], 'guides/overview.md')
 
       await openDropdownMenu(sidebarSlot!.querySelector<HTMLButtonElement>('button[aria-label="Folder actions for reading"]')!)
-      await clickMenuItemByText(stageHost, 'Delete folder'); await settle()
+      await clickMenuItemByText(stageHost, 'Delete'); await settle()
+      assert.ok(stageHost.querySelector('[role="alertdialog"]')?.textContent?.includes('Delete folder?'))
       assert.ok((stageHost.textContent ?? '').includes('2 non-note file(s)'))
       await actClick(buttonByText(stageHost, 'Delete'))
       assert.deepEqual(harness.calls('delete_folder').map((a) => a.input), [{ path: 'reading' }, { path: 'reading', recursive: true }])

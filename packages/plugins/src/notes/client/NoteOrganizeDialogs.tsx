@@ -2,9 +2,10 @@
  * Compact `<ModalDialog size="sm">` and `<ConfirmDialog danger>` organization dialogs
  * for `builtin:notes`. Fast Refresh compliant: exports only React components and TS types.
  */
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import {
-  Button, Callout, Checkbox, ConfirmDialog, EditorActions, Field, HelmxIcon, Input, ModalDialog, SearchBox, Stack, resolveLocalizedText, useIsomorphicLayoutEffect,
+  Button, Callout, Checkbox, ConfirmDialog, EditorActions, Field, HelmxIcon, Input, ModalDialog, SearchBox, Stack,
+  isImeComposingEvent, resolveLocalizedText, useIsomorphicLayoutEffect,
 } from '@helmx/ui'
 import type { HelmxLocale, LocalizedText } from '@helmx/protocol/browser'
 import { NOTES_COPY, NOTES_EDITOR_COPY, TITLE_ERR_COPY, notesActionFailed, notesConfirmDeleteFolderBody, notesFolderKeptAfterMoveFailed } from './copy.ts'
@@ -25,18 +26,18 @@ interface OrganizeDialogProps {
 }
 
 export interface FolderNameDialogProps extends OrganizeDialogProps {
-  mode: FolderDialogMode | null
+  mode: FolderDialogMode
   onCreateFolder: (folderPath: string) => Promise<unknown>
   onRenameFolder: (oldPath: string, newPath: string) => Promise<unknown>
 }
 
 export interface RenameNoteDialogProps extends OrganizeDialogProps {
-  target: { path: string; title: string } | null
+  target: { path: string; title: string }
   onRenameNote: (path: string, title: string) => Promise<unknown>
 }
 
 export interface MoveNoteDialogProps extends OrganizeDialogProps {
-  target: { path: string; title: string } | null
+  target: { path: string; title: string }
   folders: readonly string[]
   onCreateFolder: (folderPath: string) => Promise<CreateFolderResult>
   onMoveNote: (path: string, destFolder: string) => Promise<unknown>
@@ -63,126 +64,125 @@ const FOLDER_ERR_COPY: Record<ClientFolderValidationError, (typeof NOTES_COPY)[k
   too_long: NOTES_COPY.folderTooLongError,
 }
 
+function useOrganizeForm({ locale, inline, onClose }: OrganizeDialogProps, dirty: boolean, saveLabel: LocalizedText, save: (() => Promise<void>) | null) {
+  const t = (entry: LocalizedText) => resolveLocalizedText(entry, locale)
+  const [discard, setDiscard] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const inFlight = useRef(false)
+  const canSubmit = dirty && !!save && !discard && !submitting
+  const requestClose = () => {
+    if (inFlight.current) return
+    if (dirty) setDiscard(true)
+    else onClose()
+  }
+  const submit = async () => {
+    if (!canSubmit || inFlight.current) return
+    inFlight.current = true
+    setSubmitting(true)
+    try { await save() } finally {
+      inFlight.current = false
+      setSubmitting(false)
+    }
+  }
+  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== 'Enter' || event.ctrlKey || event.metaKey || isImeComposingEvent(event)) return
+    event.preventDefault()
+    void submit()
+  }
+  return {
+    submitting, onKeyDown,
+    modalProps: {
+      inline, dirty, closeDisabled: submitting, onClose: requestClose, onSubmit: submit,
+      footer: <EditorActions onCancel={requestClose} cancelLabel={t(NOTES_COPY.cancel)} onSave={submit}
+        saveLabel={t(saveLabel)} saveDisabled={!canSubmit} saving={submitting} />,
+    },
+    discardDialog: <ConfirmDialog open={discard} onOpenChange={setDiscard} inline={inline} danger
+      title={t(NOTES_COPY.discardChangesTitle)} confirmText={t(NOTES_COPY.discardChangesConfirm)}
+      cancelText={t(NOTES_COPY.keepEditing)} onConfirm={onClose} />,
+  }
+}
+
 export function FolderNameDialog(props: FolderNameDialogProps): ReactNode {
-  return <NameDialog {...props} />
+  const { mode } = props
+  const key = mode.kind === 'create' ? `create:${mode.parentFolder}` : `rename:${mode.folderPath}`
+  return <NameDialog key={key} {...props} />
 }
 
 export function RenameNoteDialog(props: RenameNoteDialogProps): ReactNode {
-  return <NameDialog {...props} />
+  return <NameDialog key={props.target.path} {...props} />
 }
 
 function NameDialog(props: FolderNameDialogProps | RenameNoteDialogProps) {
-  const { locale, inline, onClose } = props
-  const note = 'target' in props
-  const target = note ? props.target : props.mode
-  const parent = !note && props.mode?.kind === 'create' ? props.mode.parentFolder : ''
-  const prefix = parent ? `${parent}/` : undefined
-  const [draft, setDraft] = useState('')
-  const [error, setError] = useState<string>()
-  const [submitting, setSubmitting] = useState(false)
-  const inputRef = useRef<HTMLInputElement>(null)
+  const { locale, onClose } = props
   const t = (entry: LocalizedText) => resolveLocalizedText(entry, locale)
-
-  useEffect(() => {
-    if (!target) return
-    setDraft('title' in target ? target.title : target.kind === 'rename' ? target.folderPath : '')
-    setError(undefined)
-    setSubmitting(false)
-    const timer = setTimeout(() => {
-      inputRef.current?.focus()
-      if (note) inputRef.current?.select()
-    }, 0)
-    return () => clearTimeout(timer)
-  }, [target, note])
-
-  const submit = async () => {
-    if (submitting) return
-    let save: () => Promise<unknown>
-    if (note) {
-      const target = props.target
-      if (!target) return
-      const title = draft.replace(/[\r\n]+/g, ' ').trim()
-      const validation = validateClientNoteTitle(title)
-      if (validation) return setError(t(TITLE_ERR_COPY[validation]))
-      if (title === target.title) return onClose()
-      save = () => props.onRenameNote(target.path, title)
-    } else {
-      const target = props.mode
-      if (!target) return
-      const cleaned = normalizeFolderParam(draft)
-      const path = prefix && cleaned ? prefix + cleaned : cleaned
-      const validation = validateClientFolderPath(path)
-      if (validation) return setError(t(FOLDER_ERR_COPY[validation]))
-      if (target.kind === 'rename') {
-        if (path === target.folderPath) return onClose()
-        if (path.startsWith(`${target.folderPath}/`)) return setError(t(NOTES_COPY.folderDescendantCycleError))
-        save = () => props.onRenameFolder(target.folderPath, path)
-      } else save = () => props.onCreateFolder(path)
-    }
-    setSubmitting(true)
+  const note = 'target' in props
+  const mode = note ? undefined : props.mode
+  const creating = mode?.kind === 'create'
+  const prefix = creating && mode.parentFolder ? `${mode.parentFolder}/` : undefined
+  const initial = note ? props.target.title : mode?.kind === 'rename' ? mode.folderPath : ''
+  const [draft, setDraft] = useState(initial)
+  const [error, setError] = useState<string>()
+  const normalize = (value: string) => note ? value.replace(/[\r\n]+/g, ' ').trim() : normalizeFolderParam(value)
+  const value = normalize(draft)
+  const dirty = value !== normalize(initial)
+  const save = async () => {
     setError(undefined)
     try {
-      await save()
+      if (note) {
+        const validation = validateClientNoteTitle(value)
+        if (validation) return setError(t(TITLE_ERR_COPY[validation]))
+        await props.onRenameNote(props.target.path, value)
+      } else {
+        const path = prefix ? prefix + value : value
+        const validation = validateClientFolderPath(path)
+        if (validation) return setError(t(FOLDER_ERR_COPY[validation]))
+        if (mode?.kind === 'rename') {
+          if (path.startsWith(`${mode.folderPath}/`)) return setError(t(NOTES_COPY.folderDescendantCycleError))
+          await props.onRenameFolder(mode.folderPath, path)
+        } else await props.onCreateFolder(path)
+      }
       onClose()
     } catch (err) {
       const duplicate = note ? NOTES_EDITOR_COPY.titleAlreadyExistsError : NOTES_COPY.folderAlreadyExistsError
       setError(isAlreadyExistsError(err) ? t(duplicate) : notesActionFailed(err, locale))
-    } finally {
-      setSubmitting(false)
     }
   }
-
+  const form = useOrganizeForm(props, dirty, creating ? NOTES_COPY.create : NOTES_COPY.save, value ? save : null)
   const label = note ? NOTES_EDITOR_COPY.titleLabel : prefix ? NOTES_COPY.folderNameLabel : NOTES_COPY.folderPathLabel
   const placeholder = note ? NOTES_EDITOR_COPY.titlePlaceholder : prefix ? NOTES_COPY.folderNamePlaceholder : NOTES_COPY.folderPathPlaceholder
   return (
-    <ModalDialog
-      open={target !== null} onClose={onClose} closeDisabled={submitting} size="sm" inline={inline} icon={note ? 'edit-3' : 'folder'}
-      title={t(note ? NOTES_COPY.renameNoteTitle : props.mode?.kind === 'rename' ? NOTES_COPY.renameFolderTitle : NOTES_COPY.createFolderTitle)}
-      description={note ? props.target?.path : undefined}
-      footer={
-        <EditorActions
-          onCancel={onClose} cancelLabel={t(NOTES_COPY.cancel)}
-          onSave={() => void submit()} saveLabel={t(note || props.mode?.kind === 'rename' ? NOTES_COPY.confirmRename : NOTES_COPY.create)}
-          saveDisabled={draft.trim() === ''} saving={submitting}
-        />
-      }
+    <ModalDialog open size="sm" initialFocus="first-field" {...form.modalProps}
+      title={t(note ? NOTES_COPY.renameNoteTitle : creating ? NOTES_COPY.createFolderTitle : NOTES_COPY.renameFolderTitle)}
+      description={note ? props.target.path : undefined}
     >
-      <form onSubmit={(ev) => { ev.preventDefault(); void submit() }}>
-        <Field label={t(label)} error={error} required>
-          <Input
-            ref={inputRef} size="md" mono={!note} prefix={prefix} value={draft} disabled={submitting} placeholder={t(placeholder)}
-            onChange={(ev) => { setDraft(ev.target.value); if (error !== undefined) setError(undefined) }}
-          />
-        </Field>
-      </form>
+      <Field label={t(label)} error={error && <span role="alert">{error}</span>} required>
+        <Input
+          size="md" mono={!note} prefix={prefix} value={draft} disabled={form.submitting} placeholder={t(placeholder)}
+          onFocus={note && !dirty ? event => event.currentTarget.select() : undefined} onKeyDown={form.onKeyDown}
+          onChange={(ev) => { setDraft(ev.target.value); setError(undefined) }}
+        />
+      </Field>
+      {form.discardDialog}
     </ModalDialog>
   )
 }
 
-export function MoveNoteDialog({
-  target, folders, locale, inline, onClose, onCreateFolder, onMoveNote, onDetachedFailure,
-}: MoveNoteDialogProps): ReactNode {
-  const currentFolder = target !== null ? getParentFolder(target.path) : ''
+export function MoveNoteDialog(props: MoveNoteDialogProps): ReactNode {
+  const { target, folders, locale, onClose, onCreateFolder, onMoveNote, onDetachedFailure } = props
+  const currentFolder = getParentFolder(target.path)
   const [search, setSearch] = useState('')
-  const [selectedFolder, setSelectedFolder] = useState('')
+  const [selectedFolder, setSelectedFolder] = useState(currentFolder)
   const [creatingFolder, setCreatingFolder] = useState(false)
   const [newFolderDraft, setNewFolderDraft] = useState('')
   const [keptFolders, setKeptFolders] = useState<string[]>([])
-  const [error, setError] = useState<string | undefined>(undefined)
-  const [submitting, setSubmitting] = useState(false)
-
-  const currentTarget = useRef<typeof target>(null)
+  const [error, setError] = useState<string>()
+  const attached = useRef(false)
   useIsomorphicLayoutEffect(() => {
-    currentTarget.current = target
-    return () => { currentTarget.current = null }
-  }, [target])
-  useEffect(() => {
-    if (target === null) return
-    setSearch(''); setSelectedFolder(getParentFolder(target.path))
-    setCreatingFolder(false); setNewFolderDraft(''); setKeptFolders([]); setError(undefined); setSubmitting(false)
-  }, [target])
+    attached.current = true
+    return () => { attached.current = false }
+  }, [])
 
-  const t = (entry: (typeof NOTES_COPY)[keyof typeof NOTES_COPY]): string => resolveLocalizedText(entry, locale)
+  const t = (entry: LocalizedText) => resolveLocalizedText(entry, locale)
   const sortedFolders = useMemo(() => [...new Set([...folders, ...keptFolders].filter((f) => f !== ''))].sort((a, b) => a.localeCompare(b)), [folders, keptFolders])
   const normalizedQuery = search.trim().toLowerCase()
   const filteredFolders = useMemo(
@@ -191,17 +191,14 @@ export function MoveNoteDialog({
   )
   const showRootOption = normalizedQuery === '' || t(NOTES_COPY.vaultRootFolder).toLowerCase().includes(normalizedQuery)
 
-  const handleConfirmMove = async (): Promise<void> => {
-    if (target === null || submitting) return
-    let destFolder = selectedFolder
+  const destination = creatingFolder ? normalizeFolderParam(newFolderDraft) : selectedFolder
+  const dirty = destination !== currentFolder && (!creatingFolder || destination !== '')
+  const move = async () => {
+    let destFolder = destination
     if (creatingFolder) {
-      const cleaned = normalizeFolderParam(newFolderDraft)
-      const validation = validateClientFolderPath(cleaned)
-      if (validation !== null) { setError(t(FOLDER_ERR_COPY[validation])); return }
-      destFolder = cleaned
+      const validation = validateClientFolderPath(destFolder)
+      if (validation !== null) return setError(t(FOLDER_ERR_COPY[validation]))
     }
-    if (destFolder === currentFolder) { onClose(); return }
-    setSubmitting(true)
     setError(undefined)
     let createdFolder: string | undefined
     try {
@@ -218,7 +215,7 @@ export function MoveNoteDialog({
       const message = isAlreadyExistsError(err)
         ? resolveLocalizedText(NOTES_EDITOR_COPY.titleAlreadyExistsError, locale)
         : notesActionFailed(err, locale)
-      if (currentTarget.current !== target) {
+      if (!attached.current) {
         onDetachedFailure?.(message, createdFolder)
         return
       }
@@ -229,16 +226,15 @@ export function MoveNoteDialog({
         setCreatingFolder(false)
       }
       setError(message)
-    } finally {
-      if (currentTarget.current === target) setSubmitting(false)
     }
   }
+  const form = useOrganizeForm(props, dirty, NOTES_COPY.move, move)
 
   const renderFolderOption = (folderPath: string, label: string, mono: boolean): ReactNode => {
     const isSelected = !creatingFolder && selectedFolder === folderPath
     return (
       <button
-        key={folderPath || '__root__'} type="button" role="option" aria-selected={isSelected}
+        key={folderPath || '__root__'} type="button" role="option" aria-selected={isSelected} disabled={form.submitting}
         className={`notes-move-folder-option flex-row min-w-0${isSelected ? ' is-selected' : ''}`}
         onClick={() => { setCreatingFolder(false); setSelectedFolder(folderPath); setError(undefined) }}
       >
@@ -250,28 +246,15 @@ export function MoveNoteDialog({
   }
 
   return (
-    <ModalDialog
-      open={target !== null} onClose={onClose} closeDisabled={submitting} size="sm" inline={inline} icon="folder"
-      title={t(NOTES_COPY.moveNoteTitle)} description={target?.title}
-      footer={
-        <>
-          <Button variant="ghost" size="sm" disabled={submitting} onClick={onClose}>{t(NOTES_COPY.cancel)}</Button>
-          <Button
-            variant="primary" size="sm" pending={submitting}
-            disabled={submitting || (creatingFolder ? newFolderDraft.trim() === '' : selectedFolder === currentFolder)}
-            onClick={() => void handleConfirmMove()}
-          >
-            {t(NOTES_COPY.move)}
-          </Button>
-        </>
-      }
+    <ModalDialog open size="sm" initialFocus="first-field" {...form.modalProps}
+      title={t(NOTES_COPY.moveNoteTitle)} description={target.title}
     >
       <Stack gap="sm">
         {keptFolders.map((folder) => (
           <Callout key={folder} tone="warn"><span role="status">{notesFolderKeptAfterMoveFailed(folder, locale)}</span></Callout>
         ))}
         <SearchBox
-          surface="subtle" size="sm" value={search} onChange={setSearch}
+          surface="subtle" size="sm" value={search} onChange={setSearch} disabled={form.submitting}
           placeholder={t(NOTES_COPY.searchFoldersPlaceholder)} ariaLabel={t(NOTES_COPY.searchFoldersPlaceholder)}
         />
         <div className="notes-move-folder-list flex-col" role="listbox" aria-label={t(NOTES_COPY.folderPathLabel)}>
@@ -282,17 +265,16 @@ export function MoveNoteDialog({
           ) : null}
         </div>
         {creatingFolder ? (
-          <Field label={t(NOTES_COPY.newFolder)} error={error}>
+          <Field label={t(NOTES_COPY.newFolder)} error={error && <span role="alert">{error}</span>} required>
             <Input
-              size="sm" mono value={newFolderDraft} disabled={submitting} placeholder={t(NOTES_COPY.folderPathPlaceholder)}
-              onChange={(ev) => { setNewFolderDraft(ev.target.value); if (error !== undefined) setError(undefined) }}
-              onKeyDown={(ev) => { if (ev.key === 'Enter') { ev.preventDefault(); void handleConfirmMove() } }}
+              size="sm" mono value={newFolderDraft} disabled={form.submitting} placeholder={t(NOTES_COPY.folderPathPlaceholder)}
+              onChange={(ev) => { setNewFolderDraft(ev.target.value); setError(undefined) }} onKeyDown={form.onKeyDown}
             />
           </Field>
         ) : (
           <>
             <Button
-              variant="inline" size="sm" icon="plus"
+              variant="inline" size="sm" icon="plus" disabled={form.submitting}
               onClick={() => { setCreatingFolder(true); setNewFolderDraft(search.trim()); setError(undefined) }}
             >
               {t(NOTES_COPY.newFolder)}
@@ -301,6 +283,7 @@ export function MoveNoteDialog({
           </>
         )}
       </Stack>
+      {form.discardDialog}
     </ModalDialog>
   )
 }
