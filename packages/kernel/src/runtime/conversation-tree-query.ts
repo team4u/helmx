@@ -334,7 +334,7 @@ function projectSelection(hit: Hit, index: ConversationTreeIndex, query: Query, 
 }
 
 function projectRow(hit: Hit, index: ConversationTreeIndex, read: ReadConversation, query: Query, redact: Redact): ConversationTreeRow {
-  const { rootId, rowId, bucket, tracking, childBackgroundActive } = hit
+  const { rootId, rowId, tracking, childBackgroundActive } = hit
   const detail = index.details.get(rootId), activity = detail?.activity
   const { hasError = false, hasWaiting = false, targetConversationId = rootId, activeSourceId } = activity ?? {}
   const requireRow = (id: number) => required(read(id))
