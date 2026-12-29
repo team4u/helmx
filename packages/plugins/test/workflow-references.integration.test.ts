@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
-import { HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, type PluginContextResolver } from '@helmx/protocol'
+import { HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, HelmxError, type PluginContextResolver } from '@helmx/protocol'
 import { test, vi, type TestContext } from 'vitest'
 import { createWorkflowPlugin } from '../src/workflow.js'
 import type { WorkflowRunSummary } from '../src/contracts.js'
@@ -385,7 +385,10 @@ test('跨项目分享工作流后，重载协作并追加原引用仍须审批�
     sourceConversationId: source, text: 'Review the workflow', references: [alpha],
   }, {}, { surface: 'http', authKind: 'user' }) as MessageReceipt
   await conversations.waitForIdle(worker)
-  await plugins.disable('builtin:collaboration')
+  await waitFor(async () => {
+    try { await plugins.disable('builtin:collaboration'); return true }
+    catch (error) { if (error instanceof HelmxError && error.code === 'plugin_has_live_tasks') return false; throw error }
+  })
   await plugins.enable('builtin:collaboration')
   kernel.refreshPluginTools()
   const page = await plugins.invokeAction('builtin:collaboration', 'messages', { conversationId: worker, messageId }) as MessagePage

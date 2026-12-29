@@ -100,7 +100,10 @@ test('跨项目消息可从两端和全局查看，个人助手可直接查指�
     assert.equal(item.waiting, true)
   }
   assert.deepEqual((await read({})).items, [])
-  const scoped = (input: object) => plugins.invokeAction(collaboration, 'messages', input, { conversationId: a.conversationId }, { surface: 'run_action' })
+  const fromAgent = await plugins.invokeAction(collaboration, 'messages', { range: 'global' }, { conversationId: a.conversationId }, { surface: 'run_action' }) as MessagePage
+  assert.equal(fromAgent.items[0]?.messageId, messageId)
+  const scoped = (input: object) => plugins.invokeAction(collaboration, 'messages', input, { conversationId: a.conversationId },
+    { surface: 'http', authKind: 'process', callerPrincipal: 'plugin:test:restricted' })
   await assertRejectsCode(() => scoped({ range: 'global' }), 'forbidden', 403)
   await assertRejectsCode(() => scoped({ scope: b.scope }), 'forbidden', 403)
   await assertRejectsCode(() => call('stop_waiting', { messageId }), 'conversation_scope_violation', 403)

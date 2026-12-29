@@ -60,12 +60,13 @@ function fixture(items: ConversationRelation[], options: {
     getConversationPendingAsks: (id: number) => asks.get(id) ?? [], subscribeConversationPendingAsks: asks.subscribe,
   })
   const calls: string[] = []
-  const ctx = createProxyMock<Context>({ pluginId, locale: 'en', conversationId: 1, callAction: async (id: string, input: unknown) => {
+  const opened: unknown[] = []
+  const ctx = createProxyMock<Context>({ pluginId, locale: 'en', conversationId: 1, openArtifact: (...args: Parameters<Context['openArtifact']>) => { opened.push(args) }, callAction: async (id: string, input: unknown) => {
     calls.push(id)
     if (id === 'artifacts') return { items: [], total: 0 }
     if (id === 'topics') return { topics: options.topics ?? [] }
     if (id === 'relations') return { items }
-    if (id === 'messages') return { items: [request('Review this change')], total: 1, unavailable: [] }
+    if (id === 'messages') return { items: [{ ...request('Review this change'), attachments: ['recipient-file'] }], total: 1, unavailable: [] }
     if (id === 'handoff_candidates' && options.ownerCandidates) return options.ownerCandidates(input as CandidateQuery)
     assert.fail(`Unexpected action ${id}`)
   } })
@@ -97,7 +98,7 @@ function fixture(items: ConversationRelation[], options: {
     assert.ok(result, `Missing ${name} in ${outlet.textContent}`)
     return result
   }
-  return { view, wrap, row, outlet, actions, cardActions, calls, docs, asks, facts, relations: () => relations, header: () => ({ related, completions }),
+  return { view, wrap, row, outlet, actions, cardActions, calls, opened, docs, asks, facts, relations: () => relations, header: () => ({ related, completions }),
     publish: (summaries: ConversationSummary[]) => React.act(async () => { conversations.set(summaries) }),
     update: (peer: ConversationSummary) => React.act(async () => { conversations.set(rows => rows.map(row => row.id === peer.id ? peer : row)) }) }
 }
@@ -226,5 +227,7 @@ test('history opens the exact message on demand with independent reply and hando
     assert.ok(buttonByText(host, 'Hand off'))
     assert.ok(buttonByText(host, 'Source #1'))
     assert.ok(buttonByText(host, 'Recipient #2'))
+    await dom.actClick(buttonByText(host, 'recipient-file'))
+    assert.deepEqual(h.opened, [['recipient-file', { conversationId: 2, mode: 'modal' }]])
   })
 })

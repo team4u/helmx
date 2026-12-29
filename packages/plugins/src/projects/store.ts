@@ -172,13 +172,13 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
   }
 
   // Take one synchronous snapshot while holding the write queue. Do not yield before the membership write.
-  function assertMovable(roots: number[]): void {
+  function assertMovable(roots: number[], bindingMessageId?: string): void {
     if (!roots.length) return
     const { ids } = collectTrees(ctx, roots)
     const work = collaboration(ctx)
     for (const id of ids) {
       const c = ctx.host.getConversation(id)
-      if (ctx.host.isConversationBusy(id) || c.status === 'working' || c.status === 'blocked' || c.pendingAskCount > 0 || c.contextUsage?.compacting || work?.pending(id)) busy(id)
+      if (ctx.host.isConversationBusy(id) || c.status === 'working' || c.status === 'blocked' || c.pendingAskCount > 0 || c.contextUsage?.compacting || work?.pending(id, bindingMessageId)) busy(id)
     }
     if (deps.busy(ids)) busy(roots[0]!)
   }
@@ -187,15 +187,15 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
     if (project.archivedAt !== undefined) throw new HelmxError('project_archived', `Restore project '${project.name}' before attaching conversations`, 409)
   }
 
-  async function changeMembership(id: number, next?: ProjectMembership) {
-    assertMovable([id])
+  async function changeMembership(id: number, next?: ProjectMembership, bindingMessageId?: string) {
+    assertMovable([id], bindingMessageId)
     if (membership(id)) departed.set(id, true)
     if (next) memberships.set(id, next)
     else memberships.delete(id)
     await flushMemberships()
   }
 
-  async function join(projectId: string, id: number, fromProjectId?: string): Promise<ProjectMembership> {
+  async function join(projectId: string, id: number, fromProjectId?: string, bindingMessageId?: string): Promise<ProjectMembership> {
     assertJoinable(requireProject(projectId))
     topLevel(id)
     const previous = membership(id)
@@ -205,7 +205,7 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
     }
     if (previous) requireProject(previous.projectId)
     const record = { projectId, joinedAt: Date.now() }
-    await changeMembership(id, record)
+    await changeMembership(id, record, bindingMessageId)
     return record
   }
 
@@ -252,11 +252,11 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
     get: id => scope(get(id)), resolve: id => scope(resolve(id)),
     // A dispatch owns the write queue through admission. Calling the public attach action here would deadlock.
     exclusive,
-    async attach(projectId, id) {
+    async attach(projectId, id, bindingMessageId) {
       if (!membership(id) && departed.get(id)) {
         throw new HelmxError('dispatch_scope_changed', `Conversation #${id} left a project. Review its membership before dispatching.`, 409)
       }
-      await join(projectId, id)
+      await join(projectId, id, undefined, bindingMessageId)
     },
   })
   ctx.provide(PROJECT_CONTEXT_CAPABILITY_ID, capability)

@@ -112,7 +112,7 @@ export function createSender(ctx: HelmxPluginContext, store: MessageStore, direc
     if (row.creation?.bindingPending) {
       if (!destination || !provider) throw scopeChanged()
       assertFreshPeer(target)
-      if (!provider.impl.resolve(peer)) await provider.impl.attach(destination.id, peer)
+      if (!provider.impl.resolve(peer)) await provider.impl.attach(destination.id, peer, row.messageId)
       checkDestination(peer)
       delete row.creation.bindingPending
       await store.save(row)
@@ -201,7 +201,8 @@ export function createSender(ctx: HelmxPluginContext, store: MessageStore, direc
     }
     const target = request ? (reply ? request.replyConversationId : request.targetConversationId) : params.targetConversationId
     if (params.targetConversationId && target !== params.targetConversationId) throw forbidden()
-    const input = { ...params, ...(target && { targetConversationId: target }) }
+    const input = { ...(!reply && request?.targetScope && { targetScope: request.targetScope }), ...params,
+      ...(target && { targetConversationId: target }) }
     validate(input, context)
     const provider = scopeProvider(ctx)
     const origin = provider?.impl.resolve(id)

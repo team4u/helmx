@@ -26,7 +26,7 @@ export function MessageDetails({ item, close, refresh, actor }: { item: Message;
       {item.worktreeId && item.worktreeBoundAt && <PluginSlot name="builtin:collaboration/result-changes" conversationId={to} inline slotProps={{
         worktreeId: item.worktreeId, targetConversationId: to, reportedAt: item.worktreeBoundAt, jump: (target: string) => { close(); jump(target) },
       }} />}
-      {item.attachments?.map(id => <Button key={id} size="sm" variant="inline" icon="file" onClick={() => { close(); ctx.openArtifact(id, { conversationId: from, mode: 'modal' }) }}>{id}</Button>)}
+      {item.attachments?.map(id => <Button key={id} size="sm" variant="inline" icon="file" onClick={() => { close(); ctx.openArtifact(id, { conversationId: to, mode: 'modal' }) }}>{id}</Button>)}
     </Stack>
     {item.evidence?.map(({ conversationId, entryId, artifactId, runId }, i) => <Stack key={i} direction="horizontal" wrap gap="xs">
       {entryId && <Button size="sm" variant="inline" onClick={() => { close(); preview(conversationId, entryId) }}>{t('Evidence', '证据')} #{conversationId} · {entryId}</Button>}

@@ -32,7 +32,7 @@ export const cid = s.integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })
 export type ConversationReport = { kind: 'result' | 'blocked'; summary: string; createdAt: number; entryId?: number }
 export interface Collaboration {
   needsAttention(id: number, scope?: DraftScope, executions?: readonly ConversationExecution[]): boolean
-  pending(id: number): boolean
+  pending(id: number, bindingMessageId?: string): boolean
   latest(id: number, scope?: DraftScope): ConversationReport | undefined
 }
 
@@ -50,7 +50,7 @@ export interface ScopeProvider {
   resolve(conversationId: number): CollaborationScope | undefined
   get(id: string): CollaborationScope | undefined
   /** Bind a newly created peer under exclusive(), without reclaiming a detached conversation. */
-  attach(id: string, conversationId: number): Promise<void>
+  attach(id: string, conversationId: number, bindingMessageId?: string): Promise<void>
   exclusive<T>(fn: () => Promise<T>): Promise<T>
   directoryDoc: string
 }
