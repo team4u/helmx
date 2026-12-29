@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { DraftScope } from '@helmx/protocol/browser'
 import { ExecutionRows, PluginQueryState, PluginSlot, truncateText, useConversationPreview, usePluginAction, usePluginContext, usePluginDocState, usePluginQuery } from '@helmx/plugin-client'
 import { Button, Callout, ConfirmDialog, EmptyState, List, ListRow, MonoId, SearchBox, SegmentedControl, Stack, ToolDetailText, formatTime } from '@helmx/ui'
@@ -8,12 +8,19 @@ import { MessageHandoff } from './handoff.tsx'
 import { useConversationLink, useText } from './model.ts'
 import { Pager } from './pager.tsx'
 
-export function MessageDetails({ item, close, refresh, actor }: { item: Message; close: () => void; refresh: () => void; actor?: number }) {
+export function MessageDetails({ item, close, refresh, actor, selected }: {
+  item: Message; close: () => void; refresh: () => void; actor?: number; selected?: boolean
+}) {
   const t = useText(), preview = useConversationPreview(), jump = useConversationLink(), ctx = usePluginContext()
   const [confirm, setConfirm] = useState<'stop_waiting' | 'withdraw' | 'handoff'>()
   const action = usePluginAction({ onSuccess: () => { setConfirm(undefined); refresh() } })
   const { messageId, sourceConversationId: from, targetConversationId: to, sourceEntryId, replyConversationId = from } = item
   const command = { messageId, conversationId: actor }
+  // A timeline batch can render multiple details. Only a deliberate single selection acknowledges a result.
+  const { run } = usePluginAction({ notifyError: true })
+  useEffect(() => {
+    if (selected && item.unread && actor === to && item.intent === 'result') void run('mark_result_read', { conversationId: actor, messageId })
+  }, [actor, to, messageId, selected, item.unread, item.intent, run])
   const canManage = actor === replyConversationId && item.waiting
   const withdraw = confirm === 'withdraw'
   const title = withdraw ? t('Withdraw queued message', '撤回排队消息') : t('Stop waiting for a reply', '停止等待回复')
@@ -22,7 +29,7 @@ export function MessageDetails({ item, close, refresh, actor }: { item: Message;
     {item.error && <Callout tone="warn">{item.error}</Callout>}
     <Stack direction="horizontal" wrap gap="sm">
       <Button size="sm" variant="inline" onClick={() => { close(); preview(from, sourceEntryId) }}>{t(`Source #${from}`, `来源 #${from}`)}</Button>
-      <Button size="sm" variant="inline" onClick={() => { close(); preview(to) }}>{t(`Recipient #${to}`, `收件会话 #${to}`)}</Button>
+      <Button size="sm" variant="inline" onClick={() => { close(); preview(to, item.targetEntryId) }}>{t(`Recipient #${to}`, `收件会话 #${to}`)}</Button>
       {item.worktreeId && item.worktreeBoundAt && <PluginSlot name="builtin:collaboration/result-changes" conversationId={to} inline slotProps={{
         worktreeId: item.worktreeId, targetConversationId: to, reportedAt: item.worktreeBoundAt, jump: (target: string) => { close(); jump(target) },
       }} />}
@@ -51,12 +58,12 @@ export function MessageDetails({ item, close, refresh, actor }: { item: Message;
   </Stack>
 }
 
-export function MessageHistory({ targetConversationId, scope, close = () => {}, revision }: {
-  targetConversationId?: number; scope?: DraftScope; close?: () => void; revision?: string
+export function MessageHistory({ targetConversationId, scope, close = () => {}, revision, initialId }: {
+  targetConversationId?: number; scope?: DraftScope; close?: () => void; revision?: string; initialId?: string
 }) {
   const t = useText()
   const [q, search] = useState(''), [page, setPage] = useState(0), [global, setGlobal] = useState(false)
-  const [selected, select] = useState<string>()
+  const [selected, select] = useState(initialId)
   const changes = usePluginDocState<CollaborationRevision>('revision')
   const limit = 10
   const query = usePluginQuery<MessagePage>('messages', {
@@ -65,7 +72,7 @@ export function MessageHistory({ targetConversationId, scope, close = () => {}, 
   }, { revision: `${revision}/${changes.data?.generation}/${changes.data?.revision}`, enabled: changes.status === 'ready', delay: q && !selected ? 180 : 0 })
   const data = query.ready ? query.data : undefined
   const title = t('Message history', '消息记录')
-  const item = selected && data?.items.find(m => m.messageId === selected)
+  const item = data?.items.find(m => m.messageId === selected)
   return <Stack gap="sm">
     {selected ? <Button size="sm" variant="ghost" icon="arrow-left" onClick={() => select(undefined)}>{t('Back to history', '返回历史记录')}</Button> : <Stack direction="horizontal" align="center" wrap gap="sm">
       {!scope && <SegmentedControl size="sm" aria-label={t('Scope', '查询范围')} value={global ? 'global' : 'related'} items={[
@@ -75,7 +82,7 @@ export function MessageHistory({ targetConversationId, scope, close = () => {}, 
     </Stack>}
     <PluginQueryState query={changes.status === 'ready' ? query : changes} />
     {!!data?.unavailable.length && <Callout tone="warn">{data.unavailable.join(' · ')}</Callout>}
-    {item && <MessageDetails key={item.messageId} item={item} actor={targetConversationId} close={close} refresh={query.retry} />}
+    {item && <MessageDetails key={item.messageId} selected item={item} actor={targetConversationId} close={close} refresh={query.retry} />}
     {!selected && data && <><List label={title} density="compact">{data.items.map(m => <ListRow key={m.messageId} title={m.title || truncateText(m.text, 100)}
       description={`#${m.sourceConversationId} → #${m.targetConversationId} · ${formatTime(m.createdAt)}`} onSelect={() => select(m.messageId)} />)}</List>
       <Pager page={page} more={(page + 1) * limit < data.total} previous={() => setPage(page - 1)} next={() => setPage(page + 1)} /></>}

@@ -28,7 +28,7 @@ const topic = { sourceConversationId: 1, targetConversationId: 2, createdAt: 100
 const returned = { ...topic, sourceEntryId: 8, conclusion: { text: 'Tablet approved', entryId: 72, remembered: true, createdAt: 107 } }
 const incoming = { ...topic, sourceConversationId: 3, targetConversationId: 1, sourceEntryId: 5 }
 function fixture(topics: object[], relations: object[] = [], locale: 'en' | 'zh-CN' = 'zh-CN') {
-  const state = { topics, relations, replyDelay: undefined as Promise<void> | undefined, memoryFull: false,
+  const state = { topics, relations, requests: [] as object[], messages: [] as { messageId: string }[], replyDelay: undefined as Promise<void> | undefined, memoryFull: false,
     fullReply: undefined as string | undefined, fullTopics: undefined as object[] | undefined, fail: false,
     delay: undefined as Promise<void> | undefined }
   let revision = 0
@@ -48,7 +48,9 @@ function fixture(topics: object[], relations: object[] = [], locale: 'en' | 'zh-
         if (!state.fullReply) throw new Error('Reply unavailable')
         return { id: input.entryId, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: state.fullReply }] }] }
       }
-      if (action === 'relations') return { items: state.relations }
+      if (action === 'relations') return { items: state.relations, requests: input.peerConversationId ? state.requests.slice(Number(input.offset), Number(input.offset) + Number(input.limit)) : undefined }
+      if (action === 'messages') return { items: state.messages.filter(m => m.messageId === input.messageId), total: 1, unavailable: [] }
+      if (action === 'mark_result_read') return { messageId: input.messageId, read: true }
       if (action === 'topics') {
         if (input.peerConversationId) return { topics: state.fullTopics ?? [] }
         const snapshot = state.topics
@@ -338,6 +340,40 @@ test('messages and discussions share one source card, while message-only peers r
     assert.ok(rows(container, 'running').includes(rowFor(container, 'Phone')))
     assert.doesNotMatch(container.textContent!, /Private progress/)
     assert.deepEqual(h.logs.actions.map(a => a.actionId).sort(), ['relations', 'topics'])
+  })
+})
+
+test('同会话按需展开分页，打开一条结果仅确认对应消息，刷新分组保留正文', async () => {
+  const peer = { conversationId: 4, updatedAt: 10, requestCount: 9, unreadCount: 2, activity: 'unread_done' }
+  const h = fixture([], [peer, { conversationId: 5, restricted: true, requestCount: 1, updatedAt: 8 }])
+  h.state.requests = Array.from({ length: 9 }, (_, n) => ({ rootMessageId: `root${n}`, latestMessageId: `append${n}`,
+    sourceConversationId: 1, targetConversationId: 4, sourceEntryId: n + 10, updatedAt: 12, title: `Draft ${n}`,
+    activity: n < 2 ? 'unread_done' : n === 2 ? 'running' : 'idle', waiting: n >= 2, unread: n < 2, resultMessageId: n < 2 ? `answer${n}` : undefined }))
+  h.state.messages = [0, 1].map(n => ({ messageId: `answer${n}`, intent: 'result', unread: true, text: `Verified ${n}`,
+    sourceConversationId: 4, targetConversationId: 1, sourceEntryId: 50 + n, evidence: [{ conversationId: 4, entryId: 70 + n }] }))
+  await h.withMount(<Related />, async ({ container }) => {
+    assert.deepEqual(h.logs.actions.map(a => a.actionId).sort(), ['relations', 'topics'])
+    assert.equal(container.querySelectorAll('.collab-requests').length, 1)
+    await actClick(buttonByText(container, /请求 · 9/))
+    assert.deepEqual(h.logs.actions.at(-1)?.input, { conversationId: 1, peerConversationId: 4, offset: 0, limit: 8 })
+    assert.match(container.textContent!, /尚未收到回复/)
+    assert.doesNotMatch(container.textContent!, /Draft 8/)
+    await actClick(container.querySelector<HTMLButtonElement>('[aria-label="下一页"]')!)
+    assert.match(container.textContent!, /Draft 8/)
+    await actClick(container.querySelector<HTMLButtonElement>('[aria-label="上一页"]')!)
+    const first = container.querySelector<HTMLElement>('.collab-requests .helmx-list-row')!
+    await actClick(buttonByText(first, '原问题'))
+    assert.deepEqual(h.logs.previews, [[1, 10]])
+    await actClick(buttonByText(first, '未读结果'))
+    const reads = () => h.logs.actions.filter(a => a.actionId === 'mark_result_read').map(a => a.input)
+    assert.deepEqual(reads(), [{ conversationId: 1, messageId: 'answer0' }])
+    h.state.relations = [{ ...peer, unreadCount: 1 }]
+    h.state.messages = h.state.messages.map(m => ({ ...m, unread: m.messageId !== 'answer0' }))
+    await h.revise()
+    assert.match(document.body.textContent!, /Verified 0/)
+    assert.equal(reads().length, 1)
+    await actClick(buttonByText(document.body, /证据 #4/))
+    assert.deepEqual(h.logs.previews.at(-1), [4, 70])
   })
 })
 

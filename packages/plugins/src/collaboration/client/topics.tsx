@@ -12,6 +12,7 @@ import { branches, matchesAnchor, topicKey, type Branch, type Directory, type Me
 import { BranchCard } from './topic-card.tsx'
 import { BringBack } from './bring-back.tsx'
 import { MessageHistory } from './history.tsx'
+import { RequestList } from './requests.tsx'
 import './topics.css'
 
 type Context = Props & { revision: QueryRevision; members?: Membership }
@@ -61,7 +62,8 @@ function HeaderAnchors({ items, register, topics, registerRelated, id, revision 
   const query = useSharedQuery<{ items: ConversationRelation[] }>('relations', { conversationId: id }, revision)
   const ids = JSON.stringify([...new Set([...topics.filter(b => !b.restricted).map(b => b.peer.id),
     ...((query.ready ? query.data : undefined)?.items ?? []).filter(row => !row.restricted).map(row => row.conversationId)])].sort((a, b) => a - b))
-  useEffect(() => registerRelated?.(JSON.parse(ids), []), [registerRelated, ids])
+  const unread = JSON.stringify(query.ready ? query.data?.items.filter(row => !row.restricted && row.unreadCount).map(row => row.conversationId) ?? [] : [])
+  useEffect(() => registerRelated?.(JSON.parse(ids), [], JSON.parse(unread)), [registerRelated, ids, unread])
   const entryIds = new Set<number>(), callIds = new Set<string>()
   for (const { relation } of items) {
     if (relation.sourceCallId) callIds.add(relation.sourceCallId)
@@ -108,7 +110,14 @@ type WithEditor = Context & { editor: { ready: boolean; refresh: () => void } }
 
 function RelatedItems({ topics, conversation, revision, editor, mobile, registerChanges, actionsOutlet, outlets }: WithEditor & { topics: Branch[] }) {
   const t = useText()
-  const [history, showHistory] = useState(false)
+  const [history, showHistory] = useState<true | string>()
+  const [expanded, expand] = useState<ReadonlySet<number>>(new Set())
+  const toggle = (id: number) => expand(previous => {
+    const next = new Set(previous)
+    if (!next.delete(id)) next.add(id)
+    return next
+  })
+  const close = () => showHistory(undefined)
   const query = useSharedQuery<{ items: ConversationRelation[] }>('relations', { conversationId: conversation.id }, revision)
   const rows = new Map<number, ConversationRelation>()
   for (const { peer, relation, restricted, incoming } of topics) {
@@ -124,9 +133,14 @@ function RelatedItems({ topics, conversation, revision, editor, mobile, register
   return <>
     <PluginQueryState query={query} />
     {actionsOutlet && createPortal(<Button size="sm" variant="ghost" icon="history" onClick={() => showHistory(true)}>{t('History', '历史记录')}</Button>, actionsOutlet)}
-    {history && <ModalDialog open sheet={mobile} allowFullscreen title={t('Conversation history', '关联历史')} onClose={() => showHistory(false)}>
-      <MessageHistory targetConversationId={conversation.id} close={() => showHistory(false)} />
+    {history && <ModalDialog open sheet={mobile} allowFullscreen title={t('Conversation history', '关联历史')} onClose={close}>
+      <MessageHistory targetConversationId={conversation.id} initialId={history === true ? undefined : history} close={close} />
     </ModalDialog>}
+    {outlets && Array.from(outlets, ([id, outlet]) => {
+      const peer = rows.get(id)
+      return peer?.requestCount && !peer.restricted ? <RequestList key={id} actor={conversation.id} peer={peer} outlet={outlet} revision={revision}
+        expanded={expanded.has(id)} toggle={() => toggle(id)} select={showHistory} /> : null
+    })}
     {topics.map(branch => <BranchCard key={topicKey(branch.relation)} {...branch} {...editor} conversation={conversation} mobile={mobile}
       outlet={outlets?.get(branch.peer.id)} inline={false} revision={revision} />)}
   </>
