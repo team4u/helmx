@@ -328,7 +328,7 @@ test.for(['result', 'blocked'] as const)('当前派工回合消费 %s 插话，�
     assert.doesNotMatch(queued.input.text, /旧事项证据|Quiet review|publish_reply/)
     const recipient = await conversations.createConversation({})
     await assertRejectsCode(() => call('handoff', { messageId: request.messageId, expectedReplyConversationId: source,
-      expectedHandoffVersion: 0, targetConversationId: recipient.id, targetScope: null }, source), 'message_conflict')
+      expectedHandoffVersion: 0, targetConversationId: recipient.id, targetScope: personal }, source), 'message_conflict')
     await assertRejectsCode(() => plugins.invokeAction(work, 'publish_reply', { messageIds: [current.messageId], needsUser: true },
       { conversationId: source }, { surface: 'run_action' }), 'message_conflict')
   } finally { release.resolve() }

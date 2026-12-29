@@ -762,9 +762,11 @@ export function submitAgentReport(ctx: ConversationCtx, id: number, text: string
   return admitInput(ctx, id, text, { ...opts, origin: 'agent', preserveRejectPolicies: true }, { quiet, quietCompletion, pluginId })
 }
 
+type AdmissionReport = Pick<HelmxAgentReportOptions, 'quiet' | 'quietCompletion'> & { pluginId?: string }
+
 async function admitInput(
   ctx: ConversationCtx, id: number, text: string, opts: SubmitInputOptions,
-  report?: Pick<HelmxAgentReportOptions, 'quiet' | 'quietCompletion'> & { pluginId?: string },
+  report?: AdmissionReport,
 ): Promise<ConversationInputAdmission> {
   ctx.assertWritable()
   ctx.assertOpen()
@@ -780,7 +782,7 @@ async function admitInput(
 
 async function prepareAndCommit(
   ctx: ConversationCtx, id: number, text: string, opts: SubmitInputOptions,
-  report?: Pick<NormalizedAgentReportOptions, 'quiet' | 'quietCompletion'> & { pluginId?: string },
+  report?: AdmissionReport,
 ): Promise<ConversationInputAdmission> {
   const plan = await preflight(ctx, id, text, opts, report?.pluginId)
   if (plan.status !== 'ready') return plan
