@@ -32,6 +32,7 @@ import {
   isExternalSubagentWithoutConversation,
 } from './recovery.js'
 import { writeRedactedStderr } from './diagnostics.js'
+import type { ActionOrigin } from '../action-origin.js'
 import type { RunCoordinatorCore } from './run-coordinator.js'
 import { compactObj, newRunId } from './run-repository.js'
 import { applyNodeModelSpec, executionHandle } from '../agent-execution.js'
@@ -61,6 +62,8 @@ function baseSpawnFromSpec(spec: PersistedSubagentSpec, runId?: string): Partial
 
 export interface BackgroundOptions {
   source?: ExecutionSource
+  callerConversationId?: number
+  upstream?: ActionOrigin
   work?: WorkBinding
   inputIds?: readonly string[]
   parentToolCallId?: string
@@ -145,6 +148,7 @@ export class SubagentRunDriver {
       id: runId,
       kind: 'subagent' as const,
       source: options?.source,
+      spawnParent: this.core.spawnParent?.(request.parentConversationId, options?.callerConversationId, options?.upstream?.spawnParent),
       ...workIdentity(options?.work),
       name,
       conversationId: request.parentConversationId,
@@ -174,7 +178,7 @@ export class SubagentRunDriver {
   async resumeSubagentByRunId(
     replayHeader: SubagentRunHeader,
     replayDetail: RunDetail,
-    opts: { source?: ExecutionSource; work?: WorkBinding; parentToolCallId?: string; explicitLabel?: string; notifyParentOnSettle?: boolean; hasSources: boolean },
+    opts: BackgroundOptions & { explicitLabel?: string; hasSources: boolean },
   ): Promise<WorkflowRunSummary> {
     if (opts.hasSources) {
       throw new HelmxError('validation_error', '对单子代理执行 resumeFromRunId 时不允许同时提供 name/script/scriptPath', 400)
@@ -201,7 +205,9 @@ export class SubagentRunDriver {
         ...baseSpawnFromSpec(verdict.spec),
       },
       compactObj({
-        source: continuedSource(opts.source, replayHeader),
+        source: opts.upstream?.source ?? continuedSource(opts.source, replayHeader),
+        upstream: opts.upstream,
+        callerConversationId: opts.callerConversationId,
         work: opts.work,
         parentToolCallId: opts.parentToolCallId,
         label: opts.explicitLabel ?? (replayHeader.name !== '' ? replayHeader.name : undefined),

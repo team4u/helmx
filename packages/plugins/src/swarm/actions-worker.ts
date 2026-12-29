@@ -6,7 +6,7 @@ import {
   DEFAULT_PROFILE_ID, HelmxError, assertDirectoryOnEnv, assertProfileId, parseModelTierRef,
   type ConversationSummary, type HelmxPluginContext,
 } from '@helmx/protocol'
-import { assertCanDispatch, assertIndependentBrief, type ExecutionSource, MODEL_MCP_READINESS_CAPABILITY_ID, type AcquireWorktreeResult, type ModelMcpReadinessCapability } from '../contracts.js'
+import { assertCanDispatch, assertIndependentBrief, type ExecutionSource, type SpawnParent, MODEL_MCP_READINESS_CAPABILITY_ID, type AcquireWorktreeResult, type ModelMcpReadinessCapability } from '../contracts.js'
 import { assertWorkerConversationId, assertWorkerCwd, assertWorkerNodeId, recentEntrySummaries } from '../entry-text.js'
 import {
   ARCHIVED_WORKER_TAG, SWARM_PLUGIN_ID, WORKER_TAG, assertGroupId, assertMemberName, groupClosedError, memberDisplayRef,
@@ -124,11 +124,11 @@ export function createWorkerHandlers(
   }
 
   const dispatchWorker = async (
-    input: DispatchInput, conversationId: number | undefined, signal?: AbortSignal, idempotencyKey?: string, callerPrincipal?: string, source?: ExecutionSource,
+    input: DispatchInput, conversationId: number | undefined, signal?: AbortSignal, idempotencyKey?: string, callerPrincipal?: string, source?: ExecutionSource, upstream?: SpawnParent,
   ): Promise<DispatchWorkerResult> => {
     if (typeof input.prompt !== 'string' || !input.prompt.trim()) throw new HelmxError('validation_error', 'dispatch_worker 需要 prompt（非空文本）', 400, {})
     const group = resolveCoordinatorGroup(groups, input.groupId, conversationId, true, callerPrincipal)
-    assertCanDispatch(ctx, group.coordinatorConversationId, conversationId)
+    const spawnParent = assertCanDispatch(ctx, group.coordinatorConversationId, conversationId, upstream)
     if (conversationId !== undefined && conversationId !== group.coordinatorConversationId) {
       const { profileId } = ctx.host.getConversation(conversationId)
       if ((await ctx.host.profiles.get(profileId))?.restrictToCwd) {
@@ -137,11 +137,11 @@ export function createWorkerHandlers(
     }
     const memberName = assertMemberName(input.name)
     const admissionBytes = postAdmissionBytes({ body: input.prompt, to: [memberName], idempotencyKey })
-    return groups.admitPost(group.id, admissionBytes, () => dispatchAdmittedWorker(input, group, memberName, managementSender(group, conversationId), signal, idempotencyKey, source))
+    return groups.admitPost(group.id, admissionBytes, () => dispatchAdmittedWorker(input, group, memberName, managementSender(group, conversationId), signal, idempotencyKey, source, spawnParent))
   }
 
   const dispatchAdmittedWorker = async (
-    input: DispatchInput, group: CollabGroupRecord, memberName: string, from: string, signal?: AbortSignal, idempotencyKey?: string, source?: ExecutionSource,
+    input: DispatchInput, group: CollabGroupRecord, memberName: string, from: string, signal?: AbortSignal, idempotencyKey?: string, source?: ExecutionSource, spawnParent?: SpawnParent,
   ): Promise<DispatchWorkerResult> => {
     const access: WorkerAccess = input.access ?? 'readwrite'
     if (access !== 'readwrite' && access !== 'readonly') throw new HelmxError('validation_error', `access 非法（期望 readwrite | readonly，收到：${String(access)}）`, 400, {})
@@ -298,7 +298,7 @@ export function createWorkerHandlers(
           {
             name: memberName, conversationId: created.id, profileId: targetProfile, access, isolation,
             nodeId: finalNodeId, cwd: finalCwd,
-            dispatchSnapshot,
+            dispatchSnapshot, ...(spawnParent && { spawnParent }),
             ...(acquiredWorktreeId ? { worktreeId: acquiredWorktreeId } : {}),
             ...(sourceConvId !== undefined ? { forked: true } : {}),
             lifecycle: 'active', ...(source && { source }), ...(idempotencyKey ? { dispatchKey: idempotencyKey } : {}), createdAt: now,

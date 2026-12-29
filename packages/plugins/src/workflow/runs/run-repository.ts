@@ -22,7 +22,7 @@ import {
   type Schema,
 } from '@helmx/protocol'
 import {
-  EXECUTION_SOURCE_SCHEMA, sameInput, type ExecutionSource,
+  EXECUTION_SOURCE_SCHEMA, HARD_MAX_SUBAGENT_DEPTH, sameInput, type ExecutionSource,
   WORK_ID_PATTERN,
   WORKFLOW_NOTIFY_SCHEMA,
   type WorkflowTrigger,
@@ -39,6 +39,7 @@ import {
 import { encodeBoundedJson, MAX_DETAIL_BYTES } from '../budgets.js'
 import { previewLine } from '../preview.js'
 import { omitUndefined as compactObj } from '../dsl/boundary.js'
+import { MAX_WORKFLOW_NESTING_DEPTH } from '../dsl/worker-source.js'
 import type { RunProgressSnapshot } from '../dsl/progress.js'
 import { writeRedactedStderr } from './diagnostics.js'
 import { RunDetailStore, validSnapshotCoordinates } from './run-detail-store.js'
@@ -344,6 +345,15 @@ function validateHeader(key: string, value: unknown): RunHeader {
   }
   if (r['dispatchKey'] !== undefined && (r['kind'] !== 'workflow' || typeof r['dispatchKey'] !== 'string' || !/^[a-f0-9]{64}$/.test(r['dispatchKey']))) fail('dispatch key invalid')
   if (r['source'] !== undefined) validateOrThrow(EXECUTION_SOURCE_SCHEMA, r['source'], `workflow run ${key} source invalid`, 'workflow_record_corrupt', 500, { runId: key })
+  const parent = r['spawnParent']
+  if (parent !== undefined && (!isPlainObject(parent) || !isPosInt(parent.depth) || !isPosInt(parent.maxSubagentDepth) ||
+    Number(parent.depth) >= Number(parent.maxSubagentDepth) || Number(parent.maxSubagentDepth) > HARD_MAX_SUBAGENT_DEPTH)) fail('spawn parent invalid')
+  const nesting = r['nesting']
+  if (nesting !== undefined && (r['kind'] !== 'workflow' || !isPlainObject(nesting) || typeof nesting.depth !== 'number' ||
+    !Number.isInteger(nesting.depth) || nesting.depth < 0 || nesting.depth > MAX_WORKFLOW_NESTING_DEPTH ||
+    !Array.isArray(nesting.scripts) || !nesting.scripts.length || nesting.scripts.length > nesting.depth + 1 ||
+    nesting.scripts.some(hash => typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash)) ||
+    new Set(nesting.scripts).size !== nesting.scripts.length)) fail('workflow nesting invalid')
   const guidance = r['guidance']
   if (guidance !== undefined && (r['kind'] !== 'subagent' || !isPlainObject(guidance) || !isNonEmptyStr(guidance['inputId']) ||
     (guidance['revision'] !== undefined && (!isPosInt(guidance['revision']) || !r['workId'])))) fail('guidance invalid')

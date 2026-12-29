@@ -401,7 +401,7 @@ function buildBoard(input: BoardInput, mode: 'status' | 'projection') {
   const members = [...group.members, ...archivedMembers].map((m): BoardViewMember => {
     const live = resolveMemberLive(m)
     const active = group.status === 'active' && m.lifecycle === 'active' && live.liveState !== 'missing'
-    const { dispatchKey: _key, dispatchSnapshot: _snapshot, ...state } = m
+    const { dispatchKey: _key, dispatchSnapshot: _snapshot, spawnParent: _parent, ...state } = m
     const member: BoardViewMember = { ...state, liveState: live.liveState }
     if (active) {
       if (input.isBusy?.(m, live.liveState) ?? isStatusActiveRun(live.liveState)) activeWorkingMembers.push(m.name)

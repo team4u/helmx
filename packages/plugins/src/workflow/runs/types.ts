@@ -13,6 +13,7 @@ import type {
   EnvExecResponse,
   HostSkillReadOptions,
 } from '@helmx/protocol'
+import type { SpawnParent, WorkflowNesting } from '../action-origin.js'
 import type { WorkflowRunSummary } from '../../contracts.js'
 import type { RunProgress, RunProgressSnapshot } from '../dsl/progress.js'
 
@@ -90,6 +91,8 @@ interface RunHeaderBase extends RunProgressSnapshot, Pick<WorkflowRunSummary,
   'resultPreview' | 'replayedFrom' | 'journalIoErrors'
 > {
   phase: RunPhase
+  /** Snapshot before switching conversations or creating a standalone carrier. */
+  spawnParent?: SpawnParent
   /** Sequence of the progress snapshot, shared by its KV and detail projections. */
   snapshotSeq?: number
   notifyParentOnSettle?: boolean
@@ -115,6 +118,7 @@ export interface DslWorkflowRunHeader extends RunHeaderBase, Pick<WorkflowRunSum
   kind: 'workflow'
   /** The initiating conversation remains the actor for plugin actions even after recovery. */
   callerConversationId?: number
+  nesting?: WorkflowNesting
   automationSourceHash?: string
   dispatchKey?: string
   settledNodeCount?: number

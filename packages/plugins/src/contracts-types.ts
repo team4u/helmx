@@ -146,12 +146,17 @@ export interface WorkflowRunsSignalDocState {
   updatedAt: number
 }
 
-/** Host-observed initiating message, latest consumed input and immediate execution parent. */
-export interface ExecutionSource {
+/** Only a real turn supplies message IDs. A standalone workflow can still own nested actions. */
+export type ExecutionSource = {
   conversationId: number
   requestId: string
   inputId: string
   upstreamExecutionId?: string
+} | {
+  conversationId?: number
+  requestId?: never
+  inputId?: never
+  upstreamExecutionId: string
 }
 
 /** builtin:workflow 的 run/runs/inspect 动作与会话投影使用的运行摘要。 */

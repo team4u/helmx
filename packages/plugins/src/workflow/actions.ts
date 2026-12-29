@@ -23,6 +23,7 @@ import {
   workflowOutputSchema,
   workflowToolInputSchema,
 } from './dispatch-core.js'
+import { actionOrigin } from './action-origin.js'
 import { hasLaunchTarget } from './runs/launch.js'
 import { WORKFLOW_REFERENCE_INPUT } from './references.js'
 import type { RunsProjection } from './projection.js'
@@ -202,6 +203,7 @@ function historyTarget(input: Infer<typeof RESUME_FAILED_INPUT_SCHEMA>, context:
 function launchContext(ctx: HelmxPluginContext, context: PluginActionContext, target: number | undefined) {
   return compactObj({
     callerConversationId: context.conversationId,
+    upstream: actionOrigin(context),
     source: turnSource(ctx, context),
     inputIds: target === context.conversationId ? turnInputIds(context) : undefined,
     turnReferences: context.turnReferences,
@@ -393,7 +395,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     cli: { description: 'Abort a workflow run', positional: RUN_ID_POSITIONAL },
     async handler(input, context) {
       checkRunScope(context, input.runId)
-      await workflows.abort(input.runId, context.authKind === 'user' ? undefined : context.conversationId)
+      await workflows.abort(input.runId, context.authKind === 'user' ? undefined : context.conversationId, actionOrigin(context)?.source.upstreamExecutionId)
       return runViewById(workflows, input.runId)
     },
   })

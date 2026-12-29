@@ -4,6 +4,7 @@
  * timeoutMs control, guarded abort with state_seq_conflict retry, and subagent title derivation.
  */
 import { normalizeThinkingLevel } from '../../shared-helpers.js'
+import { withActionOrigin } from '../action-origin.js'
 import { watchTask } from '../../task-lifetime.js'
 import {
   ENV_EXEC_MAX_TIMEOUT_MS,
@@ -207,7 +208,7 @@ export async function invokeEngineAction(
   run: ActiveRun,
   actionId: string,
   input: unknown,
-  context: { index: number; signal?: AbortSignal },
+  context: Parameters<WorkflowHost['invokeAction']>[2],
 ): Promise<{ pluginId: string; actionId: string; result: unknown }> {
   const resolved = resolveActionId(host, actionId)
   if (resolved.builtin === 'env.exec') {
@@ -240,12 +241,13 @@ export async function invokeEngineAction(
     }
     return { pluginId: 'env', actionId: 'exec', result: { ok: succeeded, exitCode: res.exitCode, output: redactedOutput, timedOut: res.timedOut } }
   }
-  const result = await host.invokeAction(
-    resolved.pluginId,
-    resolved.actionId,
-    input,
-    compactObj({ conversationId: actionCaller(run), signal: context.signal }),
-  )
+  const conversationId = actionCaller(run)
+  const nesting = run.header.kind === 'workflow' ? run.header.nesting : undefined
+  const result = await withActionOrigin({
+    source: { ...(run.header.source ?? compactObj({ conversationId })), upstreamExecutionId: run.runId },
+    spawnParent: run.header.spawnParent,
+    nesting: { depth: context.depth, scripts: nesting?.scripts ?? [] },
+  }, () => host.invokeAction(resolved.pluginId, resolved.actionId, input, compactObj({ conversationId, signal: context.signal })))
   return { pluginId: resolved.pluginId, actionId: resolved.actionId, result }
 }
 

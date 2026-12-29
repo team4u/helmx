@@ -33,6 +33,8 @@ import {
   type DispatchToolsCapability, type ToolNamesCapability,
 } from '@helmx/protocol'
 import { WORKFLOW_PLUGIN_ID } from './workflow/reference-model.js'
+import { actionOrigin, type SpawnParent } from './workflow/action-origin.js'
+export { actionOrigin, type SpawnParent }
 import type {
   ConversationExecution,
   ExecutionSource,
@@ -212,6 +214,7 @@ export const CONVERSATION_DEPTH_CAPABILITY_ID = 'helmx.conversation-depth' as co
 export interface ConversationDepthFact {
   /** 会话当前派生深度（主会话为 0，直接派生子成员为 1）。 */
   depth: number
+  maxSubagentDepth?: number
   /** 可选：强制收口为当前深度叶子（如 forkFrom 分叉成员，即使全局上限更高也不继续派发）。 */
   leaf?: boolean
 }
@@ -228,14 +231,15 @@ export interface ConversationDepthCapability {
 export const CONVERSATION_SPAWN_GUARD_CAPABILITY_ID = 'helmx.conversation-spawn-guard' as const
 
 export interface ConversationSpawnGuardCapability {
-  assertCanSpawn(conversationId: number): void
+  assertCanSpawn(conversationId: number, inherited?: SpawnParent): void | SpawnParent
 }
 
-export function assertCanDispatch(ctx: Pick<HelmxPluginContext, 'consume'>, sourceId: number, actor = sourceId) {
+export function assertCanDispatch(ctx: Pick<HelmxPluginContext, 'consume'>, sourceId: number, actor = sourceId, inherited?: SpawnParent) {
   for (const guard of ctx.consume<ConversationSpawnGuardCapability>(CONVERSATION_SPAWN_GUARD_CAPABILITY_ID)) {
-    if (actor !== sourceId) guard.impl.assertCanSpawn(actor)
-    guard.impl.assertCanSpawn(sourceId)
+    if (actor !== sourceId) inherited = guard.impl.assertCanSpawn(actor, inherited) ?? inherited
+    inherited = guard.impl.assertCanSpawn(sourceId, inherited) ?? inherited
   }
+  return inherited
 }
 
 /** 内置编排插件 ID、托管技能 ID 与公共运行态文档名。 */
@@ -659,15 +663,18 @@ export function workReportOptions(
   }
 }
 
-export const EXECUTION_SOURCE_SCHEMA = s.object({
-  conversationId: s.integer({ minimum: 1 }), requestId: s.string({ minLength: 1 }), inputId: s.string({ minLength: 1 }),
-  upstreamExecutionId: s.optional(s.string({ minLength: 1 })),
-})
+export const EXECUTION_SOURCE_SCHEMA = s.union([
+  s.object({
+    conversationId: s.integer({ minimum: 1 }), requestId: s.string({ minLength: 1 }), inputId: s.string({ minLength: 1 }),
+    upstreamExecutionId: s.optional(s.string({ minLength: 1 })),
+  }),
+  s.object({ conversationId: s.optional(s.integer({ minimum: 1 })), upstreamExecutionId: s.string({ minLength: 1 }) }),
+] as const)
 
 /** No inference from the target's current conversation, prompt or last stored message. */
-export function turnSource(ctx: Pick<HelmxPluginContext, 'consume'>, context: { conversationId?: number; turnInputs?: readonly { id: string }[] }): ExecutionSource | undefined {
+export function turnSource(ctx: Pick<HelmxPluginContext, 'consume'>, context: { conversationId?: number; turnInputs?: readonly { id: string }[]; callerPluginId?: string }): ExecutionSource | undefined {
   const { conversationId, turnInputs } = context
-  if (!conversationId || !turnInputs?.length) return
+  if (!conversationId || !turnInputs?.length) return actionOrigin(context)?.source
   const parents = ctx.consume<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID)
     .map(({ impl }) => impl.parentExecutionId?.(conversationId)).filter(id => id !== undefined)
   if (parents.length > 1) throw new HelmxError('ownership_conflict', '无法确定唯一上游执行', 409)
@@ -675,8 +682,8 @@ export function turnSource(ctx: Pick<HelmxPluginContext, 'consume'>, context: { 
 }
 
 export function continuedSource(source: ExecutionSource | undefined, prior?: { id: string; source?: ExecutionSource }): ExecutionSource | undefined {
-  if (!prior || !source) return source
-  const requestId = prior.source?.conversationId === source.conversationId ? prior.source.requestId : source.requestId
+  if (!prior || !source?.requestId) return source
+  const requestId = prior.source?.conversationId === source.conversationId ? prior.source.requestId ?? source.requestId : source.requestId
   return { ...source, requestId, upstreamExecutionId: prior.id }
 }
 

@@ -9,7 +9,7 @@ import { createEnvFabric } from '@helmx/envfabric'
 import { KernelRuntime } from '@helmx/kernel'
 import { createPlatform } from '@helmx/platform'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { withWorkflowSpawnMeta } from '@helmx/plugins/contracts'
+import { withWorkflowSpawnMeta, type WorkflowRunSummary } from '@helmx/plugins/contracts'
 import { createMentionsPlugin } from '@helmx/plugins/mentions'
 import { createSwarmPlugin } from '@helmx/plugins/swarm'
 import { createWorkflowPlugin } from '@helmx/plugins/workflow'
@@ -212,6 +212,115 @@ describe('workflow & swarm subagent depth contract (default ceiling 1)', () => {
     await sharedApp.kernel.kvStore.flush()
     assert.deepEqual([registryEntry(sharedDir, nodeConv).depth, registryEntry(sharedDir, nodeConv).maxSubagentDepth], [2, 2])
     await assert.rejects(() => sharedApp.kernel.agentSpawn.spawnAgent({ parentConversationId: nodeConv, prompt: 'depth3' }), isDepthExceeded())
+  })
+
+  test('run_action retargeting an ancestor keeps the real caller depth and ceiling across restarts', async () => {
+    const dir = join(rootDir, 'cross-depth')
+    const { app, faux } = await openDepthApp(dir)
+    const { plugins, conversations } = app.kernel
+    const dispatch = (prompt: string) => fauxToolMsg('run_action', {
+      actionId: 'builtin:workflow.subagent', input: { conversationId: 1, prompt, background: false },
+    })
+    let leaf: number
+    try {
+      await plugins.setConfig('builtin:workflow', { maxSubagentDepth: 2 })
+      await runTurn({ kernel: app.kernel, faux }, 1, 'retarget', [
+        fauxToolMsg('subagent', { prompt: 'first', background: false }), dispatch('second'), dispatch('third'),
+        fauxAssistantMessage('leaf done'), fauxAssistantMessage('first done'), fauxAssistantMessage('root done'),
+      ])
+      const children = conversations.listConversations().filter(c => c.parentConversationId === 1).sort((a, b) => a.id - b.id)
+      assert.equal(children.length, 2)
+      leaf = children[1]!.id
+      await app.kernel.sessionDocStore.flush()
+      const entry = registryEntry(dir, leaf)
+      assert.deepEqual([entry.depth, entry.maxSubagentDepth, entry.parentConversationId], [2, 2, 1])
+      const { runs } = await plugins.invokeAction('builtin:workflow', 'runs', { conversationId: 1 }) as { runs: WorkflowRunSummary[] }
+      assert.equal(runs.length, 2)
+      const first = registryEntry(dir, children[0]!.id)
+      assert.equal(runs.find(r => r.id === entry.runId)?.source?.upstreamExecutionId, first.runId)
+      assert.match(JSON.stringify((await conversations.getConversationDetail(leaf, { limit: 30 })).entries), /subagent_depth_exceeded|已达上限/)
+    } finally { await app.close() }
+    const second = await openDepthApp(dir)
+    try {
+      await assert.rejects(() => second.app.kernel.plugins.invokeAction('builtin:workflow', 'subagent', {
+        conversationId: 1, prompt: 'third after restart', maxSubagentDepth: 5,
+      }, { conversationId: leaf }), isDepthExceeded(2, 2))
+    } finally { await second.app.close() }
+  })
+
+  test('cross-conversation run, run_graph, standalone and resume inherit the stricter managed parent', async () => {
+    const parent = await createSharedRoot('cross-graph-depth')
+    const caller = await spawnOne(sharedApp, sharedFaux, parent, withWorkflowSpawnMeta(undefined, { maxSubagentDepth: 2 }))
+    const { plugins, conversations, sessionDocStore } = sharedApp.kernel
+    const invoke = (action: string, input: object) => plugins.invokeAction('builtin:workflow', action, input, { conversationId: caller })
+    const script = 'export const meta = { name: "cross", description: "d" }\nreturn agent("level 2")'
+    for (const standalone of [false, true]) {
+      sharedFaux.setResponses([fauxAssistantMessage('ok')])
+      const { run } = await invoke('run', { script, wait: true, ...(standalone ? { standalone } : { conversationId: parent }) }) as { run: WorkflowRunSummary }
+      const id = run.nodes![0]!.conversationId!
+      await sessionDocStore.flush()
+      const entry = registryEntry(sharedDir, id)
+      assert.deepEqual([entry.depth, entry.maxSubagentDepth, entry.parentConversationId], [2, 2, run.carrierConversationId ?? parent])
+    }
+    sharedFaux.setResponses([fauxAssistantMessage('graph')])
+    const graph = await invoke('run_graph', { conversationId: parent, script, background: false }) as { summary: WorkflowRunSummary }
+    await sessionDocStore.flush()
+    assert.equal(registryEntry(sharedDir, graph.summary.nodes![0]!.conversationId!).depth, 2)
+    const sibling = await spawnOne(sharedApp, sharedFaux, parent, withWorkflowSpawnMeta(undefined, { maxSubagentDepth: 4 }))
+    await assert.rejects(() => invoke('subagent', { conversationId: parent, prompt: 'raise', maxSubagentDepth: 3, background: false }), isHelmxErr('validation_error'))
+    sharedFaux.setResponses([fauxAssistantMessage('resumed')])
+    await invoke('subagent', { conversationId: parent, prompt: 'resume sibling', resume: String(sibling), background: false })
+    await sessionDocStore.flush()
+    const resumed = registryEntry(sharedDir, sibling)
+    assert.deepEqual([resumed.depth, resumed.maxSubagentDepth, conversations.getConversation(sibling).parentConversationId], [2, 2, parent])
+  })
+
+  test('DSL relay through a root conversation keeps the managed target ceiling and durable upstream', async () => {
+    const dir = join(rootDir, 'nested-depth')
+    const { app, faux } = await openDepthApp(dir)
+    const { plugins } = app.kernel
+    let outerId: string, innerId: string, childRunId: string
+    try {
+      const target = await spawnOne(app, faux, 1, withWorkflowSpawnMeta(undefined, { maxSubagentDepth: 2 }))
+      const inner = `export const meta = { name: 'relay', description: 'd' }
+        return (await action('builtin:workflow.subagent', { prompt: 'relay', conversationId: 1, background: false })).runId`
+      const script = `export const meta = { name: 'outer', description: 'd' }
+        return (await action('builtin:workflow.run', { script: ${JSON.stringify(inner)}, wait: true })).run`
+      faux.setResponses([fauxAssistantMessage('relay done')])
+      const { run } = await plugins.invokeAction('builtin:workflow', 'run', { script, wait: true, conversationId: target }, { conversationId: 1 }) as { run: WorkflowRunSummary }
+      outerId = run.id
+      const nested = run.result as WorkflowRunSummary
+      innerId = nested.id
+      childRunId = String(nested.result)
+      assert.equal(nested.conversationId, 1)
+    } finally { await app.close() }
+    const next = await openDepthApp(dir)
+    try {
+      const { runs } = await next.app.kernel.plugins.invokeAction('builtin:workflow', 'runs', { conversationId: 1 }) as { runs: WorkflowRunSummary[] }
+      const child = runs.find(r => r.id === childRunId)!
+      assert.deepEqual(runs.find(r => r.id === innerId)?.source, { conversationId: 1, upstreamExecutionId: outerId })
+      assert.deepEqual(child.source, { conversationId: 1, upstreamExecutionId: innerId })
+      const facts = registryEntry(dir, child.nodes![0]!.conversationId!)
+      assert.deepEqual([facts.depth, facts.maxSubagentDepth], [2, 2])
+    } finally { await next.app.close() }
+  })
+
+  test('retargeting a swarm coordinator also preserves the managed caller ceiling', async () => {
+    const { app, faux } = await openDepthApp(join(rootDir, 'cross-worker'))
+    try {
+      const { plugins } = app.kernel
+      await plugins.setConfig('builtin:workflow', { maxSubagentDepth: 4 })
+      const caller = await spawnOne(app, faux, 1, withWorkflowSpawnMeta(undefined, { maxSubagentDepth: 2 }))
+      const { groupId } = await plugins.invokeAction('builtin:swarm', 'create_group', { title: 'Review' }, { conversationId: 1 }) as { groupId: string }
+      const dispatch = (id: number, name: string) => plugins.invokeAction('builtin:swarm', 'dispatch_worker', {
+        groupId, name, prompt: 'Review', wake: false,
+      }, { conversationId: id }) as Promise<{ workerConversationId: number }>
+      const { workerConversationId } = await dispatch(caller, 'second')
+      await assert.rejects(() => dispatch(workerConversationId, 'third'), isDepthExceeded(2, 2))
+      await assert.rejects(() => plugins.invokeAction('builtin:workflow', 'subagent', {
+        conversationId: 1, prompt: 'third',
+      }, { conversationId: workerConversationId }), isDepthExceeded(2, 2))
+    } finally { await app.close() }
   })
 
   test('forked conversations and direct createConversation children remain depth 0: spawn and run actions succeed', async () => {

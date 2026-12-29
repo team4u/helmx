@@ -22,6 +22,7 @@ describe('WorkflowService 级联取消', () => {
   function setup(t: TestContext, convs: Array<[number, number?]>) {
     const parents = new Map(convs.map(([id, parent]) => [id, parent]))
     const guard = deferred<void>()
+    const owners = new Map<number, string>()
     const guardedAborts: number[] = []
     const spawns: AgentSpawnRequest[] = []
     const plan = { child: undefined as number | undefined, late: false, hold: 0, reject: 0 }
@@ -30,7 +31,11 @@ describe('WorkflowService 级联取消', () => {
       async spawnAgent(req) {
         spawns.push(req)
         const { child, late } = plan
-        const fire = () => { if (child !== undefined) req.onResolved?.({ conversationId: child, effectiveCwd: '/tmp' }) }
+        const fire = () => {
+          if (child === undefined) return
+          owners.set(child, parseWorkflowSpawnMeta(req.meta).runId!)
+          req.onResolved?.({ conversationId: child })
+        }
         if (!late) fire()
         const turn = deferred<string>()
         releaseSpawn = () => turn.resolve('done')
@@ -52,7 +57,7 @@ describe('WorkflowService 级联取消', () => {
         if (plan.hold === id) await guard.promise
       },
     })
-    const service = new WorkflowService({ dataDir: createTempDir(t, 'wf-cascade-'), host })
+    const service = new WorkflowService({ dataDir: createTempDir(t, 'wf-cascade-'), host, ownsChild: (id, runId) => owners.get(id) === runId })
     t.onTestFinished(() => {
       guard.resolve()
       return service.close()
@@ -62,7 +67,7 @@ describe('WorkflowService 级联取消', () => {
       plan.late = late
       return service.startBackgroundAgent({ parentConversationId, prompt })
     }
-    return { host, service, start, plan, guard, guardedAborts, spawns, complete: () => releaseSpawn() }
+    return { host, service, start, plan, guard, owners, guardedAborts, spawns, complete: () => releaseSpawn() }
   }
 
   it('abort(runId) 多级级联（兄弟不牵连）与 cancelRunsUnderConversation 子树取消', async (t) => {
@@ -82,6 +87,22 @@ describe('WorkflowService 级联取消', () => {
       await done
       assert.equal(service.getRun(survivor.run.id).status, 'completed')
     }
+  })
+
+  it('扩展边界遇到已接管的孙会话即停止，不能沿旧血缘绕过归属', async (t) => {
+    const { service, start, owners, plan, guard } = setup(t, [[1], [11, 1], [21, 11], [31, 21]])
+    const root = await start(1, 11, '一级')
+    const middle = await start(11, 21, '二级')
+    owners.set(21, 'another-run')
+    const survivor = await start(21, 31, '已接管')
+    plan.hold = 11
+    const stopping = service.abort(root.run.id, 31)
+    assert.equal(service.isConversationCancelling(11), true)
+    assert.equal(service.isConversationCancelling(21), false)
+    guard.resolve()
+    await stopping
+    assert.deepEqual([root, middle, survivor].map(({ run }) => service.getRun(run.id).status), ['aborted', 'aborted', 'running'])
+    await service.abort(survivor.run.id)
   })
 
   it('取消窗口拒绝新任务并在解除后恢复；human 红线守卫拒绝不阻塞 run 终态', async (t) => {

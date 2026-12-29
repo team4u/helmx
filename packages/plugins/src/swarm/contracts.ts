@@ -5,7 +5,7 @@ import {
   type ConversationScope, type ConversationSummary, type HelmxPluginContext,
   type Infer, type MaybePromise, type PluginActionContext, type PluginDocHandle, type PluginSessionDocHandle, type TurnOutcome,
 } from '@helmx/protocol'
-import { EXECUTION_SOURCE_SCHEMA, type ExecutionSource, SWARM_PLUGIN_ID, WORK_ID_INPUT, workIdentity } from '../contracts.js'
+import { EXECUTION_SOURCE_SCHEMA, HARD_MAX_SUBAGENT_DEPTH, type ExecutionSource, SWARM_PLUGIN_ID, WORK_ID_INPUT, workIdentity } from '../contracts.js'
 import {
   BOARD_POST_KINDS, hasStandbyBrief, isExternalSender, type StandbyMember, type MemberLiveState,
   type BoardBadgesDoc, type BoardPost, type BoardPostKind, type BoardStateDoc, type BoardViewDoc,
@@ -215,6 +215,10 @@ export const boardMemberSchema = s.object({
 })
 
 export const memberStateSchema = s.extend(boardMemberSchema, {
+  spawnParent: s.optional(s.object({
+    depth: s.integer({ minimum: 1, maximum: HARD_MAX_SUBAGENT_DEPTH - 1 }),
+    maxSubagentDepth: s.integer({ minimum: 2, maximum: HARD_MAX_SUBAGENT_DEPTH }),
+  })),
   dispatchSnapshot: s.optional(s.object({ model: s.optional(s.string()), effort: s.optional(s.string()) })),
   dispatchKey: s.optional(nonEmptyStr()),
 })

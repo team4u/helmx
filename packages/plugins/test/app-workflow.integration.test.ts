@@ -86,6 +86,75 @@ test('工作流2: action() 经 PluginHost 动作总线共享 Schema 校验——
   assert.deepEqual(env.echoCalls, ['wf-hello'])
 })
 
+test('DSL action 派工持久记录直接上游，沿用真实消息来源且不向插件伪造 turnInputs', async (t) => {
+  const env = await makeWfEnv(t)
+  const { conversations, plugins } = env.kernel
+  const observed: unknown[] = []
+  await plugins.register({
+    id: 'test:inputs', name: '来源探针',
+    definePlugin(ctx) {
+      ctx.action({
+        id: 'probe', description: '记录真实输入', inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+        outputSchema: { type: 'boolean' }, handler(_, context) { observed.push(context.turnInputs); return true },
+      })
+      ctx.action({
+        id: 'relay', description: '经插件转调', inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+        outputSchema: { type: 'string' }, async handler() {
+          const result = await ctx.host.invokeAction('builtin:workflow', 'subagent', { conversationId: 1, prompt: 'relayed', background: false })
+          return (result as { runId: string }).runId
+        },
+      })
+    },
+  })
+  const inner = `${META('nested-action')}await action('test:inputs.probe', {})
+    return (await action('builtin:workflow.subagent', { conversationId: 1, prompt: 'nested', background: false })).runId`
+  const script = `${META('parent-action')}return (await action('builtin:workflow.run', { script: ${JSON.stringify(inner)}, wait: true })).run.id`
+  env.faux.setResponses([fauxAssistantMessage('standalone child')])
+  const { run: standalone } = await env.runWorkflow({ script, wait: true })
+  const { run: innerRun } = await env.inspectRun(String(standalone.result))
+  const { run: agent } = await env.inspectRun(String(innerRun.result))
+  assert.deepEqual(innerRun.source, { upstreamExecutionId: standalone.id })
+  assert.deepEqual(agent.source, { upstreamExecutionId: innerRun.id })
+  env.faux.setResponses([fauxAssistantMessage('relayed child')])
+  const { run: relay } = await env.runWorkflow({ script: `${META('relay')}return action('test:inputs.relay', {})`, wait: true })
+  assert.deepEqual((await env.inspectRun(String(relay.result))).run.source, { upstreamExecutionId: relay.id })
+
+  env.faux.setResponses([
+    fauxToolMsg('SubagentWorkflow', { script, background: false }), fauxAssistantMessage('turn child'), fauxAssistantMessage('done'),
+  ])
+  await conversations.submitInput(1, 'dispatch', { requestId: 'real-input' })
+  await conversations.waitForIdle(1)
+  const { runs } = await plugins.invokeAction('builtin:workflow', 'runs', { conversationId: 1 }) as { runs: WorkflowRunSummary[] }
+  const actual = runs.filter(r => r.source?.requestId === 'real-input')
+  assert.equal(actual.length, 3)
+  const top = actual.find(r => r.name === 'parent-action')!
+  const nested = actual.find(r => r.name === 'nested-action')!
+  const child = actual.find(r => r.kind === 'subagent')!
+  assert.deepEqual(top.source, { conversationId: 1, requestId: 'real-input', inputId: 'real-input' })
+  assert.deepEqual(nested.source, { ...top.source, upstreamExecutionId: top.id })
+  assert.deepEqual(child.source, { ...top.source, upstreamExecutionId: nested.id })
+  assert.deepEqual(observed, [undefined, undefined])
+  assert.ok(runs.every(r => r.workId === undefined && r.revision === undefined))
+})
+
+test('DSL action 跨 run、run_graph 和内联 workflow() 共享嵌套上限，拒绝改标签递归', async (t) => {
+  const env = await makeWfEnv(t)
+  const save = (script: string) => env.kernel.plugins.invokeAction('builtin:workflow', 'save', { script })
+  await save(`${META('cycle')}return action.withMeta('builtin:workflow.run_graph', { name: 'cycle', label: 'alias', background: false })`)
+  const { run: cycle } = await env.runWorkflow({ name: 'cycle', conversationId: 1, wait: true })
+  assert.match((cycle.result as { error: string }).error, /递归/)
+  await save(`${META('too-deep')}return 42`)
+  await save(`${META('second-level')}return action.withMeta('builtin:workflow.run', { name: 'too-deep', wait: true })`)
+  await save(`${META('first-level')}return workflow('second-level')`)
+  const { run } = await env.runWorkflow({
+    script: `${META('mixed')}return (await action('builtin:workflow.run', { name: 'first-level', wait: true })).run.result`,
+    conversationId: 1, wait: true,
+  })
+  assert.match((run.result as { error: string }).error, /嵌套不能超过 2 层/)
+  const { runs } = await env.kernel.plugins.invokeAction('builtin:workflow', 'runs', { all: true }) as { runs: WorkflowRunSummary[] }
+  assert.deepEqual(runs.map(r => r.name).sort(), ['cycle', 'first-level', 'mixed'])
+})
+
 test('工作流3: turn_settled 钩子收集 completed/failed/aborted 三态与 busy/agent origin 精确记录', async (t) => {
   const { faux, kernel } = await openHelmxApp({ t, prefix: 'helmx-wf-e2e-', builtinFactories: [] })
   const settled: Array<{ outcome: string; origins: string[]; conversationId: number; error?: string }> = []
