@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { afterEach, describe, test, vi } from 'vitest'
-import { CORE_CONVERSATION_GROUPS, type Profile } from '@helmx/protocol'
+import { CORE_CONVERSATION_GROUPS, CoreRpcError, type Profile } from '@helmx/protocol'
 import { deferred } from '@helmx/test-kit'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import {
@@ -46,6 +46,7 @@ function scenario(coordinate: StandbyCoordinate = assistant) {
       id: `art-${++artifact}`, conversationId, kind: 'upload', name: file.name,
       path: `artifacts/${conversationId}/${file.name}`, mimeType: file.type, size: file.size, createdAt: 0,
     })),
+    verify: vi.fn<StandbySendDeps['verify']>(async () => { throw new CoreRpcError('request_id_missing', 'missing', 404) }),
     submit: vi.fn<StandbySendDeps['submit']>(async () => {}),
     notifyError: vi.fn<StandbySendDeps['notifyError']>(),
     notifySentInBackground: vi.fn(), navigateToConversation: vi.fn(), onCreated: vi.fn(),

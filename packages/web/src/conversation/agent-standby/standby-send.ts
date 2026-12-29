@@ -32,7 +32,7 @@ export interface StandbySendDeps {
   create: (init: ConversationInit) => Promise<ConversationSummary>
   patchThinkingLevel: (conversationId: number, thinkingLevel: string) => Promise<unknown>
   upload: (conversationId: number, file: File) => Promise<PublicArtifactMetadata>
-  verify?: (conversationId: number, payload: StandbySubmission) => Promise<ConversationSubmissionResult>
+  verify: (conversationId: number, payload: StandbySubmission) => Promise<ConversationSubmissionResult>
   submit: (conversationId: number, payload: StandbySubmission) => Promise<ConversationSubmissionResult | void>
   notifyError: (title: string, err: unknown, conversationId?: number) => void
   notifySentInBackground: (conversationId: number) => void
@@ -188,7 +188,7 @@ export async function executeStandbySend(
       return 'sent'
     }
     // A committed receipt remains authoritative after a scope, provider or membership change.
-    if (replay && deps.verify) {
+    if (replay) {
       try {
         const result = await deps.verify(replay.conversationId, replay.payload)
         if (stale()) return 'stale'
@@ -202,7 +202,7 @@ export async function executeStandbySend(
         if (err instanceof CoreRpcError && err.code === 'not_found' && err.status === 404) {
           updateStandbyDraft(key, unanchored(getStandbyDraft(key)))
         }
-        if (!(err instanceof CoreRpcError && err.code === 'request_id_uncertain')) throw err
+        if (!(err instanceof CoreRpcError && err.status === 404 && err.code === 'request_id_missing')) throw err
         // The original request may never have arrived. Only the original key can claim it.
       }
     }

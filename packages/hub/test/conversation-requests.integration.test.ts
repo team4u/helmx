@@ -40,7 +40,7 @@ test('concurrent user requests replay the original creation and admission before
   const send = () => env.rpc.call('conversations.send', body)
   env.faux.setResponses([fauxAssistantMessage('First answer')])
   const verify = () => env.rpc.call('conversations.send', { ...body, verifyOnly: true })
-  await assert.rejects(verify(), uncertain)
+  await assert.rejects(verify(), { status: 404, code: 'request_id_missing' })
   assert.equal(inputs.length, 0)
   const [admission, other] = await Promise.all([send(), send()])
   assert.deepEqual(await verify(), admission)

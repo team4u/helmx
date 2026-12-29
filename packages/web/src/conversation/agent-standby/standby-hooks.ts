@@ -395,7 +395,7 @@ export function useStandbySend(input: {
     const rec = getStandbyDraft(draftKey)
     if (!mounted.current || !active || commandPendingRef.current || rec.sending) return
     // A retry must not run a newly typed slash command instead of verifying the previous write.
-    if (purpose?.action || rec.pendingRequest?.kind === 'submit') { void send(); return }
+    if (purpose?.action || rec.pendingRequest) { void send(); return }
     const matched = matchPluginSlash(rec.text.trim(), slashPluginCommands)
     if (matched) { executeStandbyPluginCommand(matched.cmd, 'clear', { ...(matched.args ? { args: matched.args } : {}), source: 'slash' }); return }
     const action = standbyManageAction(rec.text)

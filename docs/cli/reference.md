@@ -136,7 +136,7 @@ CLI 去重后按上限顺序分批，每批独立执行。存在单项失败时�
 
 ### 创建和发送时丢失响应
 
-`helmx conversations create` 和 `helmx send` 各自支持 `--request-id`。HTTP 请求体和 `core:conversations.create`、`core:conversations.send` 用可选字段 `requestId`。客户端在调用前生成并保存 UUID，创建和发送各用一个。省略时每次调用都会独立执行。发送时加 `--verify-only`（HTTP 和 Action 为 `verifyOnly: true`），可用原请求 ID 和原始参数只查回执。没有回执时返回 `request_id_uncertain`，不会提交新消息。
+`helmx conversations create` 和 `helmx send` 各自支持 `--request-id`。HTTP 请求体和 `core:conversations.create`、`core:conversations.send` 用可选字段 `requestId`。客户端在调用前生成并保存 UUID，创建和发送各用一个。省略时每次调用都会独立执行。发送时加 `--verify-only`（HTTP 和 Action 为 `verifyOnly: true`），可用原请求 ID 和原始参数只查回执。未登记过的键返回 `404 request_id_missing`，已登记且无法核实的键返回 `409 request_id_uncertain`。两种情况都不会提交新消息。
 
 响应丢失或等待中断后，向同一个 Hub 重放原请求。保留目标会话、来源、文本、附件 ID、引用、`meta`、模型和 `expectedStateSeq` 等原参数。创建返回当时的摘要，发送返回原 `submissionId` 或 `handled`。可增减 `--wait` 以等待同一份答复。要读最新状态，请用 `helmx conversations get <id> --view summary`。
 

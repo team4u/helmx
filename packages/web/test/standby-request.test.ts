@@ -31,6 +31,7 @@ function scenario(coord: StandbyCoordinate = { panel: 'primary', profileId: 'ass
       id: `art-${file.name}`, conversationId, kind: 'upload', name: file.name, createdAt: 1, size: 1, mimeType: 'text/plain',
     })),
     patchThinkingLevel: vi.fn<StandbySendDeps['patchThinkingLevel']>(async () => {}),
+    verify: vi.fn<StandbySendDeps['verify']>(async () => { throw new CoreRpcError('request_id_missing', 'missing', 404) }),
     submit: vi.fn<StandbySendDeps['submit']>(async () => {}),
     onSubmitted: vi.fn(), notifyError: vi.fn(), notifySentInBackground: vi.fn(), settleTopic: vi.fn(() => true),
     navigateToConversation: vi.fn(), isStillViewing: vi.fn(() => true),
@@ -94,6 +95,23 @@ test('lost create and submit responses survive reload and retry with exactly the
     assert.equal(draft().conversationId, undefined)
     assert.equal(draft().pendingRequest, undefined)
   })
+})
+
+test('receipt lookup precedes provider checks and only an absent reservation can authorize submission', async () => {
+  const { patch, send, draft, deps } = scenario({ panel: 'primary', profileId: 'coder', draftScope: { pluginId: 'team', id: 'a' } })
+  patch({ text: 'message' })
+  deps.submit.mockRejectedValueOnce(new TypeError('offline'))
+  assert.equal(await send(), 'failed')
+  const request = draft().pendingRequest
+  deps.verify.mockRejectedValueOnce(new CoreRpcError('request_id_uncertain', 'unconfirmed', 409))
+  assert.equal(await send(), 'failed')
+  assert.ok(request && draft().pendingRequest === request)
+  deps.isScopeAvailable.mockReturnValue(false)
+  deps.verify.mockResolvedValueOnce({ status: 'accepted', submissionId: 19 })
+  assert.equal(await send(), 'sent')
+  assert.equal(deps.submit.mock.calls.length, 1)
+  assert.equal(deps.verify.mock.calls.length, 2)
+  assert.equal(draft().pendingRequest, undefined)
 })
 
 test('two copies of an interrupted creation share the subsequent submission key', async () => {

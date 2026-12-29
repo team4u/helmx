@@ -75,6 +75,10 @@ export class ConversationRequestRepo {
       result = await request.execute(request.operation === 'create' ? key : inputId)
     } else {
       const row = await queue.db.get<Receipt>('SELECT * FROM helmx_conversation_requests WHERE request_key = ?', key)
+      if (!row && request.operation === 'send' && request.verifyOnly) {
+        if (this.isDeleted(request.conversationId)) throw new HelmxError('not_found', 'The original conversation has been deleted.', 404)
+        throw new HelmxError('request_id_missing', 'No matching send has been registered.', 404)
+      }
       if (!row) throw uncertain()
       if (row.fingerprint !== fingerprint) throw conflict()
       if (row.conversation_id === null || (request.operation === 'send' && row.conversation_id !== request.conversationId)) throw uncertain()
