@@ -26,7 +26,7 @@ import { isVisibleRun } from '../shell/conversation-status-model.js'
 import { ConversationBatchCheckbox, ConversationUpdatedTime, ConversationViewActionsMenu } from '../ui/ConversationItemPrimitives.js'
 import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
 import {
-  OVERVIEW_DESCENDANT_LIMIT, acknowledgeConversationErrors, batchToggleLabel,
+  OVERVIEW_DESCENDANT_LIMIT, acknowledgeConversationErrors, batchToggleLabel, conversationItemTitle,
   buildConversationDescendantModel, buildConversationTreeItemModel, clearErrorBatchNotice, isOverviewLongRunning, isOverviewLongWaiting, isRunningOverviewDescendant, markConversationsRead,
   markReadBatchNotice, overviewDescendantRows, overviewRowId,
   resolveErrorJumpTarget,
@@ -519,7 +519,10 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
   const resolvedTracking = embedded?.resolvedTracking ?? resolved
   const pendingAsksByConv = page?.pendingAsksByConv
   const renderCards = (list: readonly OverviewGridSlot[], trackingGroup?: ConversationTracking, tabStop?: OverviewGridSlot) => list.map((slot) => {
-    const { card } = slot
+    const { card, pending } = slot
+    if (pending) return <TriageCard key={pending.id} aria-busy="true" title={conversationItemTitle(pending, t)}
+      leading={<span className="mono tabular-nums">#{pending.id}</span>} subtitle={t('shell.connection.syncing')}
+      triggerProps={{ tabIndex: slot === tabStop ? 0 : -1 }} onActivate={event => onTarget({ conversationId: pending.id }, cardTrigger(event.currentTarget))} />
     if (!card) return <div key={slot.key} data-virtual-cell-placeholder="" aria-hidden="true" />
     const id = overviewRowId(card)
     // Search renders matching descendants separately. Keep their requests off the parent card.

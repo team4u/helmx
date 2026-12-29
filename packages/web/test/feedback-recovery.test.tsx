@@ -50,7 +50,7 @@ const enT = createWebTranslator('en')
 function useBatchProbe(archived: boolean) {
   const input = React.useMemo<Parameters<typeof usePagedOverview>[0]>(() => ({
     filters: parseOverviewFilterParams({ bucket: archived ? 'archived' : 'all', source: 'all' }), enabled: true,
-    directories: [], collapsed: new Set(), locale: 'en', t: enT, profiles: [], background: new Map(), trackingDocs: {}, viewed: new Set(),
+    active: true, collapsed: new Set(), locale: 'en', t: enT, profiles: [], background: new Map(), viewed: new Set(),
   }), [archived])
   return useOverviewBatch(usePagedOverview(input).selection, archived)
 }

@@ -19,6 +19,7 @@ import { GroupComposerHost } from '../conversation/GroupComposerHost.js'
 import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { serverNow } from '../lib/server-clock.js'
+import type { ResolvedTarget } from '../lib/types.js'
 import {
   useAuthConnection, useGroupedUi, useLocationTargets,
   useHelmxSelector, usePluginCatalogReady, usePlugins, useProfilesSlice, useStoreActions,
@@ -36,7 +37,11 @@ import {
   type ConversationOpenRequest, type OverviewBucketFilter, type OverviewFilterParamKey, type OverviewFilterState, type OverviewGroupBy,
 } from './overview-model.js'
 
-export interface ConversationOverviewProps { isSplit?: boolean }
+export interface ConversationOverviewProps {
+  isSplit?: boolean
+  active?: boolean
+  target?: Extract<ResolvedTarget, { kind: 'overview' }>
+}
 
 function useGroupingDay(active: boolean) {
   const [day, setDay] = useState(() => new Date(serverNow()).setHours(0, 0, 0, 0))
@@ -54,11 +59,11 @@ function useGroupingDay(active: boolean) {
   return active ? day : undefined
 }
 
-export function ConversationOverview({ isSplit = false }: ConversationOverviewProps): ReactNode {
+export function ConversationOverview({ isSplit = false, active = true, target: frame }: ConversationOverviewProps): ReactNode {
   const { t } = useWebLocale()
   const { primaryTarget, rightTarget } = useLocationTargets()
   const { openTarget, setScreenParams } = useStoreActions()
-  const target = isSplit ? rightTarget : primaryTarget
+  const target = frame ?? (isSplit ? rightTarget : primaryTarget)
   const params = target?.kind === 'overview' ? target.params : undefined
   const fixed = params?.fixed === '1'
   const fixedScope = fixed ? params.scope : undefined
@@ -73,11 +78,12 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   const redundantGroup = !!fixedScope && !!grouping.groupingDirectory && (independent || filters.groupBy === scope?.directory.key)
   const removedGroup = catalogReady && isConversationGroupKey(filters.groupBy) && !grouping.groupingDirectoryRegistered
   useEffect(() => {
+    if (!active) return
     const repair = overviewFilterParamsRepair(params)
     if (!fixed && issue?.status === 'invalid') setScreenParams({ ...repair, scope: undefined }, { split: isSplit })
     else if (redundantGroup || removedGroup) setScreenParams({ ...repair, group: undefined }, { split: isSplit })
     else if (repair) setScreenParams(repair, { split: isSplit })
-  }, [params, fixed, issue?.status, redundantGroup, removedGroup, setScreenParams, isSplit])
+  }, [active, params, fixed, issue?.status, redundantGroup, removedGroup, setScreenParams, isSplit])
 
   const scopeLabel = independent ? t('shell.overview.independent')
     : scope && `${scope.directory.label} ${scope.group?.label ?? t('shell.scope.unlinked')}`
@@ -89,12 +95,13 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
         : setScreenParams({ scope: undefined }, { split: isSplit })} />
     </Screen>
   ) : (
-    <OverviewContent key={fixedScope} isSplit={isSplit} title={title} fixedScope={fixedScope} params={params}
+    <OverviewContent key={fixedScope} active={active} isSplit={isSplit} title={title} fixedScope={fixedScope} params={params}
       filters={filters} grouping={grouping} />
   )
 }
 
-function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, filters: routeFilters, grouping }: {
+function OverviewContent({ isSplit, active, title, fixedScope, params: overviewParams, filters: routeFilters, grouping }: {
+  active: boolean
   isSplit: boolean
   title: string
   fixedScope?: string
@@ -119,19 +126,11 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
   const groupDirectories = fixedScope ? directories.filter(d => !independent && d !== scope?.directory) : directories
   const [firstTopicPending, setFirstTopicPending] = useState(false)
   const [searchDraft, setSearchDraft] = useState(routeQueryFilter)
-  const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const prevRouteQueryRef = useRef(routeQueryFilter)
-
-  const clearSearchTimer = useCallback(() => {
-    if (searchTimerRef.current !== null) { clearTimeout(searchTimerRef.current); searchTimerRef.current = null }
-  }, [])
-  useEffect(() => {
-    if (prevRouteQueryRef.current === routeQueryFilter) return
-    prevRouteQueryRef.current = routeQueryFilter
-    clearSearchTimer()
-    setSearchDraft((prev) => (prev === routeQueryFilter ? prev : routeQueryFilter))
-  }, [routeQueryFilter, clearSearchTimer])
-  useEffect(() => clearSearchTimer, [clearSearchTimer])
+  const [lastRouteQuery, setLastRouteQuery] = useState(routeQueryFilter)
+  if (lastRouteQuery !== routeQueryFilter) {
+    setLastRouteQuery(routeQueryFilter)
+    setSearchDraft(routeQueryFilter)
+  }
 
   // 窄容器（<= 680px）下搜索按需展开：仅在用户点开或深链/外部导航带入检索词时展开，空检索词 Esc 收起。
   const [searchOpen, setSearchOpen] = useState(() => routeQueryFilter.trim() !== '')
@@ -169,18 +168,20 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
   const handleSearchChange = useCallback((value: string) => {
     const next = limitOverviewSearch(value)
     setSearchDraft(next)
-    clearSearchTimer()
-    if (fixedScope || !next) { applyFilterParam({ q: next || undefined }); return }
-    searchTimerRef.current = setTimeout(() => { searchTimerRef.current = null; applyFilterParam({ q: next.trim() ? next : undefined }) }, getOverviewSearchDebounceMs())
-  }, [applyFilterParam, clearSearchTimer, fixedScope])
+    if (fixedScope || !next) applyFilterParam({ q: next || undefined })
+  }, [applyFilterParam, fixedScope])
+  useEffect(() => {
+    if (!active || fixedScope || !searchDraft || searchDraft.trim() === routeQueryFilter.trim()) return
+    const timer = setTimeout(() => applyFilterParam({ q: searchDraft.trim() ? searchDraft : undefined }), getOverviewSearchDebounceMs())
+    return () => clearTimeout(timer)
+  }, [active, searchDraft, routeQueryFilter, applyFilterParam, fixedScope])
 
   const clearAllFilters = useCallback(() => {
-    clearSearchTimer()
     setSearchDraft('')
     applyFilterParam({ bucket: undefined, profile: undefined, node: undefined, project: undefined, source: undefined, q: undefined, scope: fixedScope })
-  }, [applyFilterParam, clearSearchTimer, fixedScope])
+  }, [applyFilterParam, fixedScope])
 
-  const { workLabels, trackingDocs } = useConversationTracking(allDirectories, scope)
+  const { workLabels } = useConversationTracking(allDirectories, scope)
   const pendingAsksByConv = useHelmxSelector(s => s.pendingAsksByConv)
   const isArchivedView = bucketFilter === 'archived'
   const searchPending = searchDraft.trim() !== routeQueryFilter.trim()
@@ -188,7 +189,7 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
   const { activeCollapsedKeys, toggleGroupCollapsed } = useCollapsibleGroups(searchDraft, { persistKey: isSplit ? 'overview-split-collapsed-groups' : 'overview-collapsed-groups', scopeKey: fixedScope, tier: 'local' })
   const page = usePagedOverview({
     filters: routeFilters, enabled: authenticated && (assetsLoaded || byId.size > 0) && !searchPending,
-    scope: overviewParams?.scope, day: groupingDay, directories: allDirectories, trackingDocs, background, profiles,
+    scope: overviewParams?.scope, day: groupingDay, active, background, profiles,
     viewed: viewedConversationIds, collapsed: activeCollapsedKeys, locale, t,
   })
   const { counts: bucketCounts, cards: visibleCards, sections, hasMore, loading, error, load, nextKey, openGroup, options } = page
@@ -204,7 +205,8 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
   const automatedNeedsAttentionCount = options.automatedNeedsAttention
   const sourcePoolTotal = isArchivedView ? sources.archived : sourceFilter === 'all' ? sources.human + automatedCount : sources[sourceFilter]
   const moreRef = useRef<HTMLDivElement>(null)
-  const showMore = hasMore && dataReady
+  const syncError = page.refreshFailed && error
+  const showMore = hasMore && dataReady && !syncError
   const [moreFocused, setMoreFocused] = useState(false)
   useIsomorphicLayoutEffect(() => {
     if (showMore || !moreFocused) return
@@ -418,7 +420,7 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
                 inputRef={searchInputRef}
                 value={searchDraft}
                 onChange={handleSearchChange}
-                onCleared={() => { clearSearchTimer(); setSearchDraft(''); applyFilterParam({ q: undefined }) }}
+                onCleared={() => handleSearchChange('')}
                 placeholder={t('shell.overview.searchPlaceholder')}
                 ariaLabel={t('shell.overview.searchLabel')}
                 clearLabel={t('common.clearSearch')}
@@ -468,7 +470,12 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
           )}
         </ScreenToolbar>
       }
-      banner={
+      banner={syncError ? (
+        <div className="callout callout-warn" role="alert">
+          <span className="callout-text">{t('shell.overview.syncFailed')} {syncError}</span>
+          <Button size="xs" onClick={() => load(undefined, true)}>{t('common.retry')}</Button>
+        </div>
+      ) :
         !isArchivedView && sourceFilter === 'human' && automatedNeedsAttentionCount > 0 ? (
           <div className="callout callout-warn overview-automated-banner" role="status">
             <HelmxIcon name="alert-triangle" size={13} />
@@ -549,7 +556,7 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
       )}
       {(showMore || moreFocused) && (
         <div ref={moreRef} className="overview-empty">
-          {error && <span role="alert">{error}</span>}
+          {error && !syncError && <span role="alert">{error}</span>}
           <Button size="sm" aria-disabled={loading || undefined} aria-busy={loading || undefined}
             onFocus={() => setMoreFocused(true)}
             onBlur={() => setMoreFocused(false)}

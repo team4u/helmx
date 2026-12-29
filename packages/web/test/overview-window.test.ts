@@ -33,8 +33,8 @@ test('项目归档总览跨角色翻页只保留有界卡片，回读和批选�
   } })
   const input: Parameters<typeof usePagedOverview>[0] = {
     filters: parseOverviewFilterParams({ bucket, group: 'profile' }), enabled: true, scope,
-    directories: [], collapsed: new Set(), locale: 'en', t, profiles: store.getProfilesSlice().profiles,
-    background: new Map(), trackingDocs: {}, viewed: new Set(),
+    active: true, collapsed: new Set(), locale: 'en', t, profiles: store.getProfilesSlice().profiles,
+    background: new Map(), viewed: new Set(),
   }
   let current: ReturnType<typeof usePagedOverview>
   let peak = 0

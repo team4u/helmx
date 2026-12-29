@@ -20,6 +20,7 @@ import {
   Button,
   isElementVisibleInDocument,
   HelmxIcon,
+  KeepAliveBoundary,
   LoadingState,
   MobilePreviewBar,
   MobilePreviewProvider,
@@ -38,6 +39,7 @@ import { useWebLocale } from './i18n/use-web-locale.js'
 import { ConversationPreviews } from './conversation/ConversationPreviews.js'
 import { HelmxStoreProvider } from './lib/HelmxStoreProvider.js'
 import { activeRightStageFrame } from './lib/right-stage-model.js'
+import { overviewTabKey } from './lib/target-path-model.js'
 import {
   useActiveModal,
   useAuthConnection,
@@ -170,7 +172,7 @@ function renderPaneTarget(target: ResolvedTarget, options: { panel: 'primary' | 
     case 'screen': return panel === 'split' ? (
       <ScreenHost pluginId={target.pluginId} screenId={target.screenId} targetOverride={target} isSplit {...tabOptions} />
     ) : null
-    case 'overview': return <ConversationOverview key={`${panel}-overview`} {...splitProps} />
+    case 'overview': return <ConversationOverview target={target} active={tabOptions.visible} {...splitProps} />
     case 'plugins': return <PluginCenter key={`${panel}-plugins`} {...splitProps} />
     case 'profiles': return <ProfileCenter key={`${panel}-profiles`} {...splitProps} />
     case 'skills': return <SkillCenter key={`${panel}-skills`} {...splitProps} />
@@ -212,6 +214,19 @@ function MobileNavToggleButton({ toggleRef, sidebarOpen, mobileSidebarId, onTogg
   )
 }
 
+// Keep one overview window, even if the workspace has many project tabs.
+function PrimaryOverview({ target }: { target: ResolvedTarget }) {
+  const [last, setLast] = useState<Extract<ResolvedTarget, { kind: 'overview' }>>()
+  const open = useHelmxSelector(s => !!last && s.workspaceTabs.strip.tabs.some(tab => tab.key === overviewTabKey(last)))
+  const current = target.kind === 'overview' ? target : undefined
+  const retained = current ?? (open ? last : undefined)
+  if (last !== retained) setLast(retained)
+  if (!retained) return null
+  return <KeepAliveBoundary active={!!current}>
+    <ConversationOverview target={retained} active={!!current} />
+  </KeepAliveBoundary>
+}
+
 const PrimaryStage = memo(function PrimaryStage() {
   const primaryTarget = usePrimaryTarget()
   const homeLandingPending = useHomeLandingPending()
@@ -230,7 +245,8 @@ const PrimaryStage = memo(function PrimaryStage() {
     <ConversationWindowStage activeConversationId={primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : null} />
     <ScreenWindowStage activeScreenTarget={primaryTarget.kind === 'screen' ? primaryTarget : null} />
     <Suspense fallback={<div className="screen-loading"><LoadingState label={t('conv.shell.loadingView')} iconSize={13} /></div>}>
-      {renderPaneTarget(primaryTarget, { panel: 'primary' })}
+      <PrimaryOverview target={primaryTarget} />
+      {primaryTarget.kind !== 'overview' && renderPaneTarget(primaryTarget, { panel: 'primary' })}
     </Suspense>
   </>
 })

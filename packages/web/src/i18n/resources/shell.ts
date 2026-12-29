@@ -240,6 +240,7 @@ export const shellMessages = defineMessages({
   'shell.overview.searchLabel': ['Search overview by title or summary', '按标题或摘要搜索总览'],
   'shell.overview.searchPlaceholder': ['Search', '搜索'],
   'shell.overview.loading': ['Loading conversations…', '正在加载会话…'],
+  'shell.overview.syncFailed': ['Could not refresh. Showing the last snapshot.', '同步失败，当前显示上次的查询结果。'],
   'shell.overview.previewConversation': ['Preview conversation', '预览会话'],
   'shell.overview.runningInBackground': ['Running in background', '后台运行中'],
   'shell.overview.childActivity': ['Sub-conversation · {title}', '子会话 · {title}'],
