@@ -77,7 +77,6 @@ export function createCoordination(ctx: HelmxPluginContext, store: MessageStore,
     const candidates = range === 'related' && id ? store.related(id) : store.records.values()
     for (const row of candidates) {
       const ids = [row.sourceConversationId, row.targetConversationId, ...(row.replyConversationId ? [row.replyConversationId] : [])]
-      if (range === 'related' && (!id || !ids.includes(id))) continue
       if (scope && !sameScope(scope, row.sourceScope) && !sameScope(scope, row.targetScope) && !sameScope(scope, row.replyScope)) continue
       if ((input.messageId && row.messageId !== input.messageId) || (input.replyTo && row.replyTo !== input.replyTo) ||
         (input.rootMessageId && row.rootMessageId !== input.rootMessageId) || (input.intent && row.intent !== input.intent) ||
@@ -85,6 +84,8 @@ export function createCoordination(ctx: HelmxPluginContext, store: MessageStore,
         (input.targetConversationId && row.targetConversationId !== input.targetConversationId) ||
         (input.waiting !== undefined && store.waiting(row) !== input.waiting)) continue
       if (after && (row.createdAt > after.createdAt || (row.createdAt === after.createdAt && row.messageId <= after.messageId))) continue
+      // A transfer grants access only while its own recipient binding holds. Check before reporting even unavailable IDs.
+      if (range === 'related' && (!id || !directory.participates(row, id))) continue
       if (!directory.visible(row)) { unavailable.push(row.messageId); continue }
       if (needle && (participant ? !ids.includes(Number(participant[1])) : ![row.text, row.title, row.messageId, ...ids.map(title),
         JSON.stringify([row.evidence, row.attachments, row.attachmentNames, row.references])].some(value => value?.toLowerCase().includes(needle)))) continue
@@ -96,7 +97,7 @@ export function createCoordination(ctx: HelmxPluginContext, store: MessageStore,
       const executions = runs(row)
       const reply = store.answer(row)
       return { ...receipt(row), text: row.text, ...pickDefinedFields(row, 'title', 'references', 'attachments', 'evidence', 'automatic', 'targetEntryId', 'worktreeBoundAt'),
-        waiting: store.waiting(row), ...(reply && { replyMessageId: reply.messageId }),
+        waiting: store.waiting(row), ...(reply && directory.visible(reply) && { replyMessageId: reply.messageId }),
         ...(id && row.resultRead === false && canReadResult(store, directory, row, id) && { unread: true as const }),
         ...(executions.length && { executions: redactJsonValue(executions, text => ctx.host.redact(text), { stripUndefined: 'plain' }) as ConversationExecution[] }) }
     })

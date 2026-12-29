@@ -6,7 +6,7 @@ import { compactOneLine } from '../search-utils.js'
 import { sameScope } from './contracts.js'
 import { sample } from './coordination.js'
 import type { RelationPage, RelationQuery, RelationRequest } from './message-contracts.js'
-import { canReadResult, createMessageDirectory } from './message-scope.js'
+import { canReadResult, createMessageDirectory, sharedRequest } from './message-scope.js'
 import { chronological, type Envelope, type MessageStore } from './message-store.js'
 
 type Item = RelationPage['items'][number]
@@ -23,21 +23,20 @@ export function readRelations(ctx: HelmxPluginContext, store: MessageStore, acto
     if (row.delivery !== 'queued' && row.delivery !== 'delivered' && !(row.delivery === 'failed' && row.sourceConversationId === id)) continue
     const peer = incoming ? row.sourceConversationId : row.targetConversationId
     if (peerConversationId !== undefined && peer !== peerConversationId) continue
-    if (!directory.get(peer) || !directory.visible(row)) continue
+    if (!directory.get(peer) || !directory.participates(row, id) || !directory.visible(row)) continue
     const transferred = !incoming && row.sourceConversationId !== id
-    if (transferred && directory.placement(id, row.replyScope) !== 'current') continue
+    const restricted = !sharedRequest(store, row) || transferred && !sameScope(row.replyScope, row.targetScope)
     let group = peers.get(peer)
-    if (!group) {
-      group = { item: { conversationId: peer, updatedAt: row.createdAt }, roots: new Map() }
+    // A restricted route can establish a link, but contributes nothing (even recency) to a shared card.
+    if (restricted && group?.roots.size) continue
+    if (!group || group.item.restricted && !restricted) {
+      group = { item: { conversationId: peer, updatedAt: row.createdAt, ...(restricted && { restricted: true }) }, roots: new Map() }
       peers.set(peer, group)
     }
     const { item, roots } = group
     if (incoming) item.source = true
     item.updatedAt = Math.max(item.updatedAt, row.createdAt)
-    if (!sameScope(row.sourceScope, row.targetScope) || transferred && !sameScope(row.replyScope, row.targetScope)) {
-      item.restricted = true
-      continue
-    }
+    if (restricted) continue
     const rows = roots.get(row.rootMessageId)
     if (rows) rows.push(row)
     else roots.set(row.rootMessageId, [row])
@@ -92,7 +91,8 @@ export function readRelations(ctx: HelmxPluginContext, store: MessageStore, acto
       const reply = answers.get(row.messageId)
       if (!reply || reply.intent === 'blocked' && (row !== current || row.stoppedWaiting)) continue
       observe(reply)
-      if (chronological(latest, reply) < 0) latest = reply
+      // A result for an earlier requirement cannot resolve or hide a failed append.
+      if (latest.delivery !== 'failed' && chronological(latest, reply) < 0) latest = reply
       if (reply.intent !== 'result') continue
       result = reply
       if (!reply.resultRead && canReadResult(store, directory, reply, id)) {
