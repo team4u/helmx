@@ -16,9 +16,8 @@ async function fixture(t: TestContext, ...providers: PluginDefinition[]) {
     id: 'test:observer', definePlugin(ctx) { ctx.host.onEvent('conversation.upsert', ({ conversation }) => { upserts.push(conversation.id) }) },
   }], { t })
   const { plugins, conversations } = kernel
-  const { id: conversationId } = await conversations.createConversation({ title: 'Release' })
   const { id: projectId } = await plugins.invokeAction(projects, 'create', { name: 'Release' }) as Project
-  await plugins.invokeAction(projects, 'attach', { projectId, conversationId })
+  const { id: conversationId } = await conversations.createConversation({ title: 'Release', scope: { pluginId: projects, id: projectId } })
   const projectRevision = () => plugins.getPublicDoc(projects, PROJECT_QUERY_REVISION_DOC).value as ProjectQueryRevision
   const messageRevision = () => plugins.getPublicDoc(work, 'revision').value as CollaborationRevision
   const activity = (input: object) => plugins.invokeAction(projects, 'activity', { projectId, ...input }) as Promise<ProjectActivity>

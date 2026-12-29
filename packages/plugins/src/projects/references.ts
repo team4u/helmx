@@ -8,7 +8,7 @@ import {
 import { COLLABORATION_PLUGIN_ID } from '../collaboration/contracts.js'
 import { isPersonalAssistant } from '../assistant.js'
 import { boundMentionContent } from '../mention-reference.js'
-import { PROJECTS_PLUGIN_ID, projectIdSchema, type Project } from './contracts.js'
+import { DEFAULT_PROJECT_ID, PROJECTS_PLUGIN_ID, projectIdSchema, type Project } from './contracts.js'
 import type { ProjectStore } from './store.js'
 
 type Directory = Pick<ProjectStore, 'list'>
@@ -124,7 +124,7 @@ export function registerProjectReferences(ctx: HelmxPluginContext, store: Direct
 export function registerProjectDiscovery(ctx: HelmxPluginContext, store: Directory) {
   return (conversation: ConversationSummary, access: TurnAccess, budget = directoryBytes) => {
     if (!isPersonalAssistant(ctx.host, conversation.id)) return
-    const projects = store.list().filter(p => p.archivedAt === undefined)
+    const projects = store.list().filter(p => p.id !== DEFAULT_PROJECT_ID && p.archivedAt === undefined)
     if (!projects.length) return
     const actions = availableActions(ctx, conversation, access)
     const header = [

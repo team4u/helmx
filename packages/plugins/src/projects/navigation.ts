@@ -1,3 +1,4 @@
+export const DEFAULT_PROJECT_ID = 'personal' as const
 export const PROJECTS_PLUGIN_ID = 'builtin:projects' as const
 export const PROJECTS_SCREEN_ID = 'projects' as const
 export const PROJECT_DIRECTORY_DOC = 'directory' as const

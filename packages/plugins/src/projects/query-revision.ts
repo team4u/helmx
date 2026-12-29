@@ -39,8 +39,8 @@ export function registerProjectQueryRevision(ctx: HelmxPluginContext, store: Pic
     timer.unref?.()
   }
   function invalidate(conversation: ConversationSummary | undefined) {
-    const projectId = store.resolveMembership(conversation)?.projectId
-    if (projectId === undefined) return
+    if (!conversation) return
+    const { projectId } = store.resolveMembership(conversation)
     if (!invalidateAll) {
       pending.add(projectId)
       if (pending.size > maxProjects) {

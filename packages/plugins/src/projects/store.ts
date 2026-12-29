@@ -1,22 +1,21 @@
 import { randomUUID } from 'node:crypto'
 import {
-  FORK_INITIALIZER_CAPABILITY_ID, HelmxError, checkSchema, parseOrThrow, s,
-  type ConversationSummary, type ForkInitializerCapability, type HelmxPluginContext,
+  CONVERSATION_INITIALIZER_CAPABILITY_ID, HelmxError, checkSchema, parseOrThrow,
+  type ConversationSummary, type HelmxPluginContext,
 } from '@helmx/protocol'
 import {
-  asDeletedConversationId, getConversationOrUndefined, ignoreConversationNotFound, listAllKvEntries, reportPluginError,
+  asDeletedConversationId, getConversationOrUndefined, ignoreConversationNotFound, listAllKvEntries,
 } from '../shared-helpers.js'
-import { registerProjectActions, type CreateProject, type UpdateProject } from './actions.js'
+import { registerProjectActions, type CreateProject, type MoveProjectConversation, type UpdateProject } from './actions.js'
 import {
-  PROJECT_CONTEXT_CAPABILITY_ID, PROJECT_DELETED_EVENT, PROJECT_DIRECTORY_DOC, PROJECT_MEMBERSHIP_DOC, PROJECTS_PLUGIN_ID,
-  projectIdSchema, projectSchema, type Project, type ProjectContextCapability, type ProjectDirectory, type ProjectMembership,
+  DEFAULT_PROJECT_ID, PROJECT_CONTEXT_CAPABILITY_ID, PROJECT_DELETED_EVENT, PROJECT_DIRECTORY_DOC, PROJECT_MEMBERSHIP_DOC,
+  membershipSchema, projectIdSchema, projectSchema, type Project, type ProjectContextCapability, type ProjectDirectory, type ProjectMembership,
 } from './contracts.js'
 import { createScopeWriter } from '../scope-writes.js'
 import { COLLABORATION_SCOPE_CAPABILITY_ID, collaboration, type CollaborationScope, type ScopeProvider } from '../collaboration/contracts.js'
 import { collectTrees } from '../collaboration/query-scope.js'
 import { validateProject } from './store-fields.js'
-
-const inputScope = s.object({ scopeId: s.nullable(projectIdSchema) })
+import { projectInitializer } from './initializer.js'
 
 function projectRecord(id: string, value: unknown): Project {
   const project = parseOrThrow(projectSchema, value, `Invalid project record '${id}'`, 'invalid_project_record', 500)
@@ -41,10 +40,15 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
 }) {
   const projects = ctx.kv<unknown>('projects')
   const memberships = ctx.sessionDoc<ProjectMembership | null>(PROJECT_MEMBERSHIP_DOC, null, { public: true, durable: true })
-  // Membership may already have been removed when an interrupted peer creation
-  // retries after a restart. An empty conversation alone cannot prove it is new.
-  const departed = ctx.sessionDoc('departed', false, { public: false, durable: true })
-  const directory = ctx.doc<ProjectDirectory>(PROJECT_DIRECTORY_DOC, { revision: 0, groups: [], membership: 'session' }, { public: true, durable: false })
+  // The host may register the first conversation before the service barriers run.
+  if (projects.get(DEFAULT_PROJECT_ID) === undefined) {
+    const now = Date.now()
+    projects.set(DEFAULT_PROJECT_ID, { id: DEFAULT_PROJECT_ID, name: '个人空间', resources: [], createdAt: now, updatedAt: now })
+  }
+  const deletions = ctx.kv<true>('deletions')
+  const directory = ctx.doc<ProjectDirectory>(PROJECT_DIRECTORY_DOC, {
+    revision: 0, defaultGroupId: DEFAULT_PROJECT_ID, groups: [], membership: 'session',
+  }, { public: true, durable: false })
   const writes = createScopeWriter('project_write_reentrant', 'Cannot change a project from a hook invoked by its own write. Retry after the hook returns.')
   // Capability calls are tracked by the caller's plugin. Protect this provider while queued and through admission.
   let pendingWrites = 0
@@ -59,15 +63,23 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
 
   function get(id: string): Project | undefined {
     const row = projects.get(id)
-    return row === undefined || row === 'deleting' ? undefined : projectRecord(id, row)
+    return row === undefined ? undefined : projectRecord(id, row)
   }
 
   function list(): Project[] {
-    return listAllKvEntries(projects).flatMap(({ key, value }) => value === 'deleting' ? [] : [projectRecord(key, value)])
-      .sort(compareProjects)
+    return listAllKvEntries(projects).map(({ key, value }) => projectRecord(key, value)).sort(compareProjects)
   }
 
-  const membership = (id: number) => ignoreConversationNotFound(() => memberships.get(id)) ?? undefined
+  function membership(id: number) {
+    const record = ignoreConversationNotFound(() => memberships.get(id))
+    if (record != null) return parseOrThrow(membershipSchema, record, `Invalid project membership for conversation #${id}`, 'invalid_project_membership', 500)
+  }
+
+  function rootMembership(id: number): ProjectMembership {
+    const record = membership(id)
+    if (!record) throw new HelmxError('invalid_project_membership', `Missing project membership for conversation #${id}`, 500)
+    return record
+  }
   const members = (projectId: string, rootId?: number) => (rootId === undefined ? memberships.listConversationIds() : [rootId])
     .filter(id => membership(id)?.projectId === projectId)
 
@@ -77,48 +89,41 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
     return project
   }
 
-  function resolveMembership(conversation: ConversationSummary | undefined): ProjectMembership | undefined {
+  function assertNotDeleting(id: string) {
+    if (deletions.get(id)) throw new HelmxError('project_deleting', `Project '${id}' is being deleted`, 409)
+  }
+
+  function joinable(id: string) {
+    assertNotDeleting(id)
+    const project = requireProject(id)
+    if (project.archivedAt !== undefined) throw new HelmxError('project_archived', `Restore project '${project.name}' before adding conversations`, 409)
+    return project
+  }
+
+  function resolveMembership(conversation: ConversationSummary): ProjectMembership {
     const seen = new Set<number>()
     let current = conversation
-    while (current) {
+    while (current.parentConversationId !== undefined) {
       if (seen.has(current.id)) throw new HelmxError('conversation_parent_cycle', `Parent cycle at conversation #${current.id}`, 409)
-      if (current.parentConversationId === undefined) return membership(current.id)
       seen.add(current.id)
-      current = getConversationOrUndefined(ctx.host, current.parentConversationId)
+      current = ctx.host.getConversation(current.parentConversationId)
     }
+    return rootMembership(current.id)
   }
 
   function resolve(conversationId: number): Project | undefined {
-    const record = resolveMembership(getConversationOrUndefined(ctx.host, conversationId))
-    return record && get(record.projectId)
-  }
-
-  function readForDirectory(id: string, value: unknown, report = false): Project | undefined {
-    try { return projectRecord(id, value) } catch (error) {
-      if (!(error instanceof HelmxError) || error.code !== 'invalid_project_record') throw error
-      if (report) reportPluginError(ctx.host, { logTag: 'projects', title: 'Could not index project', detail: error, notify: false })
-    }
+    const conversation = getConversationOrUndefined(ctx.host, conversationId)
+    return conversation && requireProject(resolveMembership(conversation).projectId)
   }
 
   function rebuild(): void {
-    const valid: Project[] = []
-    for (const { key, value } of listAllKvEntries(projects)) {
-      if (value === 'deleting') continue
-      const project = readForDirectory(key, value)
-      if (project) valid.push(project)
-    }
-    directory.set({ revision: directory.get().revision + 1, groups: valid.sort(compareProjects).map(group), membership: 'session' })
+    const current = directory.get()
+    directory.set({ ...current, revision: current.revision + 1, groups: list().map(group) })
   }
 
   function reviseMemberships() {
     const current = directory.get()
     directory.set({ ...current, revision: current.revision + 1 })
-  }
-
-  // Publish the revision from the same synchronous snapshot as the membership.
-  function flushMemberships() {
-    reviseMemberships()
-    return Promise.all([memberships.flush(), projects.flush()])
   }
 
   async function save(project: Project, initial = false): Promise<Project> {
@@ -137,6 +142,7 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
   }
 
   async function update({ projectId, expectedUpdatedAt, ...patch }: UpdateProject): Promise<Project> {
+    assertNotDeleting(projectId)
     const previous = requireProject(projectId)
     if (expectedUpdatedAt !== undefined && expectedUpdatedAt !== previous.updatedAt) {
       throw new HelmxError('project_conflict', `Project '${projectId}' has changed. Reload it before editing.`, 409, { expectedUpdatedAt, updatedAt: previous.updatedAt })
@@ -152,6 +158,8 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
   }
 
   async function archive(projectId: string, archived: boolean): Promise<Project> {
+    if (archived) assertCustomProject(projectId)
+    assertNotDeleting(projectId)
     const project = requireProject(projectId)
     if (archived === (project.archivedAt !== undefined)) return project
     if (archived) project.archivedAt = Date.now()
@@ -159,12 +167,8 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
     return save(project)
   }
 
-  function topLevel(id: number) {
-    const conversation = ctx.host.getConversation(id)
-    if (conversation.parentConversationId !== undefined) {
-      throw new HelmxError('validation_error', `Only top-level conversations can join projects. Conversation #${id} is a child.`, 400)
-    }
-    return conversation
+  function assertCustomProject(id: string) {
+    if (id === DEFAULT_PROJECT_ID) throw new HelmxError('default_project_protected', 'The default project cannot be archived or deleted', 409)
   }
 
   function busy(id: number): never {
@@ -172,75 +176,76 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
   }
 
   // Take one synchronous snapshot while holding the write queue. Do not yield before the membership write.
-  function assertMovable(roots: number[], bindingMessageId?: string): void {
+  function assertMovable(roots: number[]): void {
     if (!roots.length) return
     const { ids } = collectTrees(ctx, roots)
     const work = collaboration(ctx)
     for (const id of ids) {
       const c = ctx.host.getConversation(id)
-      if (ctx.host.isConversationBusy(id) || c.status === 'working' || c.status === 'blocked' || c.pendingAskCount > 0 || c.contextUsage?.compacting || work?.pending(id, bindingMessageId)) busy(id)
+      if (ctx.host.isConversationBusy(id) || c.status === 'working' || c.status === 'blocked' || c.pendingAskCount > 0 || c.contextUsage?.compacting || work?.pending(id)) busy(id)
     }
     if (deps.busy(ids)) busy(roots[0]!)
   }
 
-  function assertJoinable(project: Project): void {
-    if (project.archivedAt !== undefined) throw new HelmxError('project_archived', `Restore project '${project.name}' before attaching conversations`, 409)
-  }
-
-  async function changeMembership(id: number, next?: ProjectMembership, bindingMessageId?: string) {
-    assertMovable([id], bindingMessageId)
-    if (membership(id)) departed.set(id, true)
-    if (next) memberships.set(id, next)
-    else memberships.delete(id)
-    await flushMemberships()
-  }
-
-  async function join(projectId: string, id: number, fromProjectId?: string, bindingMessageId?: string): Promise<ProjectMembership> {
-    assertJoinable(requireProject(projectId))
-    topLevel(id)
-    const previous = membership(id)
-    if (previous?.projectId === projectId) return previous
-    if (previous?.projectId !== fromProjectId) {
-      throw new HelmxError('project_membership_conflict', `fromProjectId must match the current project of conversation #${id}`, 409, { projectId: previous?.projectId ?? null })
+  async function move({ projectId, fromProjectId, conversationId: id }: MoveProjectConversation) {
+    if (ctx.host.getConversation(id).parentConversationId !== undefined) {
+      throw new HelmxError('validation_error', `Only top-level conversations can move. Conversation #${id} is a child.`, 400)
     }
-    if (previous) requireProject(previous.projectId)
+    const previous = rootMembership(id)
+    if (previous.projectId !== fromProjectId) {
+      throw new HelmxError('project_membership_conflict', `fromProjectId must match the current project of conversation #${id}`, 409, { projectId: previous.projectId })
+    }
+    assertNotDeleting(fromProjectId)
+    requireProject(fromProjectId)
+    joinable(projectId)
+    if (projectId === fromProjectId) return previous
+    assertMovable([id])
     const record = { projectId, joinedAt: Date.now() }
-    await changeMembership(id, record, bindingMessageId)
+    memberships.set(id, record)
+    reviseMemberships()
+    await memberships.flush()
     return record
   }
 
-  async function detach(projectId: string, id: number): Promise<void> {
-    requireProject(projectId)
-    topLevel(id)
-    if (membership(id)?.projectId !== projectId) {
-      throw new HelmxError('project_membership_conflict', `Conversation #${id} is not a member of project '${projectId}'`, 409)
+  // Keep the source resolvable through the last transfer, then keep just the marker
+  // until subscribers have seen the deletion. Both phases can be replayed.
+  async function finishDelete(projectId: string, roots: number[]): Promise<void> {
+    joinable(DEFAULT_PROJECT_ID)
+    try {
+      for (const id of roots) memberships.set(id, { projectId: DEFAULT_PROJECT_ID, joinedAt: Date.now() })
+    } finally {
+      if (roots.length) reviseMemberships()
     }
-    await changeMembership(id)
-  }
-
-  // A crash between dropping the project and notifying subscribers must leave a retryable deletion.
-  async function finishDelete(projectId: string): Promise<void> {
-    for (const id of members(projectId)) memberships.delete(id)
-    rebuild()
-    await Promise.all([memberships.flush(), projects.flush()])
-    await ctx.host.emitEvent(PROJECT_DELETED_EVENT, { projectId }, { broadcast: false })
+    await memberships.flush()
     projects.delete(projectId)
+    rebuild()
     await projects.flush()
+    await ctx.host.emitEvent(PROJECT_DELETED_EVENT, { projectId }, { broadcast: false })
+    deletions.delete(projectId)
+    await deletions.flush()
   }
 
   async function remove(projectId: string): Promise<void> {
-    if (projects.get(projectId) !== 'deleting') {
+    assertCustomProject(projectId)
+    if (!deletions.get(projectId)) {
       requireProject(projectId)
       assertMovable(members(projectId))
-      projects.set(projectId, 'deleting')
+      deletions.set(projectId, true)
     }
-    await finishDelete(projectId)
+    await deletions.flush()
+    const roots = members(projectId)
+    assertMovable(roots)
+    await finishDelete(projectId, roots)
   }
 
   const capability: ProjectContextCapability = { get, list, resolve }
-  const store = { ...capability, require: requireProject, membership, resolveMembership, members, memberIds: memberships.listConversationIds, exclusive }
+  const store = {
+    ...capability, require: requireProject, joinable, membership, rootMembership, resolveMembership,
+    members, memberIds: memberships.listConversationIds, exclusive,
+  }
   function scope(project: Project | undefined): CollaborationScope | undefined {
     if (!project) return
+    assertNotDeleting(project.id)
     const { id, defaultProfileId, defaultWorkspaceId, archivedAt, resources } = project
     return {
       id, defaultProfileId, defaultWorkspaceId, archived: archivedAt !== undefined,
@@ -248,61 +253,22 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
     }
   }
   ctx.provide<ScopeProvider>(COLLABORATION_SCOPE_CAPABILITY_ID, {
-    directoryDoc: PROJECT_DIRECTORY_DOC, rootScopeId: id => membership(id)?.projectId,
-    get: id => scope(get(id)), resolve: id => scope(resolve(id)),
-    // A dispatch owns the write queue through admission. Calling the public attach action here would deadlock.
-    exclusive,
-    async attach(projectId, id, bindingMessageId) {
-      if (!membership(id) && departed.get(id)) {
-        throw new HelmxError('dispatch_scope_changed', `Conversation #${id} left a project. Review its membership before dispatching.`, 409)
-      }
-      await join(projectId, id, undefined, bindingMessageId)
-    },
+    directoryDoc: PROJECT_DIRECTORY_DOC, defaultScopeId: DEFAULT_PROJECT_ID, rootScopeId: id => membership(id)?.projectId,
+    get: id => scope(get(id)), resolve: id => scope(resolve(id)), exclusive,
   })
   ctx.provide(PROJECT_CONTEXT_CAPABILITY_ID, capability)
-  ctx.provide<ForkInitializerCapability>(FORK_INITIALIZER_CAPABILITY_ID, {
-    initializeFork({ sourceConversationId, targetConversationId }) {
-      const project = resolve(sourceConversationId)
-      if (!project) return
-      assertJoinable(project)
-      // A fork copies history once. Subsequent moves are independent.
-      memberships.set(targetConversationId, { projectId: project.id, joinedAt: Date.now() })
-      rebuild()
-    },
-  })
-  registerProjectActions(ctx, store, { create, update, archive, remove, join, detach })
+  const sourceProjectId = (id: number) => resolveMembership(ctx.host.getConversation(id)).projectId
+  ctx.provide(CONVERSATION_INITIALIZER_CAPABILITY_ID, projectInitializer(joinable, sourceProjectId, reviseMemberships))
+  registerProjectActions(ctx, store, { create, update, archive, remove, move })
 
-  ctx.hook.onInput(async ({ input, conversationId }) => {
-    const scope = input.meta?.[PROJECTS_PLUGIN_ID]
-    if (scope === undefined) return
-    if (!checkSchema(inputScope, scope)) return { action: 'block', reason: 'Invalid builtin:projects metadata. Supply only a valid scopeId.' }
-    try {
-      // Dispatch can submit the input while holding exclusive after attaching the target.
-      const existing = membership(conversationId)
-      const { scopeId } = scope
-      if (scopeId === null) {
-        if (existing) return { action: 'block', reason: 'Project membership changed. Review the draft before sending.' }
-        return
-      }
-      if (existing) {
-        if (existing.projectId !== scopeId) return { action: 'block', reason: 'Use projects.attach to move an existing conversation.' }
-        if (requireProject(scopeId).archivedAt !== undefined && !topLevel(conversationId).lastEntryId) return { action: 'block', reason: 'Restore the archived project before using its scope.' }
-        return
-      }
-      await enqueue(async () => {
-        const conversation = topLevel(conversationId)
-        // A draft can outlive an explicit detach even if no message has reached the timeline yet.
-        const used = departed.get(conversationId) || conversation.lastEntryId || conversation.completionSeq || conversation.status !== 'idle' || conversation.pendingAskCount
-        if (used && membership(conversationId)?.projectId !== scopeId) {
-          throw new HelmxError('project_membership_conflict', 'Project scope is only accepted on the first input. Use projects.attach to change membership.', 409)
-        }
-        await join(scopeId, conversationId)
-      })
-    } catch (error) {
-      if (error instanceof HelmxError && error.status < 500) return { action: 'block', reason: error.message }
-      throw error
-    }
-  })
+  ctx.hook.onInput(({ conversationId }) => {
+    const id = sourceProjectId(conversationId)
+    if (deletions.get(id)) return { action: 'block', reason: `Project '${id}' is being deleted` }
+  }, { priority: 500 })
+  ctx.hook.onAgentSpawn(({ parentConversationId }) => {
+    assertNotDeleting(sourceProjectId(parentConversationId))
+    return { action: 'continue' }
+  }, { priority: 500 })
 
   ctx.host.onEvent('conversation.deleted', async payload => {
     const id = asDeletedConversationId(payload)
@@ -313,25 +279,52 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
     })
   })
 
+  function validateMemberships() {
+    const projectIds = new Set(list().map(p => p.id))
+    const stored = new Set(memberships.listConversationIds())
+    const parents = new Map<number, number>()
+    const valid = new Set<number>()
+    ctx.host.visitConversations({ visit({ id, parentConversationId }) {
+      if (parentConversationId !== undefined) {
+        parents.set(id, parentConversationId)
+        return
+      }
+      const { projectId } = rootMembership(id)
+      if (!projectIds.has(projectId)) throw new HelmxError('invalid_project_membership', `Conversation #${id} references missing project '${projectId}'`, 500)
+      stored.delete(id)
+      valid.add(id)
+    } })
+    const [extra] = stored
+    if (extra !== undefined) throw new HelmxError('invalid_project_membership', `Membership does not belong to a root conversation: #${extra}`, 500)
+    for (const id of parents.keys()) {
+      const path = []
+      let current = id
+      while (!valid.has(current)) {
+        const parent = parents.get(current)
+        if (parent === undefined) throw new HelmxError('invalid_project_membership', `Missing parent or cycle in ancestry of conversation #${id} at #${current}`, 500)
+        parents.delete(current)
+        path.push(current)
+        current = parent
+      }
+      for (const member of path) valid.add(member)
+    }
+  }
+
   ctx.service({
-    id: 'project-store', start: rebuild, stop: writes.drain,
+    id: 'project-store', stop: writes.drain,
     liveTasks: () => pendingWrites ? [`project-store:${pendingWrites}`] : [],
-    reconcile: () => enqueue(async () => {
-      const ids = new Set<string>()
-      for (const { key, value } of listAllKvEntries(projects)) {
-        if (value === 'deleting') {
-          await finishDelete(key)
-          continue
-        }
-        ids.add(key)
-        readForDirectory(key, value, true)
+    start: () => enqueue(async () => {
+      await projects.flush()
+      joinable(DEFAULT_PROJECT_ID)
+      validateMemberships()
+      for (const { key, value } of listAllKvEntries(deletions)) {
+        if (value !== true || !checkSchema(projectIdSchema, key)) throw new HelmxError('invalid_project_record', `Invalid deletion marker '${key}'`, 500)
+        assertCustomProject(key)
+        // Admission was checked before persisting the marker. Optional activity
+        // providers may still be waiting for their start hook during recovery.
+        await finishDelete(key, members(key))
       }
-      for (const id of memberships.listConversationIds()) {
-        const record = membership(id)
-        const conversation = getConversationOrUndefined(ctx.host, id)
-        if (conversation && (!record || !ids.has(record.projectId) || conversation.parentConversationId !== undefined)) memberships.delete(id)
-      }
-      await flushMemberships()
+      rebuild()
     }),
   })
   return store
