@@ -685,7 +685,7 @@ test('cross-profile handoff, standalone handoff, and Profile.restrictToCwd secur
     assert.ok(reqBText.includes(`conversation:${convA.id}`) && reqBText.includes('plan-v1.md') && reqBText.includes('Audit token verification.') && reqBText.includes('Verify edge cases'))
 
     // 2) Standalone handoff: goal-less neutral <upstream_context> with zero assistant-role injection; plan draft verbatim
-    const convTurns = await kernel.conversations.createConversation({ title: 'Cache investigation' })
+    const convTurns = await kernel.conversations.createConversation({ title: 'Cache investigation', cwd: projectDir })
     await playTurn(convTurns.id, 'Why did cache miss spike?', [fauxAssistantMessage('Cache might be stale under load.')])
     const callsBeforeHandoff = sharedEnv.faux.state.callCount
 
@@ -693,6 +693,9 @@ test('cross-profile handoff, standalone handoff, and Profile.restrictToCwd secur
     sharedEnv.faux.setResponses([captureRequest(handoffReqs, 'Independent review started.')])
     const handoffRes = await planAct<PlanHandoffResult>(kernel, PLAN_ACTION_HANDOFF, { conversationId: convTurns.id, args: '@reviewer' })
     await kernel.conversations.waitForIdle(handoffRes.conversationId)
+    const systemCwd = kernel.conversations.getConversation(1).cwd
+    assert.notEqual(systemCwd, convTurns.cwd)
+    assert.equal(kernel.conversations.getConversation(handoffRes.conversationId).cwd, systemCwd)
     assert.equal(sharedEnv.faux.state.callCount, callsBeforeHandoff + 1)
     assert.equal(handoffReqs.length, 1)
     assert.equal(handoffReqs[0]!.messages.some((m) => m.role === 'assistant'), false)

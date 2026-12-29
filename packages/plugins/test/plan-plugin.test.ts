@@ -913,7 +913,7 @@ test('cross-profile approve_handoff and standalone builtin:plan.handoff', async 
   assert.deepEqual(h.createdConversations[0]!.init.scope, scope)
   const convB = h.createdConversations[0]!.conversation
   assert.deepEqual({ profileId: convB.profileId, ownedBy: convB.ownedBy, parent: convB.parentConversationId, cwd: convB.cwd, model: convB.model }, {
-    profileId: 'reviewer', ownedBy: 'human', parent: undefined, cwd: '/repo/app', model: 'tier/strong',
+    profileId: 'reviewer', ownedBy: 'human', parent: undefined, cwd: '/repo', model: 'tier/strong',
   })
   assert.ok(h.updateCalls.some((u) => u.id === convB.id && u.patch.thinkingLevel === 'high'))
   assert.ok(h.sentInputs[0]!.text.includes('conversation:1') && h.sentInputs[0]!.text.includes('plan-v1.md') && h.sentInputs[0]!.text.includes('[REDACTED]') && !h.sentInputs[0]!.text.includes('SECRET_TOKEN'))
@@ -935,7 +935,7 @@ test('cross-profile approve_handoff and standalone builtin:plan.handoff', async 
   await h.save('Refactor Auth', '## Goal\nMove token parsing to middleware.')
   const resPlan = await h.handoff({ conversationId: 1, profileId: 'reviewer', model: 'tier/strong', thinkingLevel: 'medium' })
   assert.deepEqual({ profileId: resPlan.profileId, nodeId: resPlan.nodeId, cwd: resPlan.cwd, src: resPlan.sourceConversationId }, {
-    profileId: 'reviewer', nodeId: 'local', cwd: '/repo/app', src: 1,
+    profileId: 'reviewer', nodeId: 'local', cwd: '/repo', src: 1,
   })
   assert.match(h.sentInputs.at(-1)!.text, /Plan Draft Handoff v\d+: Refactor Auth/)
   assert.ok(h.sentInputs.at(-1)!.text.includes('Move token parsing to middleware.') && h.sentInputs.at(-1)!.text.includes('core:conversations.grep'))
@@ -1036,7 +1036,7 @@ test('handoff_draft: goal-driven distillation is citable, bounded, redacted, and
   assert.deepEqual(
     { src: res.sourceConversationId, profileId: res.profileId, profileName: res.profileName, nodeId: res.nodeId, cwd: res.cwd, kind: res.kind, goal: res.goal, title: res.title, sources: res.sources },
     {
-      src: 1, profileId: 'reviewer', profileName: 'Code Reviewer', nodeId: 'local', cwd: '/repo/main', kind: 'goal', goal: 'Verify the cache fix',
+      src: 1, profileId: 'reviewer', profileName: 'Code Reviewer', nodeId: 'local', cwd: '/repo', kind: 'goal', goal: 'Verify the cache fix',
       title: 'Handoff: Verify the cache fix',
       sources: [{ entryId: 1, role: 'user' }, { entryId: 2, role: 'assistant' }, { entryId: 4, role: 'tool' }, { entryId: 5, role: 'user' }, { entryId: 6, role: 'assistant' }],
     },
@@ -1062,7 +1062,7 @@ test('handoff_draft: goal-driven distillation is citable, bounded, redacted, and
 
   // Default profile (no `@profile`), explicit goal vs args conflict, and offline node fail before any model call
   const selfRes = await h.draft({ conversationId: 1, goal: 'Verify the cache fix' })
-  assert.deepEqual({ profileId: selfRes.profileId, kind: selfRes.kind, cwd: selfRes.cwd }, { profileId: 'assistant', kind: 'goal', cwd: '/repo/main' })
+  assert.deepEqual({ profileId: selfRes.profileId, kind: selfRes.kind, cwd: selfRes.cwd }, { profileId: 'assistant', kind: 'goal', cwd: '/repo' })
   await assertRejectsCode(() => h.draft({ conversationId: 1, goal: 'other', args: '@reviewer Verify' }), 'validation_error', 400)
   const off = await openGoalHarness(t, { completeText: async () => 'unused', profiles: [{ id: 'assistant', name: 'Assistant', system: 'Main' }, { id: 'remote', name: 'Remote', system: 'R' }], onlineNodes: new Set(['local']) })
   off.project.defaultWorkspaceId = 'offline'
@@ -1180,7 +1180,7 @@ test('handoff: a confirmed draft is sent verbatim to the prepared environment; d
     conversationId: 1, profileId: prepared.profileId, draft: edited, title: prepared.title, expectedScope: prepared.scope, expectedNodeId: prepared.nodeId, expectedCwd: prepared.cwd,
     model: 'tier/strong', thinkingLevel: 'high',
   })
-  assert.deepEqual({ profileId: res.profileId, nodeId: res.nodeId, cwd: res.cwd, src: res.sourceConversationId }, { profileId: 'reviewer', nodeId: 'local', cwd: '/repo/main', src: 1 })
+  assert.deepEqual({ profileId: res.profileId, nodeId: res.nodeId, cwd: res.cwd, src: res.sourceConversationId }, { profileId: 'reviewer', nodeId: 'local', cwd: '/repo', src: 1 })
   assert.equal(h.sentInputs.at(-1)!.text, edited)
   assert.equal(h.createdConversations.at(-1)!.conversation.title, 'Handoff: Verify the cache fix')
   assert.equal(h.createdConversations.at(-1)!.init.model, 'tier/strong')
@@ -1192,7 +1192,7 @@ test('handoff: a confirmed draft is sent verbatim to the prepared environment; d
     [{ draft: '   ' }, 'validation_error'],
     [{ draft: 'x'.repeat(PLAN_HANDOFF_MAX_BYTES + 1) }, 'validation_error'],
   ] as const) {
-    await assertRejectsCode(() => h.handoff({ conversationId: 1, profileId: 'reviewer', expectedNodeId: 'local', expectedCwd: '/repo/main', expectedScope: prepared.scope, ...input }), code, 400)
+    await assertRejectsCode(() => h.handoff({ conversationId: 1, profileId: 'reviewer', expectedNodeId: 'local', expectedCwd: prepared.cwd, expectedScope: prepared.scope, ...input }), code, 400)
   }
   assert.equal(h.createdConversations.length, 1)
 

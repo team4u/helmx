@@ -641,6 +641,8 @@ export interface HelmxHostAgentApi {
     requestNodeId?: string
     requestCwd?: string
     fork?: boolean
+    /** Top-level targets use the system environment for omitted coordinates. The caller's directory restriction still applies. */
+    topLevel?: boolean
     ignoreParentCwdScope?: boolean
   }): Promise<{ nodeId: string; sourceCwd: string; parentCwd: string | undefined }>
   listActiveSpawnExecutions(): AgentExecutionInfo[]

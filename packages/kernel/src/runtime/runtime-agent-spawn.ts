@@ -16,6 +16,7 @@ import {
   type AgentSpawnRequest,
   type ConversationPatch,
   type ConversationSummary,
+  type HelmxHostAgentApi,
   type NodePathUsage,
 } from '@helmx/protocol'
 import { assertSchemaCompilable } from '../plugins/schema.js'
@@ -399,14 +400,7 @@ export class RuntimeAgentSpawn {
     return runGate(this.deps.toolDeps, command, { ...options, ...(nodeId !== undefined ? { nodeId } : {}) })
   }
 
-  async resolveSpawnTarget(input: {
-    parentConversationId: number
-    profileId?: string
-    requestNodeId?: string
-    requestCwd?: string
-    fork?: boolean
-    ignoreParentCwdScope?: boolean
-  }): Promise<{ nodeId: string; sourceCwd: string; parentCwd: string | undefined }> {
+  async resolveSpawnTarget(input: Parameters<HelmxHostAgentApi['resolveSpawnTarget']>[0]) {
     if (input.requestNodeId !== undefined && !isValidNodeId(input.requestNodeId)) {
       throw new HelmxError('validation_error', `requestNodeId must match ${NODE_ID_PATTERN} (received ${String(input.requestNodeId)})`, 400, { requestNodeId: input.requestNodeId })
     }
@@ -418,7 +412,11 @@ export class RuntimeAgentSpawn {
     if (!profileId.includes(':') && !(await this.deps.conversations.readProfile(profileId))) {
       throw new HelmxError('not_found', `agentType '${profileId}' is not a registered Profile (profiles/${profileId} not found)`, 404)
     }
-    const target = spawnCoordinates(parent, input.requestNodeId, input.requestCwd)
+    const requestedNode = input.requestNodeId ?? (input.topLevel ? 'local' : undefined)
+    if (input.topLevel && requestedNode !== 'local' && input.requestCwd === undefined) {
+      throw new HelmxError('validation_error', 'A remote top-level target requires an explicit working directory', 400)
+    }
+    const target = spawnCoordinates(parent, requestedNode, input.requestCwd ?? (input.topLevel ? this.deps.toolDeps.defaultCwd : undefined))
     if (input.ignoreParentCwdScope !== true && await this.deps.toolDeps.restrictToCwdOf?.(input.parentConversationId)) {
       this.assertParentCwdScope(input.parentConversationId, target)
     }

@@ -201,6 +201,7 @@ test('resolveSpawnTarget: validates requestNodeId and enforces restrictToCwd acr
   await rejectsCode(restricted.resolve({ parentConversationId: 1, requestNodeId: 'bad/node' }), 'validation_error', 400)
   for (const denied of [
     { parentConversationId: 1, requestNodeId: 'gpu-1' },
+    { parentConversationId: 1, topLevel: true },
     { parentConversationId: 1, profileId: 'reviewer', requestCwd: '/etc' },
     { parentConversationId: 1, requestNodeId: 'local', requestCwd: '/etc' },
     { parentConversationId: 1, requestCwd: '../outside' },
@@ -236,12 +237,17 @@ test('resolveSpawnTarget: validates requestNodeId and enforces restrictToCwd acr
     platforms: { 'gpu-1': 'linux' },
     hubPlatform: 'linux',
     parent: { cwd: '/srv/parent', nodeId: 'gpu-1', profileId: 'remote-prof' },
-    profiles: { 'remote-prof': {} },
+    profiles: { 'remote-prof': {}, assistant: {} },
+    defaultCwd: '/system',
     restricted: false,
   })
+  assert.deepEqual(await unrestricted.resolve({ parentConversationId: 1, topLevel: true }), {
+    nodeId: 'local', sourceCwd: '/system', parentCwd: '/srv/parent',
+  })
+  await rejectsCode(unrestricted.resolve({ parentConversationId: 1, topLevel: true, requestNodeId: 'gpu-1' }), 'validation_error', 400)
   assert.deepEqual(
     await unrestricted.resolve({ parentConversationId: 1, requestNodeId: 'local', fork: true }),
-    { nodeId: 'local', sourceCwd: '/tmp/helmx-fallback', parentCwd: '/srv/parent' },
+    { nodeId: 'local', sourceCwd: '/system', parentCwd: '/srv/parent' },
   )
 })
 

@@ -113,7 +113,7 @@ helmx profiles read-resource code-reviewer guide --offset 1 --limit 50 --json
 - **在来源项目新建顶层会话。** 源会话的计划模式、草稿、审批与工作树归属都不变，新会话可按需回查源对话。
 - **需要插件界面。** 确认弹窗由计划插件界面提供；界面未加载时执行 `/handoff` 会明确提示「不可用、未执行任何操作」并保留输入，不会直接创建会话。
 
-CLI 与 Agent 同权但不经弹窗：`helmx plan handoff_draft --profile-id <id> --current --goal "<目标>"` 只提炼不建会话；`helmx plan handoff` 直接创建，可把核对/编辑后的草稿用 `--draft <text>` 或 `--draft-file <path|->`（JSON 字符串）传入并带上锚点。细节见[计划模式手册](../plugins/plan.md)。
+CLI 与 Agent 可以直接交接。`helmx plan handoff_draft --profile-id <id> --current --goal "<目标>"` 只生成草稿。用 `helmx plan handoff` 提交核对后的 `--draft <text>` 或 `--draft-file <path|->`（JSON 字符串）时，须同时传回草稿中的项目、节点和目录，分别使用 `--expected-scope`、`--expected-node-id` 和 `--expected-cwd`。细节见[计划模式手册](../plugins/plan.md)。
 
 ---
 

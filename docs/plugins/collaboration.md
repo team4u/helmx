@@ -84,15 +84,16 @@
 
 | 目标 | 咨询 `consult` | 发消息 `send` |
 | --- | --- | --- |
+| 省略目标 | 使用来源项目的默认设置新建临时会话 | 在来源项目内新建工作会话 |
 | 只指定项目 `targetScope` | 按项目环境新建临时会话，即使项目还没有会话也能咨询 | 在项目内新建工作会话 |
 | 指定会话 `targetConversationId` | 新建临时会话，沿用指定会话的角色和执行环境，可按需回查原会话历史 | 复用指定会话，在原有上下文中执行 |
 
-`builtin:collaboration.consult` 需要问题 `text`、`requestId` 和至少一个目标。项目用 `targetScope: { pluginId: "builtin:projects", id: "<项目 ID>" }` 指定。同时提供 `targetConversationId` 时，系统校验该会话属于指定项目。每次咨询都新建临时会话，不自动分叉，也不会向原会话发送问题或登记工作。需要继承截至某一步的完整历史时，请在原会话显式选择「分叉会话」。
+`builtin:collaboration.consult` 需要问题 `text` 和 `requestId`，省略目标时默认咨询来源项目。项目用 `targetScope: { pluginId: "builtin:projects", id: "<项目 ID>" }` 指定。同时提供 `targetConversationId` 时，系统校验该会话属于指定项目。每次咨询都新建临时会话，不自动分叉，也不会向原会话发送问题或登记工作。需要继承截至某一步的完整历史时，请在原会话显式选择「分叉会话」。
 
 - 要核对具体消息，必须明确指定 `targetConversationId`，再用 `entryIds` 选择该会话中至多四条消息。
 - 要核对项目资料，用 `resources` 指定至多两项。每项传 `resourceId`，可加 `offset`。对笔记库或目录可用 `path` 读取单篇笔记，或用 `query` 搜索。
 - 咨询可按正常权限使用工具，仍受角色权限、目录限制和 [Plan Mode](plan.md) 约束。只问意见时只核查和回答，不擅自执行。核对结论时请检查原文和资料是否截断。
-- 只指定项目时可以用 `workspaceId` 选择项目内的工作区。指定会话时采用其实际节点和目录，目标正在处理别的消息也无需排队。
+- 省略目标或只指定项目时，可以用 `workspaceId` 选择项目内的工作区。指定会话时采用其实际节点和目录，不能再传 `workspaceId`。目标正在处理别的消息也无需排队。
 - 用 `requestId` 防重。重试同一次咨询须沿用原标识和参数。新问题用新标识。回复包含实际模型、节点、目录、引用及回答，`truncated` 标记回答是否截断。
 - 等待中断后，在发起会话用原 `requestId` 调用 `consult_status` 查询。`running` 表示还在处理，`completed` 可查看 `result`。用 `consult_cancel` 明确停止咨询。`cancelled` 或 `interrupted` 都无法证明外部操作没有发生，先查真实回执。
 

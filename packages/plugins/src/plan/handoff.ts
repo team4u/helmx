@@ -118,7 +118,7 @@ export async function resolveAndCheckHandoffTarget(
       parentConversationId: sourceConversationId,
       profileId: profile.id,
       ...(workspace && { requestNodeId: workspace.nodeId, requestCwd: workspace.cwd }),
-      fork: false,
+      topLevel: true, fork: false,
       ...(options.enforceSourceCwdScope ? {} : { ignoreParentCwdScope: true }),
     })
   } catch (err) {

@@ -529,12 +529,12 @@ export async function openPluginHostHarness(t: CleanupRegistrar, opts: OpenPlugi
       const targetProfileId = input.profileId ?? parent.profileId
       const profile = profiles.get(targetProfileId)
       if (!profile) throw new HelmxError('not_found', `Profile '${targetProfileId}' not found`, 404)
-      const parentNode = parent.nodeId ?? 'local'
-      const nodeId = input.requestNodeId ?? parentNode
-      if (nodeId !== parentNode && !input.requestCwd) throw new HelmxError('validation_error', 'Changing nodes requires a target directory', 400)
+      const defaultNode = input.topLevel ? 'local' : parent.nodeId ?? 'local'
+      const nodeId = input.requestNodeId ?? defaultNode
+      if (nodeId !== defaultNode && !input.requestCwd) throw new HelmxError('validation_error', 'Changing nodes requires a target directory', 400)
       return {
         nodeId,
-        sourceCwd: input.requestCwd ?? parent.cwd,
+        sourceCwd: input.requestCwd ?? (input.topLevel ? '/repo' : parent.cwd),
         parentCwd: parent.cwd,
       }
     },

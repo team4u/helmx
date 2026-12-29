@@ -178,17 +178,16 @@ export async function resolvePeer(
     ownedBy: 'human' as const, scope, profileId, title: input.title?.trim() || deriveConversationTitle(input.text),
     ...pickDefinedFields(input, 'model'),
   }
-  // Spawn inherits the parent directory. Leave top-level defaults to the creation service.
+  // Restricted senders must verify the resolved directory even when no workspace was selected.
   const location = existing ?? workspace
-  if (!location && !input.cwd) {
+  if (!location && !input.cwd && !restricted.length) {
     if (input.nodeId) assertOnline(ctx, input.nodeId)
-    if (restricted.length) throw new HelmxError('path_outside_workspace', 'A restricted sender requires a verifiable project directory', 403)
     signal?.throwIfAborted()
     return create({ ...init, ...pickDefinedFields(input, 'nodeId') })
   }
   const { nodeId, sourceCwd: cwd } = await host.resolveSpawnTarget({
-    parentConversationId: source.id, profileId,
-    requestNodeId: location?.nodeId ?? input.nodeId ?? 'local', requestCwd: location?.cwd ?? input.cwd,
+    parentConversationId: source.id, profileId, topLevel: true,
+    requestNodeId: location?.nodeId ?? input.nodeId, requestCwd: location?.cwd ?? input.cwd,
   })
   assertOnline(ctx, nodeId)
   const canonical = (rootPath: string) => host.scopedFs({ nodeId, rootPath }).canonicalRoot(signal)
