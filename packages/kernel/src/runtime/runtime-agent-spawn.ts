@@ -417,10 +417,11 @@ export class RuntimeAgentSpawn {
     conversations.setEffectiveModelRef?.(childId, inheritedOverride ?? (profile?.model || models.defaultModel))
     await store.flushPublic()
     if (conversations.deletingModeOf(childId) !== undefined || store.isDeleted(childId)) return
-    await tracker.observe(childId)
-    if (conversations.deletingModeOf(childId) === undefined && store.getConv(childId) !== undefined && !store.isDeleted(childId)) {
-      events.publish('conversation.upsert', conversations.withOwnership(tracker.summaryOf(childId)))
-    }
+    await tracker.withObservation(childId, () => {
+      if (conversations.deletingModeOf(childId) === undefined && store.getConv(childId) !== undefined && !store.isDeleted(childId)) {
+        events.publish('conversation.upsert', conversations.withOwnership(tracker.summaryOf(childId)))
+      }
+    })
   }
 
   runGate(

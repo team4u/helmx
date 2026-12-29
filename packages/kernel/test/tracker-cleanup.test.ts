@@ -10,7 +10,7 @@ import type { ConversationEntry, ConversationInput, EncryptedPluginSessionDocHan
 import { requireSdkConversation } from '../src/runtime/sdk-ids.js'
 import { withResource, assertRejectsCode, fauxToolMsg, createBarrier, deferred, sleep, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
 import { collectSettled, harnessOf, holdNextTurn, openTrackerHarness, trackerOf } from './helpers/conv-fixture.js'
-import { submitAndWait, openRuntime, openTestRuntime, type TestRuntime } from './helpers/runtime-fixture.js'
+import { submitAndWait, openRuntime, openTestRuntime, waitForPendingAsk, type TestRuntime } from './helpers/runtime-fixture.js'
 
 const openNoResume = (t: CleanupRegistrar, prefix = 'helmx-tracker-') => openTestRuntime(t, { prefix, autoResume: false })
 
@@ -149,6 +149,157 @@ it('leaves 128 cold conversations unobserved at restart and observes before thei
   assert.equal(state.contextId(resetId), reset.lastEntryId)
   assert.equal(state.get(resetId), 'next private context')
   assert.deepEqual([...tracker.mirrors.keys()], [1, resetId])
+})
+
+describe('in-process idle observation reclamation', () => {
+  it('releases SDK mounts and resumes entry delivery with the same history, usage and quiet summaries', async (t) => {
+    const k = await openTestRuntime(t)
+    const tracker = trackerOf(k)
+    const harness = harnessOf(k)
+    const observe = harness.observeConversation.bind(harness)
+    const released: number[] = []
+    const observations = vi.spyOn(harness, 'observeConversation').mockImplementation(async (id, ...args) => {
+      const { value, detach } = await observe(id, ...args)
+      return { value, detach: () => { released.push(Number(id)); detach() } }
+    })
+    t.onTestFinished(() => observations.mockRestore())
+
+    const publicId = (await k.conversations.createConversation()).id
+    const quietId = (await k.conversations.createConversation()).id
+    const failedId = (await k.conversations.createConversation()).id
+    const entries: ConversationEntry[] = []
+    const publicQuietEntries: ConversationEntry[] = []
+    t.onTestFinished(k.events.subscribe(({ event }) => {
+      if (event.type !== 'conversation.entry' || !('entry' in event)) return
+      if (event.conversationId === publicId) entries.push(event.entry)
+      if (event.conversationId === quietId) publicQuietEntries.push(event.entry)
+    }))
+    const settled = await collectSettled(k)
+    k.__faux.setResponses([
+      fauxAssistantMessage('public answer'),
+      fauxAssistantMessage('private answer'),
+      fauxAssistantMessage('failed', { stopReason: 'error', errorMessage: 'failed before reclaim' }),
+    ])
+    const first = await k.conversations.submitInput(publicId, 'first input')
+    assert.equal(first.status, 'accepted')
+    await k.conversations.waitForIdle(publicId)
+    await k.conversations.deliverAgentReport(quietId, 'internal input', { requestId: 'quiet', quiet: true, meta: { renderer: 'test:quiet' } })
+    await k.conversations.waitForIdle(quietId)
+    await submitAndWait(k.conversations, failedId, 'failed input')
+    for (const id of [publicId, quietId, failedId]) await tracker.ensureContextUsage(id)
+
+    const anchor = entries.find(entry => entry.kind === 'helmx.input')!.id
+    const before = k.conversations.getConversation(publicId)
+    const quietBefore = k.conversations.getConversation(quietId)
+    const failedBefore = k.conversations.getConversation(failedId)
+    assert.ok(before.contextUsage && quietBefore.quiet && failedBefore.failureTaskId)
+    const previousEvents = entries.length
+    assert.deepEqual(publicQuietEntries, [])
+
+    const resetId = (await k.conversations.createConversation()).id
+    for (let i = 0; i < 144; i += 1) await k.conversations.createConversation()
+    assert.equal(tracker.mirrors.size, 129)
+    assert.ok(released.includes(publicId) && released.includes(quietId) && !released.includes(failedId))
+    assert.ok(!tracker.mirrors.has(publicId) && !tracker.mirrors.has(quietId))
+    assert.deepEqual(k.conversations.getConversation(publicId), before)
+    assert.deepEqual(k.conversations.getConversation(quietId), quietBefore)
+    assert.deepEqual(k.conversations.getConversation(failedId), failedBefore)
+    assert.deepEqual(await k.conversations.waitForInput(publicId, first.submissionId), {
+      status: 'completed', conversationId: publicId, submissionId: first.submissionId,
+      entryId: before.lastEntryId, text: 'public answer',
+    })
+    assert.equal(tracker.mirrors.has(publicId), false)
+
+    const sdk = await requireSdkConversation(harness, publicId)
+    await tracker.withObservation(publicId, () => sdk.commit(tx => tx.appendEntry(sdk.id, { kind: 'helmx.note', data: { resumed: true } }), BACKGROUND_CONTEXT))
+    assert.equal(entries.length, previousEvents + 1)
+    const note = entries.at(-1)!
+    assert.equal(note.readingTurnId, anchor)
+    assert.ok(note.id > before.lastEntryId!)
+    assert.equal(k.conversations.getConversation(publicId).lastEntryId, note.id)
+    k.__faux.setResponses([fauxAssistantMessage('second answer')])
+    await submitAndWait(k.conversations, publicId, 'second input')
+    assert.deepEqual(settled.filter(turn => turn.conversation.id === publicId).map(turn => turn.assistantText), ['public answer', 'second answer'])
+
+    assert.equal(tracker.mirrors.has(resetId), false)
+    const reset = await k.conversations.resetConversation(resetId, { handoff: 'rehydrated reset' })
+    assert.equal((await k.conversations.getConversationEntry(resetId, reset.lastEntryId!)).kind, 'pi.reset')
+
+    const attachCount = observations.mock.calls.length
+    await k.conversations.deleteConversation(quietId)
+    assert.equal(observations.mock.calls.length, attachCount)
+    assert.equal(tracker.mirrors.has(quietId), false)
+    await k.close()
+    assert.equal(tracker.mirrors.size, 0)
+  })
+
+  it('keeps observations during admission, tasks, approvals, steer subscriptions and settlement waits under pressure', async (t) => {
+    const k = await openTestRuntime(t)
+    const harness = harnessOf(k)
+    const tracker = trackerOf(k)
+    const settling = 1
+    const working = (await k.conversations.createConversation()).id
+    const admitting = (await k.conversations.createConversation()).id
+    const blocked = (await k.conversations.createConversation()).id
+    const subscribed = (await k.conversations.createConversation()).id
+    const unsubscribe = tracker.onSteerAvailable(subscribed, () => {})
+    t.onTestFinished(unsubscribe)
+    const finishing = createBarrier(t)
+    await k.plugins.register({
+      id: 'test:hold-settlement',
+      definePlugin(ctx) { ctx.hook.onTurnSettled(async ({ conversation }) => { if (conversation.id === settling) await finishing.wait() }) },
+    })
+    k.__faux.setResponses([fauxAssistantMessage('settling answer')])
+    await k.conversations.submitInput(settling, 'hold settlement')
+    await finishing.entered
+    const waiting = k.conversations.waitForIdle(settling)
+    await waitFor(() => tracker.mirrors.get(settling)?.settledWaiters.length === 1)
+
+    const turn = holdNextTurn(k, t)
+    await k.conversations.submitInput(working, 'keep running')
+    await turn.started
+    const ask = k.asks.createAsk({ conversationId: blocked, title: 'Keep approval', kind: 'approval', inputSchema: { type: 'object' } })
+    const pending = await waitForPendingAsk(k, blocked)
+
+    const admission = createBarrier(t)
+    const conversation = harness.conversation.bind(harness)
+    const intercepted = vi.spyOn(harness, 'conversation').mockImplementation(async (id, ctx) => {
+      const sdk = await conversation(id, ctx)
+      if (sdk && Number(id) === admitting) {
+        const commit = sdk.commit.bind(sdk)
+        sdk.commit = async (fn, context) => { await admission.wait(); return commit(fn, context) }
+      }
+      return sdk
+    })
+    t.onTestFinished(() => intercepted.mockRestore())
+    const sending = k.conversations.submitInput(admitting, 'paused before SDK commit')
+    void sending.catch(() => {})
+    await admission.entered
+    const pinned = [settling, working, admitting, blocked, subscribed]
+    const generations = pinned.map(id => tracker.mirrors.get(id)?.observeGeneration)
+    assert.ok(generations.every(Boolean))
+
+    for (let i = 0; i < 144; i += 1) await k.conversations.createConversation()
+    assert.equal(tracker.mirrors.size, 128 + pinned.length)
+    assert.deepEqual(pinned.map(id => tracker.mirrors.get(id)?.observeGeneration), generations)
+    assert.equal(k.conversations.getConversation(working).status, 'working')
+    assert.equal(k.conversations.getConversation(blocked).status, 'blocked')
+    assert.equal(tracker.activitySnapshot().settlingConversations, 1)
+    unsubscribe()
+    finishing.release()
+    await waiting
+    await k.asks.answerAsk(pending.id, { answers: {} })
+    assert.equal((await ask).status, 'answered')
+    turn.resolve('working answer')
+    await k.conversations.waitForIdle(working)
+    k.__faux.setResponses([fauxAssistantMessage('admitted answer')])
+    admission.release()
+    const sent = await sending
+    assert.equal(sent.status, 'accepted')
+    assert.equal((await k.conversations.waitForInput(admitting, sent.submissionId)).text, 'admitted answer')
+    await k.conversations.waitForIdle(admitting)
+    await waitFor(() => tracker.mirrors.size === 128)
+  })
 })
 
 describe('input uniqueness and no resurrection of history', () => {

@@ -335,67 +335,68 @@ function queuedMutation(action: 'withdrawal' | 'promotion'): QueuedMutation<Conv
     const current = await sub?.status(BACKGROUND_CONTEXT)
     if (!current || !isSdkInputSubmissionFor(current, id, submissionId)) throw missing()
     ctx.assertNotDeleting(id)
-    await ctx.tracker.observe(id)
-    const check = () => ctx.checkGuards(id, guard, assertBeforeCommit)
-    check()
-    const checkSource = (entry: { kind?: unknown; data?: unknown } | undefined) => {
-      if (requireDirectHuman === true && (entry?.kind !== 'helmx.input' || !isDirectHumanInput(entry.data))) {
-        throw new HelmxError('submission_source_mismatch', `Submission ${submissionId} is not a direct human input`, 409, { conversationId: id, submissionId })
-      }
-    }
-
-    // Ownership and placement can change between the public lookup and the serialized SDK commit.
-    const subId = asSubmissionId(submissionId)
-    let requestId: string | undefined
-    const response = await ctx.harness.commit<ConversationWithdrawResponse | ConversationPromoteQueuedResponse | undefined>(async (tx) => {
-      const record = await tx.submission(subId)
-      if (!record || !isSdkInputSubmissionFor(record, id, submissionId)) {
-        if (action === 'withdrawal') throw missing()
-        return undefined
-      }
-      if (record.status !== 'queued') {
-        const status = record.status === 'placed' ? 'already_placed' : 'settled'
-        const entry = record.entry !== undefined && (requireDirectHuman === true || action === 'withdrawal')
-          ? await tx.entry(record.entry) : undefined
-        checkSource(entry)
-        const draft = action === 'withdrawal' ? withdrawnDraft(ctx, entry?.data) : {}
-        return { status, ...(record.entry !== undefined ? { entryId: record.entry } : {}), ...draft }
-      }
-      if (action === 'promotion') check()
-      let inbox = await tx.doc(InboxDoc, asConversationId(id))
-      let index = inbox.items.findIndex((item) => item.id === subId)
-      const internal = index < 0 && ctx.quietPending.has(id)
-      if (internal) {
-        inbox = await tx.doc(QuietInbox, asConversationId(id))
-        index = inbox.items.findIndex(item => item.id === subId)
-      }
-      const item = inbox.items[index]
-      checkSource(item?.entry)
-      if (action === 'withdrawal') {
-        const draft = withdrawnDraft(ctx, item?.entry?.data)
-        check()
-        tx.settleSubmission(subId, { status: 'unanswered', reason: 'aborted' })
-        if (index >= 0) inbox.items.splice(index, 1)
-        if (internal && !inbox.items.length) ctx.quietPending.delete(id)
-        requestId = record.requestId
-        return { status: 'withdrawn', ...draft }
-      }
-      if (!item) return { status: 'already_placed' }
-      if (item.mode === 'write') {
-        throw new HelmxError('validation_error', `submission ${submissionId} is an internal write and cannot be promoted`, 400, { conversationId: id, submissionId })
-      }
-      const live = await tx.doc(LiveDoc, asConversationId(id))
-      if ((isPlainObject(item.entry?.data) && item.entry.data.quiet === true) || await isQuietRun(tx, live.run ?? live.runFailure)) {
-        throw new HelmxError('conversation_busy', 'Cannot promote across an internal turn. This message remains queued.', 409)
-      }
-      if (item.mode === 'steer') return { status: 'already_steer' }
+    return ctx.tracker.withObservation(id, async () => {
+      const check = () => ctx.checkGuards(id, guard, assertBeforeCommit)
       check()
-      item.mode = 'steer'
-      return { status: 'promoted' }
-    }, BACKGROUND_CONTEXT)
-    if (!response) throw missing()
-    if (response.status === 'withdrawn') ctx.tracker.dropSubmission(id, submissionId, requestId)
-    return response
+      const checkSource = (entry: { kind?: unknown; data?: unknown } | undefined) => {
+        if (requireDirectHuman === true && (entry?.kind !== 'helmx.input' || !isDirectHumanInput(entry.data))) {
+          throw new HelmxError('submission_source_mismatch', `Submission ${submissionId} is not a direct human input`, 409, { conversationId: id, submissionId })
+        }
+      }
+
+      // Ownership and placement can change between the public lookup and the serialized SDK commit.
+      const subId = asSubmissionId(submissionId)
+      let requestId: string | undefined
+      const response = await ctx.harness.commit<ConversationWithdrawResponse | ConversationPromoteQueuedResponse | undefined>(async (tx) => {
+        const record = await tx.submission(subId)
+        if (!record || !isSdkInputSubmissionFor(record, id, submissionId)) {
+          if (action === 'withdrawal') throw missing()
+          return undefined
+        }
+        if (record.status !== 'queued') {
+          const status = record.status === 'placed' ? 'already_placed' : 'settled'
+          const entry = record.entry !== undefined && (requireDirectHuman === true || action === 'withdrawal')
+            ? await tx.entry(record.entry) : undefined
+          checkSource(entry)
+          const draft = action === 'withdrawal' ? withdrawnDraft(ctx, entry?.data) : {}
+          return { status, ...(record.entry !== undefined ? { entryId: record.entry } : {}), ...draft }
+        }
+        if (action === 'promotion') check()
+        let inbox = await tx.doc(InboxDoc, asConversationId(id))
+        let index = inbox.items.findIndex((item) => item.id === subId)
+        const internal = index < 0 && ctx.quietPending.has(id)
+        if (internal) {
+          inbox = await tx.doc(QuietInbox, asConversationId(id))
+          index = inbox.items.findIndex(item => item.id === subId)
+        }
+        const item = inbox.items[index]
+        checkSource(item?.entry)
+        if (action === 'withdrawal') {
+          const draft = withdrawnDraft(ctx, item?.entry?.data)
+          check()
+          tx.settleSubmission(subId, { status: 'unanswered', reason: 'aborted' })
+          if (index >= 0) inbox.items.splice(index, 1)
+          if (internal && !inbox.items.length) ctx.quietPending.delete(id)
+          requestId = record.requestId
+          return { status: 'withdrawn', ...draft }
+        }
+        if (!item) return { status: 'already_placed' }
+        if (item.mode === 'write') {
+          throw new HelmxError('validation_error', `submission ${submissionId} is an internal write and cannot be promoted`, 400, { conversationId: id, submissionId })
+        }
+        const live = await tx.doc(LiveDoc, asConversationId(id))
+        if ((isPlainObject(item.entry?.data) && item.entry.data.quiet === true) || await isQuietRun(tx, live.run ?? live.runFailure)) {
+          throw new HelmxError('conversation_busy', 'Cannot promote across an internal turn. This message remains queued.', 409)
+        }
+        if (item.mode === 'steer') return { status: 'already_steer' }
+        check()
+        item.mode = 'steer'
+        return { status: 'promoted' }
+      }, BACKGROUND_CONTEXT)
+      if (!response) throw missing()
+      if (response.status === 'withdrawn') ctx.tracker.dropSubmission(id, submissionId, requestId)
+      return response
+    })
   }
 }
 
@@ -407,16 +408,17 @@ async function abortLiveConversation(
 ): Promise<void> {
   const conversation = await requireSdkConversation(ctx.harness, id)
   if (!ctx.exists(id)) return
-  await ctx.tracker.observe(id)
-  if (!ctx.exists(id)) return
-  assertBeforeAbort()
-  const wasBusy = ctx.tracker.hasLiveWork(id)
-  await conversation.abort(BACKGROUND_CONTEXT)
-  if (ctx.runtimeModelOverrides.get(id)?.resetOnRunEnd === true) {
-    await resetRuntimeModelOnRunEnd(ctx, id, insideMutationGate ? { insideMutationGate: true } : undefined)
-  }
-  if (wasBusy) ctx.tracker.settleAborted(id)
-  else ctx.tracker.clearQueuedTracking(id)
+  return ctx.tracker.withObservation(id, async () => {
+    if (!ctx.exists(id)) return
+    assertBeforeAbort()
+    const wasBusy = ctx.tracker.hasLiveWork(id)
+    await conversation.abort(BACKGROUND_CONTEXT)
+    if (ctx.runtimeModelOverrides.get(id)?.resetOnRunEnd === true) {
+      await resetRuntimeModelOnRunEnd(ctx, id, insideMutationGate ? { insideMutationGate: true } : undefined)
+    }
+    if (wasBusy) ctx.tracker.settleAborted(id)
+    else ctx.tracker.clearQueuedTracking(id)
+  })
 }
 
 export async function abortConversation(
