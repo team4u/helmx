@@ -75,6 +75,6 @@ export function NewTopicButton({ candidates, profiles, variant, className, activ
     triggerLabel={t('conv.pane.chooseNewProfile')} renderPicker={trigger => (
       <ProfilePickerRoot trigger={trigger} open={open} onOpenChange={setOpen} label={label} options={options} profileId={target?.kind === 'agent' ? target.profileId : undefined}
         align="end" sideOffset={4} onSelectProfile={profileId => pick({ profileId })} onReturnFocus={picked => picked}
-        footer={group && <Button size="sm" variant="ghost" icon="plus" onClick={() => pick({ scope: null })}>{t('conv.pane.newStandalone')}</Button>} />
+        footer={group && <Button size="sm" variant="ghost" icon="plus" onClick={() => pick({ scope: null, profileId: undefined })}>{t('conv.pane.newStandalone')}</Button>} />
     )} />
 }

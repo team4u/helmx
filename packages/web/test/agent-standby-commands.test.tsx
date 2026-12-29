@@ -410,6 +410,7 @@ describe('agent-standby-commands', () => {
     assert.equal((await switchProfile('assistant')).value, 'follow role')
     assert.deepEqual(store.getPrimaryTarget(), { ...target, profileId: 'coder', draftId })
     assert.ok(hasNotice(store, 'already has a draft'))
+    await waitForCondition(() => document.activeElement === textarea('Type the first message to 编码专员'))
     await actClick(q('.agent-standby-env-bar')!)
     await actClick(buttonByText(document, /^Restore defaults$/)); await settle()
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'coder', draftScope, draftId })

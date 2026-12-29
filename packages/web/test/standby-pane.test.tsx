@@ -169,7 +169,7 @@ describe('standby-pane UX', () => {
     assert.ok(q('.agent-standby-profile-popover') === null && document.activeElement === lockedPm)
   })
 
-  test('central StandbyProfilePicker: static single/locked, popover metadata, stable draft identity and independent drafts for the same role', async () => {
+  test('central StandbyProfilePicker: static single/locked, popover metadata, stable draft identity and occupied destination', async () => {
     for (const setup of [
       () => mountStandby(makeStandbyStore({ profiles: [{ id: 'assistant', name: 'Assistant' }] })),
       () => { updateStandbyDraft(keyOf('primary', 'assistant'), { text: 'retry text', conversationId: 99 }); return mountStandby(makeStandbyStore()) },
@@ -213,9 +213,9 @@ describe('standby-pane UX', () => {
     updateStandbyDraft(existing, { text: 'coder existing draft' })
     const occStore = makeStandbyStore()
     await openPickerAndPick((await mountStandby(occStore)).host, 'coder')
-    assert.deepEqual(occStore.getPrimaryTarget(), { kind: 'agent', profileId: 'coder', draftId: original })
+    assert.deepEqual(occStore.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', draftId: original })
     assert.deepEqual([getStandbyDraft(original).text, getStandbyDraft(existing).text], ['assistant draft', 'coder existing draft'])
-    assert.equal(occStore.getNotices().length, 0)
+    assert.equal(occStore.getNotices().at(-1)?.level, 'warning')
   })
 
   test('StandbyProfilePicker search, keyboard nav, Escape return-focus, coarse touch guard, and split switching', async () => {
@@ -270,7 +270,7 @@ describe('standby-pane UX', () => {
     await expectFocus(await waitForComposerEditor(touchRoot.host))
     cleanup()
 
-    // The split retains its own draft even if the primary already has the selected role.
+    // A role switch must preserve content in either panel.
     for (const existing of [undefined, '', 'existing primary draft']) {
       const splitId = keyOf('split', 'assistant')
       updateStandbyDraft(splitId, { text: 'split draft' })
@@ -278,20 +278,34 @@ describe('standby-pane UX', () => {
       if (primary) updateStandbyDraft(primary.draftId, { text: existing })
       const { host, store: split } = await mountSplit('assistant', 'split', primary)
       await openPickerAndPick(host, 'coder')
-      const switched = { kind: 'agent', profileId: 'coder', draftId: splitId }
+      const switched = { kind: 'agent', profileId: existing ? 'assistant' : 'coder', draftId: splitId }
       assert.deepEqual(split.getRightTarget(), switched)
       assert.deepEqual(split.getRightStage().tabs, [switched])
       assert.equal(split.getRightStage().activeKey, `a:draft:${splitId}`)
-      assert.equal(split.pendingHistoryMode, 'replace')
+      if (!existing) assert.equal(split.pendingHistoryMode, 'replace')
       assert.equal(split.getFocusedPanel(), 'split')
       assert.equal(getStandbyDraft(splitId).text, 'split draft')
-      assert.equal(split.getNotices().length, 0)
+      assert.equal(split.getNotices().length, existing ? 1 : 0)
       if (primary) {
         assert.deepEqual(split.getPrimaryTarget(), primary)
         assert.equal(getStandbyDraft(primary.draftId).text, existing)
       }
       cleanup()
     }
+  })
+
+  test('switching into an empty tab in another pane leaves only the editor with content available', async () => {
+    setTouch(false)
+    const source = keyOf('split', 'assistant')
+    updateStandbyDraft(source, { text: 'moving' })
+    const store = makeStandbyStore({ primaryTarget: { kind: 'agent', profileId: 'coder' }, rightTarget: { kind: 'agent', profileId: 'assistant' }, focusedPanel: 'split' })
+    mounted = await mountDomRoot(e(HostStoreProviders, { value: store }, e(DualPanelStage)))
+    const right = q<HTMLElement>('[data-helmx-panel="split"]', mounted.host)!
+    assert.equal(qa('textarea.composer-textarea', mounted.host).length, 2)
+    await openPickerAndPick(right, 'coder')
+    assert.equal(qa('textarea.composer-textarea', mounted.host).length, 1)
+    assert.equal((await waitForComposerEditor(right)).value, 'moving')
+    assert.equal(keyOf('primary', 'coder'), source)
   })
 
   test('StandbyEnvBar focus, caret="end" focus preservation, and .helmx-md-host--hidden focus recovery', async () => {
