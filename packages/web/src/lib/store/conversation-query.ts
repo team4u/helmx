@@ -8,7 +8,7 @@ import { sseClientTimings } from '../live-state.js'
 
 export const ROWS_CHANGED = 'conversation_query_rows_changed'
 export const rowsChanged = () => new CoreRpcError(ROWS_CHANGED, ROWS_CHANGED, 409)
-export type QueryRow = { row: ConversationTreeRow; seq: number }
+export type QueryRow = { row: ConversationTreeRow; seq: number; stale?: boolean }
 export type Catalog = Omit<ConversationTreeQueryResult, 'page'>
 
 export function obsoleteRow(store: HelmxExternalStore, { row, seq }: QueryRow, bootId: string) {

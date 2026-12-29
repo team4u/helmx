@@ -31,6 +31,7 @@ import { getStandbyDraft, registerTopic, resetStandbyDrafts, standbyDirtyDraftKe
 import { getComposerDirtySummary } from '../conversation/composer-dirty.js'
 import { createWebTranslator, type WebMessageKey } from '../i18n/catalog.js'
 import { loadCachedUiPreferences, saveCachedUiPreferences } from '../shell/rail-views-preference.js'
+import { captureNoticeVersions } from '../shell/toast-dismiss-model.js'
 import { ESC_ABORT_WINDOW_MS } from '../shell/shortcuts-model.js'
 import { targetToWorkspaceTabKey, type WorkspaceTabsControllerState } from '../shell/workspace-tabs-model.js'
 import { ApiClientError, authApi, coreRpc, setStoredToken } from './api.js'
@@ -742,10 +743,9 @@ export class HelmxExternalStore {
       const duration = isBriefNotice(notice) ? this.briefNoticeDurationMs : this.infoNoticeDurationMs
       this.noticeTimers.set(id, { timer: null, remainingMs: notice.durationMs ?? duration, startedAt: null })
     }
-    this.setNotices((prev) => [
-      ...prev.filter((existing) => !shouldReplaceNotice(existing, notice)),
-      { ...notice, id, createdAt: Date.now() },
-    ])
+    const item = { ...notice, id, createdAt: Date.now() }
+    captureNoticeVersions(item, this.getConversationWorkingSet(), this.sseCursor)
+    this.setNotices(prev => [...prev.filter(existing => !shouldReplaceNotice(existing, notice)), item])
   }
 
   // Auth & Logout

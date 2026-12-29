@@ -360,6 +360,10 @@ const OverviewCardView = memo(function OverviewCardView({
       : <span className="overview-running-activity truncate">{ctx.embedded && text ? text : t('status.running')}</span>}
     {(hasSubtitle || runningDescLabel) && <div className="overview-running-footer">
       {hasSubtitle && <div className="overview-running-metadata">{metadata}
+        {!ctx.embedded && card.activeDescendantCount > 0 && (card.root.quiet || card.activeDescendantCount > 1) && <>
+          <span className="overview-card-sub-sep" aria-hidden="true">·</span>
+          <span className="truncate tabular-nums">{t('shell.attention.descendantsActive', { count: card.activeDescendantCount })}</span>
+        </>}
         {!ctx.embedded && backgroundRun && card.activeSource && isConversationRunning(card.activeSource) && <>
           <span className="overview-card-sub-sep" aria-hidden="true">·</span>
           <span className="truncate">{t('shell.overview.runningInBackground')}</span>

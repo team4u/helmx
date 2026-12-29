@@ -11,13 +11,24 @@ import { cardFromTree } from '../src/overview/overview-model.js'
 import { archiveQueryResponse } from './helpers/overview-harness.js'
 import { collectAttentionTrees, summarizeAttentionTrees } from '../src/shell/attention-model.js'
 import { directoryAttentionIndex } from '../src/shell/directory-attention-index.js'
-import { selectAttentionTrees } from '../src/shell/use-attention-indicator.js'
+import { mergeActivityConversations, selectAttentionTrees } from '../src/shell/use-attention-indicator.js'
 import { makeConversation, makeTestStore } from './helpers/fixtures.js'
 
 const t = createWebTranslator('en')
 const summary = (id: number, fields?: Partial<ConversationSummary>) => makeConversation(id, { createdAt: id, updatedAt: id, cwd: `/work/${id}`, ...fields })
 const catalog = (size: number) => Array.from({ length: size }, (_, i) => summary(size - i))
 const input = (conversations: ConversationSummary[]) => ({ conversations, profiles: [], plugins: [], background: new Map<number, { active: boolean; summary: string }>() })
+
+test('sparse activity readers share the same merged catalog until a retained summary changes', () => {
+  const live = catalog(1000)
+  const retained = summary(1200, { status: 'blocked' })
+  const merged = mergeActivityConversations(live, [retained])
+  assert.ok(mergeActivityConversations(live, [live[0]!, retained]) === merged)
+  const updated = mergeActivityConversations(live, [{ ...retained, status: 'working' }])
+  assert.ok(merged !== updated)
+  assert.equal(updated[0]?.status, 'working')
+  assert.equal(merged[0]?.status, 'blocked')
+})
 
 test('10k summaries share the ID index, isolate streaming frames and only replace one tree/card per change', () => {
   const conversations = catalog(10_000)

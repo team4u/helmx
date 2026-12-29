@@ -114,6 +114,27 @@ test('sidebar search respects a newer child projection even when the local tree 
   assert.equal(updated?.bucket, 'unread_done')
 })
 
+test('a stale sparse sidebar page cannot hide new child activity or withdraw an unseen error', () => {
+  const root = conv({ id: 1, status: 'done', unread: true })
+  const child = conv({ id: 2, parentConversationId: 1, status: 'idle' })
+  const other = conv({ id: 3, parentConversationId: 1 })
+  const running = conv({ ...child, status: 'working', quiet: true, stateChangeSeq: child.stateChangeSeq + 1 })
+  const merge = (remaining = other, ask = false) => {
+    const { page, seq } = archiveQueryResponse({ rootsOnly: true }, { conversations: [root, child, remaining] })
+    const rows = page!.rows.map(row => ({ row, seq, stale: ask }))
+    const retained = new Map([[1, root], [2, running]])
+    const asks = ask ? new Map([[2, [makeAsk({ conversationId: 2 })]]]) : undefined
+    return mergeSidebarSearchCards({ liveCards: liveCards([root, running], { asks }), retained,
+      result: { latest: querySummaries(retained, seq + 1), rows, total: 1, stale: !ask }, background: new Map(), t: enT })[0]!
+  }
+  assert.equal(merge().bucket, 'running')
+  assert.equal(merge().activeDescendantCount, 1)
+  assert.equal(merge(other, true).bucket, 'needs_attention')
+  const mixed = merge({ ...other, status: 'error' }, true)
+  assert.ok(mixed.hasError && mixed.hasWaiting)
+  assert.equal(mixed.activeDescendantCount, 1)
+})
+
 test('pending approvals outrank running and completed trees in overview and sidebar', () => {
   const conversations = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(id => conv({ id, status: 'done', unread: id <= 4 || id === 9,
     contextUsage: id === 7 ? { tokens: 1, compacting: true } : undefined }))

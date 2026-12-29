@@ -60,7 +60,10 @@ export function useConversationQuery(query: ConversationQuery | undefined, { day
     })
     setRequestedWindow(prev => !missing ? EMPTY_WINDOW : samePositions(prev.visible, next.visible) && samePositions(prev.pinned, next.pinned) ? prev : next)
   })
-  const hotRows = useMemo(() => [...pages.values()].flatMap(group => group.segments.flatMap(segment => segment.rows ?? [])), [pages])
+  const hotRows = useMemo(() => [...pages.values()].flatMap(group => group.segments.flatMap(segment => {
+    const rows = segment.rows ?? []
+    return segment.stale ? rows.map(item => ({ ...item, stale: true })) : rows
+  })), [pages])
   const evidence = useHelmxSelector(() => store.getConversationQueryEvidenceVersion())
   const obsolete = useMemo(() => !!result && hotRows.some(row => obsoleteRow(store, row, result.bootId)), [store, evidence, result, hotRows])
   const revision = result?.rowsRevision

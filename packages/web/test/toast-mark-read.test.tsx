@@ -158,6 +158,21 @@ describe('toast-dismiss-model', () => {
 })
 
 describe('ToastOverlay mark-read UI integration', () => {
+  test('a queued or visible toast cannot acknowledge a later public result', async () => {
+    const original = makeConversation(7, { status: 'done', unread: true, stateChangeSeq: 10, completionSeq: 1 })
+    const store = makeTestStore({ conversations: [original] })
+    const notify = (title: string) => store.pushNotice({ type: 'notification', level: 'info', view: 'conversation:7', title })
+    notify('First result')
+    store.updateLive(s => ({ ...s, conversations: [{ ...original, stateChangeSeq: 11, completionSeq: 2 }] }))
+    await withStoreRoot(store, e(ToastOverlay), async ({ host }) => {
+      assert.ok(host.textContent?.includes('First result') && !host.querySelector('.toast-dismiss-indicator-btn'))
+      await act(async () => notify('Second result'))
+      assert.equal(host.querySelectorAll('.toast-dismiss-indicator-btn').length, 1)
+      await act(async () => store.updateLive(s => ({ ...s, conversations: [{ ...original, stateChangeSeq: 12, completionSeq: 3 }] })))
+      assert.ok(!host.querySelector('.toast-dismiss-indicator-btn'))
+    })
+  })
+
   test('workflow completed toast renders Mark read alongside View, guards in-flight Escape/double-click, and dismisses on success', async () => {
     const actionGate = deferred<Response>()
     const store = makeTestStore({
@@ -248,6 +263,16 @@ describe('ToastOverlay mark-read UI integration', () => {
     )
   })
 
+  test('a newer cold snapshot cannot add a read action to an earlier notice', async () => {
+    const store = makeTestStore({ conversations: [] })
+    store.sseCursor = { bootId: 'sparse', seq: 1 }
+    store.pushNotice({ type: 'notification', level: 'info', target: { kind: 'conversation', conversationId: 7 }, title: 'Earlier' })
+    const notice = store.getNotices()[0]!
+    const conversations = [makeConversation(7, { status: 'done', unread: true })]
+    assert.equal(resolveToastDismissAction(notice, { conversations, plugins: [], screens: [], pluginDocs: {},
+      getColdWatermark: () => ({ bootId: 'sparse', seq: 2 }) }), null)
+  })
+
   test('hydrates the plugin doc and a visible toast target absent from the sparse working set', async () => {
     const store = makeTestStore({
       authenticated: true,
@@ -258,6 +283,7 @@ describe('ToastOverlay mark-read UI integration', () => {
       notices: [],
     })
 
+    store.sseCursor = { bootId: 'sparse', seq: 1 }
     await withFetchJson(
       [
         {

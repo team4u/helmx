@@ -2,7 +2,7 @@ import { isConversationArchived, type ConversationSummary } from '@helmx/protoco
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import type { querySummaries, QueryRow } from '../lib/store/conversation-query.js'
 import { SIDEBAR_RECENT_LIMIT, cardFromTree, compareOverviewCards, projectQueryCard, projectViewedOverviewCards, type OverviewCard } from '../overview/overview-model.js'
-import { resolveViewedAttentionBucket, type AttentionTreeAggregate } from './attention-model.js'
+import { composeHonestTreeSummary, resolveViewedAttentionBucket, type AttentionTreeAggregate } from './attention-model.js'
 import type { ConversationBackgroundIndex } from './conversation-status-model.js'
 
 export function buildSidebarLiveCards(input: {
@@ -63,7 +63,7 @@ export function mergeSidebarSearchCards(input: {
   const byRoot = new Map(liveCards.map(card => [card.root.id, card]))
   const cards = new Map<number, OverviewCard>()
   const read = (wire: ConversationSummary, seq: number) => result.latest(wire, seq, retained)
-  for (const { row, seq } of result.rows) {
+  for (const { row, seq, stale } of result.rows) {
     const root = read(row.root, seq)
     if (root.parentConversationId !== undefined || root.ownedBy === 'helmx' || isConversationArchived(root) ||
         (includeRoot && !includeRoot(root))) {
@@ -71,17 +71,34 @@ export function mergeSidebarSearchCards(input: {
       continue
     }
     const local = byRoot.get(root.id)
-    // The page can be ahead of SSE even when the child count is unchanged. Only a
-    // superseded page may yield its classification to a newer local projection.
-    if (local?.root === root && local.tree.descendantCount >= row.descendantCount &&
-        (result.stale || local.bucket === row.bucket && local.hasWaiting === row.hasWaiting && local.hasError === row.hasError &&
-          local.activeDescendantCount === row.activeDescendantCount && local.activeSource?.id === row.activeSourceId) &&
-        [row.representative, row.activeSource].every(wire => !wire || read(wire, seq) === retained?.get(wire.id))) {
-      cards.set(root.id, local)
-      continue
+    const validating = stale || result.stale
+    // The page can be ahead of SSE even when the child count is unchanged.
+    if (local?.root === root) {
+      const complete = local.tree.descendantCount >= row.descendantCount
+      const same = local.bucket === row.bucket && local.hasWaiting === row.hasWaiting && local.hasError === row.hasError &&
+        local.activeDescendantCount === row.activeDescendantCount && local.activeSource?.id === row.activeSourceId
+      const current = [row.representative, row.activeSource].every(wire => !wire || read(wire, seq) === retained?.get(wire.id))
+      if (complete && current && (same || validating)) {
+        cards.set(root.id, local)
+        continue
+      }
     }
     const card = projectQueryCard(row, seq, read, local?.tree.members ?? [], background, t, local?.profileLabel)
-    cards.set(root.id, card)
+    // Missing siblings may still own a failure or request. Only add positive live evidence.
+    if (validating && local?.root === root && (local.bucket === 'needs_attention' || local.bucket === 'running')) {
+      const hasError = card.hasError || local.hasError
+      const hasWaiting = card.hasWaiting || local.hasWaiting
+      const combined: OverviewCard = {
+        ...card, hasError, hasWaiting, bucket: hasError || hasWaiting ? 'needs_attention' : 'running',
+        representative: local.hasError ? local.representative : card.representative,
+        targetConversationId: local.hasWaiting ? local.targetConversationId : card.targetConversationId,
+        activeSource: local.activeSource ?? card.activeSource,
+        activeDescendantCount: Math.max(card.activeDescendantCount, local.activeDescendantCount),
+        backgroundActive: local.backgroundActive || card.backgroundActive,
+        backgroundSummary: local.backgroundSummary || card.backgroundSummary,
+      }
+      cards.set(root.id, { ...combined, summaryText: composeHonestTreeSummary({ ...combined, t }) })
+    } else cards.set(root.id, card)
   }
   return [...cards.values()].sort(compareOverviewCards)
 }

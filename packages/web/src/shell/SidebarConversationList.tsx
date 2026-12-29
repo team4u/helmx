@@ -32,7 +32,7 @@ import {
   useModelDisplay,
   usePersistedState,
 } from '@helmx/ui'
-import { isConversationArchived, isConversationRunning, parseNavigationTarget, type ConversationDetail, type ConversationLive, type ConversationSummary } from '@helmx/protocol/browser'
+import { isConversationArchived, parseNavigationTarget, type ConversationDetail, type ConversationLive, type ConversationSummary } from '@helmx/protocol/browser'
 import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
 import { ConversationPreviewCard, ConversationPreviewRow } from '../conversation/ConversationPreviewCard.js'
 import { useLastCreatedDraftScope } from '../conversation/last-created-draft-scope.js'
@@ -405,7 +405,7 @@ const SidebarWorkingSetRootRow = memo(function SidebarWorkingSetRootRow({
       leadingParts.push(<span key="attention-err" className="sidebar-overview-meta-err" title={errLabel}>{errLabel}</span>)
     }
   } else if (card.bucket === 'running') {
-    const summary = !isConversationRunning(card.root) && card.summaryText
+    const summary = card.summaryText
     statusSummaryText = summary || t('status.running')
     if (summary) {
       trailingParts.push(<span key="summary" className="sidebar-overview-meta-summary" title={summary}>{summary}</span>)
