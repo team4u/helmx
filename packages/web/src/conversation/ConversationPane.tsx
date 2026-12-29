@@ -192,7 +192,7 @@ export function ConversationPane({ conversationId, initialEntryId, initialAskId,
     <PluginSlot name={CONVERSATION_THREADS_SLOT} ownerPluginId="builtin:conversation" conversationId={conversationId}
       className={props.mode === 'header' ? 'conversation-header-slot' : undefined}
       slotProps={{ conversation, isSplit: !!isSplit, mobile, ...props,
-        ...(props.mode === 'header' && { registerAnchors: threads.registerAnchors, registerRelated: threads.registerRelated }),
+        ...(props.mode === 'header' && { registerAnchors: threads.registerAnchors, registerChanges: threads.registerChanges }),
       } satisfies ConversationThreadsSlotProps} />
   )
   const header = (

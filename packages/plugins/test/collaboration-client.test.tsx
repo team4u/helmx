@@ -81,27 +81,20 @@ function fixture(items: ConversationRelation[], options: {
   const attention = { subscribe: facts.subscribe, getSnapshot: facts.get }
   let relations: readonly ConversationRelation[] = []
   const registerChanges = (value: readonly ConversationRelation[]) => { relations = value; return () => { relations = [] } }
-  let related: readonly number[] = []
-  let completions: readonly (readonly [number, number])[] = []
-  const registerRelated = (ids: typeof related, receipts: typeof completions) => {
-    related = ids
-    completions = receipts
-    return () => { related = []; completions = [] }
-  }
   const wrap = (child: React.ReactNode) => <PluginClientHostContext.Provider value={host}>
     <PluginClientContext.Provider value={ctx}><ConversationAttentionContext.Provider value={attention}>
       {child}
     </ConversationAttentionContext.Provider></PluginClientContext.Provider>
   </PluginClientHostContext.Provider>
   const view = (mode: 'inline' | 'changes' | 'header' = 'changes', representedAsks?: Map<string, number>) => wrap(
-    <TopicView mode={mode} conversation={root} isSplit={false} mobile={false} registerChanges={registerChanges} registerRelated={registerRelated} outlets={outlets} cardActions={cardActions} representedAsks={representedAsks} />,
+    <TopicView mode={mode} conversation={root} isSplit={false} mobile={false} registerChanges={registerChanges} outlets={outlets} cardActions={cardActions} representedAsks={representedAsks} />,
   )
   const row = (name: string) => {
     const result = outlet.querySelector(`[role=article][aria-label="${name}"]`)
     assert.ok(result, `Missing ${name} in ${outlet.textContent}`)
     return result
   }
-  return { view, wrap, row, outlet, actions, cardActions, calls, opened, docs, asks, facts, relations: () => relations, header: () => ({ related, completions }),
+  return { view, wrap, row, outlet, actions, cardActions, calls, opened, docs, asks, facts, relations: () => relations,
     publish: (summaries: ConversationSummary[]) => React.act(async () => { conversations.set(summaries) }),
     update: (peer: ConversationSummary) => React.act(async () => { conversations.set(rows => rows.map(row => row.id === peer.id ? peer : row)) }) }
 }
@@ -212,10 +205,10 @@ test('inline discussion reflects host facts and changes keeps the conclusion wit
   })
 })
 
-test('header merges discussion and message peers without loading message bodies or leaking restricted peers', async () => {
+test('header merges discussion and message peers without loading message bodies and retains visibility constraints', async () => {
   const h = fixture([{ conversationId: 2, updatedAt: 6 }, { conversationId: 8, restricted: true, updatedAt: 5 }], { topics: [topic] })
   await dom.withMountedRoot(h.view('header'), async () => {
-    assert.deepEqual(h.header(), { related: [2], completions: [] })
+    assert.deepEqual(h.relations().map(row => [row.conversationId, !!row.restricted]), [[2, false], [8, true]])
     assert.deepEqual(h.calls.toSorted(), ['relations', 'topics'])
   })
 })

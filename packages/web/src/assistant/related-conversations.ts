@@ -7,13 +7,18 @@ import { cardFromTree, compareOverviewCards } from '../overview/overview-model.j
 import { conversationRootFilter, type ConversationDirectory } from '../overview/conversation-groups.js'
 import { childActivity, type ActivityItem } from './activity-model.js'
 
-export function useRelationOutlets() {
+export function useRelations() {
   const [sources, setSources] = useState<readonly (readonly ConversationRelation[])[]>([])
   const registerChanges = useCallback((items: readonly ConversationRelation[]) => {
     setSources(list => [...list, items])
     return () => setSources(list => list.filter(rows => rows !== items))
   }, [])
   const relations = useMemo(() => sources.flat(), [sources])
+  return { relations, registerChanges }
+}
+
+export function useRelationOutlets() {
+  const { relations, registerChanges } = useRelations()
   const [outlets, attach] = useOutlets()
   const [cardActions, attachActions] = useOutlets()
   return { relations, registerChanges, outlets, attach, cardActions, attachActions }

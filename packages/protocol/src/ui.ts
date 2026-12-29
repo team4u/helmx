@@ -410,7 +410,7 @@ export interface ConversationThreadsSlotProps {
   isSplit: boolean
   mobile: boolean
   mode: 'header' | 'changes' | 'inline'
-  /** The host owns grouping. The slot retains editors and previews while card outlets move or disappear. */
+  /** Register the same relations in header and changes modes. The host owns grouping. The slot retains editors and previews while card outlets move or disappear. */
   registerChanges?: (items: readonly ConversationRelation[]) => () => void
   /** Optional destination for panel actions that do not depend on a conversation card. */
   actionsOutlet?: HTMLElement
@@ -420,8 +420,6 @@ export interface ConversationThreadsSlotProps {
   /** Request ID to source conversation for reminders already shown by the host. */
   representedAsks?: ReadonlyMap<string, number>
   onNavigate?: () => void
-  /** changeIds identifies same-scope peers with requests needing attention. */
-  registerRelated?: (ids: readonly number[], completions: readonly (readonly [number, number])[], changeIds?: readonly number[]) => () => void
   registerAnchors?: (anchors: ConversationThreadAnchors) => () => void
   entryIds?: readonly number[]
   callIds?: readonly string[]
