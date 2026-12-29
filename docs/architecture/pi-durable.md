@@ -138,7 +138,7 @@ Web 在失败发生的位置显示错误。当前待处理失败显示重试和�
 
 - **同级语义与默认归属**：`conversations.fork` 始终保持同级会话关系（**`parentConversationId: undefined`**，不挂入子代理派生树），所有入口均支持显式传入 `ownedBy`。未传 `ownedBy` 时：`core:conversations.fork`、`ctx.host.forkConversation` 与 HTTP `POST /api/conversations/:id/fork`（`authKind === 'process'`）**继承源会话的 `ownedBy`**；而人类 HTTP / Web / CLI（`authKind === 'user'`）**缺省为 `'human'`**（便于人类从 `helmx` 子代理或自动化会话分叉出独立人类对话继续跟进）。
 - **只读正交血缘 `forkedFrom`**：`ConversationSummary` 提供只读可选字段 **`forkedFrom?: ConversationForkSource`**（`{ conversationId: number; entryId?: number }`），与 `parentConversationId` 严格正交。无论是常规 `forkConversation`、带 `fork: true` 的 `spawnAgent` 派生，还是冷重启后的 `recoverExistingConversations` 恢复（校验正整数 `entryId` 后投影），均在运行态与持久化恢复路径上保持一致输出。
-- **多跳分叉墓碑边保留**：内核 `ConversationService.forkSources` 维护 `Map<number, ConversationForkSource>`，删除中间分叉会话时不清除 `forkSources` 中的边记录，保证 `collectReclaimableTombstonedAncestors` 在多跳分叉链上的产物垃圾回收能正确追踪存活后代、绝不误删被引用的祖先产物。
+- **分叉与父子关系混合时的产物保留**。内核用 `forkSources` 记录分叉来源。删除仍有存活分叉引用的子会话时，内核在写入墓碑的同一事务中将父会话编号保存到 `helmx_tombstone_parents`。例如从 A 的子会话 B 分叉出 F，级联删除 A 和 B 后，F 仍可沿 `F → B → A` 读取原先有权访问的产物。删除最后一个引用后，内核回收相关产物，下次启动时清除无引用的父子关系，保留永久墓碑。
 
 ### 5.5 `#1` Tombstone、两阶段物理回收、失败封闭恢复与级联删树屏障
 
@@ -193,7 +193,9 @@ HTTP `GET /api/conversations/:id`、`core:conversations.get` 和 CLI `helmx conv
 
 - Hub 启动时生成唯一的 `bootId`。持久事件携带递增的 `seq`，回放环最多保留 1,024 帧和 4 MiB。
 - 客户端通过 `?afterSeq=<seq>&bootId=<id>` 续接。回放范围连续时，Hub 发送 `resumed` 和后续事件。新连接、跨启动周期或超出回放范围时，Hub 发送 `snapshot`。
+- Hub 启动时流式读取会话元数据和插件会话文档。历史空闲会话按需挂载 SDK 观察器，已确认空闲且可安全释放的观察器最多保留 128 个。运行中、待审批、压缩中或仍需跟踪故障的会话不计入这一限额。重新挂载时沿用上一轮的结算边界，防止继续会话时重复返回历史回答。
 - `snapshot` 的 `conversationCoverage: sparse` 表示会话工作集。快照包含最近 64 个安静的人类根会话，以及置顶、未读、待处理、运行中、插件跟进、声明的导航目标和必要祖先。历史列表和总览通过带游标的查询读取。
+- 总览按游标连续加载。Hub 缓存最多 3 个查询视图，按估算的行索引大小和序列化目录大小分别限制在 32 MiB 和 16 MiB。这两个预算只约束缓存留存，构建视图时仍需扫描符合范围的元数据。`rowsRevision` 校验成员和顺序，分组的 `projectionRevision` 还跟踪树内会话的状态版本。Web 为完整卡片保留约 5 页的浏览窗口，另外保留已访问位置的轻量索引，滚回已淘汰的区域时重新读取卡片。
 - 客户端可以淘汰工作集外的会话摘要。稀疏快照中缺失的保活会话由 `conversations.list` 按 ID 核验。回复必须来自同一 `bootId`，且 `seq` 至少达到快照水位。只有明确的删除事件或权威缺失才能回收对应的标签页和草稿。
 - `snapshot` 或 `resumed` 带有 `more: true` 时，后续 `snapshot.part` 携带同一 `seq` 和对应集合的数据。客户端收到 `snapshot.end` 后提交快照和序列水位，随后应用回放与实时事件。
 - HTTP 按读取速度编码快照和回放。SSE 和 NDJSON 共用 64 个流名额。实时待发队列默认预算为每连接 4 MiB。持续停读 30 秒时，Hub 回收订阅和缓冲。命令已经退出的 NDJSON 响应仍占用名额，直到输出读完、取消或超时。
