@@ -4,6 +4,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
+import { deferred } from '@helmx/test-kit'
 import { act, createElement as e, memo, type ReactElement } from 'react'
 import type { ConversationEntry, ConversationLive, ToolDetailProps, ToolViewProps } from '@helmx/protocol'
 import type { StepFixture } from './helpers/timeline-fixture.js'
@@ -1221,10 +1222,17 @@ test('TurnTouchedFilesBar：桌面居中 ModalDialog 预览 diff（列表/详情
   const { store, workbenchCalls } = touchedFileWorkbench()
   stubStoreActions(store, { openFilePreview: (opts) => { if (opts.mode === 'pinned') opts.onPromote?.(); fileCalls.push(opts) } })
   const conv = makeConversation({ id: 12, status: 'idle', cwd: '/repo' })
+  store.updateLive(state => ({ ...state, conversations: [conv] }))
   const viewerEl = () => document.querySelector<HTMLElement>('.turn-touched-viewer-modal[role="dialog"]')
   const fileBtn = (label: string) => actionButton(viewerEl()!, label)
 
-  await withFetchStub(async () => new Response(new Blob(['ok\n'], { type: 'text/plain; charset=utf-8' }), { status: 200 }), async () => {
+  const late = deferred<Response>()
+  let pending: AbortSignal | null | undefined
+  await withFetchStub(async (_, init) => {
+    if (pending) return new Response('ok\n')
+    pending = init?.signal
+    return late.promise
+  }, async () => {
     await withStoreRoot(store, multiFileTurn(conv), async ({ host }) => {
       const wrap = host.querySelector<HTMLDivElement>('.turn-touched-files-wrap')!
       assert.equal(wrap.hasAttribute('data-single'), false)
@@ -1247,8 +1255,12 @@ test('TurnTouchedFilesBar：桌面居中 ModalDialog 预览 diff（列表/详情
       assert.equal(viewer.querySelector('.turn-touched-viewer-detail-path')?.textContent, 'packages/ui/src/index.ts')
       assert.deepEqual([viewerPosition(viewer), fileBtn('Previous file').getAttribute('aria-disabled'), fileBtn('Next file').getAttribute('aria-disabled')], ['2/8', 'false', 'false'])
 
-      // 上一项/下一项按钮翻页：标题、位置与正文随之切换
+      // The same Open button survives paging. A late response still belongs to the previous diff.
+      await actClick(buttonByText(viewer, /^Open file$/))
       await actClick(fileBtn('Next file'))
+      assert.ok(pending?.aborted)
+      await act(async () => late.resolve(new Response('previous file')))
+      assert.equal(fileCalls.length, 0)
       assert.deepEqual([viewerPosition(viewer), viewer.querySelector('.turn-touched-viewer-title')?.textContent], ['3/8', 'web/src/index.ts'])
       assert.match(viewer.textContent ?? '', /change-2/)
       assert.doesNotMatch(viewer.textContent ?? '', /change-1/)

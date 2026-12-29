@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
 import { afterEach, test } from 'vitest'
-import { Badge, Button, DISCLOSURE_SCROLLING_ATTR, IconButton, StatusLight, TimelineDetailGroup, TimelineDetailRow, TimelineRow, TimelineRowAction } from '../src/index.js'
+import { Badge, Button, MobilePreviewBar, MobilePreviewProvider, DISCLOSURE_SCROLLING_ATTR, IconButton, StatusLight, TimelineDetailGroup, TimelineDetailRow, TimelineRow, TimelineRowAction } from '../src/index.js'
 import { childClasses, actClick, actRender, mockMatchMedia, mustQuery, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
 
 import { place, scroller } from './helpers/disclosure.js'
@@ -264,6 +264,24 @@ test.each(revealCases)('TimelineRow disclosure reveal: $name', async ({ height, 
   } finally {
     if (media) media.restore()
   }
+})
+
+test('a grouped detail keeps the portalled body and local edits while its mobile sheet is suspended', async t => {
+  const media = mockMatchMedia(query => query.includes('max-width'))
+  t.onTestFinished(media.restore)
+  await withMountedRoot(<MobilePreviewProvider>
+    <MobilePreviewBar />
+    <TimelineDetailGroup previousLabel="Previous" nextLabel="Next">
+      <TimelineDetailRow title="Result"><textarea aria-label="Follow up" /></TimelineDetailRow>
+    </TimelineDetailGroup>
+  </MobilePreviewProvider>, async ({ host }) => {
+    await actClick(mustQuery(host, 'button'))
+    const editor = mustQuery<HTMLTextAreaElement>(document.body, 'textarea')
+    editor.value = 'Keep this text'
+    await actClick(mustQuery(document.body, '[aria-label="Suspend preview"]'))
+    await actClick(mustQuery(host, '[data-resume-preview]'))
+    assert.ok(document.body.querySelector('textarea') === editor && editor.value === 'Keep this text')
+  })
 })
 
 test('TimelineDetailGroup follows mounted message order, refreshes the active title and drops removed content', async () => {

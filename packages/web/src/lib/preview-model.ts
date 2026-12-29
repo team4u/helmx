@@ -2,6 +2,7 @@ import { createContext } from 'react'
 import { isElementVisibleInDocument, type ZoomPanOffset } from '@helmx/ui'
 import { parseMarkdownViewport, type MarkdownViewport } from '@helmx/plugin-client'
 import { rightStageFrameKey, type RightStageTabMode } from './right-stage-model.js'
+import type { WorkspaceFileFetchResult } from './api.js'
 import type { DocumentTarget, FocusedPanel } from './types.js'
 import { collectVisibleFocusRegions } from '../shell/shortcuts-model.js'
 
@@ -79,6 +80,7 @@ export function previewSurfaceKey(doc: DocumentTarget, owner?: string): string {
 /** Transient view data only. Target identity and navigation remain in the URL store. */
 export class PreviewMemory {
   verifying?: AbortController
+  verified?: { key: string; scope: string; result?: WorkspaceFileFetchResult }
   origin: HTMLElement | null = null
   onPromote: (() => void) | undefined
   handingOff = false
@@ -102,6 +104,7 @@ export class PreviewMemory {
   prepare(doc: DocumentTarget, request: FilePreviewRequest | ArtifactPreviewRequest, owner?: string) {
     this.verifying?.abort()
     const key = previewSurfaceKey(doc, owner)
+    if (this.verified?.key !== key) this.verified = undefined
     const siblings = 'siblings' in request ? request.siblings : undefined
     if (siblings && siblings.length > 1) this.remember(this.groups, key, siblings)
     else this.groups.delete(key)
@@ -124,6 +127,7 @@ export class PreviewMemory {
   }
   clear() {
     this.verifying?.abort()
+    this.verified = undefined
     this.origin = null
     this.onPromote = undefined
     this.handingOff = false

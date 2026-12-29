@@ -152,7 +152,6 @@ export function TurnTouchedFilesBar({
   const plugins = usePlugins()
   const conversationId = conversation.id
   const { openArtifactPreview, openRightWorkbench } = useStoreActions()
-  const { openFile, openingKey } = useWorkspaceFileOpener()
   const [expanded, setExpanded] = useState(false)
   const [viewer, setViewer] = useState<(TouchedViewerState & { diffs?: ReadonlyMap<string, ToolEditDiff> }) | null>(null)
   const wrapRef = useRef<HTMLDivElement>(null)
@@ -174,6 +173,7 @@ export function TurnTouchedFilesBar({
   }, [files])
   const isSingle = files.length === 1
   const viewerFileKey = viewer?.fileKey ?? null
+  const { openFile, openingKey } = useWorkspaceFileOpener(viewerFileKey)
   // Keep the displayed file's loaded diffs while the full-file preview owns the modal.
   const saveDiff = useCallback((key: string, diff: ToolEditDiff) => {
     setViewer(current => current && current.fileKey === viewerFileKey

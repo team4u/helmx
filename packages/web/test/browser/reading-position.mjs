@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { startHub } from '@helmx/hub-http'
 import { makeFauxProvider } from '@helmx/kernel/testing'
+import { createMentionsPlugin, createVisualPlugin } from '@helmx/plugins'
 import { performanceProbe } from './performance-probe.mjs'
 import { assembleHub } from '../../../hub/dist/app.js'
 
@@ -60,7 +61,7 @@ try {
   await mkdir(cwd)
   for (let i = 1; i <= 7; i++) await writeFile(join(cwd, `paper${i}.md`), markdown)
   const faux = makeFauxProvider({ tokenSize: { min: 512, max: 512 } })
-  app = await assembleHub({ dataDir: root, cwd, externalSkillRoots: [], autoUpgradeNodes: false, providers: [faux.provider], model: 'faux/faux-1' }, [])
+  app = await assembleHub({ dataDir: root, cwd, externalSkillRoots: [], autoUpgradeNodes: false, providers: [faux.provider], model: 'faux/faux-1' }, [createMentionsPlugin, createVisualPlugin])
   const { kernel } = app
   const a = await kernel.conversations.createConversation({ profileId: 'assistant', title: 'Reader A', cwd })
   const b = await kernel.conversations.createConversation({ profileId: 'assistant', title: 'Reader B', cwd })
@@ -77,6 +78,7 @@ try {
   await seed(c, `${markdown.slice(0, 4000)}\n\n[details](conversation:${d.id})\n\n${markdown.slice(4000, 8000)}`)
   await seed(d, `[return](conversation:${c.id}) [nested file](paper3.md)`)
   await seed(b, `[related](conversation:${c.id}) [document](artifact:${report.id}) [demo](demo.html)`)
+  await seed(a, '```html-preview\n<html><body>Reorder<script>window.top.postMessage("card-ran", "*")</script></body></html>\n```')
   hub = await startHub({ kernel, hostname: '127.0.0.1', port: 3202, webDistDir: fileURLToPath(new URL('../../dist', import.meta.url)) })
   const requests = []
   hub.server.on('request', req => { if (req.url.startsWith('/api/')) requests.push(req.url.split('?')[0]) })
@@ -171,6 +173,29 @@ try {
     await browser('back')
     await wait(`location.hash === '${sourceHash}'`)
   })
+  await phase('Command palette over document', async () => {
+    await click(docLink)
+    await visible(next)
+    const address = await evaluate('({ hash: location.hash, length: history.length })')
+    await browser('press', 'Control+k')
+    await visible('.palette-header input')
+    assert.deepEqual(await evaluate('({ hash: location.hash, length: history.length })'), address)
+    await browser('press', 'Escape')
+    await wait('!document.querySelector(".palette-header")')
+    await settle()
+    assert.deepEqual(await evaluate('({ hash: location.hash, length: history.length })'), address)
+    await browser('press', 'Control+k')
+    await browser('fill', '.palette-header input', 'paper3.md')
+    const result = `[data-omnibox-id="workspace-file:${b.id}:paper3.md"]`
+    await visible(result)
+    await click(result)
+    await wait('location.hash.includes("paper3.md")')
+    await markdownReady(modalBody)
+    await browser('back')
+    await visible(next)
+    await browser('press', 'Escape')
+    await wait(`location.hash === '${sourceHash}'`)
+  })
   await evaluate(`window.runs = 0; window.addEventListener('message', e => { if (e.data === 'demo-ran') window.runs++ }); true`)
   await resize(390)
   const runScript = '.preview-modal button:has(.lucide-play):enabled'
@@ -225,6 +250,31 @@ try {
     await markdownReady()
     await settle()
     await wait(`!document.querySelector('.conversation-preview') && document.activeElement.closest('[data-helmx-panel="split"]') !== null`)
+  })
+  await phase('Running HTML workbench tab reorder', async () => {
+    await openHash(`#/c/${a.id}`)
+    await visible('.visual-more')
+    await click('.visual-more')
+    await click('[role="menuitem"]:has(.lucide-pin)')
+    const tab = '.right-stage-tab-bar [role="tab"][data-tab-key$="/visual-cards"]'
+    const play = '.visual-panel button:has(.lucide-play):enabled'
+    await visible(play)
+    await openHash(rightHash('wb/artifacts'))
+    await visible('.right-stage-tab-bar [data-tab-key$=":artifacts"]')
+    await click(tab)
+    await visible(play)
+    await evaluate(`window.cardRuns = 0; window.addEventListener('message', e => { if (e.data === 'card-ran') window.cardRuns++ }); true`)
+    await click(play)
+    await wait('window.cardRuns === 1')
+    await evaluate(`window.liveFrame = document.querySelector('.visual-panel iframe').contentWindow; document.querySelector('${tab}').focus(); true`)
+    await browser('press', 'Alt+Shift+ArrowRight')
+    await wait(`document.querySelectorAll('.right-stage-tab-bar [role="tab"]')[1] === document.querySelector('${tab}')`)
+    await settle()
+    assert.ok(await evaluate(`liveFrame === document.querySelector('.visual-panel iframe').contentWindow && cardRuns === 1`))
+    await click('.right-stage-tab-bar [data-tab-key$=":artifacts"]')
+    await click(tab)
+    await visible(play)
+    assert.equal(await evaluate('cardRuns'), 1)
   })
   await openFile(1)
   await openFile(2)
@@ -297,6 +347,7 @@ try {
   console.log('Artifact handoff, explicit line jumps, Back and top-of-document reload passed')
 } catch (error) {
   console.error(error.stderr?.trim() || error.stack)
+  console.error(await evaluate(`performance.getEntriesByType('resource').slice(-12).map(entry => [new URL(entry.name).pathname, entry.responseStatus])`).catch(() => ''))
   console.error((await browser('snapshot', '-i').catch(() => '')).slice(-1700))
   console.error(await evaluate(`({ hash: location.hash, previews: [...document.querySelectorAll('[data-right-frame-visible="true"] .preview-surface-body, .preview-modal-body')].map(el => ({ top: el.scrollTop, codeLines: el.querySelectorAll('.code-line').length, highlighted: el.querySelector('[data-highlighted="true"]')?.dataset.line, text: el.textContent.slice(0, 160) })) })`).catch(() => ''))
   process.exitCode = 1

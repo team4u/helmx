@@ -7,6 +7,7 @@ import { buildAsyncMessageItems, buildLocalConversationItems } from '../conversa
 import { useVisibleWorkbenchPanels } from '../conversation/workbench-hooks.js'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import { openWorkspaceFileVerified } from '../conversation/preview-blob-hooks.js'
+import { isViewerModal } from '../shell/viewer-window-pool-model.js'
 import { startNewTopic } from '../shell/contextual-new-topic.js'
 import { useStandbyTabLabels } from '../shell/use-standby-tab-labels.js'
 import { openNewTopic } from '../shell/new-topic-navigation.js'
@@ -336,8 +337,12 @@ export function useOmniboxCatalog({
     if (intent.type === 'preview') { setPreviewCmd({ pluginId: intent.pluginId, spec: intent.spec }); return }
     if (intent.type === 'workspace-file') {
       skipCloseAutoFocusRef.current = forceSplit
+      const store = externalStore!
+      const reader = store.getLocationState().activeModal
       close()
-      void openWorkspaceFileVerified(externalStore!, { ...intent, mode: forceSplit ? 'pinned' : undefined })
+      // Verify against the reader underneath the palette, including a failed open that leaves it in place.
+      if (isViewerModal(reader)) actions.setActiveModal(reader)
+      void openWorkspaceFileVerified(store, { ...intent, mode: forceSplit ? 'pinned' : undefined })
       return
     }
     if (intent.type === 'plugin-action') {

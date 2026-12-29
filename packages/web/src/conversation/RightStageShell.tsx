@@ -470,7 +470,15 @@ export function RightStageShell({
     dirtyTabKeys: dirtyTabKeySet, dynamicMetaByKey: screenDynamicMetaByKey, groupedUi, pluginDocs, locale, t,
   }), [rightStage, conversations, trackedAttention, backgroundSnapshot.byConversation, activeConvDetail, activeConversationId, artifactNames, dirtyTabKeySet, screenDynamicMetaByKey, groupedUi, pluginDocs, locale, t])
 
-  const keptAliveKeys = useMemo(() => new Set(rightStageWindows.filter(entry => entry.ownerKey === ownerKey).map(entry => entry.frameKey)), [rightStageWindows, ownerKey])
+  // Tab order belongs to the strip. Moving a panel ancestor also reloads any live iframe below it.
+  const auxiliary = useMemo(() => {
+    const kept = new Set(rightStageWindows.filter(entry => entry.ownerKey === ownerKey).map(entry => entry.frameKey))
+    return [...rightStage.tabs, ...rememberedDrafts].flatMap(frame => {
+      if (frame.kind === 'conversation' || isDocumentTarget(frame)) return []
+      const key = rightStageFrameKey(frame)
+      return kept.has(key) || dirtyTabKeySet.has(key) ? [{ frame, key }] : []
+    }).sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
+  }, [rightStage.tabs, rememberedDrafts, rightStageWindows, ownerKey, dirtyTabKeySet])
   // Keep mounted media and document nodes in place as their priority changes.
   const previewWindows = useMemo(() => rightStageWindows.filter(entry => isDocumentTarget(entry.frame)).sort((a, b) => a.id - b.id), [rightStageWindows])
   const activeAriaLabel = useMemo(() => activeFrame !== undefined
@@ -564,11 +572,7 @@ export function RightStageShell({
         {convWindows.map(({ conversationId }) => (
           <RightStageConversationFrameHost key={conversationId} conversationId={conversationId} isActive={conversationId === activeConvId} />
         ))}
-        {[...rightStage.tabs, ...rememberedDrafts].map((frame) => {
-          if (frame.kind === 'conversation' || isDocumentTarget(frame)) return null
-          const key = rightStageFrameKey(frame)
-          return keptAliveKeys.has(key) || dirtyTabKeySet.has(key) ? renderAuxFrame(frame, key) : null
-        })}
+        {auxiliary.map(({ frame, key }) => renderAuxFrame(frame, key))}
         {previewWindows.map(({ id, ownerKey: owner, frameKey, frame }) => {
           if (!isDocumentTarget(frame)) return null
           const visible = isVisibleStage && !deferOverlay && owner === ownerKey && frameKey === rightStage.activeKey

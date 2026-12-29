@@ -55,7 +55,7 @@ export function usePreviewReader(modal: boolean, active: boolean, preview: Previ
     active, ready: ready && request === undefined,
     maintain: managesScroll ? { content: contentRef, revision: text } : undefined,
     canSave: () => !store || (store.getState().auth.authenticated && preview.readingConversationId !== undefined &&
-      store.getConversationSummary(preview.readingConversationId) !== undefined),
+      store.requestActions.conversationSummaries.getConversationSummaryState(preview.readingConversationId)?.summary !== undefined),
     parse: parsePreviewPosition,
     capture: (body) => {
       const position = read(body)

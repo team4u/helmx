@@ -102,6 +102,51 @@ describe('MarkdownView workspace file links and inline images', () => {
     } finally { store.dispose() }
   })
 
+  test('a sparse directory invalidates an open when its retained node changes', async () => {
+    const { openWorkspaceFileVerified } = await import('../src/conversation/preview-blob-hooks.js')
+    const { store, opened } = makeStoreWithSpy([])
+    const cache = store.requestActions.conversationSummaries
+    const watermark = { bootId: 'boot', seq: 7 }
+    store.observeConversationSnapshot({ ...watermark, conversationCoverage: 'sparse' }, [])
+    const pending = deferred<Response>()
+    let nodeId = 'north'
+    await withFetchStub(async input => String(input).includes('/files/content') ? pending.promise :
+      jsonOk({ conversations: [conv(11, '/repo', { nodeId })], watermark }), async () => {
+      const release = cache.subscribeConversationSummaryState(11, () => {})
+      try {
+        await waitForCondition(() => cache.getConversationSummaryState(11)?.summary?.nodeId === 'north')
+        const opening = openWorkspaceFileVerified(store, { conversationId: 11, path: 'same.md' })
+        nodeId = 'south'
+        cache.reloadConversationSummary(11)
+        await waitForCondition(() => cache.getConversationSummaryState(11)?.summary?.nodeId === 'south')
+        assert.equal(store.getConversationSummary(11), undefined)
+        pending.resolve(new Response('north'))
+        assert.equal(await opening, false)
+        assert.deepEqual(opened, [])
+        assert.equal(store.getNotices().length, 1)
+      } finally { release(); store.dispose() }
+    })
+  })
+
+  test('a verified reopen updates the mounted reader once and never substitutes for its next refresh', async () => {
+    const { openWorkspaceFileVerified } = await import('../src/conversation/preview-blob-hooks.js')
+    const store = makeTestStore({ conversations: [conv(11, '/repo')] })
+    const file = { conversationId: 11, path: 'same.md' }
+    let version = 0
+    await withObjectUrlShim(() => withFilePreviewFetch(async calls => {
+      await withMountedRoot(previewModalEl(store, { ...file, inline: true, onClose() {} }), async () => {
+        await flush()
+        assert.match(document.body.textContent!, /revision 1/)
+        await act(async () => { assert.ok(await openWorkspaceFileVerified(store, file)) })
+        await flush()
+        assert.match(document.body.textContent!, /revision 2/)
+        await refreshViaMenu()
+        assert.equal(calls.length, 3)
+        assert.match(document.body.textContent!, /revision 3/)
+      })
+    }, () => new Response(`revision ${++version}`, { headers: { 'content-type': 'text/markdown' } })))
+  })
+
   test('verified opens share cancellation across sources and ignore hidden or deleted owners', async () => {
     const { openWorkspaceFileVerified } = await import('../src/conversation/preview-blob-hooks.js')
     const store = makeTestStore({ conversations: [conv(1, '/repo')] })

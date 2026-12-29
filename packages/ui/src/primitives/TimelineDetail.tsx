@@ -5,6 +5,7 @@ import { useIsomorphicLayoutEffect } from '../use-isomorphic-layout-effect.js'
 import { IconButton } from './Button.js'
 import { ModalDialog } from './ModalDialog.js'
 import { isPlainNavKey } from './roving-nav.js'
+import { useKeepAliveBoundary } from './keep-alive-context.js'
 import { FloatingPortalContainerContext } from './floating-portal-container.js'
 import { hasSelectionInside, OverlayLayerContext, type OverlayLayer } from './primitive-helpers.js'
 import { TimelineRow, type TimelineRowProps } from './TimelineRow.js'
@@ -98,7 +99,11 @@ interface Outlet { element: HTMLDivElement; layer: OverlayLayer | null }
 // Portals keep the source plugin's context. Floating controls belong to the destination dialog.
 function DetailOutlet({ attach }: { attach: (value: Outlet | null) => void }) {
   const layer = useContext(OverlayLayerContext)
-  const ref = useCallback((element: HTMLDivElement | null) => attach(element && { element, layer }), [attach, layer])
+  const boundary = useKeepAliveBoundary()
+  const ref = useCallback((element: HTMLDivElement | null) => {
+    // Activity detaches refs when a sheet is parked. Its portalled children still own local state.
+    if (element || !boundary?.isHidden()) attach(element && { element, layer })
+  }, [attach, layer, boundary])
   return <div ref={ref} />
 }
 
