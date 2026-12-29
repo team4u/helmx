@@ -19,6 +19,55 @@ import {
   openTestPluginHost,
 } from './helpers/plugin-fixture.js'
 
+test('required registration overrides activation preferences and rejects all disable and removal paths without losing resources', async t => {
+  const id = 'builtin:essential'
+  const store = new MemoryToggleStore()
+  store.enabled.set(id, false)
+  const { host, events, eventPayloads } = await openTestPluginHost(t, { config: store })
+  const log: string[] = []
+  const plugin = servicePlugin(id, { onStart: () => log.push('start'), onStop: () => log.push('stop') })
+  const options = { required: true, enabled: false, isolateFailure: true }
+  const registering = host.register({ ...plugin, enabledByDefault: false }, options)
+  options.required = false
+  await registering
+  await host.enable(id)
+  await host.setConfig(id, { endpoint: 'local' })
+  assert.deepEqual(changedPayloadsOf(eventPayloads).map(({ plugin }) => plugin.required), [true, true])
+  assert.equal(Object.hasOwn(host.getManifest(id), 'required'), false)
+  const manager = host.managementHost()
+  for (const operation of [
+    () => host.disable(id), () => host.disable(id, { force: true }), () => host.unregister(id),
+    () => manager.unregister(id, { force: true, skipInUse: true }), () => manager.purgePluginPersistentData(id),
+  ]) await rejectsCode(operation, 'plugin_required', 409, id)
+  assert.partialDeepStrictEqual(host.get(id), { required: true, enabled: true, status: 'active', publicConfig: { endpoint: 'local' } })
+  assert.deepEqual(await host.invokeAction(id, 'ping', {}), { ok: true })
+  assert.deepEqual(log, ['start'])
+  assert.equal(store.enabled.get(id), false)
+  assert.equal(events.includes(`release:${id}:7`), false)
+  await host.stop()
+  await host.dispose()
+  assert.deepEqual(log, ['start', 'stop'])
+  assert.equal(events.filter(event => event === `release:${id}:7`).length, 1)
+})
+
+test('definitions, external registration and plugin config cannot confer required status', async t => {
+  const store = new MemoryToggleStore()
+  const { host } = await openTestPluginHost(t, { config: store })
+  const external = makeTestPlugin('external')
+  const manager = host.managementHost()
+  const forged = { required: true, enabled: true }
+  await rejectsCode(host.register(external, forged), 'invalid_plugin_definition', 400)
+  await rejectsCode(manager.register(external, forged), 'invalid_plugin_definition', 400)
+  await rejectsCode(manager.register(makeTestPlugin('builtin:fake')), 'invalid_plugin_definition', 400)
+  const selfDeclared = { ...external, required: true }
+  await rejectsCode(manager.register(selfDeclared), 'invalid_plugin_definition', 400)
+  await manager.register(external)
+  await host.setConfig(external.id, { required: true })
+  assert.equal(host.get(external.id)?.required, undefined)
+  await host.disable(external.id)
+  assert.equal(store.enabled.get(external.id), false)
+})
+
 test('enabled:false registration keeps configSchema without starting services, exposing UI, or keeping old ctx', async (t) => {
   const { host, events, eventPayloads } = await openTestPluginHost(t, { prefix: 'helmx-plugin-toggle-', config: new MemoryToggleStore() })
   const started: string[] = []

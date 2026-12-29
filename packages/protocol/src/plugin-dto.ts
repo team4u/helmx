@@ -97,6 +97,8 @@ export interface PluginSummary extends Pick<PluginManifestProjection,
 >, Partial<Pick<PluginManifestProjection, 'dependencies' | 'status'>> {
   actions: string[]
   tools: string[]
+  /** Assigned by the Hub when registering a built-in plugin. */
+  required?: boolean
   managed?: PluginManagedMeta
   clientHashes?: Record<string, string>
   protectsContent?: true

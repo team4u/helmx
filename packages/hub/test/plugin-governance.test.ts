@@ -1,13 +1,14 @@
 /**
  * 插件治理、故障隔离、配置分层与 25 个内置插件契约投影专项测试。
  */
-import { writeTree, writeExternalPlugin } from './helpers/plugin-files.js'
+import { assembleHub } from '../src/app.js'
+import { writeTree, writeExternalPlugin, writeRawPlugin } from './helpers/plugin-files.js'
 import { JsonConfigFile } from '@helmx/env-io'
 import { PluginHost, type PluginHostBackend } from '@helmx/kernel'
 import { HelmxPluginConfigStore, createPluginHostBackendFixture } from '@helmx/kernel/testing'
 import { CredentialService } from '@helmx/platform'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { HelmxError, s, type ConversationSummary, type Profile } from '@helmx/protocol'
+import { HelmxError, s, type ConversationSummary, type PluginDefinition, type PluginSummary, type Profile } from '@helmx/protocol'
 import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -16,7 +17,9 @@ import {
   MemoryDocStore,
   createHubTestApp,
   makeConversationSummary,
+  makeFauxProvider,
   managementOf,
+  openHubTestEnv,
   useTempDir,
 } from './helpers/hub-test-env.js'
 
@@ -49,6 +52,67 @@ async function rejectsCode(promise: Promise<unknown>, code: string, status?: num
   })
   return caught
 }
+
+test('Hub 仅将 Projects 设为必需，配置和外部清单不能改写，HTTP 和动作不能停用或卸载', async t => {
+  const id = 'builtin:projects'
+  const dataDir = useTempDir(t, 'helmx-required-')
+  writeFileSync(join(dataDir, 'config.json'), JSON.stringify({
+    pluginEnabled: { [id]: false, extra: true }, plugins: { [id]: { required: false }, extra: { required: true } },
+  }))
+  writeRawPlugin(join(dataDir, 'installed-plugins'), 'extra', { id: 'extra', main: 'index.mjs', required: true }, {
+    'index.mjs': `export default { id: 'extra', definePlugin() {} }`,
+  })
+  const env = await openHubTestEnv({ dataDir, transport: 'handler' })
+  try {
+    const { plugins } = env.kernel
+    const list = await env.call<PluginSummary[]>('GET', '/api/plugins')
+    assert.deepEqual(list.body.filter(plugin => plugin.required).map(plugin => plugin.id), [id])
+    assert.equal(plugins.get('extra')?.status, 'active')
+    await plugins.disable('extra')
+    for (const [action, args] of [['disable', {}], ['disable', { force: true }], ['remove', {}]] as const) {
+      const result = await env.call('POST', `/api/plugins/${encodeURIComponent(id)}/${action}`, args)
+      assert.equal(result.status, 409, result.raw)
+      assert.partialDeepStrictEqual(result.body, { error: { code: 'plugin_required' } })
+      await rejectsCode(plugins.invokeAction('core:plugins', action, { id, ...args }), 'plugin_required', 409)
+    }
+    await rejectsCode(plugins.setConfig(id, { required: false }), 'validation_error', 400)
+    assert.partialDeepStrictEqual(plugins.get(id), { required: true, enabled: true, status: 'active' })
+  } finally { await env.close() }
+})
+
+test('Hub 对缺失、工厂异常和定义异常的必需插件给出注册诊断并中断启动', async t => {
+  const pluginId = 'builtin:critical'
+  const dataDir = useTempDir(t, 'helmx-required-register-')
+  const options = { dataDir, cwd: dataDir, externalSkillRoots: [], providers: [makeFauxProvider().provider], model: 'faux/faux-1' }
+  const broken = () => { throw new Error('missing assets') }
+  const required = new Map([[broken, pluginId]])
+  const missing = await rejectsCode(assembleHub(options, [], required), 'required_plugin_missing', 500)
+  assert.deepEqual(missing.details, { pluginId, stage: 'register' })
+  const failed = await rejectsCode(assembleHub(options, [broken], required), 'required_plugin_failed', 500)
+  assert.match(failed.message, /builtin:critical.*registration.*missing assets/)
+  const factory = () => ({ id: pluginId, definePlugin() { throw new HelmxError('invalid_data', 'bad data') } })
+  const error = await rejectsCode(assembleHub(options, [factory], new Map([[factory, pluginId]])), 'required_plugin_failed', 500)
+  assert.match(error.message, /builtin:critical.*define.*bad data/)
+})
+
+test.for(['prepare', 'start', 'reconcile'] as const)('必需插件 %s 失败时 Hub 不就绪并释放已启动的服务', async (stage, t) => {
+  const dataDir = useTempDir(t, 'helmx-required-stage-')
+  const id = 'builtin:critical'
+  const trace: string[] = []
+  const factory = (): PluginDefinition => ({ id, definePlugin(ctx) {
+    ctx.service({ id: 'worker', start() { trace.push('start') }, stop() { trace.push('stop') } })
+    ctx.service({ id: 'guard', start() {}, stop() {}, [stage]() { throw new HelmxError('invalid_data', 'bad data') } })
+  } })
+  const app = await assembleHub({
+    dataDir, cwd: dataDir, externalSkillRoots: [], providers: [makeFauxProvider().provider], model: 'faux/faux-1', autoStart: false,
+  }, [factory], new Map([[factory, id]]))
+  try {
+    const error = await rejectsCode(app.kernel.start(), 'required_plugin_failed', 500)
+    assert.partialDeepStrictEqual(error.details, { pluginId: id, stage, cause: { code: 'invalid_data', message: 'bad data' } })
+    assert.equal(app.kernel.started, false)
+  } finally { await app.close() }
+  assert.deepEqual(trace, stage === 'prepare' ? [] : ['start', 'stop'])
+})
 
 test('createHelmx 外部插件混合故障隔离、reload/enable 自愈恢复与 builtin:triggers 占用预检', async (t) => {
   const dataDir = join(useTempDir(t, 'helmx-gov-app-'), 'hub')

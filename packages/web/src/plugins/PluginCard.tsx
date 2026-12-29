@@ -98,13 +98,15 @@ export function PluginCard({
             />
           )}
           {primaryScreen && <PluginScreenActions screen={primaryScreen} title={t('plugins.card.openViewTitle')} cardName={name} />}
-          <div className="plugin-card-switch-wrap shrink-0" onClick={(e) => e.stopPropagation()}>
-            <Switch
-              checked={plugin.enabled} disabled={toggling || isLoadBroken} onChange={(c) => void onToggle(c)}
-              aria-label={t('plugins.card.switchAria', { name })}
-              title={t(isLoadBroken ? 'plugins.card.switchLoadBrokenTitle' : plugin.enabled ? 'plugins.card.switchDisableTitle' : 'plugins.card.switchEnableTitle')}
-            />
-          </div>
+          {plugin.required ? <Badge tone="neutral">{t('plugins.status.required')}</Badge> : (
+            <div className="plugin-card-switch-wrap shrink-0" onClick={(e) => e.stopPropagation()}>
+              <Switch
+                checked={plugin.enabled} disabled={toggling || isLoadBroken} onChange={(c) => void onToggle(c)}
+                aria-label={t('plugins.card.switchAria', { name })}
+                title={t(isLoadBroken ? 'plugins.card.switchLoadBrokenTitle' : plugin.enabled ? 'plugins.card.switchDisableTitle' : 'plugins.card.switchEnableTitle')}
+              />
+            </div>
+          )}
         </Stack>
       }
     >
