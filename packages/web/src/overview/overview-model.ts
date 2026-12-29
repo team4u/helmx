@@ -1,10 +1,10 @@
 import {
-  CONVERSATION_TREE_BUCKETS, CONVERSATION_TREE_MAX_QUERY_LENGTH, CONVERSATION_TREE_STATUS_GROUPS, conversationStatusGroup,
-  type ConversationSummary, type ConversationTracking, type ConversationTreeBucket, type ConversationTreeQueryResult, type ConversationTreeRow,
+  CONVERSATION_TREE_BUCKETS, CONVERSATION_TREE_MAX_QUERY_LENGTH, isConversationRunning,
+  type ConversationSummary, type ConversationTreeBucket, type ConversationTreeQueryResult, type ConversationTreeRow,
 } from '@helmx/protocol/browser'
 import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
-import { composeHonestTreeSummary, resolveViewedAttentionBucket, type AttentionBucket, type AttentionTreeAggregate } from '../shell/attention-model.js'
-import { byRecency, conversationSubtreeIds, isVisibleRun, isWaitingForUser, type ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
+import { composeHonestTreeSummary, resolveViewedAttentionBucket, type AttentionTreeAggregate } from '../shell/attention-model.js'
+import { byRecency, conversationSubtreeIds, isWaitingForUser, type ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
 import { isConversationGroupKey, type ConversationDirectory, type ConversationGroupKey, type ConversationScope } from './conversation-groups.js'
 import { overviewProjectLabel } from './project-path-model.js'
 
@@ -14,7 +14,7 @@ export * from './conversation-item-model.js'
 export * from './overview-actions-model.js'
 
 export type OverviewCardBucket = ConversationTreeBucket
-export type OverviewBucketFilter = 'all' | AttentionBucket | 'archived'
+export type OverviewBucketFilter = 'all' | ConversationTreeBucket
 export type OverviewSourceFilter = 'human' | 'automated' | 'all'
 export type OverviewGroupBy = ConversationGroupKey | 'status' | 'profile' | 'node' | 'project' | 'date'
 
@@ -35,7 +35,6 @@ interface OverviewCardGroup {
   key: string
   kind: Exclude<QueryGroup['kind'], 'flat'>
   bucket?: OverviewCardBucket
-  trackingGroup?: ConversationTracking
   nodeId?: string
   projectKey?: string
   label: string
@@ -114,25 +113,21 @@ export interface SidebarGroupedWorkingSet {
 }
 
 export const OVERVIEW_DESCENDANT_LIMIT = 5
+export const SIDEBAR_RECENT_LIMIT = 8
 export const OVERVIEW_FILTER_PARAM_KEYS = ['bucket', 'profile', 'node', 'project', 'source', 'q', 'group', 'scope', 'fixed'] as const
 export type OverviewFilterParamKey = (typeof OVERVIEW_FILTER_PARAM_KEYS)[number]
 
-const STATUS_GROUPS = CONVERSATION_TREE_STATUS_GROUPS.flatMap(status =>
-  status === 'quiet' ? [status, 'resolved'] as const : status)
-type StatusGroup = (typeof STATUS_GROUPS)[number]
 const compareBuckets = (a: OverviewCard, b: OverviewCard) => CONVERSATION_TREE_BUCKETS.indexOf(a.bucket) - CONVERSATION_TREE_BUCKETS.indexOf(b.bucket)
-const BUCKET_LABEL_KEYS: Record<StatusGroup, WebMessageKey> = {
-  following: 'shell.sidebar.following',
-  resolved: 'shell.sidebar.resolved',
+export const BUCKET_LABEL_KEYS: Record<OverviewCardBucket, WebMessageKey> = {
   needs_attention: 'status.needsAttention',
-  running: 'shell.overview.sectionRunning',
-  unread_done: 'shell.overview.sectionUnread',
-  quiet: 'status.idle',
+  running: 'shell.activity.bucketRunning',
+  unread_done: 'shell.activity.bucketDone',
+  idle: 'status.idle',
   archived: 'shell.archived.groupTitle',
 }
 const OVERVIEW_DEFAULT_FILTER: OverviewFilterState = { bucket: 'all', profileId: '', nodeId: '', project: '', source: 'human', query: '', groupBy: 'status' }
 const VALID_PARAM_SETS = {
-  bucket: new Set(['needs_attention', 'unread_done', 'running', 'archived']),
+  bucket: new Set<string>(CONVERSATION_TREE_BUCKETS),
   source: new Set(['automated', 'all']),
 }
 const isOverviewGrouping = (value: string): value is OverviewGroupBy =>
@@ -145,7 +140,7 @@ const DATE_BUCKET_LABEL_KEYS: Record<DateBucket, WebMessageKey> = {
 }
 
 export const isRunningOverviewDescendant = ({ conv, backgroundActive }: OverviewDescendant): boolean =>
-  isVisibleRun(conv) || backgroundActive
+  isConversationRunning(conv) || backgroundActive
 
 function descendantActive(row: OverviewDescendant) {
   return isRunningOverviewDescendant(row) || isWaitingForUser(row.conv) || row.conv.status === 'error'
@@ -180,7 +175,7 @@ export function overviewDescendantRows(card: OverviewCard) {
       const member = byId.get(id)!
       if (member.status === 'error') errors++
       if (isWaitingForUser(member)) waiting++
-      if (isVisibleRun(member) || member.status === 'blocked' || tree.backgroundIds?.has(id)) active++
+      if (isConversationRunning(member) || member.status === 'blocked' || tree.backgroundIds?.has(id)) active++
     }
     row.direct = true
     row.subtreeDescendantCount = subtree.size - 1
@@ -219,15 +214,15 @@ export function projectViewedOverviewCards(cards: OverviewCard[], viewed: Readon
   if (!viewed.size || !cards.some((card) => card.bucket === 'unread_done' && viewed.has(card.root.id))) return cards
   return cards.map((card): OverviewCard => {
     if (card.bucket !== 'unread_done' || !viewed.has(card.root.id)) return card
-    let quiet = viewedCards.get(card)
-    if (!quiet) viewedCards.set(card, quiet = { ...card, bucket: 'quiet' })
-    return quiet
+    let idle = viewedCards.get(card)
+    if (!idle) viewedCards.set(card, idle = { ...card, bucket: 'idle' })
+    return idle
   }).sort(compareOverviewCards)
 }
 
 export function conversationCardState(tree: AttentionTreeAggregate, viewed?: ReadonlySet<number>) {
   const { root, hasError, hasWaiting, trackedAttention, trackedFailure, activeSource, backgroundActive, backgroundSummary, targetConversationId } = tree
-  const bucket: OverviewCardBucket = (viewed ? resolveViewedAttentionBucket(tree, viewed) : tree.bucket) ?? 'quiet'
+  const bucket: OverviewCardBucket = (viewed ? resolveViewedAttentionBucket(tree, viewed) : tree.bucket) ?? 'idle'
   return { root, bucket, hasError, hasWaiting, trackedAttention, trackedFailure, activeSource, backgroundActive, backgroundSummary, targetConversationId }
 }
 
@@ -310,28 +305,20 @@ export function buildOverviewActiveFilters(input: {
   return out
 }
 
-type Tracking = Pick<ReadonlyMap<number, ConversationTracking>, 'get'>
-
-function statusGroup(status: StatusGroup, t: WebMessageTranslator) {
-  const trackingGroup: ConversationTracking | undefined = status === 'following' ? 'open' : status === 'resolved' ? 'resolved' : undefined
-  const bucket = status === 'following' || status === 'resolved' ? 'quiet' : status
-  return { key: `bucket:${status}`, kind: 'bucket' as const, trackingGroup, bucket, label: t(BUCKET_LABEL_KEYS[status]) }
+function statusGroup(bucket: OverviewCardBucket, t: WebMessageTranslator) {
+  return { key: `bucket:${bucket}`, kind: 'bucket' as const, bucket, label: t(BUCKET_LABEL_KEYS[bucket]) }
 }
 
-function groupByStatus(cards: readonly OverviewCard[], t: WebMessageTranslator, list: 'related' | 'sidebar', tracking?: Tracking) {
-  const groups = new Map<StatusGroup, OverviewCard[]>()
+function groupByStatus(cards: readonly OverviewCard[], t: WebMessageTranslator) {
+  const groups = new Map<OverviewCardBucket, OverviewCard[]>()
   for (const card of cards) {
-    const state = tracking?.get(card.root.id)
-    const status = conversationStatusGroup(card.bucket, state)
-    const key = list === 'related' && status === 'quiet' && state === 'resolved' ? 'resolved' : status
-    const group = groups.get(key)
+    const group = groups.get(card.bucket)
     if (group) group.push(card)
-    else groups.set(key, [card])
+    else groups.set(card.bucket, [card])
   }
-  return STATUS_GROUPS.flatMap(status => {
-    const rows = groups.get(status)
-    if (!rows) return []
-    return [{ ...statusGroup(status, t), cards: rows }]
+  return CONVERSATION_TREE_BUCKETS.flatMap(bucket => {
+    const rows = groups.get(bucket)
+    return rows ? [{ ...statusGroup(bucket, t), cards: rows }] : []
   })
 }
 
@@ -349,7 +336,7 @@ export interface ConversationListSection {
 export function overviewGroupFromQuery(group: QueryGroup, t: WebMessageTranslator): OverviewCardGroup | undefined {
   const { key, kind } = group
   if (kind === 'flat' || kind === 'source') return
-  if (kind === 'bucket') return statusGroup(key.slice('bucket:'.length) as StatusGroup, t)
+  if (kind === 'bucket') return statusGroup(key.slice('bucket:'.length) as OverviewCardBucket, t)
   if (kind === 'date') return { key, kind, label: t(DATE_BUCKET_LABEL_KEYS[key.slice('date:'.length) as DateBucket]) }
   if (kind === 'node') {
     const nodeId = key.slice('node:'.length)
@@ -362,9 +349,8 @@ export function overviewGroupFromQuery(group: QueryGroup, t: WebMessageTranslato
   return { key, kind, label: group.label ?? (kind === 'linked' ? t('shell.scope.unlinked') : key.slice('profile:'.length)) }
 }
 
-export function conversationSections(cards: OverviewCard[], t: WebMessageTranslator, { sources, tracking, collapsed }: {
+export function conversationSections(cards: OverviewCard[], t: WebMessageTranslator, { sources, collapsed }: {
   sources?: ReadonlySet<number>
-  tracking?: Tracking
   collapsed: ReadonlySet<string>
 }): ConversationListSection[] {
   const sections: ConversationListSection[] = []
@@ -376,7 +362,7 @@ export function conversationSections(cards: OverviewCard[], t: WebMessageTransla
     if (items.length) append({ key: 'source', kind: 'source', label: t('shell.related.sources') }, items)
     cards = cards.filter(card => !sources.has(card.root.id))
   }
-  for (const group of groupByStatus(cards, t, 'related', tracking)) append(group, group.cards)
+  for (const group of groupByStatus(cards, t)) append(group, group.cards)
   return sections
 }
 
@@ -418,7 +404,6 @@ const sidebarRecency = (a: OverviewCard, b: OverviewCard) =>
 
 export function buildSidebarGroupedWorkingSet(input: {
   retainedIds?: ReadonlySet<number>
-  tracking?: ReadonlyMap<number, ConversationTracking>
   cards: ReadonlyArray<OverviewCard>
   profileId?: string
   query?: string
@@ -441,14 +426,16 @@ export function buildSidebarGroupedWorkingSet(input: {
     pinned.sort((a, b) => compareBuckets(a, b) || sidebarRecency(a, b))
     groups.push({ key: 'pinned', kind: 'pinned', label: t('shell.sidebar.pinnedGroup'), cards: pinned })
   }
-  for (const group of groupByStatus(unpinned, t, 'sidebar', input.tracking)) {
-    if (group.bucket === 'quiet') group.cards.sort(sidebarRecency)
-    const recent = group.key === 'bucket:quiet'
-    if (recent) group.label = t('shell.sidebar.recent')
-    if (!searchActive && recent && group.cards.length > 8) {
+  for (const group of groupByStatus(unpinned, t)) {
+    const recent = group.bucket === 'idle'
+    if (recent) {
+      group.cards.sort(sidebarRecency)
+      group.label = t('shell.sidebar.recent')
+    }
+    if (!searchActive && recent && group.cards.length > SIDEBAR_RECENT_LIMIT) {
       // Keep open panes and inline edits reachable, even when they refer to a deep child.
       group.cards = group.cards.filter((card, index) =>
-        index < 8 || (retainedIds?.size && card.tree.members.some(({ id }) => retainedIds.has(id))))
+        index < SIDEBAR_RECENT_LIMIT || (retainedIds?.size && card.tree.members.some(({ id }) => retainedIds.has(id))))
     }
     groups.push(group)
   }

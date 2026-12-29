@@ -2,8 +2,7 @@ import { useMemo } from 'react'
 import { CONVERSATION_TREE_MAX_LIMIT, type ConversationTreeQuery } from '@helmx/protocol/browser'
 import { useAuthenticated } from '../lib/store-context.js'
 import { useConversationQuery, type ConversationQuery } from '../lib/store/use-conversation-query.js'
-import { getOverviewSearchDebounceMs } from '../overview/overview-timing.js'
-import { SIDEBAR_RECENT_LIMIT } from './sidebar-search-model.js'
+import { getOverviewSearchDebounceMs, SIDEBAR_RECENT_LIMIT } from '../overview/overview-model.js'
 
 export function useSidebarConversationSearch(input: Pick<ConversationTreeQuery, 'q' | 'scope' | 'profileId' | 'locale'> & {
   blocked: boolean
@@ -17,7 +16,7 @@ export function useSidebarConversationSearch(input: Pick<ConversationTreeQuery, 
       q, scope, profileId, locale, rootsOnly: true, includeDirectoryMatches: false,
       bucket: 'all', source: 'human', includeOptions: false, limit: CONVERSATION_TREE_MAX_LIMIT,
     }
-    if (scope) return { scope, locale, rootsOnly: true, recentQuiet: true, limit: SIDEBAR_RECENT_LIMIT }
+    if (scope) return { scope, locale, rootsOnly: true, recentIdle: true, limit: SIDEBAR_RECENT_LIMIT }
   }, [authenticated, blocked, q, scope, profileId, locale])
   const page = useConversationQuery(query, { delay: q ? getOverviewSearchDebounceMs() : 0 })
   const result = useMemo(() => page.result && { latest: page.latest, rows: page.hotRows,

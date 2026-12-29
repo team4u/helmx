@@ -1,12 +1,12 @@
 import { ConversationList } from './ConversationList.js'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useConversationPreview } from '@helmx/plugin-client'
-import { parseNavigationTarget } from '@helmx/protocol/browser'
+import { CONVERSATION_TREE_BUCKETS, parseNavigationTarget } from '@helmx/protocol/browser'
 import {
   Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuPortal, DropdownMenuSeparator, DropdownMenuTrigger,
   EmptyState, HelmxIcon, IconButton, LoadingState, Popover, PopoverContent, PopoverHeader, PopoverPortal, PopoverTrigger, Screen, ScreenToolbar,
   isImeComposingEvent, useIsomorphicLayoutEffect,
-  SearchBox, SegmentedControl, Select, TabCount, Tooltip, ToggleChip,
+  SearchBox, Select, TabCount, Tabs, TabsList, TabsTrigger, Tooltip, ToggleChip,
   TriageCardGrid,
 } from '@helmx/ui'
 import { conversationGroupTarget, conversationScopeKey, isConversationGroupKey } from './conversation-groups.js'
@@ -32,9 +32,9 @@ import { useActivityBackground, useReadingTargets, useViewedConversations } from
 import { useCollapsibleGroups } from '../shell/use-collapsible-groups.js'
 import { ConversationRowMenuHost } from '../ui/ConversationRowMenuPlugins.js'
 import {
-  batchModeToggleLabel, buildOverviewActiveFilters, conversationGroupOptions, getOverviewSearchDebounceMs,
+  BUCKET_LABEL_KEYS, batchModeToggleLabel, buildOverviewActiveFilters, conversationGroupOptions, getOverviewSearchDebounceMs,
   overviewFilterParamsRepair, limitOverviewSearch, overviewProjectLabel, overviewRowId, parseOverviewFilterParams,
-  type ConversationOpenRequest, type OverviewBucketFilter, type OverviewFilterParamKey, type OverviewFilterState, type OverviewGroupBy,
+  type ConversationOpenRequest, type OverviewFilterParamKey, type OverviewFilterState, type OverviewGroupBy,
 } from './overview-model.js'
 
 export interface ConversationOverviewProps {
@@ -436,19 +436,15 @@ function OverviewContent({ isSplit, active, title, fixedScope, params: overviewP
             </div>
           }
         >
-          <SegmentedControl<OverviewBucketFilter>
-            size="sm"
-            value={bucketFilter}
-            aria-label={t('shell.overview.title')}
-            onValueChange={(value) => applyFilterParam({ bucket: value === 'all' ? undefined : value })}
-            items={[
-              { value: 'all', label: t('common.all'), badge: <TabCount>{bucketCounts.all}</TabCount> },
-              { value: 'needs_attention', label: t('status.needsAttention'), badge: <TabCount>{bucketCounts.needs_attention}</TabCount> },
-              { value: 'unread_done', label: t('shell.overview.filterUnread'), badge: <TabCount>{bucketCounts.unread_done}</TabCount> },
-              { value: 'running', label: t('shell.overview.filterRunning'), badge: <TabCount>{bucketCounts.running}</TabCount> },
-              ...(sources.archived > 0 || isArchivedView ? [{ value: 'archived' as const, label: t('shell.overview.filterArchived'), badge: <TabCount>{bucketCounts.archived}</TabCount> }] : []),
-            ]}
-          />
+          <Tabs variant="pills" size="sm" value={bucketFilter}
+            onValueChange={value => applyFilterParam({ bucket: value === 'all' ? undefined : value })}>
+            <TabsList scrollable aria-label={t('shell.overview.title')}>
+              <TabsTrigger value="all">{t('common.all')}<TabCount>{bucketCounts.all}</TabCount></TabsTrigger>
+              {CONVERSATION_TREE_BUCKETS.map(bucket => bucket !== 'archived' || sources.archived > 0 || isArchivedView
+                ? <TabsTrigger key={bucket} value={bucket}>{t(BUCKET_LABEL_KEYS[bucket])}<TabCount>{bucketCounts[bucket]}</TabCount></TabsTrigger>
+                : null)}
+            </TabsList>
+          </Tabs>
           {activeFilters.length > 0 && (
             <div className="overview-active-filters" role="group" aria-label={t('shell.overview.activeFilters')}>
               {activeFilters.map((filter) => (

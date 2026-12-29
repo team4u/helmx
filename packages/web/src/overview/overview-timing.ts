@@ -1,5 +1,4 @@
-import type { ConversationSummary } from '@helmx/protocol/browser'
-import { isVisibleRun } from '../shell/conversation-status-model.js'
+import { isConversationRunning, type ConversationSummary } from '@helmx/protocol/browser'
 import type { OverviewCard, OverviewDescendant } from './overview-model.js'
 
 export interface OverviewCardTiming {
@@ -44,10 +43,10 @@ export function resolveOverviewCardWaitingSince(card: OverviewCard): number | un
 export function resolveOverviewCardRunStartedAt(card: OverviewCard): number | undefined {
   if (card.bucket !== 'running') return undefined
   if (card.runningSince !== undefined) return card.runningSince
-  if (isVisibleRun(card.root) && isFiniteTime(card.root.runStartedAt)) return card.root.runStartedAt
+  if (isConversationRunning(card.root) && isFiniteTime(card.root.runStartedAt)) return card.root.runStartedAt
   let earliest: number | undefined
   for (const member of card.tree.members) {
-    if (member.id !== card.root.id && isVisibleRun(member) && isFiniteTime(member.runStartedAt)) {
+    if (member.id !== card.root.id && isConversationRunning(member) && isFiniteTime(member.runStartedAt)) {
       earliest = earliest === undefined ? member.runStartedAt : Math.min(earliest, member.runStartedAt)
     }
   }
@@ -59,7 +58,7 @@ export function resolveOverviewDescendantChipAnchor(
 ): { kind: 'waiting' | 'running'; since: number } | undefined {
   const waitingSince = waitingAnchorOf(descendant.conv)
   if (waitingSince !== undefined) return { kind: 'waiting', since: waitingSince }
-  if (isVisibleRun(descendant.conv) && isFiniteTime(descendant.conv.runStartedAt)) {
+  if (isConversationRunning(descendant.conv) && isFiniteTime(descendant.conv.runStartedAt)) {
     return { kind: 'running', since: descendant.conv.runStartedAt }
   }
   return undefined
@@ -77,7 +76,7 @@ export function resolveOverviewCardTiming(card: OverviewCard, nowMs?: number): O
     const ms = card.root.runDurationMs
     return typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? { settledRunMs: ms } : {}
   }
-  if (card.bucket === 'unread_done' || card.bucket === 'quiet' || card.bucket === 'archived') {
+  if (card.bucket === 'unread_done' || card.bucket === 'idle' || card.bucket === 'archived') {
     const ms = card.root.runDurationMs
     return typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? { settledRunMs: ms } : {}
   }

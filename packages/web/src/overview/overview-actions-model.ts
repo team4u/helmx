@@ -1,7 +1,7 @@
 import { hasDialogueEntry } from '../conversation/entry-window-model.js'
 import type { OverviewCard } from './overview-model.js'
 import { isQuiet } from '../lib/quiet-turn.js'
-import type { ConversationDetail, ConversationEntry, ConversationSummary } from '@helmx/protocol/browser'
+import { hasUnreadConversationResult, type ConversationDetail, type ConversationEntry, type ConversationSummary } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { errorText } from '../lib/error-text.js'
 import { conversationsApi } from '../lib/api.js'
@@ -119,11 +119,10 @@ async function runBatchPatch<T extends BatchPatchTarget>(
 
 type ReadTarget = Pick<ConversationSummary, 'id' | 'status' | 'unread' | 'stateChangeSeq'>
 type ResultCard<Root extends ReadTarget> = Pick<OverviewCard, 'childMatch'> & { root: Root; bucket: OverviewCard['bucket'] | null }
-const unreadCompletion = (root: ReadTarget, viewed?: ReadonlySet<number>) => root.status === 'done' && root.unread && !viewed?.has(root.id)
 
 // A tree can still have an unread root while a child runs or waits for an answer.
 export function unreadResultTarget<Root extends ReadTarget>(card: ResultCard<Root>, viewed?: ReadonlySet<number>) {
-  if (!card.childMatch && card.bucket === 'unread_done' && unreadCompletion(card.root, viewed)) return card.root
+  if (!card.childMatch && card.bucket === 'unread_done' && hasUnreadConversationResult(card.root) && !viewed?.has(card.root.id)) return card.root
 }
 
 export function unreadResultTargets<Root extends ReadTarget>(cards: readonly ResultCard<Root>[]) {
@@ -134,7 +133,7 @@ export const markConversationsRead = (
   conversations: readonly ReadTarget[],
   checkScope?: (ids: readonly number[]) => string | undefined,
   expectedScope?: ExpectedScope,
-): Promise<BatchMutationOutcome> => runBatchPatch(conversations.filter(c => unreadCompletion(c)), { unread: false }, checkScope, expectedScope)
+): Promise<BatchMutationOutcome> => runBatchPatch(conversations.filter(hasUnreadConversationResult), { unread: false }, checkScope, expectedScope)
 
 export const acknowledgeConversationErrors = (
   conversations: ReadonlyArray<Pick<ConversationSummary, 'id' | 'status'> & { stateChangeSeq?: number }>,

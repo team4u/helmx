@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import {
-  CONVERSATION_TREE_DEFAULT_LIMIT, resolveConversationTreeRootId,
+  CONVERSATION_TREE_DEFAULT_LIMIT, hasUnreadConversationResult, resolveConversationTreeRootId,
   type ConversationSummary, type ConversationTreeQuery, type ConversationTreeQueryResult, type ConversationTreeRow, type Profile,
 } from '@helmx/protocol/browser'
 import { useHelmxExternalStore, useHelmxSelector } from '../lib/store-context.js'
@@ -24,7 +24,7 @@ export interface OverviewGridSlot extends OverviewPosition {
   disabled?: boolean
 }
 
-const EMPTY_COUNTS: ConversationTreeQueryResult['counts'] = { all: 0, running: 0, needs_attention: 0, unread_done: 0, quiet: 0, archived: 0 }
+const EMPTY_COUNTS: ConversationTreeQueryResult['counts'] = { all: 0, running: 0, needs_attention: 0, unread_done: 0, idle: 0, archived: 0 }
 const EMPTY_OPTIONS: NonNullable<ConversationTreeQueryResult['options']> = {
   profiles: [], nodes: [], projects: [], directories: [], hasUnspecifiedProject: false,
   sources: { human: 0, automated: 0, archived: 0 }, automatedNeedsAttention: 0,
@@ -102,7 +102,7 @@ export function usePagedOverview({ filters, enabled, scope, active, day, collaps
   const retained = useRetainedConversationSummaries(coldViewed)
   const profileNames = useMemo(() => new Map(profiles.map(profile => [profile.id, profile.name || profile.id])), [profiles])
   const viewedKey = [...retained.summaries, ...[...viewed].flatMap(id => byId.get(id) ?? [])]
-    .filter(root => root.parentConversationId === undefined && root.status === 'done' && root.unread && root.ownedBy !== 'helmx')
+    .filter(root => root.parentConversationId === undefined && hasUnreadConversationResult(root) && root.ownedBy !== 'helmx')
     .map(root => root.id).sort((a, b) => a - b).slice(0, 100).join(',')
   const query = useMemo<ConversationQuery | undefined>(() => enabled ? {
     bucket, source, q: text || undefined, profileId: profileId || undefined, nodeId: nodeId || undefined,
@@ -157,7 +157,7 @@ export function usePagedOverview({ filters, enabled, scope, active, day, collaps
       for (const segment of page?.segments ?? []) {
         while (slots.length < segment.start) {
           const index = slots.length
-          slots.push({ key: `slot:${group.key}:${index}`, groupKey: group.key, index, estimate: overviewCardHeight('quiet', false) })
+          slots.push({ key: `slot:${group.key}:${index}`, groupKey: group.key, index, estimate: overviewCardHeight('idle', false) })
         }
         for (const [offset, slot] of segment.slots.entries()) {
           const hot = segment.rows?.[offset]
