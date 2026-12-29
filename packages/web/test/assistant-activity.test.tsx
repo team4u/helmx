@@ -4,12 +4,12 @@ import { standbyDraftKey } from '../src/conversation/agent-standby/standby-draft
 import { act, useLayoutEffect } from 'react'
 import { createPortal } from 'react-dom'
 import { afterEach, test, vi } from 'vitest'
-import { ARCHIVED_TAG, CONVERSATION_THREADS_SLOT, type ConversationThreadsSlotProps } from '@helmx/protocol/browser'
+import { ARCHIVED_TAG, CONVERSATION_THREADS_SLOT, CONVERSATION_TREE_DEFAULT_LIMIT, type ConversationRelation, type ConversationThreadsSlotProps, type ConversationTreeQuery } from '@helmx/protocol/browser'
 import { actClick, actKey, actType, buttonByText, ensureHappyDom, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { deferred, makeAsk, makeAssistantEntry, makeConversation, makeConversationDetail, makePlugin, makeTestStore, makeUserEntry, stubStoreActions } from './helpers/fixtures.js'
 import { waitForComposerEditor } from './helpers/composer-editor-harness.js'
-import { withFetchJson } from './helpers/fetch-stub.js'
-import { withOverviewStoreRoot } from './helpers/overview-harness.js'
+import { withFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
+import { archiveQueryFixture, withOverviewStoreRoot } from './helpers/overview-harness.js'
 import { createViewport } from './helpers/shell-viewport.js'
 
 ensureHappyDom()
@@ -438,6 +438,216 @@ test('desktop preview reads without touching the pane, scoped mark read sends CA
     const older = buttonByText(dialog, /Older/)
     await actClick(older)
     assert.deepEqual(store.getNavSlice().requestedAsk, { conversationId: 2, id: 'a' })
+  })
+})
+
+function mountThreads(store: ReturnType<typeof makeTestStore>, Threads: (props: ConversationThreadsSlotProps) => React.ReactNode) {
+  seedPluginClientModule(pluginId, 'threads.tsx', { Threads })
+  store.updateLive(s => ({ ...s, plugins: [makePlugin({ id: pluginId, clientHashes: { 'threads.tsx': 'seeded' } })],
+    uiContributions: [...s.uiContributions, { pluginId, surface: 'plugin.slot', spec: { id: 'threads', target: CONVERSATION_THREADS_SLOT,
+      client: { module: 'threads.tsx', export: 'Threads' } } }],
+  }))
+}
+
+test('header registration deduplicates unread peers across native completions and clears them on unregister', async () => {
+  const owner = makeConversation(1, { profileId: 'coder' })
+  const done = makeConversation(2, { status: 'done', unread: true })
+  const running = makeConversation(3, { status: 'working' })
+  const archived = makeConversation(4, { tags: [ARCHIVED_TAG] })
+  const store = makeTestStore({ conversations: [owner, done, running, archived],
+    conversationDetails: { 1: makeConversationDetail(owner) } })
+  mountThreads(store, function Threads({ registerRelated }) {
+    useLayoutEffect(() => registerRelated?.([1, 2, 3, 4], [], [1, 2, 2, 3, 4]), [registerRelated])
+    useLayoutEffect(() => registerRelated?.([3], [], [3]), [registerRelated])
+    return null
+  })
+  await withStoreRoot(store, <ConversationPane conversationId={1} />, async ({ host }) => {
+    const badge = () => host.querySelector('.conversation-changes-trigger .badge')?.textContent
+    await waitForCondition(() => badge() === '2')
+    act(() => store.updateLive(s => ({ ...s, conversations: [owner, { ...done, unread: false }, running, archived] })))
+    assert.equal(badge(), '2')
+    act(() => store.updateLive(s => ({ ...s, uiContributions: [] })))
+    assert.equal(badge(), undefined)
+  })
+})
+
+test('the header checks cold unread peers in one membership batch and does not load histories', async () => {
+  const store = setup(true)
+  const doc = { groups: directory.groups, membership: 'session', revision: 1 }
+  const owner = makeConversation(1, { profileId: 'coder' })
+  store.updateLive(s => ({ ...s, conversations: [owner], pendingAsks: [], pluginDocs: { 'team/groups': doc } }))
+  const batches: number[][] = []
+  stubStoreActions(store, { readGroupMemberships: async ({ conversationIds }) => {
+    batches.push(conversationIds)
+    return { items: conversationIds.map(conversationId => ({ conversationId, status: 'known', groupId: conversationId === 4 ? 'two' : 'one' })) }
+  } })
+  const call = vi.spyOn(coreRpc, 'call')
+  const related = { ids: new Set([2, 3, 4, 5]), completed: new Map(), unreadIds: new Set([3, 4]) }
+  await withStoreRoot(store, <ChangesButton conversationId={1} related={related} />, async ({ host }) => {
+    await waitForCondition(() => !!host.querySelector('[aria-label="关联 · 整个项目 1"]'))
+    assert.deepEqual(batches.filter(ids => ids.includes(3)), [[3, 4]])
+    assert.equal(call.mock.calls.length, 0)
+  })
+})
+
+test('a cold viewer resolves its own project before showing any related peer', async () => {
+  const store = setup()
+  const viewer = makeConversation(1, { profileId: 'coder', forkedFrom: { conversationId: 3 } })
+  store.updateLive(s => ({ ...s, conversations: s.conversations.filter(c => c.id !== 1 && c.id !== 2), pendingAsks: [] }))
+  const release = deferred<void>()
+  await withFetchJson({ 'GET /api/conversations': async () => {
+    await release.promise
+    return { conversations: [viewer], watermark: { bootId: 'fixture', seq: 1 } }
+  } }, async () => {
+    await withStoreRoot(store, <ChangesButton conversationId={1} />, async ({ host }) => {
+      await actClick(mustQuery(host, 'button'))
+      const dialog = mustQuery(document, '[role="dialog"]')
+      assert.ok(!dialog.querySelector('article'))
+      await act(async () => release.resolve())
+      await waitForCondition(() => !!dialog.querySelector('[data-section="source"] [data-conversation-id="3"]'))
+      assert.ok(buttonByText(dialog, '整个项目 1'))
+      assert.doesNotMatch(dialog.textContent!, /Cross-team|Another/)
+      assert.equal(store.getConversationSummary(1), undefined)
+    })
+  })
+})
+
+test('message results survive viewing and a new run, and only native unread targets participate in read actions', async () => {
+  const owner = makeConversation(1, { profileId: 'coder' })
+  const peer = makeConversation(2, { status: 'done', unread: true, lastEntryId: 15 })
+  const native = makeConversation(3, { status: 'done', unread: true, stateChangeSeq: 12 })
+  const store = makeTestStore({ conversations: [owner, peer, native], primaryTarget: { kind: 'conversation', conversationId: 2 } })
+  const rows: ConversationRelation[] = [
+    { conversationId: 1, source: true, activity: 'needs_attention', updatedAt: 1 },
+    { conversationId: 2, activity: 'unread_done', unreadCount: 2, requestCount: 3, updatedAt: 2 },
+    { conversationId: 2, activity: 'idle', updatedAt: 1 },
+    { conversationId: 3, activity: 'idle', updatedAt: 3 },
+  ]
+  mountThreads(store, function Threads({ registerChanges, cardActions, outlets }) {
+    useLayoutEffect(() => registerChanges?.(rows), [registerChanges])
+    const actions = cardActions?.get(2), outlet = outlets?.get(2)
+    return <>{actions && createPortal(<button>Show requests</button>, actions)}{outlet && createPortal(<span>Message results</span>, outlet)}</>
+  })
+  const patch = vi.spyOn(conversationsApi, 'patch').mockResolvedValue(native)
+  const call = vi.spyOn(coreRpc, 'call')
+  const related = { ids: new Set([1, 2, 3]), completed: new Map(), unreadIds: new Set([1, 2]) }
+  await withStoreRoot(store, <ChangesButton conversationId={1} related={related} />, async ({ host }) => {
+    await actClick(mustQuery(host, '[aria-label="Related · This conversation 2"]'))
+    const dialog = mustQuery(document, '[role="dialog"]')
+    const check = (bucket: string, light: string) => {
+      const card = mustQuery(dialog, `[data-section="bucket:${bucket}"] [data-conversation-id="2"]`)
+      assert.ok(card.querySelector(`.overview-card-status-slot [data-tone="${light}"]`))
+      assert.ok(buttonByText(card, 'Show requests'))
+      assert.match(card.textContent!, /Message results/)
+      assert.ok(!card.querySelector('.overview-unread-mark-btn, .overview-unread-jump-btn'))
+      assert.equal(dialog.querySelectorAll('article[data-conversation-id="2"]').length, 1)
+      assert.ok(!dialog.querySelector('[data-conversation-id="1"]'))
+      assert.ok(host.querySelector('[aria-label="Related · This conversation 2"]'))
+    }
+    await waitForCondition(() => !!dialog.querySelector('.assistant-card-actions button'))
+    check('unread_done', 'done')
+    assert.equal(call.mock.calls.length, 0)
+    await actClick(buttonByText(dialog, 'Mark all read (1)'))
+    assert.deepEqual(patch.mock.calls, [[3, { unread: false, expectedStateSeq: 12 }]])
+    const update = (changes: Partial<typeof peer>) => act(() => store.updateLive(s => ({ ...s, conversations: [owner, { ...peer, ...changes }, native] })))
+    update({ status: 'working', quiet: true, doing: 'Private progress' })
+    check('running', 'working')
+    assert.doesNotMatch(dialog.textContent!, /Private progress/)
+    update({ status: 'blocked', pendingAskCount: 1 })
+    check('needs_attention', 'blocked')
+    update({ unread: false })
+    check('unread_done', 'done')
+    assert.equal(patch.mock.calls.length, 1)
+  })
+})
+
+test('relation urgency combines with native child activity, preserves source order and hides restricted signals', async () => {
+  const conversations = Array.from({ length: 7 }, (_, i) => makeConversation(i + 1, { profileId: 'coder' }))
+  const store = makeTestStore({ conversations: [...conversations, makeConversation(8, { parentConversationId: 3, status: 'working' }),
+    makeConversation(9, { parentConversationId: 4, status: 'error', lastError: 'Tree error' })] })
+  mountThreads(store, function Threads({ registerChanges }) {
+    useLayoutEffect(() => registerChanges?.([
+      { conversationId: 2, activity: 'running', unreadCount: 1, updatedAt: 1 },
+      { conversationId: 3, activity: 'unread_done', updatedAt: 1 },
+      { conversationId: 4, activity: 'running', updatedAt: 1 },
+      { conversationId: 5, activity: 'needs_attention', failed: true, updatedAt: 1 },
+      { conversationId: 6, activity: 'needs_attention', failed: true, restricted: true, unreadCount: 2, updatedAt: 1 },
+      { conversationId: 7, activity: 'unread_done', source: true, updatedAt: 1 },
+    ]), [registerChanges])
+    return null
+  })
+  await withStoreRoot(store, <ChangesButton conversationId={1} />, async ({ host }) => {
+    await actClick(mustQuery(host, 'button'))
+    const dialog = mustQuery(document, '[role="dialog"]')
+    await waitForCondition(() => !!dialog.querySelector('[data-section="source"]'))
+    assert.deepEqual([...dialog.querySelectorAll('section[data-section]')].map(el => el.getAttribute('data-section')),
+      ['source', 'bucket:needs_attention', 'bucket:running', 'bucket:idle'])
+    const card = (id: number) => mustQuery(dialog, `[data-conversation-id="${id}"]`)
+    assert.ok(card(7).closest('[data-section="source"]'))
+    for (const id of [2, 3]) assert.ok(card(id).querySelector('[data-tone="working"]'))
+    for (const id of [4, 5]) assert.ok(card(id).querySelector('[data-tone="failed"]'))
+    assert.match(card(4).textContent!, /Tree error/)
+    assert.ok(!card(5).querySelector('.overview-error-clear-btn'))
+    assert.ok(!card(6).querySelector('[data-tone], [aria-haspopup="menu"], .overview-unread-mark-btn'))
+    assert.ok(!dialog.querySelector('.overview-mark-all-read-btn'))
+  })
+})
+
+test.each([true, false])('sparse wide range pages idle roots on demand only, project=%s', async project => {
+  const store = setup()
+  const owner = makeConversation(project ? 1 : 8)
+  const live = [owner, makeConversation(3, { status: 'working' })]
+  const cold = Array.from({ length: CONVERSATION_TREE_DEFAULT_LIMIT + 1 }, (_, i) => makeConversation(100 + i, { title: `Older ${i}`, createdAt: 100 + i }))
+  const byConversation = { ...directory.byConversation, ...Object.fromEntries(cold.map(c => [c.id, 'one'])) }
+  store.updateLive(s => ({ ...s, seq: 1, conversations: live, pendingAsks: [], pluginDocs: { 'team/groups': { ...directory, byConversation } } }))
+  store.observeConversationSnapshot({ bootId: store.getAuthSlice().kernelBootId ?? 'fixture-boot', seq: 0, conversationCoverage: 'sparse' }, live)
+  const queries: ConversationTreeQuery[] = []
+  await withFetchJson({ 'POST /api/conversations/query': (call: RecordedFetchCall) => {
+    const input = call.json as ConversationTreeQuery
+    queries.push(input)
+    return archiveQueryFixture(store, input, [...live, ...cold, makeConversation(4, { title: 'Other group' })])
+  } }, async () => {
+    await withStoreRoot(store, <ChangesButton conversationId={owner.id} />, async ({ host }) => {
+      await actClick(mustQuery(host, 'button'))
+      const dialog = mustQuery(document, '[role="dialog"]')
+      assert.equal(queries.length, 0)
+      await actClick(buttonByText(dialog, project ? /整个项目/ : /全局/))
+      await waitForCondition(() => dialog.textContent!.includes('加载更多会话') || dialog.textContent!.includes('重试'))
+      assert.ok(dialog.textContent!.includes('加载更多会话'), dialog.textContent!)
+      assert.equal(queries.length, 1)
+      assert.equal(queries[0]?.scope, project ? 'groups:team/groups/one' : undefined)
+      assert.equal(queries[0]?.bucket, 'idle')
+      assert.equal(queries[0]?.limit, CONVERSATION_TREE_DEFAULT_LIMIT)
+      assert.ok(dialog.querySelector('[data-conversation-id="3"] .status-dot-working'))
+      assert.ok(dialog.querySelector(`[data-conversation-id="${100 + CONVERSATION_TREE_DEFAULT_LIMIT}"]`))
+      await actClick(buttonByText(dialog, /加载更多会话/))
+      await waitForCondition(() => !dialog.textContent!.includes('加载更多会话'))
+      assert.equal(queries.length, 2)
+      assert.ok(queries[1]?.after && queries[1]?.rowsRevision)
+      assert.equal(dialog.querySelectorAll('article').length, live.length + cold.length + Number(!project))
+      assert.equal(dialog.textContent!.includes('Other group'), !project)
+      assert.equal(store.getConversationWorkingSet().length, live.length)
+    })
+  })
+})
+
+test('a cold fork source is retained without inheriting its peers and disappears when it moves outside the project', async () => {
+  const store = setup()
+  const owner = makeConversation(1, { profileId: 'coder', forkedFrom: { conversationId: 3, entryId: 45 } })
+  const source = makeConversation(3, { title: 'Original fork source', forkedFrom: { conversationId: 4 } })
+  store.updateLive(s => ({ ...s, conversations: [owner], pendingAsks: [] }))
+  await withFetchJson({ 'GET /api/conversations': () => ({ conversations: [source], watermark: { bootId: store.getAuthSlice().kernelBootId ?? 'fixture', seq: 1 } }) }, async ({ calls }) => {
+    await withStoreRoot(store, <ChangesButton conversationId={1} />, async ({ host }) => {
+      await actClick(mustQuery(host, 'button'))
+      const dialog = mustQuery(document, '[role="dialog"]')
+      await waitForCondition(() => !!dialog.querySelector('[data-section="source"] [data-conversation-id="3"]'))
+      assert.equal(calls.length, 1)
+      assert.equal(dialog.querySelectorAll('article').length, 1)
+      assert.ok(dialog.querySelector('[aria-haspopup="menu"]'))
+      act(() => store.updateLive(s => ({ ...s, pluginDocs: { 'team/groups': { ...directory, revision: 2, byConversation: { 1: 'one', 3: 'two' } } } })))
+      assert.doesNotMatch(dialog.textContent!, /Original fork source/)
+      assert.ok(!dialog.querySelector('article'))
+    })
   })
 })
 

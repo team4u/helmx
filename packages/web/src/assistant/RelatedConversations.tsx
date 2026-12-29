@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { EmptyState, IconButton, List, VirtualRows } from '@helmx/ui'
+import { EmptyState, IconButton, List, StatusLight, VirtualRows } from '@helmx/ui'
 import { usePluginClientHost } from '@helmx/plugin-client'
 import type { ConversationRelation, ConversationSummary } from '@helmx/protocol/browser'
 import { ConversationRowMenuHost } from '../ui/ConversationRowMenuPlugins.js'
@@ -63,8 +63,8 @@ function CardActions({ id, attach }: { id: number; attach: Actions['attachAction
   return <span ref={outlet} className="assistant-card-actions" />
 }
 
-export function RelatedConversations({ items, relations, actions, include, sources, currentId, showEmpty, scopeKey }: {
-  currentId?: number; showEmpty?: boolean; scopeKey?: string
+export function RelatedConversations({ items, relations, actions, include, sources, currentId, showEmpty, scopeKey, descendantCounts }: {
+  currentId?: number; showEmpty?: boolean; scopeKey?: string; descendantCounts?: ReadonlyMap<number, number>
   items: ActivityItem[]; relations: readonly ConversationRelation[]; actions: Actions; include?: readonly ConversationSummary[]; sources: ConversationActivity
 }) {
   const { t } = useWebLocale()
@@ -72,13 +72,16 @@ export function RelatedConversations({ items, relations, actions, include, sourc
   const copy = useActivityCopy()
   const { profiles } = useProfilesSlice()
   const names = useMemo(() => new Map(profiles.map(p => [p.id, p.name ?? p.id])), [profiles])
-  const model = useMemo(() => relatedConversations(items, relations, t, sources, names, include, currentId),
-    [items, relations, t, sources, names, include, currentId])
+  const model = useMemo(() => relatedConversations(items, relations, t, sources, names, include, currentId, descendantCounts),
+    [items, relations, t, sources, names, include, currentId, descendantCounts])
   const { details } = model
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>()
   const expandedCards = useExpandedCards('related-expanded-cards')
   const sections = useMemo(() => conversationSections(model.cards, t, { sources: model.sources, collapsed: collapsed ?? new Set() }), [model, t, collapsed])
-  const previews = usePreviewIds(sections.flatMap(s => s.collapsed ? [] : s.items.filter(c => details.get(c.root.id)?.result).map(c => c.root.id)).slice(0, 4))
+  const previews = usePreviewIds(sections.flatMap(s => s.collapsed ? [] : s.items.filter(c => {
+    const card = details.get(c.root.id)
+    return c.bucket === 'unread_done' && card?.result && card.visible && !card.resultShown
+  }).map(c => c.root.id)).slice(0, 4))
   const toggle = (key: string) => setCollapsed(new Set(sections.filter(section => section.key === key ? !section.collapsed : section.collapsed).map(section => section.key)))
   const open = (id: number, entry?: number) => {
     actions.onLeave()
@@ -89,17 +92,20 @@ export function RelatedConversations({ items, relations, actions, include, sourc
     <ConversationList key={scopeKey} sections={sections} toggleGroup={toggle} anchorKey={scopeKey ?? String(currentId)}
       viewed={sources.viewed} scopeKey={scopeKey} onTarget={req => open(req.conversationId, req.highlightEntryId)}
       onSplit={id => { actions.onLeave(); host.openConversationInSplit(id) }}
-      embedded={{ ...expandedCards, viewerId: sources.scope?.id, directories: sources.directories, receipt: id => {
-        const card = details.get(id)
-        return !card?.visible && card?.resultShown ? card.root.completionSeq : undefined
-      }, preview: actions.onPreview, previewLabel: copy.preview, leave: actions.onLeave, focusedRequest: actions.pinned,
-        supplement: ({ root }) => {
+      embedded={{ ...expandedCards, viewerId: sources.scope?.id, directories: sources.directories,
+        hasNativeResult: id => !!details.get(id)?.result,
+        receipt: id => {
+          const card = details.get(id)
+          return !card?.visible && card?.resultShown ? card.root.completionSeq : undefined
+        },
+        preview: actions.onPreview, previewLabel: copy.preview, leave: actions.onLeave, focusedRequest: actions.pinned,
+        supplement: ({ root, bucket }) => {
           const card = details.get(root.id)!
-          const result = card.result
-          const preview = result && card.visible && !card.resultShown
           return {
             restricted: !card.visible,
-            previewResult: !!preview && previews.has(root.id),
+            status: bucket === 'unread_done' && card.unread && !card.result
+              ? <StatusLight size="sm" tone="done" role="status" aria-label={t('status.completed')} title={t('status.completed')} /> : undefined,
+            previewResult: card.visible && !card.resultShown && previews.has(root.id),
             actions: <>
               {card.related && <CardActions id={root.id} attach={actions.attachActions} />}
               <IconButton size="sm" variant="ghost" icon="arrow-up-right" tabIndex={-1} label={`${copy.open} · #${root.id}`} onClick={() => open(root.id)} />

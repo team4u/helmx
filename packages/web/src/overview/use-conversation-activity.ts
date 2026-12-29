@@ -1,6 +1,6 @@
 import { createContext, useMemo } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
-import { useConversationSummary, useConversationWorkingSet, useHelmxSelector, usePlugins, useProfilesSlice } from '../lib/store-context.js'
+import { useConversationSummaryState, useConversationWorkingSet, useHelmxSelector, usePlugins, useProfilesSlice } from '../lib/store-context.js'
 import { collectAttentionTrees, projectAttentionTree } from '../shell/attention-model.js'
 import { mergeActivityConversations, useActivityBackground, useReadingTargets, useViewedConversations } from '../shell/use-attention-indicator.js'
 import { resolveNotificationRootId } from '../shell/quiet-notify-model.js'
@@ -15,9 +15,13 @@ export function useConversationActivity(conversationId?: number, peers?: readonl
   const plugins = usePlugins()
   const { profiles } = useProfilesSlice()
   const { background, pendingBadgeDocs } = useActivityBackground()
-  const conversations = useMemo(() => peers ? mergeActivityConversations(live, peers) : live, [live, peers])
+  // A pane opened from a query can have a detail but no working-set summary.
+  const conversation = useConversationSummaryState(conversationId)?.summary
+  const conversations = useMemo(() => {
+    const rows = peers ? mergeActivityConversations(live, peers) : live
+    return conversation ? mergeActivityConversations(rows, [conversation]) : rows
+  }, [live, peers, conversation])
   const raw = useMemo(() => collectAttentionTrees({ conversations, plugins, profiles, background }), [conversations, plugins, profiles, background])
-  const conversation = useConversationSummary(conversationId)
   const rootId = useHelmxSelector(s => conversationId === undefined ? undefined : resolveNotificationRootId(s.summaryById, conversationId))
   const asks = useHelmxSelector(s => s.pendingAsksByConv)
   const membership = useDirectoryMembers(catalog, [...raw.map(tree => tree.root.id), ...(rootId === undefined ? [] : [rootId])])
@@ -30,7 +34,7 @@ export function useConversationActivity(conversationId?: number, peers?: readonl
     [conversationId, rootId, project, conversation])
   const trees = useMemo(() => asks.size ? raw.map(tree => projectAttentionTree(tree, asks)) : raw, [raw, asks])
   const byRoot = useMemo(() => new Map(trees.map(tree => [tree.root.id, tree])), [trees])
-  const global = useHelmxSelector(s => conversationId === undefined || canUseAssistant(s, conversationId))
+  const global = useHelmxSelector(s => conversationId === undefined || canUseAssistant(s, conversationId, conversation))
   const pending = useMemo(() => {
     const cache = new WeakMap<object, ReturnType<typeof treeAttention>>()
     return (tree: typeof trees[number], members = tree.members) => {

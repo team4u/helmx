@@ -9,7 +9,7 @@ import { useThreadAnchors } from './conversation-pane/thread-anchors.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { Callout, useScreenTopbarNavigation, useWindowHeader } from '@helmx/ui'
 import {
-  useConversationDetail, useConversationSummary, useHelmxExternalStore, useHelmxSelector, useLoadError,
+  useConversationDetail, useConversationSummary, useConversationSummaryState, useHelmxExternalStore, useHelmxSelector, useLoadError,
   useProfilesSlice, useRightOpen, useRightStage, useStoreActions,
 } from '../lib/store-context.js'
 import { activeRightStageFrame, findRightWorkbenchReturnKey } from '../lib/right-stage-model.js'
@@ -54,7 +54,7 @@ export function ConversationPane({ conversationId, initialEntryId, initialAskId,
   const parentConversationId = summary?.parentConversationId ?? detail?.parentConversationId
   const parentSummary = useConversationSummary(parentConversationId)
   const forkedFrom = summary?.forkedFrom ?? detail?.forkedFrom
-  const forkSourceSummary = useConversationSummary(forkedFrom?.conversationId)
+  const forkSourceSummary = useConversationSummaryState(forkedFrom?.conversationId)?.summary
   const detailError = useLoadError(`conversation:${conversationId}`)
   const rightOpen = useRightOpen()
   const rightStage = useRightStage()
