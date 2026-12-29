@@ -508,7 +508,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       await turn('new')
       const personalPrompt = await turn('warm')
       assert.equal(personalPrompt.match(/Active projects/g)?.length, 1)
-      assert.match(personalPrompt, /Personal assistant\./)
+      assert.equal(personalPrompt.match(/Use collaboration_send for authorized conversation requests/g)?.length, 1)
       assert.doesNotMatch(personalPrompt, /private-alpha|private-beta/)
       await projects('update', { projectId: b, name: 'renamed-beta' })
       await park()
