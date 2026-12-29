@@ -968,10 +968,11 @@ export class StoreWorkspaceTabsController {
       frame.kind === 'agent' && frame.draftId === id ? target : frame).stage
     this.store.runInBatch(() => {
       const state = this.workspace
-      const recentlyClosed = state.recentlyClosed.map(entry => ({
-        ...entry, ...(entry.key === key && { target }),
-        ...(entry.right && { right: { ...entry.right, stage: replace(entry.right.stage) } }),
-      }))
+      const recentlyClosed = state.recentlyClosed.map(entry => {
+        const stage = entry.right && replace(entry.right.stage)
+        if (entry.key !== key && stage === entry.right?.stage) return entry
+        return { ...entry, ...(entry.key === key && { target }), ...(stage && entry.right && { right: { ...entry.right, stage } }) }
+      })
       this.setWorkspaceTabs({ ...state, recentlyClosed,
         targetByKey: state.targetByKey[key] ? { ...state.targetByKey, [key]: target } : state.targetByKey })
       this.mapStages(replace)
@@ -995,6 +996,8 @@ export class StoreWorkspaceTabsController {
       const replace = (stage: RightStageState) => remapFrames(stage, frame =>
         frame.kind === 'agent' && frame.draftId === target.draftId ? conversation : frame).stage
       const { state, rekeyed } = reconcileWorkspaceTabKeys(this.workspace, [], conversation, source)
+      // A moved draft has no primary strip item, but can still own a parked layout.
+      if (this.tabs.owner.memory.has(source)) rekeyed.set(source, destination)
       if (rekeyed.size) {
         this.tabs.rekey(rekeyed)
         this.rightMemoryChanged = true

@@ -754,6 +754,29 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
     expectStage(store, 1, false, 'wb:1:artifacts')
   })
 
+  it.each(['send', 'close'])('a moved draft keeps its original workbench across %s and reopening', operation => {
+    setViewportWidth(1280)
+    const store = seedAuthenticatedStore('#/c/1')
+    onTestFinished(() => store.dispose())
+    const { actions } = store
+    actions.openTarget(firstTopic, { tabMode: 'pinned' })
+    updateStandbyDraft(firstTopic.draftId, { text: 'to send' })
+    actions.openRightConversation(2)
+    actions.collapseRightStage()
+    actions.moveWorkspaceTabToRightStage()
+    if (operation === 'send') {
+      clearStandbyDraft(firstTopic.draftId)
+      store.settleTopicTab(firstTopic, 9)
+      actions.promoteRightTargetToPrimary()
+      assert.equal(store.getWorkspaceTabs().strip.activeKey, 'c/9')
+    } else {
+      actions.closeRightStage()
+      actions.reopenLastClosedWorkspaceTab()
+      assert.equal(store.getWorkspaceTabs().strip.activeKey, firstTopicKey)
+    }
+    expectStage(store, 1, true, 'c:2')
+  })
+
   it('a delayed batch close never follows an identical frame into another owner after unlock', async () => {
     const store = seedAuthenticatedStore('#/c/1')
     onTestFinished(() => store.dispose())
