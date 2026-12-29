@@ -44,8 +44,8 @@ export function ConversationPreview({ conversationId, draft, closeDisabled, entr
   const currentId = page.conversationId
   const nested = pages.length > 1
   const creating = currentId === undefined
-  const summary = useKeyedHostSubscription(host, nested ? currentId : undefined, host.subscribeConversationSummary, host.getConversationSummary, undefined)
-  const currentTitle = nested ? summary?.title || `#${currentId}` : title
+  const summary = useKeyedHostSubscription(host, currentId, host.subscribeConversationSummaryState, host.getConversationSummaryState, undefined)
+  const currentTitle = nested ? summary?.summary?.title || `#${currentId}` : title
   const error = useKeyedHostSubscription(host, creating ? undefined : `conversation:${currentId}`,
     host.subscribeLoadError, host.getLoadError, undefined)
   const selectedAsks = useRef(new WeakMap<PreviewPage, SelectedAsk>())
@@ -66,6 +66,15 @@ export function ConversationPreview({ conversationId, draft, closeDisabled, entr
 
   const { dismiss: dismissParent } = parent
   const dismiss = useCallback(() => { onClose(true); dismissParent?.() }, [onClose, dismissParent])
+  useIsomorphicLayoutEffect(() => {
+    const body = activeBody.current
+    if (!body || closeDisabled || isSuspended) return
+    const handOff = (event: Event) => {
+      if (event instanceof CustomEvent && event.detail === 'workbench') dismiss()
+    }
+    body.addEventListener('helmx:hand-off-preview', handOff)
+    return () => body.removeEventListener('helmx:hand-off-preview', handOff)
+  }, [page, dismiss, closeDisabled, isSuspended])
   const showPage = (index: number, target?: ConversationPreviewTarget) => {
     const previous = pages[index]!
     const locate = target && (target.entryId !== undefined || target.askId !== undefined)
@@ -73,6 +82,11 @@ export function ConversationPreview({ conversationId, draft, closeDisabled, entr
     if (index < pages.length - 1) returnFocus.current = pages[index + 1]?.origin ?? null
     setNavigation({ source, pages: [...pages.slice(0, index), locate ? { ...previous, ...target } : previous] })
   }
+  useIsomorphicLayoutEffect(() => {
+    if (!summary?.missing || closeDisabled) return
+    if (nested) showPage(pages.length - 2)
+    else onClose()
+  }, [summary?.missing, closeDisabled, currentId])
   const revealHere = (target: ConversationPreviewTarget, beforeReuse?: () => void): boolean => {
     const index = pages.findIndex(item => item.conversationId === target.conversationId)
     if (index === -1) return false

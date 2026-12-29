@@ -4,15 +4,15 @@ import {
   isPluginSummaryActive, parseNavigationTarget, REFERENCE_PREVIEW_SLOT,
   type ContextReference, type ConversationScopeTarget, type PluginSummary, type ReferencePreviewSlotProps,
 } from '@helmx/protocol/browser'
-import { HelmxIcon, isElementVisibleInDocument, ModalDialog } from '@helmx/ui'
+import { HelmxIcon, ModalDialog } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { previewIntent } from '../lib/preview-model.js'
+import { previewIntent, returnPreviewFocus } from '../lib/preview-model.js'
 import { useHelmxExternalStore, useOptionalGroupedUi, useOptionalPlugins, usePluginCatalogReady, useStoreActions } from '../lib/store-context.js'
 import { matchesUiScope, type GroupedUiSpecs } from '../lib/types.js'
 import { collectSlotItems } from '../ui/plugin-slot-model.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { contextReferenceTooltip, resolveContextReferenceAction } from './context-references.js'
-import { useOpenWorkspaceFile } from './preview-blob-hooks.js'
+import { useWorkspaceFileOpener } from './preview-blob-hooks.js'
 
 function previewContribution(provider: string, plugins: readonly PluginSummary[] | undefined, ui: GroupedUiSpecs | undefined, scope: ConversationScopeTarget | undefined) {
   if (!plugins?.some(plugin => plugin.id === provider && isPluginSummaryActive(plugin)) || !ui) return undefined
@@ -30,7 +30,7 @@ export interface ContextReferenceChipProps {
 export function ContextReferenceChip({ reference, surface, conversationId, scope, children }: ContextReferenceChipProps) {
   const store = useHelmxExternalStore()
   const { openFilePreview, openArtifactPreview, openRightWorkbench, openTarget } = useStoreActions()
-  const openVerifiedFile = useOpenWorkspaceFile()
+  const { openFile: openVerifiedFile } = useWorkspaceFileOpener()
   const { t } = useWebLocale()
   const catalogReady = usePluginCatalogReady()
   const plugins = useOptionalPlugins()
@@ -44,7 +44,7 @@ export function ContextReferenceChip({ reference, surface, conversationId, scope
   const canUseSlot = action.kind !== 'workspace' && action.kind !== 'artifact'
   const contribution = canUseSlot ? previewContribution(reference.provider, plugins, ui, scope) : undefined
   const contributionId = contribution?.spec.id
-  const binding = useMemo(() => ({ preview, contributionId, target: reference.target }), [preview, contributionId, reference.target])
+  const binding = useMemo(() => ({ preview, contributionId }), [preview, contributionId, conversationId, reference.provider, reference.id, reference.target])
   const liveBinding = useRef<typeof binding | null>(null)
   useLayoutEffect(() => {
     liveBinding.current = binding
@@ -71,18 +71,7 @@ export function ContextReferenceChip({ reference, surface, conversationId, scope
     setPreview(undefined)
     navigate?.()
   }
-  const restoreFocus = (event: Event) => {
-    if (handoff.current) {
-      event.preventDefault()
-      if (document.activeElement !== document.body) return
-      const panel = store?.getFocusedPanel()
-      const pane = panel && document.querySelector<HTMLElement>(`[data-helmx-region="${panel}"]`)
-      if (pane && isElementVisibleInDocument(pane, { checkInert: true })) pane.focus({ preventScroll: true })
-    } else if (origin.current && isElementVisibleInDocument(origin.current, { checkInert: true }) && document.activeElement === document.body) {
-      event.preventDefault()
-      origin.current.focus({ preventScroll: true })
-    }
-  }
+  const restoreFocus = (event: Event) => returnPreviewFocus(event, origin.current, handoff.current ? store?.getFocusedPanel() : undefined)
   const openInWorkbench = (route: string) => {
     close(() => {
       conversation.dismiss?.()
@@ -126,9 +115,7 @@ export function ContextReferenceChip({ reference, surface, conversationId, scope
       conversation.dismiss?.()
       openRightWorkbench({ tab: action.target, conversationId })
     } else if (action.kind === 'target' && action.availability === 'available') {
-      if (!direct && conversation.inspect(action.target, origin.current)) return
-      conversation.dismiss?.()
-      openTarget(action.target, direct && message ? { tabMode: 'pinned', history: 'push' } : { split: true })
+      conversation.open(action.target, origin.current, direct, surface)
     }
   }
 
@@ -141,7 +128,7 @@ export function ContextReferenceChip({ reference, surface, conversationId, scope
       }} onClick={activate}>{children}</button>
       : !message && !unavailable ? children : <span className={message ? `msg-human-file-chip msg-human-file-chip-static${unavailable ? ' msg-human-file-chip-unavailable' : ''}` : 'composer-file-ref-unavailable'}
         role={unavailable ? 'link' : undefined} aria-disabled={unavailable || undefined} aria-busy={unavailable && pending || undefined} title={title}>{children}</span>}
-    {preview && <ModalDialog open size="lg" title={reference.label} onClose={close} onCloseAutoFocus={restoreFocus}>
+    {preview && <ModalDialog open allowFullscreen mobilePreview size="lg" title={reference.label} onClose={close} onCloseAutoFocus={restoreFocus}>
       {contribution ? <PluginUiView key={contributionId} pluginId={contribution.pluginId} spec={contribution.spec} conversationId={conversationId}
         slotProps={{ reference, onClose: navigate => {
           if (isCurrentContribution()) close(navigate)

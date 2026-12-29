@@ -1,14 +1,13 @@
 /**
- * ArtifactPreviewModal 插件预览器闭环测试（真实 DOM + happy-dom）。
+ * Artifact preview 插件预览器闭环测试（真实 DOM + happy-dom）。
  */
 import './helpers/register-happy-dom.js'
+import { PreviewShell } from '../src/conversation/PreviewShell.js'
 import assert from 'node:assert/strict'
 import { onTestFinished, test, vi } from 'vitest'
 import { act, createElement as e, createRef } from 'react'
 import { PREVIEW_TOOLBAR_SLOT, type ArtifactMetadata, type PreviewToolbarSlotProps } from '@helmx/protocol'
-import { ArtifactPreviewModal } from '../src/conversation/ArtifactPreviewModal.js'
 import { MarkdownView } from '../src/conversation/MarkdownView.js'
-import { ArtifactPreviewSurface } from '../src/conversation/ArtifactPreviewSurface.js'
 import { FilePreviewBody } from '../src/conversation/FilePreviewBody.js'
 import { seedPluginClientModule } from '../src/lib/plugin-client.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
@@ -61,7 +60,7 @@ async function withModal(
   fn: (m: MountedDomRoot & { rerenderArtifact: (id: string) => Promise<void> }) => Promise<void>,
   cid = 7,
 ) {
-  const modal = (id: string) => e(ArtifactPreviewModal, { artifactId: id, conversationId: cid, onClose: () => {}, inline: true })
+  const modal = (id: string) => e(PreviewShell, { target: { kind: 'artifact', artifactId: id, conversationId: cid }, modal: { onClose: () => {}, inline: true } })
   const fetch = typeof artifacts === 'function' ? artifacts : artifactFetch(artifacts)
   await withFetchStub(fetch, () => withStoreRoot(store, modal(artifactId), async m => {
     await flush()
@@ -238,7 +237,7 @@ test('元数据刷新保活滚动、深链延迟解码、样式与会话同源�
   })
 })
 
-test('ArtifactPreviewModal mounts PREVIEW_TOOLBAR_SLOT and removes it cleanly when plugin is disabled', async () => {
+test('Artifact preview mounts PREVIEW_TOOLBAR_SLOT and removes it cleanly when plugin is disabled', async () => {
   installObjectUrlShim()
   const md = mkArt('art-slot-md', utf8('# Hello\n\nBody'), 'hello.md', 'text/markdown')
   const received: PreviewToolbarSlotProps[] = []
@@ -406,9 +405,9 @@ test('A ZIP card hands its current page and only its own group to the modal and 
     await waitForCondition(() => !!document.querySelector('iframe[title="next.html"]'))
     await actClick(cardButton('Run JavaScript'))
     await actClick(cardButton('Enlarge preview'))
-    assert.deepEqual(store.getSnapshot().activeModal, { kind: 'artifact-preview', conversationId: 7, artifactId: 'zip' })
+    assert.deepEqual(store.getSnapshot().activeModal, { kind: 'artifact', conversationId: 7, artifactId: 'zip' })
     assert.ok(!document.querySelector('.html-artifact-card iframe'))
-    await rerender(e(ArtifactPreviewModal, { artifactId: 'zip', conversationId: 7, inline: true, onClose() {} }))
+    await rerender(e(PreviewShell, { target: { kind: 'artifact', artifactId: 'zip', conversationId: 7 }, modal: { inline: true, onClose() {} } }))
     await waitForCondition(() => !!document.querySelector('.preview-modal iframe[title="next.html"]'))
     assert.equal(document.querySelector('.preview-sequence')?.textContent, '1/2')
     assert.ok(document.querySelector('button[aria-label="Run JavaScript"]'))
@@ -419,7 +418,7 @@ test('A ZIP card hands its current page and only its own group to the modal and 
     await cardReady()
     await actClick(cardButton('Open in workbench'))
     assert.ok(store.getSnapshot().rightOpen)
-    await rerender(e(ArtifactPreviewSurface, { artifactId: 'zip', conversationId: 7 }))
+    await rerender(e(PreviewShell, { target: { kind: 'artifact', artifactId: 'zip', conversationId: 7 } }))
     await waitForCondition(() => !!document.querySelector('.preview-surface-pane iframe[title="next.html"]'))
     assert.equal(document.querySelector('.preview-sequence')?.textContent, '1/2')
   }))

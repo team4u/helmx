@@ -1153,7 +1153,7 @@ describe('sse-resume', () => {
       const first = await h.openSnapshot({ conversations: [gone, conv(60, 'Unretained')] })
       await actDo(() => {
         store.actions.openRightWorkbench({ conversationId: 2, tab: 'artifacts' })
-        store.actions.setActiveModal({ kind: 'workspace-file', conversationId: 2, path: 'README.md' })
+        store.actions.setActiveModal({ kind: 'file', conversationId: 2, path: 'README.md' })
         store.uiState.set(draft, 'unsent', { tier: 'session' })
         store.updateLive(live => ({ ...live, conversations: live.conversations.filter(c => c.id !== 2) }))
       })
@@ -1164,7 +1164,7 @@ describe('sse-resume', () => {
         await h.waitFor(o => o.sseConnected && reads.length === seq - 1)
         assert.equal(store.uiState.get(draft, '', { tier: 'session' }), 'unsent')
         assert.equal(store.getRightStage().activeKey, 'wb:2:artifacts')
-        assert.equal(store.getActiveModal()?.kind, 'workspace-file')
+        assert.equal(store.getActiveModal()?.kind, 'file')
         assert.equal(store.isConversationQueryRowObsolete(2, { bootId: 'b1', seq }), false)
       }
 

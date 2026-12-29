@@ -2,13 +2,14 @@ import { useCallback, useRef, useState, type MouseEvent } from 'react'
 import { Button, Callout, CardSurface, IconButton, LoadingState, PaneToolbar, useVisibleSubscription } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatBytes } from '../lib/format.js'
-import { isDocumentModal, previewIntent } from '../lib/preview-model.js'
+import { isDocumentTarget } from '../lib/types.js'
+import { previewIntent } from '../lib/preview-model.js'
 import { useHelmxSelector, useStoreActions } from '../lib/store-context.js'
 import { MAX_PREVIEW_TEXT_BYTES } from './artifact-preview-text.js'
 import { useConversationVisibility } from './conversation-visibility-context.js'
 import { HtmlPreviewControls, HtmlPreviewStage } from './HtmlPreview.js'
 import { PreviewSequence } from './PreviewSequence.js'
-import { useArtifactPreview } from './preview-blob-hooks.js'
+import { useDocumentPreview } from './preview-blob-hooks.js'
 import { useHtmlPreview } from './use-html-preview.js'
 
 export interface HtmlArtifactItem { id: string; label: string }
@@ -34,9 +35,9 @@ export function HtmlArtifactCard({ items, conversationId }: CardProps) {
 function VisibleCard({ items, index, conversationId, move }: CardProps & { index: number; move: (delta: number) => void }) {
   const { t } = useWebLocale()
   const { openArtifactPreview } = useStoreActions()
-  const covered = useHelmxSelector(s => isDocumentModal(s.nav.activeModal))
+  const covered = useHelmxSelector(s => isDocumentTarget(s.nav.activeModal))
   const { id: artifactId, label } = items[index]!
-  const preview = useArtifactPreview({ artifactId, conversationId, active: !covered })
+  const preview = useDocumentPreview({ kind: 'artifact', artifactId, conversationId }, !covered)
   const html = useHtmlPreview(preview, !covered)
   const title = label || preview.name
   const open = (event: MouseEvent<HTMLButtonElement>, pin = false) => {
@@ -58,7 +59,7 @@ function VisibleCard({ items, index, conversationId, move }: CardProps & { index
     <PaneToolbar density="compact" label={t('conv.artifact.toolbarAria')}
       meta={<span className="helmx-pane-toolbar-title" title={title} aria-live="polite">{title}</span>}
       actions={<>
-        {items.length > 1 && <PreviewSequence index={index} count={items.length} move={move} />}
+        <PreviewSequence index={index} count={items.length} move={move} />
         {html && <HtmlPreviewControls html={html} source={false} inline />}
         <IconButton size="sm" icon="panel-right" label={t('common.openInWorkbench')} onClick={event => open(event, true)} />
         <IconButton size="sm" icon="maximize" label={t('conv.html.enlarge')} onClick={event => open(event)} />

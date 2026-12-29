@@ -55,11 +55,11 @@ export function usePreviewReader(modal: boolean, active: boolean, preview: Previ
     active, ready: ready && request === undefined,
     maintain: managesScroll ? { content: contentRef, revision: text } : undefined,
     canSave: () => !store || (store.getState().auth.authenticated && preview.readingConversationId !== undefined &&
-      store.getConversationSummary(preview.readingConversationId) !== undefined),
+      store.requestActions.conversationSummaries.getConversationSummaryState(preview.readingConversationId)?.summary !== undefined),
     parse: parsePreviewPosition,
     capture: (body) => {
       const position = read(body)
-      const defaultView = doc.kind !== 'workspace-file' || doc.startLine === undefined
+      const defaultView = doc.kind !== 'file' || doc.startLine === undefined
       return defaultView && position.top <= 4 && position.left === 0 && position.view === 'rich' && !position.wrapped &&
         position.scale === 1 && position.offset.x === 0 && position.offset.y === 0 && !position.time && !position.archivePage ? null : position
     },
@@ -99,7 +99,7 @@ export function usePreviewReader(modal: boolean, active: boolean, preview: Previ
     }
     const standaloneModal = modal && store?.getActiveModal() == null
     const line = incoming && 'line' in incoming ? incoming.line
-      : first && standaloneModal && !reading.pending && doc.kind === 'workspace-file' ? doc.startLine : undefined
+      : first && standaloneModal && !reading.pending && doc.kind === 'file' ? doc.startLine : undefined
     if (line === undefined) return
     reading.beginNavigation()
     preview.setView('source')
@@ -152,14 +152,14 @@ export function usePreviewReader(modal: boolean, active: boolean, preview: Previ
     const body = preview.modalBodyRef.current
     if (!store || !body) return
     const position = ready ? read(body) : undefined
-    if (doc.kind === 'workspace-file') {
+    if (doc.kind === 'file') {
       const target = range ? { ...doc, startLine: range.start, endLine: range.end } : doc
       store.actions.openFilePreview({ ...target, mode: 'pinned', position })
     } else {
       store.actions.openArtifactPreview({ ...doc, siblings, mode: 'pinned', position })
     }
   }
-  const index = doc.kind === 'artifact-preview' ? siblings?.indexOf(doc.artifactId) ?? -1 : -1
+  const index = doc.kind === 'artifact' ? siblings?.indexOf(doc.artifactId) ?? -1 : -1
   const move = (delta: number) => {
     const artifactId = siblings?.[index + delta]
     if (!store || !artifactId || index < 0) return

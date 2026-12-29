@@ -24,8 +24,6 @@ export interface StoreBootLocation {
 
 type PersistedModal = Exclude<ActiveModal, null | { kind: 'command-palette' } | { kind: 'shortcuts' } | { kind: 'hub-changelog' }>
 const DEFAULT_PRIMARY: ResolvedTarget = { kind: 'profiles' }
-const MODAL_KIND_TO_KEY = { 'artifact-preview': 'artifact', 'workspace-file': 'file', 'skill-preview': 'skill' } as const
-const MODAL_KEY_TO_KIND = { artifact: 'artifact-preview', file: 'workspace-file', skill: 'skill-preview' } as const
 
 function normalizeHashWorkspacePath(raw: string): string | null {
   const trimmed = raw.trim()
@@ -170,7 +168,7 @@ export function parseRightFrameToken(raw: string): RightStageFrame | null {
     const values = extractScreenParams(params, SPLIT_SCREEN_PARAM_PREFIX)
     return { kind: 'workbench', tab: normalizeWorkbenchTab(tab), ...(conversationId && { conversationId }), ...(values && { params: values }) }
   }
-  if (path.startsWith('file@')) return fileTarget('file', parsePositiveSafeInt(path.slice(5)), params)
+  if (path.startsWith('file@')) return fileTarget(parsePositiveSafeInt(path.slice(5)), params)
   if (path.startsWith('artifact/')) {
     const segment = path.slice(9)
     const artifactId = !segment.includes('/') && decodeSegment(segment)
@@ -181,20 +179,20 @@ export function parseRightFrameToken(raw: string): RightStageFrame | null {
   return target && applyQuery(target, params, SPLIT_SCREEN_PARAM_PREFIX, true)
 }
 
-function fileTarget<K extends 'file' | 'workspace-file'>(kind: K, conversationId: number | null, params: URLSearchParams) {
+function fileTarget(conversationId: number | null, params: URLSearchParams) {
   const path = normalizeHashWorkspacePath(params.get('path') ?? '')
-  return path && conversationId ? { kind, conversationId, path, ...parseHashLineRange(params.get('line')) } : null
+  return path && conversationId ? { kind: 'file' as const, conversationId, path, ...parseHashLineRange(params.get('line')) } : null
 }
 
 function parseActiveModal(params: URLSearchParams): ActiveModal {
   const key = params.get('modal')
-  if (!key || !Object.hasOwn(MODAL_KEY_TO_KIND, key)) return null
-  const kind = MODAL_KEY_TO_KIND[key as keyof typeof MODAL_KEY_TO_KIND]
+  if (key !== 'file' && key !== 'artifact' && key !== 'skill') return null
+  const kind = key === 'skill' ? 'skill-preview' : key
   const subId = params.get('id') || undefined
   const cid = parsePositiveSafeInt(params.get('conv') ?? '')
-  if (kind === 'artifact-preview') return subId ? { kind, artifactId: subId, ...(cid !== null ? { conversationId: cid } : {}) } : null
+  if (kind === 'artifact') return subId ? { kind, artifactId: subId, ...(cid !== null ? { conversationId: cid } : {}) } : null
   if (kind === 'skill-preview') return subId ? { kind, skillId: subId, ...(cid !== null ? { conversationId: cid } : {}) } : null
-  return fileTarget(kind, cid, params)
+  return fileTarget(cid, params)
 }
 
 function splitHash(rawHash: string) {
@@ -248,12 +246,12 @@ export function formatLocationHash(state: WorkspaceLocationState): string {
   }
   const modal = persistedModal(state.activeModal)
   if (modal) {
-    query.push(['modal', MODAL_KIND_TO_KEY[modal.kind]])
-    if (modal.kind === 'workspace-file') {
+    query.push(['modal', modal.kind === 'skill-preview' ? 'skill' : modal.kind])
+    if (modal.kind === 'file') {
       query.push(['conv', String(modal.conversationId)], ['path', modal.path])
       if (modal.startLine !== undefined && Number.isSafeInteger(modal.startLine) && modal.startLine > 0) query.push(['line', formatLineRange(modal.startLine, modal.endLine)])
     } else {
-      query.push(['id', modal.kind === 'artifact-preview' ? modal.artifactId : modal.skillId])
+      query.push(['id', modal.kind === 'artifact' ? modal.artifactId : modal.skillId])
       if (modal.conversationId !== undefined && Number.isSafeInteger(modal.conversationId) && modal.conversationId > 0) query.push(['conv', String(modal.conversationId)])
     }
   }
@@ -262,10 +260,10 @@ export function formatLocationHash(state: WorkspaceLocationState): string {
 }
 
 function isSamePersistedModal(a: PersistedModal, b: PersistedModal): boolean {
-  if (a.kind !== b.kind) return false
-  if (a.kind === 'artifact-preview' && b.kind === 'artifact-preview') return a.artifactId === b.artifactId && a.conversationId === b.conversationId
-  if (a.kind === 'skill-preview' && b.kind === 'skill-preview') return a.skillId === b.skillId && a.conversationId === b.conversationId
-  return a.kind === 'workspace-file' && b.kind === 'workspace-file' && a.conversationId === b.conversationId && a.path === b.path && a.startLine === b.startLine && a.endLine === b.endLine
+  if (a.kind === 'skill-preview' || b.kind === 'skill-preview') {
+    return a.kind === 'skill-preview' && b.kind === 'skill-preview' && a.skillId === b.skillId && a.conversationId === b.conversationId
+  }
+  return isSameRightStageFrame(a, b)
 }
 
 export function isSameLocationState(a: WorkspaceLocationState, b: WorkspaceLocationState): boolean {

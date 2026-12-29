@@ -65,7 +65,7 @@ Web 前端采用基于 `location.hash` 的单轨导航架构，全部解析、�
 
 | 分类 | 具体组件 | 是否写入 Hash | 关闭与回退行为 |
 | :--- | :--- | :--- | :--- |
-| **可分享深链弹窗** | `ArtifactPreviewModal` (`modal=artifact`)、`WorkspaceFilePreviewModal` (`modal=file`)、`SkillPreviewModal` (`modal=skill`) | **写入 Hash**（携带 `id`/`conv`/`path`/`line`；`skill` 仅写 `id` 与可选 `conv`） | 推入历史记录；关闭或浏览器后退时对称关闭弹窗并回到原页面。 |
+| **可分享深链弹窗** | `PreviewShell` (`modal=artifact`、`modal=file`)、`SkillPreviewModal` (`modal=skill`) | **写入 Hash**（携带 `id`/`conv`/`path`/`line`；`skill` 仅写 `id` 与可选 `conv`） | 推入历史记录；关闭或浏览器后退时对称关闭弹窗并回到原页面。 |
 | **页面详情弹窗** | 设置中心详情与创建表单，插件 Screen 详情与创建表单 | 设置子路径或 `sp.*` / `ssp.*` | 从列表首次打开时推入历史。插件详情切换对象时替换参数，关闭时清除详情参数。浏览器后退可返回原列表。 |
 | **瞬态 `ActiveModal`** | `OmniboxModal` (`command-palette`)、`ShortcutsModal` (`shortcuts`)、`HubChangelogModal` (`hub-changelog`) | 不写入 Hash | 由顶层 `ActiveModal` 管理；刷新不保留，`Esc` 关闭。 |
 | **组件局部 `<ModalDialog>`** | `DirectoryPickerModal`、`ImageLightboxModal` | 不写入 Hash | 归属所属业务组件内部开关状态，不进入导航路由树。 |
@@ -80,7 +80,7 @@ Web 前端采用基于 `location.hash` 的单轨导航架构，全部解析、�
 
 **上下文引用**。输入框与消息气泡共用引用打开逻辑。引用提供方可通过 `REFERENCE_PREVIEW_SLOT` 提供内容，宿主按 `reference.provider` 精确选择启用的贡献，统一管理桌面弹窗、手机底部弹层和关闭回焦。预览保留会话、草稿和工作台。只有显式打开原页面或转到工作台时才执行对应导航。没有预览贡献的插件沿用声明的目标。
 
-**文件和产物**。会话、输入框和全局搜索默认打开预览弹窗。工作台内打开文件时复用预览标签。文件与产物预览提供「在工作台打开」，文件链接的 `Shift+单击` 和全局搜索的 `Mod+Enter` 也可直接固定。预览中的文件链接切换同一个前台弹窗，浏览器历史记录上一份文档。关闭回到来源，转入工作台时跳过临时预览路径并传递阅读状态。HTML 预览离屏或被隐藏时撤销脚本运行授权，恢复阅读时保持静态，需用户再次明确运行。
+**文件和产物**。会话、输入框和全局搜索默认打开预览弹窗。工作台内打开文件时复用预览标签。文件与产物预览提供「在工作台打开」，文件链接的 `Shift+单击` 和全局搜索的 `Mod+Enter` 也可直接固定。弹窗与工作台共用 `DocumentTarget` 和 `PreviewShell`，`file` 与 `artifact` 的身份按 `rightStageFrameKey` 判断。跟随文档内链接和前进后退时，只替换阅读正文，保留前台弹窗及全屏状态。已收起的文档保留各自的实例。确认会话删除后清理对应的预览，目录暂未包含该会话时保留预览。新的打开请求会取消旧文件校验，返回结果还要核对来源窗格、会话和执行环境。关闭回到来源，转入工作台时跳过临时预览路径并传递阅读状态。HTML 预览离屏、被弹窗遮挡或隐藏时撤销脚本运行授权。工作台在内联和覆盖布局间移动前也要撤权，避免移动 iframe 导致脚本再次执行。恢复阅读时保持静态，需用户再次明确运行。
 
 设置中心通过 `useCenterDialogNavigation` 读取当前面板目标，插件通过 `useScreenDialog` 读写所属 Screen 参数。调用方保留原有路径、参数和值，并为 URL 驱动的弹窗传 `closeWatcher={false}`，让浏览器负责历史回退。
 

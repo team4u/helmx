@@ -38,7 +38,7 @@ export function HtmlPreview({ code, title, readOnlyPreview, inlineMenu, covered 
     <div className="visual-demo-viewport" ref={host}>
       {error !== undefined ? <CodeBlockView.Failure language="html-preview" code={code} readOnlyPreview={readOnlyPreview}
         summary={t(C.failed)} diagnostic="html_preview_failed" localDetail={error} retry={() => setError(undefined)} />
-        : <HtmlSandbox key={revision} html={code} title={title} active={active} running={playing} onError={onError} />}
+        : <HtmlSandbox key={revision} html={code} title={title} active={active} running={playing} onError={onError} onRevoke={() => setMode('static')} />}
     </div>
   </div>
 }

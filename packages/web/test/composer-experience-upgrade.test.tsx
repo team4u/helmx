@@ -117,7 +117,7 @@ describe('composer experience upgrades', () => {
 
       await actClick(host.querySelector('.composer-file-ref-preview'))
       const nav = store.getNavSlice()
-      assert.equal((nav.activeModal?.kind === 'artifact-preview' ? nav.activeModal : nav.rightStage.tabs.find((t) => t.kind === 'artifact'))?.artifactId, 'art-ref-1')
+      assert.equal((nav.activeModal?.kind === 'artifact' ? nav.activeModal : nav.rightStage.tabs.find((t) => t.kind === 'artifact'))?.artifactId, 'art-ref-1')
 
       // Reject cross-conv, oversized, and forged artifacts
       await act(async () => {

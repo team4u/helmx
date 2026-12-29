@@ -3,10 +3,10 @@
  * workspace prefetch/opener, and artifact/workspace preview controllers.
  */
 import { pickDefinedFields } from '@helmx/protocol/browser'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject, type SyntheticEvent } from 'react'
-import type { ConversationSummary, PublicArtifactMetadata } from '@helmx/protocol/browser'
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject, type SyntheticEvent } from 'react'
+import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
-  findOutlineReadingIndex,
+  findOutlineReadingIndex, isVisibleForInteraction,
   getOutlineReadingLine,
   listenForOutlineScrollInput,
   useKeepAliveBoundary,
@@ -14,13 +14,13 @@ import {
   useVisibleSubscription,
   type ZoomPanSize,
 } from '@helmx/ui'
-import type { WebMessageTranslator } from '../i18n/catalog.js'
-import { useWebLocale } from '../i18n/use-web-locale.js'
+import type { HelmxExternalStore } from '../lib/helmx-store.js'
+import { MarkdownNoticeContext } from './markdown-notice-context.js'
 import { ApiClientError, artifactsApi, conversationsApi, type WorkspaceFileFetchResult } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
-import type { FilePreviewRequest } from '../lib/preview-model.js'
-import { useConversationArtifacts, useConversationSummary, useHelmxExternalStore, useStoreActions } from '../lib/store-context.js'
-import type { HelmxStoreValue } from '../lib/types.js'
+import { PreviewModeContext, PreviewOwnerContext, previewSurfaceKey, type FilePreviewRequest } from '../lib/preview-model.js'
+import { useConversationArtifacts, useConversationSummaryState, useHelmxExternalStore, useStoreActions } from '../lib/store-context.js'
+import type { DocumentTarget } from '../lib/types.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { decodePreviewText, htmlPreviewType, isMarkdown, looksLikeText, shouldDecodeText } from './artifact-preview-text.js'
 import { detectLanguage } from './code-language.js'
@@ -28,7 +28,6 @@ import {
   buildMarkdownOutline,
   type MarkdownOutlineHeadingNode,
 } from './outline-model.js'
-import type { CodeLineRange } from './syntax-code-model.js'
 import { subscribeWorkspaceFile } from './workspace-file-watch.js'
 import { isOutsideCwdPath } from './workspace-file-url.js'
 
@@ -68,7 +67,7 @@ async function sameBlob(a: Blob, b: Blob): Promise<boolean> {
   return new Uint8Array(left).every((byte, index) => byte === rightBytes[index])
 }
 
-export function usePreviewBlob<T extends BlobContent>(key: string, load: (signal: AbortSignal) => Promise<T | null>, active = true) {
+export function usePreviewBlob<T extends BlobContent>(key: string, load: (signal: AbortSignal) => Promise<T | null>, active = true, verified?: { result?: T }) {
   const boundary = useKeepAliveBoundary()
   const resource = useRef<PreviewResource<T> | null>(null)
   const [rendered, setRendered] = useState<{ resource: PreviewResource<T>; snapshot: PreviewSnapshot<T> }>()
@@ -88,7 +87,7 @@ export function usePreviewBlob<T extends BlobContent>(key: string, load: (signal
   }, [])
   useKeepAliveCleanup(dispose)
 
-  const fetchBlob = useStableCallback(async (target: PreviewResource<T>, refreshing: boolean): Promise<true | string | undefined> => {
+  const fetchBlob = useStableCallback(async (target: PreviewResource<T>, refreshing: boolean, initial?: T): Promise<true | string | undefined> => {
     target.request?.abort()
     const controller = new AbortController()
     target.request = controller
@@ -96,7 +95,7 @@ export function usePreviewBlob<T extends BlobContent>(key: string, load: (signal
     const previous = before.state.phase === 'loaded' ? before.state : undefined
     publish(target, { ...before, state: previous ?? LOADING_PREVIEW.state, refreshing })
     try {
-      const content = await load(controller.signal)
+      const content = initial ?? await load(controller.signal)
       if (controller.signal.aborted) return
       if (content === null) {
         publish(target, { state: { phase: 'empty' }, refreshing: false, refreshError: null })
@@ -129,10 +128,13 @@ export function usePreviewBlob<T extends BlobContent>(key: string, load: (signal
       target = { key, snapshot: LOADING_PREVIEW, urls: new Set() }
       resource.current = target
     }
-    if (target.snapshot.state.phase !== 'loaded') void fetchBlob(target, false)
+    // Reopening a mounted reader must consume its verified snapshot now. Refreshes always go to the node.
+    const initial = verified?.result
+    if (verified) verified.result = undefined
+    if (initial || target.snapshot.state.phase !== 'loaded') void fetchBlob(target, false, initial)
     else if (target.snapshot.refreshing) publish(target, { ...target.snapshot, refreshing: false })
     return () => target.request?.abort()
-  }, [key, boundary, dispose, fetchBlob, active])
+  }, [key, boundary, dispose, fetchBlob, active, verified])
 
   // Keep the rendered URL until its replacement commits. A newer response may already be queued.
   useEffect(() => {
@@ -276,27 +278,6 @@ export const shouldTriggerFocusRevalidate = (
   lastAttemptAtMs: number, nowMs: number, cooldownMs = DEFAULT_WORKSPACE_FOCUS_REFRESH_COOLDOWN_MS,
 ): boolean => lastAttemptAtMs <= 0 || nowMs - lastAttemptAtMs >= cooldownMs
 
-type PrefetchEntry = { readonly result: WorkspaceFileFetchResult; readonly expiresAt: number }
-const workspacePrefetch = new WeakMap<HelmxStoreValue['openFilePreview'], Map<string, PrefetchEntry>>()
-
-function primeWorkspaceFilePrefetch(open: HelmxStoreValue['openFilePreview'], key: string, result: WorkspaceFileFetchResult): void {
-  const now = Date.now()
-  const cache = workspacePrefetch.get(open) ?? new Map<string, PrefetchEntry>()
-  for (const [entryKey, entry] of cache) if (entry.expiresAt <= now) cache.delete(entryKey)
-  cache.delete(key)
-  const oldest = cache.keys().next().value
-  if (cache.size >= 8 && oldest !== undefined) cache.delete(oldest)
-  cache.set(key, { result, expiresAt: now + 5_000 })
-  workspacePrefetch.set(open, cache)
-}
-
-function consumeWorkspaceFilePrefetch(open: HelmxStoreValue['openFilePreview'], key: string): WorkspaceFileFetchResult | undefined {
-  const cache = workspacePrefetch.get(open)
-  const entry = cache?.get(key)
-  cache?.delete(key)
-  return entry !== undefined && entry.expiresAt > Date.now() ? entry.result : undefined
-}
-
 export type FilePreviewTextState = 'idle' | 'decoding' | 'exceeded' | 'binary'
 
 function useFilePreviewText(
@@ -399,81 +380,89 @@ function useMarkdownOutlineSync(opts: {
 
 // ── Workspace File Opener ─────────────────────────────────────────────────────
 
-export type OpenWorkspaceFileRequest = FilePreviewRequest
-export interface OpenWorkspaceFileDeps {
-  readonly openFilePreview: HelmxStoreValue['openFilePreview']
-  readonly pushNotice: HelmxStoreValue['pushNotice']
-  readonly t: WebMessageTranslator
-  readonly isCurrent?: () => boolean
-  readonly getConversationSummary: ((id: number) => ConversationSummary | undefined) | undefined
-}
-export interface WorkspaceFileOpener {
-  readonly openingKey: string | null
-  readonly openFile: (req: OpenWorkspaceFileRequest) => Promise<void>
-}
-export const workspaceFileRequestKey = (req: Pick<OpenWorkspaceFileRequest, 'conversationId' | 'path'>): string =>
+export const workspaceFileRequestKey = (req: Pick<FilePreviewRequest, 'conversationId' | 'path'>): string =>
   `${req.conversationId}:${req.path}`
 
-const workspaceScope = (summary?: ConversationSummary) => JSON.stringify([summary?.nodeId ?? 'local', summary?.cwd, summary?.profileId])
+const workspaceScope = (summary?: ConversationSummary) => summary && JSON.stringify([summary.nodeId ?? 'local', summary.cwd, summary.profileId])
 
 export async function openWorkspaceFileVerified(
-  req: OpenWorkspaceFileRequest,
-  deps: OpenWorkspaceFileDeps,
-  signal?: AbortSignal,
-): Promise<{ ok: true; path: string } | { ok: false }> {
+  store: HelmxExternalStore, req: FilePreviewRequest, pushNotice = store.actions.pushNotice, controller = new AbortController(),
+): Promise<boolean> {
+  store.previews.verifying?.abort()
+  const { signal } = controller
+  store.previews.verifying = controller
+  const { source, conversationId } = req
+  const origin = store.getNavSlice()
+  const deleted = store.conversationDeletionCheck(conversationId)
+  const cache = store.requestActions.conversationSummaries
+  const scope = () => workspaceScope(cache.getConversationSummaryState(conversationId)?.summary)
+  const isCurrent = () => {
+    const nav = store.getNavSlice()
+    return !signal.aborted && !store.isDisposed() && !deleted() &&
+      (!source || (isVisibleForInteraction(source) && !source.closest('[data-conversation-staged="false"]'))) &&
+      nav.activeModal === origin.activeModal && nav.primaryTarget === origin.primaryTarget &&
+      nav.rightTarget === origin.rightTarget && nav.rightCollapsed === origin.rightCollapsed &&
+      nav.rightStage.activeKey === origin.rightStage.activeKey && nav.rightLockKey === origin.rightLockKey
+  }
   try {
-    const scope = workspaceScope(deps.getConversationSummary?.(req.conversationId))
-    const result = await conversationsApi.fetchWorkspaceFile(req.conversationId, req.path, {
-      inline: true, scope: 'node', ...(signal !== undefined ? { signal } : {}),
-    })
-    if (signal?.aborted || deps.isCurrent?.() === false) return { ok: false }
-    const canonicalPath = result.insideCwd === true && result.workspacePath !== undefined ? result.workspacePath : result.resolvedPath ?? req.path
-    if (scope !== workspaceScope(deps.getConversationSummary?.(req.conversationId))) {
-      deps.pushNotice({ type: 'notification', level: 'warning', title: deps.t('conv.workspaceFile.contextChanged') })
-      return { ok: false }
+    const workspace = scope()
+    if (!workspace) {
+      pushNotice({ type: 'notification', level: 'warning', title: store.ttInternal('shell.nav.targetNotReady'), body: cache.getConversationSummaryState(conversationId)?.loadError ?? req.path })
+      return false
     }
-    primeWorkspaceFilePrefetch(deps.openFilePreview, `${scope}:${workspaceFileRequestKey({ ...req, path: canonicalPath })}`, result)
-    deps.openFilePreview({
-      conversationId: req.conversationId, path: canonicalPath,
-      ...pickDefinedFields(req, 'startLine', 'endLine', 'mode', 'source', 'onPromote', 'position'),
+    const result = await conversationsApi.fetchWorkspaceFile(req.conversationId, req.path, {
+      inline: true, scope: 'node', signal,
     })
-    return { ok: true, path: canonicalPath }
+    if (!isCurrent()) return false
+    const canonicalPath = result.insideCwd === true && result.workspacePath !== undefined ? result.workspacePath : result.resolvedPath ?? req.path
+    if (workspace !== scope()) {
+      pushNotice({ type: 'notification', level: 'warning', title: store.ttInternal('conv.workspaceFile.contextChanged') })
+      return false
+    }
+    const file = { conversationId, path: canonicalPath, ...pickDefinedFields(req, 'startLine', 'endLine') }
+    const key = previewSurfaceKey({ kind: 'file', ...file }, req.mode && store.getRightStageOwnerKey())
+    store.previews.verified = { key, scope: workspace, result }
+    store.actions.openFilePreview({ ...file, ...pickDefinedFields(req, 'mode', 'source', 'onPromote', 'position') })
+    return true
   } catch (error: unknown) {
-    if (signal?.aborted || deps.isCurrent?.() === false || (error instanceof Error && error.name === 'AbortError')) return { ok: false }
+    if (!isCurrent() || (error instanceof Error && error.name === 'AbortError')) return false
     const missing = error instanceof ApiClientError && error.code === 'file_not_found'
-    deps.pushNotice({
+    pushNotice({
       type: 'notification', level: 'error',
-      title: deps.t(missing ? 'conv.workspaceFile.notFound' : 'conv.workspaceFile.openFailed'),
+      title: store.ttInternal(missing ? 'conv.workspaceFile.notFound' : 'conv.workspaceFile.openFailed'),
       body: missing ? req.path : `${req.path} — ${errorText(error)}`,
     })
-    return { ok: false }
+    return false
+  } finally {
+    if (store.previews.verifying === controller) store.previews.verifying = undefined
   }
 }
 
-export function useWorkspaceFileOpener(): WorkspaceFileOpener {
-  const { openFilePreview, pushNotice } = useStoreActions()
-  const { t } = useWebLocale()
+export function useWorkspaceFileOpener(sourceKey?: string | null) {
+  const store = useHelmxExternalStore()!
+  const notice = useContext(MarkdownNoticeContext)
+  const mode = useContext(PreviewModeContext)
   const [openingKey, setOpeningKey] = useState<string | null>(null)
-  const getConversationSummary = useHelmxExternalStore()?.getConversationSummary
-  const inFlightKeysRef = useRef<Set<string>>(new Set())
-
-  const openFile = useCallback(async (req: OpenWorkspaceFileRequest): Promise<void> => {
+  const pending = useRef<{ id: string; controller: AbortController } | null>(null)
+  useLayoutEffect(() => () => pending.current?.controller.abort(), [sourceKey])
+  const openFile = async (input: FilePreviewRequest) => {
+    const req = mode && !input.mode && !input.source?.closest('.helmx-modal') ? { ...input, mode } : input
     const key = workspaceFileRequestKey(req)
-    if (inFlightKeysRef.current.has(key)) return
-    inFlightKeysRef.current.add(key)
+    const id = JSON.stringify([key, req.startLine, req.endLine, req.mode])
+    if (pending.current?.id === id && !pending.current.controller.signal.aborted) return
+    const controller = new AbortController()
+    pending.current = { id, controller }
     setOpeningKey(key)
-    try {
-      await openWorkspaceFileVerified(req, { openFilePreview, pushNotice, t, getConversationSummary })
-    } finally {
-      inFlightKeysRef.current.delete(key)
-      setOpeningKey((cur) => (cur === key ? null : cur))
+    try { await openWorkspaceFileVerified(store, req, notice ?? undefined, controller) }
+    finally {
+      if (pending.current?.controller === controller) {
+        pending.current = null
+        setOpeningKey(null)
+      }
     }
-  }, [openFilePreview, pushNotice, t, getConversationSummary])
-
+  }
   return { openingKey, openFile }
 }
-
-export const useOpenWorkspaceFile = (): ((req: OpenWorkspaceFileRequest) => Promise<void>) => useWorkspaceFileOpener().openFile
 
 // ── Artifact & Workspace Preview Controllers ──────────────────────────────────
 
@@ -493,47 +482,63 @@ function usePreviewContent(state: FilePreviewLoadState, name: string | undefined
   return { view, setView, text, textState, isTextLike, markdown, language, html, mime, modalBodyRef, markdownPreviewRef, ...outline }
 }
 
-export function useArtifactPreview({ artifactId, conversationId, active = true }: { artifactId: string; conversationId?: number; active?: boolean }) {
-  const convArtifacts = useConversationArtifacts(conversationId)
+export function useDocumentPreview(target: DocumentTarget, active: boolean) {
+  const file = target.kind === 'file' ? target : undefined
+  const artifact = target.kind === 'artifact' ? target : undefined
   const { loadConversationArtifacts } = useStoreActions()
-  const { state, refreshing, revalidate } = usePreviewBlob(artifactId, (signal) => artifactsApi.fetchContent(artifactId, true, signal), active)
-  const artifactsLoaded = conversationId !== undefined && convArtifacts !== undefined
-
-  const loadArtifactsRef = useRef(loadConversationArtifacts); loadArtifactsRef.current = loadConversationArtifacts
+  const store = useHelmxExternalStore()!
+  const { previews } = store
+  const owner = useContext(PreviewOwnerContext)
+  const summaryState = useConversationSummaryState(file?.conversationId)
+  const watchedSummary = summaryState?.summary
+  const workspace = workspaceScope(watchedSummary)
+  const surface = previewSurfaceKey(target, owner)
+  const verified = useSyncExternalStore(previews.subscribe, () =>
+    workspace && previews.verified?.key === surface && previews.verified.scope === workspace ? previews.verified : undefined, () => undefined)
+  const resetKey = target.kind === 'file' ? `${workspace}:${workspaceFileRequestKey(target)}` : `artifact:${target.artifactId}`
+  const { state: resource, refreshing, refreshError, revalidate } = usePreviewBlob<WorkspaceFileFetchResult & { conversationId?: number }>(resetKey, async signal => {
+    if (target.kind === 'artifact') return artifactsApi.fetchContent(target.artifactId, true, signal)
+    return conversationsApi.fetchWorkspaceFile(target.conversationId, target.path, { inline: true, scope: 'node', signal })
+  }, file ? !!workspace : active, verified)
+  const state = summaryState?.loadError ? { phase: 'error' as const, message: summaryState.loadError } : resource
+  const artifacts = useConversationArtifacts(artifact?.conversationId)
   useEffect(() => {
-    if (active && conversationId !== undefined && !artifactsLoaded) void loadArtifactsRef.current(conversationId)
-  }, [active, conversationId, artifactsLoaded])
-
-  const meta: PublicArtifactMetadata | undefined = useMemo(
-    () => (conversationId === undefined ? undefined : (convArtifacts ?? []).find((a) => a.id === artifactId)),
-    [convArtifacts, conversationId, artifactId],
-  )
-  const mime = state.phase === 'loaded' ? state.blob.type || meta?.mimeType || '' : (meta?.mimeType ?? '')
-  const content = usePreviewContent(state, meta?.name, mime, artifactId)
-  const name = meta?.name ?? artifactId
-  const download = useCallback(() => artifactsApi.downloadToBrowser(artifactId, name), [artifactId, name])
-
-  const retry = useCallback((): void => { void revalidate() }, [revalidate])
-  const document = { kind: 'artifact-preview', artifactId, conversationId } as const
-  const readingConversationId = (state.phase === 'loaded' ? state.conversationId : undefined) ?? meta?.conversationId
-  const readingScope = readingConversationId === undefined ? `artifact:${artifactId}` : `conv:${readingConversationId}/artifact:${artifactId}`
-  return { document, readingScope, readingConversationId, state, refreshing, retry, meta, name, ...content, download }
+    if (active && artifact?.conversationId !== undefined && !artifacts) void loadConversationArtifacts(artifact.conversationId)
+  }, [active, artifact?.conversationId, artifacts, loadConversationArtifacts])
+  const meta = artifacts?.find(item => item.id === artifact?.artifactId)
+  const loaded = state.phase === 'loaded' ? state : undefined
+  const resolvedPath = loaded?.resolvedPath
+  const insideCwd = !!file && (loaded?.insideCwd ?? !isOutsideCwdPath(file.path))
+  const basePath = file ? (!insideCwd && resolvedPath) || file.path : ''
+  const sep = Math.max(basePath.lastIndexOf('/'), basePath.lastIndexOf('\\'))
+  const workspaceBaseDir = sep >= 0 ? basePath.slice(0, sep || 1) : undefined
+  const name = target.kind === 'file' ? basePath.slice(sep + 1) : meta?.name ?? target.artifactId
+  const mime = loaded?.blob.type || meta?.mimeType || ''
+  const content = usePreviewContent(state, file ? name : meta?.name, mime, resetKey, file)
+  const readingConversationId = file?.conversationId ?? loaded?.conversationId ?? meta?.conversationId
+  const scope = readingConversationId === undefined ? '' : `conv:${readingConversationId}/`
+  const readingScope = scope + (file ? `file:${JSON.stringify([workspace, resolvedPath ?? file.path])}` : resetKey)
+  const download = () => target.kind === 'file'
+    ? conversationsApi.downloadWorkspaceFileToBrowser(target.conversationId, target.path, name)
+    : artifactsApi.downloadToBrowser(target.artifactId, name)
+  const { watchError, retry } = useFileUpdates(file, resetKey, watchedSummary, active && !!workspace, state.phase, revalidate)
+  return {
+    ...content, document: target, state, meta, name, readingConversationId, readingScope, download,
+    workspaceBaseDir, resolvedPath, insideCwd, nodeId: watchedSummary?.nodeId,
+    retry: file && summaryState?.loadError ? () => {
+      store.requestActions.conversationSummaries.reloadConversationSummary(file.conversationId)
+      return undefined
+    } : retry,
+    refreshing, watchError, refreshError, staleVisible: refreshError !== null && !!loaded,
+  }
 }
 
-export function useWorkspaceFilePreview({
-  conversationId, path, startLine, endLine, active,
-}: {
-  conversationId: number; path: string; startLine?: number; endLine?: number; active?: boolean
-}) {
-  const { openFilePreview } = useStoreActions()
-  const isActive = active !== false
-  const watchedSummary = useConversationSummary(conversationId)
-  const workspace = workspaceScope(watchedSummary)
-  const resetKey = `${workspace}:${workspaceFileRequestKey({ conversationId, path })}`
-  const { state, refreshing, refreshError, revalidate } = usePreviewBlob(resetKey, async (signal) =>
-    consumeWorkspaceFilePrefetch(openFilePreview, resetKey) ??
-    conversationsApi.fetchWorkspaceFile(conversationId, path, { inline: true, scope: 'node', signal }),
-  )
+export type PreviewControllerState = ReturnType<typeof useDocumentPreview>
+
+function useFileUpdates(file: Extract<DocumentTarget, { kind: 'file' }> | undefined, resetKey: string,
+  watchedSummary: ConversationSummary | undefined, isActive: boolean, phase: FilePreviewLoadState['phase'],
+  revalidate: () => Promise<true | string | undefined>) {
+  const { conversationId, path } = file ?? {}
   const keepAliveBoundary = useKeepAliveBoundary()
   const previousVisibility = useRef({ active: isActive, key: resetKey })
   const lastFocusAttempt = useRef(0)
@@ -543,9 +548,9 @@ export function useWorkspaceFilePreview({
   // A workspace change or manual retry starts a new subscription even for the same relative path.
   const subscribe = useCallback((signal: AbortSignal) => {
     setWatchError(null)
-    subscribeWorkspaceFile(conversationId, path, signal, revalidate, setWatchError)
-  }, [conversationId, path, workspace, watchAttempt, revalidate])
-  useVisibleSubscription({ active: isActive && state.phase !== 'loading', subscribe })
+    if (conversationId !== undefined && path !== undefined) subscribeWorkspaceFile(conversationId, path, signal, revalidate, setWatchError)
+  }, [conversationId, path, resetKey, watchAttempt, revalidate])
+  useVisibleSubscription({ active: isActive && phase !== 'loading', subscribe })
 
   const refreshVisible = useStableCallback((afterFocus = false): void => {
     if (!isActive || document.hidden) return
@@ -575,6 +580,7 @@ export function useWorkspaceFilePreview({
   }, [conversationId, watchedSummary?.status, watchedSummary?.completionSeq, refreshVisible])
 
   useEffect(() => {
+    if (!isActive) return
     const onFocus = (): void => {
       if (document.visibilityState !== 'hidden' && shouldTriggerFocusRevalidate(lastFocusAttempt.current, Date.now())) refreshVisible(true)
     }
@@ -585,35 +591,12 @@ export function useWorkspaceFilePreview({
       window.removeEventListener('focus', onFocus)
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
-  }, [refreshVisible])
+  }, [isActive, refreshVisible])
 
   const retry = useStableCallback(() => {
     if (watchError) setWatchAttempt((attempt) => attempt + 1)
     return revalidate()
   })
 
-  const activeMeta = state.phase === 'loaded' ? state : undefined
-  const insideCwd = activeMeta?.insideCwd ?? !isOutsideCwdPath(path)
-  const resolvedPath = activeMeta?.resolvedPath
-  const readingScope = `conv:${conversationId}/file:${JSON.stringify([workspace, resolvedPath ?? path])}`
-  const nodeId = watchedSummary?.nodeId
-  const basePath = !insideCwd && resolvedPath !== undefined ? resolvedPath : path
-  const sepIdx = Math.max(basePath.lastIndexOf('/'), basePath.lastIndexOf('\\'))
-  const fileName = sepIdx === -1 ? basePath : basePath.slice(sepIdx + 1)
-  const workspaceBaseDir = sepIdx > 0 ? basePath.slice(0, sepIdx) : sepIdx === 0 ? basePath[0] : undefined
-  const content = usePreviewContent(state, fileName, activeMeta?.blob.type ?? '', resetKey, { startLine, endLine })
-  const highlightLines = useMemo<CodeLineRange | undefined>(
-    () => (startLine !== undefined ? { start: startLine, ...(endLine !== undefined ? { end: endLine } : {}) } : undefined),
-    [startLine, endLine],
-  )
-  const download = useCallback(() => conversationsApi.downloadWorkspaceFileToBrowser(conversationId, path, fileName), [conversationId, path, fileName])
-
-  const documentTarget = { kind: 'workspace-file', conversationId, path, startLine, endLine } as const
-  return {
-    document: documentTarget, readingScope, readingConversationId: conversationId, state, refreshing, watchError, refreshError, staleVisible: refreshError !== null && state.phase === 'loaded',
-    ...content, name: fileName, workspaceBaseDir, resolvedPath, insideCwd, nodeId, highlightLines,
-    retry, download,
-  }
+  return { watchError: file && phase !== 'loading' ? watchError : null, retry }
 }
-
-export type PreviewControllerState = ReturnType<typeof useArtifactPreview | typeof useWorkspaceFilePreview>

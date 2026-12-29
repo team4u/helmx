@@ -156,8 +156,6 @@ const SkillCenter = lazyWithRetry(() => lazy(() => import('./skills/SkillCenter.
 const OmniboxModal = lazyWithRetry(() => lazy(() => import('./omnibox/OmniboxModal.js').then((m) => ({ default: m.OmniboxModal }))), true)
 const ShortcutsModal = lazyWithRetry(() => lazy(() => import('./modals/ShortcutsModal.js').then((m) => ({ default: m.ShortcutsModal }))), true)
 const HubChangelogModal = lazyWithRetry(() => lazy(() => import('./modals/HubChangelogModal.js').then((m) => ({ default: m.HubChangelogModal }))), true)
-const ArtifactPreviewModal = lazyWithRetry(() => lazy(() => import('./conversation/ArtifactPreviewModal.js').then((m) => ({ default: m.ArtifactPreviewModal }))), true)
-const WorkspaceFilePreviewModal = lazyWithRetry(() => lazy(() => import('./conversation/WorkspaceFilePreviewModal.js').then((m) => ({ default: m.WorkspaceFilePreviewModal }))), true)
 const SkillPreviewModal = lazyWithRetry(() => lazy(() => import('./skills/SkillPreviewModal.js').then((m) => ({ default: m.SkillPreviewModal }))), true)
 
 function renderPaneTarget(target: ResolvedTarget, options: { panel: 'primary' | 'split' } & RightStageTargetRenderOptions): ReactNode {
@@ -583,7 +581,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
             />
           )}
         </main>
-        <ViewerWindowStage ArtifactPreviewModal={ArtifactPreviewModal} WorkspaceFilePreviewModal={WorkspaceFilePreviewModal} HubChangelogModal={HubChangelogModal} SkillPreviewModal={SkillPreviewModal} />
+        <ViewerWindowStage HubChangelogModal={HubChangelogModal} SkillPreviewModal={SkillPreviewModal} />
         {activeModal?.kind === 'command-palette' && (
           isDrawerViewport && activeModal.initialScope === 'activity' ? <TaskView onClose={closeModal} /> : (
             <Suspense fallback={<div className="screen-loading screen-loading-overlay"><LoadingState label={t('conv.shell.loadingCommandPalette')} iconSize={13} /></div>}>

@@ -221,6 +221,29 @@ test('mobile conversation links retain the workbench and source, and reuse one r
   } finally { release.forEach(fn => fn()); media.restore() }
 })
 
+test('deleting the visible conversation steps back to the surviving reader and closes a deleted root', async () => {
+  const peer = makeConversation(2)
+  const child = makeConversation(3)
+  const store = makeTestStore({ conversations: [peer, child], primaryTarget: { kind: 'conversation', conversationId: 1 },
+    conversationDetails: {
+      2: { ...peer, entries: [makeUserEntry('Context'), makeAssistantEntry('[Child](conversation:3)', { id: 2 })] },
+      3: { ...child, entries: [makeUserEntry('Nested')] },
+    },
+  })
+  await withStoreRoot(store, e(MarkdownView, { text: '[Peer](conversation:2)' }), async ({ host }) => {
+    await actClick(host.querySelector('a'))
+    const dialog = document.querySelector('.conversation-preview')!
+    const link = dialog.querySelector('a.helmx-target-link')!
+    await actClick(link)
+    assert.match(dialog.textContent!, /Nested/)
+    await act(async () => store.observeConversationDeletion(3, 5))
+    assert.ok(dialog.isConnected && !dialog.textContent?.includes('Nested') && document.activeElement === link)
+    await act(async () => store.observeConversationDeletion(2, 6))
+    assert.ok(!dialog.isConnected)
+    assert.deepEqual(store.getNavSlice().primaryTarget, { kind: 'conversation', conversationId: 1 })
+  })
+})
+
 test('conversation links locate the current pane, honor consumer interception and keep modifier navigation', async () => {
   const store = makeTestStore({ primaryTarget: { kind: 'conversation', conversationId: 1 } })
   const text = '[Local](conversation:1?entry=5) [Peer](conversation:2?entry=7)'
@@ -239,7 +262,7 @@ test('conversation links locate the current pane, honor consumer interception an
 })
 
 test('conversation inspection over a file returns to it on close and dismisses it on explicit navigation', async () => {
-  const file = { kind: 'workspace-file', conversationId: 1, path: 'report.md' } as const
+  const file = { kind: 'file', conversationId: 1, path: 'report.md' } as const
   const peer = makeConversation(2)
   const store = makeTestStore({ locale: 'en', primaryTarget: { kind: 'conversation', conversationId: 1 }, activeModal: file,
     conversations: [peer], conversationDetails: { 2: { ...peer, entries: [] } }, actionOverrides: { loadConversationDetail: async () => undefined } })

@@ -32,7 +32,7 @@ import {
   rehypeMarkdownSourcePositions, remarkEmptyLineBreaks, remarkGithubAlerts, remarkHeadingIndices,
   streamingBlocks, type StreamingBlock, type MarkdownNodePosition,
 } from './markdown-model.js'
-import { openWorkspaceFileVerified, useKeepAliveBlobUrl } from './preview-blob-hooks.js'
+import { useWorkspaceFileOpener, useKeepAliveBlobUrl } from './preview-blob-hooks.js'
 import { StandardCodeBlock } from './StandardCodeBlock.js'
 import type { CodeLineRange } from './syntax-code-model.js'
 import { extractTableMetrics, type TableMetrics } from './table-export-model.js'
@@ -514,45 +514,13 @@ function WorkspaceMediaGate({ conversationId, fileRef, alt, title }: {
   )
 }
 
-const pendingWorkspaceLinks = new WeakMap<ReturnType<typeof useStoreActions>['openFilePreview'], AbortController>()
-
 function WorkspaceMarkdownLink({ fileRef, children }: { fileRef: ResolvedWorkspaceFileTarget; children: ReactNode }): ReactNode {
-  const { openFilePreview, pushNotice: globalNotice } = useStoreActions()
-  const pushNotice = useContext(MarkdownNoticeContext) ?? globalNotice
-  const store = useHelmxExternalStore()
   const { t } = useWebLocale()
-  const boundary = useKeepAliveBoundary()
-  const request = useRef<AbortController | null>(null)
-  const [pending, setPending] = useState(false)
-  useLayoutEffect(() => () => request.current?.abort(), [fileRef.conversationId, fileRef.path])
-
-  const mode = useContext(PreviewModeContext)
-  const open = async (source: HTMLButtonElement, event: MouseEvent<HTMLButtonElement>): Promise<void> => {
-    pendingWorkspaceLinks.get(openFilePreview)?.abort()
-    const controller = new AbortController()
-    request.current = controller
-    pendingWorkspaceLinks.set(openFilePreview, controller)
-    const origin = store?.getNavSlice()
-    const isCurrent = (): boolean => {
-      const nav = store?.getNavSlice()
-      return source.isConnected && !isMarkdownHostHidden(source) && boundary?.isHidden() !== true &&
-        nav?.activeModal === origin?.activeModal && nav?.primaryTarget === origin?.primaryTarget && nav?.rightTarget === origin?.rightTarget && nav?.rightCollapsed === origin?.rightCollapsed
-    }
-    setPending(true)
-    try {
-      await openWorkspaceFileVerified({ ...fileRef, ...previewIntent(event, mode) }, { openFilePreview, pushNotice, t, isCurrent, getConversationSummary: store?.getConversationSummary }, controller.signal)
-    } finally {
-      if (request.current === controller) {
-        request.current = null
-        setPending(false)
-      }
-      if (pendingWorkspaceLinks.get(openFilePreview) === controller) pendingWorkspaceLinks.delete(openFilePreview)
-    }
-  }
-
+  const { openFile, openingKey } = useWorkspaceFileOpener()
+  const pending = openingKey !== null
   return (
     <button type="button" className="attachment-chip" aria-busy={pending || undefined}
-      title={t('conv.attachment.clickToPreviewWorkspaceFile', { path: fileRef.path })} onClick={(event) => { void open(event.currentTarget, event) }}>
+      title={t('conv.attachment.clickToPreviewWorkspaceFile', { path: fileRef.path })} onClick={event => void openFile({ ...fileRef, ...previewIntent(event) })}>
       <HelmxIcon name={pending ? 'loader' : 'file-text'} size={11} className={pending ? 'spin-slow' : undefined} /><span>{children}</span>
     </button>
   )
@@ -596,7 +564,6 @@ function MarkdownAnchor({ localHref, onActivate, children, ...props }: Omit<Comp
 function HelmxTargetLink({ target, rawHref, inline, onLinkClickRef, children }: {
   target: NonArtifactNavTarget; rawHref: string; inline: boolean; onLinkClickRef: RefObject<MarkdownViewProps['onLinkClick']>; children: ReactNode
 }): ReactNode {
-  const { openTarget, setActiveModal } = useStoreActions()
   const conversation = useConversationReference()
   const groupedUi = useOptionalGroupedUi()
   const plugins = useOptionalPlugins()
@@ -621,13 +588,7 @@ function HelmxTargetLink({ target, rawHref, inline, onLinkClickRef, children }: 
   }
   const linkClass = inline ? 'helmx-prose-link helmx-target-link' : 'attachment-chip helmx-target-link'
   const dispatchOpen = (event: MouseEvent<HTMLElement>) => {
-    const direct = event.metaKey || event.ctrlKey
-    if (!direct && conversation.inspect(rawHref, event.currentTarget)) return
-    conversation.dismiss?.()
-    if (event.currentTarget.closest('.preview-key-scope, .preview-modal')) {
-      setActiveModal(null)
-    }
-    openTarget(rawHref, direct ? { tabMode: 'pinned', history: 'push' } : { split: true })
+    conversation.open(rawHref, event.currentTarget, event.metaKey || event.ctrlKey)
   }
   const title = t('conv.attachment.clickToOpenTarget', { target: rawHref })
   const hashHref = formatNavigationTargetHash(target)
@@ -677,7 +638,8 @@ export const MarkdownView = memo(function MarkdownView({
   text, conversationId, streaming, interrupted, breaks, workspaceBaseDir, className, answerBlock, sourcePositions, blockAccessory, isInlineNavigationLink, onLinkClick, resolveImage, frontmatterTitle, frontmatterVariant,
 }: MarkdownViewProps & { answerBlock?: string }): ReactNode {
   const mode = useContext(PreviewModeContext)
-  const { openArtifactPreview, openFilePreview, pushNotice: globalNotice } = useStoreActions()
+  const { openArtifactPreview, pushNotice: globalNotice } = useStoreActions()
+  const store = useHelmxExternalStore()
   const pushNotice = useContext(MarkdownNoticeContext) ?? globalNotice
   const summary = useConversationSummary(conversationId)
   const treeWorkspaces = useConversationTreeWorkspaces(conversationId)
@@ -748,7 +710,7 @@ export const MarkdownView = memo(function MarkdownView({
           const link = <HelmxTargetLink target={desc.target} rawHref={desc.rawHref} inline={inline} onLinkClickRef={onLinkClickRef}>{children}</HelmxTargetLink>
           return renderLink(link, inline)
         }
-        if (desc.kind === 'workspaceFile') return renderLink(<WorkspaceMarkdownLink fileRef={desc.fileRef}>{children}</WorkspaceMarkdownLink>)
+        if (desc.kind === 'workspaceFile') return renderLink(<WorkspaceMarkdownLink key={JSON.stringify(desc.fileRef)} fileRef={desc.fileRef}>{children}</WorkspaceMarkdownLink>)
         if (desc.kind === 'disallowed') return <span className="msg-md-disallowed-file">{children}</span>
         if (desc.kind === 'empty') return <span>{children}</span>
 
@@ -773,7 +735,7 @@ export const MarkdownView = memo(function MarkdownView({
               rel={isHashOnly || isLocal ? undefined : 'noreferrer noopener'}
               onActivate={(event) => {
                 if (event.defaultPrevented) return
-                pendingWorkspaceLinks.get(openFilePreview)?.abort()
+                store?.previews.verifying?.abort()
                 const task = onLinkClickRef.current?.(safeHref, event)
                 if (event.defaultPrevented) return task
                 if (isLocal) {
@@ -824,7 +786,7 @@ export const MarkdownView = memo(function MarkdownView({
         return <LightboxableImage src={safeSrc} alt={alt} title={title} label={alt || title || t('conv.workbench.formatImage')} openExternalUrl={safeSrc} />
       },
     }
-  }, [conversationId, conversationCwd, workspaceBaseDir, treeWorkspaces, mode, openArtifactPreview, openFilePreview, pushNotice, t, hasResolveImage, hasBlockAccessory, sourcePositions, isInlineNavigationLink, paragraph])
+  }, [conversationId, conversationCwd, workspaceBaseDir, treeWorkspaces, mode, openArtifactPreview, store, pushNotice, t, hasResolveImage, hasBlockAccessory, sourcePositions, isInlineNavigationLink, paragraph])
 
   const stream = useRef<{ text: string; blocks: StreamingBlock[] } | null>(null)
   const previous = stream.current
