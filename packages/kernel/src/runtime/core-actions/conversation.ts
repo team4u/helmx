@@ -51,6 +51,8 @@ export type ConversationCommandsDeps = {
   readonly queryConversationTrees: (input: ConversationTreeQuery) => Promise<ConversationTreeQueryResult>
 }
 
+const SCOPED_UPDATE_FIELDS = ['tags', 'pinned', 'unread', 'clearError', 'model', 'thinkingLevel']
+
 type MutationInput = { conversationId: number; expectedStateSeq?: number; expectedScope?: string | string[] }
 type MutationAccess = ConversationMutationAccess & { assertScope?: () => number }
 type SelfMutationAction = 'continue' | 'abort' | 'reset' | 'delete'
@@ -154,8 +156,8 @@ export function createConversationCommands(
     'conversations.create': (input, caller) => conversations.createConversation(normalizeConversationInit(input), caller.agentOrigin ? 'agent' : 'human'),
 
     'conversations.update': mutate(fromValidated(normalizeConversationPatch), (id, patch, access) => {
-      if (access.assertScope && Object.keys(patch).some(key => !['tags', 'pinned', 'unread', 'clearError'].includes(key))) {
-        throw new HelmxError('validation_error', 'expectedScope supports tags, pinned, unread and clearError updates', 400)
+      if (access.assertScope && Object.keys(patch).some(key => !SCOPED_UPDATE_FIELDS.includes(key))) {
+        throw new HelmxError('validation_error', `expectedScope only supports updates to ${SCOPED_UPDATE_FIELDS.join(', ')}`, 400)
       }
       return conversations.updateConversation(id, patch, commitOptions(access, access.assertScope))
     }),

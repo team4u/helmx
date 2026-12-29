@@ -210,8 +210,9 @@ export class HubClient {
     return this.fetchRaw('GET', path, { headers: this.authHeaders(), signal: this.signalFor(undefined, signal) })
   }
 
-  async uploadArtifact(conversationId: number, fileName: string, bytes: Uint8Array, mimeType?: string): Promise<ArtifactMetadata> {
-    const path = `/api/conversations/${conversationId}/artifacts`
+  async uploadArtifact(conversationId: number, fileName: string, bytes: Uint8Array, mimeType?: string, expectedScope?: string): Promise<ArtifactMetadata> {
+    const query = expectedScope === undefined ? '' : `?expectedScope=${encodeURIComponent(expectedScope)}`
+    const path = `/api/conversations/${conversationId}/artifacts${query}`
     const response = await this.fetchRaw('POST', path, {
       headers: this.authHeaders({
         'content-type': 'application/octet-stream',

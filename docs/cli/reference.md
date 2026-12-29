@@ -90,7 +90,7 @@
 | `helmx conversations file [id] <path>` | `--current`、`--output <path>`、`--expected-resolved-path <absolute-path>`。指定预期路径时，节点上的实际绝对路径必须与其一致，否则在打开前返回 `409 file_changed`。读取会话绑定工作区文件（二进制文件未带 `--output` 会拒绝输出提示传 `--output`） |
 | `helmx conversations file-watch [id] <path>` | `--current`。订阅会话文件变化，按行输出 `ready`、`change`、`overflow` 或 `error`。建立订阅或收到变化后用 `conversations file` 重读当前文件，Ctrl+C 结束订阅。 |
 | `helmx conversations create` | `--request-id <uuid>`、`--title <t>`、`--profile-id <id>`、`--node <nodeId>`、`--cwd <dir>`、`--model <provider/model>`、`--tags <csv\|json>`、`--parent-conversation-id <id>`、`--owned-by <human\|helmx>` |
-| `helmx conversations update [id]` | `--current`、`--title <t>`、`--model <m\|null>`、`--thinking <level\|null>`、`--profile-id <id>`、`--node <nodeId>`、`--cwd <dir>`、`--tags <csv\|json>`、`--pinned[=bool]`、`--unread[=bool]`、`--clear-error[=bool]`（至少需提供一项更新字段；`--clear-error` 确认已知晓该会话最近一次回合失败，侧栏状态灯与待关注摘要不再报错，下次失败重新出现，`=false` 恢复报错） |
+| `helmx conversations update [id]` | `--current`、`--expected-scope <scope>`、`--title <t>`、`--model <m\|null>`、`--thinking <level\|null>`、`--profile-id <id>`、`--node <nodeId>`、`--cwd <dir>`、`--tags <csv\|json>`、`--pinned[=bool]`、`--unread[=bool]`、`--clear-error[=bool]`（至少需提供一项更新字段；`--clear-error` 确认已知晓该会话最近一次回合失败，侧栏状态灯与待关注摘要不再报错，下次失败重新出现，`=false` 恢复报错） |
 | `helmx conversations runtime-model [id]` | `--current`、`--model <provider/model\|tier/<id>\|null>`、`--thinking <level>`、`--reset-on-run-end`。设置临时模型覆写，`--model null` 恢复持久配置。存在待回答问题时，设置覆写会返回 `409 ask_pending` |
 | `helmx conversations delete [id...]` | `--current`、`--expected-archived=true\|false`、`--json`。`true` 只删除已归档目标，`false` 只删除未归档目标，省略时两种状态均可删除。删除会级联清理衍生子会话。插件托管保护和受管进程自删拦截（CLI `self_delete_forbidden`、服务端 `409 self_mutation_forbidden`）仍生效。 |
 | `helmx conversations reset [id]` | `--current`、`--handoff <text>`（保留可选交接文本开启全新上下文；受管进程内对自身调用报 `409 self_mutation_forbidden`） |
@@ -116,7 +116,9 @@
 
 `POST /api/conversations/bulk-delete` 和 `core:conversations.bulk_delete` 每次接受 1 至 1000 个 ID。例如 `{"ids":[12,15],"expectedArchived":true}` 会在各目标的变更锁内检查 `helmx:archived` 标签。已恢复的目标及其子树保留，冲突记入 `failures`（`archive_state_conflict`），其他目标继续处理。条件只检查直接删除的目标，级联清理不检查子会话的标签。`--expected-subtrees <json>` 可以为每个直接目标传入 `{ "id": 12, "revision": "…" }`，其中 `revision` 取自 `conversations query` 的 `subtreeRevision`。子会话集合变化时，该目标返回 `conversation_subtree_changed`。
 
-`--expected-scope <scope>` 使用 `conversations query` 的 `scope` 复核每个删除目标的最新根会话归属。`conversations update` 修改标签、置顶、已读或错误状态时也支持此选项。传入包含两个范围的 JSON 数组可同时复核两个范围。归属不匹配时返回 `conversation_scope_changed`。
+`--expected-scope <scope>` 使用 `conversations query` 的范围复核根会话归属。独立会话传 `independent`，分组会话传 `groups:<plugin>/<doc>/<group>`。删除时逐个复核目标。`conversations update` 仅在修改标签、置顶、已读、错误状态、模型或思考等级时支持此选项，也可传入含两个范围的 JSON 数组，要求两者同时匹配。归属不匹配时返回 `409 conversation_scope_changed`。
+
+例如，`helmx conversations update 42 --model tier/deep --thinking high --expected-scope independent` 只在根会话仍独立时设置模型和思考等级。使用 `--model null` 或 `--thinking null` 可按同一条件清除对应覆写。
 
 CLI 去重后按上限顺序分批，每批独立执行。存在单项失败时仍汇总 `deleted` 和 `failures`，退出码为 1。请求中断后停止发送，`--json` 的标准错误输出在 `error.details` 中保留已确认的结果，并列出结果未知的 `unknownIds` 和尚未发送的 `skippedIds`。重试前请先核实状态。
 
@@ -199,7 +201,7 @@ CLI 去重后按上限顺序分批，每批独立执行。存在单项失败时�
 | 命令 | 说明与参数 |
 | --- | --- |
 | `helmx artifacts list [id]` | `--current`。列出指定会话下的产物元数据 |
-| `helmx artifacts put <filePath> [id]` | `--current`、`--name <name>`、`--mime-type <mime>`。将本地文件上传为会话产物（基于 CLI 当前工作目录解析 `<filePath>`） |
+| `helmx artifacts put <filePath> [id]` | `--current`、`--name <name>`、`--mime-type <mime>`、`--expected-scope <scope>`。相对路径按 CLI 当前工作目录解析。可指定一个范围 `independent` 或 `groups:<plugin>/<doc>/<group>`。写入前或登记前归属不匹配时，服务端返回 `409 conversation_scope_changed` 并清理本次上传的文件。 |
 | `helmx artifacts get <id>` | `--output <path>`。下载产物文本内容，或写入本地文件（二进制产物必须传 `--output`） |
 | `helmx skills list` | 无作用域标志时读取 Hub 全局技能目录；传 `--current`（读取当前会话 `nodeId` 与绑定 `cwd`）或 `--node <nodeId> [--cwd <dir>]` 查看目标节点及项目 `.helmx/skills`、`.agents/skills`，Git 工作区内包含父目录技能。同名时依次选择托管、项目、执行节点和 Hub 全局技能（`--current` 与 `--node`/`--cwd` 互斥，`--cwd` 须配 `--node`）；两种模式均支持 `--q <keywords>` 关键词过滤（大小写不敏感、分词 AND，匹配 `id`、名称、描述、来源与托管插件） |
 | `helmx skills read <id>` | `--path <rel>`（读取技能包内指定相对文件，默认 `SKILL.md`）、`--current`、`--node <nodeId>`、`--cwd <dir>` |
