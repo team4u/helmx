@@ -1,14 +1,16 @@
 /** Unit tests for prune-dist, test-concurrency, shared-cas, and worktree-concurrency. */
+import { deferred, withTimeout } from '@helmx/test-kit'
 import { useTempDir } from '@helmx/test-kit/node'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
+import { availableParallelism } from 'node:os'
 import path from 'node:path'
 import { test } from 'vitest'
 import { pruneDist, resolveTsBuildInfoFile, runCleanDistCli } from '../../../../scripts/lib/prune-dist.mjs'
 import { explicitTestConcurrency, resolveTestConcurrency, withDefaultTestConcurrency } from '../../../../scripts/lib/test-concurrency.mjs'
 import { readCasJson, resolveGitCommonDir, resolveSharedCasRoot, restoreDirectoryFromCas, restoreFileFromCas, saveDirectoryToCas, saveFileToCas, writeCasJson } from '../../../../scripts/lib/shared-cas.mjs'
-import { acquireWorktreeRunnerBudget, scaleBudgetForActivePeers } from '../../../../scripts/lib/worktree-concurrency.mjs'
-import { writeRel, writeTree } from './helpers.js'
+import { acquireTestBudget, withWorkBudget } from '../../../../scripts/lib/worktree-concurrency.mjs'
+import { runChildAsync, writeRel, writeTree } from './helpers.js'
 
 const TSCONFIG_BUILDINFO = JSON.stringify({ compilerOptions: { outDir: 'dist', tsBuildInfoFile: './cache/pkg.tsbuildinfo' } })
 
@@ -131,24 +133,101 @@ test('shared-cas: resolves git common dir across linked worktrees, isolates rest
   assert.deepEqual(readCasJson({ casRoot, namespace: 'json-ns', key: 'j3' }), { a: 3 })
 })
 
-test('worktree-concurrency: scales budget across live sibling runners, prunes dead PIDs, and avoids nested deadlock', (t) => {
-  for (const [base, peers, min, expected] of [[8, 1, undefined, 8], [8, 2, undefined, 4], [8, 4, undefined, 2], [8, 10, 2, 2]] as const) {
-    assert.equal(scaleBudgetForActivePeers(base, peers, min), expected)
-  }
-  const root = useTempDir(t, 'helmx-wt-conc-')
-  const cacheRoot = path.join(root, 'cache')
-  const alive = new Set([1001, 2002, 3003, 4004])
-  writeRel(cacheRoot, 'active-runners/test-suites-9999.json', JSON.stringify({ pid: 9999, ppid: 1, kind: 'test-suites' }))
-  const acquire = (overrides: Record<string, unknown>) =>
-    acquireWorktreeRunnerBudget({ repoRoot: root, kind: 'test-suites', baseBudget: 8, cacheRoot, ppid: 1, isAlive: (p: number) => alive.has(p), ...overrides } as Parameters<typeof acquireWorktreeRunnerBudget>[0])
+const capacity = resolveTestConcurrency(undefined, availableParallelism())
 
-  const lease1 = acquire({ pid: 1001 })
-  assert.deepEqual([lease1.activePeers, lease1.budget, lease1.nested], [1, 8, false])
-  const lease2 = acquire({ pid: 2002 })
-  assert.deepEqual([lease2.activePeers, lease2.budget, lease2.nested], [2, 4, false])
-  const nested = acquire({ pid: 3003, ppid: 1001, minBudget: 2 })
-  assert.deepEqual([nested.activePeers, nested.budget, nested.nested], [2, 2, true])
-  const explicit = acquire({ pid: 4004, baseBudget: 6, explicitOverride: true })
-  assert.equal(explicit.budget, 6)
-  for (const lease of [nested, explicit, lease2, lease1]) lease.release()
+test('worktree-concurrency: a late checkout only takes capacity returned by a running checkout', async (t) => {
+  const main = useTempDir(t, 'helmx-budget-')
+  const linked = path.join(main, 'linked')
+  const gitDir = path.join(main, '.git', 'worktrees', 'linked')
+  writeRel(gitDir, 'commondir', '../..\n')
+  writeRel(linked, '.git', `gitdir: ${gitDir}\n`)
+  const started = deferred()
+  const finish = deferred()
+  const first = withWorkBudget({ repoRoot: main, env: {}, weight: capacity }, async () => {
+    started.resolve()
+    await finish.promise
+  })
+  await started.promise
+  const options = { repoRoot: linked, env: {} }
+  const abort = new AbortController()
+  const waiting = withWorkBudget({ ...options, signal: abort.signal }, () => assert.fail('over budget'))
+  const rejected = assert.rejects(waiting, { name: 'AbortError' })
+  const late = withWorkBudget(options, () => 'resumed')
+  try {
+    await new Promise<void>(resolve => setImmediate(resolve))
+    abort.abort()
+    await rejected
+  } finally {
+    finish.resolve()
+  }
+  await first
+  assert.equal(await withTimeout(late, 3000, 'token was not returned'), 'resumed')
+})
+
+test('worktree-concurrency: file workers can use a returned build token before the whole batch finishes', async (t) => {
+  const repoRoot = useTempDir(t, 'helmx-files-')
+  mkdirSync(path.join(repoRoot, '.git'))
+  const slots = Array.from({ length: capacity }, () => ({ started: deferred(), finish: deferred() }))
+  const builds = slots.map(({ started, finish }) => withWorkBudget({ repoRoot, env: {} }, () => {
+    started.resolve()
+    return finish.promise
+  }))
+  try {
+    await withTimeout(Promise.all(slots.map(slot => slot.started.promise)), 3000, 'single batch underutilized')
+    let admitted = false
+    const file = acquireTestBudget(repoRoot, {}).then(release => {
+      admitted = true
+      return release
+    })
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.equal(admitted, false)
+    slots[0]!.finish.resolve()
+    const release = await withTimeout(file, 3000, 'idle worker retained a token')
+    release()
+  } finally {
+    for (const slot of slots) slot.finish.resolve()
+    await Promise.all(builds)
+  }
+})
+
+test('worktree-concurrency: weighted waits hold no tokens, nested work reuses its grant, errors release it', async (t) => {
+  const repoRoot = useTempDir(t, 'helmx-weight-')
+  mkdirSync(path.join(repoRoot, '.git'))
+  const options = { repoRoot, env: {}, signal: AbortSignal.timeout(5000) }
+  const full = { ...options, weight: capacity + 1 }
+  await assert.rejects(withWorkBudget({ ...options, weight: 0 }, () => 0), /positive integer/)
+  await assert.rejects(withWorkBudget(full, () => withWorkBudget(full, () => { throw new Error('nested failure') })), /nested failure/)
+  const finish = deferred()
+  const started = deferred()
+  const first = withWorkBudget({ ...options, weight: Math.max(1, capacity - 1) }, async () => {
+    started.resolve()
+    await finish.promise
+  })
+  await started.promise
+  const order: string[] = []
+  const heavy = withWorkBudget(full, () => order.push('heavy'))
+  try {
+    if (capacity > 1) await withWorkBudget(options, () => order.push('light'))
+  } finally {
+    finish.resolve()
+  }
+  await Promise.all([first, heavy])
+  assert.deepEqual(order, capacity > 1 ? ['light', 'heavy'] : ['heavy'])
+})
+
+test('worktree-concurrency: nested child processes progress and an exited owner is reclaimable', async (t) => {
+  const repoRoot = useTempDir(t, 'helmx-nested-')
+  mkdirSync(path.join(repoRoot, '.git'))
+  const options = { repoRoot, env: {}, weight: capacity }
+  const module = new URL('../../../../scripts/lib/worktree-concurrency.mjs', import.meta.url)
+  const run = (code: string) => runChildAsync(process.execPath, ['--input-type=module', '-e', `
+    import { withWorkBudget } from ${JSON.stringify(module.href)}
+    await withWorkBudget(${JSON.stringify(options)}, () => { ${code} })
+  `], { cwd: repoRoot, timeoutMs: 5000 })
+  const nested = await withWorkBudget(options, () => run(`console.log('nested')`))
+  assert.equal(nested.status, 0, nested.stderr)
+  assert.equal(nested.stdout.trim(), 'nested')
+  const crash = await run('process.exit(27)')
+  assert.equal(crash.status, 27, crash.stderr)
+  assert.equal(await withWorkBudget({ ...options, signal: AbortSignal.timeout(3000) }, () => 42), 42)
 })

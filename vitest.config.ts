@@ -9,7 +9,11 @@ import { resolveTestConcurrency } from './scripts/lib/test-concurrency.mjs'
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url))
 
-const maxWorkers = resolveTestConcurrency(process.env.TEST_CONCURRENCY, os.availableParallelism())
+// Only nested CLIs inherit Vitest's worker ID before the pools start.
+const nested = Boolean(process.env.VITEST_WORKER_ID)
+const maxWorkers = resolveTestConcurrency(process.env.TEST_CONCURRENCY, nested ? 1 : os.availableParallelism())
+const ci = process.env.CI === 'true' || process.env.CI === '1'
+const environment = nested || ci ? 'node' : './scripts/run-tests.mjs'
 const forceIsolate = process.env.VITEST_FORCE_ISOLATE === '1'
 // DOM files spend much of their time waiting on timer flushes, so they share worker threads
 // alongside the Node fork pool instead of running after it. One worker or forced process
@@ -74,11 +78,12 @@ class SlowFirstSequencer extends BaseSequencer {
 }
 
 const sharedProjectTestConfig = {
+  environment,
   testTimeout: 60_000,
   hookTimeout: 60_000,
   setupFiles: [path.join(rootDir, 'scripts/vitest-setup.mjs')],
   pool: 'forks' as const,
-  server: { deps: { external: [/vitest-native\.mjs$/, /[/\\]packages[/\\][^/\\]+[/\\](?:src|test|dist)[/\\]/] } },
+  server: { deps: { external: [/(?:vitest-native|run-tests)\.mjs$/, /[/\\]packages[/\\][^/\\]+[/\\](?:src|test|dist)[/\\]/] } },
 }
 
 export default defineConfig({
@@ -115,7 +120,6 @@ export default defineConfig({
         test: {
           ...sharedProjectTestConfig,
           name: `isolated:${path.basename(file, '.test.ts')}`,
-          environment: 'node',
           include: [file],
           isolate: true,
           poolOptions: {
@@ -134,7 +138,6 @@ export default defineConfig({
           ],
           name: 'dom',
           pool: domPool,
-          environment: 'node',
           include: DOM_GLOBS,
           exclude: ['**/node_modules/**', '**/dist/**', ...ISOLATED_FILES, ...NODE_ONLY_FRONTEND_FILES],
           isolate: forceIsolate,
@@ -144,7 +147,6 @@ export default defineConfig({
         test: {
           ...sharedProjectTestConfig,
           name: 'node',
-          environment: 'node',
           include: ['packages/!(ui|web|plugin-client)/test/**/*.test.{ts,tsx}', ...NODE_ONLY_FRONTEND_FILES, '.helmx/test-scratch/**/*.test.{ts,tsx}'],
           exclude: ['**/node_modules/**', '**/dist/**', ...ISOLATED_FILES, 'packages/plugins/test/**/*.test.tsx', ...DOM_PLUGINS_TS_FILES],
           isolate: forceIsolate,

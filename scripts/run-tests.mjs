@@ -4,10 +4,8 @@
  * Usage: node scripts/run-tests.mjs [--force-process-isolation] [--kill-grace-ms=<ms>] <files-or-vitest-flags...>
  */
 import { spawn } from 'node:child_process';
-import { availableParallelism } from 'node:os';
 import path from 'node:path';
-import { resolveTestConcurrency } from './lib/test-concurrency.mjs';
-import { acquireWorktreeRunnerBudget } from './lib/worktree-concurrency.mjs';
+import { acquireTestBudget } from './lib/worktree-concurrency.mjs';
 import { generateUiHig } from './generate-ui-hig.mjs';
 import { createParentDeathWatchdog, DEFAULT_KILL_GRACE_MS, superviseChild } from './lib/process-supervisor.mjs';
 import {
@@ -23,20 +21,32 @@ const LAST_RESORT_MS = 15_000;
 const repoRoot = path.resolve(import.meta.dirname, '..');
 const log = createDiagLogger('run-tests');
 
-/** Register once per CLI, including when an isolated pool shares the same suite. */
-export function configureTestConcurrency() {
-  const raw = process.env.TEST_CONCURRENCY;
-  const baseBudget = resolveTestConcurrency(raw, availableParallelism());
-  const lease = acquireWorktreeRunnerBudget({
-    repoRoot, kind: 'test-suites', baseBudget, explicitOverride: !!raw,
-  });
-  process.once('exit', lease.release);
-  if (lease.budget !== baseBudget) {
-    process.env.TEST_CONCURRENCY = String(lease.budget);
-    log(`active test runners: ${lease.activePeers}, worker budget reduced from ${baseBudget} to ${lease.budget}`);
-  }
-  return lease.budget;
-}
+// Vitest wraps collection and execution in the environment's setup/teardown
+// even on failures. Warm workers give back their token between files.
+/** @type {import('vitest/environments').Environment} */
+export default {
+  name: 'node',
+  transformMode: 'ssr',
+  async setup(global, options) {
+    const { builtinEnvironments } = await import('vitest/environments');
+    const release = await acquireTestBudget(repoRoot);
+    try {
+      const node = await builtinEnvironments.node.setup(global, options);
+      return {
+        async teardown(target) {
+          try {
+            await node.teardown(target);
+          } finally {
+            release();
+          }
+        },
+      };
+    } catch (err) {
+      release();
+      throw err;
+    }
+  },
+};
 
 /**
  * Run Vitest under unified suite timeout, signal forwarding, parent-death watchdog, and process-tree drain.
@@ -129,7 +139,6 @@ if (import.meta.main) {
     log('usage: node scripts/run-tests.mjs <test-file-or-vitest-arg...>');
     process.exit(2);
   }
-  configureTestConcurrency();
   const code = await runVitestSupervised({ argv: passthrough, forceIsolate, useDist, killGraceMs, prefix: 'run-tests' });
   process.exit(code);
 }

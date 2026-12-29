@@ -1,29 +1,6 @@
-export declare function scaleBudgetForActivePeers(
-  baseBudget: number,
-  activePeers: number,
-  minBudget?: number,
-): number;
+export declare function withWorkBudget<T>(
+  options: { repoRoot: string, env?: NodeJS.ProcessEnv, signal?: AbortSignal, weight?: number },
+  run: () => T | Promise<T>,
+): Promise<T>
 
-export interface AcquireWorktreeRunnerBudgetOptions {
-  repoRoot: string;
-  kind: 'test-suites' | 'typecheck';
-  baseBudget: number;
-  minBudget?: number;
-  explicitOverride?: boolean;
-  env?: NodeJS.ProcessEnv;
-  cacheRoot?: string | null;
-  pid?: number;
-  ppid?: number;
-  isAlive?: (pid: number) => boolean;
-}
-
-export interface WorktreeRunnerBudgetLease {
-  budget: number;
-  activePeers: number;
-  nested: boolean;
-  release: () => void;
-}
-
-export declare function acquireWorktreeRunnerBudget(
-  opts: AcquireWorktreeRunnerBudgetOptions,
-): WorktreeRunnerBudgetLease;
+export declare function acquireTestBudget(repoRoot: string, env?: NodeJS.ProcessEnv): Promise<() => void>
