@@ -3,7 +3,7 @@
  * `CancellationTracker` (64-round subtree convergence), `RunCoordinatorCore` (ActiveRun registry,
  * settlement pipeline, shutdown drain), and `WorkflowService`.
  */
-import { deferredTask, hold, PendingTasks } from '../../task-lifetime.js'
+import { deferredTask, hold, PendingTasks, trackLatest } from '../../task-lifetime.js'
 import {
   HelmxError,
   errorMessageOf,
