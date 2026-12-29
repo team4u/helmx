@@ -81,6 +81,9 @@ export const IMPORT_ASSET_OUTPUT_SCHEMA = s.extend(ASSET_BASE_SCHEMA, {
 })
 
 export const DOWNLOAD_ASSET_INPUT_SCHEMA = s.object({
+  offset: s.optional(s.integer({ minimum: 0, maximum: NOTES_MAX_ASSET_BYTES - 1, description: 'Byte offset of the requested part, starting at zero' })),
+  limit: s.optional(s.integer({ minimum: 1, maximum: NOTES_MAX_ASSET_BYTES, description: 'Maximum bytes in this part. Use 10485760 for large attachments.' })),
+  expectedSha256: s.optional(s.string({ pattern: '^[a-f0-9]{64}$', description: 'Require the same file as a previous part' })),
   vault: s.optional(VAULT_ID_PARAM_SCHEMA),
   path: s.string({ minLength: 1, description: 'Vault-relative attachment path (under assets/ in the default Vault)' }),
   conversationId: s.optional(s.integer({ minimum: 1, description: 'Destination conversation for the artifact (defaults to the current conversation)' })),
@@ -88,6 +91,7 @@ export const DOWNLOAD_ASSET_INPUT_SCHEMA = s.object({
 export const DOWNLOAD_ASSET_OUTPUT_SCHEMA = s.object({
   vault: s.string(), nodeId: s.string(), path: s.string(), conversationId: s.integer(),
   artifactId: s.string(), name: s.string(), mimeType: s.string(), size: s.integer(),
+  offset: s.integer(), totalSize: s.integer(), sha256: s.string(),
   target: s.string({ description: 'Artifact link target for chat' }),
 })
 
@@ -245,8 +249,8 @@ export async function openVaultAssetStreamWithFs(
   return { relPath, streamRes }
 }
 
-export async function readAssetForArtifact(fs: ScopedNodeFs, rawPath: string, options: { allowAnyVaultFolder: boolean; signal?: AbortSignal }) {
-  const { relPath, streamRes } = await openVaultAssetStreamWithFs(fs, rawPath, options)
+export async function readAssetForArtifact(fs: ScopedNodeFs, input: Infer<typeof DOWNLOAD_ASSET_INPUT_SCHEMA>, options: { allowAnyVaultFolder: boolean; signal?: AbortSignal }) {
+  const { relPath, streamRes } = await openVaultAssetStreamWithFs(fs, input.path, options)
   const reader = streamRes.stream.getReader()
   try {
     const bytes = await readBoundedBytes(reader, NOTES_MAX_ASSET_BYTES)
@@ -254,7 +258,18 @@ export async function readAssetForArtifact(fs: ScopedNodeFs, rawPath: string, op
     options.signal?.throwIfAborted()
     if (bytes.byteLength !== streamRes.size) throw new HelmxError('notes_asset_changed', 'Attachment size changed during download', 409)
     const mimeType = streamRes.inlineSafe && isInlineSafeMime(streamRes.mimeType) ? streamRes.mimeType : 'application/octet-stream'
-    return { relPath, file: { name: path.posix.basename(relPath), mimeType, bytes } }
+    const sha256 = sha256HexBytes(bytes)
+    if (input.expectedSha256 !== undefined && input.expectedSha256 !== sha256) {
+      throw new HelmxError('notes_asset_changed', 'Attachment changed between downloads', 409)
+    }
+    const offset = input.offset ?? 0
+    const totalSize = bytes.byteLength
+    if (offset > 0 && offset >= totalSize) throw new HelmxError('validation_error', 'Offset outside attachment', 400)
+    const part = bytes.subarray(offset, offset + (input.limit ?? totalSize))
+    const name = path.posix.basename(relPath)
+    const file = part.byteLength === totalSize ? { name, mimeType, bytes }
+      : { name: `${name}.${offset}.part`, mimeType: 'application/octet-stream', bytes: part }
+    return { relPath, file, offset, totalSize, sha256 }
   } finally {
     reader.releaseLock()
     await streamRes.close()

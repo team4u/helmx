@@ -841,13 +841,13 @@ export function createNotesPlugin(): PluginDefinition {
 
       registerVaultAction({
         id: 'download_asset', idempotent: false,
-        description: 'Save a Vault attachment as a conversation artifact (up to 15 MiB) and return its link without inline bytes',
+        description: 'Download a Vault attachment to a conversation artifact. For files over 15 MiB request parts using offset, limit and the first result’s sha256 as expectedSha256.',
         cli: cli('download-asset', 'Download a Vault attachment to a conversation artifact', 'path'),
         async handler(input, target, context) {
           const conversationId = resolveConversationTarget(input.conversationId, context)
-          const { relPath, file } = await A.readAssetForArtifact(target.fs, input.path, { allowAnyVaultFolder: !target.isDefault, signal: context.signal })
+          const { relPath, file, ...range } = await A.readAssetForArtifact(target.fs, input, { allowAnyVaultFolder: !target.isDefault, signal: context.signal })
           const { id, name, mimeType, size } = await ctx.host.createArtifact(conversationId, file)
-          return { vault: target.id, nodeId: target.nodeId, path: relPath, conversationId, artifactId: id, name, mimeType, size, target: `artifact:${id}` }
+          return { vault: target.id, nodeId: target.nodeId, path: relPath, conversationId, artifactId: id, name, mimeType, size, ...range, target: `artifact:${id}` }
         },
       })
 

@@ -285,13 +285,23 @@ test('public actions, Vault CRUD/CAS/redaction/symlinks, config fallback, and HT
   assert.deepEqual(download, {
     vault: 'default', nodeId: 'local', path: uploaded.path, conversationId: recipient.id,
     artifactId: download.artifactId, name: uploaded.name, mimeType: 'image/png', size: PNG_1X1_BYTES.length, target: `artifact:${download.artifactId}`,
+    offset: 0, totalSize: PNG_1X1_BYTES.length, sha256: download.sha256,
   })
   const copy = await h.kernel.conversations.readAuthorizedArtifact(recipient.id, download.artifactId)
   assert.deepEqual([...copy.bytes], [...PNG_1X1_BYTES])
   assert.equal((await h.invoke('download_asset', { path: svgMeta.path, ...context })).mimeType, 'application/octet-stream')
   await assert.rejects(h.invoke('download_asset', { path: uploaded.path }), { code: 'validation_error' })
-  await h.seedFiles({ 'assets/large.bin': new Uint8Array(15 * 1024 * 1024 + 1) })
-  await assert.rejects(h.invoke('download_asset', { path: 'assets/large.bin' }, context), { code: 'artifact_too_large', status: 413 })
+  const limit = 10 * 1024 * 1024
+  const large = new Uint8Array(2 * limit).fill(42, limit)
+  const asset = { path: 'assets/large.bin', limit }
+  await h.seedFiles({ [asset.path]: large })
+  const first = await h.invoke('download_asset', asset, context, { surface: 'run_action' })
+  const rest = { ...asset, offset: first.size, expectedSha256: first.sha256 }
+  const second = await h.invoke('download_asset', rest, context, { surface: 'run_action' })
+  assert.deepEqual([first.totalSize, first.size, second.offset, second.size], [large.length, limit, limit, limit])
+  assert.ok(Buffer.concat(await Promise.all([first, second].map(p => h.kernel.artifacts.readBuffer(p.artifactId)))).equals(large))
+  await h.seedFiles({ [asset.path]: PNG_1X1_BYTES })
+  await assert.rejects(h.invoke('download_asset', rest, context), { code: 'notes_asset_changed', status: 409 })
   await symlink(path.join(outsideDir, 'diagram-copy.png'), path.join(h.vaultDir, 'assets/escape.png'))
   await assert.rejects(h.invoke('download_asset', { path: 'assets/escape.png' }, context), { code: 'notes_path_escape' })
   for (const invalid of ['topics/file.png', 'assets/.hidden', 'assets/foo.md', 'assets/../file']) {
