@@ -1071,7 +1071,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     assert.deepEqual(store.getPrimaryTarget(), first.target)
     assert.deepEqual(tabKeys(store), ['c/1', first.key])
     updateStandbyDraft(first.id, { envCustomized: true, envNodeId: 'gpu', envCwd: '/picked' })
-    assert.deepEqual(contextualTopicTarget(store), agentT('assistant', { nodeId: 'gpu', cwd: '/picked' }))
+    assert.deepEqual(contextualTopicTarget(store), first.target)
     await startNewTopic(store)
     assert.deepEqual(store.getPrimaryTarget(), first.target)
     await startNewTopic(store, { source: convT(1) })

@@ -149,6 +149,22 @@ test('assistant standby uses the full editor, keeps a private draft across panel
   assert.equal(store.pendingHistoryMode, 'replace')
 })
 
+test('an embedded editor waits for the catalog to separate two model destinations', async () => {
+  const { store, root } = await mountProject()
+  const target = { kind: 'agent' as const, profileId: 'assistant', draftScope: draft.draftScope }
+  const models = [{ id: 'test/model', provider: 'test', modelId: 'model', available: true, thinkingLevels: ['off'] },
+    { id: 'test/alternate', provider: 'test', modelId: 'alternate', defaultCwd: '/other', available: true, thinkingLevels: ['off'] }]
+  act(() => {
+    store.patchCatalog({ models })
+    updateStandbyDraft(resolveTopicDraft(target, store)!.draftId, { text: 'AAA', model: 'test/alternate' })
+    updateStandbyDraft(resolveTopicDraft(target, store)!.draftId, { text: 'BBB' })
+    store.patchCatalog({ assetsLoaded: false })
+  })
+  await root.rerender(<HostStoreProviders value={store}><GroupComposerHost draftScope={draft.draftScope} isSplit={false} /></HostStoreProviders>)
+  act(() => store.patchCatalog({ assetsLoaded: true, models }))
+  assert.equal((await waitForComposerEditor(root.host)).value, 'BBB')
+})
+
 test('group host follows changed defaults only after the current draft is clear', async () => {
   const { store, root, key } = await mountProject()
   const setDefault = (profileId: string, cwd: string) => act(async () => store.updateLive(s => ({ ...s,

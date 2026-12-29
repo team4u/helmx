@@ -182,17 +182,19 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, draftId, isSpl
   const nodes = useNodes()
   const modelDefaultEnv = useMemo(() => resolveStandbyModelDefaultEnv(draftEffectiveModel, hostModels), [draftEffectiveModel, hostModels])
   const defaultEnv = useMemo(() => resolveStandbyDefaultEnv(draft, profile, modelDefaultEnv), [draft, profile, modelDefaultEnv])
-  // An embedded draft can switch profiles, models and directories after its source was verified.
-  const checkNode = !action?.inheritedEnvironment && !draft.conversationId && defaultEnv.nodeId !== 'local' &&
-    (purpose || nodes.some(node => node.id === defaultEnv.nodeId))
-  const offline = checkNode ? nodeIssue(nodes, defaultEnv.nodeId, (en, zh) => locale === 'zh-CN' ? zh : en) : undefined
   const workspace = JSON.stringify([defaultEnv.nodeId, defaultEnv.cwd])
   const hasWorkspaceReference = draft.references.some(ref => ref.provider === CORE_WORKSPACE_REF_PROVIDER)
   useEffect(() => {
     if (standbyReady && hasWorkspaceReference && !draft.referenceEnvironment) updateStandbyDraft(draftKey, { referenceEnvironment: workspace })
   }, [standbyReady, hasWorkspaceReference, draft.referenceEnvironment, draftKey, workspace])
-  const staleWorkspace = hasWorkspaceReference && draft.referenceEnvironment && draft.referenceEnvironment !== workspace
-  const envError = standbyEnvError(draft, t) ?? offline ?? (staleWorkspace ? t('composer.standby.workspaceChanged') : null)
+  const environmentError = (current: typeof draft, env: typeof defaultEnv) => {
+    const checkNode = !action?.inheritedEnvironment && !current.conversationId && env.nodeId !== 'local' &&
+      (purpose || nodes.some(node => node.id === env.nodeId))
+    const offline = checkNode ? nodeIssue(nodes, env.nodeId, (en, zh) => locale === 'zh-CN' ? zh : en) : undefined
+    const stale = current.referenceEnvironment && current.referenceEnvironment !== JSON.stringify([env.nodeId, env.cwd])
+    return standbyEnvError(current, t) ?? offline ?? (stale ? t('composer.standby.workspaceChanged') : null)
+  }
+  const envError = environmentError(draft, defaultEnv)
   const hasUsableModel = useMemo(
     () => hostModels === undefined || hostModels.models.some((m) => m.available && m.disabled !== true) || (hostModels.modelTiers ?? []).some((tier) => tier.available && tier.disabled !== true),
     [hostModels],
@@ -220,10 +222,15 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, draftId, isSpl
     if (becameConfigured && !draft.sending && draft.error !== null) updateStandbyDraft(draftKey, { error: null })
   }, [draftKey, hasConfiguredModel, draft.sending, draft.error])
 
-  const canAutoSend = () => !action && !getStandbyDraft(draftKey).pendingRequest && envError === null && hasUsableModel && !commands.commandPendingRef.current
+  const canAutoSend = () => {
+    const current = resolveStandbyDraft(getStandbyDraft(draftKey), target)
+    if (action || current.pendingRequest || !hasUsableModel || commands.commandPendingRef.current) return false
+    const env = resolveStandbyModelDefaultEnv(current.model ?? baselineModel, hostModels)
+    return environmentError(current, resolveStandbyDefaultEnv(current, profile, env)) === null
+  }
 
   const { submitDraft, historyId } = useStandbySend({
-    draftKey, target, modelDefaultEnv, modelPreflight, profile, isSplit, embedded, paneRef, purpose,
+    draftKey, target, modelPreflight, profile, isSplit, embedded, paneRef, purpose,
     commandPendingRef: commands.commandPendingRef, executeStandbyPluginCommand: commands.executeStandbyPluginCommand,
     slashPluginCommands, pushNotice, t,
   })

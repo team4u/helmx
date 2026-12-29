@@ -1,14 +1,14 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { Button, Callout, LoadingState, usePersistedState } from '@helmx/ui'
 import type { GroupComposerPurpose } from '@helmx/plugin-client'
 import { isPlainObject, type DraftScope } from '@helmx/protocol/browser'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isDraftId } from '../lib/target-path-model.js'
 import { draftGroup } from '../lib/conversation-directory.js'
-import { useGroupedUi, useHelmxExternalStore, usePluginDocsSubset, useProfilesSlice, useStoreActions } from '../lib/store-context.js'
+import { useGroupedUi, useHelmxExternalStore, useHelmxSelector, usePluginDocsSubset, useProfilesSlice, useStoreActions } from '../lib/store-context.js'
 import { defaultTopicProfile } from '../shell/contextual-new-topic.js'
 import {
-  canRestoreStandbyDraft, isStandbyDraftDirty, resolveTopicDraft, standbyDraftKey, topicById, useStandbyDraft,
+  canRestoreStandbyDraft, isStandbyDraftDirty, matchingTopic, resolveTopicDraft, standbyDraftKey, subscribeStandbyDrafts, topicById, useStandbyDraft,
 } from './agent-standby/standby-drafts.js'
 import { AgentStandbyPane } from './AgentStandbyPane.js'
 
@@ -23,12 +23,12 @@ export function GroupComposerHost({ draftScope, isSplit, purpose, onPendingDraft
   const { t } = useWebLocale()
   const { sidebarItems } = useGroupedUi()
   const store = useHelmxExternalStore()
-  const { profilesLoaded } = useProfilesSlice()
+  const { profilesLoaded, assetsLoaded } = useProfilesSlice()
   const { openTarget } = useStoreActions()
   const docs = usePluginDocsSubset(sidebarItems.flatMap(({ pluginId, spec }) => pluginId === draftScope.pluginId && spec.conversationGroups
     ? [`${pluginId}/${spec.conversationGroups.doc}`] : []))
   const group = draftGroup(draftScope, sidebarItems, key => docs[key])
-  if (!profilesLoaded) return <LoadingState label={t('composer.standby.loadingProfile')} />
+  if (!profilesLoaded || (!purpose && !assetsLoaded)) return <LoadingState label={t('composer.standby.loadingProfile')} />
   if (!store || !group || group.archived) return <Callout tone="warn">{t('shell.scope.loadFailed')}</Callout>
   const preferred = group.profileId ?? defaultTopicProfile(store)
   if (!preferred) return <Button size="sm" onClick={() => openTarget({ kind: 'profiles' })}>{t('composer.standby.goToProfiles')}</Button>
@@ -40,6 +40,7 @@ function StandbyDraftPane({ isSplit, purpose, onPendingDraftChange, ...defaults 
   profileId: string; nodeId?: string; cwd?: string
 }) {
   const { draftScope } = defaults
+  const { t } = useWebLocale()
   const store = useHelmxExternalStore()
   // Keep only the address. The editor and the full standby page share the actual draft.
   const panel = isSplit ? 'split' : 'primary'
@@ -55,16 +56,20 @@ function StandbyDraftPane({ isSplit, purpose, onPendingDraftChange, ...defaults 
   const address = selection ?? saved
   const { profileId, nodeId, cwd } = defaults
   const held = address?.draftId ? topicById(address.draftId) : undefined
-  const target = useMemo(() => {
+  const catalog = useHelmxSelector(state => state.hostModelsSlice)
+  const initial = useMemo(() => {
     const destination = { kind: 'agent' as const, profileId, nodeId, cwd, draftScope }
     if (purpose) return { ...destination, ...address }
     if (held && held.draftScope?.pluginId === draftScope.pluginId && held.draftScope.id === draftScope.id) return held
     return resolveTopicDraft(destination, store)
-  }, [purpose?.key, profileId, nodeId, cwd, draftScope.pluginId, draftScope.id, address, held, store])
-  const key = standbyDraftKey({ panel, ...target, purpose: purpose?.key })
+  }, [purpose?.key, profileId, nodeId, cwd, draftScope.pluginId, draftScope.id, address, held, store, catalog])
+  const target = useSyncExternalStore(subscribeStandbyDrafts,
+    () => initial ?? matchingTopic({ kind: 'agent', ...defaults }, store), () => initial)
+  const key = target && standbyDraftKey({ panel, ...target, purpose: purpose?.key })
   const draft = useStandbyDraft(key)
   const empty = canRestoreStandbyDraft(draft)
   useEffect(() => {
+    if (!target || !key) return
     // The child may have hydrated its saved text in the same commit.
     if (empty && saved && !isStandbyDraftDirty(key)) clear()
     if (!empty && (!saved || saved.draftId !== target.draftId || (selection && saved !== selection))) {
@@ -79,6 +84,7 @@ function StandbyDraftPane({ isSplit, purpose, onPendingDraftChange, ...defaults 
   }, [onPendingDraftChange, pending])
   const onSendingChange = purpose?.onSendingChange
   useEffect(() => { onSendingChange?.(draft.sending) }, [draft.sending, onSendingChange])
+  if (!target) return <Callout tone="warn">{t('composer.standby.ambiguousTarget')}</Callout>
   return <AgentStandbyPane {...target} isSplit={isSplit} embedded purpose={purpose && {
     key: purpose.key,
     select: ({ profileId, nodeId, cwd }) => select({ profileId, nodeId, cwd }),
