@@ -312,15 +312,15 @@ test('createHelmx 全部内置插件的只读契约投影完整暴露 presentati
 
     const swarm = get('builtin:swarm')
     assert.ok(swarm.tools.length === 10 && swarm.tools.every((x) => x.sourceKind === 'action' && x.presentationMetaSchema !== undefined))
-    assert.equal(act('builtin:swarm', 'complete_board_members')?.visibility, 'ui')
+    assert.equal(act('builtin:swarm', 'complete_board_members')?.visibility, 'public')
 
     assert.ok(get('builtin:worktree').tools.some((x) => x.name === 'cleanup_worktree' && x.sourceKind === 'action' && x.qualifiedId === 'builtin:worktree.cleanup_worktree' && x.presentationMetaSchema !== undefined))
     assert.deepEqual([act('builtin:worktree', 'cleanup_worktree')?.toolName, act('builtin:worktree', 'acquire_worktree')?.visibility, act('builtin:worktree', 'release_worktree_hold')?.visibility], ['cleanup_worktree', 'internal', 'internal'])
 
-    assert.deepEqual([act('builtin:tiers', 'replace')?.visibility, get('builtin:tiers').tools.length], ['ui', 0])
+    assert.deepEqual([act('builtin:tiers', 'replace')?.visibility, get('builtin:tiers').tools.length], ['public', 0])
     assert.deepEqual([act('builtin:title', 'generate')?.exposeToPrompt, uiSpec('builtin:title', 'commandPalette')?.slash], [false, 'title'])
     const followUp = act('builtin:follow-up', 'generate')
-    assert.deepEqual([followUp?.visibility, followUp?.exposeToPrompt, followUp?.readOnly, get('builtin:follow-up').tools.length], ['ui', false, true, 0])
+    assert.deepEqual([followUp?.visibility, followUp?.exposeToPrompt, followUp?.readOnly, get('builtin:follow-up').tools.length], ['public', false, true, 0])
     assert.deepEqual(uiSpec('builtin:follow-up', 'plugin.slot')?.client, { module: 'client.tsx', export: 'FollowUpSuggestions' })
 
     assert.ok(['plan_save', 'plan_propose'].every((n) => get('builtin:plan').tools.some((x) => x.name === n && x.presentationMetaSchema !== undefined)))
@@ -335,7 +335,7 @@ test('createHelmx 全部内置插件的只读契约投影完整暴露 presentati
     assert.deepEqual([hCmd?.slash, hCmd?.acceptsArgs, hCmd?.argField, hCmd?.actionId, hCmd?.requiresClient, uiSpec('builtin:plan', 'workbench.panel')?.id], ['handoff', true, 'args', 'handoff_draft', true, 'plan'])
 
     assert.ok(get('builtin:steps').tools.some((x) => x.name === 'update_steps' && x.presentationMetaSchema !== undefined))
-    assert.deepEqual([act('builtin:steps', 'get')?.exposeToPrompt, act('builtin:steps', 'clear')?.exposeToPrompt, act('builtin:steps', 'dismiss')?.visibility], [false, false, 'ui'])
+    assert.deepEqual([act('builtin:steps', 'get')?.exposeToPrompt, act('builtin:steps', 'clear')?.exposeToPrompt, act('builtin:steps', 'dismiss')?.visibility], [false, false, 'public'])
     assert.deepEqual([uiSpec('builtin:steps', 'plugin.slot')?.target, uiSpec('builtin:steps', 'tool.view')?.id, uiSpec('builtin:steps', 'tool.view')?.placement], ['builtin:composer/dock', 'steps-tool-row', 'log'])
 
     assert.deepEqual([docFlags('builtin:port-forward', 'rules'), docFlags('builtin:port-forward', 'runtime')], [[true, true], [false, true]])

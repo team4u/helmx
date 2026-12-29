@@ -14,6 +14,8 @@ const NON_AGENT_PUBLIC_ACTIONS: Readonly<Record<string, string>> = {
   'builtin:changes.inspect_workspace': 'Web Changes panel / CLI; agents use bash or discover',
   'builtin:changes.inspect_workspace_file': 'Web Changes panel / CLI; agents use bash or discover',
   'builtin:steps.get': 'CLI/UI checklist query; agents drive update_steps tool',
+  'builtin:steps.dismiss': 'Dismiss the current checklist version without clearing the checklist',
+  'builtin:follow-up.generate': 'Request ephemeral reply suggestions for a completed answer',
   'builtin:steps.clear': 'CLI/UI checklist clear; agents drive update_steps({ steps: [] })',
   'builtin:mentions.list_mentionable': 'Web @ completer / CLI; agents get <available_profiles>',
   'builtin:mentions.list_workspace_files': 'Web @ completer / CLI; agents use read/bash',
@@ -32,31 +34,6 @@ const NON_AGENT_PUBLIC_ACTIONS: Readonly<Record<string, string>> = {
 }
 
 const CORE_HOST_DELEGATED_DOMAINS = new Set(['core:models', 'core:plugins', 'core:asks', 'core:skills', 'core:templates', 'core:preferences'])
-
-const ALLOWED_NON_ACTION_CORE_OPERATIONS: Readonly<Record<string, string>> = {
-  'nodes.issue': 'Security red line: issues plaintext node JOIN token',
-  'providers.list': 'Security red line: exposes raw upstream gateway config',
-  'providers.set': 'Security red line: mutates upstream LLM gateway endpoints',
-  'credentials.list': 'Security red line: enumerates encrypted server credential IDs',
-  'credentials.set': 'Security red line: writes secret API keys/tokens',
-  'credentials.delete': 'Security red line: deletes encrypted server credentials',
-  'auth.status': 'Pre-auth bootstrap/session status probe for Web/CLI login',
-  'auth.setup': 'Security red line: initializes admin password & issues plaintext token',
-  'auth.login': 'Security red line: exchanges admin password for plaintext token',
-  'plugins.install': 'Security red line: installs arbitrary trusted Node plugin packages',
-  'plugins.update': 'Security red line: replaces trusted in-process plugin code',
-  'plugins.remove': 'Security red line: removes plugin packages from disk',
-  'omnibox.search': 'Web/CLI interactive Mod+K Omnibox aggregate view helper',
-  'omnibox.suggest': 'Web/CLI interactive Mod+K Omnibox empty-state suggestion helper',
-}
-
-const ALLOWED_BUILTIN_UI_ONLY_ACTIONS: Readonly<Record<string, string>> = {
-  'builtin:swarm.complete_board_members': 'Web composer @-mention completer helper',
-  'builtin:workflow.complete_workflows': 'Web Composer saved-workflow reference picker',
-  'builtin:steps.dismiss': 'Web live checklist banner UI dismiss state action',
-  'builtin:tiers.replace': 'Web Model Tiers Center atomic full-table form save',
-  'builtin:follow-up.generate': 'Ephemeral suggestions requested by the conversation answer footer',
-}
 
 let env: HubTestEnv
 beforeAll(async () => { env = await openHubTestEnv({ prefix: 'helmx-skill-action-coverage-' }) })
@@ -115,29 +92,21 @@ test('contract gate: every reachable hidden action is documented in same-owner S
   }
 })
 
-test('parity anti-leak gate: freezes CORE_OPERATIONS action:false allowlist and builtin visibility:ui allowlist', () => {
+test('all declared core actions and built-in business actions are available to agents', () => {
   const liveActions = env.kernel.plugins.listActions()
   const liveById = new Map<string, (typeof liveActions)[number]>(liveActions.map((m) => [`${m.pluginId}.${m.id}`, m]))
 
-  const actualNonAction: string[] = []
   for (const op of CORE_OPERATIONS as readonly CoreOperationSpec[]) {
     const q = `core:${op.domain}.${op.id}`
-    if (op.action === false) { actualNonAction.push(op.key); assert.equal(liveById.has(q), false, `${q} must not be live`) }
+    if (op.action === false) assert.equal(liveById.has(q), false, `${q} must not be live`)
     else assert.ok(liveById.has(q), `${q} must be live`)
   }
-  for (const rationale of Object.values(ALLOWED_NON_ACTION_CORE_OPERATIONS)) assert.ok(rationale.trim().length > 0)
-  assert.equal(Object.hasOwn(ALLOWED_NON_ACTION_CORE_OPERATIONS, 'conversations.bulk_delete'), false)
-  assert.ok(liveById.has('core:conversations.bulk_delete'))
-  assert.equal(Object.hasOwn(ALLOWED_NON_ACTION_CORE_OPERATIONS, 'nodes.dirs'), false)
-  const nodesDirs = liveById.get('core:nodes.dirs')!
-  assert.deepEqual([nodesDirs.visibility ?? 'public', nodesDirs.exposeToPrompt, nodesDirs.idempotent], ['public', false, true])
-  assert.deepEqual(actualNonAction.sort(), Object.keys(ALLOWED_NON_ACTION_CORE_OPERATIONS).sort())
-
-  const actualUi = [...liveById.entries()].filter(([, m]) => m.pluginId.startsWith('builtin:') && m.visibility === 'ui').map(([k]) => k).sort()
-  for (const [q, rationale] of Object.entries(ALLOWED_BUILTIN_UI_ONLY_ACTIONS)) {
-    assert.ok(rationale.trim().length > 0 && liveById.get(q)?.visibility === 'ui', `Stale UI allowlist: ${q}`)
+  // The protocol tests own the non-Action allowlist. Exercise actual registered plugin scopes here.
+  for (const [name, action] of liveById) {
+    if (!action.pluginId.startsWith('builtin:') || action.visibility === 'internal') continue
+    assert.equal(action.visibility ?? 'public', 'public', name)
+    assert.notDeepEqual(action.scope?.conversationIds, [], name)
   }
-  assert.deepEqual(actualUi, Object.keys(ALLOWED_BUILTIN_UI_ONLY_ACTIONS).sort())
 
   const notesCli: ReadonlyArray<readonly [string, readonly string[]]> = [
     ['vaults', ['notes', 'vaults']], ['add_vault', ['notes', 'add-vault']], ['update_vault', ['notes', 'update-vault']],

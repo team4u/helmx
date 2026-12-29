@@ -5,7 +5,7 @@ import {
 import { resolvePluginClientAssets } from './asset-paths.js'
 import { CONTEXT_RECEIPT_DETAIL_SLOT } from './context-receipt/detail-slot.js'
 import { managementActions } from './tiers/actions.js'
-import { asConversationEntryEvent, asDeletedConversationId, createSerialQueue, resolveTargetConversationId } from './shared-helpers.js'
+import { asConversationEntryEvent, asDeletedConversationId, createSerialQueue, resolveConversationTarget } from './shared-helpers.js'
 import { confirmUse } from './privacy/approval.js'
 import {
   PRIVACY_PLUGIN_ID, configSchema, defaults, historySchema, previewSchema, settingsSchema, savedSchema, type PrivacyRecord,
@@ -119,7 +119,7 @@ export function createPrivacyPlugin(): PluginDefinition {
       action({
         ...query, id: 'history', description: 'List recent privacy hit counts for a conversation',
         inputSchema: s.object({ conversationId: s.optional(s.integer({ minimum: 1 })) }), outputSchema: historySchema,
-        handler: ({ conversationId }, context) => ({ records: history.get(resolveTargetConversationId(conversationId, context)) }),
+        handler: ({ conversationId }, context) => ({ records: history.get(resolveConversationTarget(conversationId, context)) }),
       })
       ctx.ui.settingsPanel({
         id: 'privacy-settings', label, order: 30, keywords: ['privacy', 'masking', '隐私', '脱敏'],

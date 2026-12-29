@@ -111,7 +111,7 @@ helmx acp remove --id agy
 | 动作 | CLI 命令 | 幂等 | 说明 |
 | :--- | :--- | :---: | :--- |
 | `list` | `helmx acp list` | 是 | 列出全部已配置 ACP 代理摘要（不含明文密钥）及在途/热保活进程计数 |
-| `probe` | `helmx acp probe [--id <id>] [--node-id <id>] [--cwd <path>] [--command <cmd>] [--args <json>]` | 是 | 探测目标节点 ACP CLI 版本、恢复/图片/HTTP MCP 能力与可用模型（对话内禁传 `secretEnv`） |
+| `probe` | `helmx acp probe [--id <id>] [--node-id <id>] [--cwd <path>] [--command <cmd>] [--args <json>]` | 是 | 探测目标节点 ACP CLI 版本、恢复/图片/HTTP MCP 能力与可用模型，支持与界面相同的 `secretEnv` 参数 |
 | `save` | `helmx acp save --id <id> --name <name> [--default-node-id <id>] [--default-cwd <path>] --command <cmd> [--args <json>] --selected-models <json>` | 否 | 新增或更新代理配置、默认节点/目录与模型白名单，立即刷新 `acp` 目录（在途时报 `409 acp_agent_busy`） |
 | `remove` | `helmx acp remove --id <id>` | 否 | 删除代理配置、关闭空闲进程、清理关联密钥并刷新 `acp` 目录（在途时报 `409 acp_agent_busy`） |
 | `park` | `helmx acp park [--agent-id <id>] [--node-id <id>]` | 否 | 优雅关闭空闲热保活进程（可选按代理或节点过滤，跳过在途执行） |

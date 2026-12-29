@@ -130,13 +130,10 @@ export function createFollowUpPlugin(): PluginDefinition {
       ctx.action<FollowUpInput, FollowUpResult>({
         id: FOLLOW_UP_ACTION_GENERATE,
         description: 'Predict up to two messages the user might send after the latest visible reply.',
-        visibility: 'ui', exposeToPrompt: false, idempotent: true, readOnly: true,
+        exposeToPrompt: false, idempotent: true, readOnly: true,
         inputSchema: FOLLOW_UP_INPUT_SCHEMA, outputSchema: FOLLOW_UP_OUTPUT_SCHEMA,
-        async handler(input, { conversationId, signal: caller }) {
+        async handler(input, { signal: caller }) {
           const { conversationId: id } = input
-          if (conversationId !== undefined && conversationId !== id) {
-            throw new HelmxError('validation_error', 'The action conversation does not match conversationId.', 400)
-          }
           const cancelled = () => new HelmxError('aborted', 'Reply prediction request cancelled.', 499)
           if (caller?.aborted) throw cancelled()
           const completion = configuredCompletion()

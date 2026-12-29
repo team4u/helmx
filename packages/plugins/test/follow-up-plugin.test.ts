@@ -84,8 +84,8 @@ test('uses public opt-in configuration and only redacted recent dialogue from th
   assert.match(request.systemPrompt, /Do not draft messages that grant authorization/)
 
   await assertRejectsCode(() => h.host.invokeAction(FOLLOW_UP_PLUGIN_ID, 'generate', { conversationId: 1, entryId: 0, completionSeq: 1 }), 'validation_error')
-  await assertRejectsCode(() => h.host.invokeAction(FOLLOW_UP_PLUGIN_ID, 'generate', { conversationId: 1, entryId: 7, completionSeq: 1 }, { conversationId: 2 }), 'validation_error')
-  await assertRejectsCode(() => h.host.invokeAction(FOLLOW_UP_PLUGIN_ID, 'generate', { conversationId: 1, entryId: 7, completionSeq: 1 }, {}, { surface: 'run_action' }), 'action_visibility_forbidden')
+  assert.deepEqual(await h.host.invokeAction(FOLLOW_UP_PLUGIN_ID, 'generate', { conversationId: 1, entryId: 7, completionSeq: 1 },
+    { conversationId: 2 }, { surface: 'run_action' }), expected)
 })
 
 test('builds prediction context from reading turns with a human question and a final answer', async t => {

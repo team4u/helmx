@@ -182,7 +182,7 @@ test('指引单次注入、CLI 覆写/隐藏、元数据重载更新与 describe
   } finally { await host.disable('demo:describe').catch(() => {}) }
 })
 
-test('Skill-First 内置插件零默认 <available_actions>；internal/ui 403 硬拦截；cleanup_worktree 与 workflow_steer 静态稳定暴露', async (t) => {
+test('Skill-First 内置插件零默认 <available_actions>；内部动作拒绝访问，公开管理动作可发现；cleanup_worktree 与 workflow_steer 静态稳定暴露', async (t) => {
   const conv = await env.kernel.conversations.createConversation({ title: 'worktree-actions-dir' })
   const req = await captureTurn(env, conv.id, 'show actions')
   assert.equal(actionsSection(req), undefined)
@@ -203,7 +203,7 @@ test('Skill-First 内置插件零默认 <available_actions>；internal/ui 403 �
   ])
   const resTexts = toolResultTexts((await env.kernel.conversations.getConversationDetail(guardConv.id)).entries)
   assert.ok(resTexts.includes('\\"worktrees\\":[]') && resTexts.includes('\\"pluginId\\": \\"builtin:tiers\\"') && resTexts.includes('\\"id\\": \\"list\\"'))
-  assert.ok(resTexts.includes("visibility 'internal'") && resTexts.includes("visibility 'ui'") && !resTexts.includes('parentConversationId'))
+  assert.ok(resTexts.includes("visibility 'internal'") && resTexts.includes('\\"id\\": \\"replace\\"') && !resTexts.includes("visibility 'ui'") && !resTexts.includes('parentConversationId'))
 
   const repoDir = useTempDir(t, 'helmx-action-discovery-wt-')
   initGitRepo(repoDir)

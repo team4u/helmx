@@ -11,9 +11,8 @@ import {
 } from '@helmx/protocol'
 import { resolvePluginClientAssets } from './asset-paths.js'
 import { CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, type ConversationSpawnGuardCapability } from './contracts.js'
-import { MEMORY_RELAY, type MemoryRelay } from './memory/conventions.js'
 import { registerReadOnlyGuard } from './conversation-guards.js'
-import { resolveTargetConversationId } from './shared-helpers.js'
+import { resolveConversationTarget } from './shared-helpers.js'
 import {
   BTW_ACTION_ASK, BTW_ACTION_DISMISS, BTW_ACTION_JOIN, BTW_ACTION_KEEP, BTW_ACTION_STOP, BTW_ACTION_TURNS,
   BTW_ASK_INPUT_SCHEMA, BTW_ASK_OUTPUT_SCHEMA, BTW_COMMAND_DESCRIPTION, BTW_COMMAND_ID,
@@ -107,9 +106,6 @@ export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinitio
         stop: () => runner.stopAll(),
       })
 
-      ctx.provide<MemoryRelay>(MEMORY_RELAY, {
-        parent: (id, input) => runner.activeQuestionParent(id, input),
-      })
       registerReadOnlyGuard(ctx, id => runner.isReadOnlyBtwConversation(id)
         ? `/btw session #${id} only allows read-only actions` : undefined)
 
@@ -144,7 +140,7 @@ export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinitio
           id, visibility: 'public', exposeToPrompt: false, ...policy, inputSchema, outputSchema,
           description,
           cli: { command: ['btw', id], description: cliDescription, ...cli },
-          handler: (input, context) => run(resolveTargetConversationId(input.conversationId, context), input, context.files),
+          handler: (input, context) => run(resolveConversationTarget(input.conversationId, context), input, context.files),
         })
       }
 

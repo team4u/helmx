@@ -20,6 +20,7 @@ import {
   normalizeThinkingLevel,
   reportPluginError,
   resolveCatalogExecutionMode,
+  resolveConversationTarget,
   resolveTargetConversationId,
 } from '../src/shared-helpers.js'
 
@@ -32,7 +33,9 @@ test('normalizeThinkingLevel trims levels and omits blank or disabled effort', (
   assert.equal(normalizeThinkingLevel('custom'), 'custom')
 })
 
-test('resolveTargetConversationId resolves explicit/context and rejects conflicts or missing', () => {
+test('explicit targets override the default conversation but cannot redefine the caller', () => {
+  assert.equal(resolveConversationTarget(5, { conversationId: 9 }), 5)
+  assert.equal(resolveConversationTarget(undefined, { conversationId: 9 }), 9)
   assert.equal(resolveTargetConversationId(5, {}), 5)
   assert.equal(resolveTargetConversationId(undefined, { conversationId: 9 }), 9)
   assert.equal(resolveTargetConversationId(9, { conversationId: 9 }), 9)

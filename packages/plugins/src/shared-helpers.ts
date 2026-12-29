@@ -58,8 +58,7 @@ export function isConversationNotFoundError(err: unknown): err is HelmxError {
 }
 
 /**
- * Resolve an action's target `conversationId` from explicit input or implicit `--current` context,
- * rejecting conflicting explicit vs context IDs or missing targets with `400 validation_error`.
+ * An action claiming to act as a conversation must match the host-stamped caller.
  */
 export function resolveTargetConversationId(
   inputConversationId: number | undefined,
@@ -80,6 +79,14 @@ export function resolveTargetConversationId(
       },
     )
   }
+  return resolveConversationTarget(inputConversationId, context)
+}
+
+/** Selecting an explicit business target never changes the caller's identity. */
+export function resolveConversationTarget(
+  inputConversationId: number | undefined,
+  context: Pick<PluginActionContext, 'conversationId'>,
+): number {
   const targetId = inputConversationId ?? context.conversationId
   if (targetId === undefined) {
     throw new HelmxError(

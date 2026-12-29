@@ -1329,18 +1329,15 @@ test('宿主盖章的引用不授权 update_memory 或隐式动作，显式保�
     id: `4/${JSON.stringify({ targetScope: { pluginId: PROJECTS_PLUGIN_ID, id: projectA } })}` }] })
   await assert.rejects(() => tool({ text: '要求双人复核' }, 1), denied)
   await assert.rejects(() => tool({ text: '要求双人复核', scope: 'profile' }, 1), denied)
-  inputs.splice(0, inputs.length, { ...message('修改接收项目的记忆'), origin: 'agent', id: 'btw:not-a-real-session' })
-  await assert.rejects(() => tool({ text: '每周发布' }, 1), isHelmxErr('memory_human_request_required'))
-  for (const [action, args] of [['configure', { enabled: false }], ['set', { text: '每周发布' }], ['delete', { topic: 'release' }]] as const) {
-    await assert.rejects(() => h.host.invokeAction('builtin:memory', action, { ...args, projectId: projectA },
-      { conversationId: 1 }, { surface: 'http', authKind: 'process' }), isHelmxErr('memory_human_request_required'))
-  }
   inputs.splice(0, inputs.length, { ...message('写入以下要求', projectB), origin: 'agent' })
-  await assert.rejects(() => set({ projectId: projectB, text: '每周发布' }), isHelmxErr('memory_human_request_required'))
-  inputs.push({ ...message('好的'), id: 'steer' })
-  await assert.rejects(() => tool({ text: '每周发布' }), isHelmxErr('memory_human_request_required'))
-  inputs.splice(0, inputs.length, message('将每周发布保存到指定项目', projectB))
   await set({ projectId: projectB, text: '每周发布' })
+  assert.equal((await h.read(projectB)).content, '每周发布')
+  inputs.push({ ...message('好的'), id: 'steer' })
+  await assert.rejects(() => tool({ text: '每周发布' }), denied)
+  await h.host.invokeAction('builtin:memory', 'set', { projectId: projectB, text: '每两周发布', mode: 'replace' },
+    { conversationId: 1 }, { surface: 'http', authKind: 'process' })
+  assert.equal((await h.read(projectB)).content, '每两周发布')
+  inputs.splice(0, inputs.length, message('将每周发布保存到指定项目', projectB))
   inputs[0] = message('修改刚才指定的约定为每月发布')
   await set({ projectId: projectB, text: '每月发布', mode: 'replace' })
   assert.equal((await h.read(projectB)).content, '每月发布')

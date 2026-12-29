@@ -69,14 +69,14 @@ helmx tiers apply-template --id daily-eng
 
 ## 动作、工具与 CLI 速查
 
-本插件不注册模型工具，共提供 7 个 `ctx.action`（前 6 个可在 CLI `helmx tiers ...` 调用或由 Agent 经 `run_action` 查询/操作，`replace` 仅限 Web 编辑器调用）：
+本插件提供 7 个公开 Action，均可通过 `run_action` 和 CLI 调用。
 
 | 动作 | CLI / 可见性 | 说明 |
 | :--- | :--- | :--- |
 | `list` | `helmx tiers list` | 返回当前激活档位（含实时 `available` / `disabled` / `thinkingLevels`）、已保存模板、`activeTemplate` 与 `autoInjectCatalog` |
 | `set` | `helmx tiers set --id <id> --model <provider/model>` | 新增或更新单个档位；可选 `--thinking-level`、`--description` |
 | `remove` | `helmx tiers remove --id <id> [--force]` | 删除单个档位；存在符号引用时默认拒绝 `409 model_tier_in_use` |
-| `replace` | 仅 Web UI（`visibility: 'ui'`） | 原子替换整套激活档位表（校验目标模型未禁用与引用保护） |
+| `replace` | 公开 Action | 原子替换整套激活档位表（校验目标模型未禁用与引用保护） |
 | `save_template` | `helmx tiers save-template --id <id> --name <name>` | 保存命名模板；可选 `--description` 与 `--tiers`（省略时快照当前激活档位） |
 | `apply_template` | `helmx tiers apply-template --id <id> [--force]` | 应用已保存模板并同步触发继承重对齐 |
 | `delete_template` | `helmx tiers delete-template --id <id>` | 删除已保存模板（不影响当前已激活档位） |

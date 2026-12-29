@@ -227,10 +227,9 @@ test('auto-title failure isolation, manual generate action, liveTasks/abort life
       assert.deepEqual(menu?.spec.client, { module: 'client.tsx', export: 'ConversationTitleMenuItem' })
 
       await assertRejectsCode(() => hMan.host.invokeAction(TITLE_PLUGIN_ID, TITLE_ACTION_GENERATE, {}), 'validation_error', 400)
-      await assertRejectsCode(() => hMan.host.invokeAction(TITLE_PLUGIN_ID, TITLE_ACTION_GENERATE, { conversationId: 1 }, { conversationId: 2 }), 'validation_error', 400)
       hMan.conversations.set(40, makeConversationSummary({ id: 40, title: 'Old' }))
       hMan.entriesByConv.set(40, [humanInputEntry(1, 'stale'), { id: 2, kind: 'pi.reset' }])
-      await assertRejectsCode(() => hMan.host.invokeAction(TITLE_PLUGIN_ID, TITLE_ACTION_GENERATE, {}, { conversationId: 40 }), 'title_empty_conversation', 400)
+      await assertRejectsCode(() => hMan.host.invokeAction(TITLE_PLUGIN_ID, TITLE_ACTION_GENERATE, { conversationId: 40 }, { conversationId: 2 }, { surface: 'run_action' }), 'title_empty_conversation', 400)
 
       const t1 = 'old before reset topic'
       hMan.conversations.set(41, makeConversationSummary({ id: 41, title: deriveConversationTitle(t1), completionSeq: 1, lastEntryId: 2 }))

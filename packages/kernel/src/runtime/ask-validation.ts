@@ -8,7 +8,7 @@ import { REDACTED_MARKER } from '../services/secret-stash.js'
 type Redact = (value: string) => string
 const identity: Redact = (value) => value
 const MAX_NODES = 8192
-const specKeys = new Set(['id', 'conversationId', 'ownerPluginId', 'kind', 'title', 'description', 'hint', 'context', 'inputSchema', 'initialValues', 'decisions', 'cancelOnRestart', 'expectedStateSeq', 'status', 'createdAt', 'humanDecisionRequired'])
+const specKeys = new Set(['id', 'conversationId', 'ownerPluginId', 'kind', 'title', 'description', 'hint', 'context', 'inputSchema', 'initialValues', 'decisions', 'cancelOnRestart', 'expectedStateSeq', 'status', 'createdAt'])
 const decisionKeys = new Set(['value', 'label', 'description', 'recommended', 'validateAnswers'])
 const answerKeys = new Set(['answers', 'decision', 'expectedStateSeq'])
 
@@ -109,7 +109,7 @@ export function normalizeAskSpec(raw: Record<string, unknown>, create: boolean, 
     redactText: redact, makeError: (reason) => new HelmxError('validation_error', `AskDoc ${reason}`),
   }))
   const spec = Object.fromEntries(entries.filter(({ value }) => value !== undefined).map(({ rawKey, value }) => [rawKey, value]))
-  if (Object.keys(raw).some((key) => !specKeys.has(key)) || create && (raw.status !== undefined || raw.createdAt !== undefined || raw.humanDecisionRequired !== undefined)) fail('AskDoc contains unsupported fields')
+  if (Object.keys(raw).some((key) => !specKeys.has(key)) || create && (raw.status !== undefined || raw.createdAt !== undefined)) fail('AskDoc contains unsupported fields')
   if (raw.id !== undefined) {
     if (typeof raw.id !== 'string' || raw.id.trim() === '') fail('AskDoc id must be a non-empty string')
     rejectSecrets(raw.id, redact)
@@ -121,9 +121,6 @@ export function normalizeAskSpec(raw: Record<string, unknown>, create: boolean, 
   if (spec.ownerPluginId !== undefined) {
     if (typeof raw.ownerPluginId !== 'string' || raw.ownerPluginId.trim() === '') fail('AskDoc ownerPluginId must be a non-empty string')
     rejectSecrets(raw.ownerPluginId, redact)
-  }
-  if (raw.humanDecisionRequired !== undefined && (raw.humanDecisionRequired !== true || raw.kind !== 'approval' || raw.ownerPluginId === undefined)) {
-    fail('AskDoc humanDecisionRequired requires a plugin-owned approval')
   }
   if (parseNonEmptyLocalizedText(spec.title) === undefined) fail('AskDoc requires a non-empty LocalizedText title')
   for (const key of ['description', 'hint']) {

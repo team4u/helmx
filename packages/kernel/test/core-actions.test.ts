@@ -945,7 +945,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     }
   })
 
-  it('shares content protection activation across callers and requires human decisions for original-value approvals', async (t) => {
+  it('shares content protection activation and cross-conversation approvals across callers', async (t) => {
     const k = await useCoreRuntime(t)
     const protector = 'ext:content-protection-fixture'
     const ordinary = 'ext:ordinary-fixture'
@@ -1013,23 +1013,16 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const reply = { decision: 'allow', answers: {} }
     const answered = (id: string): AskResult => ({ id, status: 'answered', ...reply })
     const answerPath = actionPath('asks', 'answer')
-    const askDenied = 'ask_human_decision_required'
     const id = 'protected-approval'
     const { result } = await createApproval(protectionHost, protector, id)
-    assert.equal(k.asks.getAsk(id)?.humanDecisionRequired, true)
-    const answer = await runActionTool(k, { actionId: 'core:asks.answer', input: { id, ...reply } }, callerId)
-    assert.equal(answer.isError, true)
-    assert.match(answer.text, /signed-in user or through a human channel/i)
-    await assert.rejects(ordinaryHost.invokeAction('core:asks', 'answer', { id, ...reply }, { authKind: 'user' }), isHelmxError(askDenied, 403))
-    const protectedPath = `/api/asks/${id}/answer`
-    await assert.rejects(handleApi(request(protectedPath, undefined, reply), k), isHelmxError(askDenied, 403))
-    await expectPost(protectedPath, processHandle.token, reply, 403, askDenied)
-    await expectPost(answerPath, processToken, { input: { id, ...reply } }, 403, askDenied)
+    const answer = (caller: number) => runActionTool(k, { actionId: 'core:asks.answer', input: { id, ...reply } }, caller)
+    assert.equal((await answer(1)).isError, true)
     assert.equal(k.asks.getAsk(id)?.status, 'pending')
-    await expectPost(answerPath, userToken, { input: { id, ...reply }, conversationId: 1 }, 200)
+    assert.equal((await answer(callerId)).isError, undefined)
     assert.deepEqual(await result, answered(id))
 
     for (const [askId, decide] of [
+      ['protected-process', (askId: string) => expectPost(answerPath, processToken, { input: { id: askId, ...reply } }, 200)],
       ['protected-http', (askId: string) => expectPost(`/api/asks/${askId}/answer`, userToken, reply, 200)],
       ['protected-channel', (askId: string) => channel.answerAsk(1, askId, reply)],
     ] as const) {

@@ -28,7 +28,7 @@ import {
 } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import { compactOneLine, descendingSuggestScore, normalizeSearchLimit } from './search-utils.js'
-import { createSerialQueue, getConversationOrUndefined, resolveCatalogExecutionMode, resolveTargetConversationId } from './shared-helpers.js'
+import { createSerialQueue, getConversationOrUndefined, resolveCatalogExecutionMode, resolveConversationTarget } from './shared-helpers.js'
 import * as C from './notes/contracts.js'
 import { noteActions, type ActionInput, type ActionOutput, type NoteAction } from './notes/actions.js'
 import * as A from './notes/assets.js'
@@ -726,7 +726,7 @@ export function createNotesPlugin(): PluginDefinition {
         description: 'Silently distill a conversation into a Markdown note with source conversation provenance using AI completion (--conversation-id or --current)',
         cli: cli('capture', 'Distill a conversation silently into a Markdown note with source provenance'),
         async handler(input, context) {
-          const conversationId = resolveTargetConversationId(input?.conversationId, context)
+          const conversationId = resolveConversationTarget(input?.conversationId, context)
           const parsedArgs = Cap.parseCaptureArgs(input?.hint)
           return withResolvedVault(input?.vault?.trim() || parsedArgs.vault, async (target) => {
             const conv = ctx.host.getConversation(conversationId)

@@ -24,7 +24,6 @@ export class AskService {
     onEvent: (type: string, payload: unknown) => void
     onConvPendingChanged: (conversationId: number) => void
     contentProtection?: () => ContentProtection | undefined
-    isContentProtectionProvider?: (pluginId: string) => boolean
     validateConversation?: (conversationId: number) => boolean | Promise<boolean>
     assertWritable?: () => void
     redact?: (text: string) => string
@@ -96,11 +95,8 @@ export class AskService {
         { askId: safeId, existingStatus },
       )
     }
-    const { kind, ownerPluginId: owner } = redactedSpec
-    const humanDecisionRequired = kind === 'approval' && owner !== undefined && this.options.isContentProtectionProvider?.(owner)
     const full = this.checkCurrentSecrets({
       ...redactedSpec, id, status: 'pending', createdAt: Date.now(),
-      ...(humanDecisionRequired === true ? { humanDecisionRequired: true } : {}),
     })
     const { conversationId, ownerPluginId, expectedStateSeq, createdAt } = full
 
@@ -148,16 +144,13 @@ export class AskService {
   }
 
   /** The in-process human channel calls directly. Core commands supply the verified caller's authority. */
-  async answerAsk(id: string, input: AskResponse, source: 'human' | 'automation' = 'human'): Promise<AskSpec> {
+  async answerAsk(id: string, input: AskResponse): Promise<AskSpec> {
     this.assertWritable()
     const protection = this.options.contentProtection?.()
     const response = validateAskSubmission(() => normalizeAskResponse(input, this.redact), protection !== undefined)
     const { expectedStateSeq: clientSeq } = response
     const row = this.requirePendingRow(id)
     const spec = parseAskSpecRow(row)
-    if (spec.humanDecisionRequired === true && source !== 'human') {
-      throw new HelmxError('ask_human_decision_required', 'This content protection approval must be answered by a signed-in user or through a human channel.', 403)
-    }
     const storedSeq = spec.expectedStateSeq
     // The client saw the original spec. Sibling asks can advance the row without changing that spec.
     const currentSeq = storedSeq === undefined ? this.store.getConv(row.conversationId)?.stateChangeSeq : undefined

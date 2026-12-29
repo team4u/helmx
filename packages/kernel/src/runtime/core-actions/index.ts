@@ -154,7 +154,7 @@ export function createAskCommands(deps: AskCommandsDeps): CoreOperationCommands<
           assertNotSelfConversationId(caller.conversationId, conversationId, 'core:asks.answer', { actionId: 'answer', askId: id })
         }
       }
-      await asks.answerAsk(id, response, caller.authKind === 'user' ? 'human' : 'automation')
+      await asks.answerAsk(id, response)
       return { ok: true }
     },
   }

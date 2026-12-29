@@ -92,7 +92,7 @@ export function createStepsPlugin(options: StepsPluginOptions = {}): PluginDefin
         description: 'Clear live checklist steps for a top-level human conversation (--conversation-id or --current)',
       }, state.clear)
       sessionAction(ctx, {
-        ...view, id: 'dismiss', visibility: 'ui', description: 'Dismiss the live checklist tray for the current checklist revision',
+        ...view, id: 'dismiss', visibility: 'public', description: 'Dismiss the live checklist tray for the current checklist revision',
       }, state.dismiss)
 
       if (hasClientAssets) {
