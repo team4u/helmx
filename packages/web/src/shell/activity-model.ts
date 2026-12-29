@@ -179,7 +179,7 @@ export function buildGlobalActivitySummary(
       sourceKind: 'conversation',
       bucket,
       statusTone,
-      statusLabel: t(agg.trackedAttention ? 'status.needsAttention' : TONE_LABEL_KEY[statusTone]),
+      statusLabel: t(TONE_LABEL_KEY[statusTone]),
       title: root.title.trim() || t('conv.labelWithId', { id: root.id }),
       icon: 'message-square',
       sourceLabel: resolveProfileSourceLabel(root.profileId, profiles, locale),

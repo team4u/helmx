@@ -102,6 +102,7 @@ export function useOmniboxCatalog({
   const catalogActions = useCatalogActions(authenticated)
   const pluginConfigCatalog = usePluginConfigCatalog()
   const workspaceTabs = useWorkspaceTabs()
+  const pendingAsks = useHelmxSelector(s => s.pendingAsksByConv)
   const globalActivity = useGlobalActivity()
   const externalStore = useHelmxExternalStore()
   const displayTab = useStandbyTabLabels(workspaceTabs)
@@ -304,11 +305,11 @@ export function useOmniboxCatalog({
   const view = useMemo(() => {
     const sections = ranked.sections.map(section => ({ ...section, items: section.items.map(item => {
       if (!item.conv || item.activity) return item
-      const { statusTone, statusLabel } = resolveConversationTabStatus(item.conv, false, background, conversations, t, workspaceTabs.trackedAttention)
+      const { statusTone, statusLabel } = resolveConversationTabStatus(item.conv, false, background, conversations, t, pendingAsks)
       return { ...item, workspaceTabStatusTone: statusTone, workspaceTabStatusLabel: statusLabel }
     }) }))
     return { ...ranked, sections, rows: sections.flatMap(section => section.items) }
-  }, [ranked, background, conversations, t, workspaceTabs.trackedAttention])
+  }, [ranked, background, conversations, t, pendingAsks])
 
   const runPluginSecondaryAction = useCallback(async (intent: OmniboxPluginActionIntent): Promise<void> => {
     try {

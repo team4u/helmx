@@ -1,9 +1,9 @@
-import { isConversationRunning, projectConversationAttention, type AskSpec, type ConversationSummary, type HelmxLocale, type ScreenSpec, type SidebarItemBadgeSpec } from '@helmx/protocol/browser'
+import { isConversationRunning, type ConversationSummary, type HelmxLocale, type ScreenSpec, type SidebarItemBadgeSpec } from '@helmx/protocol/browser'
 import { type StatusLightTone } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { activeRightStageFrame } from '../lib/right-stage-model.js'
 import { modalConversationId, type ActiveModal, type QualifiedUiSpec, type ResolvedTarget, type RightStageState } from '../lib/types.js'
-import { ACTIVITY_PRIORITY, isWaitingForUser, unreadCompletion, type ConversationBackgroundIndex } from './conversation-status-model.js'
+import { type PendingRequests, ACTIVITY_PRIORITY, isWaitingForUser, unreadCompletion, type ConversationBackgroundIndex } from './conversation-status-model.js'
 import {
   collectExcludedScreenItemIds,
   collectNavigationDocs,
@@ -31,8 +31,6 @@ export interface AttentionTreeAggregate {
   readonly activeSource?: ConversationSummary
   readonly hasMachineActive: boolean
   readonly bucket: AttentionBucket | null
-  readonly trackedAttention?: true
-  readonly trackedFailure?: true
   readonly representative: ConversationSummary
   readonly backgroundActive: boolean
   readonly backgroundSummary: string
@@ -62,25 +60,19 @@ export type ScreenEntriesAttentionIndicator = MobileNavAttentionIndicator
 const EMPTY_VIEWED: ReadonlySet<number> = new Set()
 // Viewing a member can silence its signal, never promote an older unread result over a live tree.
 export function unviewedTreeTone(tree: AttentionTreeAggregate, background: ConversationBackgroundIndex, viewed: ReadonlySet<number>) {
-  const { root, members, trackedAttention, trackedFailure } = tree
+  const { root, members } = tree
   const visible = (c: ConversationSummary) => !viewed.has(c.id)
-  if (trackedFailure && visible(root) || members.some(c => visible(c) && c.status === 'error')) return 'failed'
-  if (trackedAttention && visible(root) || members.some(c => visible(c) && isWaitingForUser(c))) return 'blocked'
+  if (members.some(c => visible(c) && c.status === 'error')) return 'failed'
+  if (members.some(c => visible(c) && isWaitingForUser(c))) return 'blocked'
   if (members.some(c => visible(c) && (isConversationRunning(c) || background.get(c.id)?.active))) return 'working'
   return tree.bucket === 'unread_done' && unreadCompletion(root, viewed) ? 'done' : null
 }
 
-export interface CardScope {
-  attention?: ReadonlySet<number>
-  failures?: ReadonlySet<number>
-  asks?: ReadonlyMap<number, readonly AskSpec[]>
-}
-
-/** An ask can arrive before its summary. */
-export function projectAttentionTree(tree: AttentionTreeAggregate, { attention, failures, asks }: CardScope): AttentionTreeAggregate {
-  const target = !tree.hasWaiting && asks?.size ? tree.members.find(c => asks.get(c.id)?.some(a => a.status === 'pending' && a.conversationId === c.id)) : undefined
-  const projection = projectConversationAttention(tree, attention, failures, target?.id)
-  return projection ? { ...tree, ...projection } : tree
+/** A pending ask can arrive before its source summary. */
+export function projectAttentionTree(tree: AttentionTreeAggregate, asks?: PendingRequests): AttentionTreeAggregate {
+  if (tree.hasWaiting || !asks?.size) return tree
+  const target = tree.members.find(c => asks.get(c.id)?.some(a => a.status === 'pending' && a.conversationId === c.id))
+  return target ? { ...tree, bucket: 'needs_attention', hasWaiting: true, targetConversationId: target.id } : tree
 }
 
 export function resolveViewedAttentionBucket(tree: AttentionTreeAggregate, viewed: ReadonlySet<number>): AttentionBucket | null {

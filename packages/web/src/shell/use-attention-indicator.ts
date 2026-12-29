@@ -1,7 +1,5 @@
 import { collectBackgroundBadgeConversationIds, collectBackgroundBadgeDocs, type ConversationSummary } from '@helmx/protocol/browser'
 import { useEffect, useMemo } from 'react'
-import { useConversationGrouping } from '../overview/use-conversation-grouping.js'
-import { useConversationTracking } from '../overview/use-conversation-tracking.js'
 import { compareSummaries, conversationIndex } from '../lib/conversation-index.js'
 import { useRetainedConversationSummaries } from '../lib/store/use-retained-conversation-summaries.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -127,17 +125,14 @@ export function useActivityConversations(referencedIds?: ReadonlySet<number>, en
 export function useActivityTrees() {
   const plugins = usePlugins()
   const { profiles } = useProfilesSlice()
-  const { all, directoryIssue } = useConversationGrouping('status')
-  const directoriesReady = directoryIssue === undefined
   const asks = useHelmxSelector(s => s.pendingAsksByConv)
-  const { attention, failures } = useConversationTracking(all)
-  const activity = useActivityConversations(directoriesReady ? attention : undefined)
+  const activity = useActivityConversations()
   const { conversations, background } = activity
   const trees = useMemo(() => {
     const rawTrees = collectAttentionTrees({ conversations, profiles, plugins, background })
-    if (!asks.size && (!directoriesReady || !attention.size)) return rawTrees
+    if (!asks.size) return rawTrees
     return rawTrees.map(raw => {
-      const tree = projectAttentionTree(raw, directoriesReady ? { attention, failures, asks } : { asks })
+      const tree = projectAttentionTree(raw, asks)
       // An ask upsert can precede the summary. The signal still belongs to the focused child.
       if (!raw.hasWaiting && tree.hasWaiting) {
         const members = tree.members.map(member => member.id === tree.targetConversationId
@@ -146,7 +141,7 @@ export function useActivityTrees() {
       }
       return tree
     })
-  }, [conversations, profiles, plugins, background, attention, failures, asks, directoriesReady])
+  }, [conversations, profiles, plugins, background, asks])
   return { ...activity, trees }
 }
 

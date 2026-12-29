@@ -379,7 +379,6 @@ export class HelmxExternalStore {
     next.conversationQueryVersion = Math.max(previous.conversationQueryVersion, next.conversationQueryVersion)
     if ((previous.auth !== next.auth || previous.live.plugins !== next.live.plugins) &&
       allowsLocalComposerInput(previous) !== allowsLocalComposerInput(next)) this.composerPersistenceEpoch += 1
-    if (previous.auth.kernelBootId !== next.auth.kernelBootId || !next.auth.sseConnected) next.trackedGroupMemberships = undefined
     this.pendingBatchState = next
   }
   /** @internal */ commit = this.commitInternal

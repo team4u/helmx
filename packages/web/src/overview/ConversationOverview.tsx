@@ -481,13 +481,9 @@ function OverviewContent({ isSplit, active, title, fixedScope, params: overviewP
         ) : undefined
       }
     >
-      {page.coverage && ((!isArchivedView && page.coverage.tracking === 'unavailable') ||
-        (!!routeQueryFilter.trim() && page.coverage.unavailableDirectories.length > 0)) && (
-        <div className="callout callout-warn" role="status">
-          {!isArchivedView && page.coverage.tracking === 'unavailable' && <div>{t('shell.overview.trackingUnavailable')}</div>}
-          {!!routeQueryFilter.trim() && page.coverage.unavailableDirectories.length > 0 && (
-            <div title={page.coverage.unavailableDirectories.join(', ')}>{t('shell.overview.directorySearchUnavailable')}</div>
-          )}
+      {page.coverage && !!routeQueryFilter.trim() && page.coverage.unavailableDirectories.length > 0 && (
+        <div className="callout callout-warn" role="status" title={page.coverage.unavailableDirectories.join(', ')}>
+          {t('shell.overview.directorySearchUnavailable')}
         </div>
       )}
       {batch.batchMode && (

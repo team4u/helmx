@@ -4,15 +4,14 @@ import { useActivity } from '../src/assistant/use-activity.js'
 import { useConversationActivity } from '../src/overview/use-conversation-activity.js'
 import assert from 'node:assert/strict'
 import { act, type ComponentType } from 'react'
-import { afterEach, beforeAll, beforeEach, test } from 'vitest'
+import { afterEach, beforeAll, test } from 'vitest'
 import { ConversationAttentionContext, type ConversationAttention } from '@helmx/plugin-client'
 import { UiStateProvider } from '@helmx/ui'
 import { RelatedConversations } from '../src/assistant/RelatedConversations.js'
 import { useRelationOutlets } from '../src/assistant/related-conversations.js'
-import { OVERVIEW_CARD_META_SLOT, type ConversationThreadsSlotProps } from '@helmx/protocol/browser'
+import type { ConversationThreadsSlotProps } from '@helmx/protocol/browser'
 import { collaboration as pluginId, loadCollaborationClient } from './collaboration-fixture.js'
 import { createBuiltinHostHarness } from './helpers/builtin-clients.js'
-import { seedPluginClientModule, resetPluginClientCache } from '../src/lib/plugin-client.js'
 import { actClick, actType, buttonByText, ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
 import { deferred, makeConversation, makeConversationDetail, makePlugin } from './helpers/fixtures.js'
 
@@ -20,8 +19,7 @@ ensureHappyDom()
 type Anchors = { entryIds: readonly number[]; callIds: readonly string[] }
 let View: ComponentType<ConversationThreadsSlotProps>
 beforeAll(async () => { View = (await loadCollaborationClient('topics.tsx')).TopicView as typeof View })
-beforeEach(() => seedPluginClientModule(pluginId, 'tracking.tsx', { TrackingBadge: () => null }))
-afterEach(() => { resetPluginClientCache(); resetHappyDom() })
+afterEach(() => resetHappyDom())
 const root = makeConversation(1, { title: 'First question' })
 const props = { conversation: root, mobile: false, isSplit: false }
 const scope = { pluginId: 'builtin:groups', id: 'alpha' }
@@ -37,12 +35,11 @@ function fixture(topics: object[], relations: object[] = [], locale: 'en' | 'zh-
   const h = createBuiltinHostHarness({ pluginId, locale, conversationId: 1,
     conversations: [root, makeConversation(2, { title: 'Tablet', status: 'working', doing: 'Testing on iPad', runSubmissionId: 15, runStartedAt: 100 }),
       makeConversation(3, { title: 'Upstream' }), makeConversation(4, { title: 'Phone' }), makeConversation(5, { title: 'Desktop' })],
-    plugins: [makePlugin({ id: pluginId, clientHashes: { 'tracking.tsx': 'seeded' } }), makePlugin({ id: scope.pluginId })],
+    plugins: [makePlugin({ id: pluginId }), makePlugin({ id: scope.pluginId })],
     uiContributions: [
-      { pluginId, surface: 'plugin.slot', spec: { id: 'status', target: OVERVIEW_CARD_META_SLOT, trackingDoc: 'tracking-index', client: { module: 'tracking.tsx', export: 'TrackingBadge' } } },
       { pluginId: scope.pluginId, surface: 'sidebar.item', spec: { id: 'groups', label: 'Projects', target: 'screen:builtin:groups/list', conversationGroups: { doc: 'groups', label: 'Project', groupParam: 'group' } } },
     ],
-    docs: { 'tracking-index': { byConversation: {} }, revision: { generation: 'one', revision }, 'scope-directory': { pluginId: scope.pluginId, doc: 'groups' } },
+    docs: { revision: { generation: 'one', revision }, 'scope-directory': { pluginId: scope.pluginId, doc: 'groups' } },
     pluginDocs: { [`${scope.pluginId}/groups`]: directory },
     onAction: async (_, action, input) => {
       if (action === 'get') return makeConversationDetail(1, { entries: [{ id: 9, kind: 'pi.assistant', data: { truncated: true } }] })
@@ -80,12 +77,11 @@ function fixture(topics: object[], relations: object[] = [], locale: 'en' | 'zh-
   h.port.getConversationDetail = id => id === 1 ? detail : undefined
   h.port.loadConversationDetail = () => assert.fail('No remote history loads')
   const revise = () => act(async () => h.publishDoc('revision', { generation: 'one', revision: ++revision }))
-  const track = (byConversation: Record<number, 'open' | 'resolved'>) => h.publishDoc('tracking-index', { byConversation })
   const wrap = (child: React.ReactElement) => <ConversationAttentionHost conversationId={root.id}>{child}</ConversationAttentionHost>
   const withMount: typeof h.withMount = (child, run, params) => h.withMount(wrap(child), handle => run({
     ...handle, rerender: next => handle.rerender(wrap(next)),
   }), params)
-  return { ...h, state, revise, track, withMount }
+  return { ...h, state, revise, withMount }
 }
 
 test('header anchors and inline cards share reads, partition by call or entry and keep communication peers in the header', async () => {
@@ -306,11 +302,11 @@ test('changing unrelated directory entries preserves the open editor, while logo
 
 const quiet: ConversationAttention = { targets: [], hasRunning: false, hasWaiting: false, hasUnread: false, hasError: false }
 function Related({ mobile = false, onNavigate, representedAsks }: Pick<ConversationThreadsSlotProps, 'representedAsks'> & { mobile?: boolean; onNavigate?: () => void }) {
-  const { relations, outlets, registerChanges, attach, attachActions, cardActions, resolvedCards } = useRelationOutlets()
+  const { relations, outlets, registerChanges, attach, attachActions, cardActions } = useRelationOutlets()
   const sources = useConversationActivity(root.id)
   const { items } = useActivity(sources, new Set(relations.filter(r => !r.restricted).map(r => r.conversationId)))
   return <>
-    <View {...props} mode="changes" mobile={mobile} onNavigate={onNavigate} representedAsks={representedAsks} registerChanges={registerChanges} outlets={outlets} cardActions={cardActions} resolvedCards={resolvedCards} />
+    <View {...props} mode="changes" mobile={mobile} onNavigate={onNavigate} representedAsks={representedAsks} registerChanges={registerChanges} outlets={outlets} cardActions={cardActions} />
     <RelatedConversations sources={sources} currentId={root.id} items={items} relations={relations} actions={{ attachActions, attach, onExpand() {}, onPreview() {}, onLeave() {} }} />
   </>
 }
@@ -345,7 +341,7 @@ test('messages and discussions share one source card, while message-only peers r
   })
 })
 
-test('discussion groups observe child signals, silent turns and follow-up changes', async () => {
+test('discussion groups observe child signals, silent turns and idle peers', async () => {
   const h = fixture([topic], [], 'en')
   const wake = makeConversation(2, { title: 'Tablet', status: 'working', quiet: true, doing: 'Internal review' })
   h.setConversationSummary(wake)
@@ -358,11 +354,6 @@ test('discussion groups observe child signals, silent turns and follow-up change
       assert.doesNotMatch(row.textContent!, /Internal review/)
     }
     expect('running', 'working')
-    act(() => h.track({ 2: 'open' }))
-    expect('running', 'working')
-    act(() => h.track({ 2: 'resolved' }))
-    expect('running', 'working')
-    act(() => h.track({}))
     await h.updateConversation({ ...wake, status: 'idle' })
     expect('idle')
     const child = makeConversation(20, { parentConversationId: 2, status: 'working' })
@@ -385,7 +376,6 @@ test('discussion groups observe child signals, silent turns and follow-up change
 test('an expanded conclusion editor keeps both draft and identity as a discussion changes groups', async () => {
   const conclusion = { ...returned, targetConversationId: 5, conclusion: { ...returned.conclusion, text: '[old]', createdAt: 1 } }
   const h = fixture([conclusion, incoming], [{ conversationId: 4, updatedAt: 4 }])
-  h.track({ 4: 'resolved', 5: 'resolved' })
   const detail = makeConversationDetail(5)
   h.port.getConversationDetail = () => detail
   const facts = new Map([[4, quiet], [5, quiet]])

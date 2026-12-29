@@ -8,7 +8,7 @@ import type { ConversationActivity } from '../overview/use-conversation-activity
 import { attentionPriority } from '../overview/tree-attention.js'
 import { conversationSubtreeIds, unreadCompletion } from '../shell/conversation-status-model.js'
 
-const priority = { ...attentionPriority, running: 3, done: 4, following: 5 }
+const priority = { ...attentionPriority, running: 3, done: 4 }
 export type ActivityKind = keyof typeof priority
 export interface ActivityItem {
   key: string
@@ -21,15 +21,15 @@ export interface ActivityItem {
   at: number
 }
 
-type ActivityInput = Pick<ConversationActivity, 'trees' | 'scope' | 'directories' | 'pending' | 'background' | 'tracking' | 'viewed' | 'asks'> & { related?: ReadonlySet<number>; completed?: ReadonlyMap<number, number> }
+type ActivityInput = Pick<ConversationActivity, 'trees' | 'scope' | 'directories' | 'pending' | 'background' | 'viewed' | 'asks'> & { related?: ReadonlySet<number>; completed?: ReadonlyMap<number, number> }
 
 // In the current conversation each descendant owns its own actions, even for a managed child.
 export function childActivity(child: ConversationSummary, { background, asks }: Pick<ConversationActivity, 'background' | 'asks'>) {
-  const tree = projectAttentionTree(aggregateAttentionTree(child, [child], background), { asks })
+  const tree = projectAttentionTree(aggregateAttentionTree(child, [child], background), asks)
   return !tree.bucket && unreadCompletion(child) ? { ...tree, bucket: 'unread_done' as const } : tree
 }
 
-export function collectChanges({ trees, directories, scope, pending, background, tracking, viewed, asks, related, completed }: ActivityInput) {
+export function collectChanges({ trees, directories, scope, pending, background, viewed, asks, related, completed }: ActivityInput) {
   const items: ActivityItem[] = []
   if (scope && !scope.conversation) return items
   for (const tree of trees) {
@@ -59,9 +59,7 @@ export function collectChanges({ trees, directories, scope, pending, background,
       if (unreadResultTarget(tree, viewed)) add(root, 'done')
       continue
     }
-    let hasRequest = false
     for (const { kind, source, ask } of pending(tree, members)) {
-      hasRequest = true
       add(source, kind, kind === 'error' ? source.lastError : kind === 'blocked' && !isQuiet(source) ? source.doing : undefined, ask)
     }
     const progress = (c: ConversationSummary) => add(c, 'running', (!isQuiet(c) && c.doing) || background.get(c.id)?.summary)
@@ -74,12 +72,8 @@ export function collectChanges({ trees, directories, scope, pending, background,
       continue
     }
     if (root.ownedBy === 'helmx' && root.id !== scope?.id) continue
-    if (tree.activeSource) {
-      progress(tree.activeSource)
-      hasRequest = true
-    }
+    if (tree.activeSource) progress(tree.activeSource)
     if (unreadResultTarget(tree, viewed)) add(root, 'done')
-    else if (!hasRequest && tracking.get(root.id) === 'open') add(root, 'following')
   }
   items.sort((a, b) => priority[a.kind] - priority[b.kind] || Number(b.ask?.kind === 'approval') - Number(a.ask?.kind === 'approval')
     || b.at - a.at || b.source.id - a.source.id || a.key.localeCompare(b.key))

@@ -17,7 +17,7 @@ import {
 } from '../lib/types.js'
 import { clearConvError, markConvRead, markPluginRead, type OmniboxDismissIndicatorAction } from '../omnibox/item-helpers.js'
 import { canMarkResultRead, conversationSubtreeStatus } from './background-activity-model.js'
-import { collectEnabledPluginIds, conversationSubtreeIds, type ConversationBackgroundIndex } from './conversation-status-model.js'
+import { type PendingRequests, collectEnabledPluginIds, conversationSubtreeIds, type ConversationBackgroundIndex } from './conversation-status-model.js'
 import {
   findScreenItem,
   resolveScreenActivitySource,
@@ -28,7 +28,7 @@ import {
 export interface ToastDismissModelInput {
   conversations: ReadonlyArray<ConversationSummary>
   background?: ConversationBackgroundIndex
-  trackedAttention?: ReadonlyMap<number, 'blocked' | 'failed'>
+  pendingAsks?: PendingRequests
   plugins: ReadonlyArray<{ id: string } & PluginActivityLike>
   screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>
   pluginDocs: Readonly<Record<string, unknown>>
@@ -84,14 +84,14 @@ export function collectNoticeDismissDocRefs(
 
 function resolveConversationDismissAction(
   conversationId: number,
-  { conversations, background, trackedAttention }: ToastDismissModelInput,
+  { conversations, background, pendingAsks }: ToastDismissModelInput,
 ): OmniboxDismissIndicatorAction | null {
   const targetConv = conversations.find((c) => c.id === conversationId)
   if (!targetConv) return null
   const subtree = conversationSubtreeIds(conversations, [conversationId])
   const erroredIds = conversations.filter((c) => c.status === 'error' && subtree.has(c.id)).map((c) => c.id)
   if (erroredIds.length) return clearConvError(erroredIds)
-  const tree = conversationSubtreeStatus(targetConv, conversations, background, trackedAttention)
+  const tree = conversationSubtreeStatus(targetConv, conversations, background, pendingAsks)
   return canMarkResultRead(tree) ? markConvRead(conversationId) : null
 }
 

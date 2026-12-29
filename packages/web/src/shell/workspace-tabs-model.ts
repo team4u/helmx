@@ -60,6 +60,7 @@ import {
   isHumanSelectableProfile,
   isProfileVisible,
   type ConversationBackgroundIndex,
+  type PendingRequests,
 } from './conversation-status-model.js'
 import { isEffectiveQuickEntry, screenKeyOf } from './rail-views-preference.js'
 import {
@@ -95,7 +96,7 @@ export interface WorkspaceTabsCatalog {
   conversations: ReadonlyArray<ConversationSummary>
   /** Absence confirmed by the server, independent of the summary cache. */
   missingConversations?: Pick<ReadonlySet<number>, 'has'>
-  trackedAttention?: ReadonlyMap<number, 'blocked' | 'failed'>
+  pendingAsks?: PendingRequests
   background?: ConversationBackgroundIndex
   plugins: ReadonlyArray<{ id: string } & PluginActivityLike>
   pluginsLoaded: boolean
@@ -141,7 +142,6 @@ export interface WorkspaceTabReplacement {
 
 export interface WorkspaceTabsControllerState {
   strip: TabStripState
-  trackedAttention?: ReadonlyMap<number, 'blocked' | 'failed'>
   targetByKey: Readonly<Record<string, ResolvedTarget>>
   persistedLabels: Readonly<Record<string, string>>
   conversationBaselines: Readonly<Record<number, ConversationActivityBaseline>>
@@ -356,11 +356,11 @@ export function resolveConversationTabStatus(
   background?: ConversationBackgroundIndex,
   conversations: readonly ConversationSummary[] = [],
   t?: WebMessageTranslator,
-  trackedAttention?: ReadonlyMap<number, 'blocked' | 'failed'>,
+  pendingAsks?: PendingRequests,
 ): ConversationTabStatus {
   if (!conv) return {}
   const resolved = resolveConversationStatusLight({
-    ...conversationSubtreeStatus(conv, conversations, background, trackedAttention),
+    ...conversationSubtreeStatus(conv, conversations, background, pendingAsks),
     showDone: conv.unread === true && !isActive,
     t,
   })
@@ -533,7 +533,7 @@ export function buildWorkspaceTabItem(
     const conv = conversationIndex(catalog.conversations).get(id)
     const fallback = catalog.t('conv.labelWithId', { id })
     const label = conv ? conv.title.trim() || fallback : persistedLabel?.trim() || fallback
-    const status = resolveConversationTabStatus(conv, isActive, catalog.background, catalog.conversations, catalog.t, catalog.trackedAttention)
+    const status = resolveConversationTabStatus(conv, isActive, catalog.background, catalog.conversations, catalog.t, catalog.pendingAsks)
     return { key, label, icon: 'message-square', title: label, ...status }
   }
   if (key.startsWith('agent:')) {
@@ -933,8 +933,6 @@ export function reconcileWorkspaceTabsCatalog(
   dynamicMetaByKey?: TabMetadata,
   softPrune?: WorkspaceTabSoftPruneContext,
 ): WorkspaceTabsControllerState {
-  // A tracking update can affect only a right-stage tab, leaving the primary strip unchanged.
-  if (catalog.trackedAttention !== state.trackedAttention) state = { ...state, trackedAttention: catalog.trackedAttention }
   if (state.strip.tabs.length === 0) {
     if (state.recentlyClosed.length === 0) return state
     const prunedClosed = pruneClosedTabEntries(state.recentlyClosed, catalog, undefined, softPrune)

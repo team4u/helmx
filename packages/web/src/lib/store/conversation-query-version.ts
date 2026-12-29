@@ -1,6 +1,5 @@
 import { collectBackgroundBadgeDocs, isConversationRunning, sameJsonValue, type ConversationSummary } from '@helmx/protocol/browser'
 import { directorySources } from '../../overview/use-conversation-grouping.js'
-import { trackingSources } from '../../overview/use-conversation-tracking.js'
 import { summaryChange } from '../conversation-index.js'
 import type { LiveState } from '../live-state.js'
 import type { HelmxZustandState } from './zustand-state.js'
@@ -26,8 +25,7 @@ function queryDocsChanged({ groupedUi, live }: HelmxZustandState, docs: LiveStat
   const changed = (key: string) => live.pluginDocs[key] !== docs[key]
   // The server also queries cold trees outside the local badge projection.
   return collectBackgroundBadgeDocs(groupedUi.workbenchPanels).some(({ pluginId, doc }) => changed(`${pluginId}/${doc}`)) ||
-    directorySources(groupedUi.sidebarItems, live.plugins).some(({ key }) => changed(key)) ||
-    [...trackingSources(groupedUi.pluginSlots, live.plugins).keys()].some(changed)
+    directorySources(groupedUi.sidebarItems, live.plugins).some(({ key }) => changed(key))
 }
 
 export function conversationQueryLiveChanged(prev: HelmxZustandState, next: LiveState): boolean {

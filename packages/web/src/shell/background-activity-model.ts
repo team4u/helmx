@@ -2,7 +2,7 @@ import { conversationActivityBucket, projectWorkbenchBackgroundBadges, summarize
 import type { StatusLightTone } from '@helmx/ui'
 import { conversationIndex } from '../lib/conversation-index.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
-import { conversationTone, conversationStatusTooltip, conversationSubtreeIds, type ConversationBackgroundActivity, type ConversationBackgroundIndex } from './conversation-status-model.js'
+import { type PendingRequests, conversationTone, conversationStatusTooltip, conversationSubtreeIds, type ConversationBackgroundActivity, type ConversationBackgroundIndex } from './conversation-status-model.js'
 
 const SUMMARY_SEPARATOR = ' · '
 
@@ -10,7 +10,6 @@ export interface StatusAggregateCounts {
   activeCount?: number
   errorCount?: number
   waitingCount?: number
-  needsAttention?: boolean
 }
 
 export interface ResolvedConversationStatusLight {
@@ -64,7 +63,7 @@ function conversationSignals({ conv, aggregate, background, showDone = true }: R
   const hasWaiting = conv.status === 'blocked' || !!conv.pendingAskCount || !!aggregate?.waitingCount
   const running = conv.status === 'working' || !!aggregate?.activeCount
   const hasMachineActive = running || !!background?.active || !!conv.contextUsage?.compacting
-  const bucket = conversationActivityBucket({ hasError, hasWaiting, hasMachineActive }, showDone && conv.status === 'done' && !!conv.unread, aggregate?.needsAttention)
+  const bucket = conversationActivityBucket({ hasError, hasWaiting, hasMachineActive }, showDone && conv.status === 'done' && !!conv.unread)
   return { bucket, hasError, running }
 }
 
@@ -74,19 +73,17 @@ export function canMarkResultRead(input: ResolveConversationStatusLightInput) {
 
 export function conversationSubtreeStatus(
   root: ConversationSummary, conversations: readonly ConversationSummary[], background?: ConversationBackgroundIndex,
-  attention?: ReadonlyMap<number, 'blocked' | 'failed'>, pending?: ReadonlyMap<number, readonly unknown[]>,
+  pending?: PendingRequests,
 ) {
   const byId = conversationIndex(conversations)
   const ids = conversationSubtreeIds(conversations, [root.id], true)
   const members: ConversationSummary[] = []
   const parts: string[] = []
-  let active = false, failed = false, blocked = false
+  let active = false, blocked = false
   for (const id of ids) {
     const member = id === root.id ? root : byId.get(id)!
     members.push(member)
-    const request = attention?.get(id)
-    blocked ||= request === 'blocked' || !!pending?.get(id)?.length
-    failed ||= request === 'failed'
+    blocked ||= !!pending?.get(id)?.length
     const act = background?.get(id)
     if (act?.active) {
       active = true
@@ -97,7 +94,7 @@ export function conversationSubtreeStatus(
   return {
     conv: root,
     background: active ? { active, summary: parts.join(SUMMARY_SEPARATOR) } : undefined,
-    aggregate: { errorCount: Number(failed || facts.hasError), waitingCount: Number(facts.hasWaiting), needsAttention: blocked,
+    aggregate: { errorCount: Number(facts.hasError), waitingCount: Number(facts.hasWaiting || blocked),
       activeCount: Number(facts.hasMachineActive || members.some(c => c !== root && c.contextUsage?.compacting)) },
   }
 }
@@ -112,8 +109,7 @@ export function resolveConversationStatusLight(input: ResolveConversationStatusL
   const parts = input.background?.active && input.background.summary.trim() ? input.background.summary.trim().split(SUMMARY_SEPARATOR) : []
   if (compacting && input.t) appendUniqueFragment(parts, input.t('shell.background.compacting'))
   const status = tone === 'failed' ? 'error' : backgroundActive ? input.conv.status : tone
-  const tooltip = !input.t ? '' : input.aggregate?.needsAttention && status === 'blocked' ? input.t('status.needsAttention')
-    : backgroundAwareStatusTooltip({ status, lastError: input.conv.lastError, backgroundActive, backgroundSummary: parts.join(SUMMARY_SEPARATOR), t: input.t })
+  const tooltip = !input.t ? '' : backgroundAwareStatusTooltip({ status, lastError: input.conv.lastError, backgroundActive, backgroundSummary: parts.join(SUMMARY_SEPARATOR), t: input.t })
   return { tone, background: backgroundActive, tooltip }
 }
 
