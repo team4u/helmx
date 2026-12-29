@@ -68,6 +68,7 @@ import {
   handleSessionDocsDomain,
   postConversationArtifact,
   postNodeForward,
+  type ConversationArtifactUploadTarget,
   type SessionDocRoutesTarget,
 } from './special-routes.js'
 import { DEFAULT_KEEPALIVE_MS, eventStreamResponse, resolveMaxPendingBytes, type SseTransportOptions } from './sse.js'
@@ -75,7 +76,7 @@ import { DEFAULT_KEEPALIVE_MS, eventStreamResponse, resolveMaxPendingBytes, type
 export type HttpEventHub = Pick<EventHub, 'openStream'>
 export type VerifiedTokenAuth = { readonly kind: 'user'; readonly scope?: undefined } | { readonly kind: 'process'; readonly scope?: ProcessTokenScope }
 export interface AuthRoutesTarget { readonly auth?: AccountPort; readonly processTokens?: Pick<ProcessTokenAuthority, 'verify'> }
-export interface ConversationRoutesTarget extends ConversationCommandsDeps, AskCommandsDeps {
+export interface ConversationRoutesTarget extends ConversationCommandsDeps, AskCommandsDeps, ConversationArtifactUploadTarget {
   readonly conversations: ConversationCommandsDeps['conversations'] & Pick<ConversationService, 'readConversationFile' | 'watchConversationFile'>
   readonly artifacts: ConversationCommandsDeps['artifacts'] & Pick<ArtifactService, 'writeUploaded'>
 }
@@ -83,7 +84,7 @@ export interface AssetRoutesTarget extends SkillCommandsDeps {
   readonly artifacts: Pick<ArtifactService, 'get' | 'readBufferForMetadata' | 'writeUploaded'>
   readonly conversations: Pick<ConversationService, 'getConversationDetail'>
 }
-export type ConversationArtifactUploadTarget = Pick<AssetRoutesTarget, 'conversations'> & { readonly artifacts: Pick<ArtifactService, 'writeUploaded'> }
+export type { ConversationArtifactUploadTarget }
 export type ProfileRoutesTarget = ProfileCommandsDeps & { readonly plugins: Pick<PluginHost, 'consumeCapability'> }
 export type PreferenceRoutesTarget = PreferenceCommandsDeps
 export type TemplateRoutesTarget = TemplateCommandsDeps

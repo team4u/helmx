@@ -5,6 +5,7 @@ import {
   errorMessageOf,
   buildSafeContentDisposition,
   compileValidator,
+  conversationGroupScopeSchema,
   formatValidationIssues,
   HelmxError,
   isAbsoluteTargetPath,
@@ -53,6 +54,7 @@ import { assertProcessRequestAuth } from './process-auth.js'
 import { eventStreamResponse } from './sse.js'
 import { ndjsonStreamResponse } from './ndjson-stream.js'
 
+const ARTIFACT_SCOPE_VALIDATOR = compileValidator(conversationGroupScopeSchema)
 const ARTIFACT_JSON_UPLOAD_VALIDATOR = compileValidator(
   s.object({ name: s.string({ minLength: 1 }), contentBase64: s.string(), mimeType: s.optional(s.string()) }),
 )
@@ -99,13 +101,24 @@ export async function handleArtifactsDomain(
   })
 }
 
+export interface ConversationArtifactUploadTarget {
+  readonly conversations: Pick<ConversationService, 'getConversationDetail'>
+  readonly artifacts: Pick<ArtifactService, 'writeUploaded'>
+  readonly plugins: Pick<PluginHost, 'assertConversationGroupScope'>
+}
+
 export async function postConversationArtifact(
   ctx: RouteContext,
-  kernel: { readonly conversations: Pick<ConversationService, 'getConversationDetail'>; readonly artifacts: Pick<ArtifactService, 'writeUploaded'> },
+  kernel: ConversationArtifactUploadTarget,
   id: number,
   redactor: JsonRedactor | undefined,
 ): Promise<Response> {
   await assertProcessRequestAuth(ctx, 'allow', { pluginId: 'core:conversations', actionId: 'artifacts_upload', idempotent: false })
+  const scopes = ctx.url.searchParams.getAll('expectedScope')
+  const expectedScope = scopes[0]
+  if (expectedScope !== undefined && (scopes.length !== 1 || !ARTIFACT_SCOPE_VALIDATOR.check(expectedScope))) {
+    throw new ValidationError('expectedScope must be a single independent or groups:<plugin>/<doc>/<group> scope')
+  }
   await kernel.conversations.getConversationDetail(id, { limit: 1 })
 
   let name: string, bytes: Uint8Array, mimeType: string | undefined
@@ -132,6 +145,7 @@ export async function postConversationArtifact(
   }
 
   const metadata = await kernel.artifacts.writeUploaded(id, { name, bytes, ...(mimeType ? { mimeType } : {}) }, {
+    assertScope: expectedScope === undefined ? undefined : () => kernel.plugins.assertConversationGroupScope(id, expectedScope),
     conversationExists: async (cid) => {
       try { await kernel.conversations.getConversationDetail(cid, { limit: 1 }); return true } catch (err) {
         if (err instanceof HelmxError && err.code === 'not_found') return false

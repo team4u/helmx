@@ -136,6 +136,9 @@ test('conversations create/send/abort/update/delete paths, bodies, validation, a
   await jsonRequest(['abort', '--current'], { method: 'POST', path: '/api/conversations/7/abort' }, cur7)
   await writes(['conversations', 'update', '7'], 'PATCH', '/api/conversations/7', [
     [['--pinned', '--unread=false'], { pinned: true, unread: false }],
+    [['--model', 'tier/deep', '--thinking', 'high', '--expected-scope', 'independent'], {
+      model: 'tier/deep', thinkingLevel: 'high', expectedScope: 'independent',
+    }],
     [['--unread=false', '--expected-scope', 'groups:p:test/roster/a'], { unread: false, expectedScope: 'groups:p:test/roster/a' }],
     [['--unread=false', '--expected-scope', '["groups:p:test/roster/a","groups:p:other/roster/b"]'], {
       unread: false, expectedScope: ['groups:p:test/roster/a', 'groups:p:other/roster/b'],
