@@ -325,7 +325,7 @@ export function createWorkflowHostHarness(init: {
   const details = init.conversationDetails ?? {}
   const lives = init.conversationLives ?? {}
   const loadErrors = init.loadErrors ?? {}
-  const pluginsSnapshot = { plugins: [], screens: [] }
+  const pluginsSnapshot = { plugins: init.worktreeSlots ? [{ id: 'builtin:worktree', enabled: true, actions: ['inspect_worktree'] }] : [], screens: [] }
 
   const slotMap = [
     ['builtin:workflow/worktree-actions', 'builtin:changes', 'workflow-worktree-actions', 'WorktreeActionsSlot', init.worktreeSlots?.WorktreeActionsSlot],
