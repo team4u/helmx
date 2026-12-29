@@ -134,19 +134,12 @@ test('CORE_OPERATIONS aggregates all 13 core domains with unique keys, valid sch
 test('CORE_OPERATIONS enforces action exclusion allowlist and domain policies', () => {
   const ALLOWED_NON_ACTION: Readonly<Record<string, string>> = {
     'nodes.issue': 'Issues one-time plaintext node JOIN token; human HTTP/CLI only.',
-    'providers.list': 'Exposes raw upstream gateway config; agents use core:models.providers.',
-    'providers.set': 'Mutates upstream LLM gateway endpoints; human HTTP/CLI only.',
     'credentials.list': 'Enumerates encrypted credential IDs; human HTTP/CLI only.',
     'credentials.set': 'Writes secret API keys/tokens; never enters LLM context.',
     'credentials.delete': 'Deletes encrypted server credentials; human HTTP/CLI only.',
     'auth.status': 'Pre-auth bootstrap/session status probe; not an in-session capability.',
     'auth.setup': 'Initializes admin password and issues plaintext token; human HTTP/CLI only.',
     'auth.login': 'Exchanges admin password for plaintext token; human HTTP/CLI only.',
-    'plugins.install': 'Installs arbitrary in-process Node plugin packages; human HTTP/CLI only.',
-    'plugins.update': 'Replaces in-process plugin code; human HTTP/CLI only.',
-    'plugins.remove': 'Uninstalls plugin packages from disk; human HTTP/CLI only.',
-    'omnibox.search': 'Interactive Mod+K Omnibox UI view helper.',
-    'omnibox.suggest': 'Interactive Mod+K Omnibox empty-state suggestion view helper.',
   }
   assert.equal('conversations.bulk_delete' in ALLOWED_NON_ACTION, false)
 
@@ -163,7 +156,7 @@ test('CORE_OPERATIONS enforces action exclusion allowlist and domain policies', 
   }
   assert.deepEqual(actualNonAction.sort(), Object.keys(ALLOWED_NON_ACTION).sort())
 
-  // Domain-specific policies: profiles 405 & PUT/action split, providers 405 & action:false, nodes.issue/dirs, models.default_get
+  // Domain-specific policies: profiles 405 & PUT/action split, providers 405, nodes.issue/dirs, models.default_get
   for (const op of PROFILE_CORE_OPERATIONS) {
     assert.deepEqual([op.domain, op.http.methodNotAllowed, op.action !== false], ['profiles', true, true])
   }
@@ -172,7 +165,7 @@ test('CORE_OPERATIONS enforces action exclusion allowlist and domain policies', 
   assert.ok(profUpdate.action !== false && profUpdate.action.inputSchema !== undefined)
   assert.deepEqual(profUpdate.action.inputSchema.required, ['id'])
 
-  for (const op of [...PROVIDER_CORE_OPERATIONS, ...CREDENTIAL_CORE_OPERATIONS, ...AUTH_CORE_OPERATIONS]) assert.equal(op.action, false)
+  for (const op of [...CREDENTIAL_CORE_OPERATIONS, ...AUTH_CORE_OPERATIONS]) assert.equal(op.action, false)
   for (const op of PROVIDER_CORE_OPERATIONS) assert.equal(op.http.methodNotAllowed, true)
   for (const key of ['credentials.set', 'credentials.delete']) assert.equal(byKey.get(key)?.http.processAuth, undefined)
 
@@ -189,6 +182,8 @@ test('CORE_OPERATIONS enforces action exclusion allowlist and domain policies', 
   for (const key of [
     'nodes.remove', 'nodes.upgrade', 'nodes.auto_upgrade_retry', 'nodes.forward_stop',
     'asks.answer', 'asks.cancel',
+    'providers.list', 'providers.set', 'omnibox.search', 'omnibox.suggest',
+    'plugins.install', 'plugins.update', 'plugins.remove',
     'plugins.config_set', 'plugins.enable', 'plugins.disable', 'plugins.reload', 'plugins.rescan',
     'skills.list', 'skills.catalog', 'skills.read', 'skills.save', 'skills.delete',
     'templates.save', 'templates.delete',

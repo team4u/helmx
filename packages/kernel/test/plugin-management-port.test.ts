@@ -6,6 +6,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createPluginBuildProvider, createPluginManagement } from '@helmx/plugin-build'
 import { createHubHandler } from '@helmx/hub-http'
+import type { PluginInstallResult, PluginRemoveResult, PluginUpdateResult } from '@helmx/protocol'
 import { JsonConfigFile } from '@helmx/env-io'
 import { createPluginManagementFor, useTempDir } from './helpers.js'
 import { createTestPluginHost } from './helpers/plugin-fixture.js'
@@ -65,12 +66,15 @@ test('PluginHost + createPluginManagement: install, update, restart with managed
   }
 })
 
-test('KernelRuntime: unwired pluginManagementProvider rejects all management HTTP endpoints with 501', async (t) => {
+test('KernelRuntime: unwired pluginManagementProvider rejects management HTTP endpoints and package actions with 501', async (t) => {
   const dataDir = join(await useTempDir(t, 'helmx-pkg-port-'), 'kernel-unwired')
   const kernel = await openTestRuntime(t, { dir: dataDir, autoResume: false, fauxOptions: { tokensPerSecond: 1 } })
   await kernel.start()
   assert.equal(kernel.pluginManagement, undefined)
 
+  for (const [action, input] of [['install', { source: dataDir }], ['update', { id: 'demo' }], ['remove', { id: 'demo' }]] as const) {
+    await rejectsCode(kernel.plugins.invokeAction('core:plugins', action, input), 'unsupported_plugin_management', 501)
+  }
   const handler = createHubHandler(kernel as never)
   const { token } = await kernel.auth.setup('plugin-mgr-pass-12345')
   for (const [path, body] of [
@@ -94,7 +98,7 @@ test('KernelRuntime: unwired pluginManagementProvider rejects all management HTT
   }
 })
 
-test('KernelRuntime: wired pluginManagementProvider warms records (rejecting corrupt config) and exposes management', async (t) => {
+test('KernelRuntime: wired pluginManagementProvider rejects corrupt config and exposes package actions', async (t) => {
   const workDir = await useTempDir(t, 'helmx-pkg-port-')
   const srcDir = writeLocalPlugin(join(workDir, 'src-kernel'), 'kernel-pkg', '1.0.0')
   const kernel = await openTestRuntime(t, {
@@ -105,13 +109,24 @@ test('KernelRuntime: wired pluginManagementProvider warms records (rejecting cor
     autoResume: false,
     fauxOptions: { tokensPerSecond: 1 },
   })
-  const management = kernel.pluginManagement
-  assert.ok(management)
-  const installed = await management.install(srcDir, { enable: true })
+  assert.ok(kernel.pluginManagement)
+  const invoke = (action: string, input: unknown) => kernel.plugins.invokeAction('core:plugins', action, input, { conversationId: 1 }, { surface: 'run_action' })
+  const id = 'kernel-pkg'
+  for (const [action, input] of [
+    ['install', { source: ' ' }], ['install', { source: srcDir, enable: 'true' }],
+    ['update', { id, source: '' }], ['update', { source: srcDir }], ['remove', { id, force: true }],
+  ] as const) await rejectsCode(invoke(action, input), 'validation_error', 400)
+  const installed = await invoke('install', { source: srcDir, enable: true }) as PluginInstallResult
   assert.equal(installed.summary.managed?.installedVersion, '1.0.0')
-  assert.equal(kernel.plugins.get('kernel-pkg')?.managed?.installId, installed.record.id)
-  assert.equal((await management.remove('kernel-pkg')).pluginId, 'kernel-pkg')
-  assert.equal(kernel.plugins.get('kernel-pkg'), undefined)
+  assert.equal(kernel.plugins.get(id)?.managed?.installId, installed.record.id)
+  assert.deepEqual(await kernel.plugins.invokeAction(id, 'ping', {}), { pong: true })
+  const source = writeLocalPlugin(join(workDir, 'new-source'), id, '2.0.0')
+  const updated = await invoke('update', { id, source }) as PluginUpdateResult
+  assert.equal(updated.changed, true)
+  assert.equal(kernel.plugins.get(id)?.managed?.installedVersion, '2.0.0')
+  const removed = await invoke('remove', { id }) as PluginRemoveResult
+  assert.equal(removed.pluginId, id)
+  assert.equal(kernel.plugins.get(id), undefined)
 
   const corruptDir = join(workDir, 'kernel-corrupt')
   mkdirSync(corruptDir, { recursive: true })

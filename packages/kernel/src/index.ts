@@ -23,6 +23,8 @@ export {
   createConversationCommands,
   createModelCommands,
   createNodeCommands,
+  createOmniboxCommands,
+  createProviderCommands,
   createPluginCommands,
   requirePluginManagement,
   ForwardSessionNotFoundError,
@@ -40,6 +42,7 @@ export {
   type NodeCommandsDeps,
   type PreferenceCommandsDeps,
   type ProfileCommandsDeps,
+  type ProviderCommandsDeps,
   type SkillCommandsDeps,
   type TemplateCommandsDeps,
 } from './runtime/core-actions/index.js';

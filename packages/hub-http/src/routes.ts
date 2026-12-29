@@ -17,13 +17,9 @@ import {
   createProfileReplaceCommand,
   ForwardSessionNotFoundError,
   parseIdParam,
-  parseSearchTerms,
   requireHttpUrl,
   requireIdParam,
   requireUtf16LengthAtMost,
-  requirePluginManagement,
-  runOmniboxSearch,
-  runOmniboxSuggest,
   ValidationError,
   type AccountPort,
   type ArtifactService,
@@ -33,14 +29,13 @@ import {
   type EventHub,
   type EventResumeCredentials,
   type ModelCommandsDeps,
-  type ModelRegistry,
   type NodeCommandsDeps,
   type NodeManager,
   type PluginHost,
   type PreferenceCommandsDeps,
   type ProcessTokenAuthority,
   type ProfileCommandsDeps,
-  type ProviderCatalogPort,
+  type ProviderCommandsDeps,
   type ProviderKeyStore,
   type SecretStash,
   type SkillCommandsDeps,
@@ -91,9 +86,7 @@ export type ConversationArtifactUploadTarget = Pick<AssetRoutesTarget, 'conversa
 export type ProfileRoutesTarget = ProfileCommandsDeps & { readonly plugins: Pick<PluginHost, 'consumeCapability'> }
 export type PreferenceRoutesTarget = PreferenceCommandsDeps
 export type TemplateRoutesTarget = TemplateCommandsDeps
-export interface ModelRoutesTarget extends ModelCommandsDeps {
-  readonly models: ModelCommandsDeps['models'] & Pick<ModelRegistry, 'reloadModels'>
-  readonly providers: Pick<ProviderCatalogPort, 'list' | 'save'>
+export type ModelRoutesTarget = ModelCommandsDeps & ProviderCommandsDeps & {
   readonly credentials: Pick<ProviderKeyStore, 'list' | 'set' | 'delete'>
 }
 export interface NodeRoutesTarget extends NodeCommandsDeps {
@@ -145,7 +138,6 @@ function forwardNotFoundAsResponse<T>(handler: CoreOperationHttpHandlerFn<T>): C
 const dispatchCoreOperations = createCoreOperationRouter(CORE_OPERATIONS, (kernel: CoreRoutesTarget) => {
   const redact = kernel.stash ? (text: string) => kernel.stash!.redact(text) : undefined
   const commands = createCoreCommands(kernel, kernel.plugins, { redact })
-  const omniboxOptions = ({ request }: RouteContext) => ({ signal: request.signal, surfaceParamsFirst: true, redact })
 
   return {
     ...commands,
@@ -164,13 +156,6 @@ const dispatchCoreOperations = createCoreOperationRouter(CORE_OPERATIONS, (kerne
     },
 
     'profiles.update': createProfileReplaceCommand(kernel),
-
-    'providers.list': () => kernel.providers.list(),
-    'providers.set': async ({ providers }) => {
-      const saved = await kernel.providers.save(providers)
-      await kernel.models.reloadModels()
-      return saved
-    },
 
     'credentials.list': async () => (await kernel.credentials.list()).map((id) => ({ id, configured: true })),
     'credentials.set': async ({ id, value }) => {
@@ -194,19 +179,10 @@ const dispatchCoreOperations = createCoreOperationRouter(CORE_OPERATIONS, (kerne
     },
     'auth.login': async (input) => ({ token: (await requireAccount(kernel).login(input.password)).token }),
 
-    'omnibox.search': (input, { route }) => {
-      if (parseSearchTerms(input.q).terms.length === 0) throw new HelmxError('validation_error', 'q cannot be empty', 400)
-      return runOmniboxSearch(kernel, input, omniboxOptions(route))
-    },
-    'omnibox.suggest': (input, { route }) => runOmniboxSuggest(kernel, input, omniboxOptions(route)),
-
     'plugins.disable': (input, ctx) => commands['plugins.disable']({
       ...input,
       force: ctx.body.force === true || ctx.query.force === true,
     }, ctx),
-    'plugins.install': (input) => requirePluginManagement(kernel).install(input.source, pickDefinedFields(input, 'enable')),
-    'plugins.update': (input) => requirePluginManagement(kernel).update(input.id, pickDefinedFields(input, 'source')),
-    'plugins.remove': (input) => requirePluginManagement(kernel).remove(input.id),
   }
 })
 

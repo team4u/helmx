@@ -263,7 +263,7 @@ export interface TemplateStorePort {
   delete(id: string): Promise<void>
 }
 
-/** Custom model gateway manifest (`providers.json`) for `/api/providers*`. Never carries secrets. */
+/** Custom model gateway manifest (`providers.json`) for `/api/providers` and `core:providers.*`. Never carries secrets. */
 export interface ProviderCatalogPort {
   list(): Promise<ProviderConfig[]>
   get(id: string): Promise<ProviderConfig | undefined>
