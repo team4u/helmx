@@ -11,10 +11,12 @@ import { useStore } from 'zustand'
 import { createStore } from 'zustand/vanilla'
 import { useStableCallback } from '../../lib/use-stable-callback.js'
 import { isElementVisibleInDocument, useIsomorphicLayoutEffect, useScreenTabHost } from '@helmx/ui'
-import { createComposerCommandRegistry, type ComposerCommandInvokeMeta } from '@helmx/plugin-client'
+import { createComposerCommandRegistry, nodeIssue, type ComposerCommandInvokeMeta } from '@helmx/plugin-client'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
 import { assertAssistantTarget } from '../../assistant/personal.js'
 import { conversationsApi } from '../../lib/api.js'
+import { selectHostNodes } from '../../lib/store/zustand-state.js'
+import { collectEnabledPluginIds, isHumanSelectableProfile } from '../../shell/conversation-status-model.js'
 import { matchPluginSlash, type QualifiedCommand } from '../../lib/commands-model.js'
 import { resolveVisiblePanel } from '../../lib/panel-focus.js'
 import { errorText } from '../../lib/error-text.js'
@@ -24,7 +26,7 @@ import type { HelmxStoreActions } from '../../lib/store/types.js'
 import { agentSlot, agentStandbyTarget, type AgentTarget } from '../../lib/target-path-model.js'
 import { isInlineRightStageViewport, isSameResolvedTarget } from '../../lib/types.js'
 import { useIsMobileViewport } from '../../lib/use-media-query.js'
-import { openNewTopic } from '../../shell/new-topic-navigation.js'
+import { openNewTopic, settleTopicTab } from '../../shell/new-topic-navigation.js'
 import { recordLastCreatedProfile } from '../../profiles/last-created-profile.js'
 import { recordLastCreatedDraftScope } from '../last-created-draft-scope.js'
 import type { AgentStandbyPaneProps } from '../AgentStandbyPane.js'
@@ -39,7 +41,7 @@ import {
   useStandbyFocusRequest, type StandbyFocusRequest,
 } from '../standby-focus.js'
 import { conversationDraftScopeKey, standbyDraftScopeKey, useComposerDraftPersistence } from '../composer-persistence.js'
-import { executeStandbySend, type StandbySendModelPreflight, type StandbySendResult } from './standby-send.js'
+import { executeStandbySend, standbyRequestOptions, type StandbySendModelPreflight, type StandbySendResult } from './standby-send.js'
 import { standbyManageAction, type StandbyModelDefaultEnv } from './standby-model.js'
 import { useFocusComposerShortcut, type FocusComposerShortcutTarget } from '../composer-focus.js'
 import { commandEdit, dispatchPluginSlashCommand, useCommandMenu } from '../plugin-command-exec.js'
@@ -301,9 +303,11 @@ export function useStandbySend(input: {
   const scopeKey = standbyDraftScopeKey(draftKey)
   const { active } = useScreenTabHost()
   const generation = useRef(0)
+  const mounted = useRef(false)
   useIsomorphicLayoutEffect(() => {
+    mounted.current = true
     // A hidden Activity can reappear with the same target before the request settles.
-    return () => { generation.current += 1 }
+    return () => { mounted.current = false; generation.current += 1 }
   }, [active, draftKey, embedded, isSplit])
 
   const send = (): Promise<StandbySendResult> => {
@@ -325,25 +329,34 @@ export function useStandbySend(input: {
       return null
     }
     const recordInputHistory = draftPersistence.captureInputHistory()
-    return executeStandbySend({ panel: isSplit ? 'split' : 'primary', ...target, purpose: purpose?.key }, {
+    const source = purpose ? target : { ...target, draftId: draftKey }
+    return executeStandbySend({ panel: isSplit ? 'split' : 'primary', ...source, purpose: purpose?.key }, {
       action: purpose?.action,
       assertIndependent: id => assertAssistantTarget(store, id, t),
+      assertTarget: nodeId => {
+        const current = store?.getProfilesSlice().profiles.find(p => p.id === target.profileId)
+        if (!store || !current) throw new Error(t('composer.standby.profileMissing', { profileId: target.profileId }))
+        if (!isHumanSelectableProfile(current, collectEnabledPluginIds(store.getPlugins()))) throw new Error(t('composer.standby.notHumanSelectable'))
+        if (nodeId && nodeId !== 'local') {
+          const issue = nodeIssue(selectHostNodes(store.getState()), nodeId, (en, zh) => store.getLocale() === 'zh-CN' ? zh : en)
+          if (issue) throw new Error(issue)
+        }
+      },
       isProviderActive: id => !!store?.getPlugins().some(p => p.id === id && isPluginSummaryActive(p)),
+      isPluginId: id => !!store?.getPlugins().some(p => p.id === id),
       isScopeAvailable: scope => {
         if (!store?.getPlugins().some(p => p.id === scope.pluginId && isPluginSummaryActive(p))) return false
         const items = store.getGroupedUi().sidebarItems
         const group = draftGroup(scope, items, store.getPluginDoc)
         return !!group && !group.archived
       },
-      create: (init) => conversationsApi.create(init),
+      create: init => conversationsApi.create(init, standbyRequestOptions(draftKey, init)),
       patchThinkingLevel: (id, thinkingLevel) => conversationsApi.patch(id, { thinkingLevel: thinkingLevel || null }).then(() => undefined),
       upload: (id, file) => conversationsApi.uploadArtifact(id, file),
-      submit: async (id, payload) => {
-        const result = await conversationsApi.submitInput(id, payload)
-        if (purpose && result.status !== 'accepted' && result.status !== 'completed') throw new Error(t('composer.standby.inputHandled'))
-      },
+      submit: (id, payload) => conversationsApi.submitInput(id, payload, standbyRequestOptions(draftKey, payload)),
       notifyError: (title, err, conversationId) => pushNotice({ type: 'notification', level: 'error', title, body: errorText(err), ...(conversationId !== undefined ? { target: { kind: 'conversation', conversationId } } : {}) }),
       notifySentInBackground: (conversationId) => pushNotice({ type: 'notification', level: 'info', title: t('composer.standby.sentInBackgroundTitle'), body: t('composer.standby.sentInBackgroundBody', { id: conversationId }), target: { kind: 'conversation', conversationId } }),
+      settleTopic: !purpose && !embedded ? id => !!store && settleTopicTab(store, source, id) : undefined,
       navigateToConversation: purpose?.isDialogOpen ? purpose.onAccepted : (conversationId) => openTarget({ kind: 'conversation', conversationId }, {
         tabMode: 'pinned', ...(viewingPanel() === 'split' && { split: true }),
         ...(embedded ? { history: 'push' } : { history: 'replace', replaceTarget: target }),
@@ -353,35 +366,37 @@ export function useStandbySend(input: {
         recordLastCreatedProfile(uiState, createdProfileId)
         recordLastCreatedDraftScope(uiState, target.draftScope)
       }),
+      discardIfClosed: () => {
+        if (!purpose?.isDialogOpen || purpose.isDialogOpen()) return
+        clearStandbyDraft(draftKey)
+        uiState?.evictScope(scopeKey)
+      },
       onSubmitted: ({ conversationId, text, references }) => {
-        const current = getStandbyDraft(draftKey)
-        if (current.text || current.references.length) {
-          if (!current.uneditedPrefill && !current.templateSession) draftPersistence.writeSavedDraft(scopeKey, current)
-        } else draftPersistence.clearSavedDraft(scopeKey)
+        if (purpose?.isDialogOpen && !purpose.isDialogOpen()) uiState?.evictScope(scopeKey)
+        else if (purpose) {
+          const current = getStandbyDraft(draftKey)
+          if (current.text || current.references.length) {
+            if (!current.uneditedPrefill && !current.templateSession) draftPersistence.writeSavedDraft(scopeKey, current)
+          } else draftPersistence.clearSavedDraft(scopeKey)
+        }
         recordInputHistory(purpose?.action ? conversationDraftScopeKey(conversationId) : scopeKey, text, references)
         if (!purpose?.isDialogOpen) purpose?.onAccepted(conversationId)
       },
-    }, t, modelDefaultEnv, modelPreflight, profile).finally(() => {
-      // A send owns the draft until settlement, even if the source tab is closed.
-      if (purpose?.isDialogOpen && !purpose.isDialogOpen()) {
-        clearStandbyDraft(draftKey)
-        uiState?.evictScope(scopeKey)
-      }
-    })
+    }, t, modelDefaultEnv, modelPreflight, profile)
   }
 
   const submitDraft = useStableCallback(() => {
     const rec = getStandbyDraft(draftKey)
-    if (commandPendingRef.current || rec.sending) return
-    // Quoted commands in a task or question are user content, never local commands.
-    if (purpose?.action) { void send(); return }
+    if (!mounted.current || !active || commandPendingRef.current || rec.sending) return
+    // A retry must not run a newly typed slash command instead of verifying the previous write.
+    if (purpose?.action || (rec.pendingRequest?.kind === 'submit' && rec.text.trim() !== '/new')) { void send(); return }
     const matched = matchPluginSlash(rec.text.trim(), slashPluginCommands)
     if (matched) { executeStandbyPluginCommand(matched.cmd, 'clear', { ...(matched.args ? { args: matched.args } : {}), source: 'slash' }); return }
     const action = standbyManageAction(rec.text)
     if (action) {
       if (action.kind === 'clear-draft') {
         clearStandbyDraft(draftKey)
-        draftPersistence.clearSavedDraft(scopeKey)
+        if (purpose) draftPersistence.clearSavedDraft(scopeKey)
         pushNotice({ type: 'notification', level: 'info', title: t('composer.standby.newDraftStartedTitle'), body: t('composer.standby.newDraftStartedBody') })
       } else {
         pushNotice({ type: 'notification', level: 'warning', title: t('composer.standby.needsConversationTitle', { command: action.command }), body: t('composer.standby.needsConversationBody') })

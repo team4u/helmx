@@ -7,6 +7,7 @@ import { agentStandbyTarget, isDraftId, type AgentTarget } from '../../lib/targe
 import { HELMX_MAX_ATTACHMENT_BYTES } from '../composer-drag-drop.js'
 import { patchComposerContent, type ComposerContent, type PendingAttachment } from '../composer-model.js'
 import { clearStandbyFocusRequest } from '../standby-focus.js'
+import type { StandbyPendingRequest } from './standby-request.js'
 
 interface StandbyLocalFile {
   key: string
@@ -19,6 +20,7 @@ type StandbyUploadedAttachment = Omit<PendingAttachment, 'localFile'>
 const attempt = Symbol('standby send')
 export interface StandbyDraftState extends ComposerContent {
   [attempt]?: symbol
+  pendingRequest?: StandbyPendingRequest
   /** An untouched suggestion must not evict a user draft from the session quota. */
   uneditedPrefill?: true
   restored?: true
@@ -225,17 +227,19 @@ export const isAnchoredConversationProgressed = (
   c: Pick<ConversationSummary, 'completionSeq' | 'status' | 'pendingAskCount'>,
 ): boolean => c.completionSeq > 0 || c.status !== 'idle' || c.pendingAskCount > 0
 
-export const releaseStandbyAnchor = (key: string): boolean => detachStandbyDraftsWhere((_, candidate) => candidate === key)
+export const releaseStandbyAnchor = (key: string): boolean => detachStandbyDraftsWhere((_, candidate) => candidate === key, true)
 
 // Uploaded IDs belong to the anchored conversation, even if a drop finished during submission.
 export function unanchored(draft: StandbyDraftState): StandbyDraftState {
-  return patchComposerContent(draft, { conversationId: undefined, uploaded: [], error: null, thinkingLevelSynced: undefined })
+  return patchComposerContent(draft, { conversationId: undefined, pendingRequest: undefined, uploaded: [], error: null, thinkingLevelSynced: undefined })
 }
 
-function detachStandbyDraftsWhere(shouldDetach: (id: number, key: string) => boolean): boolean {
+function detachStandbyDraftsWhere(shouldDetach: (id: number, key: string) => boolean, explicit = false): boolean {
   const current = standbyStore.getState().drafts
   let drafts: Map<string, StandbyDraftState> | undefined
   for (const [key, draft] of current) {
+    // Progress may be the result of a submission whose response was lost.
+    if (!explicit && draft.pendingRequest?.kind === 'submit') continue
     if (draft.sending || draft.conversationId === undefined || !shouldDetach(draft.conversationId, key)) continue
     drafts ??= new Map(current)
     if (!hasStandbyUserContent(draft)) drafts.delete(key)

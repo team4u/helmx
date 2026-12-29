@@ -129,6 +129,9 @@ function decodeOptionalHeaderPath(value: string | null): string | undefined {
   try { return decodeURIComponent(value) } catch { return value }
 }
 
+// An interrupted write can be retried safely only with its original request ID.
+const requestOptions = (requestId?: string) => requestId ? { signal: AbortSignal.timeout(60_000) } : undefined
+
 export const conversationsApi = {
   async getDetail(id: number, { signal, view = 'dialogue', ...query }: ConversationDetailOptions & { signal?: AbortSignal } = {}): Promise<ConversationDetail> {
     const detail = await coreRpc.call('conversations.get', { conversationId: id, ...omitUndefined(query), view }, sigOpt(signal))
@@ -137,12 +140,29 @@ export const conversationsApi = {
   },
   getEntry: (id: number, entryId: number, opts?: { signal?: AbortSignal }): Promise<ConversationEntry> =>
     coreRpc.call('conversations.entry', { conversationId: id, entryId: requireEntryId(entryId) }, opts),
-  create: (init?: ConversationInit) => coreRpc.call('conversations.create', init ?? {}),
+  async create(init?: ConversationInit, opts?: { requestId?: string }) {
+    const { requestId } = opts ?? {}
+    const created = await coreRpc.call('conversations.create', { ...init, ...(requestId && { requestId }) }, requestOptions(requestId))
+    if (requestId && (!Number.isSafeInteger(created?.id) || created.id <= 0 || (init?.profileId && init.profileId !== created.profileId))) {
+      throw new CoreRpcError('invalid_response', 'Invalid conversation creation response', 502)
+    }
+    return created
+  },
   patch: (id: number, patch: ConversationPatch & { expectedStateSeq?: number; expectedScope?: string | string[] }) =>
     coreRpc.call('conversations.update', { conversationId: id, ...patch }),
   remove: (id: number, expectedScope?: string) => coreRpc.call('conversations.delete', { conversationId: id, expectedScope }),
-  submitInput: (id: number, input: SubmitInputPayload, opts?: { wait?: boolean }) =>
-    coreRpc.call('conversations.send', { conversationId: id, ...(opts?.wait ? { wait: true } : {}), ...input }),
+  async submitInput(id: number, input: SubmitInputPayload, opts?: { wait?: boolean; requestId?: string }) {
+    const { wait, requestId } = opts ?? {}
+    const result = await coreRpc.call('conversations.send', {
+      conversationId: id, ...(wait && { wait: true }), ...input, ...(requestId && { requestId }),
+    }, requestOptions(requestId))
+    if (requestId && result?.status !== 'handled' && (
+      (result?.status !== 'accepted' && result?.status !== 'completed') ||
+      !Number.isSafeInteger(result.submissionId) || result.submissionId <= 0 ||
+      (result.status === 'completed' && result.conversationId !== id)
+    )) throw new CoreRpcError('invalid_response', 'Invalid conversation submission response', 502)
+    return result
+  },
   rewrite: (id: number, input: Omit<CoreRpcInput<'conversations.rewrite'>, 'conversationId'>) =>
     coreRpc.call('conversations.rewrite', { conversationId: id, ...input }),
   continue: (id: number, opts?: { wait?: boolean; expectedStateSeq?: number }) =>
