@@ -815,7 +815,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       await actClick(mustButtonByText(container, 'Ctrl+C'))
       await actType(byTestId<HTMLInputElement>(container, 'terminal-kb-label-input'), 'Interrupt Now')
       await actClick(mustQuery<HTMLButtonElement>(container, 'button[role="switch"][aria-label="Pin to mobile keybar"]'))
-      await clickTestId(container, 'terminal-kb-save-btn')
+      await actClick(mustButtonByText(container, 'Save'))
       const saveCalls = harness.inputs('preferences_save')
       assert.equal(saveCalls.length, 1)
       const payload = saveCalls[0]!
@@ -826,6 +826,8 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     await mountDrawer({ initialTab: 'keybar', onClose: () => { closedToolbar += 1 } }, harness, async ({ container }) => {
       const tbDrawer = byTestId(container, 'terminal-toolbar-manager-drawer')
       assert.equal(EMOJI_RE.test(tbDrawer.textContent ?? ''), false)
+      assert.ok(mustButtonByText(container, 'Save').disabled)
+      assert.ok(!mustButtonByText(container, 'Cancel').disabled)
       await actClick(mustButtonByText(tbDrawer, '^L', { selector: 'button.helmx-toggle-chip' }))
       await actClick(mustButtonByText(container, 'Save'))
       assert.equal(closedToolbar, 1)
@@ -1144,7 +1146,8 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
         assert.equal(byTestId(container, 'terminal-kb-process-chip-pi').getAttribute('aria-pressed'), 'true')
         await actType(byTestId<HTMLTextAreaElement>(container, 'terminal-kb-command-input'), '/model')
         await actType(byTestId<HTMLInputElement>(container, 'terminal-kb-process-custom-input'), '/usr/bin/VIM')
-        await clickTestId(container, 'terminal-kb-process-custom-add'); await clickTestId(container, 'terminal-kb-save-btn')
+        await clickTestId(container, 'terminal-kb-process-custom-add')
+        await actClick(mustButtonByText(container, '保存'))
         const savedPayloads = harness.inputs('preferences_save')
         assert.equal(savedPayloads.length, 1)
         assert.deepEqual(savedPayloads[0]?.keybindings?.at(-1)?.processes, ['pi', 'vim'])

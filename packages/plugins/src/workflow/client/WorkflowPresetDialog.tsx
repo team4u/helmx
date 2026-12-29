@@ -4,7 +4,7 @@
  */
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
-  Badge, Button, Callout, ConfirmDialog, ModalDialog, EmptyState, Field, Input, MonoId, Select,
+  Badge, Callout, ConfirmDialog, EditorActions, ModalDialog, EmptyState, Field, Input, MonoId, Select,
   Stack, Switch, TabCount, Tabs, TabsContent, TabsList, TabsTrigger,
 } from '@helmx/ui'
 import { usePluginContext } from '@helmx/plugin-client'
@@ -159,12 +159,11 @@ export function WorkflowPresetDialog({ preset, initialDraft, savedWorkflows, inl
         meta={!isCreate ? <MonoId value={preset.id} /> : undefined}
         closeLabel={t(COPY.close)}
         footer={
-          <>
-            {!isCreate ? <Button variant="danger" size="sm" icon="trash-2" pending={deleteCtl.pending} disabled={saveCtl.pending} onClick={() => setDeleteConfirmOpen(true)}>{t(COPY.delete)}</Button> : null}
-            <div className="flex-1" />
-            <Button variant="ghost" size="sm" disabled={saveCtl.pending || deleteCtl.pending} onClick={onClose}>{t(COPY.cancel)}</Button>
-            <Button variant="primary" size="sm" icon="check" pending={saveCtl.pending} disabled={deleteCtl.pending} onClick={handleSave}>{saveCtl.pending ? t(COPY.saving) : t(COPY.save)}</Button>
-          </>
+          <EditorActions
+            remove={isCreate ? undefined : { label: t(COPY.delete), onClick: () => setDeleteConfirmOpen(true), pending: deleteCtl.pending }}
+            onCancel={onClose} cancelLabel={t(COPY.cancel)}
+            onSave={handleSave} saveLabel={t(saveCtl.pending ? COPY.saving : COPY.save)} saving={saveCtl.pending}
+          />
         }
       >
         {initialDraft?.argsRedacted && <Callout tone="warn"><span role="status">{t(COPY.runArgsRedactedNotice)}</span></Callout>}

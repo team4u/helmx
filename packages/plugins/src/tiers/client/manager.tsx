@@ -1,7 +1,7 @@
 /** Dedicated full-screen management entrypoint for builtin:tiers (`TiersManagerScreen`, Fast Refresh compliant). */
 import { useEffect, useState, type KeyboardEvent, type ReactNode } from 'react'
 import {
-  Button, Callout, ConfirmDialog, Field, Input, LoadingState, ModalDialog, Screen, ScreenToolbar,
+  Button, Callout, ConfirmDialog, EditorActions, Field, Input, LoadingState, ModalDialog, Screen, ScreenToolbar,
   SearchBox, Stack, TabCount, Tabs, TabsList, TabsTrigger, Textarea, isImeComposingEvent,
 } from '@helmx/ui'
 import { usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
@@ -45,12 +45,10 @@ function SaveTemplateDialog(props: {
       title={t(C.templateSaveTitle)} description={tiersTemplateCountSummary(props.activeTierCount, locale)}
       closeDisabled={props.pending} closeLabel={t(C.close)}
       footer={
-        <>
-          <Button variant="ghost" size="sm" disabled={props.pending} onClick={props.onClose}>{t(C.cancel)}</Button>
-          <Button variant="primary" size="sm" icon="layers" pending={props.pending} disabled={props.pending} onClick={submit}>
-            {props.pending ? t(C.saving) : t(C.templateSaveBtn)}
-          </Button>
-        </>
+        <EditorActions
+          onCancel={props.onClose} cancelLabel={t(C.cancel)}
+          onSave={submit} saveLabel={t(props.pending ? C.saving : C.templateSaveBtn)} saving={props.pending}
+        />
       }
     >
       <div onKeyDown={onEnter}>

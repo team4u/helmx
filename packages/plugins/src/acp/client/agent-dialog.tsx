@@ -10,6 +10,7 @@ import {
   Callout,
   Card,
   Checkbox,
+  EditorActions,
   ModalDialog,
   Field,
   HelperText,
@@ -238,20 +239,11 @@ export function AcpAgentDialog({
       meta={!creating && editingAgent ? <MonoId value={`acp:${editingAgent.id}`} /> : undefined}
       footer={
         creating || editingAgent ? (
-          <>
-            {!creating && editingAgent && (
-              <Button variant="danger" size="sm" icon="trash-2" disabled={busy} onClick={onRequestDelete}>
-                {t(ACP_DELETE)}
-              </Button>
-            )}
-            <div className="flex-1" />
-            <Button variant="ghost" size="sm" disabled={busy} onClick={onClose}>
-              {t(ACP_CANCEL)}
-            </Button>
-            <Button variant="primary" size="sm" icon="check" pending={saving} disabled={busy} onClick={onSubmit}>
-              {t(creating ? ACP_CREATE : ACP_SAVE)}
-            </Button>
-          </>
+          <EditorActions
+            remove={!creating && editingAgent ? { label: t(ACP_DELETE), onClick: onRequestDelete } : undefined}
+            onCancel={onClose} cancelLabel={t(ACP_CANCEL)}
+            onSave={onSubmit} saveLabel={t(creating ? ACP_CREATE : ACP_SAVE)} busy={busy} saving={saving}
+          />
         ) : (
           <Button variant="ghost" size="sm" onClick={onClose}>
             {t(ACP_CANCEL)}

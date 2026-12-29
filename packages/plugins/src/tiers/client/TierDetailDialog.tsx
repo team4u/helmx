@@ -2,7 +2,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import type { HostModelsSlice, UiNoticeLevel } from '@helmx/protocol/browser'
 import {
-  Badge, Button, Callout, ModalDialog, Field, Input, Stack, Textarea, ToggleChip, ToggleChipGroup,
+  Badge, Button, Callout, EditorActions, ModalDialog, Field, Input, Stack, Textarea, ToggleChip, ToggleChipGroup,
   type BadgeTone, type LocalizedText,
 } from '@helmx/ui'
 import { ModelPickerControl, resolveDefaultChainThinkingLevel, type ModelPickerControlCopy } from '@helmx/plugin-client'
@@ -52,16 +52,12 @@ export function TierDetailDialog({
         missingTarget ? (
           <Button variant="ghost" size="sm" onClick={onClose}>{t(C.close)}</Button>
         ) : (
-          <>
-            {mode === 'edit' && editingItem !== undefined && (
-              <Button variant="danger" size="sm" icon="trash-2" disabled={busy} onClick={() => onRequestDelete(editingItem)}>{t(C.deleteTier)}</Button>
-            )}
-            <div className="flex-1" />
-            <Button variant="ghost" size="sm" disabled={busy} onClick={onClose}>{t(C.cancel)}</Button>
-            <Button variant="primary" size="sm" icon="check" pending={saving} disabled={!canSave} onClick={onSave}>
-              {saving ? t(C.saving) : mode === 'create' ? t(C.createTier) : t(C.saveTier)}
-            </Button>
-          </>
+          <EditorActions
+            remove={mode === 'edit' && editingItem ? { label: t(C.deleteTier), onClick: () => onRequestDelete(editingItem) } : undefined}
+            onCancel={onClose} cancelLabel={t(C.cancel)}
+            onSave={onSave} saveLabel={t(saving ? C.saving : mode === 'create' ? C.createTier : C.saveTier)}
+            saveDisabled={!canSave} busy={busy} saving={saving}
+          />
         )
       }
     >

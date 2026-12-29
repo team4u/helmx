@@ -7,7 +7,7 @@ import { TERMINAL_SHORTCUTS } from '../shortcuts.js'
 import './terminal-input.css'
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import {
-  Button, Callout, ConfirmDialog, ModalDialog, EmptyState, IconButton, Popover, PopoverContent,
+  Button, Callout, ConfirmDialog, EditorActions, ModalDialog, EmptyState, IconButton, Popover, PopoverContent,
   PopoverHeader, PopoverPortal, PopoverTrigger, SearchBox, Stack, TabCount, Tabs, TabsList, TabsTrigger,
   formatShortcutDisplay, isImeComposingEvent, useListKeyboardNav, usePersistedState, useScreenTabHost, type HelmxIconName,
 } from '@helmx/ui'
@@ -393,6 +393,12 @@ function ShortcutForm({
   const isEditing = activeTab === 'macros' && editing !== null, isEditingExisting = isEditing && editing !== 'create'
   const canSaveMacro = !saving && effectiveLabel.trim() !== '' && compiledMacro.steps.length > 0
   const dialogBase = { inline, danger: true, pending: saving }
+  const resetButton = (
+    <Button variant="secondary" size="sm" icon="rotate-ccw" disabled={saving}
+      data-testid={activeTab === 'macros' ? 'terminal-kb-reset-defaults' : 'terminal-toolbar-reset-defaults'} onClick={() => setResetTarget(activeTab)}>
+      {t(TERMINAL_INPUT_COPY.kbResetDefaults)}
+    </Button>
+  )
 
   return (
     <>
@@ -403,31 +409,25 @@ function ShortcutForm({
         onSubmit={isEditing && canSaveMacro ? () => void handleSaveEditor() : undefined}
         onEscapeKeyDown={(event) => { if (isEditing) { event.preventDefault(); closeEditor() } }}
         footer={
-          <div className="flex-row-sm w-full">
-            {isEditing ? (
-              isEditingExisting ? <Button variant="danger" size="sm" icon="trash-2" disabled={saving} onClick={() => setDeleteTarget(editing)}>{t(TERMINAL_INPUT_COPY.kbDelete)}</Button> : null
-            ) : (
-              <Button variant="secondary" size="sm" icon="rotate-ccw" disabled={saving} data-testid={activeTab === 'macros' ? 'terminal-kb-reset-defaults' : 'terminal-toolbar-reset-defaults'} onClick={() => setResetTarget(activeTab)}>
-                {t(TERMINAL_INPUT_COPY.kbResetDefaults)}
-              </Button>
-            )}
-            <div className="flex-1" />
-            {isEditing ? (
-              <>
-                <Button variant="ghost" size="sm" disabled={saving} onClick={closeEditor}>{t(TERMINAL_INPUT_COPY.cancel)}</Button>
-                <Button variant="primary" size="sm" pending={saving} disabled={!canSaveMacro} data-testid="terminal-kb-save-btn" onClick={() => void handleSaveEditor()}>{t(TERMINAL_INPUT_COPY.save)}</Button>
-              </>
-            ) : activeTab === 'macros' ? (
+          isEditing ? (
+            <EditorActions
+              remove={isEditingExisting ? { label: t(TERMINAL_INPUT_COPY.kbDelete), onClick: () => setDeleteTarget(editing) } : undefined}
+              onCancel={closeEditor} cancelLabel={t(TERMINAL_INPUT_COPY.cancel)}
+              onSave={() => void handleSaveEditor()} saveLabel={t(TERMINAL_INPUT_COPY.save)} saveDisabled={!canSaveMacro} saving={saving}
+            />
+          ) : activeTab === 'macros' ? (
+            <>
+              {resetButton}
+              <div className="flex-1" />
               <Button variant="primary" size="sm" icon="plus" disabled={saving} data-testid="terminal-kb-new-btn" onClick={() => openCreateEditor({ defaultProcess: activeCreateProcess })}>{t(TERMINAL_INPUT_COPY.kbNewButton)}</Button>
-            ) : (
-              <>
-                <Button variant="ghost" size="sm" disabled={saving} onClick={onClose}>{t(TERMINAL_INPUT_COPY.cancel)}</Button>
-                <Button variant="primary" size="sm" pending={saving} disabled={!keybarDirty} data-testid="terminal-toolbar-save-btn" onClick={() => void persistPreferences({ mobileToolbarIds: draftIds }, onClose)}>
-                  {t(TERMINAL_INPUT_COPY.save)}
-                </Button>
-              </>
-            )}
-          </div>
+            </>
+          ) : (
+            <EditorActions
+              leading={resetButton} onCancel={onClose} cancelLabel={t(TERMINAL_INPUT_COPY.cancel)}
+              onSave={() => void persistPreferences({ mobileToolbarIds: draftIds }, onClose)}
+              saveLabel={t(TERMINAL_INPUT_COPY.save)} saveDisabled={!keybarDirty} saving={saving}
+            />
+          )
         }
       >
         <div
