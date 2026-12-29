@@ -31,6 +31,8 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { collectChangedFiles, GitChangeError } from './lib/git-changes.mjs';
+import { resolveSharedCasRoot, restoreFileFromCas, saveFileToCas } from './lib/shared-cas.mjs';
+import { acquireFlight } from './lib/singleflight.mjs';
 import { scanPluginCssUiHygiene, scanPluginTsxUiHygiene } from '../packages/plugin-build/src/plugin-ui-hygiene.ts';
 import {
   analyzeTestSource,
@@ -47,6 +49,7 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 const HYGIENE_CACHE_SCHEMA_VERSION = 8;
 const HYGIENE_CACHE_PATH = path.join(repoRoot, 'node_modules', '.cache', 'helmx-test-hygiene-cache.json');
 const RULE_SOURCE_FILES = [
+  'pnpm-lock.yaml',
   'scripts/check-test-hygiene.mjs',
   'scripts/lib/test-hygiene.mjs',
   'packages/plugin-build/src/plugin-ui-hygiene.ts',
@@ -247,6 +250,22 @@ const getTs = () => {
 };
 
 const rulesHash = RULE_SOURCE_FILES.map((rel) => hash('sha256', readSource(rel))).join('');
+// Seed a cold checkout with per-file analysis. Every file still needs a matching
+// path and digest under the same rules, even when the seed came from another branch.
+const shared = {
+  casRoot: isWholeRepoMode && !existsSync(HYGIENE_CACHE_PATH) && !['1', 'true'].includes(process.env.CI)
+    ? resolveSharedCasRoot(repoRoot) : null,
+  namespace: 'hygiene', key: hash('sha256', rulesHash),
+};
+let publish = false;
+if (shared.casRoot) {
+  const release = await acquireFlight({ casRoot: shared.casRoot, key: `hygiene:${shared.key}` });
+  if (restoreFileFromCas({ ...shared, destFile: HYGIENE_CACHE_PATH })) release();
+  else {
+    publish = true;
+    process.once('exit', release);
+  }
+}
 const cache = loadHygieneCache(rulesHash);
 let cacheDirty = false;
 
@@ -349,5 +368,6 @@ if (allViolations.length > 0) {
   console.error(`[check-hygiene] ${allViolations.length} violation(s) (${ruleSummary}), exiting 1`);
   process.exit(1);
 }
+if (publish) saveFileToCas({ ...shared, srcFile: HYGIENE_CACHE_PATH });
 console.error('[check-hygiene] clean, exiting 0');
 process.exit(0);

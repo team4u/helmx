@@ -33,7 +33,7 @@ import {
   saveFileToCas,
   writeCasJson,
 } from './lib/shared-cas.mjs';
-import { acquireWorktreeRunnerBudget } from './lib/worktree-concurrency.mjs';
+import { withFlight } from './lib/singleflight.mjs';
 
 const defaultRepoRoot = path.resolve(import.meta.dirname, '..');
 const require = createRequire(import.meta.url);
@@ -302,18 +302,7 @@ export async function runParallelTypecheck(options = {}) {
     typeof options.concurrency === 'number' && Number.isInteger(options.concurrency) && options.concurrency > 0
       ? options.concurrency
       : DEFAULT_TYPECHECK_CONCURRENCY;
-  const runnerLease =
-    targets.length > 1
-      ? acquireWorktreeRunnerBudget({
-          repoRoot,
-          kind: 'typecheck',
-          baseBudget: baseConcurrency,
-          minBudget: 2,
-          explicitOverride: options.concurrency !== undefined,
-          env,
-        })
-      : { budget: 1, activePeers: 1, nested: false, release: () => {} };
-  const maxConcurrent = Math.max(1, Math.min(runnerLease.budget, Math.max(1, targets.length)));
+  const maxConcurrent = Math.min(baseConcurrency, targets.length);
 
   // Each native process otherwise competes for all host cores with the other projects and build.
   const compilerEnv = { ...env, GOMAXPROCS: env.GOMAXPROCS ?? '4' };
@@ -359,53 +348,57 @@ export async function runParallelTypecheck(options = {}) {
   /** @param {import('./typecheck.d.mts').TypecheckTarget} target */
   const runOneTarget = async (target) => {
     const meta = resolveTargetMetadata(repoRoot, target, ts, compiler);
+    const sharedKey = `${compilerId}-${target.label}`;
     // A config the JS parser cannot read must still keep the native compiler
     // away from the workspace tsc's incremental state.
     const infoFile = meta?.tsBuildInfoFile
       ?? path.join(path.dirname(cachePath), compiler, `${hash('sha256', target.project)}.tsbuildinfo`);
     const cachedEntry = cache.targets[target.label];
-    const sharedKey = `${compilerId}-${target.label}`;
     const sharedEntries = () => {
       const record = readCasJson({ casRoot, namespace: 'typecheck-target', key: sharedKey });
       return record && typeof record === 'object' && 'entries' in record && Array.isArray(record.entries) ? record.entries : [];
     };
 
-    function* candidates() {
-      yield cachedEntry;
-      yield* sharedEntries();
-    }
-
     // Only content edits with unchanged resolution inputs can reuse incremental state.
-    // Check local and shared passes identically, before restoring any build info.
     let seedHash = null;
-    if (!force && meta) {
-      for (const entry of candidates()) {
-        if (typeof entry?.buildInfoHash !== 'string' || !Array.isArray(entry.files) || !Array.isArray(entry.missing)) continue;
-        if (![...entry.files, ...entry.missing].every((file) => typeof file === 'string')) continue;
-        const current = computeEntry(meta, entry);
-        if (!current || current.resolutionHash !== entry.resolutionHash) continue;
-        const hit = current.fingerprint === entry.fingerprint;
-        if (!hit && seedHash) continue;
-        const local = entry === cachedEntry;
-        const digest = local ? hasher.digestFile(infoFile) : restoreFileFromCas({
-          casRoot,
-          namespace: 'typecheck-tsbuildinfo',
-          key: entry.buildInfoHash,
-          destFile: infoFile,
-        })?.sha256;
-        if (!digest) continue;
-        if (digest !== entry.buildInfoHash) {
-          seedHash = null;
-          continue;
-        }
-        seedHash = digest;
-        if (hit) {
-          if (!local) updatedTargets.set(target.label, current);
-          onTargetResult?.({ target, skipped: true, code: 0 });
-          return { target, skipped: true, code: 0, output: '' };
-        }
-      }
+    const reuse = (entry) => {
+      if (typeof entry?.buildInfoHash !== 'string' || !Array.isArray(entry.files) || !Array.isArray(entry.missing)) return false;
+      if (![...entry.files, ...entry.missing].every(file => typeof file === 'string')) return false;
+      const current = computeEntry(meta, entry);
+      if (!current || current.resolutionHash !== entry.resolutionHash) return false;
+      const hit = current.fingerprint === entry.fingerprint;
+      if (!hit && seedHash) return false;
+      const local = entry === cachedEntry;
+      const digest = local ? hasher.digestFile(infoFile) : restoreFileFromCas({
+        casRoot, namespace: 'typecheck-tsbuildinfo', key: entry.buildInfoHash, destFile: infoFile,
+      })?.sha256;
+      if (!digest) return false;
+      seedHash = digest === entry.buildInfoHash ? digest : null;
+      if (!seedHash || !hit) return false;
+      if (!local) updatedTargets.set(target.label, current);
+      return true;
+    };
+    const skipped = () => {
+      onTargetResult?.({ target, skipped: true, code: 0 });
+      return { target, skipped: true, code: 0, output: '' };
+    };
+    if (!force && meta && reuse(cachedEntry)) return skipped();
+    const run = () => {
+      if (!force && meta && sharedEntries().some(reuse)) return skipped();
+      return compileTarget({ target, meta, infoFile, seedHash, sharedKey, sharedEntries });
+    };
+    if (!casRoot || !meta || force || env.CI === 'true' || env.CI === '1') return run();
+    // Cold checkouts only know the project roots. Recheck the complete resolved
+    // graph after acquiring the lease, including imports outside those roots.
+    const roots = createHash('sha256');
+    for (const file of [...meta.configs, ...meta.rootFiles]) {
+      roots.update(normalizePathKey(repoRoot, file)).update('\0').update(hasher.digestFile(file) ?? 'missing');
     }
+    const key = `typecheck:${sharedKey}:${roots.digest('hex')}`;
+    return withFlight({ casRoot, key, signal: controller.signal }, run);
+  };
+
+  const compileTarget = async ({ target, meta, infoFile, seedHash, sharedKey, sharedEntries }) => {
     if (!seedHash) rmSync(infoFile, { force: true });
 
     const res = await runManagedCommandDetailed(
@@ -442,13 +435,12 @@ export async function runParallelTypecheck(options = {}) {
           srcFile: infoFile,
           maxEntries: 48,
         })) {
-          const entries = [next, ...sharedEntries().filter((e) => e && e.fingerprint !== next.fingerprint)];
-          writeCasJson({
-            casRoot,
-            namespace: 'typecheck-target',
-            key: sharedKey,
-            value: { entries: entries.slice(0, MAX_SHARED_TYPECHECK_ENTRIES) },
-            maxEntries: 32,
+          await withFlight({ casRoot, key: `typecheck-index:${sharedKey}` }, () => {
+            const entries = [next, ...sharedEntries().filter((e) => e && e.fingerprint !== next.fingerprint)];
+            writeCasJson({
+              casRoot, namespace: 'typecheck-target', key: sharedKey,
+              value: { entries: entries.slice(0, MAX_SHARED_TYPECHECK_ENTRIES) }, maxEntries: 32,
+            });
           });
         }
       } else if (target.label in cache.targets) {
@@ -472,10 +464,16 @@ export async function runParallelTypecheck(options = {}) {
           results[idx] = { target: targets[idx], skipped: false, code: interruptedCode ?? 143, output: '' };
           continue;
         }
-        results[idx] = await runOneTarget(targets[idx]);
+        try {
+          results[idx] = await runOneTarget(targets[idx]);
+        } catch (error) {
+          if (!controller.signal.aborted) throw error;
+          return;
+        }
       }
     });
-    await Promise.all(workers);
+    const settled = await Promise.allSettled(workers);
+    for (const result of settled) if (result.status === 'rejected') throw result.reason;
 
     if ((updatedTargets.size > 0 || deletedTargets.size > 0) && interruptedCode === null && !externalAborted) {
       saveFingerprintCache(cachePath, updatedTargets, deletedTargets);
@@ -486,7 +484,6 @@ export async function runParallelTypecheck(options = {}) {
     const failed = results.find((r) => r && r.code !== 0);
     return failed ? failed.code : 0;
   } finally {
-    runnerLease.release();
     if (handleSignals) {
       process.removeListener('SIGINT', onSignal);
       process.removeListener('SIGTERM', onSignal);

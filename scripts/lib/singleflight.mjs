@@ -62,18 +62,25 @@ export function tryAcquireFlight({ casRoot, key, signal }) {
   return () => removeOwner(dir, owner);
 }
 
-/** @template T
- * @param {{casRoot: string | null, key: string, signal?: AbortSignal}} options
- * @param {() => T | Promise<T>} run
- * @returns {Promise<T>} */
-export async function withFlight(options, run) {
+/** @param {import('./singleflight.mjs').FlightOptions} options */
+export async function acquireFlight(options) {
   let release;
   let backoff = 10;
   while (!(release = tryAcquireFlight(options))) {
     await delay(backoff, undefined, { signal: options.signal });
     backoff = Math.min(100, backoff * 2);
   }
+  return release;
+}
+
+/** @template T
+ * @param {import('./singleflight.mjs').FlightOptions} options
+ * @param {() => T | Promise<T>} run
+ * @returns {Promise<T>} */
+export async function withFlight(options, run) {
+  const release = await acquireFlight(options);
   try {
+    options.signal?.throwIfAborted();
     return await run();
   } finally {
     release();

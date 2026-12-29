@@ -12,6 +12,7 @@ import { scanPeerOverrides, resolveInstalledExactVersion } from './src/dep-closu
 import { assembleSingleFileArtifact, cliPackageName, nodePackageName } from './src/assemble-single-file.mjs';
 import { compareAscii, hashDirectoryInto, hashFileInto } from '../../scripts/lib/fs-hash.mjs';
 import { hasFlatPluginClient } from '../../scripts/lib/prune-dist.mjs';
+import { acquireFlight } from '../../scripts/lib/singleflight.mjs';
 import { resolveSharedCasRoot, restoreMultiDirFromCas, saveMultiDirToCas } from '../../scripts/lib/shared-cas.mjs';
 
 const payloadPkgRoot = path.dirname(fileURLToPath(import.meta.url));
@@ -141,6 +142,10 @@ if (!forceClean && existsSync(fingerprintCachePath)) {
 }
 const casDirs = { dist: stagingDir, 'dist-cli': cliStagingDir, 'dist-node': nodeStagingDir };
 if (!forceClean && casRoot) {
+  // This CLI owns the staging directories until exit, including early cache hits.
+  if (process.env.CI !== '1' && process.env.CI !== 'true') {
+    process.once('exit', await acquireFlight({ casRoot, key: `payload-dist:${inputSha256}` }));
+  }
   const restored = restoreMultiDirFromCas({ casRoot, namespace: 'payload-dist', key: inputSha256, dirs: casDirs });
   if (restored) {
     const currentOutputSha256 = computeOutputsFingerprint();
