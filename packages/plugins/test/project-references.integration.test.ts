@@ -9,7 +9,8 @@ import { createCollaborationPlugin, COLLABORATION_PLUGIN_ID } from '../src/colla
 import { createMentionsPlugin, MENTIONS_PLUGIN_ID } from '../src/mentions.js'
 import { createMemoryPlugin } from '../src/memory.js'
 import { createProjectsPlugin, PROJECTS_PLUGIN_ID as provider } from '../src/projects.js'
-import type { Project } from '../src/projects/contracts.js'
+import { DEFAULT_PROJECT_ID, type Project } from '../src/projects/contracts.js'
+import type { CurrentProject } from '../src/projects/actions.js'
 import { assertRejectsCode, openMinimalRuntime } from './helpers/plugin-test-env.js'
 
 async function fixture(t: TestContext) {
@@ -18,13 +19,12 @@ async function fixture(t: TestContext) {
   const action = (id: string, input: object) => plugins.invokeAction(provider, id, input)
   const complete = async (query = '') => ((await action('complete_projects', { query })) as ComposerCompletionResult).items
   const { id } = await conversations.createConversation({ title: 'Independent' })
-  const { id: member } = await conversations.createConversation({ title: 'Private conversation title' })
   const project = await action('create', {
     name: 'assistant', description: 'Design\nbrief <alpha>', instructions: 'Private instructions',
     resources: [{ kind: 'file', name: 'Private file', id: 'file', nodeId: 'local', path: '/private/file' }],
   }) as Project
   const projectId = project.id
-  await action('attach', { projectId, conversationId: member })
+  const { id: member } = await conversations.createConversation({ title: 'Private conversation title', scope: { pluginId: provider, id: projectId } })
   await plugins.invokeAction('builtin:memory', 'set', { projectId, text: 'Private memory' })
   const send = async (conversationId: number, text: string, references?: ContextReference[]) => {
     let prompt = ''
@@ -68,12 +68,12 @@ test('项目与同名角色分组，手选多个项目按 ID 解析最新摘要�
     assert.ok(prompt.includes(value), value)
   }
   assert.doesNotMatch(prompt, /Private|<description>|projects\.directory/)
-  assert.deepEqual(await action('current', { conversationId: id }), { project: null, membership: null })
+  assert.equal((await action('current', { conversationId: id }) as CurrentProject).project.id, DEFAULT_PROJECT_ID)
 })
 
-test('项目归档、删除、停用与提交前变化均显式拒绝', async t => {
+test('项目归档、删除与提交前变化均显式拒绝', async t => {
   const { plugins, conversations, action, complete, id, projectId } = await fixture(t)
-  const reference = (await complete())[0]!.reference!
+  const reference = (await complete(projectId))[0]!.reference!
   const submit = () => conversations.submitInput(id, 'compare', { references: [reference] })
   const resolver = plugins.consumeCapability<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID).find(p => p.pluginId === provider)!.impl
   const resolve = (maxBytes: number) => resolver.resolve({ purpose: 'input', reference, conversation: conversations.getConversation(id), maxBytes })
@@ -85,17 +85,14 @@ test('项目归档、删除、停用与提交前变化均显式拒绝', async t 
   assert.doesNotMatch((await complete())[0]!.hint!, /发送消息|咨询/)
   assert.doesNotMatch((await resolve(2000)).contextHint!, /targetScope|collaboration/)
   await action('archive', { projectId })
-  assert.deepEqual(await complete(), [])
+  assert.deepEqual((await complete()).map(item => item.id), [DEFAULT_PROJECT_ID])
   assert.throws(() => resolver.assertBeforeCommit!({ reference, conversationId: id }), { code: 'project_archived' })
   await assertRejectsCode(submit, 'project_archived', 409)
   await action('delete', { projectId })
   await assertRejectsCode(submit, 'project_not_found', 404)
-  await plugins.disable(provider)
-  assert.ok(!plugins.listUi().some(u => u.pluginId === provider))
-  await assertRejectsCode(submit, 'reference_provider_unavailable')
 })
 
-test('所有独立个人助手均实时发现项目，原生目录只随请求发送并尊重剩余预算', async t => {
+test('所有个人空间的助手均实时发现项目，原生目录只随请求发送并尊重剩余预算', async t => {
   const { plugins, conversations, action, id, member, projectId, send } = await fixture(t)
   const { id: other } = await conversations.createConversation({ title: 'Independent' })
   const native = async (conversationId: number, prefix = '') => {
@@ -126,10 +123,6 @@ test('所有独立个人助手均实时发现项目，原生目录只随请求�
   assert.equal(await native(id), undefined)
   const managed = await conversations.createConversation({ ownedBy: 'helmx', title: 'Managed' })
   assert.equal(await native(managed.id), undefined)
-  await plugins.disable(provider)
-  assert.equal(await native(other), undefined)
-  await plugins.enable(provider)
-  assert.ok((await native(other))?.includes(projectId))
   await action('archive', { projectId })
   assert.equal(await native(other), undefined)
   for (let n = 0; n < 11; n++) await action('create', { name: `Entry-${n}`, description: '测'.repeat(500) + 'excluded-tail' })
@@ -142,7 +135,7 @@ test('所有独立个人助手均实时发现项目，原生目录只随请求�
   assert.ok(rows.every(row => row.projectId && row.description.endsWith('…')))
 })
 
-test('ACP 向独立个人助手提供每轮目录，按 MCP 可见性和只读状态列出查询与协作工具', async t => {
+test('ACP 向个人空间的助手提供每轮目录，按 MCP 可见性和只读状态列出查询与协作工具', async t => {
   const { plugins, conversations, action, id, projectId } = await fixture(t)
   const capability = plugins.consumeCapability<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID).find(p => p.pluginId === provider)!.impl
   const mcp = {
@@ -151,17 +144,18 @@ test('ACP 向独立个人助手提供每轮目录，按 MCP 可见性和只读�
       : key === `${COLLABORATION_PLUGIN_ID}.send` ? { kind: 'meta' as const, metaToolName: 'invoke', actionId: key } : undefined,
   }
   const base = { conversation: conversations.getConversation(id), nodeId: 'local', cwd: '/', isTopLevel: true, readOnly: false, mcp }
-  const [directory] = await capability.buildContext(base)
+  const [context, directory] = await capability.buildContext(base)
+  assert.equal(context?.id, 'projects.context')
   assert.equal(directory?.scope, 'turn_constraint')
   assert.ok(directory?.text.includes(projectId))
   assert.match(directory!.text, /read_progress.*invoke\(builtin:collaboration\.send\).*targetScope/)
   assert.doesNotMatch(directory!.text, /builtin:projects\.get|run_action|Private/)
-  const [readOnly] = await capability.buildContext({ ...base, readOnly: true })
+  const [, readOnly] = await capability.buildContext({ ...base, readOnly: true })
   assert.match(readOnly!.text, /read_progress/)
   assert.doesNotMatch(readOnly!.text, /invoke|targetScope/)
-  const [offline] = await capability.buildContext({ ...base, mcp: { ...mcp, connected: false } })
+  const [, offline] = await capability.buildContext({ ...base, mcp: { ...mcp, connected: false } })
   assert.doesNotMatch(offline!.text, /read_progress|invoke|targetScope/)
-  assert.deepEqual(await capability.buildContext({ ...base, isTopLevel: false }), [])
-  await action('attach', { projectId, conversationId: id })
+  assert.deepEqual((await capability.buildContext({ ...base, isTopLevel: false })).map(s => s.id), ['projects.context'])
+  await action('move', { projectId, fromProjectId: DEFAULT_PROJECT_ID, conversationId: id })
   assert.deepEqual((await capability.buildContext(base)).map(s => s.id), ['projects.context'])
 })

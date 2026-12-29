@@ -5,10 +5,10 @@ import {
   type Project, type ProjectMembership,
 } from './contracts.js'
 import type { ProjectStore } from './store.js'
-import { projectSummarySchema, readProjectSummaries } from './conversation-catalog.js'
+import { projectSummarySchema, readProjectSummaries, registerProjectMoveCandidates } from './conversation-catalog.js'
 
 const project = { projectId: projectIdSchema }
-const member = { ...project, conversationId: projectConversationIdSchema }
+const move = s.object({ ...project, conversationId: projectConversationIdSchema, fromProjectId: projectIdSchema })
 const byId = s.object(project)
 const create = s.object(projectFields)
 const update = s.object({
@@ -22,9 +22,9 @@ const update = s.object({
 const current = s.object({ conversationId: s.optional(projectConversationIdSchema) })
 const list = s.object({
   includeArchived: s.optional(s.boolean()),
-  includeActivity: s.optional(s.boolean({ description: 'Include conversation counts and the most recent conversation and approval per project.' })),
+  includeActivity: s.optional(s.boolean({ description: 'Count all root conversations (including archived and automated ones), and include the most recent conversation and approval per project.' })),
 })
-const currentResult = s.object({ project: s.nullable(projectSchema), membership: s.nullable(membershipSchema) })
+const currentResult = s.object({ project: projectSchema, membership: s.nullable(membershipSchema) })
 const listResult = s.object({ projects: s.array(projectSchema), summaries: s.optional(s.array(projectSummarySchema)) })
 export type CurrentProject = Infer<typeof currentResult>
 export type ProjectListResult = Infer<typeof listResult>
@@ -32,14 +32,14 @@ const query = { visibility: 'public', exposeToPrompt: false, readOnly: true, ide
 
 export type CreateProject = Infer<typeof create>
 export type UpdateProject = Infer<typeof update>
+export type MoveProjectConversation = Infer<typeof move>
 
 interface Management {
   create(input: CreateProject): Promise<Project>
   update(input: UpdateProject): Promise<Project>
   archive(projectId: string, archived: boolean): Promise<Project>
   remove(projectId: string): Promise<void>
-  join(projectId: string, conversationId: number, fromProjectId?: string): Promise<ProjectMembership>
-  detach(projectId: string, conversationId: number): Promise<void>
+  move(input: MoveProjectConversation): Promise<ProjectMembership>
 }
 
 export function registerProjectActions(ctx: HelmxPluginContext, store: ProjectStore, manage: Management): void {
@@ -52,6 +52,7 @@ export function registerProjectActions(ctx: HelmxPluginContext, store: ProjectSt
       handler: input => store.exclusive(() => fn(input)),
     })
   }
+  registerProjectMoveCandidates(ctx, store)
   read('list', 'List projects, optionally including archived projects.', list, listResult,
     ({ includeArchived, includeActivity }) => {
       const projects = store.list().filter(p => includeArchived || p.archivedAt === undefined)
@@ -62,22 +63,17 @@ export function registerProjectActions(ctx: HelmxPluginContext, store: ProjectSt
   read('current', 'Resolve the project for a conversation or --current. Only top-level conversations have explicit membership.',
     current, currentResult, ({ conversationId }, context) => {
       const id = resolveConversationTarget(conversationId, context)
-      ctx.host.getConversation(id)
-      return { project: store.resolve(id) ?? null, membership: store.membership(id) ?? null }
+      const conversation = ctx.host.getConversation(id)
+      const record = store.resolveMembership(conversation)
+      return { project: store.require(record.projectId), membership: conversation.parentConversationId === undefined ? record : null }
     })
   write('create', 'Create a project with a unique name and client-assigned resource IDs.', create, projectSchema, manage.create)
   write('update', 'Edit a project. Use expectedUpdatedAt to guard edits, null to clear optional fields and a full array to replace resources.', update, projectSchema, manage.update)
   write('archive', 'Hide a project from active lists while retaining its members.', byId, projectSchema, input => manage.archive(input.projectId, true))
   write('restore', 'Restore an archived project.', byId, projectSchema, input => manage.archive(input.projectId, false))
-  write('delete', 'Delete project data and memberships. Conversations and resource targets are preserved.', byId, s.object({ deleted: s.literal(true) }), async input => {
+  write('delete', 'Move conversations and their searchable history to the default project, then delete the project and its memory. External resources are preserved.', byId, s.object({ deleted: s.literal(true) }), async input => {
     await manage.remove(input.projectId)
     return { deleted: true }
   })
-  write('attach', 'Attach a top-level conversation. To move it, specify its current fromProjectId.',
-    s.object({ ...member, fromProjectId: s.optional(projectIdSchema) }), membershipSchema,
-    input => manage.join(input.projectId, input.conversationId, input.fromProjectId))
-  write('detach', 'Remove a conversation from its project without deleting it.', s.object(member), s.object({ detached: s.literal(true) }), async input => {
-    await manage.detach(input.projectId, input.conversationId)
-    return { detached: true }
-  })
+  write('move', 'Move a top-level conversation and its searchable history. Specify its current fromProjectId and destination projectId.', move, membershipSchema, manage.move)
 }

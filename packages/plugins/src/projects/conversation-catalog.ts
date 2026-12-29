@@ -1,7 +1,7 @@
-import { HelmxError, isConversationArchived, s, type ConversationSummary, type HelmxPluginContext, type Infer } from '@helmx/protocol'
+import { isConversationArchived, s, type ConversationSummary, type HelmxPluginContext, type Infer } from '@helmx/protocol'
 import { activitySnapshot } from '../collaboration/activity.js'
 import { collectTrees } from '../collaboration/query-scope.js'
-import { PROJECT_MEMBERSHIP_DOC, projectConversationIdSchema, projectIdSchema } from './contracts.js'
+import { projectConversationIdSchema, projectIdSchema } from './contracts.js'
 import type { ProjectStore } from './store.js'
 import { isConsultation } from './visibility.js'
 
@@ -30,7 +30,7 @@ export function readProjectSummaries(ctx: HelmxPluginContext, projectIds: readon
     const root = ctx.host.getConversation(id)
     if (root.parentConversationId !== undefined) continue
     const consultation = isConsultation(root)
-    if (!consultation) group.count++
+    group.count++
     if (isConversationArchived(root)) continue
     const { states, bucket } = activity.summarize(root, members, { pluginId: ctx.pluginId, id: group.projectId })
     if (!consultation && bucket === 'running') group.running++
@@ -49,26 +49,25 @@ export function readProjectSummaries(ctx: HelmxPluginContext, projectIds: readon
   return [...summaries.values()]
 }
 
-const linkCandidate = s.object({ ...conversationLabel, profileId: s.string(), cwd: s.string(), projectId: s.nullable(projectIdSchema) })
+const candidate = s.object({ ...conversationLabel, profileId: s.string(), cwd: s.string(), projectId: projectIdSchema })
 const position = s.object({ updatedAt: s.number(), id: projectConversationIdSchema })
 const candidatesInput = s.object({
   projectId: projectIdSchema, q: s.optional(s.string({ maxLength: 1000 })), after: s.optional(position),
 })
-const candidatesOutput = s.object({ items: s.array(linkCandidate), next: s.optional(position) })
-export type ProjectAttachCandidates = Infer<typeof candidatesOutput>
-export type ProjectAttachCursor = Infer<typeof position>
+const candidatesOutput = s.object({ items: s.array(candidate), next: s.optional(position) })
+export type ProjectMoveCandidates = Infer<typeof candidatesOutput>
+export type ProjectMoveCursor = Infer<typeof position>
 
 const pageSize = 50
-export function registerProjectAttachCandidates(ctx: HelmxPluginContext, store: Pick<ProjectStore, 'require' | 'membership'>) {
-  ctx.action<Infer<typeof candidatesInput>, ProjectAttachCandidates>({
-    id: 'attach_candidates', visibility: 'public', idempotent: true, readOnly: true, exposeToPrompt: false,
-    description: 'Find conversations eligible to link or move to the project, 50 at a time, newest first. Pass next as after with the same project and search.',
+export function registerProjectMoveCandidates(ctx: HelmxPluginContext, store: Pick<ProjectStore, 'joinable' | 'rootMembership'>) {
+  ctx.action<Infer<typeof candidatesInput>, ProjectMoveCandidates>({
+    id: 'move_candidates', visibility: 'public', idempotent: true, readOnly: true, exposeToPrompt: false,
+    description: 'Find conversations to move into this project, 50 at a time, newest first. Pass next as after with the same project and search.',
     inputSchema: candidatesInput, outputSchema: candidatesOutput,
     handler({ projectId, q, after }) {
-      const project = store.require(projectId)
-      if (project.archivedAt !== undefined) throw new HelmxError('project_archived', `Restore project '${project.name}' before attaching conversations`, 409)
+      store.joinable(projectId)
       const term = q?.trim().toLowerCase() ?? ''
-      const items: ProjectAttachCandidates['items'] = []
+      const items: ProjectMoveCandidates['items'] = []
       let timestamp: number | undefined, start = 0, more = false
       // The index breaks ties by descending ID. This cursor uses ascending IDs within each timestamp.
       ctx.host.visitConversations({ level: 'top', sort: 'updatedAt', after: after && { value: after.updatedAt, id: Infinity }, visit(c) {
@@ -77,9 +76,7 @@ export function registerProjectAttachCandidates(ctx: HelmxPluginContext, store: 
         const { id, updatedAt } = c
         const title = ctx.host.redact(c.title), profileId = ctx.host.redact(c.profileId), cwd = ctx.host.redact(c.cwd)
         if (term && !`#${id} ${title} ${profileId} ${cwd}`.toLowerCase().includes(term)) return
-        // A missing document rules out membership without hydrating the sessionDoc guard's live summary.
-        const stored = ctx.host.hasStoredSessionDoc(ctx.pluginId, PROJECT_MEMBERSHIP_DOC, id)
-        const current = stored === false ? null : store.membership(id)?.projectId ?? null
+        const current = store.rootMembership(id).projectId
         if (current === projectId) return
         if (timestamp !== updatedAt) {
           if (items.length === pageSize) { more = true; return false }
