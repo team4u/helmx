@@ -106,6 +106,26 @@ test('picker keeps forward and back cursors while unrelated cards in the group a
   }))
 })
 
+test('SDK revalidates a later page without losing the back cursor when only the card changes', async () => {
+  const first = makeConversation(1, { createdAt: 1 })
+  const second = makeConversation(2, { createdAt: 2 })
+  const store = makeTestStore({ conversations: [first, second] })
+  let page!: ReturnType<typeof useConversationQuery>
+  function Probe() { page = useConversationQuery({ limit: 1 }); return null }
+  await withFetchJson({ 'POST /api/conversations/query': ({ json }: RecordedFetchCall) => archiveQueryFixture(store, json as ConversationTreeQuery) },
+    () => withStoreRoot(store, <Probe />, async () => {
+      assert.equal(page.rows?.[0]?.rowId, 2)
+      await act(async () => page.next!())
+      assert.equal(page.rows?.[0]?.rowId, 1)
+      await act(async () => store.updateLive(s => ({ ...s, conversations: [
+        { ...first, title: 'Revised', stateChangeSeq: first.stateChangeSeq + 1 }, second,
+      ] })))
+      assert.equal(page.rows?.[0]?.root.title, 'Revised')
+      await act(async () => page.previous!())
+      assert.equal(page.rows?.[0]?.rowId, 2)
+    }))
+})
+
 test('SDK ignores a stale initial card, then keeps observing updates after automatic recovery', async () => {
   const store = makeTestStore()
   let page!: ReturnType<typeof useConversationQuery>

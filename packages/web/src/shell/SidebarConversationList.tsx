@@ -571,18 +571,9 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const trackingKeys = useMemo(() => [...trackingSources(store.groupedUi.pluginSlots, store.plugins).keys()], [store.groupedUi.pluginSlots, store.plugins])
   const trackingDocs = usePluginDocsSubset(trackingKeys)
   const trackedIds = useMemo(() => sidebarTrackingIds(Object.values(trackingDocs)), [trackingDocs])
-  const recentRevision = useMemo(() => {
-    if (!activeScope || searchActive) return ''
-    return JSON.stringify(liveTrees.flatMap(tree => {
-      const { root } = tree
-      return root.parentConversationId === undefined && root.ownedBy !== 'helmx'
-        ? [[root.id, tree.bucket === null ? root.updatedAt : undefined, root.pinned, tree.bucket,
-          asks.size > 0 && tree.members.some(member => asks.has(member.id))]] : []
-    }))
-  }, [activeScope, searchActive, liveTrees, asks])
   const remoteSearch = useSidebarConversationSearch({
     q: query || undefined, profileId: profileId || undefined, scope: activeScope || undefined,
-    locale: store.locale, blocked: !!scopeIssue, profiles: store.profiles, recentRevision, directoryRevision: catalog, trackingDocs,
+    locale: store.locale, blocked: !!scopeIssue,
   })
 
   // Keep the edit across virtual row remounts without re-rendering the working set on every keystroke.

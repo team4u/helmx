@@ -16,7 +16,7 @@ import { parseLocationHash, shouldPushLocationHistory } from '../src/lib/url-has
 import { actClick, actKey, actType, buttonByText, flushMacrotask, makeRect, waitForCondition, mockMatchMedia, withMountedRoot } from './helpers/dom-harness.js'
 import { archiveQueryFixture, cardById, clickOverviewViewMenuItem, closeOverviewPreview as closePreview, conv, disposeOverviewTestEnv, groupDirectoryFixture, openDropdownTrigger, openOverviewFilters, overviewPreview as previewDialog, overviewScenarioStore, overviewSettle, overviewStore, runAct, setOverviewBatchMode, withArchiveOverview, withOverview, withQueryOverview } from './helpers/overview-harness.js'
 import { clickMenuItem, openMenuAndClick } from './helpers/dom-interactions.js'
-import { makeAsk, makeAssistantEntry, makeConversationDetail, makePlugin } from './helpers/fixtures.js'
+import { deferred, makeAsk, makeAssistantEntry, makeConversationDetail, makePlugin } from './helpers/fixtures.js'
 import { withFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { HelmxExternalStoreContext } from './helpers/store.js'
 
@@ -447,6 +447,112 @@ test('ConversationOverview：深链 sp.* 恢复/修复与来源筛选横幅', as
     await actClick(container.querySelector<HTMLButtonElement>('.overview-filter-chip')!)
     assert.ok(container.querySelector('.overview-filter-trigger') === null && container.querySelector('.overview-filter-chip') === null && document.activeElement === container.querySelector<HTMLButtonElement>('.overview-view-menu-btn'))
   })
+})
+
+test('an open overview recovers after a failed refresh and moves the last background run to unread', async () => {
+  const root = conv({ id: 1, status: 'working', runStartedAt: Date.now() - 1000 })
+  const child = conv({ id: 2, parentConversationId: 1, status: 'working' })
+  const done = { ...root, status: 'done' as const, unread: true, stateChangeSeq: 2, runStartedAt: undefined }
+  const store = overviewStore({ primaryTarget: { kind: 'overview' }, conversations: [root, child] })
+  let fail = false
+  await withFetchJson({ 'POST /api/conversations/query': ({ json }: RecordedFetchCall) => {
+    if (fail) return Response.json({ error: { code: 'unavailable', message: 'Network interrupted' } }, { status: 503 })
+    return archiveQueryFixture(store, json as ConversationTreeQuery)
+  } }, () => withQueryOverview(store, async ({ container }) => {
+    const update = (conversations: typeof root[]) => act(async () => store.updateLive(s => ({ ...s, seq: s.seq + 1, conversations })))
+    await update([done, child])
+    assert.deepEqual(sectionGroupKeys(container), ['bucket:running'])
+    fail = true
+    await update([{ ...done, title: 'Updated' }, child])
+    assert.match(container.textContent!, /Network interrupted/)
+    fail = false
+    await update([done, { ...child, status: 'idle', stateChangeSeq: 2 }])
+    assert.deepEqual(sectionGroupKeys(container), ['bucket:unread_done'])
+    assert.match(segTab(container, 'Running')!.textContent!, /0/)
+    assert.match(segTab(container, 'Unread')!.textContent!, /1/)
+    assert.doesNotMatch(container.textContent!, /Network interrupted|Running in background/)
+    assert.ok(cardById(container, 1) && !container.querySelector('.overview-running-activity'))
+  }))
+})
+
+test('失去前台期间暂停取页，恢复时两个总览共享目录和卡片请求，即使没有新的 SSE 事件', async () => {
+  const root = conv({ id: 1, status: 'working' })
+  let server = [root]
+  const target = { kind: 'overview' } as const
+  const store = overviewStore({ primaryTarget: target, rightTarget: target, conversations: [root] })
+  const hidden = vi.spyOn(document, 'hidden', 'get')
+  const show = (value: boolean) => act(async () => {
+    hidden.mockReturnValue(!value)
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  try {
+    await withFetchJson({ 'POST /api/conversations/query': ({ json }: RecordedFetchCall) => archiveQueryFixture(store, json as ConversationTreeQuery, server) },
+      ({ calls }) => withQueryOverview(store, ({ container: main }) => withQueryOverview(store, async ({ container: split }) => {
+        const before = calls.length
+        await show(false)
+        await act(async () => store.updateLive(s => ({ ...s, conversations: [{ ...root, title: 'Renamed' }] })))
+        assert.equal(calls.length, before)
+        server = [{ ...root, stateChangeSeq: 2, status: 'done', unread: true }]
+        await show(true)
+        for (const container of [main, split]) {
+          assert.deepEqual(sectionGroupKeys(container), ['bucket:unread_done'])
+          assert.ok(cardById(container, 1)?.querySelector('.status-dot-done'))
+        }
+        const reads = () => calls.slice(before).filter(call => call.pathname === '/api/conversations/query')
+        assert.equal(reads().length, 2)
+        await show(false)
+        server = [{ ...root, stateChangeSeq: 3, status: 'idle' }]
+        await show(true)
+        for (const container of [main, split]) assert.deepEqual(sectionGroupKeys(container), ['bucket:quiet'])
+        assert.equal(reads().length, 4)
+      }, true)))
+  } finally { hidden.mockRestore() }
+})
+
+test('查询期间多次变更合并为一次追赶，旧返回不能覆盖完成事件', async () => {
+  const root = conv({ id: 1, status: 'working' })
+  const store = overviewStore({ primaryTarget: { kind: 'overview' }, conversations: [root] })
+  const release = deferred<void>()
+  let catalogs = 0
+  await withFetchJson({ 'POST /api/conversations/query': async ({ json }: RecordedFetchCall) => {
+    const query = json as ConversationTreeQuery
+    const reply = archiveQueryFixture(store, query)
+    if (query.groupsOnly && ++catalogs === 2) await release.promise
+    return reply
+  } }, () => withQueryOverview(store, async ({ container }) => {
+    for (const seq of [2, 3, 4]) {
+      await act(async () => store.updateLive(s => ({ ...s, seq, conversations: [{ ...root, title: `Title ${seq}`, stateChangeSeq: seq,
+        status: seq === 4 ? 'done' : 'working', unread: seq === 4 }] })))
+    }
+    assert.equal(catalogs, 2)
+    await act(async () => release.resolve())
+    assert.equal(catalogs, 3)
+    assert.deepEqual(sectionGroupKeys(container), ['bucket:unread_done'])
+    assert.match(cardById(container, 1)!.textContent!, /Title 4/)
+  }))
+})
+
+test('首次查询失败自动退避，网络恢复立即重试，成功后停止计时', async () => {
+  const store = overviewScenarioStore()
+  let attempts = 0
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    await withFetchJson({ 'POST /api/conversations/query': ({ json }: RecordedFetchCall) => {
+      const input = json as ConversationTreeQuery
+      if (input.groupsOnly && ++attempts < 3) throw new TypeError('Offline')
+      return archiveQueryFixture(store, input)
+    } }, () => withQueryOverview(store, async ({ container }) => {
+      assert.match(container.textContent!, /Offline/)
+      await runAct(() => { vi.advanceTimersByTime(1000) })
+      assert.equal(attempts, 2)
+      await runAct(() => { vi.advanceTimersByTime(1500) })
+      assert.equal(attempts, 2)
+      await act(async () => { window.dispatchEvent(new Event('online')) })
+      assert.equal(cardsCount(container), 3)
+      await runAct(() => { vi.advanceTimersByTime(30_000) })
+      assert.equal(attempts, 3)
+    }))
+  } finally { vi.useRealTimers() }
 })
 
 test('running overview shows one active call with its original name independently of plugin progress', async () => {

@@ -4,6 +4,7 @@ import {
 } from '@helmx/protocol/browser'
 import { coreRpc } from '../api.js'
 import type { HelmxExternalStore } from '../helmx-store.js'
+import { sseClientTimings } from '../live-state.js'
 
 export const ROWS_CHANGED = 'conversation_query_rows_changed'
 export const rowsChanged = () => new CoreRpcError(ROWS_CHANGED, ROWS_CHANGED, 409)
@@ -23,6 +24,12 @@ export function querySummaries(live: ReadonlyMap<number, ConversationSummary>, l
 }
 
 export function conversationReads(store: HelmxExternalStore) {
+  const listeners = new Set<() => void>()
+  const wake = () => {
+    if (!document.hidden) store.commit({ conversationQueryVersion: store.getState().conversationQueryVersion + 1 })
+    for (const notify of listeners) notify()
+  }
+  const restore = (event: PageTransitionEvent) => { if (event.persisted) wake() }
   let verification = 0
   const key = (operation: string, query: unknown) => JSON.stringify([operation, store.getLiveState().seq, query])
   async function list(input: ConversationListQuery, signal: AbortSignal) {
@@ -31,6 +38,21 @@ export function conversationReads(store: HelmxExternalStore) {
     return reply
   }
   return {
+    subscribeConversationVisibility(notify: () => void) {
+      if (!listeners.size) {
+        document.addEventListener('visibilitychange', wake)
+        window.addEventListener('online', wake)
+        window.addEventListener('pageshow', restore)
+      }
+      listeners.add(notify)
+      return () => {
+        listeners.delete(notify)
+        if (listeners.size) return
+        document.removeEventListener('visibilitychange', wake)
+        window.removeEventListener('online', wake)
+        window.removeEventListener('pageshow', restore)
+      }
+    },
     queryConversationList: async (input: ConversationListQuery, signal: AbortSignal, previous?: ConversationListPage) => {
       if (previous && input.limit) {
         const limit = input.limit - previous.conversations.length
@@ -44,8 +66,11 @@ export function conversationReads(store: HelmxExternalStore) {
     },
     queryConversationTrees: async (input: ConversationTreeQuery, signal: AbortSignal, fresh = false) => {
       // Each write must observe a request started after its own confirmation, even across split views.
-      const request = fresh ? `verify:${++verification}` : key('tree', input)
-      const reply = await store.requests.read(request, signal, shared => coreRpc.call('conversations.query', input, { signal: shared }))
+      const request = fresh ? `verify:${++verification}` : key('tree', [store.getState().conversationQueryVersion, input])
+      // A half-open connection must not hold the shared read across every subsequent invalidation.
+      const reply = await store.requests.read(request, signal, shared => coreRpc.call('conversations.query', input, {
+        signal: AbortSignal.any([shared, AbortSignal.timeout(sseClientTimings.idleTimeoutMs)]),
+      }))
       if (!reply?.bootId || !Number.isSafeInteger(reply.seq) || !reply.rowsRevision || !reply.counts || !reply.coverage ||
           !Array.isArray(reply.groups) || reply.page !== null && !Array.isArray(reply.page?.rows)) {
         throw new CoreRpcError('invalid_response', 'Invalid conversation query response', 502)
