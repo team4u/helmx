@@ -92,7 +92,7 @@ export function localTestFilter(repoRoot, files) {
     else if (pkg && file.startsWith(`packages/${pkg}/test/helpers/`) && /\.tsx?$/.test(file)) {
       if (!helpers.has(pkg)) helpers.set(pkg, []);
       helpers.get(pkg).push(file);
-    } else if (/^scripts\/(?:verify|lib\/(?:test-cas|verify-scope))\.(?:mjs|d\.mts)$/.test(file)) {
+    } else if (/^scripts\/(?:verify|lib\/(?:test-cas|test-dependencies|verify-scope))\.(?:mjs|d\.mts)$/.test(file)) {
       scripts = true;
     } else if (kind === 'source' && pkg && packages.some(p => p.dir === pkg) && !file.endsWith('/package.json')) {
       const name = /^packages\/plugins\/src\/([a-z0-9-]+)(?:\/|\.ts$)/.exec(file)?.[1];
