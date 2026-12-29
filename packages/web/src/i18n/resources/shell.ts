@@ -253,7 +253,6 @@ export const shellMessages = defineMessages({
   'shell.sidebar.conversations': ['Conversations', '会话'],
   'shell.related.sources': ['Source conversations', '来源会话'],
   'shell.sidebar.recent': ['Recent', '最近'],
-  'shell.sidebar.groupActions': ['More actions for {label}', '{label} 的更多操作'],
   'shell.sidebar.loadMoreConversations': ['Load more conversations', '加载更多会话'],
   'shell.sidebar.pinGroup': ['Pin {name}', '置顶{name}'],
   'shell.sidebar.unpinGroup': ['Unpin {name}', '取消置顶{name}'],

@@ -14,7 +14,7 @@ const e = React.createElement
 const { ProfileMemorySection: MemorySection, ProjectMemorySection, MemoryUpdateDetail } = await loadBuiltinExports<{
   MemoryUpdateDetail: React.ComponentType<ToolDetailProps>
   ProfileMemorySection: React.ComponentType<ProfileDetailSlotProps>
-  ProjectMemorySection: React.ComponentType<{ projectId: string }>
+  ProjectMemorySection: React.ComponentType<{ projectId: string; disabled?: boolean }>
 }>('builtin:memory', { ProfileMemorySection: 'index.tsx', ProjectMemorySection: 'index.tsx', MemoryUpdateDetail: 'MemoryUpdateDetail.tsx' })
 
 interface MemoryResult { profileId: string; enabled: boolean; content: string; initialized: boolean }
@@ -99,7 +99,7 @@ const projectStatus = (projectId: string, autoEnabled = true, change?: { before:
 const projectMemory = (projectId: string, content: string, enabled = true) => ({ projectId, content, enabled, initialized: true, topics: [] })
 
 describe('memory-client-interactions', () => {
-  test('记忆详情展示本次写入的位置和结果，关闭详情后跳转到项目资料', async () => {
+  test('记忆详情展示本次写入的位置和结果，关闭详情后跳转到项目设置的记忆区', async () => {
     const h = createBuiltinHostHarness({
       pluginId: 'builtin:memory', locale: 'zh-CN', plugins: [makePlugin({ id: 'builtin:projects', enabled: true })],
     })
@@ -123,7 +123,7 @@ describe('memory-client-interactions', () => {
       await rerender(e(MemoryUpdateDetail, props))
       await actClick(buttonByText(container, '查看项目记忆'))
       assert.ok(closed)
-      assert.deepEqual(h.logs.screens, ['screen:builtin:projects/projects?projectId=p1'])
+      assert.deepEqual(h.logs.screens, ['screen:builtin:projects/projects?projectId=p1&section=memory'])
     })
     const disabled = createBuiltinHostHarness({
       pluginId: 'builtin:memory', plugins: [makePlugin({ id: 'builtin:projects', enabled: false })],
@@ -521,6 +521,25 @@ describe('memory-client-interactions', () => {
       assert.equal(await editorValue(host), 'My draft')
       assert.match(host.textContent!, /Unsaved edits in the editor were kept/)
       assert.ok(!saveButton(host).disabled)
+    })
+  })
+
+  test('记忆直达链接展开已挂载的分区，归档时只读', async () => {
+    const ctx = makeCtx(async name => name === 'get' ? projectMemory('a', 'Project') : projectStatus('a'))
+    const updates: unknown[] = []
+    const render = (params: Record<string, string>) => e(HelmxPluginClient.PluginClientContext.Provider, { value: ctx },
+      e(HelmxPluginClient.ScreenParamsContext.Provider, { value: { params, isSplit: true, setParams: patch => updates.push(patch) } },
+        e(ProjectMemorySection, { projectId: 'a', disabled: true })))
+    await withMountedRoot(render({}), async ({ host, rerender }) => {
+      const section = () => mustQuery(host, '.memory-project')
+      assert.equal(section().getAttribute('data-open'), 'false')
+      await rerender(render({ section: 'memory' }))
+      assert.deepEqual(updates, [{ section: undefined }])
+      await rerender(render({}))
+      assert.equal(section().getAttribute('data-open'), 'true')
+      assert.ok(mustQuery<HTMLButtonElement>(host, '[role="switch"]').disabled)
+      await toggleProjectMemory(host)
+      assert.equal(section().getAttribute('data-open'), 'false')
     })
   })
 

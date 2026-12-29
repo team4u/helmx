@@ -231,7 +231,7 @@ function OverviewContent({ isSplit, active, title, fixedScope, params: overviewP
     observer.observe(target)
     return stop
   }, [dataReady, nextKey, loading, error, load])
-  const groupLinks = directory?.links?.filter(link => !fixedGroup?.archived || !link.activeOnly)
+  const [groupLink, ...groupActions] = directory?.links?.filter(link => !fixedGroup?.archived || !link.activeOnly) ?? []
   const activeFilters = useMemo(
     () => buildOverviewActiveFilters({ ...(!fixedScope && { scope }), project: projectFilter, profileId: profileFilter, nodeId: nodeFilter, source: sourceFilter, archivedView: isArchivedView, profileOptions, t }),
     [fixedScope, scope, projectFilter, profileFilter, nodeFilter, sourceFilter, isArchivedView, profileOptions, t],
@@ -316,13 +316,8 @@ function OverviewContent({ isSplit, active, title, fixedScope, params: overviewP
       title={title}
       subtitle={page.ready ? <span className="tabular-nums">{statsSubtitle}</span> : undefined}
       actions={<>
-        {!!groupLinks?.length && directory && fixedGroup && <DropdownMenu>
-          <DropdownMenuTrigger asChild><IconButton size="sm" icon="more" label={t('shell.sidebar.groupActions', { label: fixedGroup.label })} /></DropdownMenuTrigger>
-          <DropdownMenuPortal><DropdownMenuContent align="end">
-            {groupLinks.map(link => <DropdownMenuItem key={link.label} icon={link.icon}
-              onSelect={() => openTarget(conversationGroupTarget(directory, fixedGroup.id, link.params), { split: isSplit })}>{link.label}</DropdownMenuItem>)}
-          </DropdownMenuContent></DropdownMenuPortal>
-        </DropdownMenu>}
+        {groupLink && directory && fixedGroup && <IconButton size="sm" icon={groupLink.icon} label={groupLink.label}
+          onClick={() => openTarget(conversationGroupTarget(directory, fixedGroup.id, groupLink.params), { split: isSplit })} />}
         {!showFirstTopic && !scope?.group?.archived && <NewTopicButton variant="toolbar" profileId={profileFilter || undefined} scope={scope} className={scope?.group ? 'overview-scoped-newtopic-btn' : 'overview-newtopic-btn'} candidates={newTopicCandidates} profiles={profiles} panel={isSplit ? 'split' : 'primary'} />}
       </>}
       toolbar={
@@ -402,6 +397,8 @@ function OverviewContent({ isSplit, active, title, fixedScope, params: overviewP
                       </DropdownMenuItem>
                     ))}
                     <DropdownMenuSeparator />
+                    {directory && fixedGroup && groupActions.map(link => <DropdownMenuItem key={link.label} icon={link.icon}
+                      onSelect={() => openTarget(conversationGroupTarget(directory, fixedGroup.id, link.params), { split: isSplit })}>{link.label}</DropdownMenuItem>)}
                     <DropdownMenuItem icon="check-square" checked={batch.batchMode} aria-checked={batch.batchMode} data-overview-action="batch" disabled={batch.busy} onSelect={() => batch.toggleBatchMode()}>
                       {batchModeToggleLabel(batch.batchMode, t)}
                     </DropdownMenuItem>

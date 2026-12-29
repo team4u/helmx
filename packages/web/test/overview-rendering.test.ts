@@ -175,7 +175,10 @@ test('项目总览独立保留标签与历史，空项目复用带项目范围�
   const roster = fixture.pluginDocs['demo:teams/roster']
   const alpha = { kind: 'overview', params: { fixed: '1', scope: 'groups:demo:teams/roster/a' } } as const
   const beta = { kind: 'overview', params: { fixed: '1', scope: 'groups:demo:teams/roster/b' } } as const
-  Object.assign(fixture.uiContributions[0]!.spec.conversationGroups, { links: [{ icon: 'folder', label: 'Team resources' }] })
+  Object.assign(fixture.uiContributions[0]!.spec.conversationGroups, { links: [
+    { icon: 'settings', label: 'Team settings' },
+    { icon: 'link', label: 'Move here', params: { dialog: 'move' }, activeOnly: true },
+  ] })
   const store = overviewStore({ ...fixture, primaryTarget: alpha,
     pluginDocs: { 'demo:teams/roster': { ...roster, byConversation: { 2: 'b' } } }, conversations: [conv({ id: 2 })],
   })
@@ -188,7 +191,7 @@ test('项目总览独立保留标签与历史，空项目复用带项目范围�
     const draft = standbyDraftKey({ panel: 'primary', profileId: 'coder', draftScope: { pluginId: 'demo:teams', id: 'a' } })
     await runAct(() => { updateStandbyDraft(draft, { text: 'First topic draft' }) })
     assert.equal(editor()?.value, 'First topic draft')
-    await openMenuAndClick(container.querySelector('[aria-label="More actions for Alpha"]'), 'Team resources')
+    await actClick(container.querySelector('[aria-label="Team settings"]'))
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'screen', pluginId: 'demo:teams', screenId: 'list', params: { tab: 'all', teamId: 'a' } })
     await runAct(() => store.actions.openTarget(beta))
     assert.ok(cardById(container, 2) && !editor())
@@ -201,6 +204,8 @@ test('项目总览独立保留标签与历史，空项目复用带项目范围�
       ...roster, revision: 3, byConversation: { 1: 'a', 2: 'b' },
     } }, conversations: [conv({ id: 1 }), conv({ id: 2 })] })))
     assert.ok(cardById(container, 1) && !editor())
+    await openMenuAndClick(container.querySelector('.overview-view-menu-btn'), 'Move here')
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'screen', pluginId: 'demo:teams', screenId: 'list', params: { tab: 'all', teamId: 'a', dialog: 'move' } })
   })
 })
 

@@ -40,9 +40,8 @@ export function createProjectsPlugin(): PluginDefinition {
           doc: PROJECT_DIRECTORY_DOC, membershipDoc: PROJECT_MEMBERSHIP_DOC, membershipField: 'projectId',
           label: { en: 'Project', 'zh-CN': '项目' }, groupParam: 'projectId',
           links: [
+            { label: { en: 'Project settings', 'zh-CN': '项目设置' }, icon: 'settings' },
             { label: { en: 'Move conversation here', 'zh-CN': '移入会话' }, icon: 'link', params: { dialog: 'move' }, activeOnly: true },
-            { label: { en: 'Project resources', 'zh-CN': '项目资料' }, icon: 'folder' },
-            { label: { en: 'Project settings', 'zh-CN': '项目设置' }, icon: 'settings', params: { dialog: 'settings' } },
           ],
         },
       })

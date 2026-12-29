@@ -4,7 +4,7 @@ import {
   PluginQueryState, useConversationLink, usePluginContext, usePluginDocState, usePluginQuery, usePluginSessionDocState,
 } from '@helmx/plugin-client'
 import {
-  Badge, Button, Callout, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
+  Badge, Button, Callout,
   IconButton, PaneToolbar, SearchBox, Stack, isImeComposingEvent,
 } from '@helmx/ui'
 import type { CurrentProject } from '../actions.js'
@@ -46,14 +46,8 @@ function OverviewBody({ conversation, project, revision, open, openProject = ope
           }} />
         {archived ? <Badge>{t('Archived', '已归档')}</Badge> : <IconButton size="sm" icon="plus" label={t('New topic', '新话题')}
           disabled={!!standby.issue} onClick={() => { if (standby.open()) onNavigate?.() }} />}
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild><IconButton size="sm" icon="more-horizontal" label={t('Project actions', '项目操作')} /></DropdownMenuTrigger>
-          <DropdownMenuContent portalled align="end">
-            <DropdownMenuItem icon={details.icon} onSelect={details.onSelect}>{details.label}</DropdownMenuItem>
-            <DropdownMenuItem icon="settings" onSelect={() => open(projectResourcesTarget(project.id, 'settings'))}>{t('Project settings', '项目设置')}</DropdownMenuItem>
-            {!archived && <DropdownMenuItem icon="link" onSelect={() => open(projectResourcesTarget(project.id, 'move'))}>{t('Move conversation here', '移入会话')}</DropdownMenuItem>}
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <IconButton size="sm" icon={details.icon} label={details.label} onClick={details.onSelect} />
+        <IconButton size="sm" icon="settings" label={t('Project settings', '项目设置')} onClick={() => openProject(projectResourcesTarget(project.id))} />
       </>} />
     {!archived && standby.issue && <Callout tone="warn">{standby.issue}</Callout>}
     {searching && <SearchBox size="sm" inputRef={focusSearch} ariaLabel={search} placeholder={search}

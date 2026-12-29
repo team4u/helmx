@@ -240,7 +240,7 @@ helmx skill-kits export --skill-id review-kit \
 
 ## 四、分层长期记忆与自动 Dream 整理（`builtin:memory`）
 
-启用 Memory 后，顶层会话读取角色与所属项目的记忆。个人空间内的会话也共享项目记忆。`update_memory` 默认写入当前项目，跨项目通用偏好显式用 `scope: "profile"`。符合条件的输入只进入所属项目的 Dream 候选池。可在项目「资料」中查看、修订记忆和检查整理结果。
+启用 Memory 后，顶层会话读取角色与所属项目的记忆。个人空间内的会话也共享项目记忆。`update_memory` 默认写入当前项目，跨项目通用偏好显式用 `scope: "profile"`。符合条件的输入只进入所属项目的 Dream 候选池。可在「项目设置」的「项目记忆」区查看、修订记忆和检查整理结果。
 
 ### 1. 核心机制与红线
 

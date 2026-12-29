@@ -8,7 +8,6 @@ import {
   defaultProjectWorkspace, projectConversationsTarget, projectResourcesTarget, projectsTarget,
   useProjectDetails, useProjectLink, useText,
 } from './project-model.ts'
-import { ProjectResourceLinks } from './resources.tsx'
 
 const pinned: OpenScreenOptions = { tabMode: 'pinned' }
 
@@ -44,6 +43,7 @@ export function ProjectReferencePreview({ reference, onClose, onOpenInWorkbench 
     {project.archivedAt !== undefined && <Callout tone="warn">{t('This project is archived.', '此项目已归档。')}</Callout>}
     {project.description && <span className="text-muted line-clamp-2" title={project.description}>{project.description}</span>}
     <KvGrid items={[
+      { key: t('Resources', '资料'), value: project.resources.length },
       { key: t('Default profile', '默认角色'), value: project.defaultProfileId ?? t('Automatic', '自动选择') },
       { key: t('Workspace node', '工作区节点'), value: workspace ? <span className="mono">{workspace.nodeId}</span> : unset },
       { key: t('Working directory', '工作目录'), value: workspace ? <span className="mono">{workspace.cwd}</span> : unset },
@@ -52,6 +52,8 @@ export function ProjectReferencePreview({ reference, onClose, onOpenInWorkbench 
       detail={directory.error} retry={directory.retry} />}
     <ProjectReferenceActivity key={project.id} project={project} revision={`${revision}`}
       navigation={{ open, jump }} />
-    <ProjectResourceLinks preview count={project.resources.length} open={() => open(projectResourcesTarget(project.id))} />
+    <Stack direction="horizontal">
+      <Button size="sm" icon="settings" onClick={() => open(projectResourcesTarget(project.id))}>{t('Project settings', '项目设置')}</Button>
+    </Stack>
   </Stack>
 }

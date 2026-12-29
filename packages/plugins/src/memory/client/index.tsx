@@ -8,7 +8,7 @@ import {
   Badge, Button, Callout, Card, ConfirmDialog, ErrorText, Field, HelmxIcon, HelperText, IconButton, Input,
   LoadingState, MarkdownEditor, ScreenSection, Select, Stack, Switch, useKeepAliveCleanup, type SelectOption,
 } from '@helmx/ui'
-import { formatErrorMessage, usePluginContext, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
+import { formatErrorMessage, usePluginContext, usePluginLocale, usePluginTranslator, useScreenParams } from '@helmx/plugin-client'
 import {
   MEMORY_COPY as C, memoryCharCount, memoryConfirmDeleteTopicBody, memoryDreamCandidates,
   memoryDreamLastError, memoryDreamLastRun, memoryDreamNextRun, memoryDreamRunResult,
@@ -214,9 +214,27 @@ export function ProfileMemorySection({ profileId, isNew, disabled }: ProfileDeta
 
 type DirtyHandler = (dirty: boolean) => void
 
-export function ProjectMemorySection({ projectId, onDirtyChange }: { projectId: string; onDirtyChange?: DirtyHandler }): ReactNode {
+export function ProjectMemorySection({ projectId, disabled = false, onDirtyChange }: { projectId: string; disabled?: boolean; onDirtyChange?: DirtyHandler }): ReactNode {
   const id = projectId.trim()
-  return id ? <MemorySection key={id} scope={{ projectId: id }} disabled={false} onDirtyChange={onDirtyChange} /> : null
+  return id ? <MemorySection key={id} scope={{ projectId: id }} disabled={disabled} onDirtyChange={onDirtyChange} /> : null
+}
+
+function ProjectMemoryBlock({ titleExtra, count, children }: { titleExtra: ReactNode; count: ReactNode; children: ReactNode }) {
+  const t = usePluginTranslator()
+  const route = useScreenParams()
+  const target = route?.params.section === 'memory'
+  const [open, setOpen] = useState(target)
+  const anchor = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!target || !route) return
+    setOpen(true)
+    anchor.current?.scrollIntoView({ block: 'start' })
+    route.setParams({ section: undefined }, { push: false })
+  }, [target, route])
+  return <div ref={anchor}>
+    <ScreenSection className="memory-project" collapsible open={open} onOpenChange={setOpen}
+      title={t(C.projectTitle)} count={count} titleExtra={titleExtra}>{children}</ScreenSection>
+  </div>
 }
 
 function ProjectDreamSummary({ view }: { view: PanelState }) {
@@ -484,7 +502,7 @@ function MemorySection({ scope, disabled, onDirtyChange }: { scope: MemoryScope;
   return (
     <Stack gap="md">
       {projectId ? <>
-        <ScreenSection className="memory-project" collapsible defaultOpen={false} title={t(C.projectTitle)} count={count}
+        <ProjectMemoryBlock count={count}
           titleExtra={<>
             {dirty && <Badge tone="warn">{t(C.projectDirty)}</Badge>}
             {view.enabled && <ProjectDreamSummary view={view} />}
@@ -493,7 +511,7 @@ function MemorySection({ scope, disabled, onDirtyChange }: { scope: MemoryScope;
           {notice}
           {view.enabled !== null && editor}
           {dream}
-        </ScreenSection>
+        </ProjectMemoryBlock>
         {error}
         {view.enabled === null && editor}
       </> : <>

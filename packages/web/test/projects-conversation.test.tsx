@@ -11,7 +11,7 @@ import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugi
 import { createBuiltinHostHarness, importBuiltinClientModule } from './helpers/builtin-clients.js'
 import { actClick, actKey, actType, buttonByText, ensureHappyDom, flushMacrotask, mockMatchMedia, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { deferred, makeAsk, makeConversation, makePlugin, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
-import { clickMenuItem, openMenuAndClick } from './helpers/dom-interactions.js'
+import { clickMenuItem } from './helpers/dom-interactions.js'
 import { withStoreRoot } from './helpers/host-store.js'
 
 ensureHappyDom()
@@ -154,7 +154,7 @@ test('project header counts waiting trees once and opens a single mobile sheet w
     await actClick(overview)
     const sheet = mustQuery<HTMLElement>(document.body, '.helmx-mobile-sheet')
     assert.match(sheet.textContent!, /Alpha/)
-    assert.ok(buttonByText(sheet, 'Manage resources'))
+    assert.ok(sheet.querySelector('[aria-label="Project settings"]'))
     assert.ok(buttonByText(sheet, 'View all conversations'))
     assert.ok(buttonByText(sheet, 'Needs attention 1'))
     assert.equal(document.querySelectorAll('[role="dialog"]').length, 1)
@@ -283,9 +283,11 @@ test('mobile split opens project destinations from the sheet in the requesting p
     await actClick(title)
     await actClick(button('View all conversations'))
     await actClick(title)
-    await openMenuAndClick(mustQuery(document.body, '.helmx-mobile-sheet [aria-label="Project actions"]'), 'Project conversation details')
+    await actClick(mustQuery(document.body, '.helmx-mobile-sheet [aria-label="Project settings"]'))
+    await actClick(title)
+    await actClick(mustQuery(document.body, '.helmx-mobile-sheet [aria-label="Project conversation details"]'))
     assert.ok(!document.querySelector('.helmx-mobile-sheet'))
-    assert.deepEqual(targets, [allConversations, `${resources}&dialog=conversation-2`].map(target => [target, { split: true }]))
+    assert.deepEqual(targets, [allConversations, resources, `${resources}&dialog=conversation-2`].map(target => [target, { split: true }]))
   })
 })
 
@@ -319,7 +321,7 @@ test('mobile preview exposes the complete overview and dismisses both sheets whe
     await checkMembershipMenu(preview)
     await actClick(mustQuery(preview, '.project-title-trigger'))
     assert.ok(button('View all conversations'))
-    await openMenuAndClick(mustQuery(document.body, '[aria-label="Project actions"]'), 'Project conversation details')
+    await actClick(mustQuery(document.body, '.helmx-mobile-sheet [aria-label="Project conversation details"]'))
     assert.ok(!document.querySelector('[role="dialog"]'))
     assert.deepEqual(targets, [[`${resources}&dialog=conversation-3`, undefined]])
   })

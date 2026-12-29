@@ -33,7 +33,6 @@ function setup() {
   const h = createBuiltinHostHarness({ pluginId, conversationId: 8, conversations: [makeConversation(8), makeConversation(1)],
     plugins: [makePlugin({ id: note.provider })], docs: { directory },
     nodes: [{ id: 'local', kind: 'local', online: true }, { id: 'remote', kind: 'byom', online: true }],
-    uiContributions: [{ pluginId: 'builtin:memory', surface: 'plugin.slot', spec: { id: 'p', target: `${pluginId}/memory`, client: { module: 'test', export: 'Memory' } } }],
     onAction: (_, action, input) => {
       if (action === 'vaults') return { vaults: [{ id: 'default', nodeId: 'local', path: state.path, online: true, exists: true }] }
       if (action === 'file_conversation') return state.fileSource?.then(conversationId => ({ conversationId })) ?? { conversationId: input.resourceId === 'doc' ? 1 : null }
@@ -42,16 +41,6 @@ function setup() {
   h.port.subscribeConversationWorkingSet = () => assert.fail('Resources must not subscribe to all summaries')
   return { ...h, state }
 }
-
-test('workbench keeps resource management available without a memory contribution', async () => {
-  const h = setup()
-  h.port.slots.collectItems = () => []
-  await h.withMount(<Quick project={project} />, async ({ container }) => {
-    assert.doesNotMatch(container.textContent!, /Project memory/)
-    await click('Manage resources')
-    assert.deepEqual(h.logs.screens, [resources])
-  })
-})
 
 test('opening an absolute file waits for the server to choose a cold source', async () => {
   const h = setup()
@@ -98,13 +87,11 @@ test('quick resources use member files and verified notes, and leave the sheet o
     await click(/Plan/)
     h.state.path = '/notes'
     await click(/Design/)
-    await click('Project memory')
-    await click('Manage resources')
     await actClick(labeled('New conversation in Source'))
     assert.deepEqual(standby.mock.calls, [[undefined, { workspaceId: 'src', nodeId: 'local', cwd: '/code', draftScope: { pluginId, id: 'alpha' } }]])
     assert.deepEqual(h.logs.screens, [`${resources}&dialog=file-remote`, note.target,
-      'screen:builtin:notes/library?vault=default&folder=Design%20%26%20UX', resources, resources])
-    assert.equal(leave.mock.calls.length, 7)
+      'screen:builtin:notes/library?vault=default&folder=Design%20%26%20UX'])
+    assert.equal(leave.mock.calls.length, 5)
     assert.equal(document.querySelectorAll('[role="dialog"]').length, 0)
   })
 })
