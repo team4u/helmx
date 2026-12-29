@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test, type TestContext } from 'vitest'
+import { test, vi, type TestContext } from 'vitest'
 import {
   CONVERSATION_ACTION_GUARD_CAPABILITY_ID, HelmxError, s, type ConversationActionGuardCapability, type PluginActionContext, type PluginDefinition,
 } from '@helmx/protocol'
@@ -99,6 +99,53 @@ test('effect pins a real approval and caller, blocks self-approval, duplicate su
   assert.deepEqual(f.checked, [])
 })
 
+test('a reused request ID stays bound to the original receipt across restart and account changes', async t => {
+  const f = await setup(t)
+  const pending = f.submit({ requestId: 'A' })
+  await f.answer()
+  const first = await pending
+  assert.equal(first.status, 'confirmed')
+  const aliases = await Promise.all(['B', 'C', 'B'].map(requestId => f.submit({ requestId })))
+  assert.deepEqual(aliases, [first, first, first])
+  await f.close()
+
+  f.options.account = 'other'
+  const h = await f.boot()
+  const approve = vi.spyOn(h.kernel.asks, 'createAsk').mockRejectedValue(new Error('Unexpected second approval'))
+  assert.deepEqual(await h.submit({ requestId: 'B' }), first)
+  assert.deepEqual(await h.submit({ requestId: 'C', input: { days: 7, to: input.to } }), first)
+  await assertRejectsCode(() => h.submit({ requestId: 'B', input: { ...input, days: 14 } }), 'request_id_conflict')
+  await assertRejectsCode(() => h.submit({ requestId: 'B', actionId: 'ordinary' }), 'request_id_conflict')
+  assert.equal(approve.mock.calls.length, 0)
+  assert.deepEqual(await h.list(), [first])
+  assert.deepEqual(await h.lookup(first.askId), first)
+  approve.mockRestore()
+  const fresh = h.submit({ requestId: 'fresh' })
+  assert.notEqual(await h.answer('decline'), first.askId)
+  assert.equal((await fresh).status, 'declined')
+  assert.equal(f.submitted.length, 1)
+  assert.deepEqual(f.checked, [])
+})
+
+test('a new receipt alias is checked against the provider and cannot report success before persistence', async t => {
+  const f = await setup(t)
+  const pending = f.submit()
+  await f.answer()
+  const first = await pending
+  const alias = { requestId: 'reuse' }
+  f.options.guarded = 'run_action'
+  await assertRejectsCode(() => f.submit(alias), 'guard_denied')
+  f.options.guarded = ''
+  const flush = vi.spyOn(f.kernel.sessionDocStore, 'flush').mockRejectedValue(new Error('flush failed'))
+  try {
+    await assert.rejects(f.submit(alias), /flush failed/)
+    await assert.rejects(f.submit(alias), /flush failed/)
+  } finally { flush.mockRestore() }
+  assert.deepEqual(await f.submit(alias), first)
+  assert.deepEqual(await f.list(), [first])
+  assert.equal(f.submitted.length, 1)
+})
+
 test('remote effect stores receipts on the selected conversation and binds approval and execution to the real caller', async t => {
   const f = await setup(t)
   const { id: actor } = await f.kernel.conversations.createConversation({})
@@ -196,6 +243,7 @@ test('lost response survives restart and plugin disable. Only a matching externa
   await f.close()
   const h = await f.boot()
   assert.deepEqual(await h.submit(), stored)
+  await assertRejectsCode(() => h.submit({ requestId: 'again' }), 'effect_pending')
   await assertRejectsCode(() => h.submit({ requestId: 'again', input: { ...input, days: 10 } }), 'effect_pending')
   await h.host.disable(pluginId)
   await assertRejectsCode(() => h.lookup(id), 'effect_unavailable')
