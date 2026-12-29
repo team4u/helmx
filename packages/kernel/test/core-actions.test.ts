@@ -945,7 +945,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     }
   })
 
-  it('requires verified user commands for content protection activation and human decisions for its approvals', async (t) => {
+  it('shares content protection activation across callers and requires human decisions for original-value approvals', async (t) => {
     const k = await useCoreRuntime(t)
     const protector = 'ext:content-protection-fixture'
     const ordinary = 'ext:ordinary-fixture'
@@ -983,23 +983,19 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       assert.equal(response.status, status, path)
       if (code !== undefined) assert.equal((await response.json() as { error: { code: string } }).error.code, code, path)
     }
-    const pluginDenied = 'content_protection_user_required'
     for (const op of ['enable', 'disable'] as const) {
       const input = { id: protector, ...(op === 'disable' ? { force: true } : {}) }
       const path = `/api/plugins/${encodeURIComponent(protector)}/${op}${op === 'disable' ? '?force=1' : ''}`
       const action = actionPath('plugins', op)
       const direct = op === 'disable' ? { force: true } : undefined
       const tool = await runActionTool(k, { actionId: `core:plugins.${op}`, input }, callerId)
-      assert.equal(tool.isError, true)
-      assert.match(tool.text, /requires user authentication/i)
-      await assert.rejects(ordinaryHost.invokeAction('core:plugins', op, input, { authKind: 'user' }), isHelmxError(pluginDenied, 403))
-      await assert.rejects(handleApi(request(path, undefined, direct), k), isHelmxError(pluginDenied, 403))
-      await expectPost(path, processHandle.token, direct, 403, pluginDenied)
-      await expectPost(action, processToken, { input }, 403, pluginDenied)
-      assert.equal(k.plugins.get(protector)?.enabled, op === 'disable')
-      // Use both authenticated HTTP entry points.
-      const userPath = op === 'enable' ? path : action
-      await expectPost(userPath, userToken, op === 'enable' ? direct : { input }, 200)
+      assert.equal(tool.isError, undefined, tool.text)
+      assert.equal(k.plugins.get(protector)?.enabled, op === 'enable')
+      const reverse = op === 'enable' ? 'disable' : 'enable'
+      await ordinaryHost.invokeAction('core:plugins', reverse, { id: protector })
+      await expectPost(path, processHandle.token, direct, 200)
+      await expectPost(actionPath('plugins', reverse), userToken, { input: { id: protector } }, 200)
+      await expectPost(action, processToken, { input }, 200)
       assert.equal(k.plugins.get(protector)?.enabled, op === 'enable')
     }
     await expectPost(actionPath('plugins', 'enable'), userToken, { input: { id: protector } }, 200)

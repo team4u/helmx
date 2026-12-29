@@ -293,15 +293,6 @@ export function createPluginCommands(
   },
 ): CoreOperationCommands<typeof PLUGIN_CORE_OPERATIONS> {
   const { plugins } = deps
-  function assertPluginActivationAllowed(id: string, caller: CoreOperationCaller): void {
-    if (caller.authKind === 'user') return
-    const target = plugins.get(id)
-    // An absent target could be registered before the queued lifecycle operation runs.
-    if (target === undefined) throw new HelmxError('unknown_plugin', `Unregistered plugin: ${id}`, 404, { pluginId: id })
-    if (target.protectsContent === true) {
-      throw new HelmxError('content_protection_user_required', 'Changing the activation of a content protection plugin requires user authentication.', 403)
-    }
-  }
   return {
     'plugins.list': () => plugins.list(),
     'plugins.config_catalog': () => plugins.listConfigCatalog(),
@@ -322,13 +313,11 @@ export function createPluginCommands(
       await plugins.setConfig(input.id, input.values)
       return { ok: true }
     },
-    'plugins.enable': async (input, caller) => {
-      assertPluginActivationAllowed(input.id, caller)
+    'plugins.enable': async (input) => {
       await plugins.enable(input.id)
       return plugins.list()
     },
-    'plugins.disable': async (input, caller) => {
-      assertPluginActivationAllowed(input.id, caller)
+    'plugins.disable': async (input) => {
       await plugins.disable(input.id, input.force === true ? { force: true } : undefined)
       return plugins.list()
     },

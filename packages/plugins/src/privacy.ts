@@ -1,6 +1,6 @@
 import {
   CONTENT_PROTECTION_CAPABILITY_ID, HelmxError, MODEL_PROVIDER_DETAIL_SECTION_SLOT,
-  checkSchema, isConversationArchived, s, type ContentProtection, type PluginActionContext, type PluginDefinition, type ModelProviderSummary,
+  checkSchema, isConversationArchived, s, type ContentProtection, type PluginDefinition, type ModelProviderSummary,
 } from '@helmx/protocol'
 import { resolvePluginClientAssets } from './asset-paths.js'
 import { CONTEXT_RECEIPT_DETAIL_SLOT } from './context-receipt/detail-slot.js'
@@ -15,11 +15,6 @@ import { compilePolicy, endpointPin, preview, PrivacyProtection, type StoredPriv
 export { PRIVACY_PLUGIN_ID }
 const configKey = 'rules'
 const label = { en: 'Privacy masking', 'zh-CN': '隐私掩码' }
-
-// These settings contain user-specified literal values and can turn disclosure on. Never put them into a model tool result.
-function requireSettingsAccess(context: PluginActionContext) {
-  if (context.authKind !== 'user') throw new HelmxError('privacy_settings_forbidden', 'Privacy rules require user authentication.', 403)
-}
 
 export function createPrivacyPlugin(): PluginDefinition {
   return {
@@ -87,18 +82,14 @@ export function createPrivacyPlugin(): PluginDefinition {
       const action = managementActions(ctx)
       const query = { idempotent: true, readOnly: true } as const
       action({
-        ...query, id: 'get', description: 'Read privacy rules with user authentication',
+        ...query, id: 'get', description: 'Read privacy rules',
         inputSchema: s.object({}), outputSchema: settingsSchema,
-        handler: (_, context) => {
-          requireSettingsAccess(context)
-          return { config: protection.current.config, revision: protection.revision }
-        },
+        handler: () => ({ config: protection.current.config, revision: protection.revision }),
       })
       action({
-        id: 'save', description: 'Validate and save privacy rules with user authentication',
+        id: 'save', description: 'Validate and save privacy rules',
         inputSchema: settingsSchema, outputSchema: settingsSchema,
-        handler: ({ config, revision }, context) => writes.enqueue(async () => {
-          requireSettingsAccess(context)
+        handler: ({ config, revision }) => writes.enqueue(async () => {
           if (revision !== protection.revision) throw new HelmxError('privacy_policy_changed', 'Privacy rules changed. Reload before saving.', 409)
           if ([...config.words, ...config.allow, ...config.prefixes, ...config.patterns].some(item => redact(item) !== item)) {
             throw new HelmxError('privacy_config_invalid', 'Managed credentials cannot be used in privacy rules.', 400)
@@ -123,10 +114,7 @@ export function createPrivacyPlugin(): PluginDefinition {
       action({
         ...query, id: 'preview', description: 'Test masking on text without saving it or issuing reusable references',
         inputSchema: s.object({ text: s.string({ maxLength: 65536 }), config: s.optional(configSchema) }), outputSchema: previewSchema,
-        handler: ({ text, config }, context) => {
-          if (!config) requireSettingsAccess(context)
-          return preview(config ? compilePolicy(config) : protection.current, text, redact)
-        },
+        handler: ({ text, config }) => preview(config ? compilePolicy(config) : protection.current, text, redact),
       })
       action({
         ...query, id: 'history', description: 'List recent privacy hit counts for a conversation',

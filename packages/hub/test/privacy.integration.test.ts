@@ -74,17 +74,19 @@ test('策略在真实请求生效，提醒与指定供应商发送原值，拦�
     const policy = { ...config, actions: { PASSWORD: 'warn' } }
     const read = () => action(env, 'get', {}) as Promise<{ revision: string }>
     const initial = await read()
-    await action(env, 'save', { ...initial, config: policy })
+    const agent = (name: string, input: unknown) => kernel.plugins.invokeAction(plugin, name, input, {}, { surface: 'run_action' })
+    assert.deepEqual(await agent('get', {}), initial)
+    const saved = await agent('save', { ...initial, config: policy })
+    assert.deepEqual(await read(), saved)
     await assert.rejects(action(env, 'save', initial), { code: 'privacy_policy_changed' })
-    await assert.rejects(kernel.plugins.invokeAction(plugin, 'get', {}, {}, { surface: 'run_action' }), { code: 'privacy_settings_forbidden' })
-    await assert.rejects(kernel.plugins.invokeAction(plugin, 'preview', { text: line }, {}, { surface: 'run_action' }), { code: 'privacy_settings_forbidden' })
+    assert.deepEqual(await agent('preview', { text: line }), await action(env, 'preview', { text: line }))
     const turn = await captureTurn(env, 1, line, [], `received ${sample}`)
     assert.ok(turn.userTexts.at(-1)?.includes(sample))
     reference = contentReferences(await kernel.conversations.getLastAssistantText(1))[0]!
     assert.ok(reference)
     const preview = await action(env, 'preview', { config, text: line }) as { text: string }
     assert.ok(!preview.text.includes(sample) && !preview.text.includes(reference))
-    await action(env, 'save', { ...await read(), config: { ...config, skipProviders: ['faux'] } })
+    await agent('save', { ...await read(), config: { ...config, skipProviders: ['faux'] } })
     assert.ok((await captureTurn(env, 1, line)).userTexts.at(-1)?.includes(sample))
     await action(env, 'save', { ...await read(), config: { ...config, actions: { PASSWORD: 'block' } } })
     let calls = 0
