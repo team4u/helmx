@@ -403,7 +403,7 @@ function ShortcutForm({
   return (
     <>
       <ModalDialog size="lg"
-        open={open} onClose={onClose} inline={inline} closeWatcher={false}
+        open={open} onClose={onClose} inline={inline} closeWatcher={false} closeDisabled={saving}
         title={isEditing ? (isEditingExisting ? editing.label : t(TERMINAL_INPUT_COPY.kbNewTitle)) : t(TERMINAL_INPUT_COPY.unifiedManagerTitle)}
         initialFocus={isEditing ? 'first-field' : 'container'}
         onSubmit={isEditing && canSaveMacro ? () => void handleSaveEditor() : undefined}

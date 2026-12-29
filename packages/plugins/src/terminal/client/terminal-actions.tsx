@@ -158,7 +158,7 @@ export function TerminalActionDialogs({ actions, inline, showItemContext }: {
         onCancel={cancelClose}
       />
       <ModalDialog
-        open={actions.renamingItem !== null} onClose={cancelRename} size="sm" title={t(TERMINAL_COPY.rename)} inline={inline}
+        open={actions.renamingItem !== null} onClose={cancelRename} closeDisabled={pending} size="sm" title={t(TERMINAL_COPY.rename)} inline={inline}
         footer={
           <EditorActions
             onCancel={cancelRename} cancelLabel={t(TERMINAL_COPY.cancel)}
@@ -168,7 +168,7 @@ export function TerminalActionDialogs({ actions, inline, showItemContext }: {
       >
         {error && <Callout tone="err"><span role="alert">{error}</span></Callout>}
         <Input
-          value={value}
+          value={value} disabled={pending}
           placeholder={t(TERMINAL_COPY.renamePlaceholder)}
           onChange={(e) => actions.setRenameDraft(e.target.value)}
           onKeyDown={(e) => {

@@ -837,6 +837,20 @@ describe('builtin:terminal client frontend', () => {
     })
   })
 
+  test('PresetManagerDialog keeps the current draft when Escape is pressed during save', async () => {
+    const pending = deferred<unknown>()
+    const harness = createHarness({ onAction: id => id === 'preset_save' ? pending.promise : {} })
+    const presets = types.parsePresetsDoc({ items: [{ id: 'p1', name: 'P1' }] })
+    await withMountedTerminal(React.createElement(PresetManagerDialog, { open: true, inline: true, presets, onClose: () => {} }), harness, async ({ container }) => {
+      await actClick(mustButtonByText(container, 'P1', { includes: true }))
+      await actClick(mustButtonByText(container, '保存'))
+      await actKey(mustQuery(container, 'input'), 'Escape')
+      assert.ok(mustButtonByText(container, '保存').disabled)
+      await act(async () => pending.resolve({ ok: true }))
+      assert.ok(mustButtonByText(container, 'P1', { includes: true }))
+    })
+  })
+
   test('PresetManagerDialog back-fills static models as `id | label` lines after Default Model, submits parsed models in typed order, and blocks saving on an empty-id line with a line-numbered error', async () => {
     const harness = createHarness()
     const presets = types.parsePresetsDoc({ items: [{ id: 'p1', name: 'P1', modelFlag: '--model', models: [{ id: 'm1', label: 'm1' }, { id: 'm2', label: 'Model | Two' }] }] })

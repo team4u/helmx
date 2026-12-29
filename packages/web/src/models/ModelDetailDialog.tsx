@@ -255,10 +255,9 @@ export function ModelDetailDialog({
           <EditorActions saving={pending.has('saving')} onSave={handleSaveProvider} saveDisabled={!isNewCustom && !provider}
             saveLabel={t(pending.has('saving') ? 'models.saving' : isNewCustom ? 'models.custom.createAction' : 'common.save')}
             onCancel={requestClose} cancelLabel={t('common.cancel')}
-            leading={<div className="flex-1">
-              {asyncState.success && !asyncState.saveError && <StatusCallout tone="ok" role="status">{asyncState.success}</StatusCallout>}
-              {asyncState.saveError && <StatusCallout tone="err" remediation={resolveModelErrorRemediation(asyncState.saveError, t)}>{asyncState.saveError}</StatusCallout>}
-            </div>} />
+            leading={asyncState.saveError
+              ? <StatusCallout tone="err" remediation={resolveModelErrorRemediation(asyncState.saveError, t)}>{asyncState.saveError}</StatusCallout>
+              : asyncState.success && <StatusCallout tone="ok" role="status">{asyncState.success}</StatusCallout>} />
         }
       >
         {!isNewCustom && !provider ? <EmptyState title={t('models.drawer.noSelection')} /> : (

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ConversationDetail, ConversationEntry, ConversationSummary } from '@helmx/protocol/browser'
 import { asRecord, formatErrorMessage, isPosInt, PluginQueryState, truncateText, useConversation, useConversationPreview, usePluginAction } from '@helmx/plugin-client'
-import { Button, Callout, Checkbox, ConfirmDialog, Field, ModalDialog, Select, Stack, Textarea, usePersistedState } from '@helmx/ui'
+import { Button, Callout, Checkbox, ConfirmDialog, EditorActions, Field, ModalDialog, Select, Stack, Textarea, usePersistedState } from '@helmx/ui'
 import { useConversationLink, useText } from './model.ts'
 import { useConclusion } from './use-conclusion.ts'
 import { ArtifactChoices } from './choices.tsx'
@@ -190,14 +190,14 @@ export function Editor({ active, conversation, inbound, mobile, ready, refresh, 
   }
   const title = saved ? t('Conclusion brought back', '已带回结论') : conclusion ? t('Revise conclusion', '修订结论') : t('Bring back a conclusion', '带回结论')
   const destination = `${peer.title} #${peer.id}`
+  const cancelLabel = draft ? t('Keep draft', '保留草稿') : t('Cancel', '再想想')
   const footer = saved ? <>
     <Button size="sm" variant="ghost" onClick={close}>{t('Close', '关闭')}</Button>
     <Button size="sm" variant="primary" onClick={openOriginal}>{t('Open original conversation', '打开原会话')}</Button>
-  </> : <>
-    <Button size="sm" variant="ghost" disabled={busy} onClick={close}>{draft ? t('Keep draft', '保留草稿') : t('Cancel', '再想想')}</Button>
-    <Button size="sm" icon="corner-up-left" variant="primary" pending={busy} disabled={!canSubmit} onClick={submit}>
-      {conclusion ? t('Save revision', '保存修订') : t('Confirm', '确认带回')}
-    </Button>
+  </> : conclusion ? <EditorActions onCancel={close} cancelLabel={cancelLabel} saving={busy}
+    onSave={submit} saveDisabled={!canSubmit} saveLabel={t('Save revision', '保存修订')} /> : <>
+    <Button size="sm" variant="ghost" disabled={busy} onClick={close}>{cancelLabel}</Button>
+    <Button size="sm" icon="corner-up-left" variant="primary" pending={busy} disabled={!canSubmit} onClick={submit}>{t('Confirm', '确认带回')}</Button>
   </>
   const body = saved ? <Stack gap="sm">
     <span>{t(`Returned to ${destination}`, `已带回至「${destination}」`)}</span>

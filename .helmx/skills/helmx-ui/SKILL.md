@@ -30,7 +30,7 @@ Side-by-side controls in the same row MUST share the same height tier (`tokens.c
 
 ### Editor actions
 
-Use `<EditorActions onSave={save} />` from `@helmx/ui` for explicit saves. Default to “Save”. Qualify independent sections only when scope is unclear. Use `sticky` at the end of a settings `Screen`, `footer` in dialogs, and inline placement for sections. Keep immediate switches and task actions such as Run separate. See §3 of the patterns guide.
+Use `<EditorActions onSave={save} />` from `@helmx/ui` for explicit saves. Default to “Save”. Qualify independent sections only when scope is unclear. Use `sticky` at the end of a settings `Screen`, `footer` in dialogs, and inline placement for sections. Keep immediate switches and task actions separate. Compact row edits may use `xs` icons in cancel/save order. See patterns §3.
 
 ### 5-Variant `Button` and `IconButton`
 

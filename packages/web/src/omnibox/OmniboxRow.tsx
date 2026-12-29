@@ -138,8 +138,8 @@ export function OmniboxRow({
               value={renameDraft} disabled={renameSubmitting}
               onChange={(e) => onRenameChange?.(e.target.value)} onKeyDown={handleRenameKeyDown}
             />
-            <IconButton type="submit" icon="check" size="xs" variant="primary" disabled={renameSubmitting || renameDraft.trim() === ''} label={t('modals.omnibox.action.renameSave')} title={t('modals.omnibox.action.renameSave')} />
             <IconButton type="button" icon="x" size="xs" variant="ghost" disabled={renameSubmitting} label={t('modals.omnibox.action.renameCancel')} title={t('modals.omnibox.action.renameCancel')} onClick={() => onCancelRename?.()} />
+            <IconButton type="submit" icon="check" size="xs" variant="primary" disabled={renameSubmitting || renameDraft.trim() === ''} label={t('modals.omnibox.action.renameSave')} title={t('modals.omnibox.action.renameSave')} />
           </form>
         ) : (
           <span className="palette-hit-content">
