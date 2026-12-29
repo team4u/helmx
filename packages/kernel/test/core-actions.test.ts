@@ -398,6 +398,56 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.equal(read.mock.calls.length, 15)
   })
 
+  it('shares the projection of a large tree across matching child pages', async t => {
+    const k = await useCoreRuntime(t)
+    const count = 83_000
+    const sample = makeConversationSummary({ status: 'idle', unread: false, title: 'shared hit', createdAt: 1 })
+    const meta = (id: number) => ({ ...sample, id, parentConversationId: id === 1 ? undefined : 1 })
+    const read = vi.fn(meta)
+    const source = vi.spyOn(k.conversations, 'conversationTreeSource').mockImplementation(() => ({
+      ordered: (function* () { for (let id = count; id > 0; id--) yield meta(id) })(),
+      parents: (function* () { for (let id = count; id > 1; id--) yield { id, parentConversationId: 1 } })(),
+      meta, read, hasActivity: () => false, hasGroupMembership: () => false,
+    }))
+    const pageRead = vi.spyOn(k.conversations, 'getConversation').mockImplementation(read)
+    t.onTestFinished(() => { source.mockRestore(); pageRead.mockRestore() })
+    const first = await k.queryConversationTrees({ q: 'shared hit' })
+    assert.equal(first.counts.all, count)
+    assert.equal(first.page!.rows[0]!.descendantCount, count - 1)
+    assert.ok(first.page!.rows[0]!.subtreeRevision)
+    const next = await k.queryConversationTrees({ q: 'shared hit', groupKey: first.page!.groupKey, after: first.page!.nextCursor })
+    assert.equal(next.page!.startIndex, 50)
+    assert.equal(next.page!.rows[0]!.rowId, count - 49)
+    assert.equal(next.page!.rows[0]!.subtreeRevision, undefined)
+    assert.equal(source.mock.calls.length, 1)
+    assert.ok(read.mock.calls.length < 300)
+  })
+
+  it('refreshes the group for a changed representative or ancestor without moving the row cursor', () => {
+    const rows = [1, 2, 3].map(id => makeConversationSummary({
+      id, parentConversationId: id === 1 ? undefined : id - 1, title: `row-${id}`, updatedAt: id, status: 'idle', unread: false,
+    }))
+    const context = { bootId: 'test', seq: 1, redact: (text: string) => text, read: (id: number) => rows[id - 1] }
+    const query = (q?: string) => {
+      const prepared = prepareConversationTreeQuery({ q }, context.bootId, 1)
+      const index = indexConversationTreeQuery(prepared, {
+        conversations: conversationTreeFixture(rows), profiles: [], activePlugins: new Set(), redact: context.redact,
+        directories: { directories: new Map(), unavailableDirectories: new Set() },
+      })
+      return readConversationTreeQuery({ q }, prepared, index, context)
+    }
+    for (const [id, q] of [[2, '#3'], [3, undefined]] as const) {
+      const before = query(q)
+      const changed = rows[id - 1]!
+      rows[id - 1] = { ...changed, title: 'renamed', stateChangeSeq: changed.stateChangeSeq + 1 }
+      const after = query(q)
+      const row = after.page!.rows[0]!
+      assert.equal(q ? row.ancestorPath.at(-1)?.title : row.representative.title, 'renamed')
+      assert.equal(before.rowsRevision, after.rowsRevision)
+      assert.notEqual(before.groups[0]!.projectionRevision, after.groups[0]!.projectionRevision)
+    }
+  })
+
   it('keeps metadata pages bounded and binds continuation to their ordered content', async (t) => {
     const k = await useCoreRuntime(t)
     const conversations = Array.from({ length: 4200 }, (_, i) => makeConversationSummary({

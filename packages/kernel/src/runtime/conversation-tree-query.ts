@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, hash } from 'node:crypto'
 import {
   ARCHIVED_TAG, CONVERSATION_TREE_BUCKETS, CONVERSATION_TREE_DEFAULT_LIMIT, CONVERSATION_TREE_MAX_ANCESTORS,
   collectBackgroundBadgeDocs, collectBackgroundBadgePanels, createPluginBackgroundActivityProjection,
@@ -279,15 +279,15 @@ function rootPosition(bucket: ConversationTreeBucket, root: RootMeta): Position 
   return [CONVERSATION_TREE_BUCKETS.indexOf(bucket), Number(bucket !== 'archived' && !root.pinned), -root.createdAt, -root.id, 0, 0, 0]
 }
 
-function candidateOf(tree: Tree, child?: TreeMember): Candidate {
-  const { root, bucket, representative, backgroundIds, ...facts } = tree
-  const childBackgroundActive = child && backgroundIds?.has(child.id) ? true : undefined
-  const [rank, unpinned, createdAt, id] = rootPosition(bucket, root)
-  return {
-    ...facts, bucket, childBackgroundActive, rootId: root.id, representativeId: representative.id, rowId: child?.id ?? root.id,
-    position: [rank, unpinned, createdAt, id,
-      child ? 2 - attentionRank(child, childBackgroundActive === true) : 0, -(child?.createdAt ?? 0), -(child?.id ?? 0)],
-  }
+function candidateOf(tree: Tree): Candidate {
+  const { root, bucket, representative, backgroundIds: _, ...facts } = tree
+  return { ...facts, bucket, rootId: root.id, representativeId: representative.id, rowId: root.id, position: rootPosition(bucket, root) }
+}
+
+// A project can have a single conversation. Avoid keeping native hash contexts alive per group.
+function appendRevision(previous: string, part: string): string {
+  const value = previous + part
+  return value.length < 4096 ? value : hash('sha256', value, 'base64url')
 }
 
 function singleton(root: RootMeta, bucket: ConversationTreeBucket, profileLabel: string): Tree {
@@ -435,30 +435,40 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
   const flat = (groupBy === 'status' && bucket !== 'all') || (groupBy === 'profile' && !!profileId) ||
     (groupBy === 'node' && !!nodeId) || (groupBy === 'project' && !!project) || (linked && scope?.startsWith(`${linked.key}/`))
   const sections = new Map<string, Section>()
-  const revisions = new Map<string, { order: ReturnType<typeof createHash>; projection: ReturnType<typeof createHash> }>()
+  const revisions = new Map<string, { order: string; projection: string; lastRoot?: number }>()
   const profileNames = new Map<string, string>()
   const coldBranches = new Map<number, { representativeId: number; descendants: number[] }>()
   let estimatedRowBytes = 0
-  function append(group: Omit<Group, 'count'>, position: Position, stateSeq: number, tracking?: ConversationTracking, detail?: Candidate, childSeq?: number) {
+  function append(group: Omit<Group, 'count'>, position: Position, stateSeq: number, tracking?: ConversationTracking,
+    detail?: Candidate, members?: readonly TreeMember[], childBackground?: boolean) {
     let section = sections.get(group.key)
     if (!section) {
-      section = { group: { ...group, count: 0 }, rows: new ConversationTreeRows() }
+      section = { group: { ...group, count: 0 }, rows: new ConversationTreeRows(needle && !rootsOnly ? 7 : 3) }
       sections.set(group.key, section)
-      revisions.set(group.key, { order: createHash('sha256'), projection: createHash('sha256') })
+      revisions.set(group.key, { order: '', projection: '' })
     }
     section.group.count++
     if (position[0] === CONVERSATION_TREE_BUCKETS.indexOf('unread_done') && !position[4]) {
       section.group.unreadRootCount = (section.group.unreadRootCount ?? 0) + 1
     }
-    section.rows.append(position, tracking, detail)
-    const { order, projection } = revisions.get(group.key)!
-    order.update(`\n${position.join(',')}`)
-    projection.update(`\n${detail?.rowId ?? -position[3]},${stateSeq},${tracking ?? ''}`)
-    if (detail) projection.update(JSON.stringify([
+    section.rows.append(position, tracking, detail, childBackground)
+    const revision = revisions.get(group.key)!
+    revision.order = appendRevision(revision.order, `\n${position.join(',')}`)
+    if (childBackground) revision.projection = appendRevision(revision.projection, `+${-position[6]}`)
+    const rootId = detail?.rootId ?? -position[3]
+    if (revision.lastRoot === rootId) return
+    revision.lastRoot = rootId
+    let projection = appendRevision(revision.projection, `\n${rootId},${stateSeq},${tracking ?? ''}`)
+    if (detail) projection = appendRevision(projection, JSON.stringify([
       detail.representativeId, detail.targetConversationId, detail.activeSourceId, detail.hasError, detail.hasWaiting,
-      childSeq, detail.backgroundActive, detail.childBackgroundActive, detail.trackedAttention, detail.trackedFailure,
-      detail.descendantCount, detail.activeDescendantCount, detail.runningSince, detail.waitingSince, detail.compacting, detail.attentionIds, detail.subtreeRevision,
+      detail.backgroundActive, detail.trackedAttention, detail.trackedFailure, detail.descendantCount, detail.activeDescendantCount,
+      detail.runningSince, detail.waitingSince, detail.compacting, detail.attentionIds, detail.subtreeRevision,
     ]))
+    // Ancestors, representative and attention targets can change without moving a single hit.
+    if (members) for (const member of members) if (member.id !== rootId) {
+      projection = appendRevision(projection, `:${member.id},${member.parentConversationId},${member.stateChangeSeq}`)
+    }
+    revision.projection = projection
   }
   const counts = { all: 0, needs_attention: 0, running: 0, unread_done: 0, quiet: 0, archived: 0 }
   const sources = { human: 0, automated: 0, archived: 0 }
@@ -475,7 +485,7 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
     docs: snapshot.trackingDocs, directories: [...directories.values()], scope: trackingScope,
     byId: { has: id => !!conversations.meta(id), get: id => conversations.meta(id) && conversations.read(id) },
   })
-  const recent: Array<Candidate & { stateChangeSeq: number }> = []
+  const recent: Array<{ candidate: Candidate; stateChangeSeq: number; members: TreeMember[] }> = []
   let automatedNeedsAttention = 0
   const branches = branchesOf(conversations)
   // An exact root search has at most one hit. Global choices and path disambiguation still need the whole scope.
@@ -544,13 +554,14 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
     if (!matchesFilters || !matchesSource || (rootsOnly && !rootMatches)) continue
     // Inactive subtrees need only the representative and child identities. Compute the deletion
     // guard on the requested page, and include the same identities in the group revision.
-    const compactBranch = branch && root.parentConversationId === undefined &&
+    const compactBranch = branch && (!needle || rootsOnly) && root.parentConversationId === undefined &&
       !tree.hasError && !tree.hasWaiting && !tree.trackedAttention && !tree.backgroundActive &&
       !tree.activeSourceId && tree.runningSince === undefined && !tree.activeDescendantCount
     if (detailed && !compactBranch && !rootsOnly && rootMatches && root.parentConversationId === undefined) {
       tree.subtreeRevision = conversationSubtreeRevision(root.id, branch ?? [])
     }
     let trackingRead = archived || root.parentConversationId !== undefined || tree.tracking !== undefined
+    let candidate: Candidate | undefined
     function count(child?: TreeMember) {
       counts[tree.bucket]++
       if (!archived) counts.all++
@@ -558,9 +569,9 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
       if (recentQuiet !== undefined) {
         if (tree.bucket !== 'quiet' || tree.tracking === 'open' || root.pinned) return
         const position: Position = [0, 0, -root.updatedAt, -root.createdAt, -root.id, 0, 0]
-        if (recent.length === recentQuiet && comparePosition(position, recent.at(-1)!.position) >= 0) return
-        recent.push({ ...candidateOf(tree), position, stateChangeSeq: root.stateChangeSeq })
-        recent.sort((a, b) => comparePosition(a.position, b.position))
+        if (recent.length === recentQuiet && comparePosition(position, recent.at(-1)!.candidate.position) >= 0) return
+        recent.push({ candidate: { ...candidateOf(tree), position }, stateChangeSeq: root.stateChangeSeq, members })
+        recent.sort((a, b) => comparePosition(a.candidate.position, b.candidate.position))
         if (recent.length > recentQuiet) recent.pop()
         return
       }
@@ -584,14 +595,18 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
         const status = tree.bucket === 'quiet' && tree.tracking ? tree.tracking === 'open' ? 'following' : 'resolved' : tree.bucket
         group = { key: `bucket:${status}`, kind: 'bucket' }
       }
-      const candidate = detailed && (!compactBranch || child) ? candidateOf(tree, child) : undefined
+      if (detailed && !compactBranch) candidate ??= candidateOf(tree)
       if (!candidate && profile?.name) profileNames.set(root.profileId, profileLabel)
-      append(group, candidate?.position ?? position, root.stateChangeSeq, tree.tracking, candidate, child?.stateChangeSeq)
+      const background = child && tree.backgroundIds?.has(child.id)
+      const at: Position = child ? [position[0], position[1], position[2], position[3],
+        2 - attentionRank(child, !!background), -child.createdAt, -child.id] : position
+      append(group, at, root.stateChangeSeq, tree.tracking, candidate, members, background)
       if (!candidate && branch) {
         const representativeId = tree.representative.id
         coldBranches.set(root.id, { representativeId, descendants: branch })
         estimatedRowBytes += 144 + branch.length * 8
-        revisions.get(group.key)!.projection.update(`:${representativeId}:${branch.join(',')}`)
+        const revision = revisions.get(group.key)!
+        revision.projection = appendRevision(revision.projection, `=${representativeId}`)
       }
     }
     if (rootMatches) count()
@@ -604,9 +619,9 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
   }
 
   if (recent.length) {
-    for (const candidate of recent) {
+    for (const { candidate, stateChangeSeq, members } of recent) {
       if (!candidate.tracking && snapshot.trackingHistory?.isResolved(candidate.rootId)) candidate.tracking = 'resolved'
-      append({ key: 'bucket:quiet', kind: 'bucket' }, candidate.position, candidate.stateChangeSeq, candidate.tracking, candidate)
+      append({ key: 'bucket:quiet', kind: 'bucket' }, candidate.position, stateChangeSeq, candidate.tracking, candidate, members)
     }
   }
   const projectLabels = projectPathLabels(orderedOptions(projects))
@@ -630,9 +645,9 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
   const rowHash = createHash('sha256').update(query.digest)
   for (const group of groups) {
     const { order, projection } = revisions.get(group.key)!
-    const positions = order.digest('base64url')
+    const positions = hash('sha256', order, 'base64url')
     rowHash.update(`\n${JSON.stringify(group.key)}:${positions}`)
-    group.projectionRevision = projection.update(positions).digest('base64url')
+    group.projectionRevision = hash('sha256', projection + positions, 'base64url')
     estimatedRowBytes += sections.get(group.key)!.rows.estimatedBytes
   }
   const rowsRevision = rowHash.digest('base64url')
@@ -753,8 +768,8 @@ export function readConversationTreeQuery(
     }
     const boundary = (at: Position) => [cursorScope(key!), ...at].join('.')
     const selected = Array.from({ length: end - start }, (_, offset) => {
-      const { detail, rowId, bucket, tracking } = candidates.at(start + offset)
-      if (detail) return detail
+      const { detail, rowId, bucket, tracking, position, childBackgroundActive } = candidates.at(start + offset)
+      if (detail) return rowId === detail.rootId ? detail : { ...detail, rowId, position, childBackgroundActive }
       const root = read(rowId)
       if (!root) throw new HelmxError('conversation_query_catalog_changed', 'A conversation disappeared while reading the page', 409)
       const tree = singleton(root, bucket, index.profileNames.get(root.profileId) ?? redact(root.profileId))
