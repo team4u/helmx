@@ -240,6 +240,42 @@ export function cardFromTree(agg: AttentionTreeAggregate, background: Conversati
   return card
 }
 
+export function projectQueryCard(row: ConversationTreeRow, seq: number, read: (wire: ConversationSummary, seq: number) => ConversationSummary,
+  localMembers: readonly ConversationSummary[], background: ConversationBackgroundIndex, t: WebMessageTranslator,
+  profileName?: string, searching = false, profileFiltered = false): OverviewCard {
+  const root = read(row.root, seq)
+  const representative = read(row.representative, seq)
+  const child = row.childMatch && read(row.childMatch, seq)
+  const wireActive = row.activeSource ?? (row.activeSourceId === root.id ? row.root : row.activeSourceId === representative.id ? row.representative : undefined)
+  const activeSource = wireActive && read(wireActive, seq)
+  const members = new Map(localMembers.map(member => [member.id, member]))
+  for (const member of [root, representative, child, activeSource]) if (member) members.set(member.id, member)
+  const tree = { members: [...members.values()], descendantCount: row.descendantCount }
+  const direct = searching || profileFiltered && (row.hasWaiting || row.hasError)
+  const common = {
+    serverDescendantCount: row.descendantCount,
+    subtreeRevision: row.subtreeRevision,
+    targetConversationId: row.targetConversationId,
+    searchMatch: searching ? true as const : undefined,
+    directOpen: direct ? true as const : undefined,
+    childMatch: child && { conv: child, backgroundActive: row.childBackgroundActive === true, ancestorPath: row.ancestorPath },
+  }
+  const profileLabel = profileName || row.profileLabel
+  if (row.bucket === 'archived') return { ...archivedOverviewCard(root, profileLabel, tree), ...common }
+  const displayedMembers = searching ? [child ?? root] : tree.members
+  const backgroundSummary = (activeSource && background.get(activeSource.id)?.summary) || background.get(root.id)?.summary || (row.compacting ? t('shell.background.compacting') : '')
+  const facts = { root, representative, backgroundActive: row.backgroundActive === true,
+    backgroundSummary, activeDescendantCount: row.activeDescendantCount }
+  return {
+    ...common, ...facts, tree, activeSource, profileLabel,
+    bucket: row.bucket, hasWaiting: row.hasWaiting, hasError: row.hasError,
+    waitingConversationId: row.waitingConversationId, waitingSince: row.waitingSince, runningSince: row.runningSince,
+    automated: root.ownedBy === 'helmx', summaryText: composeHonestTreeSummary({ ...facts, t }),
+    errorMembers: row.hasError ? displayedMembers.filter(member => member.status === 'error').sort(byRecency) : [],
+    waitingMembers: row.hasWaiting ? displayedMembers.filter(isWaitingForUser).sort(byRecency) : [],
+  }
+}
+
 export function archivedOverviewCard(root: ConversationSummary, profileLabel: string, tree: OverviewCardTree): OverviewCard {
   return {
     root, profileLabel, tree, bucket: 'archived',

@@ -22,7 +22,7 @@ const { SidebarConversationList } = await import('../src/shell/SidebarConversati
 const { ConversationRowActionsMenu } = await import('../src/ui/ConversationRowActionsMenu.js')
 
 const EMPTY_VIEWED = new Set<number>()
-const ConnectedSidebarList = () => e(SidebarConversationList, { store: useHelmxStore(), background: new Map(), viewedConversationIds: EMPTY_VIEWED })
+const ConnectedSidebarList = () => e(SidebarConversationList, { store: useHelmxStore(), viewedConversationIds: EMPTY_VIEWED })
 
 const menuLabels = () => queryAllByRole(document.body, 'menuitem').map((el) => (el.querySelector('.helmx-dropdown-item-label')?.textContent ?? el.textContent ?? '').trim())
 const menuCount = () => document.body.querySelectorAll('[role="menu"]').length

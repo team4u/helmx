@@ -1,4 +1,4 @@
-import { HELMX_LOCALES, resolveLocalizedText, type HelmxLocale, type LocalizedText, type ScreenActivityMarkReadSpec } from '@helmx/protocol/browser'
+import { HELMX_LOCALES, hasUnreadConversationResult, type ConversationSummary, resolveLocalizedText, type HelmxLocale, type LocalizedText, type ScreenActivityMarkReadSpec } from '@helmx/protocol/browser'
 import type { OmniboxItem } from './types.js'
 
 export function extractLocalizedStrings(text: LocalizedText | undefined): string[] {
@@ -44,8 +44,8 @@ export function canSplitOmniboxItem(item: OmniboxItem): boolean {
 }
 
 export type OmniboxDismissIndicatorAction =
-  | { readonly kind: 'mark-conv-read'; readonly conversationId: number; readonly labelKey: 'shell.overview.markRead'; readonly footerKey: 'modals.omnibox.footerMarkRead' }
-  | { readonly kind: 'clear-conv-error'; readonly conversationIds: ReadonlyArray<number>; readonly labelKey: 'shell.overview.dismissError'; readonly footerKey: 'modals.omnibox.footerDismissError' }
+  | { readonly kind: 'mark-conv-read'; readonly conversation: ConversationSummary; readonly labelKey: 'shell.overview.markRead'; readonly footerKey: 'modals.omnibox.footerMarkRead' }
+  | { readonly kind: 'clear-conv-error'; readonly conversations: readonly ConversationSummary[]; readonly labelKey: 'shell.overview.dismissError'; readonly footerKey: 'modals.omnibox.footerDismissError' }
   | {
       readonly kind: 'mark-plugin-read'
       readonly pluginId: string
@@ -56,11 +56,11 @@ export type OmniboxDismissIndicatorAction =
       readonly footerKey: 'modals.omnibox.footerMarkRead' | 'modals.omnibox.footerDismissError'
     }
 
-export const clearConvError = (conversationIds: ReadonlyArray<number>): OmniboxDismissIndicatorAction => ({
-  kind: 'clear-conv-error', conversationIds, labelKey: 'shell.overview.dismissError', footerKey: 'modals.omnibox.footerDismissError',
+export const clearConvError = (conversations: readonly ConversationSummary[]): OmniboxDismissIndicatorAction => ({
+  kind: 'clear-conv-error', conversations, labelKey: 'shell.overview.dismissError', footerKey: 'modals.omnibox.footerDismissError',
 })
-export const markConvRead = (conversationId: number): OmniboxDismissIndicatorAction => ({
-  kind: 'mark-conv-read', conversationId, labelKey: 'shell.overview.markRead', footerKey: 'modals.omnibox.footerMarkRead',
+export const markConvRead = (conversation: ConversationSummary): OmniboxDismissIndicatorAction => ({
+  kind: 'mark-conv-read', conversation, labelKey: 'shell.overview.markRead', footerKey: 'modals.omnibox.footerMarkRead',
 })
 
 export function markPluginRead(
@@ -78,8 +78,8 @@ export function resolveOmniboxItemDismissAction(item: OmniboxItem | undefined): 
   const act = item.activity
   if (act !== undefined) {
     if (act.sourceKind === 'conversation') {
-      if (act.erroredConversationIds?.length) return clearConvError(act.erroredConversationIds)
-      return act.unreadConversationId !== undefined ? markConvRead(act.unreadConversationId) : null
+      if (act.errors?.length) return clearConvError(act.errors)
+      return act.bucket === 'unread_done' && item.conv && hasUnreadConversationResult(item.conv) ? markConvRead(item.conv) : null
     }
     if (act.markRead !== undefined && act.pluginId !== undefined && act.pluginItemId !== undefined) {
       return markPluginRead(act.pluginId, act.pluginItemId, act.markRead, act.statusTone === 'failed')
@@ -87,8 +87,8 @@ export function resolveOmniboxItemDismissAction(item: OmniboxItem | undefined): 
     return null
   }
   if (item.conv !== undefined) {
-    if (item.conv.status === 'error') return clearConvError([item.conv.id])
-    if ((!item.workspaceTabStatusTone || item.workspaceTabStatusTone === 'done') && item.conv.unread && item.conv.status === 'done') return markConvRead(item.conv.id)
+    if (item.conv.status === 'error') return clearConvError([item.conv])
+    if ((!item.workspaceTabStatusTone || item.workspaceTabStatusTone === 'done') && hasUnreadConversationResult(item.conv)) return markConvRead(item.conv)
   }
   return null
 }

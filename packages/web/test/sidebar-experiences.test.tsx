@@ -40,8 +40,8 @@ const conv = (partial: Partial<ConversationSummary> & { id: number }): Conversat
 
 function ConnectedList({ onNavigate, locateRequest }: { onNavigate?: () => void; locateRequest?: SidebarLocateRequest }): React.ReactElement {
   const store = useHelmxStore()
-  const { background, viewedConversationIds } = useGlobalAttention()
-  return <SidebarConversationList store={store} background={background} viewedConversationIds={viewedConversationIds} onNavigate={onNavigate} locateRequest={locateRequest} />
+  const { viewedConversationIds } = useGlobalAttention()
+  return <SidebarConversationList store={store} viewedConversationIds={viewedConversationIds} onNavigate={onNavigate} locateRequest={locateRequest} />
 }
 
 const { mount, unmount, dispose } = createShellRoot()
@@ -144,6 +144,26 @@ test('统一侧栏混合独立和项目会话，项目标签原位筛选，底�
   await act(async () => store.updateLive(prev => ({ ...prev, plugins: prev.plugins.map(p => ({ ...p, enabled: false })) })))
   assert.deepEqual(rootIds(container).sort(), [1, 2, 3])
   assert.ok(!queryByRole(container, 'combobox', { name: 'Filter by project' }))
+})
+
+test('项目筛选中的侧栏菜单按展示版本标记已读，置顶和滑动操作保留项目范围', async () => {
+  const { patches, restore } = stubConvPatch()
+  try {
+    const store = makeTestStore({ ...groupDirectoryFixture(), profiles: DEFAULT_PROFILES, primaryTarget: { kind: 'overview' },
+      conversations: [conv({ id: 1, status: 'done', unread: true, stateChangeSeq: 42 })] })
+    const container = await renderList(store)
+    await filterByProject(container, 'Alpha')
+    const button = () => container.querySelector<HTMLButtonElement>('[data-conversation-id="1"] .nav-item-row-actions button[aria-haspopup="menu"]')
+    await openMenuAndClick(button(), 'Mark read', { clickTrigger: true })
+    await openMenuAndClick(button(), 'Pin conversation', { clickTrigger: true })
+    const expectedScope = 'groups:demo:teams/roster/a'
+    const row = container.querySelector<HTMLElement>('[data-conversation-id="1"]')!
+    await touch(row, 'touchstart', 80, 120)
+    await touch(row, 'touchmove', 190, 120)
+    await touch(row, 'touchend', 190, 120)
+    await flushMicrotasks()
+    assert.deepEqual(patches.map(p => p.body), [{ unread: false, expectedStateSeq: 42, expectedScope }, { pinned: true, expectedScope }, { pinned: true, expectedScope }])
+  } finally { restore() }
 })
 
 test('侧栏按项目、角色和关键词叠加筛选根会话', async () => {

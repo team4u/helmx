@@ -475,6 +475,11 @@ test('an open overview recovers after a failed refresh and moves the last backgr
     assert.match(statusTab(container, 'Completed')!.textContent!, /1/)
     assert.doesNotMatch(container.textContent!, /Network interrupted|Running in background/)
     assert.ok(cardById(container, 1) && !container.querySelector('.overview-running-activity'))
+    assert.ok(container.querySelector('.overview-unread-mark-btn'))
+    fail = true
+    await update([done, { ...child, status: 'working', quiet: true, stateChangeSeq: 3 }])
+    assert.ok(!container.querySelector('.overview-unread-mark-btn, .overview-mark-all-read-btn'))
+    assert.match(container.textContent!, /Syncing conversations/)
   }))
 })
 

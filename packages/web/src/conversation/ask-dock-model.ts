@@ -15,6 +15,7 @@ import { isImeComposing } from '../lib/ime.js'
 import { PaneShortcutContext } from '../lib/pane-shortcuts.js'
 import { resolveFocusedPanel } from '../lib/panel-focus.js'
 import { activeRightStageFrame } from '../lib/right-stage-model.js'
+import type { HelmxExternalStore } from '../lib/helmx-store.js'
 import { HelmxExternalStoreContext, useHelmxSelector, usePendingAsks } from '../lib/store-context.js'
 import { useRetainedConversationSummaries } from '../lib/store/use-retained-conversation-summaries.js'
 import { isInlineRightStageViewport } from '../lib/types.js'
@@ -53,6 +54,20 @@ export function selectAskDockPendingAsks(
       id = read(id)?.parentConversationId
     }
     return false
+  })
+}
+
+export function openWithAsk(store: HelmxExternalStore, open: () => void, conversationId?: number, askId?: string) {
+  if (askId === undefined) return open()
+  const { pendingAsks } = store.getLiveState()
+  const read = (id: number) => store.requestActions.conversationSummaries.getConversationSummaryState(id)?.summary
+  if (conversationId === undefined || !selectAskDockPendingAsks(pendingAsks, read, conversationId).some(ask => ask.id === askId)) {
+    store.actions.pushNotice({ type: 'notification', level: 'warning', title: store.ttInternal('composer.ask.unavailable') })
+    return
+  }
+  store.runInBatch(() => {
+    open()
+    store.patchNav({ requestedAsk: { conversationId, id: askId } })
   })
 }
 

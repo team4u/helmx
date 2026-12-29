@@ -5,11 +5,11 @@ import {
 } from '@helmx/protocol/browser'
 import { useHelmxExternalStore, useHelmxSelector } from '../lib/store-context.js'
 import { useRetainedConversationSummaries } from '../lib/store/use-retained-conversation-summaries.js'
-import { composeHonestTreeSummary } from '../shell/attention-model.js'
+import { canMarkResultRead, conversationSubtreeStatus } from '../shell/background-activity-model.js'
 import { conversationSubtreeIds, type ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import {
-  archivedOverviewCard, byRecency, overviewGroupFromQuery,
+  projectQueryCard, overviewGroupFromQuery,
   type ConversationListSection, type OverviewCard, type OverviewFilterState,
 } from './overview-model.js'
 import { useConversationQuery, type ConversationQuery } from '../lib/store/use-conversation-query.js'
@@ -51,49 +51,16 @@ function activityChanged(row: ConversationTreeRow, seq: number, read: ReadLatest
   return [row.root, row.representative, row.activeSource, row.childMatch].some(wire => {
     if (!wire) return false
     const live = read(wire, seq)
-    return live.status !== wire.status || live.quiet !== wire.quiet || live.unread !== wire.unread || live.runStartedAt !== wire.runStartedAt || live.pendingAskCount !== wire.pendingAskCount
+    return live.status !== wire.status || live.quiet !== wire.quiet || live.unread !== wire.unread || live.runStartedAt !== wire.runStartedAt ||
+      live.pendingAskCount !== wire.pendingAskCount || live.completionSeq !== wire.completionSeq || live.failureTaskId !== wire.failureTaskId
   })
-}
-
-function projectCard(row: ConversationTreeRow, seq: number, read: ReadLatest, localMembers: readonly ConversationSummary[],
-  background: ConversationBackgroundIndex, profileNames: ReadonlyMap<string, string>, searching: boolean, profileFiltered: boolean, t: WebMessageTranslator): OverviewCard {
-  const root = read(row.root, seq)
-  const representative = read(row.representative, seq)
-  const child = row.childMatch && read(row.childMatch, seq)
-  const wireActive = row.activeSource ?? (row.activeSourceId === root.id ? row.root : row.activeSourceId === representative.id ? row.representative : undefined)
-  const activeSource = wireActive && read(wireActive, seq)
-  const members = new Map(localMembers.map(member => [member.id, member]))
-  for (const member of [root, representative, child, activeSource]) if (member) members.set(member.id, member)
-  const tree = { members: [...members.values()], descendantCount: row.descendantCount }
-  const direct = searching || profileFiltered && (row.hasWaiting || row.hasError)
-  const common = {
-    serverDescendantCount: row.descendantCount,
-    subtreeRevision: row.subtreeRevision,
-    targetConversationId: row.targetConversationId,
-    searchMatch: searching ? true as const : undefined,
-    directOpen: direct ? true as const : undefined,
-    childMatch: child && { conv: child, backgroundActive: row.childBackgroundActive === true, ancestorPath: row.ancestorPath },
-  }
-  const profileLabel = profileNames.get(root.profileId) || row.profileLabel
-  if (row.bucket === 'archived') return { ...archivedOverviewCard(root, profileLabel, tree), ...common }
-  const displayedMembers = searching ? [child ?? root] : tree.members
-  const backgroundSummary = (activeSource && background.get(activeSource.id)?.summary) || background.get(root.id)?.summary || ''
-  const facts = { root, representative, backgroundActive: row.backgroundActive === true,
-    backgroundSummary, activeDescendantCount: row.activeDescendantCount }
-  return {
-    ...common, ...facts, tree, activeSource, profileLabel,
-    bucket: row.bucket, hasWaiting: row.hasWaiting, hasError: row.hasError,
-    waitingConversationId: row.waitingConversationId, waitingSince: row.waitingSince, runningSince: row.runningSince,
-    automated: root.ownedBy === 'helmx', summaryText: composeHonestTreeSummary({ ...facts, t }),
-    errorMembers: row.hasError ? displayedMembers.filter(member => member.status === 'error').sort(byRecency) : [],
-    waitingMembers: row.hasWaiting ? displayedMembers.filter(member => member.status === 'blocked' || member.pendingAskCount > 0).sort(byRecency) : [],
-  }
 }
 
 export function usePagedOverview({ filters, enabled, scope, active, day, collapsed, locale, t, profiles, background, viewed }: OverviewInput) {
   const store = useHelmxExternalStore()
   const conversations = useHelmxSelector(state => state.live.conversations)
   const byId = useHelmxSelector(state => state.summaryById)
+  const asks = useHelmxSelector(state => state.pendingAsksByConv)
   const { bucket, profileId, nodeId, project, groupBy, source } = filters
   const text = filters.query.trim()
   const timeZone = groupBy === 'date' ? Intl.DateTimeFormat().resolvedOptions().timeZone : undefined
@@ -162,13 +129,16 @@ export function usePagedOverview({ filters, enabled, scope, active, day, collaps
           const hot = segment.rows?.[offset]
           let card: OverviewCard | undefined
           const validating = segment.stale || paging.stale
-          const pending = hot && validating && (activityChanged(hot.row, hot.seq, latest) || paging.error && (segment.stale || hot.row.bucket === 'running'))
+          // A new child can start without any change to the root or previous representative.
+          const interrupted = hot && validating && hot.row.bucket === 'unread_done' &&
+            !canMarkResultRead(conversationSubtreeStatus(hot.row.root, conversations, background, asks))
+          const pending = hot && validating && (interrupted || activityChanged(hot.row, hot.seq, latest) || paging.error && (segment.stale || hot.row.bucket === 'running'))
             ? hot.row.childMatch ?? hot.row.root : undefined
           if (hot && !pending) {
             const { row, seq } = hot
             const localMembers = membersByRoot.get(row.root.id) ?? []
             const sources = row.attentionIds?.flatMap(id => byId.get(id) ?? attentionById.get(id) ?? []) ?? []
-            card = projectCard(row, seq, latest, [...localMembers, ...sources], background, profileNames, !!text, !!profileId, t)
+            card = projectQueryCard(row, seq, latest, [...localMembers, ...sources], background, t, profileNames.get(row.root.profileId), !!text, !!profileId)
             items.push(card)
           }
           const index = segment.start + offset
@@ -176,16 +146,17 @@ export function usePagedOverview({ filters, enabled, scope, active, day, collaps
         }
       }
       return {
-        key: group.key, items, slots, count: group.count, unreadRootCount: group.unreadRootCount, rows: items.filter(item => !item.childMatch),
+        key: group.key, items, slots, count: group.count, rows: items.filter(item => !item.childMatch),
+        unreadRootCount: group.unreadRootCount && !slots.some(s => s.pending) ? group.unreadRootCount : 0,
         collapsed: group.key !== 'flat' && collapsed.has(group.key), group: overviewGroupFromQuery(group, t),
       }
     })
-  }, [result, pages, hotRows, conversations, byId, attentionById, latest, background, profileNames, text, profileId, collapsed, t, paging.stale, paging.error])
+  }, [result, pages, hotRows, conversations, byId, asks, attentionById, latest, background, profileNames, text, profileId, collapsed, t, paging.stale, paging.error])
   const cards = useMemo(() => sections.flatMap(section => section.items), [sections])
   return {
     ...paging, sections, cards, options, counts: result?.counts ?? EMPTY_COUNTS, ready: result !== undefined,
     coverage: result?.coverage,
     refreshFailed: !!paging.error && !!result && (paging.stale || sections.some(group => !group.collapsed && group.slots.some(slot => slot.pending))),
-    selection: { ...selection, sections, collapsed, refresh, settling: paging.initialLoading },
+    selection: { ...selection, sections, collapsed, refresh, stale: paging.stale, settling: paging.initialLoading },
   }
 }

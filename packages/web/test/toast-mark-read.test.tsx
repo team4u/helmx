@@ -145,13 +145,13 @@ describe('toast-dismiss-model', () => {
       pluginDocs: {},
     }
     assert.deepEqual(resolveToastDismissAction({ target: { kind: 'conversation', conversationId: 42 } }, ctx), {
-      kind: 'clear-conv-error', conversationIds: [42, 43], labelKey: 'shell.overview.dismissError', footerKey: 'modals.omnibox.footerDismissError',
+      kind: 'clear-conv-error', conversations: ctx.conversations.slice(1, 3), labelKey: 'shell.overview.dismissError', footerKey: 'modals.omnibox.footerDismissError',
     })
     assert.deepEqual(resolveToastDismissAction({ view: 'conversation:10' }, ctx), {
-      kind: 'clear-conv-error', conversationIds: [42, 43, 44], labelKey: 'shell.overview.dismissError', footerKey: 'modals.omnibox.footerDismissError',
+      kind: 'clear-conv-error', conversations: ctx.conversations.slice(1, 4), labelKey: 'shell.overview.dismissError', footerKey: 'modals.omnibox.footerDismissError',
     })
     assert.deepEqual(resolveToastDismissAction({ target: { kind: 'conversation', conversationId: 50 } }, ctx), {
-      kind: 'mark-conv-read', conversationId: 50, labelKey: 'shell.overview.markRead', footerKey: 'modals.omnibox.footerMarkRead',
+      kind: 'mark-conv-read', conversation: ctx.conversations[4], labelKey: 'shell.overview.markRead', footerKey: 'modals.omnibox.footerMarkRead',
     })
     assert.equal(resolveToastDismissAction({ target: { kind: 'conversation', conversationId: 60 } }, ctx), null)
   })
