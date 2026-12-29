@@ -50,7 +50,7 @@ export function registerWorkQueries(ctx: HelmxPluginContext, ledger: WorkLedger,
       if (!needle) return true
       const ids = [t.sourceConversationId, t.targetConversationId, index.ownerOf(t)]
       if (participant) return ids.includes(Number(participant[1]))
-      return [t.title, t.text, t.requirement, latestReport(t)?.summary].some(x => x?.toLowerCase().includes(needle)) || ids.some(cid => {
+      return [t.title, t.text, ledger.amendment(t), latestReport(t)?.summary].some(x => x?.toLowerCase().includes(needle)) || ids.some(cid => {
         if (cid === undefined) return false
         if (!titles.has(cid)) titles.set(cid, !!getConversationOrUndefined(host, cid)?.title.toLowerCase().includes(needle))
         return titles.get(cid)

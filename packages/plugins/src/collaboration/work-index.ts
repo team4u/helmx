@@ -174,7 +174,7 @@ export function createWorkIndex(
       task.error ??
       (ask ? '等待答复' : waiting ? describeWait(waiting.wait) : undefined) ??
       (report?.kind === 'result' || phase === 'blocked' ? report?.summary : undefined) ??
-      task.requirement ??
+      task.requirement?.summary ??
       task.text
     return {
       workId,

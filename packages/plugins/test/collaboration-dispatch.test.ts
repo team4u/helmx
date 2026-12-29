@@ -1267,7 +1267,7 @@ dispatchTest('第三个会话按原会话名或编号找到工作，查询不转
 
 dispatchTest('列表不读取历史。详情按同一版本返回证据、负责人、可用操作，迟到的旧版结果不能替换或验收', async ({ h, f }) => {
   const { workId } = await h.dispatch()
-  const update = { workId, expectedRevision: 1, expectedOwnerVersion: 0, operation: 'amend', text: '再核对投递结果', requestId: 'v2' }
+  const update = { workId, expectedRevision: 1, expectedOwnerVersion: 0, operation: 'amend', text: '再核对投递结果'.repeat(50) + '末尾补充要求', requestId: 'v2' }
   const [a, b] = await Promise.allSettled([h.work('update', update), h.work('update', { ...update, requestId: 'other', text: '竞争修改' })])
   assert.ok(a.status === 'fulfilled' && b.status === 'rejected' && b.reason.code === 'work_revision_conflict')
   const result = await h.report(workId, '验证完成', { revision: 2, evidence: [{ conversationId: 2, entryId: 23 }] })
@@ -1280,6 +1280,7 @@ dispatchTest('列表不读取历史。详情按同一版本返回证据、负责
   const [summary] = (await next.list({ ...filters, orderBy: 'resultAt' })).items
   assert.ok(summary && summary.reportId === result.reportId && summary.operations.includes('accept'))
   assert.deepEqual((await next.query({ q: '验证完成' })).items, [summary])
+  assert.deepEqual((await next.query({ q: '末尾补充要求' })).items, [summary])
   assert.equal((await next.list({ ...filters, ownerConversationId: 3 })).total, 0)
   for (const field of ['text', 'reports', 'changes', 'deliveryIssues']) assert.ok(!(field in summary))
   for (const read of [history, changes, issues]) assert.equal(read.mock.calls.length, 0)

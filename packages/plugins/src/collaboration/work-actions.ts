@@ -171,7 +171,7 @@ export function registerWorkActions(
         assertOnline(ctx, target.nodeId ?? 'local')
         const recheckEnvironment = await verifyEnvironment(ctx, t, target)
         if (!allowed(t)) throw invalidWork('Work scope unavailable')
-        const content = wake.text ?? (wake.reason === 'amend' ? t.lastCommand?.change.text : undefined) ?? t.requirement ?? t.text
+        const content = wake.text ?? (wake.reason === 'amend' ? ledger.amendment(t) : t.requirement?.summary) ?? t.text
         await host.deliverAgentReport(
           id,
           `[Work ${t.workId} revision ${t.revision} · ${wake.reason}]\n${content}\nRead the original brief and all changes via work_detail before acting. Do not repeat unconfirmed external actions.`,
@@ -390,8 +390,6 @@ export function registerWorkActions(
       }
       if (!sameScope(binding.scope, input.expectedOwnerScope))
         throw invalidWork('The selected conversation changed projects. Review its new scope.', 'work_owner_conflict')
-      // A handoff replaces lastCommand, never the content of an outstanding amendment.
-      if (t.wake?.reason === 'amend' && !t.wake.text) t.wake = { ...t.wake, text: t.lastCommand?.change.text }
       t.takeover = { ...binding, version: version + 1 }
     } else if (operation === 'accept') {
       if (!t.local && actor === t.targetConversationId && context.authKind !== 'user') {
@@ -424,7 +422,7 @@ export function registerWorkActions(
       if (operation === 'resume') await resumeChildren(t)
       delete t.paused
       if (operation === 'amend') {
-        t.requirement = compactOneLine(host.redact(text!), 220)
+        t.requirement = { key, summary: compactOneLine(host.redact(text!), 220)! }
         t.references = workReferences(t.references, context.turnReferences)
         delete t.waiting
       }

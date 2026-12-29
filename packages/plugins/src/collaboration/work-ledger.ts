@@ -28,7 +28,7 @@ export type Work = Pick<WorkDetail,
   named?: true
   review?: { inputId: string; ownerVersion: number; message?: string }
   references?: ContextReference[]
-  requirement?: string
+  requirement?: { key: string; summary: string }
   paused?: true
   pausedBy?: string
   automaticChanges?: string[]
@@ -307,6 +307,13 @@ export function createLedger(ctx: HelmxPluginContext) {
     children: (task: Work) => [...dependents.get(task.workId) ?? []],
     hasChildren: (task: Work) => dependents.has(task.workId),
     prepare, open, wakes, history, changes, deliveryIssues, command: (key: string) => commands.get(key), findReport, records,
+    amendment(task: Work) {
+      const key = task.requirement?.key
+      if (!key) return
+      const command = task.lastCommand?.key === key ? task.lastCommand : commands.get(key)
+      if (command?.change.operation !== 'amend') throw new HelmxError('work_amendment_missing', `Missing amendment for ${task.workId}`, 409)
+      return command.change.text
+    },
     outbox, queued, asking, unwatch, byTarget, latestCompletion, outstanding, submissionFor, blocked, currentBlocker,
     save, nextReportAt, saveReport, removeIf, createPeer,
   }
