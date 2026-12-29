@@ -74,12 +74,27 @@ Choose strictly by placement and cardinality. `TabsVariant` is `'underline' | 's
 - **Focus hand-off**: `DialogContent` / `ModalDialog` restores prior focus on close; call `preventDefault()` in `onCloseAutoFocus` when moving focus elsewhere, never leaving focus on `<body>`.
 - **Roving lists, card grids & zoomable canvases**: `<List>`, `<CardGrid>`, `<TriageCardGrid>`, and `<WorkingSetList>` enable single-stop WAI-ARIA roving by default (`keyboardNav = true`): Tab lands once, `ArrowUp`/`ArrowDown` (4-way in `CardGrid`/`TriageCardGrid`) move across triggers, `ArrowRight`/`ArrowLeft` step into/back from trailing actions (`tabIndex={-1}`). Never nest interactive elements, set positive `tabIndex > 0`, or unconditionally call `e.stopPropagation()` in `onKeyDown`. `<ZoomPanStage>` exposes `tabIndex={0}` + `role="region"` for arrow-key panning and `+`/`-`/`0` zoom.
 - **Plugin keyboard commands**: Register via `ctx.ui.command({ id, title, shortcut, screenIds?, target: 'command:<id>' })` and consume with `usePluginCommand(commandId, handler, { enabled?, containerRef? })` (auto-gated on `useScreenTabHost().active` and `[data-helmx-panel]`), or use container `onKeyDown`. Raw `window`/`document`/`globalThis.addEventListener('keydown'|'keyup', ...)` is forbidden in plugins (sole narrow opt-out `// helmx-hygiene-allow(no-raw-global-keydown-in-plugin): <reason>` for capture recorders / non-focusable overlays gating `screenActive`, visibility, and IME).
-- **`<ModalDialog>` & `<Kbd>`**: Use `<ModalDialog size="sm|md|lg|fullscreen">`. Avoid retired `.modal-*` classes. Offer **Open in workbench** for identifiable content such as files and artifacts. Keep forms and confirmations in dialogs. Use `<Kbd size="sm|md" desktopOnly?>` instead of `.kbd-hint`.
+- **`<ModalDialog>` & `<Kbd>`**: Use `<ModalDialog size="sm|md|lg|fullscreen">`. Avoid retired `.modal-*` classes. Offer **Open in workbench** for identifiable content such as files and artifacts. Keep temporary forms and confirmations in dialogs. Use `<Kbd size="sm|md" desktopOnly?>` instead of `.kbd-hint`.
 - **Conversation setup**. Follow `docs/conventions/web-navigation.md` for project and draft selection. Hide the project picker when only Personal Space is available. Keep workspaces in project settings and execution controls. Profile cards and mentions show identity and capabilities. A profile change preserves the project, node and directory. In plugin management, show “系统必需” without an enable switch for `required` plugins.
 - **Composer Status Row, Quick Triggers & Toolbar Pills**: Side-by-side composer toolbar icon triggers (`+`, long-draft expand; `@` `/`, templates and input history live in the `+` menu on every screen, history popover anchored to `+`) MUST share `size="sm"` (`28px`) and use neutral `data-state="open"` (`--bg-muted` + `--fg`) while their menu/popover is open—never pass `active` (`--accent`) for transient popover open state. In `.composer-status-row` (`COMPOSER_STATUS_SLOT`), read-only telemetry stays plain text; clickable indicators use `22px` `.helmx-toolbar-pill` (`--accent|--warn|--err`, `-main`, `-clear`; `--accent` reserved for persistent active mode toggles in `COMPOSER_TOOLBAR_SLOT`). Show numeric readings as text. Keep details in the popover and apply status tones to capacity warnings and anomalies.
 - **Empty, Loading & View-State Persistence**: Always use `<EmptyState compact|prominent>` and `<LoadingState>`. Raw `localStorage`/`sessionStorage` is forbidden—use `usePersistedState<T>(key, initialValue, { tier, scopeKey, parse, debounceMs })` (`'local'` durable, `'session'` per-tab, `'hybrid'` host `WorkspaceScene` only; `scopeKey: 'conv:<id>'` for auto-GC) or `<ScreenSection collapsible persistKey="..." persistTier?="local|session">`.
 
 ## 4. Stage and List Archetypes (5 First-Class + Domain-Extensible)
+
+### Organizing settings and management
+
+Before adding a menu, tab or page, identify the user task and try it in the existing interface.
+
+1. Open on the everyday task. Give the object a visible Settings action for configuration.
+2. Maintain one settings destination per object. Contextual shortcuts should reveal the relevant section there. Merge adjacent shortcuts that land in the same place.
+3. Keep a few fields inline. Group related settings into named sections on a single scrolling page. Keep the same structure on mobile and in the workbench.
+4. Place related operations together. A user adding a working directory should be able to edit it, remove it and choose it as the default in that same section.
+5. Name groups after user goals. Keep storage, API and plugin boundaries internal. Project instructions and memory can sit side by side while retaining separate ownership and save actions.
+6. Show frequent controls first. Collapse lengthy, infrequent options, retain drafts and indicate unsaved changes when collapsed. Put destructive actions last and confirm irreversible changes.
+
+Use a `ModalDialog` for a temporary task such as editing one list item. Give a collection a dedicated screen when users need to search, filter or batch-manage it independently. Reserve a separate workspace tab or app for work users need to open, revisit or compare on its own.
+
+### Choose a layout
 
 Choose the layout fitting the domain's information model (**Hairline Roster List is NOT the only layout**; custom domain stages like Kanban/calendar/waterfall are welcome when built from `<Screen>`, `32/28/22px` controls, and tokens).
 
@@ -118,7 +133,7 @@ Core System Centers, Conversation Overview, and Plugin Screens share ONE `<Scree
 
 ### 4 Container Density Boundaries
 
-1. **Full-Screen Stage (`Screen`)**. Use a 46px topbar and `sm` (28px) toolbar controls. Open business details and forms with `<ModalDialog>` and use `useScreenDialog` for Hash-driven Screen details.
+1. **Full-Screen Stage (`Screen`)**. Use a 46px topbar and `sm` (28px) toolbar controls. Open temporary details and forms with `<ModalDialog>` and use `useScreenDialog` for Hash-driven Screen details.
    - **Header & mode parity**: Minimal icon-free header (`title`, optional `titleExtra` status `<Badge>`, optional `<MonoId>` `meta`, `belowTitle`, right close; no left icon box). Create shows only `"New <Entity>"`; edit shows entity `title`, status `<Badge>`, and `<MonoId>`.
    - **Focus, submit & footer**: Read-only dialogs keep `initialFocus="container"`; form dialogs pass `initialFocus="first-field"` and `onSubmit` (`Mod+Enter` + `Esc`, both IME-guarded via `isImeComposingEvent`). Stack `<= 6` fields in `<Stack gap="md">`, group larger forms in `<Card variant="subtle">`; `md (32px)` fields, dirty-state gating on edit, sticky `size="sm"` footer (`variant="danger" size="sm"` delete on edit + `<div className="flex-1" />` + `ghost` cancel + rightmost `primary` create/save).
 2. **Side & Right-Stage Panels (`workbenchPanel`, `settingsPanel`, drawer `slot`, `>= 1024px` `.helmx-right-pane`)**: Compact panels (`360–540px`, `preferredWidth: 'compact'`) use `sm (28px)` / `xs (22px)` controls, `<PaneToolbar>` for compact headers (`label` names the panel for assistive tech only—the right-stage tab shows it; keep real-count badges and actions, never a repeated title), `<KvGrid>`, `<List density="compact">`, single-column `<Card variant="subtle">`, and `<ExecutionCard>` + `<ModelBadge>` (left `disclosure`, rightmost `status`, `32px` touch targets, zero header/tray Abort buttons—stop lives in a detail dialog or `<ConfirmDialog danger>` expanded footer). Forbid multi-column `<CardGrid>` and `> 3`-column `<DataTable>`. Use `<TabStrip variant="panel">` for right-stage tabs and `Tabs(variant="underline")` + `<TabsList scrollable>` for static sub-pane dividers. Rich `workbenchPanel`s opt into `layout: 'full-bleed'` + `preferredWidth: 'wide'` and adapt via `@container` (no duplicate split-open buttons).
@@ -132,6 +147,8 @@ Core System Centers, Conversation Overview, and Plugin Screens share ONE `<Scree
 - **Mandatory `:hover` & static keyboard/a11y/typography hygiene gates**: Every `:hover` MUST sit inside `@media (hover: hover)` (`hover-media-gate`), with hover-revealed controls visible under `@media (hover: none)` or `:focus-within`. Static 1:1 gates: `focus-ring-erasure`, `ellipsis-vertical-clip` (single-line `text-overflow: ellipsis` MUST use `overflow-x: clip` + `min-width: 0` and never `overflow: hidden` or tight unitless `line-height < 1.35`, preferring `.truncate` from `@helmx/ui`), `no-positive-tabindex`, `no-nested-interactive`, `no-unconditional-keydown-stop`, `no-raw-global-keydown-in-plugin`. Avoid bulk inline `style` objects except dynamic coordinates/dimensions.
 
 ## 7. Pre-Delivery Checklist
+
+- [ ] Trace a common task and a settings change on desktop, mobile and in the workbench. Check that shortcuts reach the intended section, related actions stay together, and each extra navigation level serves an independent task.
 
 - [ ] **Zero Emoji** in all UI copy, titles, icons, badges, and empty states.
 - [ ] **Buttons & Tabs**: zero `variant="default"`; max 1 `primary` per focus zone (rightmost); `<TabStrip variant="workspace|panel">` for closable tabs (`useScreenTabHost()` on `workspaceTabs`); `underline` + `<TabsList scrollable>` ONLY for static dividers; `segmented` (`flex-shrink: 0`) for 2–5 modes; `pills` + `<TabCount>` for filters.

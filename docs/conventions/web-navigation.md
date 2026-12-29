@@ -13,6 +13,8 @@
 
 ## 1. 唯一 Hash 路由真源
 
+**对象入口与设置导航**。点击对象默认进入日常工作界面，直接提供设置入口。桌面、移动端和工作台共用同一个对象设置目标，保留来源窗格。上下文快捷入口可带分区参数，在同一设置页展开并定位到目标，避免相邻按钮打开完全相同的内容。分区定位沿用当前标签和草稿，一次性定位完成后用 `setParams` 替换当前历史记录。新增菜单、标签或页面前，先按 [helmx-ui §4](../../.helmx/skills/helmx-ui/SKILL.md#organizing-settings-and-management) 判断任务能否在原处完成。
+
 Web 前端采用基于 `location.hash` 的单轨导航架构，全部解析、归一化、序列化与历史操作集中在 [url-hash-model.ts](../../packages/web/src/lib/url-hash-model.ts)、[HelmxStoreProvider.tsx](../../packages/web/src/lib/HelmxStoreProvider.tsx) 与 `nav-actions.ts`：
 
 - 目标路径语法（`c/`、`a/`、`overview`、`views/`、`settings/<center>[/<sub>]`）的解析与序列化只有一份实现——叶子模块 [target-path-model.ts](../../packages/web/src/lib/target-path-model.ts)；地址栏 Hash、`right=` 帧、`WorkspaceScene` 令牌与声明式导航目标字符串（`resolveTargetString` 的 `plugins:core/<owner>`、`profiles:templates/<id>`、`models:<providerId>/defaults` 等，仅把 `<center>:` 前缀映射为 `settings/<center>/`）全部复用它，禁止再写第二套中心子路径解析；
