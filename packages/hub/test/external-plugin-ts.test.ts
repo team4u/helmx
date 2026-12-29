@@ -108,7 +108,7 @@ beforeAll(async () => {
   writeFileSync(join(sharedDataDir, 'evil-dotdot.ts'), "globalThis.__escDotdotSentinel = 1\nexport const x = 'evil'\n")
   writeRawPlugin(pluginsDir, 'dotdot', { main: 'index.ts' }, { 'index.ts': "import { x } from '../../evil-dotdot.js'\nexport default { id: 'dotdot', tag: x, definePlugin() {} }\n" })
 
-  sharedApp = (await createHubTestApp({ dataDir: sharedDataDir, cwd: sharedDataDir })).app
+  sharedApp = (await createHubTestApp({ builtinFactories: [], dataDir: sharedDataDir, cwd: sharedDataDir })).app
 })
 
 afterAll(async () => {
@@ -231,7 +231,7 @@ console.log('CHILD_OK');
   })
   writeRawPlugin(pluginsDir, 'dyn-dispose', { id: 'dyn-dispose', main: 'index.ts' }, { 'index.ts': "export default { id: 'dyn-dispose', definePlugin() {} }\n" })
 
-  const { app } = await createHubTestApp({ dataDir: isoDir, cwd: isoDir })
+  const { app } = await createHubTestApp({ builtinFactories: [], dataDir: isoDir, cwd: isoDir })
   try {
     assert.equal(debugBackendTsLoaderState().activeRoots, baselineRoots + 2)
     await app.kernel.plugins.enable('dyn-ts'); await app.kernel.plugins.enable('dyn-dispose')

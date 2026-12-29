@@ -3,18 +3,22 @@ import { createHash } from 'node:crypto'
 import { beforeAll, test } from 'vitest'
 import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
 import { isJsonObject, type ActionManifest } from '@helmx/protocol'
+import { createOpenUiPlugin } from '../src/openui.js'
+import { createVisualPlugin } from '../src/visual.js'
+import { createWorktreePlugin } from '../src/worktree.js'
 import { validateOpenUi } from '../src/openui/validate.js'
 import { startHub } from '@helmx/hub-http'
 import { openHelmxApp } from './helpers/hub-app-harness.js'
 
 type ValidateOutput = ReturnType<typeof validateOpenUi>
 
-// Catalog and validation are read-only. The authenticated HTTP test owns a separate Hub.
+// HTTP 只读查询复用目录。停启测试单独装配，避免改动共享目录。
 let app: Awaited<ReturnType<typeof openHelmxApp>>
 beforeAll(async () => {
   const dataDir = await makeTempDir('helmx-openui-validate-')
   try {
-    app = await openHelmxApp({ dataDir })
+    // worktree 提供真实的 internal 动作，用于验证目录访问限制。
+    app = await openHelmxApp({ dataDir, builtinFactories: [createWorktreePlugin, createOpenUiPlugin, createVisualPlugin] })
   } catch (error) {
     await cleanupDir(dataDir)
     throw error
@@ -81,7 +85,6 @@ test('动作标识与 run_action 一致，误用冒号时提示真实目录中�
 })
 
 test('根 refresh 真实传输路径：文档示例 core:nodes.list 经真实 Hub + intent=query 返回节点数组，非法 intent 400', async t => {
-  const app = await openHelmxApp({ t, prefix: 'helmx-openui-refresh-' })
   const hub = await startHub({ kernel: app.kernel as never, port: 0 })
   t.onTestFinished(() => hub.close().catch(() => {}))
   const setup = await fetch(`${hub.url}/api/auth/setup`, {
@@ -118,7 +121,7 @@ test('根 refresh 真实传输路径：文档示例 core:nodes.list 经真实 Hu
 })
 
 test('插件可独立停启，界面、校验动作和技能随对应插件撤下并恢复', async t => {
-  const lifecycle = await openHelmxApp({ t, prefix: 'cards-lifecycle-' })
+  const lifecycle = await openHelmxApp({ t, prefix: 'cards-lifecycle-', builtinFactories: [createOpenUiPlugin, createVisualPlugin] })
   const { kernel } = lifecycle
   const { plugins, skills } = kernel
   for (const [id, skill, other] of [

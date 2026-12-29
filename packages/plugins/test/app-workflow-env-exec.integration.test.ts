@@ -5,6 +5,7 @@ import { test, type TestContext } from 'vitest'
 import { HelmxError, type PluginDefinition } from '@helmx/protocol'
 import { pluginDataDirName } from '@helmx/kernel'
 import type { WorkflowRunSummary } from '../src/contracts.js'
+import { createWorkflowPlugin } from '../src/workflow.js'
 import { readJournal, type WorkflowJournalEntry } from '../src/workflow/dsl/index.js'
 import { openHelmxApp } from './helpers/hub-app-harness.js'
 import { assertRejectsCode } from './helpers/plugin-test-env.js'
@@ -13,7 +14,7 @@ const META = (name: string) => `export const meta = { name: "${name}", descripti
 type ActionLine = Extract<WorkflowJournalEntry, { type: 'action' }>
 
 async function makeEnv(t: TestContext) {
-  const { dataDir, kernel } = await openHelmxApp({ t, prefix: 'helmx-wf-env-act-' })
+  const { dataDir, kernel } = await openHelmxApp({ t, prefix: 'helmx-wf-env-act-', builtinFactories: [createWorkflowPlugin] })
   const convCwd = join(dataDir, 'conv-cwd')
   mkdirSync(convCwd, { recursive: true })
   const conv = await kernel.conversations.createConversation({ title: 'env.exec 靶点会话', cwd: convCwd })
@@ -83,10 +84,10 @@ test('env.exec2: 普通插件动作 preflight invalid input 不锁死 resume；�
   const env = await makeEnv(t)
   const err = await assertRejectsCode(
     () => env.runWorkflow({ script: `${META('preflight-invalid')}const a = await action("test:probe.echo", { text: "" })\nif (!a) throw new Error("step failed")\nreturn a`, conversationId: env.convId, wait: true }),
-    'workflow_failed',
+    'workflow_failed', undefined, /reference validation failed|minLength|must NOT have fewer/,
   )
   const failedRunId = (err.details as { runId?: string } | undefined)?.runId
-  assert.ok(typeof failedRunId === 'string')
+  assert.ok(typeof failedRunId === 'string' && failedRunId.length > 0)
   const badRun = (await env.inspectRun(failedRunId)).run
   assert.equal(badRun.status, 'failed', `参数错误应显式失败：${badRun.error}`)
   const badNode = badRun.nodes?.find((n) => n.kind === 'action')

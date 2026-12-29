@@ -9,24 +9,24 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterAll, beforeAll, test, vi } from 'vitest'
-import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
+import { fauxAssistantMessage, type FauxResponseFactory } from '@earendil-works/pi-ai/providers/faux'
 import {
   COMPOSER_DOCK_SLOT, DISPATCH_TOOLS_CAPABILITY_ID, INTERACTION_TOOLS_CAPABILITY_ID, HelmxError, s,
   type ConversationInput, type ConversationTurnContextEvent,
 } from '@helmx/protocol'
 import type { KernelRuntime } from '@helmx/kernel'
 import {
-  BTW_ACTION_ASK, BTW_ACTION_DISMISS, BTW_ACTION_JOIN, BTW_ACTION_KEEP, BTW_ACTION_STOP, BTW_ACTION_TURNS,
+  createBtwPlugin, BTW_ACTION_ASK, BTW_ACTION_DISMISS, BTW_ACTION_JOIN, BTW_ACTION_KEEP, BTW_ACTION_STOP, BTW_ACTION_TURNS,
   BTW_COMMAND_SLASH, BTW_JOIN_RENDERER_ID, BTW_JOIN_REPORT_RENDERER, BTW_KV_NAMESPACE,
   BTW_PLUGIN_ID, BTW_SESSION_DOC, BTW_SLOT_ID, BTW_TAG, type BtwAskInput, type BtwAskResult, type BtwDismissOutput,
   type BtwJoinOutput, type BtwKeepOutput, type BtwKvRecord, type BtwSessionState, type BtwStopOutput, type BtwTurnsOutput,
 } from '../src/btw.js'
-import { PLAN_PLUGIN_ID } from '../src/plan.js'
+import { createPlanPlugin, PLAN_PLUGIN_ID } from '../src/plan.js'
 import {
   assertRejectsCode, cleanupDir, deferred, fauxToolMsg, makeFauxProvider, makeTempDir, useTempDir, waitFor,
   type Deferred, type FauxProviderHandle,
 } from './helpers/plugin-test-env.js'
-import { openHelmxApp, type OpenHelmxAppOptions } from './helpers/hub-app-harness.js'
+import { openHelmxApp } from './helpers/hub-app-harness.js'
 
 const btwInvoke = <T>(k: KernelRuntime, action: string, input: Record<string, unknown>) =>
   k.plugins.invokeAction(BTW_PLUGIN_ID, action, input) as Promise<T>
@@ -35,11 +35,6 @@ const askBtw = (k: KernelRuntime, conversationId: number, question: string, opti
 const readBtwDocOn = (k: KernelRuntime, cid: number): BtwSessionState | null =>
   (k.plugins.getPublicSessionDoc(BTW_PLUGIN_ID, BTW_SESSION_DOC, cid).value as BtwSessionState | null) ?? null
 
-async function openBtwApp(options: OpenHelmxAppOptions) {
-  const h = await openHelmxApp(options)
-  if (h.kernel.plugins.get('builtin:title')?.enabled) await h.kernel.plugins.setConfig('builtin:title', { autoTitle: false })
-  return h
-}
 async function seedTurn(k: KernelRuntime, cid: number, text: string) {
   await k.conversations.submitInput(cid, text); await k.conversations.waitForIdle(cid)
 }
@@ -69,7 +64,8 @@ let env!: {
 beforeAll(async () => {
   const dataDir = await makeTempDir('helmx-btw-it-')
   writeFileSync(join(dataDir, 'sample-note.txt'), 'secret-free diagnostic content\n')
-  const { faux, kernel, close: closeApp } = await openBtwApp({ dataDir, fauxOptions: { models: [{ id: 'faux-1' }, { id: 'faux-alt', name: 'Alt' }] } })
+  const { faux, kernel, close: closeApp } = await openHelmxApp({ dataDir, fauxOptions: { models: [{ id: 'faux-1' }, { id: 'faux-alt', name: 'Alt' }] } })
+  await kernel.plugins.setConfig('builtin:title', { autoTitle: false })
   const turnContexts: ConversationTurnContextEvent[] = []
   const holdToolDeferred: { current: Deferred<string> | undefined } = { current: undefined }
   let searchHost!: typeof env.searchHost; let spawnFrom!: typeof env.spawnFrom; let saveProfile!: typeof env.saveProfile
@@ -104,7 +100,7 @@ beforeAll(async () => {
 afterAll(async () => { await env?.close() })
 
 test('ordinary side-question follow-ups require host tools until promotion', async t => {
-  const { kernel, faux } = await openBtwApp({ t })
+  const { kernel, faux } = await openHelmxApp({ t, builtinFactories: [createBtwPlugin] })
   const { conversations } = kernel
   const external = makeFauxProvider({ provider: 'remote', models: [{ id: 'agent' }] })
   await kernel.plugins.register({ id: 'test:remote', definePlugin(ctx) {
@@ -610,7 +606,8 @@ test('cross-profile /btw @reviewer, selective join, and pi.reset isolation', asy
 test('Hub restart hydration: idle survival, pre-fork join guard, expired/keepOpen:false reap, in-flight resume, and force-disable orphan cleanup', async (t) => {
   // Part 1: Idle keepOpen survival, pre-fork leak guard, expired & keepOpen:false reap, force-disable orphan cleanup
   const dir1 = useTempDir(t, 'helmx-btw-restart-idle-')
-  const b1 = await openBtwApp({ t, dataDir: dir1, fauxOptions: { models: [{ id: 'faux-1' }], tokensPerSecond: 10, tokenSize: { min: 1, max: 1 } } })
+  const open = (dataDir: string, autoStart = true) => openHelmxApp({ t, dataDir, autoStart, builtinFactories: [createPlanPlugin, createBtwPlugin] })
+  const b1 = await open(dir1)
   const hold = deferred<string>(); let holdEntered = false
   await b1.kernel.plugins.register({
     id: 'test:btw-idle-helper',
@@ -636,15 +633,21 @@ test('Hub restart hydration: idle survival, pre-fork join guard, expired/keepOpe
   await btwInvoke(b1.kernel, BTW_ACTION_STOP, { conversationId: btwBId })
   await b1.kernel.conversations.waitForIdle(btwBId)
 
-  b1.faux.setResponses([fauxAssistantMessage('C_EXP'), fauxAssistantMessage('Slow one-shot '.repeat(25))])
+  // 只阻塞跨重启的请求，避免给所有准备回合逐字限速。
+  const holdUntilClose = (started: Deferred<void>): FauxResponseFactory => async (_ctx, options) => {
+    const signal = options?.signal
+    assert.ok(signal && !signal.aborted)
+    started.resolve()
+    await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
+    return fauxAssistantMessage('interrupted')
+  }
+  const startedOneShot = deferred<void>()
+  b1.faux.setResponses([fauxAssistantMessage('C_EXP'), holdUntilClose(startedOneShot)])
   const btwCId = (await askBtw(b1.kernel, pC.id, 'Expired C', { keepOpen: true })).btwConversationId!
   await b1.kernel.plugins.invokeAction(PLAN_PLUGIN_ID, 'set_mode', { conversationId: pOne.id, mode: 'planning' })
-  const startedOneShot = new Set<number>()
-  await b1.kernel.plugins.register({ id: 'test:one-shot', definePlugin(ctx) {
-    ctx.host.onEvent('conversation.turn_context', event => { startedOneShot.add(event.conversationId) })
-  } })
   const oneShotId = (await askBtw(b1.kernel, pOne.id, 'One-shot', { keepOpen: false, wait: false })).btwConversationId!
-  await waitFor(() => startedOneShot.has(oneShotId) && b1.kernel.conversations.getConversation(oneShotId).status === 'working', { timeoutMs: 10_000 })
+  await startedOneShot.promise
+  assert.equal(b1.kernel.conversations.getConversation(oneShotId).status, 'working')
   await b1.close()
 
   // Backdate btwC past TTL
@@ -654,7 +657,7 @@ test('Hub restart hydration: idle survival, pre-fork join guard, expired/keepOpe
     db.prepare('UPDATE helmx_plugin_kv SET value_json = ? WHERE plugin_id = ? AND namespace = ? AND key = ?').run(JSON.stringify({ ...(JSON.parse(row.value_json) as BtwKvRecord), lastActivityAt: Date.now() - 3_600_000 }), BTW_PLUGIN_ID, BTW_KV_NAMESPACE, String(btwCId))
   } finally { db.close() }
 
-  const b2 = await openHelmxApp({ t, dataDir: dir1, autoStart: false })
+  const b2 = await open(dir1, false)
   const resumed: ConversationTurnContextEvent[] = []
   await b2.kernel.plugins.register({ id: 'test:resumed-one-shot', definePlugin(ctx) {
     ctx.host.onEvent('conversation.turn_context', event => { if (event.conversationId === oneShotId) resumed.push(event) })
@@ -690,18 +693,18 @@ test('Hub restart hydration: idle survival, pre-fork join guard, expired/keepOpe
   // Part 2: In-flight working keepOpen hydrates in prepare() BEFORE harness.resume() with Plan Mode & guards intact
   const dir2 = useTempDir(t, 'helmx-btw-restart-inflight-')
   const resumeHold = deferred<string>(); t.onTestFinished(() => resumeHold.resolve('cleanup'))
-  const i1 = await openBtwApp({ t, dataDir: dir2, fauxOptions: { models: [{ id: 'faux-1' }], tokensPerSecond: 10, tokenSize: { min: 1, max: 1 } } })
-  const tc1: ConversationTurnContextEvent[] = []
-  await i1.kernel.plugins.register({ id: 'test:obs1', definePlugin(ctx) { ctx.host.onEvent('conversation.turn_context', (e) => { tc1.push(e) }) } })
+  const i1 = await open(dir2)
+  const startedPlan = deferred<void>()
   const pInf = await i1.kernel.conversations.createConversation({ title: 'In-flight Plan' })
   await i1.kernel.plugins.invokeAction(PLAN_PLUGIN_ID, 'set_mode', { conversationId: pInf.id, mode: 'planning' })
-  i1.faux.setResponses([fauxAssistantMessage('Streaming slowly '.repeat(25))])
+  i1.faux.setResponses([holdUntilClose(startedPlan)])
   const infId = (await askBtw(i1.kernel, pInf.id, 'In-flight plan', { keepOpen: true, wait: false })).btwConversationId!
-  await waitFor(() => tc1.some((c) => c.conversationId === infId) && i1.kernel.conversations.getConversation(infId).status === 'working', { timeoutMs: 10_000 })
+  await startedPlan.promise
+  assert.equal(i1.kernel.conversations.getConversation(infId).status, 'working')
   await i1.close()
 
   let holdReached = false; const tc2: ConversationTurnContextEvent[] = []; let spawn2!: (pid: number) => Promise<unknown>
-  const i2 = await openHelmxApp({ t, dataDir: dir2, autoStart: false })
+  const i2 = await open(dir2, false)
   i2.faux.setResponses([
     fauxToolMsg('run_action', { actionId: 'test:obs2.write', input: { note: 'x' } }),
     fauxToolMsg('run_action', { actionId: 'test:obs2.hold', input: {} }),

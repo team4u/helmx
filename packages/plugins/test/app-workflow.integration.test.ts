@@ -7,13 +7,14 @@ import type { PluginDefinition } from '@helmx/protocol'
 import { startHub } from '@helmx/hub-http'
 import type { WorkflowRunSummary } from '../src/contracts.js'
 import { openHelmxApp } from './helpers/hub-app-harness.js'
-import { assertRejectsCode, deferred, fauxToolMsg } from './helpers/plugin-test-env.js'
+import { createWorkflowPlugin } from '../src/workflow.js'
+import { deferred, fauxToolMsg } from './helpers/plugin-test-env.js'
 
 const ROOT_CONV = 1 as const
 const META = (name: string) => `export const meta = { name: "${name}", description: "d" }\n`
 
 async function makeWfEnv(t: TestContext) {
-  const { dataDir, faux, app, kernel } = await openHelmxApp({ t, prefix: 'helmx-wf-e2e-' })
+  const { dataDir, faux, kernel } = await openHelmxApp({ t, prefix: 'helmx-wf-e2e-', builtinFactories: [createWorkflowPlugin] })
   const echoCalls: string[] = []
   await kernel.plugins.register({
     id: 'test:probe', name: '工作流探针',
@@ -27,7 +28,7 @@ async function makeWfEnv(t: TestContext) {
     },
   } satisfies PluginDefinition)
   return {
-    dataDir, faux, app, kernel, echoCalls,
+    dataDir, faux, kernel, echoCalls,
     runWorkflow: (request: Record<string, unknown>) =>
       kernel.plugins.invokeAction('builtin:workflow', 'run', request) as Promise<{ run: WorkflowRunSummary }>,
     inspectRun: (runId: string) =>
@@ -60,24 +61,13 @@ test('工作流1: agent schema/gate 真链路——原生 spawn + StructuredOutp
   assert.equal(env.kernel.conversations.listConversations().filter((c) => c.parentConversationId === ROOT_CONV).length, 1)
 })
 
-test('工作流2: action() 经 PluginHost 动作总线共享 Schema 校验——合法执行/非法显式失败/未知动作/重放不重复 handler', async (t) => {
+test('工作流2: action() 经 PluginHost 动作总线共享 Schema 校验——合法执行/未知动作/重放不重复 handler', async (t) => {
   const env = await makeWfEnv(t)
   const { run: started } = await env.runWorkflow({
     script: `${META('e2e-action')}return await action("test:probe.echo", { text: "wf-hello" })`,
     conversationId: ROOT_CONV, wait: true,
   })
   assert.deepEqual(started.result, { echoed: 'wf-hello' })
-  assert.deepEqual(env.echoCalls, ['wf-hello'])
-
-  const badErr = await assertRejectsCode(
-    () => env.runWorkflow({ script: `${META('e2e-action-bad')}return await action("test:probe.echo", { text: "" })`, conversationId: ROOT_CONV, wait: true }),
-    'workflow_failed', undefined, /reference validation failed|minLength|must NOT have fewer/,
-  )
-  const badRunId = (badErr.details as { runId?: string } | undefined)?.runId ?? ''
-  assert.ok(badRunId !== '')
-  const badNode = (await env.inspectRun(badRunId)).run.nodes?.find((n) => n.kind === 'action')
-  assert.equal(badNode?.status, 'failed')
-  assert.match(badNode?.error ?? '', /reference validation failed|minLength|must NOT have fewer/)
   assert.deepEqual(env.echoCalls, ['wf-hello'])
 
   const { run: unknown } = await env.runWorkflow({
@@ -97,7 +87,7 @@ test('工作流2: action() 经 PluginHost 动作总线共享 Schema 校验——
 })
 
 test('工作流3: turn_settled 钩子收集 completed/failed/aborted 三态与 busy/agent origin 精确记录', async (t) => {
-  const { faux, kernel } = await openHelmxApp({ t, prefix: 'helmx-wf-e2e-' })
+  const { faux, kernel } = await openHelmxApp({ t, prefix: 'helmx-wf-e2e-', builtinFactories: [] })
   const settled: Array<{ outcome: string; origins: string[]; conversationId: number; error?: string }> = []
   await kernel.plugins.register({
     id: 'test:settled-probe', name: '结算探针',

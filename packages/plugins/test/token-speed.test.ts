@@ -1,4 +1,4 @@
-import { test, type TestContext } from 'vitest'
+import { test, vi, type TestContext } from 'vitest'
 import assert from 'node:assert/strict'
 import { type ConversationStreamEvent, type ConversationSummary, type PluginDefinition, COMPOSER_STATUS_SLOT, HelmxError } from '@helmx/protocol'
 import { createTokenSpeedPlugin } from '../src/token-speed.js'
@@ -102,6 +102,8 @@ async function openPlugin(t: TestContext, now?: () => number) {
       return makeConversationSummary({ id, status: 'working' })
     } },
   })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  t.onTestFinished(() => { vi.useRealTimers() })
   const emit = backend.emitEvent
   backend.emitEvent = (type: string, payload: unknown) => {
     emit(type, payload)
@@ -186,7 +188,7 @@ test('插件装配：节流/尾帧补写/取消定时器、终态对账、失效
     assert.equal(docOf(19)?.outputTokens, 100)
     await host.setConfig(TOKEN_SPEED_PLUGIN_ID, { slidingWindowMs: 2500 })
     assert.deepEqual([docOf(19)?.windowMs, docOf(19)?.outputTokens], [2500, 200])
-    await new Promise((r) => setTimeout(r, 160))
+    vi.advanceTimersByTime(DOC_WRITE_INTERVAL_MS)
     assert.equal(docOf(19)?.windowMs, 2500)
 
     deleted.add(19)
@@ -194,7 +196,7 @@ test('插件装配：节流/尾帧补写/取消定时器、终态对账、失效
     assert.throws(() => docOf(19), (e: unknown) => e instanceof HelmxError && e.code === 'not_found')
     const wLate = writesOf(19)
     await stream(reqStart(2, 300, 1, 19), chunk(2, 320, 'text', 400, { conversationId: 19 }))
-    await new Promise((r) => setTimeout(r, 160))
+    vi.advanceTimersByTime(DOC_WRITE_INTERVAL_MS)
     assert.equal(writesOf(19), wLate)
 
     const reg = (host as unknown as { uiRegistry: { getUiByPlugin(id: string): Array<{ spec: { target?: string } }> } }).uiRegistry
@@ -218,19 +220,19 @@ test('Trailing-edge flush & timer cancellation on pi.reset / failed turn_settled
     const w0 = p2.writesOf(cid)
     clk = 140; await p2.stream(chunk(1, 140, 'text', 400, { conversationId: cid }))
     assert.deepEqual([p2.writesOf(cid), p2.docOf(cid)!.outputTokens], [w0, 100])
-    clk = 260; await new Promise((r) => setTimeout(r, 160))
+    clk = 260; vi.advanceTimersByTime(DOC_WRITE_INTERVAL_MS)
     assert.deepEqual([p2.writesOf(cid), p2.docOf(cid)!.outputTokens], [w0 + 1, 200])
 
     clk = 280; await p2.stream(chunk(1, 280, 'text', 400, { conversationId: cid }))
     await p2.dispatch('conversation.entry', markerEvent(cid, 'pi.reset'))
     assert.equal(p2.docOf(cid), null)
-    await new Promise((r) => setTimeout(r, 160)); assert.equal(p2.docOf(cid), null)
+    vi.advanceTimersByTime(DOC_WRITE_INTERVAL_MS); assert.equal(p2.docOf(cid), null)
 
     clk = 500; await p2.stream(reqStart(2, 500, 1, cid))
     clk = 520; await p2.stream(blkStart(2, 520, 'text', { conversationId: cid }), chunk(2, 520, 'text', 400, { conversationId: cid }))
     clk = 540; await p2.stream(chunk(2, 540, 'text', 400, { conversationId: cid }))
     await p2.host.runHook('turn_settled', { conversation: convOf(cid, 'error'), inputs: [], outcome: 'failed', error: 'err', settledAt: 550 })
     assert.equal(p2.docOf(cid), null)
-    await new Promise((r) => setTimeout(r, 160)); assert.equal(p2.docOf(cid), null)
+    vi.advanceTimersByTime(DOC_WRITE_INTERVAL_MS); assert.equal(p2.docOf(cid), null)
   } finally { assert.equal(p2.sessionDocs.writes.length, 0) }
 })
