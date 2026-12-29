@@ -27,6 +27,7 @@ export type Envelope = Omit<Message, 'waiting' | 'replyMessageId' | 'executions'
   report?: { model: string; thinkingLevel: string; durationMs?: number }
   fingerprint: string
   source?: ExecutionSource
+  sourceSubmissionId?: number
   userRequested?: true
   parentMessageId?: string
   endedAt?: number

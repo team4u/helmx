@@ -30,7 +30,7 @@ export function registerMessages(ctx: HelmxPluginContext, changed: () => void) {
   ctx.provide(DISPATCH_TOOLS_CAPABILITY_ID, roleDispatchTools({ collaboration_send: { parameter: 'profileId', purpose: 'new conversation for an authorized independent request' } }))
   ctx.action<SendInput, MessageReceipt>({
     id: 'send', acceptsFiles: true, exposeToPrompt: false, exposeAsTool: { name: 'collaboration_send' }, scope: { topLevelOnly: true },
-    description: 'Message a peer or create one if targetConversationId is omitted. Delegate only when authorized. Use a stable requestId. request and append expect a reply by default. For append, result, blocked or ack cite replyTo (messageId). Results wake the sender automatically for quiet review. Use expectedScope (null if independent) to share materials. targetScope selects a project.',
+    description: 'Message a peer or create one if targetConversationId is omitted. Delegate only when authorized. Use a stable requestId. request and append default to steer and expect a reply. For append, result, blocked or ack cite replyTo (messageId). Results and blockers return to the originating turn or a separate quiet review. ack only records receipt. Use expectedScope (null if independent) to share materials. targetScope selects a project.',
     inputSchema: sendInput, outputSchema: messageReceipt,
     presentationMetaSchema: s.object({ ...routeFields, renderer: s.literal('collaboration:message') }),
     projectPresentationMeta: (_, out) => ({ renderer: 'collaboration:message', ...route(out) }),
