@@ -26,7 +26,7 @@ import {
 import type { BackgroundPolicy } from './background.js'
 import { canonicalJsonStringify, EFFORT_LEVELS, executionResumeRef, isValidAttachments } from './dsl/boundary.js'
 import { WORKFLOW_REFERENCE_INPUT } from './references.js'
-import { WORKFLOW_SKILL_SOURCE_SCHEMA, deriveSubagentNameFromPrompt, type PersistedSubagentSpec, type WorkflowService } from './runs/index.js'
+import { WORKFLOW_SKILL_SOURCE_SCHEMA, type PersistedSubagentSpec, type WorkflowService } from './runs/index.js'
 import { compactObj, subagentExecutionOf } from './runs/run-repository.js'
 import { executionOf } from './agent-execution.js'
 
@@ -339,7 +339,7 @@ export async function executeSubagentDispatch(
   const redact = (text: string) => ctx.host.redact(text)
   const hasCallId = typeof execCtx.callId === 'string' && execCtx.callId !== ''
   const existing = hasCallId ? workflows.findRunByParentToolCall(execCtx.conversationId, execCtx.callId!, execCtx.source) : undefined
-  if (existing !== undefined && (background || existing.workId !== undefined || execCtx.source)) {
+  if (existing !== undefined) {
     if (existing.kind !== 'subagent' || (args['workId'] !== undefined && args['workId'] !== existing.workId)) {
       badArg('重放请求与已有子代理运行不匹配')
     }
@@ -360,25 +360,12 @@ export async function executeSubagentDispatch(
 
   const work = workflows.resolveWork(execCtx.conversationId, optionalString(args['workId']), prior, execCtx.inputIds)
   const source = continuedSource(execCtx.source, prior)
-  let existingSyncChild: { id: number; cwd: string } | undefined
-  if (!source && !work && !background && hasCallId && rawResume === undefined) {
-    ctx.host.visitConversations({ parentConversationId: execCtx.conversationId, visit(c) {
-      if (c.parentToolCallId !== execCtx.callId) return
-      existingSyncChild = c
-      return false
-    } })
-  }
-
-  // Replay reattaches only the common fields. New calls use these same normalized
-  // values for both the deduplication signature and the actual spawn.
   const common = {
     prompt: String(args['prompt']),
     agentType,
     isolation: args['isolation'],
     schema: args['schema'] as AgentSpawnRequest['schema'],
     gate: optionalString(args['gate']),
-  } satisfies SubagentSignatureInput
-  const fresh = {
     nodeId,
     cwd: optionalString(args['cwd']),
     fork: args['fork'] === true ? true : undefined,
@@ -386,10 +373,10 @@ export async function executeSubagentDispatch(
     model: optionalString(args['model']),
     effort: optionalString(args['effort']),
     attachments,
-  }
-  let releaseClaim: (() => void) | undefined
-  if (existingSyncChild === undefined) {
-    const signature = subagentCallSignature({ ...common, ...fresh, label, maxSubagentDepth }, redact)
+  } satisfies SubagentSignatureInput
+  let releaseClaim: () => void
+  {
+    const signature = subagentCallSignature({ ...common, label, maxSubagentDepth }, redact)
     const dedupKey = canonicalJsonStringify([execCtx.conversationId, source, signature])
     const inflightConflict = inflightSubagents.findConflict(dedupKey)
     if (inflightConflict !== undefined) {
@@ -410,49 +397,25 @@ export async function executeSubagentDispatch(
     releaseClaim = inflightSubagents.claim(dedupKey, execCtx.callId)
   }
 
-  let resolved: AgentExecutionInfo | undefined
   try {
     const baseSpawnRequest: AgentSpawnRequest = compactObj({
       parentConversationId: execCtx.conversationId,
       parentToolCallId: execCtx.callId,
       ...common,
       meta: maxSubagentDepth === undefined ? undefined : withWorkflowSpawnMeta(undefined, { maxSubagentDepth }),
-      onResolved: (info: AgentExecutionInfo) => {
-        resolved = info
-        execCtx.onResolved?.(info)
-      },
+      onResolved: execCtx.onResolved,
       signal: execCtx.signal,
     })
 
-    if (background || work !== undefined || source) {
-      assertCanSpawn(execCtx.conversationId)
-      const started = await workflows.startBackgroundAgent(
-        compactObj({ ...baseSpawnRequest, ...fresh, title: resume === undefined ? label : undefined }),
-        compactObj({ source, parentToolCallId: execCtx.callId, label, notifyParentOnSettle: background, work, inputIds: execCtx.inputIds }),
-      )
-      if (!background) return await foregroundSubagentOutcome(workflows, started.run.id, execCtx.signal)
-      return buildBackgroundSubagentOutcome(workflows, started.run.id, started.execution)
-    }
-
-    if (existingSyncChild === undefined) assertCanSpawn(execCtx.conversationId)
-    const syncTitle =
-      existingSyncChild === undefined && resume === undefined
-        ? label !== undefined
-          ? redact(label)
-          : deriveSubagentNameFromPrompt(common.prompt, redact)
-        : undefined
-    const raw = await ctx.host.spawnAgent(
-      compactObj({
-        ...baseSpawnRequest,
-        requestId: hasCallId ? `helmx:spawn:${execCtx.conversationId}:${execCtx.callId}` : undefined,
-        ...(existingSyncChild !== undefined
-          ? { reattach: compactObj({ conversationId: existingSyncChild.id, effectiveCwd: existingSyncChild.cwd !== '' ? existingSyncChild.cwd : undefined }) }
-          : { ...fresh, title: syncTitle }),
-      }),
+    assertCanSpawn(execCtx.conversationId)
+    const started = await workflows.startBackgroundAgent(
+      compactObj({ ...baseSpawnRequest, title: resume === undefined ? label : undefined }),
+      compactObj({ source, parentToolCallId: execCtx.callId, label, notifyParentOnSettle: background, work, inputIds: execCtx.inputIds }),
     )
-    return compactObj({ ok: true as const, result: raw, execution: resolved !== undefined ? executionOf(resolved) : undefined })
+    if (!background) return await foregroundSubagentOutcome(workflows, started.run.id, execCtx.signal)
+    return buildBackgroundSubagentOutcome(workflows, started.run.id, started.execution)
   } finally {
-    releaseClaim?.()
+    releaseClaim()
   }
 }
 

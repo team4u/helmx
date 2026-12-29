@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, it } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
+import type { WorkflowRunSummary } from '../src/contracts.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
 import { fauxToolMsg, openMinimalRuntime, waitFor } from './helpers/plugin-test-env.js'
 
@@ -33,7 +34,7 @@ async function backgroundReports(kernel: Kernel, cid: number) {
 
 async function runsOf(kernel: Kernel, conversationId: number) {
   return ((await kernel.plugins.invokeAction('builtin:workflow', 'runs', { conversationId })) as {
-    runs: Array<{ id: string; kind?: string; status: string }>
+    runs: WorkflowRunSummary[]
   }).runs
 }
 
@@ -104,6 +105,19 @@ describe('subagent / SubagentWorkflow background 缺省（权威 ownership 判�
       })
     }
     await sharedEnv.kernel.conversations.waitForIdle(cid).catch(() => {})
+  })
+
+  it('直接 Action 同步执行也有独立运行记录，不推断来源或追加后台报告', async () => {
+    const cid = (await sharedEnv.kernel.conversations.createConversation({ title: 'Direct' })).id
+    sharedEnv.faux.setResponses([fauxAssistantMessage('Checked')])
+    const result = await sharedEnv.kernel.plugins.invokeAction('builtin:workflow', 'subagent', {
+      conversationId: cid, prompt: 'Check', background: false,
+    }) as { runId: string; result: string }
+    assert.ok(result.runId)
+    assert.equal(result.result, 'Checked')
+    const runs = await runsOf(sharedEnv.kernel, cid)
+    assert.deepEqual(runs.map(r => [r.id, r.status, r.source]), [[result.runId, 'completed', undefined]])
+    assert.equal((await backgroundReports(sharedEnv.kernel, cid)).length, 0)
   })
 
   it('人类交互会话显式 background:false 同步返回结果，记录执行且不追加后台报告', async () => {

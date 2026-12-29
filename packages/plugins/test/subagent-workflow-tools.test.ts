@@ -293,9 +293,19 @@ describe('subagent / SubagentWorkflow presentationMeta 轻量投影、tier 纠�
     const execution = { nodeId: 'local', conversationId: 21, effectiveCwd: '/wt/sub-21', meta: { 'builtin:worktree': { worktree: { id: 'local:/wt/sub-21', path: '/wt/sub-21', branch: 'helmx/sub-21', repoRoot: '/repo', baseCommit: 'abc1234' } } } }
     const runRecord = { id: 'wf_sub_1', name: 'subagent', conversationId: 1, kind: 'subagent' as const, status: 'running' as const, createdAt: 1, updatedAt: 2, result: largeResult }
     let syncOutcome: { ok: true; value: string } | { ok: false; error: string } = { ok: true, value: largeResult }
+    let background = false
     const subTool = captureTools({
-      workflows: { findRunByParentToolCall: () => undefined, startBackgroundAgent: async () => ({ run: runRecord, execution }), getRun: () => runRecord, loadRunHeaderAndDetail: () => ({ header: { ...runRecord, phase: 'running', execution }, detail: { id: runRecord.id } }) },
-      host: { getConversation: () => ({ model: 'example/reviewer', thinkingLevel: 'high' }), spawnAgent: async (req: AgentSpawnRequest) => { req.onResolved?.(execution); if (!syncOutcome.ok) throw new Error(syncOutcome.error); return syncOutcome.value } },
+      workflows: {
+        startBackgroundAgent: async (req: AgentSpawnRequest, opts: { notifyParentOnSettle: boolean }) => {
+          background = opts.notifyParentOnSettle
+          req.onResolved?.(execution)
+          if (!syncOutcome.ok) throw new Error(syncOutcome.error)
+          return { run: runRecord, execution }
+        },
+        getRun: () => background ? runRecord : { ...runRecord, status: 'completed' },
+        loadRunHeaderAndDetail: () => ({ header: { ...runRecord, phase: 'settled', execution }, detail: { id: runRecord.id } }),
+      },
+      host: { getConversation: () => ({ model: 'example/reviewer', thinkingLevel: 'high' }) },
     }).get('subagent')!
     assert.ok(subTool.structuredOutputSchema && subTool.presentationMetaSchema)
 
@@ -422,8 +432,16 @@ describe('subagent 并发重复派工护栏', () => {
   it('同步与后台路径重复派工拦截（含嵌套 schema 键序差异）、不同 label / 同 callId 重放放行、完成后解除拦截', async () => {
     const gates: Array<() => void> = []; let spawnCount = 0
     const syncSub = captureTools({
-      workflows: { findRunByParentToolCall: () => undefined, listActiveSubagentRuns: () => [] },
-      host: { spawnAgent: async () => { spawnCount++; await new Promise<void>((r) => gates.push(r)); return `done-${spawnCount}` } },
+      workflows: {
+        listActiveSubagentRuns: () => [],
+        startBackgroundAgent: async () => {
+          const id = `sync-${++spawnCount}`
+          await new Promise<void>((r) => gates.push(r))
+          return { run: { id } }
+        },
+        getRun: (id: string) => ({ id, status: 'completed', result: `done-${id}` }),
+        loadRunHeaderAndDetail: (id: string) => ({ header: { id, kind: 'subagent' }, detail: { id } }),
+      },
       resolveBackground: (_c, explicit) => ({ ok: true, background: explicit !== false }),
     }).get('subagent')!
 
@@ -493,7 +511,7 @@ describe('subagent.resume 对 runId (wf_*) 的解析与运行中前置拦截', (
   }) {
     const bgCalls: AgentSpawnRequest[] = [], owner = opts.ownership ?? 'human'
     const subagent = captureTools({
-      host: { getConversationOwnership: () => owner, spawnAgent: async () => 'sync-resumed' },
+      host: { getConversationOwnership: () => owner },
       resolveBackground: (_c, explicit) => (explicit === true && owner !== 'human' ? { ok: false, reason: 'background_not_allowed', message: 'not allowed' } : { ok: true, background: explicit ?? owner === 'human' }),
       workflows: {
         findRunByParentToolCall: (cid: number, id: string) => opts.byParentCall?.[`${cid}:${id}`],
