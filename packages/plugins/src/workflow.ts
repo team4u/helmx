@@ -260,8 +260,17 @@ export function createWorkflowPlugin(): PluginDefinition {
         getConversation: (id) => ctx.host.getConversation(id),
         emitEvent: (type, payload) => ctx.host.emitEvent(type, payload),
         async deliverAgentReport(conversationId, text, opts) {
-          const route = workReportOptions(ctx, conversationId, opts.meta)
-          if (route) await ctx.host.deliverAgentReport(conversationId, text, { ...opts, ...route })
+          // A parent that corrected a running child needs the outcome for review. Keep the launch revision in the report.
+          const { workId, revision, guidance } = opts.meta
+          const binding = { workId, revision: guidance?.revision ?? revision }
+          const route = workReportOptions(ctx, conversationId, binding)
+          if (!route) return
+          await ctx.host.deliverAgentReport(conversationId, text, { ...opts, ...route, ...(workId && {
+            assertBeforeCommit() {
+              const current = workReportOptions(ctx, conversationId, binding)
+              if (!current || current.quiet !== route.quiet) throw new HelmxError('work_revision_conflict', '执行通知归属已改变', 409)
+            },
+          }) })
         },
         isConversationCancelling: (id) => workflows.isConversationCancelling(id),
         listActiveRuns: () => workflows.listActiveRuns(),

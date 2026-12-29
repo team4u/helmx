@@ -471,7 +471,8 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
           ...runPorts,
           submitInputGuarded: (id, prompt, opts, guard) => {
             deps.assertRunOwner(id, input.runId.trim())
-            return ctx.host.submitInputGuarded(id, prompt, opts, guard)
+            return workflows.submitGuidance(input.runId.trim(), context.conversationId, turnInputIds(context),
+              () => ctx.host.submitInputGuarded(id, prompt, opts, guard))
           },
         },
         input,

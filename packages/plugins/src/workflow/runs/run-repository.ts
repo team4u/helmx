@@ -344,6 +344,9 @@ function validateHeader(key: string, value: unknown): RunHeader {
   }
   if (r['dispatchKey'] !== undefined && (r['kind'] !== 'workflow' || typeof r['dispatchKey'] !== 'string' || !/^[a-f0-9]{64}$/.test(r['dispatchKey']))) fail('dispatch key invalid')
   if (r['source'] !== undefined) validateOrThrow(EXECUTION_SOURCE_SCHEMA, r['source'], `workflow run ${key} source invalid`, 'workflow_record_corrupt', 500, { runId: key })
+  const guidance = r['guidance']
+  if (guidance !== undefined && (r['kind'] !== 'subagent' || !isPlainObject(guidance) || !isNonEmptyStr(guidance['inputId']) ||
+    (guidance['revision'] !== undefined && (!isPosInt(guidance['revision']) || !r['workId'])))) fail('guidance invalid')
   if (r['workId'] !== undefined || r['revision'] !== undefined) {
     if (r['conversationId'] === undefined || typeof r['workId'] !== 'string' || !WORK_ID_PATTERN.test(r['workId']) || !isPosInt(r['revision'])) fail('work binding invalid')
   }
@@ -813,7 +816,7 @@ export class RunRepository {
       isInterrupted && resumable === false && resumedByRunId === undefined ? header.nonResumableCode : undefined
     const wf = header.kind === 'workflow' ? header : undefined
     return compactObj({
-      id: header.id, name: header.name, conversationId: header.conversationId, kind: header.kind, source: header.source, ...workIdentity(header),
+      id: header.id, name: header.name, conversationId: header.conversationId, kind: header.kind, source: header.source, guidance: header.guidance, ...workIdentity(header),
       runtime: wf?.runtime, savedName: wf?.savedName, presetId: wf?.presetId, presetName: wf?.presetName,
       notify: wf?.notify,
       trigger: wf?.trigger === undefined ? undefined : { ...wf.trigger },

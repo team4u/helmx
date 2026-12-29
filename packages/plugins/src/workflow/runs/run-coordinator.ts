@@ -1146,6 +1146,20 @@ export class WorkflowService {
     for (const runId of matching) await this.abort(runId).catch(() => {})
   }
 
+  async submitGuidance(runId: string, caller: number | undefined, inputs: readonly string[] | undefined, submit: () => Promise<void>) {
+    const run = this.core.activeRun(runId)
+    const inputId = inputs?.at(-1)
+    if (!run || !inputId || !caller || caller !== run.header.conversationId) return submit()
+    const { workId } = run.header
+    const revision = workId ? this.resolveWork(caller, workId, undefined, inputs)?.revision : undefined
+    // Settlement drains pending executions before constructing its notification.
+    return run.pendingExecs.track(submit().then(async () => {
+      run.header.guidance = compactObj({ inputId, revision })
+      this.core.saveLiveHeader(run)
+      await this.core.repo.flush()
+    }))
+  }
+
   async syncNodeModel(runId: string, nodeId: string, spec: { model: string; thinkingLevel?: string }): Promise<void> {
     const model = this.core.redact(spec.model.trim()) || undefined
     const thinking = normalizeThinkingLevel(spec.thinkingLevel)

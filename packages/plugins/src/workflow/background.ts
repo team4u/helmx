@@ -42,7 +42,7 @@ export function createBackgroundPolicy(deps: { getConversationOwnership(id: numb
 export interface BackgroundReporterDeps {
   getConversation(id: number): Pick<ConversationSummary, 'status' | 'runtimeModelOverride'>
   emitEvent(type: string, payload: unknown): unknown
-  deliverAgentReport(conversationId: number, text: string, opts: HelmxAgentReportOptions & { meta: Pick<WorkflowRunSummary, 'workId' | 'revision'> }): Promise<void>
+  deliverAgentReport(conversationId: number, text: string, opts: HelmxAgentReportOptions & { meta: Pick<WorkflowRunSummary, 'workId' | 'revision' | 'guidance'> }): Promise<void>
   isConversationCancelling(conversationId: number): boolean
   listActiveRuns(): WorkflowRunSummary[]
 }
@@ -83,6 +83,7 @@ export function createBackgroundReporter(deps: BackgroundReporterDeps): Backgrou
       const report = compactObj({
         runId: run.id,
         source: run.source,
+        guidance: run.guidance,
         ...workIdentity(run),
         name: run.name,
         status: run.status,
@@ -113,6 +114,7 @@ export function createBackgroundReporter(deps: BackgroundReporterDeps): Backgrou
           requestId: `helmx:${isSubagent ? 'subagent' : 'workflow'}-report:${run.id}`,
           meta: {
             backgroundRunId: run.id,
+            ...(run.guidance && { guidance: run.guidance }),
             ...workIdentity(run),
             kind: isSubagent ? 'subagent_report' : 'workflow_report',
             renderer: BACKGROUND_REPORT_RENDERER,
