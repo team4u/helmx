@@ -22,18 +22,16 @@ export function registerReview(ctx: HelmxPluginContext, store: MessageStore, dir
         owner.replyConversationId !== actor || reply.targetConversationId !== actor || reply.replyVersion !== owner.handoffVersion || !directory.allowed(actor, owner.replyScope) || !directory.visible(reply) ||
         store.answer(owner) !== reply || reply.delivery !== 'delivered' || !inputs.some(i => i.id === reply.inputId) ||
         (reply.intent === 'blocked' && !request.needsUser)) return
-      // Work requested by the same user input is summarized only when all of its
-      // answers have arrived, even if they produced several separate quiet turns.
+      // Wait for the current requirement of each independent request from this user input.
       const root = store.records.get(owner.rootMessageId)
       if (!request.needsUser && root?.source?.requestId && store.related(actor).some(other => {
-        if (other.replyConversationId !== actor || !other.userRequested || !store.waiting(other)) return false
+        if (other.replyConversationId !== actor || !other.userRequested || !store.waiting(other) || store.superseded(other)) return false
         const sibling = store.records.get(other.rootMessageId)
         return sibling?.source?.conversationId === root.source?.conversationId && sibling?.source?.requestId === root.source?.requestId
       })) return
       const peer = directory.get(owner.targetConversationId)
       if (peer && isAwaitingAnswer(peer)) return
-      if (store.incoming(owner.targetConversationId).some(r => r.rootMessageId === owner.rootMessageId && r.intent === 'append' &&
-        r.createdAt > owner.createdAt && r.delivery !== 'withdrawn' && r.delivery !== 'failed')) return
+      if (store.superseded(owner)) return
       owners.push(owner)
     }
     const errors: string[] = []
@@ -49,7 +47,10 @@ export function registerReview(ctx: HelmxPluginContext, store: MessageStore, dir
       if (!keys.length) return false
       for (const key of keys) {
         const row = typeof key === 'string' && store.records.get(key)
-        if (!row || row.intent !== 'result' || row.inputId !== id) return false
+        if (!row || !isReply(row) || row.inputId !== id || !row.replyTo) return false
+        const owner = store.records.get(row.replyTo)
+        if (owner && store.superseded(owner)) continue
+        if (row.intent !== 'result') return false
         messageIds.push(row.messageId)
       }
     }

@@ -303,6 +303,34 @@ test('忙时积压的独立结果合并复核，主会话普通对话和最终�
   assert.equal(replies[0]?.inputId, replies[1]?.inputId)
 })
 
+test.for(['separate', 'batch'] as const)('追加先回复，旧回复迟到时只公开一次新结论 (%s)', async (mode, t) => {
+  const { source, target, call, conversations, visible, faux, row } = await reviewFixture(t)
+  faux.setResponses([fauxAssistantMessage('收到追加')])
+  const next = await call<MessageReceipt>('send', { intent: 'append', replyTo: row.messageId, requestId: 'more', text: '补测移动端' }, source)
+  await conversations.waitForIdle(target)
+  const send = (replyTo: string, text: string) => call<MessageReceipt>('send', { intent: 'result', replyTo, requestId: replyTo, text }, target)
+  const expected = ['移动端验证通过。']
+  if (mode === 'batch') {
+    const started = deferred(), release = deferred()
+    faux.setResponses([async () => { started.resolve(); await release.promise; return fauxAssistantMessage('普通答复') }, fauxAssistantMessage(expected[0]!)])
+    await conversations.submitInput(source, '另一件事')
+    await started.promise
+    try {
+      assert.equal((await send(next.messageId, '新结果')).delivery, 'pending')
+      assert.equal((await send(row.messageId, '旧结果')).delivery, 'pending')
+    } finally { release.resolve() }
+    expected.unshift('普通答复')
+    await waitFor(async () => (await call<MessagePage>('messages', { intent: 'result' }, source)).items.every(r => r.delivery === 'delivered'))
+  } else {
+    faux.setResponses([fauxAssistantMessage(expected[0]!), fauxAssistantMessage('旧答复')])
+    await send(next.messageId, '新结果')
+    await conversations.waitForIdle(source)
+    await send(row.messageId, '旧结果')
+  }
+  await conversations.waitForIdle(source)
+  assert.deepEqual(await visible(), expected)
+})
+
 test('复核期间发起追加，不公开内部返工说明，新要求收到回复后再汇报', async t => {
   const { source, target, call, conversations, visible, reply, faux, row } = await reviewFixture(t)
   faux.setResponses([
@@ -357,16 +385,44 @@ test('静默决定在生成失败后可重启续跑，发布权限不传给其�
   assert.deepEqual(await dialogue(), page)
 })
 
-test('静默复核期间发生交接，旧收件人的结论不能公开', async t => {
+test('静默复核已收到结果时拒绝交接，原收件人正常公开一次结论', async t => {
   const { source, call, reply, faux, row, visible, conversations } = await reviewFixture(t)
   const next = await conversations.createConversation({ title: 'New recipient' })
   faux.setResponses([async () => {
-    await call('handoff', { messageId: row.messageId, expectedReplyConversationId: source, expectedHandoffVersion: 0, targetConversationId: next.id, targetScope: null }, source)
-    return fauxAssistantMessage('过期回复')
+    await assertRejectsCode(() => call('handoff', { messageId: row.messageId, expectedReplyConversationId: source, expectedHandoffVersion: 0, targetConversationId: next.id, targetScope: null }, source), 'message_conflict')
+    return fauxAssistantMessage('已核实结果。')
   }])
   await reply()
-  assert.deepEqual(await visible(), [])
-  assert.equal((await call<MessagePage>('messages', { messageId: row.messageId }, next.id)).items[0]?.replyConversationId, next.id)
+  assert.deepEqual(await visible(), ['已核实结果。'])
+  assert.equal((await call<MessagePage>('messages', { messageId: row.messageId }, source)).items[0]?.replyConversationId, source)
+  assert.equal((await call<MessagePage>('messages', { intent: 'result' }, next.id)).total, 0)
+})
+
+test('协作停用期间删除附件收件人，重启对账保留原记录并允许执行会话加入项目', async t => {
+  const { source, target, call, conversations, plugins, faux } = await fixture(t)
+  const entered = deferred(), release = deferred()
+  faux.setResponses([fauxAssistantMessage('收到'), async () => { entered.resolve(); await release.promise; return fauxAssistantMessage('完成') }])
+  const row = await call<MessageReceipt>('send', { targetConversationId: target, requestId: 'check', text: '请检查' }, source)
+  await conversations.waitForIdle(target)
+  const file = await conversations.createArtifact(target, { name: 'report.txt', bytes: Buffer.from('private'), mimeType: 'text/plain' })
+  await conversations.submitInput(source, '另一件事')
+  await entered.promise
+  try {
+    const result = await call<MessageReceipt>('send', { requestId: 'result', intent: 'result', replyTo: row.messageId,
+      text: '含附件的结果', expectedScope: null, attachments: [file.id] }, target)
+    assert.equal(result.delivery, 'pending')
+    await plugins.disable(work)
+  } finally { release.resolve() }
+  await conversations.waitForIdle(source)
+  await conversations.deleteConversation(source)
+  await plugins.enable(work)
+  const [stored] = (await call<MessagePage>('messages', { intent: 'result' }, target)).items
+  assert.equal(stored?.delivery, 'stored')
+  assert.equal(stored.targetConversationId, source)
+  assert.equal(stored.attachments?.length, 1)
+  assert.equal((await conversations.readAuthorizedArtifact(target, file.id)).metadata.name, 'report.txt')
+  const group = await plugins.invokeAction(projects, 'create', { name: 'Release' }) as Project
+  await plugins.invokeAction(projects, 'attach', { projectId: group.id, conversationId: target })
 })
 
 test('跨项目发送只关联可见会话，不共享动态，项目移动后不再暴露关系', async t => {

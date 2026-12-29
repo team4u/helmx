@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { errorMessageOf, HelmxError, pickDefinedFields, type ConversationInit, type HelmxPluginContext, type PluginKvHandle } from '@helmx/protocol'
 import type { ExecutionSource, WorktreeOrigin } from '../contracts.js'
+import { getConversationOrUndefined } from '../shared-helpers.js'
 import type { Message, MessageReceipt, SendInput } from './message-contracts.js'
 
 export const keyOf = (...fields: unknown[]) => createHash('sha256').update(JSON.stringify(fields)).digest('hex').slice(0, 32)
@@ -83,8 +84,14 @@ export function createMessageStore(ctx: HelmxPluginContext, changed: () => void)
   const related = (id: number) => Array.from(participants.get(id) ?? [], key => records.get(key)!)
   const incoming = (id: number) => related(id).filter(row => row.targetConversationId === id)
   const replies = (row: Envelope) => Array.from(byReply.get(row.messageId) ?? [], key => records.get(key)!).sort(chronological)
-  const answer = (row: Envelope) => replies(row).filter(r => r.delivery === 'delivered' || (r.targetConversationId === row.replyConversationId && r.replyVersion === row.handoffVersion && r.delivery !== 'stored')).at(-1)
-  const waiting = (row: Envelope) => row.requireReply && !row.stoppedWaiting && ['pending', 'queued', 'delivered'].includes(row.delivery) && answer(row)?.delivery !== 'delivered'
+  const activeDelivery = (row: Envelope) => row.delivery === 'pending' || row.delivery === 'queued' || row.delivery === 'delivered'
+  const answer = (row: Envelope) => replies(row).findLast(r => activeDelivery(r) &&
+    r.targetConversationId === row.replyConversationId && r.replyVersion === row.handoffVersion)
+  const waiting = (row: Envelope) => row.requireReply && !row.stoppedWaiting && activeDelivery(row) && answer(row)?.delivery !== 'delivered' &&
+    !!row.replyConversationId && !!getConversationOrUndefined(ctx.host, row.replyConversationId)
+  // Exact receipt queries keep their own history. Only the newest requirement governs a public conclusion.
+  const superseded = (row: Envelope) => incoming(row.targetConversationId).some(r => r.intent === 'append' && r.requireReply &&
+    r.rootMessageId === row.rootMessageId && r.createdAt > row.createdAt && activeDelivery(r))
   function resolve(id: string) {
     const row = records.get(id)
     if (!row) throw new HelmxError('not_found', 'Message not found', 404)
@@ -138,5 +145,5 @@ export function createMessageStore(ctx: HelmxPluginContext, changed: () => void)
     await kv.flush()
     changed()
   }
-  return { records, related, incoming, replies, answer, waiting, resolve, save, reserve, prepare, remove, nextTime }
+  return { records, related, incoming, replies, answer, waiting, superseded, resolve, save, reserve, prepare, remove, nextTime }
 }
