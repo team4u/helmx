@@ -77,6 +77,11 @@ function createAcpUiHarness(opts?: {
   const docs = new Map<string, unknown>(Object.entries(opts?.docs ?? {}))
   const sessionDocs = new Map<string, unknown>(Object.entries(opts?.sessionDocs ?? {}))
   const sessionDocCache = new Map<string, { hasValue: boolean; value?: unknown; deleted: boolean; connected: boolean }>()
+  const docListeners = new Set<() => void>()
+  const updateAgents = (agents: AcpAgentConfig[]) => {
+    docs.set(`${ACP_PLUGIN_ID}/${ACP_AGENTS_DOC}`, { version: 1, agents })
+    for (const listener of docListeners) listener()
+  }
   const sessionDocListeners = new Set<() => void>()
   const nodes: NodeInfo[] = [
     { id: 'local', kind: 'local', online: true, hostname: 'dev-host', platform: 'linux' },
@@ -121,6 +126,7 @@ function createAcpUiHarness(opts?: {
     getProfiles: () => [],
     getModels: () => opts?.models,
     getPluginDocValue: (docKey: string) => docs.get(docKey),
+    subscribePluginDoc: (_key: string, listener: () => void) => { docListeners.add(listener); return () => { docListeners.delete(listener) } },
     hasPluginDoc: (docKey: string) => docs.has(docKey),
     ensurePluginDoc: async (pid: string, name: string) => docs.get(`${pid}/${name}`),
     getPluginSessionDoc: async (_pid: string, name: string, convId: number) => readSessionDoc(name, convId),
@@ -144,7 +150,7 @@ function createAcpUiHarness(opts?: {
     artifacts: { getUrl: () => '' },
   }, (prop) => (prop.startsWith('subscribe') ? () => () => {} : () => undefined))
 
-  return { ctx, hostPort, actionCalls, openScreenCalls, notifications, uiStore: new UiStateStore({ localStorage: null, sessionStorage: null }) }
+  return { ctx, hostPort, updateAgents, actionCalls, openScreenCalls, notifications, uiStore: new UiStateStore({ localStorage: null, sessionStorage: null }) }
 }
 
 async function withMountedUi<T>(
@@ -229,6 +235,7 @@ describe('builtin:acp Web UI & bundle checks', () => {
       for (const s of ['Antigravity CLI', 'acp:agy', '/srv/remote-repo', 'API_TOKEN']) assert.ok(text.includes(s))
       assert.equal(container.querySelectorAll('select').length, 0)
 
+      assert.ok(btnByText(container, 'Save', true).disabled)
       await actClick(btnByText(container, 'Probe Models'))
       assert.equal((harness.actionCalls.find((c) => c.actionId === 'probe')?.input as Record<string, unknown>)['cwd'], '/srv/remote-repo')
       assert.ok((container.textContent ?? '').includes('Claude Sonnet 4'))
@@ -236,6 +243,11 @@ describe('builtin:acp Web UI & bundle checks', () => {
       const checkboxes = [...container.querySelectorAll<HTMLButtonElement>('button[role="checkbox"]')]
       assert.ok(checkboxes.length >= 2)
       await actClick(checkboxes[1]!)
+      await actClick(btnByText(container, 'Cancel', true))
+      const confirm = container.querySelector('[role="alertdialog"]')
+      assert.ok(confirm)
+      await actClick(btnByText(confirm, 'Cancel', true))
+      assert.equal(checkboxes[1]?.getAttribute('aria-checked'), 'true')
       await actClick(btnByText(container, 'Save', true))
       const saveInput = harness.actionCalls.find((c) => c.actionId === 'save')!.input as { selectedModels: Array<{ id: string }>; secretEnv?: unknown; defaultCwd?: string }
       assert.deepEqual(saveInput.selectedModels.map((m) => m.id), ['gemini-3-pro', 'claude-sonnet-4'])
@@ -250,6 +262,24 @@ describe('builtin:acp Web UI & bundle checks', () => {
 
     // The former AcpSettingsPanel (counts + "Manage ACP Agents") duplicated the drawer's own "Open view" target and is gone.
     assert.equal(existsSync(resolve(ACP_CLIENT_DIR, 'settings.tsx')), false)
+  })
+
+  test('probe refresh keeps local edits, but an external command change blocks the save', async () => {
+    const agent = makeAcpAgent({ selectedModels: [{ id: 'one', supportedThinkingValues: ['high'] }], defaultThinkingLevel: 'high' })
+    const harness = createAcpUiHarness({ docs: makeAcpDocs([agent]) })
+    await withMountedUi(<AcpAgentsScreen {...acpScreen} params={{ edit: 'agy' }} setParams={() => {}} />, harness, async container => {
+      const save = btnByText(container, 'Save', true)
+      const toggle = container.querySelector<HTMLButtonElement>('[role="dialog"] [role="switch"]')!
+      await actClick(toggle)
+      const refreshed = { ...agent, selectedModels: [{ id: 'one', supportedThinkingValues: ['low'] }], defaultThinkingLevel: undefined }
+      act(() => harness.updateAgents([refreshed]))
+      assert.ok(!save.disabled)
+      assert.equal(toggle.getAttribute('aria-checked'), 'false')
+      act(() => harness.updateAgents([{ ...refreshed, command: 'other' }]))
+      assert.ok(save.disabled)
+      assert.equal(toggle.getAttribute('aria-checked'), 'false')
+      assert.match(container.textContent ?? '', /agent changed or was deleted/)
+    })
   })
 
   test('quick presets: EmptyState shortcuts, drawer prefill preserves node/cwd and skips blank secret keys', async () => {

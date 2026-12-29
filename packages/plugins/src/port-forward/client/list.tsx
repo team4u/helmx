@@ -47,7 +47,7 @@ export function PortForwardRuleList({
   const renderContextMenuItems = useCallback(
     (row: SynthesizedPortForwardRow, closeMenu: () => void): ReactNode => (
       <>
-        <DropdownMenuItem icon="edit-3" onSelect={() => { closeMenu(); onSelect(row.id) }}>{t(C.edit)}</DropdownMenuItem>
+        <DropdownMenuItem icon="pencil" onSelect={() => { closeMenu(); onSelect(row.id) }}>{t(C.edit)}</DropdownMenuItem>
         <DropdownMenuItem icon={row.enabled ? 'square' : 'play'} disabled={busy} onSelect={() => { closeMenu(); onToggle(row, !row.enabled) }}>
           {t(row.enabled ? C.stop : C.start)}
         </DropdownMenuItem>

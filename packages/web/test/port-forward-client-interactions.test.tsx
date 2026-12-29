@@ -9,6 +9,8 @@ import { act } from 'react'
 import type { NodeDetailSlotProps, ScreenProps } from '@helmx/protocol/browser'
 import { loadBuiltinExports, withBuiltinContext as withCtx, withBuiltinScreen } from './helpers/builtin-clients.js'
 import { actClick, actKey, actType, buttonByText, ensureHappyDom, mustQuery } from './helpers/dom-harness.js'
+import { applyEventFrame } from '../src/lib/live-state.js'
+import { useHelmxExternalStore } from '../src/lib/store-context.js'
 import { clickMenuItem } from './helpers/dom-interactions.js'
 import { SAMPLE_NODES, SAMPLE_RULES, SAMPLE_RUNTIME, portForwardSpy } from './helpers/port-forward-fixture.js'
 
@@ -95,6 +97,37 @@ describe('port-forward-client-interactions', () => {
       await actClick(host.querySelector('[role="alertdialog"] button.btn-danger'))
       assert.deepEqual(spy.actionCalls[2], { actionId: 'delete', input: { id: 'r-working' } })
     })
+  })
+
+  test('an external rule edit keeps the draft and blocks stale writes, including keyboard submit', async () => {
+    let store: ReturnType<typeof useHelmxExternalStore>
+    function ConnectedManager(props: Pick<ScreenProps, 'params' | 'setParams' | 'isSplit'>) {
+      store = useHelmxExternalStore()
+      return screenEl(props)
+    }
+    const spy = portForwardSpy('screen')
+    await withBuiltinScreen(sample, spy, props => e(ConnectedManager, props), async ({ host, params }) => {
+      const dialog = mustQuery(host, '[role="dialog"]')
+      const name = mustQuery<HTMLInputElement>(dialog, 'input')
+      await actType(name, 'Local draft')
+      const save = buttonByText(dialog, 'Save')
+      assert.ok(!save.disabled)
+      const items = SAMPLE_RULES.items.map(rule => rule.id === 'r-working' ? { ...rule, targetPort: 8888 } : rule)
+      await act(async () => {
+        assert.ok(store)
+        store.updateLive(prev => applyEventFrame({ ...prev, seq: 0 }, { seq: 1, event: {
+          type: 'plugin.doc.updated', doc: { pluginId: 'builtin:port-forward', name: 'rules', value: { items } },
+        } }))
+      })
+      assert.ok(save.disabled)
+      assert.equal(name.value, 'Local draft')
+      await actKey(name, 'Enter', { ctrlKey: true })
+      assert.equal(spy.actionCalls.length, 0)
+      await actClick(buttonByText(dialog, 'Cancel'))
+      assert.equal(params.edit, 'r-working')
+      await actClick(buttonByText(mustQuery(host, '[role="alertdialog"]'), 'Discard'))
+      assert.ok(!dialog.isConnected)
+    }, { edit: 'r-working' })
   })
 
   test('drawer form: runtime KvGrid, nodes loading, unknown node, non-loopback block, create & edit submit', async () => {

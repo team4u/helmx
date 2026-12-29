@@ -55,12 +55,16 @@ export function useTiersManagerModel(props: TiersManagerScreenProps) {
   const filteredItems = useMemo(() => filterTierItems(tierItems, { query, displayModel }), [tierItems, query, displayModel])
   const existingIds = useMemo(() => new Set(Object.keys(parsed.tiers)), [parsed.tiers])
   const editingItem = useMemo(() => (editingId !== undefined ? tierItems.find((item) => item.id === editingId) : undefined), [tierItems, editingId])
-  const dialogTargetKey = creating ? `create:${pendingPreset?.id ?? ''}` : editingId !== undefined ? `edit:${editingId}:${editingItem ? 'ready' : 'missing'}` : 'closed'
+  const dialogTargetKey = creating ? `create:${pendingPreset?.id ?? ''}` : editingId !== undefined ? `edit:${editingId}` : 'closed'
 
-  const initialDraft = () => editingItem ? tierSpecToDraft(editingItem.id, editingItem.spec) : createEmptyTierDraft(creating ? pendingPreset : undefined)
-  const [form, setForm] = useState(() => ({ target: dialogTargetKey, draft: initialDraft(), error: null as string | null }))
-  if (form.target !== dialogTargetKey) {
-    setForm({ target: dialogTargetKey, draft: initialDraft(), error: null })
+  const current = editingItem ? tierSpecToDraft(editingItem.id, editingItem.spec) : createEmptyTierDraft(creating ? pendingPreset : undefined)
+  const initialForm = { target: dialogTargetKey, item: editingItem, baseline: current, draft: current, error: null as string | null }
+  const [form, setForm] = useState(initialForm)
+  const changed = creating ? JSON.stringify(form.draft) !== JSON.stringify(form.baseline)
+    : !!form.item && isTierDraftDirty(form.draft, form.item.id, form.item.spec)
+  const stale = form.item?.id !== editingItem?.id || JSON.stringify(form.item?.spec) !== JSON.stringify(editingItem?.spec)
+  if (form.target !== dialogTargetKey || (stale && !changed)) {
+    setForm(initialForm)
     if (!dialogOpen) {
       setPendingPreset(undefined)
       setPendingDeleteTier(null)
@@ -91,12 +95,15 @@ export function useTiersManagerModel(props: TiersManagerScreenProps) {
     dialogOpen,
     creating,
     editingId,
-    editingItem,
+    editingItem: editingItem ?? form.item, stale,
     selectedStarterId: creating ? pendingPreset?.id : undefined,
     openCreateDialog: (preset?: StarterTierPreset): void => {
       actions.clearError()
       setPendingPreset(preset)
-      if (creating) setForm({ ...form, draft: createEmptyTierDraft(preset), error: null })
+      if (creating) {
+        const draft = createEmptyTierDraft(preset)
+        setForm({ ...form, draft, baseline: draft, error: null })
+      }
       dialog.openCreate()
     },
     openEditDialog: (tierId: string): void => {
@@ -106,9 +113,10 @@ export function useTiersManagerModel(props: TiersManagerScreenProps) {
     draft,
     patchDraft,
     applyPreset: ({ id, suggestedThinkingLevel, description }: StarterTierPreset) => patchDraft({ id, suggestedThinkingLevel, description }),
-    dirty: creating || (editingItem !== undefined && isTierDraftDirty(draft, editingItem.id, editingItem.spec)),
+    dirty: changed,
     formError,
     saveTier: async (): Promise<void> => {
+      if (actions.pending || stale || (!creating && !changed)) return
       setFormError(null)
       const checked = validateTierDraft(draft, { mode: creating ? 'create' : 'edit', existingIds })
       if (!checked.ok) { actions.clearError(); setFormError(t(VALIDATION_ERROR_COPY[checked.code])); return }

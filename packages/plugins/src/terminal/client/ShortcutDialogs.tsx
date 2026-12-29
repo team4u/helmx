@@ -12,7 +12,7 @@ import {
   formatShortcutDisplay, isImeComposingEvent, useListKeyboardNav, usePersistedState, useScreenTabHost, type HelmxIconName,
 } from '@helmx/ui'
 import { usePluginAction, usePluginTranslator } from '@helmx/plugin-client'
-import { formatErrorMessage, type TerminalPreset } from './types.ts'
+import { formatErrorMessage, TERMINAL_COPY, type TerminalPreset } from './types.ts'
 import {
   cloneDefaultKeybindings, DEFAULT_MOBILE_TOOLBAR_IDS, MAX_KEYBINDING_STEPS, TERMINAL_INPUT_COPY,
   buildMacroStepsFromChord, buildMacroStepsFromCommand, clampDelayMs, collectConfiguredProcessScopes,
@@ -238,7 +238,15 @@ function ShortcutForm({
   const [draft, setDraft] = useState(() => newMacroDraft(initialCreateSeed))
   const [recording, setRecording] = useState(false)
   const [optimisticBindings, setOptimisticBindings] = useState<TerminalKeybinding[] | null>(null)
-  const [draftIds, setDraftIds] = useState(() => [...prefs.mobileToolbarIds])
+  const [original, setOriginal] = useState(draft)
+  const [discard, setDiscard] = useState<'dialog' | 'editor'>()
+  const [keybar, setKeybar] = useState<{ base: string[]; ids: string[] }>()
+  const draftIds = keybar?.ids ?? prefs.mobileToolbarIds
+  const setDraftIds = (update: (previous: string[]) => string[]) => setKeybar(previous => {
+    const base = previous?.base ?? [...prefs.mobileToolbarIds]
+    const ids = update(previous?.ids ?? base)
+    return sameStringArray(ids, base) ? undefined : { base, ids }
+  })
   const [selectedKeybarId, setSelectedKeybarId] = useState<string | null>(null)
   const { pending: saving, error: errorMessage, clearError, run } = usePluginAction<TerminalPreferencesDoc>({ formatError: formatErrorMessage })
   const [deleteTarget, setDeleteTarget] = useState<TerminalKeybinding | null>(null)
@@ -257,21 +265,19 @@ function ShortcutForm({
     setEditing('create')
     setRecording(false)
     clearError()
-    setDraft(newMacroDraft(null, opts.defaultProcess, opts.pinMobile))
+    const initial = newMacroDraft(null, opts.defaultProcess, opts.pinMobile)
+    setOriginal(initial); setDraft(initial)
   }
   const openEditEditor = (b: TerminalKeybinding) => {
     const inf = inferMacroEditorDraft(b)
     setActiveTab('macros'); setEditing(b); setRecording(false); clearError()
-    setDraft({
+    const initial: MacroDraftState = {
       editorMode: inf.mode, commandDraft: inf.command, chordDraft: inf.chord, steps: inf.steps, selectedStepIdx: null,
       label: b.label, labelTouched: true, icon: resolveShortcutIcon(b.icon), showInDesktop: b.showInDesktop !== false,
       pinToMobileBar: mobileBarSet.has(`kb:${b.id}`), processes: b.processes ? [...b.processes] : [],
-    })
+    }
+    setOriginal(initial); setDraft(initial)
   }
-
-  useEffect(() => {
-    if (open) setDraftIds((prev) => (prev.length === 0 && prefs.mobileToolbarIds.length > 0 && activeTab !== 'keybar' ? [...prefs.mobileToolbarIds] : prev))
-  }, [open, activeTab, prefs.mobileToolbarIds])
 
   const appendSteps = useCallback((nextItems: readonly TerminalKeybindingStep[]) => {
     if (nextItems.length === 0) return
@@ -334,14 +340,21 @@ function ShortcutForm({
   const saveBindings = (keybindings: TerminalKeybinding[], id: string, pin: boolean, done: () => void) => {
     const mobileToolbarIds = syncToolbarToken(prefs.mobileToolbarIds, `kb:${id}`, pin)
     return persistPreferences({ keybindings, ...(mobileToolbarIds && { mobileToolbarIds }) }, () => {
-      if (mobileToolbarIds) setDraftIds(mobileToolbarIds)
+      // A macro save only owns its pin. Keep unrelated unsaved keybar changes.
+      if (mobileToolbarIds) setKeybar(previous => {
+        if (!previous) return undefined
+        const ids = syncToolbarToken(previous.ids, `kb:${id}`, pin) ?? previous.ids
+        const base = syncToolbarToken(previous.base, `kb:${id}`, pin) ?? previous.base
+        return sameStringArray(ids, base) ? undefined : { base, ids }
+      })
       done()
     })
   }
   const closeEditor = (): void => { setRecording(false); setEditing(null) }
   const handleSaveEditor = async (): Promise<void> => {
     const trimmedLabel = effectiveLabel.trim()
-    if (trimmedLabel === '' || compiledMacro.steps.length === 0 || saving) return
+    if (!canSaveMacro) return
+    setRecording(false)
     const nextItem: TerminalKeybinding = {
       id: editing === 'create' || editing === null ? `custom-${Date.now()}` : editing.id,
       label: trimmedLabel.slice(0, 48), icon: draft.icon, steps: compiledMacro.steps.map((s) => ({ ...s })), showInDesktop: draft.showInDesktop,
@@ -360,7 +373,7 @@ function ShortcutForm({
     if (!(await persistPreferences({ keybindings: nextList }))) setOptimisticBindings(null)
   }
   const handleConfirmDelete = async (): Promise<void> => {
-    if (!deleteTarget || saving) return
+    if (!deleteTarget || saving || macroStale) return
     const { id } = deleteTarget
     await saveBindings(prefs.keybindings.filter(x => x.id !== id), id, false, () => {
       setDeleteTarget(null)
@@ -373,12 +386,15 @@ function ShortcutForm({
       await persistPreferences({ keybindings: cloneDefaultKeybindings() }, () => setResetTarget(null))
     } else {
       const defaults = [...DEFAULT_MOBILE_TOOLBAR_IDS]
-      setDraftIds(defaults); setSelectedKeybarId(null); setResetTarget(null)
-      await persistPreferences({ mobileToolbarIds: defaults })
+      await persistPreferences({ mobileToolbarIds: defaults }, () => {
+        setKeybar(undefined); setSelectedKeybarId(null); setResetTarget(null)
+      })
     }
   }
 
-  const keybarDirty = useMemo(() => !sameStringArray(draftIds, prefs.mobileToolbarIds), [draftIds, prefs.mobileToolbarIds])
+  const keybarStale = !!keybar && !sameStringArray(keybar.base, prefs.mobileToolbarIds)
+  const canSaveKeybar = !!keybar && !keybarStale && !saving
+  const saveKeybar = () => { if (canSaveKeybar) void persistPreferences({ mobileToolbarIds: draftIds }, onClose) }
   const availableProcesses = useMemo(() => collectConfiguredProcessScopes(displayedBindings), [displayedBindings])
   const effectiveProcessFilter = processFilter === 'all' || processFilter === 'common' || availableProcesses.includes(processFilter) ? processFilter : 'all'
   const filteredList = useMemo(
@@ -391,7 +407,17 @@ function ShortcutForm({
   )
   const activeCreateProcess = effectiveProcessFilter !== 'all' && effectiveProcessFilter !== 'common' ? effectiveProcessFilter : undefined
   const isEditing = activeTab === 'macros' && editing !== null, isEditingExisting = isEditing && editing !== 'create'
-  const canSaveMacro = !saving && effectiveLabel.trim() !== '' && compiledMacro.steps.length > 0
+  const macroDirty = isEditing && JSON.stringify({ ...draft, selectedStepIdx: null }) !== JSON.stringify(original)
+  const macroStale = isEditingExisting && (JSON.stringify(prefs.keybindings.find(k => k.id === editing.id)) !== JSON.stringify(editing)
+    || mobileBarSet.has(`kb:${editing.id}`) !== original.pinToMobileBar)
+  const canSaveMacro = !saving && !macroStale && (!isEditingExisting || macroDirty) && effectiveLabel.trim() !== '' && compiledMacro.steps.length > 0
+  const requestClose = (scope: 'dialog' | 'editor') => {
+    if (saving) return
+    setRecording(false)
+    if (macroDirty || (scope === 'dialog' && keybar)) setDiscard(scope)
+    else if (scope === 'dialog') onClose()
+    else closeEditor()
+  }
   const dialogBase = { inline, danger: true, pending: saving }
   const resetButton = (
     <Button variant="secondary" size="sm" icon="rotate-ccw" disabled={saving}
@@ -403,16 +429,16 @@ function ShortcutForm({
   return (
     <>
       <ModalDialog size="lg"
-        open={open} onClose={onClose} inline={inline} closeWatcher={false} closeDisabled={saving}
+        open={open} onClose={() => requestClose('dialog')} inline={inline} closeWatcher={false} closeDisabled={saving}
         title={isEditing ? (isEditingExisting ? editing.label : t(TERMINAL_INPUT_COPY.kbNewTitle)) : t(TERMINAL_INPUT_COPY.unifiedManagerTitle)}
         initialFocus={isEditing ? 'first-field' : 'container'}
-        onSubmit={isEditing && canSaveMacro ? () => void handleSaveEditor() : undefined}
-        onEscapeKeyDown={(event) => { if (isEditing) { event.preventDefault(); closeEditor() } }}
+        onSubmit={isEditing && canSaveMacro ? () => void handleSaveEditor() : activeTab === 'keybar' ? saveKeybar : undefined}
+        onEscapeKeyDown={(event) => { if (isEditing) { event.preventDefault(); requestClose('editor') } }}
         footer={
           isEditing ? (
             <EditorActions
-              remove={isEditingExisting ? { label: t(TERMINAL_INPUT_COPY.kbDelete), onClick: () => setDeleteTarget(editing) } : undefined}
-              onCancel={closeEditor} cancelLabel={t(TERMINAL_INPUT_COPY.cancel)}
+              remove={isEditingExisting && !macroStale ? { label: t(TERMINAL_INPUT_COPY.kbDelete), onClick: () => { setRecording(false); setDeleteTarget(editing) } } : undefined}
+              onCancel={() => requestClose('editor')} cancelLabel={t(TERMINAL_INPUT_COPY.cancel)}
               onSave={() => void handleSaveEditor()} saveLabel={t(TERMINAL_INPUT_COPY.save)} saveDisabled={!canSaveMacro} saving={saving}
             />
           ) : activeTab === 'macros' ? (
@@ -423,15 +449,15 @@ function ShortcutForm({
             </>
           ) : (
             <EditorActions
-              leading={resetButton} onCancel={onClose} cancelLabel={t(TERMINAL_INPUT_COPY.cancel)}
-              onSave={() => void persistPreferences({ mobileToolbarIds: draftIds }, onClose)}
-              saveLabel={t(TERMINAL_INPUT_COPY.save)} saveDisabled={!keybarDirty} saving={saving}
+              leading={resetButton} onCancel={() => requestClose('dialog')} cancelLabel={t(TERMINAL_INPUT_COPY.cancel)}
+              onSave={saveKeybar}
+              saveLabel={t(TERMINAL_INPUT_COPY.save)} saveDisabled={!canSaveKeybar} saving={saving}
             />
           )
         }
       >
         <div
-          ref={drawerBodyRef}
+          ref={drawerBodyRef} inert={saving}
           data-testid={activeTab === 'keybar' ? 'terminal-toolbar-manager-drawer' : 'terminal-keybinding-manager-drawer'}
         >
           <Stack gap="md">
@@ -443,6 +469,7 @@ function ShortcutForm({
                 </TabsList>
               </Tabs>
             ) : null}
+            {(macroStale || (activeTab === 'keybar' && keybarStale)) && <Callout tone="warn"><span role="alert">{t(TERMINAL_COPY.shortcutConflict)}</span></Callout>}
             {errorMessage ? <Callout tone="err">{errorMessage}</Callout> : null}
             {activeTab === 'macros' && !isEditing ? (
               <MacroListView
@@ -454,7 +481,7 @@ function ShortcutForm({
             ) : activeTab === 'macros' && isEditing ? (
               <MacroEditorForm
                 {...draft} isEditingExisting={isEditingExisting} isCoarsePointer={isCoarsePointer} effectiveLabel={effectiveLabel}
-                knownProcesses={availableProcesses} presets={presets} recording={recording} onBack={closeEditor}
+                knownProcesses={availableProcesses} presets={presets} recording={recording} onBack={() => requestClose('editor')}
                 onApplyTemplate={(tpl: KeybindingQuickTemplate) => {
                   const inf = inferMacroEditorDraft({ steps: tpl.steps.map((s) => ({ ...s })) })
                   patchDraft({ editorMode: inf.mode, commandDraft: inf.command, chordDraft: inf.chord, steps: inf.steps, label: tpl.label, labelTouched: true, icon: tpl.icon, selectedStepIdx: null })
@@ -505,8 +532,11 @@ function ShortcutForm({
           </Stack>
         </div>
       </ModalDialog>
+      <ConfirmDialog {...dialogBase} open={!!discard} onOpenChange={open => { if (!open) setDiscard(undefined) }}
+        title={t(TERMINAL_COPY.discardTitle)} confirmText={t(TERMINAL_COPY.discard)}
+        onConfirm={() => discard === 'dialog' ? onClose() : closeEditor()} />
       <>
-          <ConfirmDialog {...dialogBase} open={deleteTarget !== null} onOpenChange={(next) => { if (!next) setDeleteTarget(null) }} title={t(TERMINAL_INPUT_COPY.kbDeleteConfirmTitle)} description={t(TERMINAL_INPUT_COPY.kbDeleteConfirmDesc)} confirmText={t(TERMINAL_INPUT_COPY.kbDelete)} onConfirm={() => void handleConfirmDelete()} />
+          <ConfirmDialog {...dialogBase} open={deleteTarget !== null && !macroStale} onOpenChange={(next) => { if (!next) setDeleteTarget(null) }} title={t(TERMINAL_INPUT_COPY.kbDeleteConfirmTitle)} description={t(TERMINAL_INPUT_COPY.kbDeleteConfirmDesc)} confirmText={t(TERMINAL_INPUT_COPY.kbDelete)} onConfirm={() => void handleConfirmDelete()} />
           <ConfirmDialog
             {...dialogBase} open={resetTarget !== null} onOpenChange={(next) => { if (!next) setResetTarget(null) }}
             title={t(resetTarget === 'keybar' ? TERMINAL_INPUT_COPY.toolbarResetConfirmTitle : TERMINAL_INPUT_COPY.kbResetConfirmTitle)}

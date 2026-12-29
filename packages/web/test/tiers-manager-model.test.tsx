@@ -94,7 +94,7 @@ describe('tiers-manager-model', () => {
       act(() => h.model.openCreateDialog(coderPreset))
       assert.deepEqual(h.patches.at(-1), { patch: { edit: undefined, create: '1' }, options: { push: true } })
       assert.equal(h.model.draft.id, 'coder')
-      assert.deepEqual([h.model.creating, h.model.dialogOpen, h.model.selectedStarterId, h.model.editingItem, h.model.dirty, h.model.draft.suggestedThinkingLevel], [true, true, 'coder', undefined, true, coderPreset.suggestedThinkingLevel])
+      assert.deepEqual([h.model.creating, h.model.dialogOpen, h.model.selectedStarterId, h.model.editingItem, h.model.dirty, h.model.draft.suggestedThinkingLevel], [true, true, 'coder', undefined, false, coderPreset.suggestedThinkingLevel])
 
       await runAndFlush(() => h.model.saveTier())
       assert.ok(ctx.actionCalls.length === 0 && /already exists/.test(h.model.formError ?? ''))

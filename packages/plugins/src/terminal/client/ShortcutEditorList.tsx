@@ -201,14 +201,13 @@ export function MacroEditorForm(p: MacroEditorFormProps): ReactNode {
       </div>
 
       {!p.isEditingExisting ? (
-        <SubtleCard>
-          <span className="text-muted">{t(TERMINAL_INPUT_COPY.kbQuickTemplates)}</span>
+        <Card variant="subtle" title={t(TERMINAL_INPUT_COPY.kbQuickTemplates)}>
           <div className="flex-row-sm flex-wrap">
             {KEYBINDING_QUICK_TEMPLATES.map((tpl) => (
               <Button key={tpl.id} variant="secondary" size="xs" icon={tpl.icon} onClick={() => p.onApplyTemplate(tpl)}>{tpl.label}</Button>
             ))}
           </div>
-        </SubtleCard>
+        </Card>
       ) : null}
 
       <Field label={t(TERMINAL_INPUT_COPY.kbModeField)} htmlFor={false}>
@@ -368,41 +367,40 @@ export function MacroEditorForm(p: MacroEditorFormProps): ReactNode {
         </>
       )}
 
-      <Field label={t(TERMINAL_INPUT_COPY.kbLabelField)} required>
-        <Input size="md" value={p.labelTouched ? p.label : p.effectiveLabel} placeholder={t(TERMINAL_INPUT_COPY.kbLabelPlaceholder)} data-testid="terminal-kb-label-input" onChange={(e) => p.onLabelChange(e.target.value)} />
-      </Field>
+      <SubtleCard gap="md">
+        <Field label={t(TERMINAL_INPUT_COPY.kbLabelField)} required>
+          <Input size="md" value={p.labelTouched ? p.label : p.effectiveLabel} placeholder={t(TERMINAL_INPUT_COPY.kbLabelPlaceholder)} data-testid="terminal-kb-label-input" onChange={(e) => p.onLabelChange(e.target.value)} />
+        </Field>
 
-      <Field label={t(TERMINAL_INPUT_COPY.kbIconField)} htmlFor={false}>
-        <div className="term-kb-icon-picker" role="radiogroup" aria-label={t(TERMINAL_INPUT_COPY.kbIconField)}>
-          {SHORTCUT_ICON_OPTIONS.map((name) => (
-            <IconButton key={name} variant={p.icon === name ? 'secondary' : 'ghost'} size="sm" icon={name} active={p.icon === name} aria-pressed={p.icon === name} label={name} onClick={() => p.onIconChange(name)} />
-          ))}
-        </div>
-      </Field>
+        <Field label={t(TERMINAL_INPUT_COPY.kbIconField)} htmlFor={false}>
+          <div className="term-kb-icon-picker" role="radiogroup" aria-label={t(TERMINAL_INPUT_COPY.kbIconField)}>
+            {SHORTCUT_ICON_OPTIONS.map((name) => (
+              <IconButton key={name} variant={p.icon === name ? 'secondary' : 'ghost'} size="sm" icon={name} active={p.icon === name} aria-pressed={p.icon === name} label={name} onClick={() => p.onIconChange(name)} />
+            ))}
+          </div>
+        </Field>
 
-      <SubtleCard>
         {([[t(TERMINAL_INPUT_COPY.kbPinToMobileKeybar), p.pinToMobileBar, p.onPinToMobileBarChange], [t(TERMINAL_INPUT_COPY.kbShowInDesktop), p.showInDesktop, p.onShowInDesktopChange]] as const).map(([lbl, checked, onChange]) => (
           <div key={lbl} className="flex-between"><span>{lbl}</span><Switch checked={checked} onChange={onChange} aria-label={lbl} /></div>
         ))}
-      </SubtleCard>
 
-      <Field label={t(TERMINAL_INPUT_COPY.kbPresetScopeField)} htmlFor={false}>
-        <Stack gap="xs">
-          {processCandidates.length > 0 ? (
-            <ProcessScopeChips processes={processCandidates} isProcessSelected={(id) => p.processes.includes(id)} onSelectProcess={p.onToggleProcess} processTestIdPrefix="terminal-kb-process-chip-" />
-          ) : null}
-          <div className="term-process-custom-row">
-            <Input
-              size="sm" mono value={customProcessDraft} placeholder={t(TERMINAL_INPUT_COPY.kbProcessCustomPlaceholder)}
-              aria-label={t(TERMINAL_INPUT_COPY.kbProcessCustomPlaceholder)} data-testid="terminal-kb-process-custom-input"
-              onChange={(e) => setCustomProcessDraft(e.target.value)}
-              onKeyDown={(e) => { if (!isImeComposingEvent(e) && e.key === 'Enter') { e.preventDefault(); commitCustomProcess() } }}
-            />
-            <Button variant="secondary" size="sm" disabled={parseProcessScopesInput(customProcessDraft).length === 0} data-testid="terminal-kb-process-custom-add" onClick={commitCustomProcess}>{t(TERMINAL_INPUT_COPY.kbProcessCustomAdd)}</Button>
-          </div>
-          {p.processes.length === 0 ? <HelperText>{t(TERMINAL_INPUT_COPY.kbPresetScopeAll)}</HelperText> : null}
-        </Stack>
-      </Field>
+        <Field label={t(TERMINAL_INPUT_COPY.kbPresetScopeField)} htmlFor={false} hint={p.processes.length === 0 ? t(TERMINAL_INPUT_COPY.kbPresetScopeAll) : undefined}>
+          <Stack gap="xs">
+            {processCandidates.length > 0 ? (
+              <ProcessScopeChips processes={processCandidates} isProcessSelected={(id) => p.processes.includes(id)} onSelectProcess={p.onToggleProcess} processTestIdPrefix="terminal-kb-process-chip-" />
+            ) : null}
+            <div className="term-process-custom-row">
+              <Input
+                size="sm" mono value={customProcessDraft} placeholder={t(TERMINAL_INPUT_COPY.kbProcessCustomPlaceholder)}
+                aria-label={t(TERMINAL_INPUT_COPY.kbProcessCustomPlaceholder)} data-testid="terminal-kb-process-custom-input"
+                onChange={(e) => setCustomProcessDraft(e.target.value)}
+                onKeyDown={(e) => { if (!isImeComposingEvent(e) && e.key === 'Enter') { e.preventDefault(); commitCustomProcess() } }}
+              />
+              <Button variant="secondary" size="sm" disabled={parseProcessScopesInput(customProcessDraft).length === 0} data-testid="terminal-kb-process-custom-add" onClick={commitCustomProcess}>{t(TERMINAL_INPUT_COPY.kbProcessCustomAdd)}</Button>
+            </div>
+          </Stack>
+        </Field>
+      </SubtleCard>
     </Stack>
   )
 }

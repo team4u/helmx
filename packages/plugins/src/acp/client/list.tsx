@@ -104,7 +104,7 @@ export function AcpAgentList({ rows, hasAgents, editingId, busy, onSelect, onTog
             trailing={
               <Stack direction="horizontal" align="center" gap="sm">
                 <span className="tabular-nums acp-meta-strip">{procText}</span>
-                <Switch checked={row.enabled} disabled={busy} aria-label={`Toggle ${row.name}`} onChange={(checked) => onToggleEnabled(row, checked)} />
+                <Switch checked={row.enabled} disabled={busy || row.activeExecutions > 0} aria-label={`Toggle ${row.name}`} onChange={(checked) => onToggleEnabled(row, checked)} />
               </Stack>
             }
             status={<StatusLight tone={row.statusTone} label={statusLabel} />}

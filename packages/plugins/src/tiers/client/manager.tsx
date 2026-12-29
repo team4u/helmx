@@ -1,5 +1,5 @@
 /** Dedicated full-screen management entrypoint for builtin:tiers (`TiersManagerScreen`, Fast Refresh compliant). */
-import { useEffect, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useState, type KeyboardEvent, type ReactNode } from 'react'
 import {
   Button, Callout, ConfirmDialog, EditorActions, Field, Input, LoadingState, ModalDialog, Screen, ScreenToolbar,
   SearchBox, Stack, TabCount, Tabs, TabsList, TabsTrigger, Textarea, isImeComposingEvent,
@@ -7,52 +7,62 @@ import {
 import { usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
 import { TierDetailDialog } from './TierDetailDialog.tsx'
 import { TierTemplatesRoster, TiersRoster } from './list.tsx'
-import { validateTemplateForm } from './models.ts'
+import { validateTemplateForm, type ParsedTiersDoc, type TierTemplateView } from './models.ts'
 import { useTiersManagerModel, type TiersManagerScreenProps } from './useTiersManagerModel.ts'
 import { TIERS_COPY as C, tiersTemplateCountSummary, tiersTemplateDeleteConfirmBody, tiersTierDeleteConfirmBody } from './copy.ts'
 import './styles.css'
 
+const orderedTiers = (tiers: ParsedTiersDoc['tiers']) => Object.keys(tiers).sort().map(id => [id, tiers[id]])
 const EMPTY_TEMPLATE_FORM = { id: '', name: '', description: '' }
 
 function SaveTemplateDialog(props: {
-  open: boolean; inline?: boolean; activeTierCount: number; pending: boolean; error: string | null
+  inline?: boolean; doc: ParsedTiersDoc; pending: boolean; error: string | null
   onSubmit: (payload: { id: string; name: string; description?: string }) => void; onClose: () => void
 }): ReactNode {
   const locale = usePluginLocale()
   const t = usePluginTranslator()
   const [form, setForm] = useState(EMPTY_TEMPLATE_FORM)
   const [localError, setLocalError] = useState<string | null>(null)
-  useEffect(() => { if (props.open) { setForm(EMPTY_TEMPLATE_FORM); setLocalError(null) } }, [props.open])
+  const [discard, setDiscard] = useState(false)
+  const [overwrite, setOverwrite] = useState<TierTemplateView>()
+  const [tiers] = useState(props.doc.tiers)
+  const stale = JSON.stringify(orderedTiers(tiers)) !== JSON.stringify(orderedTiers(props.doc.tiers))
+  const requestClose = () => form.name || form.id || form.description ? setDiscard(true) : props.onClose()
 
   const submit = (): void => {
+    if (props.pending || stale) return
     setLocalError(null)
     const checked = validateTemplateForm(form)
     if (!checked.ok) { setLocalError(t(checked.code === 'template_id_invalid' ? C.errTemplateIdInvalid : C.errTemplateFields)); return }
+    const existing = props.doc.templates.find(template => template.id === checked.payload.id)
+    if (overwrite && overwrite.updatedAt !== existing?.updatedAt) { setLocalError(t(C.templateChanged)); return }
+    if (existing && !overwrite) { setOverwrite(existing); return }
     props.onSubmit(checked.payload)
   }
   const onEnter = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (event.key !== 'Enter' || isImeComposingEvent(event) || props.pending) return
-    if (!(event.target instanceof HTMLInputElement) && !event.metaKey && !event.ctrlKey) return
+    if (!(event.target instanceof HTMLInputElement) || event.metaKey || event.ctrlKey) return
     event.preventDefault()
     submit()
   }
   const patch = (p: Partial<typeof form>): void => { setLocalError(null); setForm((prev) => ({ ...prev, ...p })) }
   const err = localError ?? props.error
 
-  return (
+  return <>
     <ModalDialog
-      open={props.open} inline={props.inline} onClose={props.onClose} size="md"
-      title={t(C.templateSaveTitle)} description={tiersTemplateCountSummary(props.activeTierCount, locale)}
+      open inline={props.inline} onClose={requestClose} size="md" initialFocus="first-field" onSubmit={submit}
+      title={t(C.templateSaveTitle)} description={tiersTemplateCountSummary(Object.keys(tiers).length, locale)}
       closeDisabled={props.pending} closeLabel={t(C.close)}
       footer={
         <EditorActions
-          onCancel={props.onClose} cancelLabel={t(C.cancel)}
-          onSave={submit} saveLabel={t(props.pending ? C.saving : C.templateSaveBtn)} saving={props.pending}
+          onCancel={requestClose} cancelLabel={t(C.cancel)}
+          onSave={submit} saveDisabled={stale} saveLabel={t(props.pending ? C.saving : C.templateSaveBtn)} saving={props.pending}
         />
       }
     >
       <div onKeyDown={onEnter}>
         <Stack gap="md">
+          {stale && <Callout tone="warn"><span role="alert">{t(C.tiersChanged)}</span></Callout>}
           {err !== null && <Callout tone="err"><span>{err}</span></Callout>}
           <div className="tiers-form-pair">
             <Field label={t(C.templateIdLabel)} required>
@@ -68,7 +78,11 @@ function SaveTemplateDialog(props: {
         </Stack>
       </div>
     </ModalDialog>
-  )
+    <ConfirmDialog open={!!overwrite} inline={props.inline} danger onOpenChange={open => { if (!open) setOverwrite(undefined) }}
+      title={t(C.overwriteTitle)} description={overwrite && `${overwrite.name} (${overwrite.id})`} confirmText={t(C.overwrite)} onConfirm={submit} />
+    <ConfirmDialog open={discard} inline={props.inline} danger onOpenChange={setDiscard} onConfirm={props.onClose}
+      title={t(C.discardTitle)} confirmText={t(C.discard)} />
+  </>
 }
 
 export function TiersManagerScreen(props: TiersManagerScreenProps): ReactNode {
@@ -149,7 +163,7 @@ export function TiersManagerScreen(props: TiersManagerScreenProps): ReactNode {
         />
       )}
 
-      <TierDetailDialog
+      <TierDetailDialog key={model.creating ? 'create' : `edit:${model.editingId ?? ''}`} stale={model.stale}
         open={model.dialogOpen} mode={model.creating ? 'create' : 'edit'} inline={props.inlineDialog}
         draft={model.draft} editingItem={model.editingItem} existingIds={model.existingIds}
         starterPresets={model.starterPresets} hostModels={model.hostModels} pickerCopy={model.pickerCopy}
@@ -159,11 +173,11 @@ export function TiersManagerScreen(props: TiersManagerScreenProps): ReactNode {
         onSave={() => void model.saveTier()} onRequestDelete={model.requestDeleteTier} onClose={model.closeDialog}
       />
 
-      <SaveTemplateDialog
-        open={model.saveTemplateOpen} inline={props.inlineDialog} activeTierCount={savedCount}
+      {model.saveTemplateOpen && <SaveTemplateDialog
+        inline={props.inlineDialog} doc={model.parsed}
         pending={actions.pendingKey === 'save-template'} error={model.templateSaveError}
         onSubmit={model.saveTemplate} onClose={model.closeSaveTemplate}
-      />
+      />}
 
       <ConfirmDialog
         open={deleteConfirm !== null}

@@ -32,7 +32,7 @@ export const ACP_FIELD_ID_HINT = loc(
 )
 export const ACP_FIELD_NAME = loc('Display Name', '显示名称')
 export const ACP_FIELD_NODE = loc('Default Compute Node', '默认运行节点')
-export const ACP_FIELD_CWD = loc('Default Working Directory (Optional)', '默认工作目录（可选）')
+export const ACP_FIELD_CWD = loc('Default working directory', '默认工作目录')
 export const ACP_FIELD_CWD_PLACEHOLDER = loc('Absolute path on default node, e.g. /srv/repo', '默认节点上的绝对路径，例如 /srv/repo')
 export const ACP_FIELD_CWD_HINT = loc(
   'Used when callers omit cwd and target the default node. Explicit cwd always overrides.',
@@ -48,8 +48,8 @@ export const ACP_FIELD_APPROVAL_MODE = loc('Tool Approval Mode', '工具审批�
 export const ACP_APPROVAL_AUTO = loc('Auto', '自动放行')
 export const ACP_APPROVAL_ASK = loc('Ask', '逐项审批')
 export const ACP_FIELD_APPROVAL_HINT = loc(
-  'Interactive questions (elicitation / interaction_*) always prompt via parent AskDoc regardless of mode.',
-  '交互提问（elicitation / interaction_*）无论模式为何始终通过父会话 AskDoc 询问用户。',
+  'Interactive questions always go to the parent conversation.',
+  '两种模式下，交互提问都由父会话转交用户。',
 )
 export const ACP_FIELD_IDLE_TIMEOUT = loc('Idle Keep-Alive (s)', '空闲热保活（秒）')
 export const ACP_FIELD_MAX_SESSIONS = loc('Max Concurrent Sessions', '最大并发会话数')
@@ -58,8 +58,8 @@ export const ACP_SECTION_ENV = loc('Environment Variables', '普通环境变量'
 export const ACP_ADD_ENV = loc('Add Variable', '添加变量')
 export const ACP_SECTION_SECRETS = loc('Secret Environment Variables (Write-Only)', '敏感环境变量（只写不回显）')
 export const ACP_SECRETS_HINT = loc(
-  'Stored in 0600 credentials.json and redacted via SecretStash. Existing values are never echoed back.',
-  '明文仅存于 0600 权限的 credentials.json 并自动全链路脱敏，已保存的值永不回显。',
+  'Saved values stay hidden. Enter a new value under the same key to replace it.',
+  '已保存的值不回显。填写同名密钥可替换原值。',
 )
 export const ACP_ADD_SECRET = loc('Add Secret', '添加密钥')
 export const ACP_STORED_SECRETS_LABEL = loc('Stored keys', '已存储密钥名')

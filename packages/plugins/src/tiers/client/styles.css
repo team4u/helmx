@@ -6,7 +6,7 @@
 .tiers-model-level { font-family: var(--font-mono); font-size: 11px; color: var(--fg-muted); }
 @media (hover: hover) { .tiers-row-delete-btn:hover:not(:disabled) { color: var(--err); } }
 .tiers-starter-icon, .tiers-starter-cta { color: var(--accent); }
-.tiers-template-id, .tiers-template-updated, .tiers-starter-chips-label { font-size: 11.5px; }
+.tiers-template-id, .tiers-template-updated { font-size: 11.5px; }
 .tiers-template-updated { margin-right: 2px; }
 .tiers-template-tiers { gap: 5px; }
 .tiers-template-chip { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: var(--radius-xs); border: 1px solid var(--border); background: var(--bg-subtle); color: var(--fg-secondary); font-size: 11px; max-width: 100%; }

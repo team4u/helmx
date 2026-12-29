@@ -829,9 +829,28 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.ok(mustButtonByText(container, 'Save').disabled)
       assert.ok(!mustButtonByText(container, 'Cancel').disabled)
       await actClick(mustButtonByText(tbDrawer, '^L', { selector: 'button.helmx-toggle-chip' }))
+      await actClick(mustButtonByText(container, 'Cancel'))
+      assert.equal(closedToolbar, 0)
+      await actClick(mustButtonByText(mustQuery<HTMLElement>(container, '[role="alertdialog"]'), 'Cancel'))
       await actClick(mustButtonByText(container, 'Save'))
       assert.equal(closedToolbar, 1)
       assert.ok(harness.inputs('preferences_save').at(-1)?.mobileToolbarIds?.includes('ctrl-l'))
+    })
+  })
+
+  test('external keybar changes preserve local edits and block a stale keyboard submit', async () => {
+    const prefs = { ...kb.parsePreferencesDoc(undefined), mobileToolbarIds: ['ctrl-c'] }
+    const harness = createHarness({ locale: 'en', docs: { [PREFS_DOC_KEY]: prefs } })
+    await mountDrawer({ initialTab: 'keybar' }, harness, async ({ container }) => {
+      const key = mustButtonByText(container, '^L', { selector: 'button.helmx-toggle-chip' })
+      const save = mustButtonByText(container, 'Save')
+      await actClick(key)
+      assert.ok(!save.disabled)
+      act(() => harness.setDoc(PREFS_DOC_KEY, { ...prefs, mobileToolbarIds: ['ctrl-c', 'alt'] }))
+      assert.ok(save.disabled)
+      assert.equal(key.getAttribute('aria-pressed'), 'true')
+      await actKey(key, 'Enter', { ctrlKey: true })
+      assert.equal(harness.inputs('preferences_save').length, 0)
     })
   })
 
@@ -964,7 +983,9 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.equal(byTestId<HTMLInputElement>(container, 'terminal-kb-label-input').value, '/review')
       await actClick(mustButtonByText(container, '多步序列'))
       assert.equal(byTestId(container, 'terminal-kb-timeline').querySelectorAll('button.term-kb-step-chip').length, 3)
-      await clickTestId(container, 'terminal-kb-back-btn'); assert.equal(drawerClosed, 0); byTestId(container, 'terminal-kb-new-btn')
+      await clickTestId(container, 'terminal-kb-back-btn')
+      await actClick(mustButtonByText(container, '放弃修改'))
+      assert.equal(drawerClosed, 0); byTestId(container, 'terminal-kb-new-btn')
 
       await clickTestId(container, 'terminal-shortcuts-tab-keybar')
       const activeChips = container.querySelectorAll('button.helmx-toggle-chip--selected')

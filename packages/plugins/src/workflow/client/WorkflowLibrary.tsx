@@ -284,9 +284,13 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
   const selectedPresetId = selectedRunId === undefined ? presetDrawer.itemId : undefined
   const isCreatingPreset = selectedPresetId === NEW_PRESET_TOKEN
   const listedPreset = selectedPresetId && !isCreatingPreset ? presetsQuery.presets?.find((p) => p.id === selectedPresetId) : undefined
-  const selectedPreset = listedPreset ?? (selectedPresetId === newlySavedPreset?.id ? newlySavedPreset : undefined)
+  const [openedPreset, setOpenedPreset] = useState(listedPreset)
+  if (listedPreset && openedPreset !== listedPreset) setOpenedPreset(listedPreset)
+  else if (openedPreset && selectedPresetId !== openedPreset.id) setOpenedPreset(undefined)
+  const recent = selectedPresetId === newlySavedPreset?.id ? newlySavedPreset : undefined
+  const selectedPreset = recent ?? listedPreset ?? (openedPreset?.id === selectedPresetId ? openedPreset : undefined)
   useEffect(() => {
-    if (newlySavedPreset && (listedPreset || (!isCreatingPreset && selectedPresetId !== newlySavedPreset.id))) setNewlySavedPreset(undefined)
+    if (newlySavedPreset && ((listedPreset && listedPreset.updatedAt >= newlySavedPreset.updatedAt) || (!isCreatingPreset && selectedPresetId !== newlySavedPreset.id))) setNewlySavedPreset(undefined)
   }, [newlySavedPreset, listedPreset, isCreatingPreset, selectedPresetId])
   const selectedName = selectedRunId === undefined && selectedPresetId === undefined ? drawer.itemId : undefined
   const previousSelectedWorkflow = useRef(selectedName)
@@ -582,10 +586,10 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
       ) : null}
       {isCreatingPreset || selectedPreset ? (
         <WorkflowPresetDialog
-          preset={selectedPreset} initialDraft={isCreatingPreset ? presetDraftSeed : undefined} savedWorkflows={items ?? []} inline={props.inlineDialog}
+          preset={selectedPreset} missing={!isCreatingPreset && !listedPreset && !recent} initialDraft={isCreatingPreset ? presetDraftSeed : undefined} savedWorkflows={items ?? []} inline={props.inlineDialog}
           onClose={() => { setPresetDraftSeed(undefined); presetDrawer.close() }}
           onSaved={(saved) => {
-            if (isCreatingPreset) setNewlySavedPreset(saved)
+            setNewlySavedPreset(saved)
             setPresetDraftSeed(undefined)
             void presetsQuery.reload()
             presetDrawer.openItem(saved.id, clearOthers('preset'))

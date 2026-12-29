@@ -2,7 +2,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import type { HostModelsSlice, UiNoticeLevel } from '@helmx/protocol/browser'
 import {
-  Badge, Button, Callout, EditorActions, ModalDialog, Field, Input, Stack, Textarea, ToggleChip, ToggleChipGroup,
+  Badge, Button, Callout, ConfirmDialog, EditorActions, ModalDialog, Field, Input, Stack, Textarea, ToggleChip, ToggleChipGroup,
   type BadgeTone, type LocalizedText,
 } from '@helmx/ui'
 import { ModelPickerControl, resolveDefaultChainThinkingLevel, type ModelPickerControlCopy } from '@helmx/plugin-client'
@@ -17,6 +17,7 @@ const STATUS_BADGE: Readonly<Record<TierAvailabilityStatus, { tone: BadgeTone; c
 
 export interface TierDetailDialogProps {
   open: boolean; mode: 'create' | 'edit'; inline?: boolean; draft: TierFormDraft; editingItem?: TierItemView
+  stale?: boolean
   existingIds: ReadonlySet<string>; starterPresets: ReadonlyArray<StarterTierPreset>; hostModels: HostModelsSlice | undefined
   pickerCopy: Partial<ModelPickerControlCopy>; dirty: boolean; saving: boolean; busy: boolean; error: string | null
   locale: 'en' | 'zh-CN'; translate: (text: LocalizedText) => string
@@ -26,7 +27,7 @@ export interface TierDetailDialogProps {
 
 export function TierDetailDialog({
   open, mode, inline, draft, editingItem, existingIds, starterPresets, hostModels, pickerCopy,
-  dirty, saving, busy, error, locale, translate: t, onChange, onApplyPreset, onSave, onRequestDelete, onClose,
+  dirty, stale, saving, busy, error, locale, translate: t, onChange, onApplyPreset, onSave, onRequestDelete, onClose,
 }: TierDetailDialogProps): ReactNode {
   const [notice, setNotice] = useState<{ message: string; tone: UiNoticeLevel; body?: string } | null>(null)
   useEffect(() => { setNotice(null) }, [open, editingItem?.id])
@@ -35,11 +36,13 @@ export function TierDetailDialog({
   const displayLevel = resolveDefaultChainThinkingLevel(hostModels, draft.model, draft.thinkingLevel, 'tier')
   const placeholder = !draft.model && draft.suggestedThinkingLevel ? tiersPickModelWithHint(draft.suggestedThinkingLevel, locale) : t(C.pickModel)
   const statusBadge = editingItem !== undefined ? STATUS_BADGE[editingItem.status] : undefined
-  const canSave = !busy && (mode === 'create' || dirty)
+  const canSave = !busy && !stale && (mode === 'create' || dirty)
+  const [discard, setDiscard] = useState(false)
+  const requestClose = () => dirty ? setDiscard(true) : onClose()
 
-  return (
-    <ModalDialog size="lg"
-      open={open} onClose={onClose} inline={inline} closeWatcher={false} initialFocus={missingTarget ? 'container' : 'first-field'}
+  return <>
+    <ModalDialog size="md"
+      open={open} onClose={requestClose} closeDisabled={busy} inline={inline} closeWatcher={false} initialFocus={missingTarget ? 'container' : 'first-field'}
       onSubmit={!missingTarget && canSave ? onSave : undefined}
       className="tiers-dialog-shell" bodyClassName="tiers-dialog"
       title={
@@ -53,8 +56,8 @@ export function TierDetailDialog({
           <Button variant="ghost" size="sm" onClick={onClose}>{t(C.close)}</Button>
         ) : (
           <EditorActions
-            remove={mode === 'edit' && editingItem ? { label: t(C.deleteTier), onClick: () => onRequestDelete(editingItem) } : undefined}
-            onCancel={onClose} cancelLabel={t(C.cancel)}
+            remove={mode === 'edit' && !stale && editingItem ? { label: t(C.deleteTier), onClick: () => onRequestDelete(editingItem) } : undefined}
+            onCancel={requestClose} cancelLabel={t(C.cancel)}
             onSave={onSave} saveLabel={t(saving ? C.saving : mode === 'create' ? C.createTier : C.saveTier)}
             saveDisabled={!canSave} busy={busy} saving={saving}
           />
@@ -66,13 +69,13 @@ export function TierDetailDialog({
       ) : (
         <div className="tiers-dialog-form">
           <Stack gap="md">
+            {stale && <Callout tone="warn"><span role="alert">{t(C.editConflict)}</span></Callout>}
             {error !== null && <Callout tone="err"><span role="alert">{error}</span></Callout>}
             {notice && <Callout tone={notice.tone === 'error' ? 'err' : notice.tone === 'warning' ? 'warn' : notice.tone === 'success' ? 'ok' : 'info'}>
               <span role={notice.tone === 'error' ? 'alert' : 'status'}>{notice.message}{notice.body ? ` ${notice.body}` : ''}</span>
             </Callout>}
             {availablePresets.length > 0 && (
-              <div className="tiers-starter-chips flex-row gap-2 flex-wrap">
-                <span className="tiers-starter-chips-label text-muted nowrap">{t(C.starterPresetsLabel)}</span>
+              <Field label={t(C.starterPresetsLabel)} htmlFor={false}>
                 <ToggleChipGroup label={t(C.starterPresetsLabel)}>
                   {availablePresets.map((preset) => (
                     <ToggleChip key={preset.id} size="xs" mono selected={draft.id.trim() === preset.id} disabled={busy} onClick={() => onApplyPreset(preset)}>
@@ -80,7 +83,7 @@ export function TierDetailDialog({
                     </ToggleChip>
                   ))}
                 </ToggleChipGroup>
-              </div>
+              </Field>
             )}
             {mode === 'create' && (
               <Field label={t(C.fieldId)} required hint={t(C.fieldIdHint)}>
@@ -115,5 +118,7 @@ export function TierDetailDialog({
         </div>
       )}
     </ModalDialog>
-  )
+    <ConfirmDialog open={discard} inline={inline} danger onOpenChange={setDiscard} onConfirm={onClose}
+      title={t(C.discardTitle)} confirmText={t(C.discard)} />
+  </>
 }

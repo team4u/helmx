@@ -508,6 +508,12 @@ describe('workflow trigger bindings', () => {
       assert.ok(save.disabled)
       await act(async () => { dialog.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, ctrlKey: true, key: 'Enter' })) })
       assert.ok(!spy.actionCalls.some(call => call.actionId === 'cron_update'))
+      await actClick(buttonByText(dialog, 'Cancel'))
+      await actClick(buttonByText(mustQuery(host, '[role="alertdialog"]'), 'Cancel'))
+      assert.equal(findTab(dialog, 'Silent').getAttribute('aria-selected'), 'true')
+      await actClick(mustQuery(dialog, 'button[aria-label="Close"]'))
+      await actClick(buttonByText(mustQuery(host, '[role="alertdialog"]'), 'Discard'))
+      assert.ok(!dialog.isConnected)
     }, { trigger: 'edit:cron:report' })
   })
 
