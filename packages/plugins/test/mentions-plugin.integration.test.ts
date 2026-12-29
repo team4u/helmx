@@ -159,7 +159,7 @@ test('协作4 & 9: subagent delegation chain + profile:<id> ContextReference inj
   const page = await kernel.plugins.invokeAction('core:profiles', 'read_resource', { id: 'resource-reader', resourceId: 'review' },
     { conversationId: env.rootId }) as { content: string }
   assert.match(page.content, /Linked role: @reviewer/)
-  assert.doesNotMatch(page.content, /Explicitly Mentioned|explicitly selected|Directive|collaboration_dispatch|agentType/)
+  assert.doesNotMatch(page.content, /Explicitly Mentioned|explicitly selected|Directive|collaboration_send|agentType/)
   await kernel.plugins.invokeAction('core:profiles', 'delete', { id: 'resource-reader' })
 
   // Explicit profile:<id> ContextReference injection + missing profile 404
