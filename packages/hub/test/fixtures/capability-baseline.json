@@ -3587,6 +3587,11 @@
       ]
     },
     {
+      "qualifiedId": "core:auth:status",
+      "visibility": "public",
+      "inputFields": []
+    },
+    {
       "qualifiedId": "core:conversations:abort",
       "visibility": "public",
       "inputFields": [
@@ -3977,6 +3982,14 @@
       "qualifiedId": "core:nodes:forwards",
       "visibility": "public",
       "inputFields": []
+    },
+    {
+      "qualifiedId": "core:nodes:issue",
+      "visibility": "public",
+      "inputFields": [
+        "nodeId",
+        "tokenDigest"
+      ]
     },
     {
       "qualifiedId": "core:nodes:list",

@@ -296,6 +296,25 @@ test('工具交接只让新上下文中的引用生效', async () => {
   } finally { await env.close() }
 })
 
+test('会话 CLI 复用隐私掩码的命令授权写入凭据，模型和历史不接收原值', async () => {
+  const env = await openHubTestEnv({ transport: 'http', builtinFactories: [createPrivacyPlugin] })
+  try {
+    await env.kernel.plugins.enable(plugin)
+    const first = await captureTurn(env, 1, line)
+    const [ref] = contentReferences(first.userTexts.join('\n'))
+    assert.ok(ref)
+    const approval = decide(env, 1, 'once')
+    const saved = await captureTurn(env, 1, 'save credential', [fauxToolMsg('bash', {
+      command: `helmx credentials set masked-test --value "${ref}" --json`,
+    })])
+    await approval
+    assert.ok(!saved.toolResults.at(-1)?.isError, JSON.stringify(saved.toolResults))
+    assert.ok(await env.kernel.credentials.get('masked-test') === sample)
+    assert.ok(!JSON.stringify(saved.messages).includes(sample))
+    assert.deepEqual(sqliteTablesContaining(join(env.dataDir, 'state.sqlite'), sample), [])
+  } finally { await env.close() }
+})
+
 test('授权绑定会话、节点和具体目标，文件与命令只在执行时使用原值', async () => {
   const env = await open()
   const { kernel, dataDir } = env

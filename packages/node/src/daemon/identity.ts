@@ -3,6 +3,7 @@
  * strict JOIN token parsing (`nodeId:secret`), `http(s)` Hub URL validation,
  * and `0600` atomic persistence serialized by in-process + cross-process locks.
  */
+import { createHash, randomBytes } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
@@ -104,6 +105,21 @@ function assertCompatibleNodeId(dataDir: string, existing: NodeIdentity | null, 
   if (existing !== null && existing.nodeId !== nextNodeId) {
     throw new Error(`dataDir is already bound to node ${existing.nodeId}, refusing to rebind to ${nextNodeId}; remove ${path.join(dataDir, 'node.json')} first if changing nodes`);
   }
+}
+
+// Keep the JOIN token on the device. A repeated preparation must not invalidate a working identity.
+export async function prepareNodeIdentity(dataDir: string, nodeId: string, hubUrl: string) {
+  const resolved = path.resolve(dataDir);
+  assertValidHubUrl(hubUrl);
+  if (!isValidNodeId(nodeId) || nodeId === DEFAULT_NODE_ID) throw new Error('Invalid remote node ID');
+  return withIdentityLock(resolved, async () => {
+    const existing = await readNodeIdentity(resolved);
+    assertCompatibleNodeId(resolved, existing, nodeId);
+    if (existing && existing.hubUrl !== hubUrl) throw new Error('The existing node identity uses a different Hub URL');
+    const token = existing?.token ?? `${nodeId}:${randomBytes(24).toString('base64url')}`;
+    if (!existing) await writeNodeIdentity(resolved, { nodeId, token, hubUrl });
+    return { nodeId, tokenDigest: createHash('sha256').update(token).digest('hex') };
+  });
 }
 
 export async function validateJoinTokenBind(dataDir: string, token: string, hubUrl: string): Promise<NodeIdentity> {

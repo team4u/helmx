@@ -183,6 +183,8 @@ export interface NodeCredentialPort {
   assertIssuableNodeId(nodeId: string): void
   /** Issue or rotate a node token atomically; `afterCommit` runs inside the serialized mutation once the new digest is live. */
   issueToken<T>(nodeId: string, afterCommit: (issued: { token: string; createdAt: number }) => T): Promise<T>
+  /** Bind a device-prepared identity. Retrying the current digest leaves a live connection intact. */
+  bindDigest(nodeId: string, digest: string, afterChange: () => void): Promise<boolean>
   /** Remove a node credential atomically; hooks run inside the serialized mutation once the removal is live. */
   removeToken(
     nodeId: string,

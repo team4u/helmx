@@ -133,11 +133,9 @@ test('CORE_OPERATIONS aggregates all 13 core domains with unique keys, valid sch
 
 test('CORE_OPERATIONS enforces action exclusion allowlist and domain policies', () => {
   const ALLOWED_NON_ACTION: Readonly<Record<string, string>> = {
-    'nodes.issue': 'Issues one-time plaintext node JOIN token; human HTTP/CLI only.',
-    'credentials.list': 'Enumerates encrypted credential IDs; human HTTP/CLI only.',
+    'credentials.list': 'Lists configured IDs through the user and managed process HTTP/CLI contract.',
     'credentials.set': 'Writes secret API keys/tokens; never enters LLM context.',
-    'credentials.delete': 'Deletes encrypted server credentials; human HTTP/CLI only.',
-    'auth.status': 'Pre-auth bootstrap/session status probe; not an in-session capability.',
+    'credentials.delete': 'Deletes by ID through the user and managed process HTTP/CLI contract.',
     'auth.setup': 'Initializes admin password and issues plaintext token; human HTTP/CLI only.',
     'auth.login': 'Exchanges admin password for plaintext token; human HTTP/CLI only.',
   }
@@ -165,7 +163,7 @@ test('CORE_OPERATIONS enforces action exclusion allowlist and domain policies', 
   assert.ok(profUpdate.action !== false && profUpdate.action.inputSchema !== undefined)
   assert.deepEqual(profUpdate.action.inputSchema.required, ['id'])
 
-  for (const op of [...CREDENTIAL_CORE_OPERATIONS, ...AUTH_CORE_OPERATIONS]) assert.equal(op.action, false)
+  for (const op of [...CREDENTIAL_CORE_OPERATIONS, ...AUTH_CORE_OPERATIONS.filter(op => op.id !== 'status')]) assert.equal(op.action, false)
   for (const op of PROVIDER_CORE_OPERATIONS) assert.equal(op.http.methodNotAllowed, true)
   for (const key of ['credentials.set', 'credentials.delete']) assert.equal(byKey.get(key)?.http.processAuth, undefined)
 
@@ -174,13 +172,15 @@ test('CORE_OPERATIONS enforces action exclusion allowlist and domain policies', 
   assert.deepEqual([modelsDefaultGet.action.idempotent, modelsDefaultGet.cli.sharedCommand, modelsDefaultGet.cli.command], [true, true, ['models', 'default']])
 
   const nodesIssue = byKey.get('nodes.issue')!
-  assert.deepEqual([nodesIssue.action, nodesIssue.http.status, nodesIssue.http.redactResponse, nodesIssue.http.responseHeaders], [false, 201, false, { 'cache-control': 'no-store' }])
+  assert.ok(nodesIssue.action && nodesIssue.action.inputSchema)
+  assert.deepEqual(nodesIssue.action.inputSchema.required, ['nodeId', 'tokenDigest'])
+  assert.deepEqual([nodesIssue.http.status, nodesIssue.http.redactResponse, nodesIssue.http.responseHeaders], [201, false, { 'cache-control': 'no-store' }])
   const nodesDirs = byKey.get('nodes.dirs')!
   assert.deepEqual([nodesDirs.action, nodesDirs.http.method, nodesDirs.http.path], [{ idempotent: true, exposeToPrompt: false }, 'GET', '/api/nodes/:id/dirs'])
 
   // Full agent-human parity: no retired scope locks, default processAuth 'allow'
   for (const key of [
-    'nodes.remove', 'nodes.upgrade', 'nodes.auto_upgrade_retry', 'nodes.forward_stop',
+    'auth.status', 'nodes.issue', 'nodes.remove', 'nodes.upgrade', 'nodes.auto_upgrade_retry', 'nodes.forward_stop',
     'asks.answer', 'asks.cancel',
     'providers.list', 'providers.set', 'omnibox.search', 'omnibox.suggest',
     'plugins.install', 'plugins.update', 'plugins.remove',

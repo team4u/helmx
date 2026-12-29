@@ -36,11 +36,14 @@ export const NODE_CORE_OPERATIONS = [
     action: { idempotent: true },
   }),
   defineCoreOp('nodes.issue', {
-    description: 'Issue a one-time node access token and enrollment command guide',
+    description: 'Register a node using the nodeId and tokenDigest from helmx-node prepare. Replacing a binding invalidates the previous token and disconnects the old node.',
     inputSchema: REQUEST_SCHEMAS.nodeIssue,
     http: { status: 201, responseHeaders: { 'cache-control': 'no-store' }, redactResponse: false },
-    cli: { positional: reqPos('nodeId', 'nodeId'), flagAliases: { hubUrl: 'hub' } },
-    action: false,
+    cli: { description: 'Issue a one-time node access token and enrollment command guide', positional: reqPos('nodeId', 'nodeId'), flagAliases: { hubUrl: 'hub' } },
+    action: { inputSchema: s.object({
+      nodeId: CORE_NODE_ID_SCHEMA,
+      tokenDigest: s.string({ pattern: '^[a-f0-9]{64}$', description: 'Copy the digest from the target device. Never supply a token.' }),
+    }) },
   }),
   defineCoreOp('nodes.remove', {
     description: 'Remove a registered remote BYOM node and disconnect it immediately',

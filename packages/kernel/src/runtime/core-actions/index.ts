@@ -8,6 +8,7 @@ import {
   type PluginContextResolver,
   omitUndefined,
   ASK_CORE_OPERATIONS,
+  AUTH_CORE_OPERATIONS,
   CONVERSATION_CORE_OPERATIONS,
   type CORE_OPERATIONS,
   HelmxError,
@@ -68,6 +69,7 @@ export type CoreOperationCommand<TIn = Record<string, unknown>, TOut = unknown> 
 // Both entry points validate before dispatch. These inputs differ from the HTTP client
 // when the action can omit a path parameter, select a doctor target, or patch a profile by id.
 type CommandInputs = {
+  'nodes.issue': { nodeId: string; tokenDigest: string }
   'nodes.upgrade_check': Partial<CoreRpcContract['nodes.upgrade_check']['input']>
   'plugins.manifest': { id?: string }
   'plugins.doctor': CoreRpcContract['plugins.doctor']['input'] & { target?: string }
@@ -363,7 +365,7 @@ export function createPluginCommands(
   }
 }
 
-type CommandDeps = ConversationCommandsDeps & ProfileCommandsDeps & ModelCommandsDeps & ProviderCommandsDeps & NodeCommandsDeps &
+type CommandDeps = { readonly auth?: Pick<CoreActionsRuntimeHost['auth'], 'status'> } & ConversationCommandsDeps & ProfileCommandsDeps & ModelCommandsDeps & ProviderCommandsDeps & NodeCommandsDeps &
   AskCommandsDeps & SkillCommandsDeps & TemplateCommandsDeps & PreferenceCommandsDeps & { readonly pluginManagement?: PluginManagementPort }
 
 type CoreCommandsOptions =
@@ -382,6 +384,13 @@ export function createCoreCommands(
   }
   const pluginDeps = { plugins, get pluginManagement() { return deps.pluginManagement } }
   return {
+    ...bind(AUTH_CORE_OPERATIONS, {
+      'auth.status': async (_, caller) => {
+        if (!deps.auth) throw new HelmxError('platform_unavailable', 'Account service is unavailable', 501)
+        const { configured } = await deps.auth.status()
+        return { configured, authenticated: caller.authKind !== undefined }
+      },
+    }),
     ...bind(CONVERSATION_CORE_OPERATIONS, createConversationCommands(deps, plugins)),
     ...bind(PROFILE_CORE_OPERATIONS, createProfileCommands(deps, plugins)),
     ...bind(MODEL_CORE_OPERATIONS, createModelCommands(deps, registrar ? redact : undefined)),

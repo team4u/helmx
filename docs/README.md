@@ -7,7 +7,7 @@ Helmx 当前版本为 `v0.8.0`。首次接触 Helmx，按「快速上手」完�
 | 文档 | 适合场景 |
 | --- | --- |
 | [安装并发出第一条消息](getting-started/index.md) | 5 分钟启动 Hub、配置默认模型并在项目目录开始首次对话 |
-| [安装、节点接入与运维配置](getting-started/installation.md) | npm / Docker / 源码部署、系统服务（`linger` 与就绪检查）、静默升级与远端节点接入 |
+| [安装、节点接入与运维配置](getting-started/installation.md) | npm / Docker / 源码部署、系统服务（`linger` 与就绪检查）、静默升级与[由 AI 登记远端节点](getting-started/installation.md#让-ai-办理接入) |
 | [Swarm 实战与编排选型](getting-started/orchestration-guide.md) | 用 `/skill:swarm` 组织多助手分工、worktree 隔离与互审，及各类编排方式对比 |
 | [第一个 JavaScript 工作流](getting-started/first-workflow.md) | 编写、运行并行翻译示例并从失败断点续跑 |
 

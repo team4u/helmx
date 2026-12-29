@@ -71,6 +71,16 @@ helmx models default --set '<provider/model>' --json
 
 ## 接入远端节点
 
+### 让 AI 办理接入
+
+在目标机器安装 `@helmx/node` 后，运行 `helmx-node prepare dev-win --hub https://hub.example.com --json`，将示例地址换成这台机器可访问的 Hub 地址。命令在目标机器的 `node.json` 中保存本机身份，只输出 `nodeId` 和 `tokenDigest`。重复运行会复用同一身份，若已有身份属于其他节点或 Hub，命令会拒绝覆盖。
+
+将输出交给 Helmx，要求 AI 通过 `core:nodes.issue` 登记。登记成功后，在目标机器运行 `helmx-node start -d` 或 `helmx-node service install`，再让 AI 确认节点在线。相同摘要可安全重试。若同名节点的摘要不同，登记会替换原绑定并断开旧节点。
+
+### 手动签发接入令牌
+
+以下流程会签发新令牌。已通过上面的流程登记时无需重复签发。
+
 在 Web 控制台「计算节点中心」点击「接入节点」（或命令行执行 `helmx nodes issue <nodeId> --json`），为目标机器签发一次性接入令牌（`nodeId:secret`，完整密钥仅在签发时展示一次）。
 
 Hub 默认仅监听 `127.0.0.1`；跨机器接入时，需确保 Hub 监听地址对远端可达（如 `HELMX_HOST=0.0.0.0` 或前面配置 TLS 反向代理），并用 `helmx nodes issue` 自动识别或手动填写的真实可达 URL。

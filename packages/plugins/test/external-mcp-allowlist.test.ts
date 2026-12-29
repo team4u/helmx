@@ -28,7 +28,7 @@ function createAllowlistTestCtx(opts: { planModeActive?: () => boolean; extraAct
     act('core:conversations', 'list', { idempotent: true }), act('core:conversations', 'delete', { idempotent: false }),
     act('core:models', 'list', { idempotent: true }), act('core:asks', 'list', { idempotent: true }),
     act('core:asks', 'answer'), act('core:asks', 'cancel'), act('core:auth', 'login'), act('core:credentials', 'set'),
-    act('core:nodes', 'issue'), act('core:providers', 'list', { idempotent: true }), act('core:providers', 'set'),
+    act('core:auth', 'status', { idempotent: true }), act('core:nodes', 'issue'), act('core:providers', 'list', { idempotent: true }), act('core:providers', 'set'),
     act('core:omnibox', 'search', { idempotent: true }), act('core:omnibox', 'suggest', { idempotent: true }),
     act('core:plugins', 'install'), act('core:plugins', 'update'), act('core:plugins', 'remove'),
     act(WORKFLOW_PLUGIN_ID, 'subagent', { idempotent: false }), act(WORKFLOW_PLUGIN_ID, 'run_graph', { idempotent: false }), act(WORKFLOW_PLUGIN_ID, 'runs', { idempotent: true }),
@@ -72,7 +72,7 @@ test('T9 external-mcp-allowlist: denylist, top-level vs restricted vs empty vs c
   assert.equal(MAX_EXTERNAL_MCP_ALLOW_ACTIONS, 512)
   for (const [p, a, exp] of [
     ['core:asks', 'answer', true], ['core:asks', 'cancel', true], ['core:credentials', 'set', true], ['core:auth', 'login', true],
-    ['core:nodes', 'issue', true], ['core:providers', 'set', false], ['core:plugins', 'install', false], ['core:conversations', 'list', false],
+    ['core:auth', 'status', false], ['core:nodes', 'issue', false], ['core:providers', 'set', false], ['core:plugins', 'install', false], ['core:conversations', 'list', false],
   ] as const) assert.equal(isBlacklistedExternalMcpAction(p, a), exp)
 
   let planMode = false
@@ -81,10 +81,10 @@ test('T9 external-mcp-allowlist: denylist, top-level vs restricted vs empty vs c
   for (const ok of ['core:conversations.list', 'core:conversations.delete', 'core:models.list', 'core:asks.list', `${WORKFLOW_PLUGIN_ID}.subagent`, `${WORKFLOW_PLUGIN_ID}.run_graph`, `${WORKFLOW_PLUGIN_ID}.runs`, `${SWARM_PLUGIN_ID}.dispatch_worker`, `${WORKTREE_PLUGIN_ID}.cleanup_worktree`, 'builtin:plan.get', 'builtin:plan.set_mode', 'builtin:steps.get', 'builtin:steps.clear', 'builtin:tiers.list', 'builtin:notes.search', 'builtin:notes.save']) {
     assert.ok(topDefault.includes(ok), ok)
   }
-  const reads = ['core:providers.list', 'core:omnibox.search', 'core:omnibox.suggest']
-  const writes = ['core:providers.set', 'core:plugins.install', 'core:plugins.update', 'core:plugins.remove']
+  const reads = ['core:auth.status', 'core:providers.list', 'core:omnibox.search', 'core:omnibox.suggest']
+  const writes = ['core:nodes.issue', 'core:providers.set', 'core:plugins.install', 'core:plugins.update', 'core:plugins.remove']
   for (const key of [...reads, ...writes]) assert.ok(topDefault.includes(key), key)
-  const permanentlyForbidden = ['core:asks.answer', 'core:asks.cancel', 'core:auth.login', 'core:credentials.set', 'core:nodes.issue', `${SWARM_PLUGIN_ID}.complete_board_members`, `${WORKTREE_PLUGIN_ID}.acquire_worktree`, 'builtin:steps.dismiss', 'builtin:tiers.replace', 'builtin:disabled-plugin.ping']
+  const permanentlyForbidden = ['core:asks.answer', 'core:asks.cancel', 'core:auth.login', 'core:credentials.set', 'core:auth.setup', `${SWARM_PLUGIN_ID}.complete_board_members`, `${WORKTREE_PLUGIN_ID}.acquire_worktree`, 'builtin:steps.dismiss', 'builtin:tiers.replace', 'builtin:disabled-plugin.ping']
   for (const no of permanentlyForbidden) assert.equal(topDefault.includes(no), false, no)
 
   const topRestricted = await synthesizeExternalProfileAllowActions(ctx, { profile: { id: 'notes-only', name: 'N', skills: ['notes'] } as Profile, conversationId: 1, isTopLevel: true })
@@ -108,12 +108,12 @@ test('T9 external-mcp-allowlist: denylist, top-level vs restricted vs empty vs c
   const boardActs = [`${SWARM_PLUGIN_ID}.board_post`, `${SWARM_PLUGIN_ID}.board_read`, `${SWARM_PLUGIN_ID}.board_status`, `${SWARM_PLUGIN_ID}.inspect_worker`]
   const extraCtx = createAllowlistTestCtx({
     extraActionsByConv: (cid) => cid === 42
-      ? [...boardActs, 'builtin:notes.top_only', 'core:asks.answer', 'core:asks.cancel', 'core:credentials.set', 'core:auth.login', 'core:nodes.issue', `${SWARM_PLUGIN_ID}.complete_board_members`, `${WORKTREE_PLUGIN_ID}.acquire_worktree`, 'builtin:disabled-plugin.ping', 'builtin:unknown.nonexistent', 'malformed-no-dot']
+      ? [...boardActs, 'builtin:notes.top_only', 'core:asks.answer', 'core:asks.cancel', 'core:credentials.set', 'core:auth.login', 'core:auth.setup', `${SWARM_PLUGIN_ID}.complete_board_members`, `${WORKTREE_PLUGIN_ID}.acquire_worktree`, 'builtin:disabled-plugin.ping', 'builtin:unknown.nonexistent', 'malformed-no-dot']
       : [],
   })
   const childWorker = await synthesizeExternalProfileAllowActions(extraCtx, { profile: { id: 'assistant', name: 'A' } as Profile, conversationId: 42 })
   for (const ok of [...boardActs, 'builtin:notes.search']) assert.ok(childWorker.includes(ok))
-  for (const no of [`${SWARM_PLUGIN_ID}.dispatch_worker`, `${WORKFLOW_PLUGIN_ID}.subagent`, 'core:asks.answer', 'core:asks.cancel', 'core:credentials.set', 'core:auth.login', 'core:nodes.issue', `${SWARM_PLUGIN_ID}.complete_board_members`, `${WORKTREE_PLUGIN_ID}.acquire_worktree`, 'builtin:disabled-plugin.ping', 'builtin:unknown.nonexistent', 'malformed-no-dot']) {
+  for (const no of [`${SWARM_PLUGIN_ID}.dispatch_worker`, `${WORKFLOW_PLUGIN_ID}.subagent`, 'core:asks.answer', 'core:asks.cancel', 'core:credentials.set', 'core:auth.login', 'core:auth.setup', `${SWARM_PLUGIN_ID}.complete_board_members`, `${WORKTREE_PLUGIN_ID}.acquire_worktree`, 'builtin:disabled-plugin.ping', 'builtin:unknown.nonexistent', 'malformed-no-dot']) {
     assert.equal(childWorker.includes(no), false, no)
   }
   assert.deepEqual(await synthesizeExternalProfileAllowActions(extraCtx, { profile: { id: 'bare', name: 'B', skills: [] } as Profile, conversationId: 42 }), boardActs)

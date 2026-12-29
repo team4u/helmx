@@ -1038,6 +1038,27 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.deepEqual(await byProcess.result, answered('ordinary-process'))
   })
 
+  it('reports verified request authentication and accepts only device digests through the node action', async t => {
+    const k = await useCoreRuntime(t)
+    const status = async () => JSON.parse((await runActionTool(k, { actionId: 'core:auth.status', input: {} }, 1)).text)
+    assert.deepEqual(await status(), { configured: false, authenticated: false })
+    const { token } = await k.auth.setup('account-status-test')
+    assert.deepEqual(await status(), { configured: true, authenticated: false })
+    const response = await createHubHandler(k)(new Request(`http://hub${actionPath('auth', 'status')}`, {
+      method: 'POST', body: JSON.stringify({ input: {} }), headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    }))
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), { configured: true, authenticated: true })
+    const nodeId = 'prepared'
+    for (const input of [{ nodeId }, { nodeId, tokenDigest: 'invalid' }, { nodeId, token: 'invalid' }]) {
+      assert.equal((await runActionTool(k, { actionId: 'core:nodes.issue', input }, 1)).isError, true)
+    }
+    assert.equal(k.nodes.hasNode(nodeId), false)
+    const issued = await runActionTool(k, { actionId: 'core:nodes.issue', input: { nodeId, tokenDigest: 'a'.repeat(64) } }, 1)
+    assert.deepEqual(JSON.parse(issued.text), { nodeId, changed: true })
+    assert.equal(k.nodes.nodeDigestOf(nodeId), 'a'.repeat(64))
+  })
+
   it('registers all core action domains, excludes core:* from /api/plugins, enforces discovery/CLI/prompt hiding', async (t) => {
     const k = await useCoreRuntime(t)
     const pluginsBody = (await expectApi(k, 'GET', '/api/plugins')) as Array<{ id: string }>
@@ -1047,10 +1068,11 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
 
     const coreManifests = k.plugins.listActions().filter((m) => m.pluginId.startsWith('core:'))
     assert.deepEqual([...new Set(coreManifests.map((m) => m.pluginId))].sort(), [
-      'core:asks', 'core:conversations', 'core:models', 'core:nodes', 'core:omnibox', 'core:plugins',
+      'core:asks', 'core:auth', 'core:conversations', 'core:models', 'core:nodes', 'core:omnibox', 'core:plugins',
       'core:preferences', 'core:profiles', 'core:providers', 'core:skills', 'core:templates',
     ])
     const idsOf = (pid: string) => coreManifests.filter((m) => m.pluginId === pid).map((m) => m.id)
+    assert.deepEqual(idsOf('core:auth'), ['status'])
     assert.deepEqual(idsOf('core:templates'), ['list', 'save', 'delete'])
     assert.deepEqual(idsOf('core:profiles'), ['list', 'get', 'read_resource', 'create', 'update', 'delete'])
     assert.deepEqual(idsOf('core:models'), ['list', 'providers', 'refresh', 'test', 'override_counts', 'default_get', 'default', 'filter'])
@@ -1078,7 +1100,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     }
 
     const qualified = new Set(coreManifests.map((m) => `${m.pluginId}.${m.id}`))
-    for (const forbidden of ['core:credentials.set', 'core:credentials.delete', 'core:nodes.issue', 'core:env.exec']) {
+    for (const forbidden of ['core:credentials.set', 'core:credentials.delete', 'core:auth.setup', 'core:auth.login', 'core:env.exec']) {
       assert.equal(qualified.has(forbidden), false)
     }
     assert.equal(coreManifests.some((m) => m.pluginId === 'core:credentials' || m.pluginId === 'core:env'), false)
@@ -1094,10 +1116,10 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       const items = JSON.parse(listed.text) as Array<{ actionId: string; idempotent?: boolean }>
       const ids = new Set(items.map((i) => i.actionId))
       for (const id of expected) assert.ok(ids.has(id), `missing ${id}`)
-      for (const key of ['providers.list', 'providers.set', 'plugins.install', 'plugins.update', 'plugins.remove', 'omnibox.search', 'omnibox.suggest']) {
+      for (const key of ['auth.status', 'nodes.issue', 'providers.list', 'providers.set', 'plugins.install', 'plugins.update', 'plugins.remove', 'omnibox.search', 'omnibox.suggest']) {
         const action = items.find(item => item.actionId === `core:${key}`)
         assert.ok(action, `missing core:${key}`)
-        assert.equal(action.idempotent === true, ['providers.list', 'omnibox.search', 'omnibox.suggest'].includes(key))
+        assert.equal(action.idempotent === true, ['auth.status', 'providers.list', 'omnibox.search', 'omnibox.suggest'].includes(key))
       }
       if (cid === 1) {
         const defGet = items.find((i) => i.actionId === 'core:models.default_get')!

@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { NodeInstallMode } from '@helmx/protocol';
 import { readCurrentRelease, requireReleaseEntry } from '@helmx/env-io';
 import { UsageError, type NodeCliIo } from './cli-context.js';
-import { connectCommand, restartCommand, startCommand, statusCommand, stopCommand } from './commands/lifecycle.js';
+import { connectCommand, prepareCommand, restartCommand, startCommand, statusCommand, stopCommand } from './commands/lifecycle.js';
 import { doctorCommand, serviceCommand, upgradeCommand } from './commands/maintenance.js';
 import type { CommandContext, ParsedCli } from './commands/shared.js';
 import { resolveNodeDataDir } from './daemon/identity.js';
@@ -28,6 +28,7 @@ const USAGE = `helmx-node - cross-platform managed node daemon for helmx
 Usage: helmx-node <command> [options]
 
 Commands:
+  prepare <nodeId> --hub <url>          Prepare a local identity and print only the input for core:nodes.issue
   connect <hubUrl> --token <token>      Bind JOIN token and run in foreground (--once exits after one attempt)
   start [-d|--daemon]                   Start daemon (-d runs detached in background, writing <dataDir>/node.pid)
   stop                                  Stop background daemon gracefully via verified control channel
@@ -59,6 +60,7 @@ const command = (run: CommandHandler, positionals: number, ...flags: string[]) =
   run, positionals, flags: new Set(['data-dir', ...flags]),
 });
 const COMMAND_SPEC: Record<string, ReturnType<typeof command>> = {
+  prepare: command(prepareCommand, 1, 'hub'),
   connect: command(connectCommand, 1, 'token', 'hub', 'once'),
   start: command(startCommand, 0, 'token', 'hub', 'daemon'),
   stop: command(stopCommand, 0),

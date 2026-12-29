@@ -100,6 +100,24 @@ test('issue/load/validate/rotate/remove lifecycle: digest-only persistence, reda
   assert.equal(hRot.live.size, 2)
 })
 
+test('device enrollment persists a digest, serializes retries, and releases redactions only on rotation', async t => {
+  const dir = useTempDir(t, 'helmx-nt-prepare-')
+  const { tokens, live } = harness(dir)
+  const { token } = await tokens.issueToken('box', value => value)
+  let changes = 0
+  const bind = (digest: string) => tokens.bindDigest('box', digest, () => { changes++ })
+  await assert.rejects(() => bind('bad'), isHelmx('validation_error', 400))
+  assert.equal(await bind(sha256(token)), false)
+  assert.ok(live.has(token))
+  const next = sha256('test-device-token')
+  assert.deepEqual(await Promise.all([bind(next), bind(next)]), [true, false])
+  assert.equal(changes, 1)
+  assert.equal(live.size, 0)
+  const restarted = harness(dir)
+  await restarted.tokens.load()
+  assert.equal(restarted.tokens.digestOf('box'), next)
+})
+
 test('persist-before-commit, serialization, multi-instance in-lock merge, and mid-flight corruption', async (t) => {
   // 1. Failed write commits nothing; concurrent issues serialize
   const d1 = useTempDir(t, 'helmx-nt-atomic-')

@@ -27,7 +27,7 @@ import type { CoreOperationCommands } from './index.js'
 export type NodeCommandsDeps = {
   readonly nodes: Pick<
     NodeManager,
-    'envFabric' | 'listNodes' | 'getHubAccess' | 'listNodeDirectories' | 'checkNodeUpgrade' | 'upgradeNode' | 'retryNodeAutoUpgrade' | 'removeNode'
+    'envFabric' | 'listNodes' | 'getHubAccess' | 'bindNodeDigest' | 'listNodeDirectories' | 'checkNodeUpgrade' | 'upgradeNode' | 'retryNodeAutoUpgrade' | 'removeNode'
   >
   readonly nodeForward: Pick<NodeForwardService, 'list' | 'get' | 'stop'>
   readonly conversations: Pick<ConversationService, 'getConversation'>
@@ -163,6 +163,7 @@ export function createNodeCommands(deps: NodeCommandsDeps): CoreOperationCommand
   return {
     'nodes.list': () => nodes.listNodes(),
     'nodes.endpoints': () => nodes.getHubAccess(),
+    'nodes.issue': ({ nodeId, tokenDigest }) => nodes.bindNodeDigest(nodeId, tokenDigest),
     'nodes.dirs': async (input, caller) => {
       const nodeId = input.id
       const path = typeof input.path === 'string' ? input.path : undefined
