@@ -5,7 +5,7 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
 import {
   BodyError, HelmxError, SCHEMA_PRIMITIVES, assertJsonSafe, readBody, s,
-  type HelmxPluginContext, type Infer, type PluginActionContext, type PluginKvHandle, type Schema,
+  type HelmxPluginContext, type Infer, type PluginKvHandle, type Schema,
 } from '@helmx/protocol'
 import { createSerialQueue, errorMessageOf, listAllKvEntries, reportPluginError } from '../shared-helpers.js'
 import {
@@ -301,15 +301,7 @@ function createWebhookStore(ctx: HelmxPluginContext) {
       })
     },
 
-    async createWebhook(input: CreateWebhookInput, context: PluginActionContext): Promise<{ webhook: WebhookMeta }> {
-      if (context.conversationId !== undefined) {
-        throw new HelmxError(
-          'webhook_secret_context_forbidden',
-          'webhook_create carries a plaintext secret; calling from a conversation context (run_action/workflow) is forbidden; configure it via manual HTTP/CLI (helmx webhook create)',
-          403,
-          { pluginId: TRIGGERS_PLUGIN_ID, conversationId: context.conversationId },
-        )
-      }
+    async createWebhook(input: CreateWebhookInput): Promise<{ webhook: WebhookMeta }> {
       const id = assertTriggerId('webhook', input.id)
       const secret = assertWebhookSecret(input.secret)
       const rawDesc = input.description === undefined ? undefined : assertDescription(input.description)
@@ -560,8 +552,7 @@ export function registerWebhook(ctx: HelmxPluginContext, shared: { dispatch: Dis
 
   const action = triggerActions(ctx, 'webhook')
   action('create', WEBHOOK_CREATE_INPUT_SCHEMA, WEBHOOK_RECORD_OUTPUT_SCHEMA, {
-    description: 'Create a webhook inbound endpoint (HMAC-SHA256 verified); defaults to isolated automated sessions with keepLast=10, dedicated, explicit targetConversationId, or standalone workflowPresetId; configure the secret outside a conversation',
-    scope: { conversationIds: [] },
+    description: 'Create an HMAC-SHA256 webhook with a write-only secret. Defaults to isolated sessions with keepLast=10. Also supports dedicated sessions, targetConversationId, or workflowPresetId.',
     handler: store.createWebhook,
   })
   action('update', WEBHOOK_UPDATE_INPUT_SCHEMA, WEBHOOK_RECORD_OUTPUT_SCHEMA, {

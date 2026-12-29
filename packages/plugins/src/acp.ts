@@ -415,7 +415,6 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
         'probe', true, 'Probe an ACP CLI on a node for version, capabilities, and models',
         C.ACP_PROBE_INPUT_SCHEMA, C.ACP_PROBE_OUTPUT_SCHEMA,
         async (input, actionCtx) => {
-          C.assertNoSecretEnvFromConversation(actionCtx.conversationId, input.secretEnv)
           if (input.env) C.assertValidEnvRecord(input.env, 'env')
           if (input.secretEnv) C.assertValidEnvRecord(input.secretEnv, 'secretEnv')
           const rawResult = await pool.probe(input, actionCtx.signal)
@@ -455,9 +454,8 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
       register(
         'save', false, 'Create or update an ACP agent config and model whitelist',
         C.ACP_SAVE_INPUT_SCHEMA, C.ACP_SAVE_OUTPUT_SCHEMA,
-        (input, actionCtx) =>
+        (input) =>
           writeQueue.enqueue(async () => {
-            C.assertNoSecretEnvFromConversation(actionCtx.conversationId, input.secretEnv)
             const id = C.assertValidAgentId(input.id)
             const name = input.name.trim()
             if (!name) throw new HelmxError('validation_error', 'Agent name must not be empty', 400)

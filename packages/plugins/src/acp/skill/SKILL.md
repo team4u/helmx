@@ -24,15 +24,15 @@ Do NOT use legacy `agentType: "acp:<id>"` or look for separate `acp.run` / `acp.
 Inside Agent turns, call `run_action({ actionId, input })` (never shell out to `helmx acp` via `bash`):
 
 - `builtin:acp.list` (`{}`) — list configured ACP agents (secrets omitted, only `secretEnvKeys`), `activeExecutions`, and `warmIdleProcesses`.
-- `builtin:acp.probe` (`{ id?, nodeId?, cwd?, command?, args?, env? }`) — probe an ACP CLI on a target node to discover version, `resumable`, `loadable`, `supportsImages`, `supportsMcpHttp`, and `availableModels`.
-- `builtin:acp.save` (`{ id, name, defaultNodeId?, defaultCwd?, command, args?, selectedModels, ... }`) — create or update an ACP agent configuration and refresh the `acp` model catalog (`409 acp_agent_busy` while active turns are running).
+- `builtin:acp.probe` (`{ id?, nodeId?, cwd?, command?, args?, env?, secretEnv? }`) — probe an ACP CLI on a target node to discover version, `resumable`, `loadable`, `supportsImages`, `supportsMcpHttp`, and `availableModels`.
+- `builtin:acp.save` (`{ id, name, defaultNodeId?, defaultCwd?, command, args?, env?, secretEnv?, selectedModels, ... }`) — create or update an ACP agent configuration and refresh the `acp` model catalog (`409 acp_agent_busy` while active turns are running).
 - `builtin:acp.remove` (`{ id }`) — remove an agent configuration, close warm idle processes, delete secrets, and refresh the `acp` model catalog (`409 acp_agent_busy` if active).
 - `builtin:acp.park` (`{ agentId?, nodeId? }`) — gracefully close warm idle ACP processes without interrupting running executions.
 
 ## Security & Operational Guardrails
 
 - **No stateless single-shot completion**: `acp/*` models declare `executionMode: 'agent_turn'` and `disableAutoCompaction: true`. Stateless `completeText` / compaction calls reject with `409 acp_stateless_completion_unsupported` (and compaction model config rejects with `400 compaction_model_unsupported`), never spawning an ACP CLI process.
-- **No plaintext secrets in conversation context**: `builtin:acp.save` and `builtin:acp.probe` reject non-empty `secretEnv` when called from a conversation (`403 acp_secret_context_forbidden`). Configure secrets via the Web UI (`ACP Agents` screen) or terminal CLI (`helmx acp save`).
+- Use `secretEnv` for sensitive variables and `env` for non-sensitive ones. On `save`, a non-empty string sets the value, `null` deletes it, and an omitted key or empty string keeps it unchanged. On `probe`, string values override stored variables for that probe only. Preserve privacy masks and never echo secret values.
 - **Side-effect non-replay**: if an ACP process faults after `session/prompt` has already been dispatched, the turn settles immediately to `error` without automatic retry so workspace side effects are never blindly replayed.
 - **Honest node & MCP boundaries**: offline or draining remote nodes fail explicitly (`409 node_offline` / `503 node_draining`) and never fall back to `local`; remote nodes without a reported `hubUrl` never fall back to `127.0.0.1` (`mcpStatus: 'hub_url_missing'`).
 - **Interactive questions**: ACP `elicitation` and `interaction_*` questions always prompt the user via `AskDoc`, even when `approvalMode` is `'auto'`.

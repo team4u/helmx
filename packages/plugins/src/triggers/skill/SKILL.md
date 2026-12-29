@@ -6,7 +6,7 @@ managedByPlugin: builtin:triggers
 
 # Triggers (Cron & Webhook)
 
-Use `builtin:triggers` to schedule recurring prompts or directly run saved workflow presets (`cron_*`), or inspect/update/delete inbound HMAC-signed webhooks (`webhook_*`). Inside Agent turns, always call actions via `run_action({ actionId, input })` (or `run_action({ actionId, describe: true })` to inspect full schemas) — do not shell out to `helmx` via `bash`. Equivalent `helmx cron` / `helmx webhook` CLI commands are strictly for human terminals or external scripts (except `webhook_create`, which is intentionally CLI / HTTP / UI-only).
+Use `builtin:triggers` to schedule recurring prompts or directly run saved workflow presets (`cron_*`), or create and manage inbound HMAC-signed webhooks (`webhook_*`). Inside Agent turns, always call actions via `run_action({ actionId, input })` (or `run_action({ actionId, describe: true })` to inspect full schemas) — do not shell out to `helmx` via `bash`. Equivalent `helmx cron` / `helmx webhook` CLI commands are strictly for human terminals or external scripts.
 
 ## Direct workflow targets
 
@@ -50,11 +50,11 @@ Inside Agent turns, always call these actions via `run_action({ actionId, input 
 - `targetConversationId` is mutually exclusive with `mode`, `profileId`, and `keepLast`; `keepLast` is only valid in `isolated` mode.
 - Make `text` self-contained (explicit task, paths, and conditions) because isolated runs start with a clean context.
 
-## Webhook actions (`run_action`; `webhook_create` is CLI / HTTP / UI-only)
+## Webhook actions (`run_action`)
 
-Inside Agent turns, call `webhook_list`, `webhook_update`, and `webhook_delete` via `run_action({ actionId, input })` — do not shell out to `helmx webhook` via `bash`:
-
+- `builtin:triggers.webhook_create` (`{ id, secret, description?, workflowPresetId?, notify?, passPayload?, mode?, profileId?, keepLast?, targetConversationId?, replyToConversationId? }`) — create an endpoint with a write-only HMAC secret. Preserve privacy masks and never echo the secret. (CLI for terminals/scripts: `helmx webhook create`)
 - `builtin:triggers.webhook_list` (`{}`) — list configured webhook endpoints (metadata only, no secrets). (CLI for terminals/scripts: `helmx webhook list --json`)
 - `builtin:triggers.webhook_update` (`{ id, expectedRev?, description?, workflowPresetId?, notify?, passPayload?, mode?, profileId?, keepLast?, targetConversationId?, replyToConversationId? }`) — update webhook metadata or delivery target without touching its stored secret (at least one field besides `id` required; `description: ""` clears description; `secret` cannot be passed; safe to call via `run_action`). (CLI for terminals/scripts: `helmx webhook update`)
 - `builtin:triggers.webhook_delete` (`{ id }`) — delete a webhook endpoint and its stored secret. (CLI for terminals/scripts: `helmx webhook delete`)
-- **Creating webhooks (`builtin:triggers.webhook_create`) is CLI / HTTP / UI-only**: its scope excludes all conversation contexts (`403`) so HMAC secrets never enter model conversation history. Ask the user to run `helmx webhook create` in their own terminal (or use the Web UI / HTTP API; supports `--mode isolated|dedicated`, `--profile-id`, `--keep-last`, or `--target-conversation-id`), then share the inbound endpoint URL and required signing headers: `x-helmx-signature: sha256=<hex>`, `x-helmx-timestamp: <unix-seconds>` (within ±300s), and `x-helmx-delivery-id: <1..128-id>` (`[A-Za-z0-9._:-]`), computing HMAC-SHA256 over `${timestamp}.${deliveryId}.${rawBody}` (exact raw request body bytes).
+
+After creation, share the endpoint path `POST /api/plugins/builtin%3Atriggers/routes/webhook/<id>` and signing instructions. The sender computes HMAC-SHA256 over `${timestamp}.${deliveryId}.${rawBody}` using the exact raw body bytes. Include `x-helmx-signature: sha256=<hex>`, `x-helmx-timestamp: <unix-seconds>` (within ±300s), and `x-helmx-delivery-id: <1..128-id>` (`[A-Za-z0-9._:-]`).

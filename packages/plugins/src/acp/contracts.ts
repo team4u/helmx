@@ -111,7 +111,7 @@ export const ACP_PROBE_INPUT_SCHEMA = s.object({
   command: s.optional(s.string({ minLength: 1, description: 'CLI executable name or path' })),
   args: s.optional(s.array(s.string(), { description: 'CLI arguments' })),
   env: s.optional(s.record(s.string(), { description: 'Non-sensitive environment variables' })),
-  secretEnv: s.optional(s.record(s.string(), { description: 'Sensitive environment variables for probing (forbidden from conversation context)' })),
+  secretEnv: s.optional(s.record(s.string(), { description: 'Sensitive environment overrides for this probe only. Stored values are unchanged.' })),
 })
 
 export const ACP_PROBE_OUTPUT_SCHEMA = s.object({
@@ -135,7 +135,7 @@ export const ACP_SAVE_INPUT_SCHEMA = s.object({
   command: s.string({ minLength: 1, description: 'Executable name or absolute path' }),
   args: s.optional(s.array(s.string(), { description: 'CLI arguments (defaults to empty array when omitted)' })),
   env: s.optional(s.record(s.string(), { description: 'Non-sensitive environment variables' })),
-  secretEnv: s.optional(s.record(s.nullable(s.string()), { description: 'Write-only sensitive env map (string sets/updates, null deletes; forbidden from conversation context)' })),
+  secretEnv: s.optional(s.record(s.nullable(s.string()), { description: 'Write-only sensitive environment variables. A non-empty string sets a value, null deletes it, and an empty string leaves it unchanged.' })),
   approvalMode: s.optional(s.enum(ACP_APPROVAL_MODES, { description: 'Tool approval mode (auto | ask, default auto)' })),
   idleTimeoutSec: s.optional(s.integer({ minimum: ACP_MIN_IDLE_TIMEOUT_SEC, maximum: ACP_MAX_IDLE_TIMEOUT_SEC, description: 'Warm idle process timeout in seconds (30..7200, default 600)' })),
   maxConcurrentSessions: s.optional(s.integer({ minimum: ACP_MIN_MAX_CONCURRENT_SESSIONS, maximum: ACP_MAX_MAX_CONCURRENT_SESSIONS, description: 'Max concurrent live sessions per agent (1..16, default 4)' })),
@@ -251,20 +251,6 @@ export function assertValidEnvRecord(record: Record<string, string> | undefined,
     out[k] = v
   }
   return out
-}
-
-export function assertNoSecretEnvFromConversation(conversationId: number | undefined, secretEnv: Record<string, string | null> | undefined): void {
-  if (conversationId === undefined || secretEnv === undefined) return
-  for (const [key, value] of Object.entries(secretEnv)) {
-    if (typeof value === 'string' && value.length > 0) {
-      throw new HelmxError(
-        'acp_secret_context_forbidden',
-        `Refusing to accept plaintext secretEnv ('${key}') from conversation context; configure secret variables via the Web UI or terminal CLI (helmx acp save) instead`,
-        403,
-        { key, conversationId },
-      )
-    }
-  }
 }
 
 export const effortOrderIndex = (effort: string): number => (ACP_EFFORT_ORDER as readonly string[]).indexOf(effort.trim().toLowerCase())

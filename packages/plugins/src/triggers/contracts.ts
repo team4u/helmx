@@ -44,7 +44,7 @@ export const TRIGGER_DELETE_OUTPUT = s.object({ deleted: s.boolean() })
 export function triggerActions(ctx: HelmxPluginContext, kind: TriggerKind) {
   return function register<I, O>(
     command: string, inputSchema: Schema<I>, outputSchema: Schema<O>,
-    spec: Pick<PluginActionSpec<NoInfer<I>, NoInfer<O>>, 'description' | 'scope' | 'idempotent' | 'handler'>,
+    spec: Pick<PluginActionSpec<NoInfer<I>, NoInfer<O>>, 'description' | 'idempotent' | 'handler'>,
   ): void {
     ctx.action<I, O>({
       id: `${kind}_${command}`,
