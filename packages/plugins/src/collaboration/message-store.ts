@@ -87,11 +87,11 @@ export function createMessageStore(ctx: HelmxPluginContext, changed: () => void)
   const activeDelivery = (row: Envelope) => row.delivery === 'pending' || row.delivery === 'queued' || row.delivery === 'delivered'
   const answer = (row: Envelope) => replies(row).findLast(r => activeDelivery(r) &&
     r.targetConversationId === row.replyConversationId && r.replyVersion === row.handoffVersion)
+  // A queued correction can still be withdrawn. Release the prior wait only after placement.
+  const superseded = (row: Envelope, placedOnly = false) => incoming(row.targetConversationId).some(r => r.intent === 'append' && r.requireReply &&
+    r.rootMessageId === row.rootMessageId && r.createdAt > row.createdAt && (placedOnly ? r.delivery === 'delivered' : activeDelivery(r)))
   const waiting = (row: Envelope) => row.requireReply && !row.stoppedWaiting && activeDelivery(row) && answer(row)?.delivery !== 'delivered' &&
-    !!row.replyConversationId && !!getConversationOrUndefined(ctx.host, row.replyConversationId)
-  // Exact receipt queries keep their own history. Only the newest requirement governs a public conclusion.
-  const superseded = (row: Envelope) => incoming(row.targetConversationId).some(r => r.intent === 'append' && r.requireReply &&
-    r.rootMessageId === row.rootMessageId && r.createdAt > row.createdAt && activeDelivery(r))
+    !!row.replyConversationId && !!getConversationOrUndefined(ctx.host, row.replyConversationId) && !superseded(row, true)
   function resolve(id: string) {
     const row = records.get(id)
     if (!row) throw new HelmxError('not_found', 'Message not found', 404)
