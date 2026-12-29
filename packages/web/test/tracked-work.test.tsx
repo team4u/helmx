@@ -215,7 +215,9 @@ test('archiving the execution keeps work visible without an actionable request o
 })
 
 test('a multi-input turn stays in the same status group in overview, sidebar, related and project without borrowing its activity for a work item', async () => {
-  const { buildOverviewCards, buildSidebarGroupedWorkingSet, groupOverviewCards } = await import('../src/overview/overview-model.js')
+  const { archiveQueryFixture } = await import('./helpers/overview-harness.js')
+  const { buildSidebarGroupedWorkingSet, cardFromTree } = await import('../src/overview/overview-model.js')
+  const { selectAttentionTrees } = await import('../src/shell/use-attention-indicator.js')
   const store = setup([{ ...quote, phase: 'active', ask: undefined, ownerScope: scope, scope, submissionId: 303423 }], true)
   const update = (status: 'working' | 'idle', runSubmissionId?: number, quiet = false) => store.updateLive(s => ({ ...s,
     conversations: [makeConversation(1, { profileId: 'coder' }), makeConversation(2, { profileId: 'coder', status, doing: 'Live build', runSubmissionId, quiet: quiet || undefined })],
@@ -225,14 +227,14 @@ test('a multi-input turn stays in the same status group in overview, sidebar, re
   await withStoreRoot(store, hostFor(1), async ({ host }) => {
     await actClick(changes(host))
     const check = (expected: string, matched = false) => {
-      const { live, profilesSlice, conversationBackground } = store.getState()
+      const { page } = archiveQueryFixture(store, { q: '#2' })
+      assert.equal(page?.groupKey, expected)
+      const state = store.getState()
       const t = store.ttInternal
-      const cards = buildOverviewCards({ conversations: live.conversations, background: conversationBackground.snapshot.byConversation,
-        profiles: profilesSlice.profiles, plugins: live.plugins, t })
+      const tree = selectAttentionTrees(state).find(tree => tree.root.id === 2)!
+      const cards = [cardFromTree(tree, state.conversationBackground.snapshot.byConversation, page!.rows[0]!.profileLabel, t)]
       const tracking = new Map([[2, 'open' as const]])
-      const key = (groups: { key: string; cards: typeof cards }[]) => groups.find(group => group.cards.some(c => c.root.id === 2))?.key
-      assert.equal(key(groupOverviewCards(cards, 'status', t, { tracking })), expected)
-      assert.equal(key(buildSidebarGroupedWorkingSet({ cards, t, tracking }).groups), expected)
+      assert.equal(buildSidebarGroupedWorkingSet({ cards, t, tracking }).groups[0]?.key, expected)
       const card = mustQuery(dialog(), '[data-conversation-id="2"]')
       assert.equal(card.closest('section')?.dataset.section, expected)
       assert.equal(!!card.querySelector('.conv-activity-line'), expected === 'bucket:running')

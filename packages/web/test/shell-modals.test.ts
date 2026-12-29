@@ -18,7 +18,7 @@ import {
   isConversationArchivable, isConversationBulkDeletable, isConversationBulkSelectable,
   isConversationDeletable, partitionSidebarUi, resolveSidebarTargetPresence,
 } from '../src/shell/sidebar-model.js'
-import { buildArchivedOverviewCards, overviewDescendantRows } from '../src/overview/overview-model.js'
+import { archiveQueryResponse } from './helpers/overview-harness.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 import { actKey, makeRect, withMountedRoot } from './helpers/dom-harness.js'
 import { makeTestStore as makeHostTestStore } from './helpers/fixtures.js'
@@ -193,9 +193,8 @@ test('归档 tags、批量勾选/删除口径、已归档总览卡片与全选�
     conv({ id: 4, profileId: 'assistant', tags: [ARCHIVED_TAG], ownedBy: 'helmx' }),
     conv({ id: 6, profileId: 'assistant' }),
   ]
-  const cards = buildArchivedOverviewCards({ conversations: archived, background: new Map(), profiles: [{ id: 'assistant', name: '个人助理' }], plugins: [] })
-  assert.deepEqual(cards.map((i) => i.root.id), [2, 1])
-  assert.ok(cards[0]?.profileLabel === '个人助理' && cards[1] !== undefined && overviewDescendantRows(cards[1]).all.length === 1)
+  const { page } = archiveQueryResponse({ bucket: 'archived' }, { conversations: archived })
+  assert.deepEqual(page?.rows.map(row => [row.root.id, row.profileLabel, row.descendantCount]), [[2, '个人助理', 0], [1, '个人助理', 1]])
   assert.equal(buildAgentStandings({ locale: 'en', profiles: [{ id: 'assistant', name: '个人助理' }], conversations: archived, plugins: [] })[0]?.conversations.some((i) => i.id === 1), false)
 
   const allDeletableIds = buildAgentStandings({

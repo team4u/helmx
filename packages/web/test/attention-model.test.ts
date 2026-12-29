@@ -18,7 +18,7 @@ import { resolveBackgroundTabsStatusLight } from '../src/shell/workspace-tabs-mo
 import type { SidebarViewItem } from '../src/shell/sidebar-model.js'
 import type { ConversationBackgroundIndex } from '../src/shell/conversation-status-model.js'
 import {
-  aggregateAttentionTrees, buildAttentionModel, buildScreenEntriesAttention,
+  collectAttentionTrees, summarizeAttentionTrees, buildScreenEntriesAttention,
   collectMobileNavAttentionDocs, collectViewedConversationIds, composeAttentionSummary, composeHonestTreeSummary,
   mergeConversationAndScreenAttention,
   type GlobalAttentionIndicator, type MobileNavAttentionIndicator,
@@ -26,7 +26,8 @@ import {
 import { ScreenSidebarSlotProvider } from '../src/shell/ScreenSidebarSlotProvider.js'
 import { useScreenSidebarSlot } from '../src/shell/screen-sidebar-slot-context.js'
 import { useMobileNavAttention } from '../src/shell/use-attention-indicator.js'
-import { buildOverviewCards, overviewBucketCounts, projectViewedOverviewCards } from '../src/overview/overview-model.js'
+import { cardFromTree, projectViewedOverviewCards } from '../src/overview/overview-model.js'
+import { archiveQueryResponse } from './helpers/overview-harness.js'
 import { selectRecentConversationsForPalette } from '../src/shell/shortcuts-model.js'
 import { actClick, flushMacrotask, mockMatchMedia, mustQuery, withMountedRoot, type MountedDomRoot } from './helpers/dom-harness.js'
 import { jsonOk, withFetchJson, withFetchStub } from './helpers/fetch-stub.js'
@@ -45,9 +46,9 @@ const conv = (id: number, status: ConversationSummary['status'] = 'idle', partia
   shellConversation({ id, status, ...partial })
 
 const aggregate = (conversations: ConversationSummary[], background: ConversationBackgroundIndex = new Map(), overrides: { profiles?: Array<{ id: string; name?: string; managedByPlugin?: string }>; plugins?: Array<{ id: string; enabled: boolean }> } = {}) =>
-  aggregateAttentionTrees({ conversations, background, profiles: overrides.profiles ?? [], plugins: overrides.plugins ?? [] })
+  collectAttentionTrees({ conversations, background, profiles: overrides.profiles ?? [], plugins: overrides.plugins ?? [] })
 const indicator = (conversations: ConversationSummary[], viewed: ReadonlySet<number> = new Set(), background: ConversationBackgroundIndex = new Map()): GlobalAttentionIndicator =>
-  buildAttentionModel({ conversations, background, profiles: [], plugins: [], viewedConversationIds: viewed })
+  summarizeAttentionTrees(aggregate(conversations, background), background, viewed)
 const tuple = (i: GlobalAttentionIndicator) => [i.needsAttentionCount, i.runningCount, i.unreadDoneCount, i.totalCount, i.tone]
 const sidebarStore = (overrides: TestStoreOverrides = {}) => makeTestStore({ profiles: BASE_PROFILES, ...overrides })
 const renderSidebar = (store: HelmxExternalStore) => renderToString(e(HelmxExternalStoreContext.Provider, { value: store }, e(Sidebar)))
@@ -114,20 +115,19 @@ const quickBtnHtml = (html: string) => html.match(/<button[^>]*class="rail-btn r
 test('viewing a completed conversation only changes that overview card, and model calls read fresh background activity', () => {
   const conversations = [conv(1, 'done', { unread: true }), conv(2, 'idle'), conv(3, 'working')]
   const background = new Map<number, { active: boolean; summary: string }>()
-  const input = { conversations, background, profiles: [], plugins: [], t: enT }
-  const cards = buildOverviewCards(input)
+  const cards = aggregate(conversations, background).map(tree => cardFromTree(tree, background, 'Assistant', enT))
   assert.equal(projectViewedOverviewCards(cards, new Set([2])), cards)
   const viewed = projectViewedOverviewCards(cards, new Set([1]))
   assert.deepEqual(viewed.map(({ root, bucket }) => [root.id, bucket]), [[3, 'running'], [2, 'quiet'], [1, 'quiet']])
   assert.equal(viewed[0], cards.find(({ root }) => root.id === 3))
   assert.equal(cards.find(({ root }) => root.id === 1)?.bucket, 'unread_done')
 
-  assert.equal(buildAttentionModel(input).runningCount, 1)
+  assert.equal(indicator(conversations, new Set(), background).runningCount, 1)
   background.set(2, { active: true, summary: 'Active' })
-  assert.equal(buildAttentionModel(input).runningCount, 2)
+  assert.equal(indicator(conversations, new Set(), background).runningCount, 2)
 })
 
-test('aggregateAttentionTrees: rollup, boundaries, honest summaries, recency ties, helmx silence, and viewed collection', () => {
+test('collectAttentionTrees: rollup, boundaries, honest summaries, recency ties, helmx silence, and viewed collection', () => {
   const trees = aggregate([
     conv(1, 'done', { unread: true, createdAt: 9000, updatedAt: 9000 }), conv(11, 'blocked', { parentConversationId: 1, updatedAt: 9100 }),
     conv(12, 'idle', { parentConversationId: 11 }), conv(2, 'idle', { createdAt: 8000 }), conv(21, 'idle', { parentConversationId: 2, pendingAskCount: 1 }),
@@ -142,7 +142,7 @@ test('aggregateAttentionTrees: rollup, boundaries, honest summaries, recency tie
   assert.equal(aggregate([conv(4, 'working', { tags: ['task'] })]).length, 1)
 
   const sum = (c: ConversationSummary, extra: { backgroundActive?: boolean; backgroundSummary?: string; activeDescendantCount?: number } = {}) =>
-    composeHonestTreeSummary({ representative: c, backgroundActive: extra.backgroundActive ?? false, backgroundSummary: extra.backgroundSummary ?? '', activeDescendantCount: extra.activeDescendantCount ?? 0, t: enT })
+    composeHonestTreeSummary({ root: c, representative: c, backgroundActive: extra.backgroundActive ?? false, backgroundSummary: extra.backgroundSummary ?? '', activeDescendantCount: extra.activeDescendantCount ?? 0, t: enT })
   assert.equal(sum(conv(1, 'error', { lastError: 'model_error: boom' })), 'model_error: boom')
   assert.equal(sum(conv(2, 'working', { doing: 'thinking...' })), '')
   assert.equal(sum(conv(5, 'done', { unread: true })), '')
@@ -174,7 +174,7 @@ test('aggregateAttentionTrees: rollup, boundaries, honest summaries, recency tie
   assert.deepEqual(tuple(indicator(helmxConvs)), [2, 0, 0, 2, 'failed'])
 })
 
-test('buildAttentionModel, composeAttentionSummary, palette sorting, background tone, and STATUS_LIGHT_PRIORITY', () => {
+test('summarizeAttentionTrees, composeAttentionSummary, palette sorting, background tone, and STATUS_LIGHT_PRIORITY', () => {
   const twoRunning = [conv(555, 'working', { createdAt: 9500, updatedAt: 9500 }), conv(332, 'idle', { createdAt: 9000, updatedAt: 9000 }), conv(502, 'working', { parentConversationId: 332, createdAt: 9100, updatedAt: 9100 })]
   for (const [ids, expected] of [
     [[], [0, 2, 0, 2, 'working']], [[555], [0, 1, 0, 1, 'working']], [[332], [0, 2, 0, 2, 'working']],
@@ -182,7 +182,7 @@ test('buildAttentionModel, composeAttentionSummary, palette sorting, background 
   ] as Array<[number[], ReturnType<typeof tuple>]>) {
     const viewed = new Set(ids)
     assert.deepEqual(tuple(indicator(twoRunning, viewed)), expected)
-    assert.equal(overviewBucketCounts(buildOverviewCards({ conversations: twoRunning, background: new Map(), profiles: [], plugins: [], viewedConversationIds: viewed, t: enT })).running, 2)
+    assert.equal(archiveQueryResponse({ viewedConversationIds: ids }, { conversations: twoRunning }).counts.running, 2)
   }
 
   assert.deepEqual(tuple(indicator([conv(1, 'idle', { createdAt: 9000 }), conv(11, 'blocked', { parentConversationId: 1, createdAt: 9100 })], new Set([1]))), [1, 0, 0, 1, 'blocked'])
@@ -190,7 +190,7 @@ test('buildAttentionModel, composeAttentionSummary, palette sorting, background 
   assert.deepEqual(tuple(indicator(mixed)), [2, 1, 1, 4, 'failed'])
   assert.deepEqual(tuple(indicator(mixed, new Set([1, 2, 3, 41]))), [0, 0, 1, 1, 'done'])
   assert.deepEqual(tuple(indicator(mixed, new Set([4]))), [2, 1, 0, 3, 'failed'])
-  const afterRead = overviewBucketCounts(buildOverviewCards({ conversations: mixed, background: new Map(), profiles: [], plugins: [], viewedConversationIds: new Set([4]), t: enT }))
+  const afterRead = archiveQueryResponse({ viewedConversationIds: [4] }, { conversations: mixed }).counts
   assert.deepEqual([afterRead.needs_attention, afterRead.running, afterRead.unread_done], [2, 1, 0])
 
   assert.equal(indicator([conv(10, 'blocked'), conv(11, 'working')]).tone, 'blocked')

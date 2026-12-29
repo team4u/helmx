@@ -1,19 +1,16 @@
-/**
- * 会话树条目共享展示模型纯函数测试（pure 池，零 happy-dom / React 依赖）。
- */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ConversationSummary } from '@helmx/protocol'
 import { createWebTranslator } from '../src/i18n/catalog.js'
-import { buildAttentionModel } from '../src/shell/attention-model.js'
+import { collectAttentionTrees, summarizeAttentionTrees } from '../src/shell/attention-model.js'
+import { archiveQueryResponse, conv } from './helpers/overview-harness.js'
 import {
   batchModeToggleLabel,
   batchToggleLabel,
   buildConversationDescendantModel,
   buildConversationTreeItemModel,
-  buildOverviewCards,
+  cardFromTree,
   overviewDescendantRows,
-  overviewSearch,
   conversationItemTitle,
   conversationRemoteNodeId,
   type OverviewCard,
@@ -24,13 +21,11 @@ const enT = createWebTranslator('en')
 const zhT = createWebTranslator('zh-CN')
 const NONE: ReadonlySet<number> = new Set()
 
-const conv = (partial: Partial<ConversationSummary> & { id: number }): ConversationSummary => ({
-  title: `会话 ${partial.id}`, profileId: 'assistant', tags: [], cwd: '/tmp', model: 'zhipu/glm-4.6', thinkingLevel: '',
-  status: 'idle', stateChangeSeq: 1, completionSeq: 1, unread: false, pinned: false, pendingAskCount: 0,
-  createdAt: partial.id * 1000, updatedAt: partial.id * 1000, ...partial,
-})
-const buildCard = (conversations: ConversationSummary[], rootId: number): OverviewCard =>
-  buildOverviewCards({ conversations, background: new Map(), profiles: [], plugins: [], t: enT }).find((c) => c.root.id === rootId)!
+function buildCard(conversations: ConversationSummary[], rootId: number): OverviewCard {
+  const background = new Map()
+  const tree = collectAttentionTrees({ conversations, background, profiles: [], plugins: [] }).find(c => c.root.id === rootId)!
+  return cardFromTree(tree, background, tree.root.profileId, enT)
+}
 const descOf = (card: OverviewCard, id: number): OverviewDescendant => overviewDescendantRows(card).all.find(d => d.conv.id === id)!
 
 test('title fallback, remote node tag & batch ARIA labels', () => {
@@ -97,22 +92,24 @@ test('buildConversationDescendantModel: fallback, stopwatch anchors, subtree agg
 
 test('a quiet wake does not advertise its progress or hide real background activity and requests', () => {
   const wake = conv({ id: 1, status: 'working', quiet: true, doing: 'Private wake', runStartedAt: 42 })
-  const input = { conversations: [wake], plugins: [], profiles: [], t: enT, background: new Map() }
-  const card = buildOverviewCards(input)[0]!
-  assert.equal(overviewSearch({ query: 'Private wake' }).matchesRoot(card), false)
+  const tone = (conversation: ConversationSummary, background = new Map()) => summarizeAttentionTrees(
+    collectAttentionTrees({ conversations: [conversation], plugins: [], profiles: [], background }), background,
+  ).tone
+  const card = buildCard([wake], 1)
+  assert.equal(archiveQueryResponse({ q: 'Private wake' }, { conversations: [wake] }).counts.all, 0)
   assert.equal(card.bucket, 'quiet')
   assert.equal(buildConversationTreeItemModel(card, NONE, enT).status.hasLight, false)
-  assert.equal(buildAttentionModel(input).tone, null)
-  const background = new Map([[1, { active: true, summary: 'Upload' }]])
-  assert.equal(buildAttentionModel({ ...input, background }).tone, 'background')
-  const waiting = { ...wake, pendingAskCount: 1 }
-  assert.equal(buildAttentionModel({ ...input, conversations: [waiting] }).tone, 'blocked')
-  assert.equal(buildAttentionModel({ ...input, conversations: [{ ...wake, status: 'done', unread: true }] }).tone, 'done')
+  assert.equal(tone(wake), null)
+  assert.equal(tone(wake, new Map([[1, { active: true, summary: 'Upload' }]])), 'background')
+  assert.equal(tone({ ...wake, pendingAskCount: 1 }), 'blocked')
+  assert.equal(tone({ ...wake, status: 'done', unread: true }), 'done')
 })
 
 test('a matching root does not acquire a child blocker light when search hides the child', () => {
-  const card = buildCard([conv({ id: 1, title: 'Primary' }), conv({ id: 2, parentConversationId: 1, status: 'blocked' })], 1)
-  const hits: OverviewCard[] = []
-  overviewSearch({ query: 'Primary' }).appendMatches(hits, card)
-  assert.equal(buildConversationTreeItemModel(hits[0]!, NONE, enT).status.hasLight, false)
+  const conversations = [conv({ id: 1, title: 'Primary' }), conv({ id: 2, parentConversationId: 1, status: 'blocked' })]
+  const match = (rootsOnly: boolean) => archiveQueryResponse({ q: 'Primary', rootsOnly }, { conversations }).page!.rows[0]!
+  const overview = match(false), sidebar = match(true)
+  assert.deepEqual([overview.representative.id, overview.hasWaiting, overview.waitingConversationId], [1, false, undefined])
+  assert.deepEqual([sidebar.representative.id, sidebar.hasWaiting, sidebar.waitingConversationId], [2, true, 2])
+  assert.equal(buildConversationTreeItemModel(buildCard(conversations, 1), NONE, enT).status.hasLight, false)
 })

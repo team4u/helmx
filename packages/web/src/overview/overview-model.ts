@@ -1,18 +1,19 @@
-import { CONVERSATION_TREE_MAX_QUERY_LENGTH, type ConversationSummary, type ConversationTracking, type ConversationTreeRow } from '@helmx/protocol/browser'
+import {
+  CONVERSATION_TREE_BUCKETS, CONVERSATION_TREE_MAX_QUERY_LENGTH, type ConversationSummary, type ConversationTracking,
+  type ConversationTreeBucket, type ConversationTreeQueryResult, type ConversationTreeRow,
+} from '@helmx/protocol/browser'
 import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
-import { collectAttentionTrees, composeHonestTreeSummary, projectAttentionTree, type CardScope, resolveViewedAttentionBucket, type AttentionBucket, type AttentionTreeAggregate } from '../shell/attention-model.js'
-import { conversationSubtreeIds, isVisibleRun, type ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
-import { compareSummaries, conversationIndex } from '../lib/conversation-index.js'
-import { groupVisibleTrees, type AttentionTreeInput } from '../shell/attention-tree-index.js'
-import { conversationGroupMatchesQuery, conversationScopeKey, isConversationGroupKey, type ConversationDirectory, type ConversationGroupKey, type ConversationScope } from './conversation-groups.js'
-import { overviewProjectKey, overviewProjectLabel } from './project-path-model.js'
+import { composeHonestTreeSummary, resolveViewedAttentionBucket, type AttentionBucket, type AttentionTreeAggregate } from '../shell/attention-model.js'
+import { byRecency, conversationSubtreeIds, isVisibleRun, isWaitingForUser, type ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
+import { isConversationGroupKey, type ConversationDirectory, type ConversationGroupKey, type ConversationScope } from './conversation-groups.js'
+import { overviewProjectLabel } from './project-path-model.js'
 
-export { overviewProjectKey, overviewProjectLabel } from './project-path-model.js'
+export { byRecency, overviewProjectLabel }
 export * from './overview-timing.js'
 export * from './conversation-item-model.js'
 export * from './overview-actions-model.js'
 
-export type OverviewCardBucket = AttentionBucket | 'quiet' | 'archived'
+export type OverviewCardBucket = ConversationTreeBucket
 export type OverviewBucketFilter = 'all' | AttentionBucket | 'archived'
 export type OverviewSourceFilter = 'human' | 'automated' | 'all'
 export type OverviewGroupBy = ConversationGroupKey | 'status' | 'profile' | 'node' | 'project' | 'date'
@@ -29,15 +30,15 @@ export function conversationGroupOptions(directories: readonly ConversationDirec
   return options
 }
 
-export interface OverviewCardGroup {
+type QueryGroup = Pick<ConversationTreeQueryResult['groups'][number], 'key' | 'kind' | 'label'>
+interface OverviewCardGroup {
   key: string
-  kind: 'source' | 'bucket' | 'profile' | 'node' | 'project' | 'linked' | 'date'
+  kind: Exclude<QueryGroup['kind'], 'flat'>
   bucket?: OverviewCardBucket
   trackingGroup?: ConversationTracking
   nodeId?: string
   projectKey?: string
   label: string
-  cards: OverviewCard[]
 }
 
 export interface OverviewDescendant {
@@ -87,16 +88,6 @@ interface OverviewCardTree {
   backgroundIds?: ReadonlySet<number>
 }
 
-export interface OverviewCardFilter {
-  bucket: OverviewBucketFilter
-  profileId: string
-  nodeId: string
-  project?: string
-  source?: OverviewSourceFilter
-  query?: string
-  directories?: readonly ConversationDirectory[]
-}
-
 export interface OverviewFilterState {
   bucket: OverviewBucketFilter
   profileId: string
@@ -128,7 +119,7 @@ export type OverviewFilterParamKey = (typeof OVERVIEW_FILTER_PARAM_KEYS)[number]
 
 const STATUS_GROUPS = ['needs_attention', 'unread_done', 'running', 'following', 'quiet', 'resolved', 'archived'] as const
 type StatusGroup = (typeof STATUS_GROUPS)[number]
-const CARD_BUCKET_ORDER: Record<OverviewCardBucket, number> = { needs_attention: 0, unread_done: 1, running: 2, quiet: 3, archived: 4 }
+const compareBuckets = (a: OverviewCard, b: OverviewCard) => CONVERSATION_TREE_BUCKETS.indexOf(a.bucket) - CONVERSATION_TREE_BUCKETS.indexOf(b.bucket)
 const BUCKET_LABEL_KEYS: Record<StatusGroup, WebMessageKey> = {
   following: 'shell.sidebar.following',
   resolved: 'shell.sidebar.resolved',
@@ -146,76 +137,22 @@ const VALID_PARAM_SETS = {
 const isOverviewGrouping = (value: string): value is OverviewGroupBy =>
   value === 'date' || value === 'profile' || value === 'node' || value === 'project' || isConversationGroupKey(value)
 type DateBucket = 'today' | 'yesterday' | 'earlier'
-const DATE_BUCKET_ORDER: readonly DateBucket[] = ['today', 'yesterday', 'earlier']
 const DATE_BUCKET_LABEL_KEYS: Record<DateBucket, WebMessageKey> = {
   today: 'shell.overview.dateToday',
   yesterday: 'shell.overview.dateYesterday',
   earlier: 'shell.overview.dateEarlier',
 }
 
-export function resolveDateBucket(timestampMs: number, nowMs = Date.now()): DateBucket {
-  if (!Number.isFinite(timestampMs) || timestampMs <= 0) return 'earlier'
-  const now = new Date(nowMs)
-  if (timestampMs >= new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()) return 'today'
-  if (timestampMs >= new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime()) return 'yesterday'
-  return 'earlier'
-}
-
 export const isRunningOverviewDescendant = ({ conv, backgroundActive }: OverviewDescendant): boolean =>
   isVisibleRun(conv) || backgroundActive
 
-export const isOverviewDescendantActive = (descendant: OverviewDescendant): boolean => {
-  const { conv } = descendant
-  return isRunningOverviewDescendant(descendant) || conv.status === 'blocked' || conv.status === 'error' || conv.pendingAskCount > 0
+function descendantActive(row: OverviewDescendant) {
+  return isRunningOverviewDescendant(row) || isWaitingForUser(row.conv) || row.conv.status === 'error'
 }
 
-export const overviewNodeKey = (conv: Pick<ConversationSummary, 'nodeId'>): string => conv.nodeId || 'local'
-
-function sortOverviewDescendants(
-  members: ReadonlyArray<ConversationSummary>,
-  rootId: number,
-  backgroundIds?: ReadonlySet<number>,
-): OverviewDescendant[] {
-  const byParent = new Map<number, ConversationSummary[]>()
-  for (const m of members) {
-    if (m.parentConversationId === undefined) continue
-    const list = byParent.get(m.parentConversationId)
-    if (list) list.push(m)
-    else byParent.set(m.parentConversationId, [m])
-  }
-  const makeEntry = (conv: ConversationSummary): OverviewDescendant => ({ conv, backgroundActive: backgroundIds?.has(conv.id) === true })
-  const directChildren = byParent.get(rootId) ?? []
-  const directEntries = directChildren.map((member) => {
-    const subtree = new Set<number>()
-    const queue = [member]
-    let subtreeActiveCount = 0
-    let subtreeErrorCount = 0
-    let subtreeWaitingCount = 0
-    for (let i = 0; i < queue.length; i++) {
-      const c = queue[i]!
-      const id = c.id
-      if (subtree.has(id)) continue
-      subtree.add(id)
-      if (c.status === 'error') subtreeErrorCount += 1
-      if (c.status === 'blocked' || c.pendingAskCount > 0) subtreeWaitingCount += 1
-      if (isVisibleRun(c) || c.status === 'blocked' || backgroundIds?.has(c.id)) subtreeActiveCount += 1
-      for (const child of byParent.get(id) ?? []) queue.push(child)
-    }
-    return {
-      ...makeEntry(member),
-      direct: true,
-      subtreeActiveCount,
-      subtreeErrorCount,
-      subtreeWaitingCount,
-      subtreeDescendantCount: Math.max(0, subtree.size - 1),
-    }
-  })
-  const deeper = members.filter((m) => m.id !== rootId && m.parentConversationId !== rootId).map(makeEntry)
-  return [...directEntries, ...deeper].sort(compareDescendants)
-}
-
-function compareDescendants(a: OverviewDescendant, b: OverviewDescendant) {
-  return Number(isOverviewDescendantActive(b)) - Number(isOverviewDescendantActive(a)) || b.conv.createdAt - a.conv.createdAt || b.conv.id - a.conv.id
+function directRank(row: OverviewDescendant) {
+  if (row.subtreeErrorCount || row.subtreeWaitingCount) return 2
+  return row.subtreeActiveCount ? 1 : 0
 }
 
 const EMPTY_DESCENDANTS: readonly OverviewDescendant[] = []
@@ -228,9 +165,31 @@ export function overviewDescendantRows(card: OverviewCard) {
   if (card.searchMatch || !tree.descendantCount) return noDescendants
   const cached = descendantRows.get(tree)
   if (cached) return cached
-  const all = sortOverviewDescendants(tree.members, root.id, tree.backgroundIds)
-  const direct = all.filter(row => row.direct)
-    .sort((a, b) => directRank(b) - directRank(a) || a.conv.createdAt - b.conv.createdAt || a.conv.id - b.conv.id)
+  const all: OverviewDescendant[] = []
+  const direct: OverviewDescendant[] = []
+  const byId = new Map(tree.members.map(member => [member.id, member]))
+  for (const conv of tree.members) {
+    if (conv.id === root.id) continue
+    const row: OverviewDescendant = { conv, backgroundActive: tree.backgroundIds?.has(conv.id) === true }
+    all.push(row)
+    if (conv.parentConversationId !== root.id) continue
+    const subtree = conversationSubtreeIds(tree.members, [conv.id], true)
+    let active = 0, errors = 0, waiting = 0
+    for (const id of subtree) {
+      const member = byId.get(id)!
+      if (member.status === 'error') errors++
+      if (isWaitingForUser(member)) waiting++
+      if (isVisibleRun(member) || member.status === 'blocked' || tree.backgroundIds?.has(id)) active++
+    }
+    row.direct = true
+    row.subtreeDescendantCount = subtree.size - 1
+    row.subtreeActiveCount = active
+    row.subtreeErrorCount = errors
+    row.subtreeWaitingCount = waiting
+    direct.push(row)
+  }
+  all.sort((a, b) => Number(descendantActive(b)) - Number(descendantActive(a)) || b.conv.createdAt - a.conv.createdAt || b.conv.id - a.conv.id)
+  direct.sort((a, b) => directRank(b) - directRank(a) || a.conv.createdAt - b.conv.createdAt || a.conv.id - b.conv.id)
   const rows = { all, direct }
   descendantRows.set(tree, rows)
   return rows
@@ -248,15 +207,10 @@ function overviewCardTree(rootId: number, members: readonly ConversationSummary[
 }
 
 export const compareOverviewCards = (a: OverviewCard, b: OverviewCard): number =>
-  CARD_BUCKET_ORDER[a.bucket] - CARD_BUCKET_ORDER[b.bucket] ||
+  compareBuckets(a, b) ||
   Number(Boolean(b.root.pinned)) - Number(Boolean(a.root.pinned)) ||
   b.root.createdAt - a.root.createdAt || b.root.id - a.root.id
 
-const orderedCards = new WeakMap<readonly AttentionTreeAggregate[], CardScope & {
-  profiles: AttentionTreeInput['profiles']
-  t: WebMessageTranslator
-  cards: OverviewCard[]
-}>()
 const viewedCards = new WeakMap<OverviewCard, OverviewCard>()
 const cardsByTree = new WeakMap<AttentionTreeAggregate, { t: WebMessageTranslator; card: OverviewCard }>()
 
@@ -270,78 +224,26 @@ export function projectViewedOverviewCards(cards: OverviewCard[], viewed: Readon
   }).sort(compareOverviewCards)
 }
 
-export const byRecency = (a: ConversationSummary, b: ConversationSummary) => b.updatedAt - a.updatedAt || b.id - a.id
-const directRank = (d: OverviewDescendant) => ((d.subtreeErrorCount ?? 0) > 0 || (d.subtreeWaitingCount ?? 0) > 0 ? 1 : (d.subtreeActiveCount ?? 0) > 0 ? 0 : -1)
-
 export function conversationCardState(tree: AttentionTreeAggregate, viewed?: ReadonlySet<number>) {
   const { root, hasError, hasWaiting, trackedAttention, trackedFailure, activeSource, backgroundActive, backgroundSummary, targetConversationId } = tree
   const bucket: OverviewCardBucket = (viewed ? resolveViewedAttentionBucket(tree, viewed) : tree.bucket) ?? 'quiet'
   return { root, bucket, hasError, hasWaiting, trackedAttention, trackedFailure, activeSource, backgroundActive, backgroundSummary, targetConversationId }
 }
 
-export function cardFromTree(agg: AttentionTreeAggregate, background: ConversationBackgroundIndex, profileLabel: string, t: WebMessageTranslator) {
+export function cardFromTree(agg: AttentionTreeAggregate, background: ConversationBackgroundIndex, profileLabel: string, t: WebMessageTranslator): OverviewCard {
   const cached = cardsByTree.get(agg)
-  let card = cached?.card
-  if (!card || cached?.t !== t || card.profileLabel !== profileLabel) {
-    const { members, hasMachineActive: _, ...summary } = agg
-    card = {
-      ...summary,
-      tree: overviewCardTree(agg.root.id, members, background),
-      ...conversationCardState(agg),
-      profileLabel,
-      summaryText: composeHonestTreeSummary({ ...summary, t }),
-      automated: agg.root.ownedBy === 'helmx',
-      errorMembers: agg.hasError ? members.filter(m => m.status === 'error').sort(byRecency) : EMPTY_MEMBERS,
-      waitingMembers: agg.hasWaiting ? members.filter(m => m.status === 'blocked' || m.pendingAskCount > 0).sort(byRecency) : EMPTY_MEMBERS,
-    }
-    cardsByTree.set(agg, { t, card })
+  if (cached?.t === t && cached.card.profileLabel === profileLabel) return cached.card
+  const { members, representative, activeDescendantCount } = agg
+  const card = {
+    ...conversationCardState(agg), representative, activeDescendantCount, profileLabel,
+    tree: overviewCardTree(agg.root.id, members, background),
+    summaryText: composeHonestTreeSummary({ ...agg, t }),
+    automated: agg.root.ownedBy === 'helmx',
+    errorMembers: agg.hasError ? members.filter(m => m.status === 'error').sort(byRecency) : EMPTY_MEMBERS,
+    waitingMembers: agg.hasWaiting ? members.filter(isWaitingForUser).sort(byRecency) : EMPTY_MEMBERS,
   }
+  cardsByTree.set(agg, { t, card })
   return card
-}
-
-export function buildOverviewCards(input: AttentionTreeInput & CardScope & {
-  viewedConversationIds?: ReadonlySet<number>
-  t: WebMessageTranslator
-}): OverviewCard[] {
-  const trees = collectAttentionTrees(input)
-  const previous = orderedCards.get(trees)
-  if (previous?.profiles === input.profiles && previous.t === input.t && previous.attention === input.attention
-    && previous.asks === input.asks && previous.failures === input.failures) {
-    return input.viewedConversationIds ? projectViewedOverviewCards(previous.cards, input.viewedConversationIds) : previous.cards
-  }
-  const profileNames = new Map(input.profiles.map((p) => [p.id, p.name] as const))
-  // Trees already arrive in creation order. Stable partitions avoid a full sort.
-  const partitions: OverviewCard[][] = Array.from({ length: Object.keys(CARD_BUCKET_ORDER).length * 2 }, () => [])
-  for (const agg of trees) {
-    const profileLabel = profileNames.get(agg.root.profileId) ?? agg.root.profileId
-    let card = cardFromTree(agg, input.background, profileLabel, input.t)
-    const projected = projectAttentionTree(agg, input)
-    if (projected !== agg) card = { ...card, ...conversationCardState(projected) }
-    partitions[CARD_BUCKET_ORDER[card.bucket] * 2 + (card.root.pinned ? 0 : 1)]!.push(card)
-  }
-  const cards = partitions.flat()
-  if (!input.includeRoot) orderedCards.set(trees, { profiles: input.profiles, attention: input.attention, failures: input.failures, asks: input.asks, t: input.t, cards })
-  return input.viewedConversationIds === undefined ? cards : projectViewedOverviewCards(cards, input.viewedConversationIds)
-}
-
-export function buildArchivedOverviewCards(input: AttentionTreeInput, rootIds?: ReadonlySet<number>): OverviewCard[] {
-  let candidates = input.conversations
-  if (rootIds) {
-    const byId = conversationIndex(input.conversations)
-    const members: ConversationSummary[] = []
-    for (const id of conversationSubtreeIds(input.conversations, rootIds, true)) {
-      const member = byId.get(id)
-      if (member) members.push(member)
-    }
-    candidates = members.sort(compareSummaries)
-  }
-  const profileNames = new Map(input.profiles.map((p) => [p.id, p.name] as const))
-  const cards: OverviewCard[] = []
-  for (const [root, members] of groupVisibleTrees(input, true, candidates)) {
-    if (!members || (rootIds && !rootIds.has(root.id))) continue
-    cards.push(archivedOverviewCard(root, profileNames.get(root.profileId) ?? root.profileId, overviewCardTree(root.id, members, input.background)))
-  }
-  return cards.sort((a, b) => b.root.createdAt - a.root.createdAt || b.root.id - a.root.id)
 }
 
 export function archivedOverviewCard(root: ConversationSummary, profileLabel: string, tree: OverviewCardTree): OverviewCard {
@@ -353,139 +255,8 @@ export function archivedOverviewCard(root: ConversationSummary, profileLabel: st
   }
 }
 
-type SearchRoot = Pick<OverviewCard, 'root' | 'profileLabel'> & Partial<Pick<OverviewCard, 'summaryText' | 'representative'>>
-
 // A browsing row may open a pending child. Its key must stay on the root until a search singles out the child.
 export const overviewRowId = (card: Pick<OverviewCard, 'root' | 'childMatch'>) => card.childMatch?.conv.id ?? card.root.id
-
-export function overviewSearch(filters: Partial<OverviewCardFilter>) {
-  const needle = filters.query?.trim().toLowerCase() ?? ''
-  const id = /^#?\d+$/.test(needle) ? Number(needle.replace(/^#/, '')) : undefined
-  const exact = id !== undefined && needle.startsWith('#')
-  const includes = (text?: string) => text?.toLowerCase().includes(needle) === true
-  const inScope = (root: ConversationSummary) =>
-    (!filters.profileId || root.profileId === filters.profileId) &&
-    (!filters.nodeId || overviewNodeKey(root) === filters.nodeId) &&
-    (!filters.project || overviewProjectKey(root) === filters.project)
-  const matches = (conv: ConversationSummary) => conv.id === id || !exact && (
-    includes(conv.title) || (isVisibleRun(conv) && includes(conv.doing)) || (conv.status === 'error' && includes(conv.lastError))
-  )
-  // A tree summary can quote a child's error. Only its source is a match for that text.
-  const matchesRoot = ({ root, profileLabel, representative, summaryText }: SearchRoot) => matches(root) || (!exact && (
-    filters.directories?.some(d => conversationGroupMatchesQuery(d.byConversation.get(root.id), needle)) ||
-    includes(profileLabel) || includes(overviewNodeKey(root)) || includes(overviewProjectKey(root)) ||
-    (!(representative?.status === 'error' && representative.lastError?.trim()) && includes(summaryText))
-  ))
-
-  function appendMatches(out: OverviewCard[], card: OverviewCard) {
-    if (!inScope(card.root)) return
-    if (!needle) {
-      const openRoot = filters.profileId && (card.hasWaiting || card.hasError)
-      out.push(openRoot ? { ...card, targetConversationId: card.root.id, directOpen: true } : card)
-      return
-    }
-    if (matchesRoot(card)) {
-      const { root } = card
-      const errorMembers = card.errorMembers.filter(member => member.id === root.id)
-      const waitingMembers = card.waitingMembers.filter(member => member.id === root.id)
-      out.push({ ...card, targetConversationId: root.id, directOpen: true, searchMatch: true, representative: root,
-        errorMembers, waitingMembers, hasError: !!errorMembers.length, hasWaiting: !!waitingMembers.length })
-    }
-    let children: OverviewDescendant[] | undefined
-    for (const conv of card.tree.members) {
-      if (conv.id === card.root.id || !matches(conv)) continue
-      (children ??= []).push({ conv, backgroundActive: card.tree.backgroundIds?.has(conv.id) === true })
-    }
-    if (!children) return
-    for (const childMatch of children.sort(compareDescendants)) {
-      out.push({ ...card, childMatch, targetConversationId: childMatch.conv.id, directOpen: true, searchMatch: true })
-    }
-  }
-  return { needle, inScope, matches, matchesRoot, appendMatches }
-}
-
-export function filterOverviewCards(cards: readonly OverviewCard[], f: OverviewCardFilter) {
-  const search = overviewSearch(f)
-  const matches: OverviewCard[] = []
-  for (const card of cards) {
-    if ((f.bucket !== 'all' && card.bucket !== f.bucket) ||
-      (f.source === 'human' && card.automated) || (f.source === 'automated' && !card.automated)) continue
-    search.appendMatches(matches, card)
-  }
-  return matches
-}
-
-export function overviewBucketCounts(
-  cards: ReadonlyArray<OverviewCard>,
-  ctx: Partial<Omit<OverviewCardFilter, 'bucket'>> = {},
-  archivedCards: ReadonlyArray<OverviewCard> = [],
-): { all: number; needs_attention: number; running: number; unread_done: number; archived: number } {
-  const { source, profileId = '', nodeId = '', ...filters } = ctx
-  const base = { ...filters, bucket: 'all' as const, profileId, nodeId }
-  const scoped = filterOverviewCards(cards, { ...base, source })
-  return countMatchingBuckets(scoped, archivedCards.length ? filterOverviewCards(archivedCards, base).length : 0)
-}
-
-export function countMatchingBuckets(scoped: readonly OverviewCard[], archived: number) {
-  const counts = { all: scoped.length, needs_attention: 0, running: 0, unread_done: 0, archived }
-  for (const { bucket } of scoped) if (bucket !== 'quiet' && bucket !== 'archived') counts[bucket]++
-  return counts
-}
-
-type OverviewOptionCard = Pick<OverviewCard, 'root' | 'profileLabel'>
-
-// The shared formatter only needs one other key with the same leaf name.
-// Passing every project to every call made distinct workspaces quadratic.
-function projectLabels(keys: Iterable<string>): Map<string, string> {
-  const labels = new Map<string, string>()
-  const firstByLeaf = new Map<string, string>()
-  for (const key of keys) {
-    if (!key || labels.has(key)) continue
-    const leaf = overviewProjectLabel(key)
-    const first = firstByLeaf.get(leaf)
-    if (first === undefined) {
-      firstByLeaf.set(leaf, key)
-      labels.set(key, leaf)
-    } else {
-      const pair = [first, key]
-      labels.set(first, overviewProjectLabel(first, pair))
-      labels.set(key, overviewProjectLabel(key, pair))
-    }
-  }
-  return labels
-}
-
-export function overviewProjectOptions(cards: ReadonlyArray<OverviewOptionCard>): Array<{ id: string; label: string }> {
-  return Array.from(projectLabels(cards.map(c => overviewProjectKey(c.root))), ([id, label]) => ({ id, label }))
-}
-
-export function conversationProfileOptions(cards: readonly OverviewOptionCard[]) {
-  const profiles = new Map<string, string>()
-  for (const { root, profileLabel } of cards) profiles.set(root.profileId, profileLabel || root.profileId)
-  const names = new Set<string>()
-  const duplicates = new Set<string>()
-  for (const label of profiles.values()) {
-    if (names.has(label)) duplicates.add(label)
-    names.add(label)
-  }
-  return Array.from(profiles, ([id, label]) => ({ id, label: duplicates.has(label) ? `${label} · @${id}` : label }))
-}
-
-/** 全部已知卡片（含归档）决定筛选选项。未指定的目录参与计数，但不会成为下拉项。 */
-export function overviewFilterOptions(cards: readonly OverviewOptionCard[], automatedCount = 0, source: OverviewSourceFilter = 'human') {
-  const profileOptions = conversationProfileOptions(cards)
-  const nodes = new Set<string>()
-  const projects = new Set<string>()
-  for (const { root } of cards) {
-    nodes.add(overviewNodeKey(root))
-    projects.add(overviewProjectKey(root))
-  }
-  return {
-    profileOptions,
-    nodeOptions: [...nodes], projectLabelByKey: projectLabels(projects),
-    available: { project: projects.size > 1, profile: profileOptions.length > 1, node: nodes.size > 1, source: automatedCount > 0 || source !== 'human' },
-  }
-}
 
 export type OverviewActiveFilterKind = 'project' | 'profile' | 'node' | 'source'
 
@@ -538,21 +309,19 @@ export function buildOverviewActiveFilters(input: {
   return out
 }
 
-type CardGroup<T> = Omit<OverviewCardGroup, 'cards'> & { cards: T[] }
+type Tracking = Pick<ReadonlyMap<number, ConversationTracking>, 'get'>
 
-interface GroupOptions {
-  directory?: ConversationDirectory
-  nowMs?: number
-  tracking?: Pick<ReadonlyMap<number, ConversationTracking>, 'get'>
+function statusGroup(status: StatusGroup, t: WebMessageTranslator) {
+  const trackingGroup: ConversationTracking | undefined = status === 'following' ? 'open' : status === 'resolved' ? 'resolved' : undefined
+  const bucket = status === 'following' || status === 'resolved' ? 'quiet' : status
+  return { key: `bucket:${status}`, kind: 'bucket' as const, trackingGroup, bucket, label: t(BUCKET_LABEL_KEYS[status]) }
 }
 
-export function groupByStatus<T extends Pick<OverviewCard, 'root' | 'bucket'>>(
-  cards: readonly T[], t: WebMessageTranslator, { tracking, separateResolved = true }: Pick<GroupOptions, 'tracking'> & { separateResolved?: boolean } = {},
-) {
-  const groups = new Map<StatusGroup, T[]>()
+function groupByStatus(cards: readonly OverviewCard[], t: WebMessageTranslator, list: 'related' | 'sidebar', tracking?: Tracking) {
+  const groups = new Map<StatusGroup, OverviewCard[]>()
   for (const card of cards) {
     const state = card.bucket === 'quiet' && tracking?.get(card.root.id)
-    const key = state === 'open' ? 'following' : state === 'resolved' && separateResolved ? 'resolved' : card.bucket
+    const key = state === 'open' ? 'following' : state === 'resolved' && list === 'related' ? 'resolved' : card.bucket
     const group = groups.get(key)
     if (group) group.push(card)
     else groups.set(key, [card])
@@ -560,70 +329,25 @@ export function groupByStatus<T extends Pick<OverviewCard, 'root' | 'bucket'>>(
   return STATUS_GROUPS.flatMap(status => {
     const rows = groups.get(status)
     if (!rows) return []
-    const trackingGroup: ConversationTracking | undefined = status === 'following' ? 'open' : status === 'resolved' ? 'resolved' : undefined
-    return [{ key: `bucket:${status}`, kind: 'bucket' as const, trackingGroup, bucket: rows[0]!.bucket, label: t(BUCKET_LABEL_KEYS[status]), cards: rows }]
+    return [{ ...statusGroup(status, t), cards: rows }]
   })
 }
 
-export function groupOverviewCards<T extends Pick<OverviewCard, 'root' | 'bucket' | 'profileLabel'> & Partial<Pick<OverviewCard, 'representative'>>>(
-  cards: ReadonlyArray<T>, groupBy: OverviewGroupBy, t: WebMessageTranslator, { directory, nowMs = Date.now(), tracking }: GroupOptions = {},
-): CardGroup<T>[] {
-  if (cards.length === 0) return []
-  if (groupBy === 'status' || (isConversationGroupKey(groupBy) && directory?.key !== groupBy)) return groupByStatus(cards, t, { tracking })
-  const byKey = new Map<string, CardGroup<T>>()
-  const labels = groupBy === 'project' ? projectLabels(cards.map(c => overviewProjectKey(c.root))) : undefined
-  for (const card of cards) {
-    let id: string
-    let init: () => CardGroup<T>
-    if (groupBy === 'date') {
-      const bucket = resolveDateBucket(Math.max(card.root.updatedAt, card.representative?.updatedAt ?? 0), nowMs)
-      id = bucket
-      init = () => ({ key: `date:${bucket}`, kind: 'date', label: t(DATE_BUCKET_LABEL_KEYS[bucket]), cards: [] })
-    } else if (groupBy === 'profile') {
-      id = card.root.profileId
-      init = () => ({ key: `profile:${id}`, kind: 'profile', label: card.profileLabel || id, cards: [] })
-    } else if (groupBy === 'project') {
-      id = overviewProjectKey(card.root)
-      init = () => ({ key: id ? `project:${id}` : 'project', kind: 'project', projectKey: id, label: id ? labels!.get(id)! : t('shell.overview.noProject'), cards: [] })
-    } else if (groupBy === directory?.key) {
-      const group = directory.byConversation.get(card.root.id)
-      id = group?.id ?? ''
-      init = () => ({ key: conversationScopeKey(directory, id), kind: 'linked', label: group?.label ?? t('shell.scope.unlinked'), cards: [] })
-    } else {
-      id = overviewNodeKey(card.root)
-      init = () => ({ key: `node:${id}`, kind: 'node', nodeId: id, label: id === 'local' ? t('common.localMachine') : id, cards: [] })
-    }
-    let g = byKey.get(id)
-    if (!g) {
-      g = init()
-      byKey.set(id, g)
-    }
-    g.cards.push(card)
-  }
-  return groupBy === 'date' ? DATE_BUCKET_ORDER.map(key => byKey.get(key)).filter(group => group !== undefined) : [...byKey.values()]
-}
-
-export type SectionRow = Pick<OverviewCard, 'root' | 'profileLabel' | 'bucket' | 'childMatch' | 'subtreeRevision' | 'serverDescendantCount'>
 export interface ConversationListSection {
   key: string
-  group?: Omit<OverviewCardGroup, 'cards'>
+  group?: OverviewCardGroup
   items: readonly OverviewCard[]
-  rows: readonly SectionRow[]
+  rows: readonly OverviewCard[]
   /** Server counts include unfetched pages. */
   count?: number
   unreadRootCount?: number
   collapsed?: boolean
 }
 
-export function overviewGroupFromQuery(group: { key: string; kind: 'flat' | OverviewCardGroup['kind']; label?: string },
-  t: WebMessageTranslator): ConversationListSection['group'] {
+export function overviewGroupFromQuery(group: QueryGroup, t: WebMessageTranslator): OverviewCardGroup | undefined {
   const { key, kind } = group
   if (kind === 'flat' || kind === 'source') return
-  if (kind === 'bucket') {
-    const status = key.slice('bucket:'.length) as StatusGroup
-    const trackingGroup = status === 'following' ? 'open' : status === 'resolved' ? 'resolved' : undefined
-    return { key, kind, trackingGroup, bucket: trackingGroup ? 'quiet' : status as OverviewCardBucket, label: t(BUCKET_LABEL_KEYS[status]) }
-  }
+  if (kind === 'bucket') return statusGroup(key.slice('bucket:'.length) as StatusGroup, t)
   if (kind === 'date') return { key, kind, label: t(DATE_BUCKET_LABEL_KEYS[key.slice('date:'.length) as DateBucket]) }
   if (kind === 'node') {
     const nodeId = key.slice('node:'.length)
@@ -636,39 +360,23 @@ export function overviewGroupFromQuery(group: { key: string; kind: 'flat' | Over
   return { key, kind, label: group.label ?? (kind === 'linked' ? t('shell.scope.unlinked') : key.slice('profile:'.length)) }
 }
 
-export function conversationSections(cards: OverviewCard[], t: WebMessageTranslator, options: GroupOptions & {
-  groupBy?: OverviewGroupBy; flat?: boolean; automated?: OverviewCard[]
-  sources?: ReadonlySet<number>; collapsed: ReadonlySet<string>
-}) {
-  const { sources, automated, collapsed } = options
+export function conversationSections(cards: OverviewCard[], t: WebMessageTranslator, { sources, tracking, collapsed }: {
+  sources?: ReadonlySet<number>
+  tracking?: Tracking
+  collapsed: ReadonlySet<string>
+}): ConversationListSection[] {
   const sections: ConversationListSection[] = []
-  const append = (key: string, items: readonly OverviewCard[], rows: readonly SectionRow[], group?: ConversationListSection['group']) => {
-    sections.push({ key, group, items, rows, collapsed: key !== 'flat' && collapsed.has(key) })
+  const append = (group: OverviewCardGroup, items: OverviewCard[]) => {
+    sections.push({ key: group.key, group, items, rows: items, collapsed: collapsed.has(group.key) })
   }
-  if (options.flat) {
-    if (cards.length) append('flat', cards, cards)
-  } else {
-    if (sources?.size) {
-      const items = cards.filter(c => sources.has(c.root.id))
-      if (items.length) append('source', items, items, { key: 'source', kind: 'source', label: t('shell.related.sources') })
-    }
-    const groupBy = options.groupBy ?? 'status'
-    const rows = sources?.size ? cards.filter(c => !sources.has(c.root.id)) : cards
-    for (const group of groupOverviewCards(rows, groupBy, t, options)) append(group.key, group.cards, group.cards, group)
+  if (sources?.size) {
+    const items = cards.filter(card => sources.has(card.root.id))
+    if (items.length) append({ key: 'source', kind: 'source', label: t('shell.related.sources') }, items)
+    cards = cards.filter(card => !sources.has(card.root.id))
   }
-  if (automated?.length) append('partition:automated', automated, automated)
+  for (const group of groupByStatus(cards, t, 'related', tracking)) append(group, group.cards)
   return sections
 }
-
-export const overviewShouldShowSectionHeaders = (
-  f: Pick<OverviewFilterState, 'groupBy' | 'bucket' | 'profileId' | 'nodeId'> & { project?: string },
-): boolean =>
-  !(
-    (f.groupBy === 'status' && f.bucket !== 'all') ||
-    (f.groupBy === 'profile' && f.profileId !== '') ||
-    (f.groupBy === 'node' && f.nodeId !== '') ||
-    (f.groupBy === 'project' && (f.project ?? '') !== '')
-  )
 
 export function limitOverviewSearch(query: string): string {
   if (query.length <= CONVERSATION_TREE_MAX_QUERY_LENGTH) return query
@@ -709,35 +417,29 @@ const sidebarRecency = (a: OverviewCard, b: OverviewCard) =>
 export function buildSidebarGroupedWorkingSet(input: {
   retainedIds?: ReadonlySet<number>
   tracking?: ReadonlyMap<number, ConversationTracking>
-  directories?: readonly ConversationDirectory[]
   cards: ReadonlyArray<OverviewCard>
   profileId?: string
   query?: string
   t: WebMessageTranslator
 }): SidebarGroupedWorkingSet {
   const { cards, retainedIds, t } = input
-  const search = overviewSearch(input)
-  const searchActive = !!search.needle || !!input.profileId
-  let totalRootCount = 0
+  // The server has already matched roots. Live display fields may have changed since the query.
+  const searchActive = !!input.query?.trim() || !!input.profileId
   const groups: SidebarWorkingSetGroup[] = []
   const pinned: OverviewCard[] = []
   const unpinned: OverviewCard[] = []
   for (const card of cards) {
-    if (card.automated) continue
-    totalRootCount++
-    const { root, profileLabel } = card
-    if (searchActive && (root.parentConversationId !== undefined || !search.inScope(root))) continue
-    // The tree summary can contain activity from children. Search the root's own fields.
-    if (search.needle && !search.matchesRoot({ root, profileLabel })) continue
-    const target = root.pinned ? pinned : unpinned
-    target.push(card)
+    if (card.automated || card.root.parentConversationId !== undefined) continue
+    if (card.root.pinned) pinned.push(card)
+    else unpinned.push(card)
   }
-  const single = searchActive && pinned.length + unpinned.length === 1 ? pinned[0] ?? unpinned[0] : undefined
+  const totalRootCount = pinned.length + unpinned.length
+  const single = searchActive && totalRootCount === 1 ? pinned[0] ?? unpinned[0] : undefined
   if (pinned.length) {
-    pinned.sort((a, b) => CARD_BUCKET_ORDER[a.bucket] - CARD_BUCKET_ORDER[b.bucket] || sidebarRecency(a, b))
+    pinned.sort((a, b) => compareBuckets(a, b) || sidebarRecency(a, b))
     groups.push({ key: 'pinned', kind: 'pinned', label: t('shell.sidebar.pinnedGroup'), cards: pinned })
   }
-  for (const group of groupByStatus(unpinned, t, { tracking: input.tracking, separateResolved: false })) {
+  for (const group of groupByStatus(unpinned, t, 'sidebar', input.tracking)) {
     if (group.bucket === 'quiet') group.cards.sort(sidebarRecency)
     const recent = group.key === 'bucket:quiet'
     if (recent) group.label = t('shell.sidebar.recent')

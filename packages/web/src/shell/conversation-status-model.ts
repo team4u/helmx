@@ -6,6 +6,10 @@ import { isPluginSummaryActive, type PluginActivityLike } from '../lib/live-stat
 export const unreadCompletion = (conv: ConversationSummary, viewed?: ReadonlySet<number>) =>
   conv.status === 'done' && conv.unread && !viewed?.has(conv.id)
 
+export const isWaitingForUser = (conv: ConversationSummary) => conv.status === 'blocked' || conv.pendingAskCount > 0
+
+export const byRecency = (a: ConversationSummary, b: ConversationSummary) => b.updatedAt - a.updatedAt || b.id - a.id
+
 export { isVisibleConversationRun as isVisibleRun } from '@helmx/protocol/browser'
 
 export interface ConversationBackgroundActivity {
