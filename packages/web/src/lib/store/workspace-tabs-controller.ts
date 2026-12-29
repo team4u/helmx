@@ -9,7 +9,7 @@ import { resetRecoverableDrafts } from '../../conversation/composer-recovery.js'
 import { clearPendingComposerInserts } from '../../conversation/composer-inserts.js'
 import { getComposerDirtySummary, subscribeComposerDirty } from '../../conversation/composer-dirty.js'
 import {
-  forgetTopic, isStandbyDraftDirty, resolveTopicDraft, standbyDirtyDraftKeys, standbyDraftKey, subscribeDirtyStandbyDrafts,
+  forgetTopic, isStandbyDraftDirty, matchingTopic, resolveTopicDraft, standbyDirtyDraftKeys, subscribeDirtyStandbyDrafts,
 } from '../../conversation/agent-standby/standby-drafts.js'
 import { createWebTranslator } from '../../i18n/catalog.js'
 import { tabAttention, trackingSources } from '../../overview/use-conversation-tracking.js'
@@ -30,6 +30,7 @@ import {
   reconcileWorkspaceTabsCatalog,
   reconcileWorkspaceTabKeys,
   reopenClosedWorkspaceTab,
+  rememberClosedTopics,
   reorderWorkspaceTab,
   resolvePrimaryNewTopicProfileId,
   resolveLockedRightStageForTarget,
@@ -533,7 +534,7 @@ export class StoreWorkspaceTabsController {
 
   private dirtyStandbys(state: WorkspaceTabsControllerState, target?: ResolvedTarget) {
     const open = new Set<string>()
-    const isDirty = (t: ResolvedTarget | null) => t?.kind === 'agent' && isStandbyDraftDirty(standbyDraftKey({ panel: 'primary', ...t }))
+    const isDirty = (t: ResolvedTarget | null) => t?.kind === 'agent' && t.draftId && isStandbyDraftDirty(t.draftId)
     for (const { key } of state.strip.tabs) {
       if (key.startsWith('agent:') && isDirty(resolveWorkspaceTabTarget(state, key))) open.add(key)
     }
@@ -884,6 +885,9 @@ export class StoreWorkspaceTabsController {
       const remaining = closeRightStageTabSet(nav.rightStage, closing, fallback)
       for (const key of closing) this.tabs.inFlight.split.delete(key)
       if (remaining !== nav.rightStage) {
+        const closedTopics = nav.rightStage.tabs.filter(frame => frame.kind === 'agent' && frame.draftId &&
+          closing.has(rightStageFrameKey(frame)) && isStandbyDraftDirty(frame.draftId))
+        if (closedTopics.length) this.setWorkspaceTabs(rememberClosedTopics(this.workspace, closedTopics, this.buildCatalog()))
         const ownerKey = rightStageOwnerKey(nav, this.screens)
         // A same-key reopen can happen before React sees the close.
         const windows = rightStageWindows.filter(entry => entry.ownerKey !== ownerKey || !closing.has(entry.frameKey))
@@ -933,7 +937,8 @@ export class StoreWorkspaceTabsController {
   reorderTab = (fromKey: string, toIndex: number): void => this.setWorkspaceTabs(reorderWorkspaceTab(this.workspace, fromKey, toIndex))
   closeTab = (key: string, opts?: { force?: boolean }): void => this.close('primary', [key], opts)
   closeTarget = (target: string | ResolvedTarget, opts?: { force?: boolean }): void => {
-    const resolved = typeof target === 'string' ? resolveTargetString(target, [...this.store.getConversationWorkingSet()]) : target
+    const raw = typeof target === 'string' ? resolveTargetString(target, [...this.store.getConversationWorkingSet()]) : target
+    const resolved = raw?.kind === 'agent' && !raw.draftId ? matchingTopic(raw) : raw
     if (!resolved) return
     this.store.runInBatch(() => {
       this.closeTab(this.tabKeyOf(resolved), opts)

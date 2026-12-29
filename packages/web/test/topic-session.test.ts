@@ -1,9 +1,11 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
+import { act } from 'react'
+import { mountStandbyPane, resetStandbyHarness, textarea, typeText } from './helpers/standby-app-harness.js'
 import { UiStateStore } from '@helmx/ui'
 import { makeTestStore, createMemoryUiStateStorage } from './helpers/store.js'
-import { ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
+import { ensureHappyDom } from './helpers/dom-harness.js'
 import { makeConversation } from './helpers/fixtures.js'
 import { configureTopic, getStandbyDraft, resetStandbyDrafts, updateStandbyDraft, clearStandbyDraft } from '../src/conversation/agent-standby/standby-drafts.js'
 import { formatLocationHash, parseLocationHash } from '../src/lib/url-hash-model.js'
@@ -11,7 +13,7 @@ import { startNewTopic } from '../src/shell/contextual-new-topic.js'
 import { draftAddress, standbyDraftScopeKey } from '../src/conversation/composer-persistence.js'
 
 ensureHappyDom()
-afterEach(() => { resetHappyDom(); resetStandbyDrafts() })
+afterEach(() => resetStandbyHarness())
 const options = { profiles: [{ id: 'coder' }], conversations: [makeConversation(1, { profileId: 'coder' })] }
 const address = (id: string) => draftAddress(standbyDraftScopeKey(id))
 const topic = (store: ReturnType<typeof makeTestStore>, right = false) => {
@@ -48,6 +50,40 @@ test('同目标多份草稿复用空稿，区分主从窗格，关闭后按原 I
   assert.equal(getStandbyDraft(a.draftId).text, 'Alpha')
 })
 
+test('主标签来回切换和移到工作台保留选区、滚动位置与附件，切换目录阻止误用工作区引用', async () => {
+  const store = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
+  const a = topic(store)
+  const input = textarea()
+  const text = 'draft body with selected text'
+  typeText(input, text)
+  const file = new File(['x'], 'spec.md')
+  await act(async () => updateStandbyDraft(a.draftId, {
+    references: [{ provider: 'core:workspace', id: 'src/file.ts', label: 'file.ts' }],
+    localFiles: [{ key: 'one', file, name: file.name, size: file.size, mimeType: 'text/plain' }],
+  }))
+  input.setSelectionRange(6, 10, 'backward')
+  input.scrollTop = 8
+  await act(async () => startNewTopic(store, { blank: true }))
+  const b = topic(store)
+  assert.notEqual(a.draftId, b.draftId)
+  typeText(textarea(), 'second')
+  await act(async () => store.actions.activateWorkspaceTab(`agent:draft:${a.draftId}`))
+  const selected = () => {
+    const el = document.querySelector<HTMLTextAreaElement>(`[data-draft-id="${a.draftId}"] textarea.composer-textarea`)!
+    assert.deepEqual([el.value, el.selectionStart, el.selectionEnd, el.selectionDirection, el.scrollTop], [text, 6, 10, 'backward', 8])
+    assert.ok(getStandbyDraft(a.draftId).localFiles[0]?.file === file)
+  }
+  selected()
+  await act(async () => store.actions.moveWorkspaceTabToRightStage())
+  assert.deepEqual(topic(store, true), a)
+  assert.deepEqual(topic(store), b)
+  selected()
+  await act(async () => updateStandbyDraft(a.draftId, { envCustomized: true, envNodeId: 'local', envCwd: '/other' }))
+  assert.ok(document.querySelector('.agent-standby-env-error')?.textContent?.includes('working directory'))
+  assert.ok(document.querySelector<HTMLButtonElement>('.helmx-right-pane .btn-send')?.disabled)
+  assert.equal(getStandbyDraft(a.draftId).references.length, 1)
+})
+
 test('后台首发精确替换标签，保留锁定、MRU 与前台焦点，关闭后成功仅替换最近关闭记录', async () => {
   const store = makeTestStore(options)
   await startNewTopic(store)
@@ -73,6 +109,38 @@ test('后台首发精确替换标签，保留锁定、MRU 与前台焦点，关�
   assert.ok(!store.getWorkspaceTabs().targetByKey['c/92'])
   store.actions.reopenLastClosedWorkspaceTab()
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 92 })
+})
+
+test('同级工作台和收起的工作台都按草稿 ID 结算，后台提交保留当前视图', async () => {
+  const store = makeTestStore(options)
+  await startNewTopic(store, { panel: 'split' })
+  const a = topic(store, true)
+  updateStandbyDraft(a.draftId, { text: 'first', sending: true })
+  await startNewTopic(store, { panel: 'split', source: a, blank: true })
+  const b = topic(store, true)
+  updateStandbyDraft(b.draftId, { text: 'second', sending: true })
+  clearStandbyDraft(a.draftId)
+  assert.equal(store.settleTopicTab(a, 81), false)
+  assert.deepEqual(topic(store, true), b)
+  store.actions.openTarget({ kind: 'overview' })
+  clearStandbyDraft(b.draftId)
+  assert.equal(store.settleTopicTab(b, 82), false)
+  assert.equal(store.getPrimaryTarget().kind, 'overview')
+  assert.equal(store.getRightStage().tabs.length, 0)
+  store.actions.activateWorkspaceTab('c/1')
+  assert.deepEqual(store.getRightStage().tabs, [{ kind: 'conversation', conversationId: 81 }, { kind: 'conversation', conversationId: 82 }])
+  assert.equal(store.getRightStage().activeKey, 'c:82')
+})
+
+test('工作台关闭未发话题后，通过最近关闭恢复到主标签', async () => {
+  const store = makeTestStore(options)
+  await startNewTopic(store, { panel: 'split' })
+  const target = topic(store, true)
+  updateStandbyDraft(target.draftId, { text: 'parked' })
+  store.actions.closeRightTab(store.getRightStage().activeKey)
+  store.actions.reopenLastClosedWorkspaceTab()
+  assert.deepEqual(topic(store), target)
+  assert.equal(getStandbyDraft(target.draftId).text, 'parked')
 })
 
 test('草稿刷新只恢复本窗口完整内容、模型、环境及会话内上传记录，旧地址不能更换归属', async () => {

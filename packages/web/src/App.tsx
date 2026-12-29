@@ -34,7 +34,6 @@ import { AgentStandbyPane } from './conversation/AgentStandbyPane.js'
 import { ConversationWindowStage } from './conversation/ConversationWindowStage.js'
 import { RightStageShell, type RightStageShellProps, type RightStageTargetRenderOptions } from './conversation/RightStageShell.js'
 import { resolveInitialRightStageRatio, shouldAutoWidenRightStage } from './conversation/right-stage-view-model.js'
-import { standbyDraftKey } from './conversation/agent-standby/standby-drafts.js'
 import { useWebLocale } from './i18n/use-web-locale.js'
 import { ConversationPreviews } from './conversation/ConversationPreviews.js'
 import { HelmxStoreProvider } from './lib/HelmxStoreProvider.js'
@@ -168,7 +167,7 @@ function renderPaneTarget(target: ResolvedTarget, options: { panel: 'primary' | 
   switch (target.kind) {
     case 'assistant': return <AssistantShortcut {...splitProps} />
     case 'conversation': return null
-    case 'agent': return <AgentStandbyPane key={standbyDraftKey({ panel, ...target })} {...target} {...splitProps} />
+    case 'agent': return <AgentStandbyPane key={target.draftId} {...target} {...splitProps} />
     case 'screen': return panel === 'split' ? (
       <ScreenHost pluginId={target.pluginId} screenId={target.screenId} targetOverride={target} isSplit {...tabOptions} />
     ) : null

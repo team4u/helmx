@@ -760,6 +760,19 @@ function limitClosedTabs(entries: readonly ClosedWorkspaceTabEntry[], open: Read
   return entries.filter(entry => !open.has(entry.key) && isPersistableWorkspaceTabKey(entry.key)).slice(0, MAX_RECENTLY_CLOSED_WORKSPACE_TABS)
 }
 
+export function rememberClosedTopics(state: WorkspaceTabsControllerState, frames: readonly RightStageFrame[], catalog: WorkspaceTabsCatalog) {
+  const open = new Set(Object.keys(state.targetByKey))
+  const entries: ClosedWorkspaceTabEntry[] = []
+  for (const target of frames) {
+    if (target.kind !== 'agent' || !target.draftId) continue
+    const key = targetToWorkspaceTabKey(target)
+    if (!open.has(key)) entries.push({ key, target, label: catalog.t('conv.pane.newTopic') })
+  }
+  if (!entries.length) return state
+  const closed = new Set(entries.map(entry => entry.key))
+  return { ...state, recentlyClosed: limitClosedTabs([...entries, ...state.recentlyClosed.filter(item => !closed.has(item.key))], open) }
+}
+
 function collectClosedTabs(
   state: WorkspaceTabsControllerState,
   remaining: ReadonlySet<string>,

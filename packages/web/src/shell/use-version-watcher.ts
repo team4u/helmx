@@ -4,7 +4,7 @@ import {
   EMPTY_COMPOSER_DIRTY_SUMMARY, getComposerDirtySummary, subscribeComposerDirty,
 } from '../conversation/composer-dirty.js'
 import {
-  EMPTY_STANDBY_DIRTY_KEYS, standbyDirtyDraftKeys, standbyDraftKey, subscribeDirtyStandbyDrafts,
+  EMPTY_STANDBY_DIRTY_KEYS, standbyDirtyDraftKeys, subscribeDirtyStandbyDrafts,
 } from '../conversation/agent-standby/standby-drafts.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { activeRightStageFrame } from '../lib/right-stage-model.js'
@@ -70,8 +70,8 @@ export function useVersionWatcher(options: VersionWatcherOptions = {}): VersionW
 
   const visibleStandbyKeys = useMemo(() => {
     const keys = new Set<string>()
-    if (primaryVisible && primaryTarget.kind === 'agent') keys.add(standbyDraftKey({ panel: 'primary', ...primaryTarget }))
-    if (rightOpen && rightTarget?.kind === 'agent') keys.add(standbyDraftKey({ panel: 'split', ...rightTarget }))
+    if (primaryVisible && primaryTarget.kind === 'agent' && primaryTarget.draftId) keys.add(primaryTarget.draftId)
+    if (rightOpen && rightTarget?.kind === 'agent' && rightTarget.draftId) keys.add(rightTarget.draftId)
     return keys
   }, [primaryVisible, primaryTarget, rightOpen, rightTarget])
 
