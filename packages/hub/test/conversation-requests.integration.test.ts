@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { createHubHandler } from '@helmx/hub-http'
 import { CORE_CONVERSATION_GROUPS, createCoreRpcClient, type ConversationInput } from '@helmx/protocol'
+import { deferred } from '@helmx/test-kit'
 import { test } from 'vitest'
 import { openHubTestEnv, useTempDir } from './helpers/hub-test-env.js'
 
@@ -113,7 +114,7 @@ test('deletion while a handled hook is running also invalidates concurrent recei
   const env = await boot(useTempDir(t, 'helmx-request-delete-'))
   t.onTestFinished(() => env.close())
   const { id } = await env.rpc.call('conversations.create', {})
-  const started = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>()
+  const started = deferred<void>(), resume = deferred<void>()
   await env.kernel.plugins.register({ id: 'test:pause', definePlugin(ctx) {
     ctx.hook.onInput(async () => {
       started.resolve()
