@@ -1622,21 +1622,126 @@
       ]
     },
     {
-      "qualifiedId": "builtin:collaboration:dispatch",
+      "qualifiedId": "builtin:collaboration:effect",
+      "visibility": "public",
+      "inputFields": [
+        "actionId",
+        "conversationId",
+        "input",
+        "pluginId",
+        "requestId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:collaboration:effect_cancel",
+      "visibility": "public",
+      "inputFields": [
+        "askId",
+        "conversationId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:collaboration:effect_check",
+      "visibility": "public",
+      "inputFields": [
+        "askId",
+        "conversationId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:collaboration:effects",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:collaboration:handoff",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "expectedHandoffVersion",
+        "expectedReplyConversationId",
+        "messageId",
+        "targetConversationId",
+        "targetScope"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:collaboration:handoff_candidates",
+      "visibility": "public",
+      "inputFields": [
+        "after",
+        "candidateId",
+        "currentOwnerId",
+        "limit",
+        "q"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:collaboration:messages",
+      "visibility": "public",
+      "inputFields": [
+        "after",
+        "conversationId",
+        "intent",
+        "limit",
+        "messageId",
+        "offset",
+        "q",
+        "range",
+        "replyTo",
+        "rootMessageId",
+        "scope",
+        "sourceConversationId",
+        "targetConversationId",
+        "waiting"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:collaboration:publish_reply",
+      "visibility": "public",
+      "inputFields": [
+        "messageIds",
+        "needsUser",
+        "text"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:collaboration:relations",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:collaboration:retry",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "messageId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:collaboration:send",
       "visibility": "public",
       "inputFields": [
         "attachments",
         "cwd",
+        "evidence",
         "expectedScope",
+        "intent",
         "isolation",
         "model",
         "nextTurnModel",
         "nextTurnThinkingLevel",
         "nodeId",
-        "parentWorkId",
         "profileId",
         "references",
+        "replyTo",
         "requestId",
+        "requireReply",
+        "requiredWorktreeId",
         "sourceConversationId",
         "sourceEntryId",
         "targetConversationId",
@@ -1649,26 +1754,11 @@
       ]
     },
     {
-      "qualifiedId": "builtin:collaboration:list_tracking",
-      "visibility": "public",
-      "inputFields": [
-        "limit",
-        "offset",
-        "tracking"
-      ]
-    },
-    {
-      "qualifiedId": "builtin:collaboration:report",
+      "qualifiedId": "builtin:collaboration:stop_waiting",
       "visibility": "public",
       "inputFields": [
         "conversationId",
-        "entryId",
-        "evidence",
-        "kind",
-        "requestId",
-        "revision",
-        "summary",
-        "workId"
+        "messageId"
       ]
     },
     {
@@ -1683,6 +1773,18 @@
       ]
     },
     {
+      "qualifiedId": "builtin:collaboration:takeover",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "expectedHandoffVersion",
+        "expectedReplyConversationId",
+        "messageId",
+        "targetConversationId",
+        "targetScope"
+      ]
+    },
+    {
       "qualifiedId": "builtin:collaboration:topics",
       "visibility": "public",
       "inputFields": [
@@ -1692,160 +1794,35 @@
       ]
     },
     {
-      "qualifiedId": "builtin:collaboration:track",
+      "qualifiedId": "builtin:collaboration:wait",
       "visibility": "public",
       "inputFields": [
         "conversationId",
-        "tracking"
+        "requestId",
+        "wait"
       ]
     },
     {
-      "qualifiedId": "builtin:collaboration:tracking",
+      "qualifiedId": "builtin:collaboration:wait_cancel",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "requestId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:collaboration:waits",
       "visibility": "public",
       "inputFields": [
         "conversationId"
       ]
     },
     {
-      "qualifiedId": "builtin:collaboration:tracking_by_ids",
-      "visibility": "public",
-      "inputFields": [
-        "conversationIds"
-      ]
-    },
-    {
-      "qualifiedId": "builtin:collaboration:work",
-      "visibility": "public",
-      "inputFields": [
-        "afterResult",
-        "conversationId",
-        "includeClosed",
-        "limit",
-        "offset",
-        "orderBy",
-        "ownerConversationId",
-        "phase",
-        "q",
-        "range",
-        "scope",
-        "sourceConversationId",
-        "targetConversationId",
-        "workId"
-      ]
-    },
-    {
-      "qualifiedId": "builtin:collaboration:work_create",
+      "qualifiedId": "builtin:collaboration:withdraw",
       "visibility": "public",
       "inputFields": [
         "conversationId",
-        "parentWorkId",
-        "requestId",
-        "sourceEntryId",
-        "text",
-        "title"
-      ]
-    },
-    {
-      "qualifiedId": "builtin:collaboration:work_detail",
-      "visibility": "public",
-      "inputFields": [
-        "conversationId",
-        "ownerConversationId",
-        "range",
-        "resultOnly",
-        "scope",
-        "sourceConversationId",
-        "targetConversationId",
-        "workId"
-      ]
-    },
-    {
-      "qualifiedId": "builtin:collaboration:work_effect",
-      "visibility": "public",
-      "inputFields": [
-        "actionId",
-        "conversationId",
-        "expectedRevision",
-        "input",
-        "pluginId",
-        "requestId",
-        "workId"
-      ]
-    },
-    {
-      "qualifiedId": "builtin:collaboration:work_effect_check",
-      "visibility": "public",
-      "inputFields": [
-        "askId",
-        "conversationId",
-        "workId"
-      ]
-    },
-    {
-      "qualifiedId": "builtin:collaboration:work_effects",
-      "visibility": "public",
-      "inputFields": [
-        "conversationId",
-        "workId"
-      ]
-    },
-    {
-      "qualifiedId": "builtin:collaboration:work_owner_candidates",
-      "visibility": "public",
-      "inputFields": [
-        "after",
-        "candidateId",
-        "currentOwnerId",
-        "limit",
-        "q"
-      ]
-    },
-    {
-      "qualifiedId": "builtin:collaboration:work_publish",
-      "visibility": "public",
-      "inputFields": [
-        "needsUser",
-        "workIds"
-      ]
-    },
-    {
-      "qualifiedId": "builtin:collaboration:work_retry_notification",
-      "visibility": "public",
-      "inputFields": [
-        "conversationId",
-        "expectedOwnerVersion",
-        "expectedRevision",
-        "notificationId",
-        "workId"
-      ]
-    },
-    {
-      "qualifiedId": "builtin:collaboration:work_update",
-      "visibility": "public",
-      "inputFields": [
-        "conversationId",
-        "expectedOwnerConversationId",
-        "expectedOwnerScope",
-        "expectedOwnerVersion",
-        "expectedRevision",
-        "operation",
-        "reportId",
-        "requestId",
-        "text",
-        "userMessage",
-        "workId"
-      ]
-    },
-    {
-      "qualifiedId": "builtin:collaboration:work_wait",
-      "visibility": "public",
-      "inputFields": [
-        "conversationId",
-        "expectedOwnerVersion",
-        "expectedRevision",
-        "requestId",
-        "wait",
-        "workId"
+        "messageId"
       ]
     },
     {
@@ -2737,8 +2714,7 @@
       "inputFields": [
         "conversationId",
         "objective",
-        "title",
-        "workId"
+        "title"
       ]
     },
     {
@@ -3362,8 +3338,7 @@
         "scriptPath",
         "skill",
         "standalone",
-        "wait",
-        "workId"
+        "wait"
       ]
     },
     {
@@ -3380,8 +3355,7 @@
         "resumeFromRunId",
         "script",
         "scriptPath",
-        "skill",
-        "workId"
+        "skill"
       ]
     },
     {
@@ -3400,8 +3374,7 @@
         "standalone",
         "status",
         "triggerId",
-        "triggerKind",
-        "workId"
+        "triggerKind"
       ]
     },
     {
@@ -3447,8 +3420,7 @@
         "nodeId",
         "prompt",
         "resume",
-        "schema",
-        "workId"
+        "schema"
       ]
     },
     {
@@ -4350,8 +4322,7 @@
     "bash",
     "cleanup_worktree",
     "collaboration_consult",
-    "collaboration_dispatch",
-    "collaboration_report",
+    "collaboration_send",
     "collaboration_suggest_discussion",
     "edit",
     "load_skill",
@@ -4387,25 +4358,16 @@
     "builtin:changes:plugin.slot:workflow-worktree-actions",
     "builtin:changes:screen:inspector",
     "builtin:changes:workbench.panel:changes",
-    "builtin:collaboration:plugin.slot:follow-up-badge",
-    "builtin:collaboration:plugin.slot:follow-up-menu",
     "builtin:collaboration:plugin.slot:requests",
-    "builtin:collaboration:plugin.slot:results",
     "builtin:collaboration:plugin.slot:selection",
     "builtin:collaboration:plugin.slot:threads",
-    "builtin:collaboration:plugin.slot:tracking",
+    "builtin:collaboration:timeline.renderer:batch",
     "builtin:collaboration:timeline.renderer:brief",
-    "builtin:collaboration:timeline.renderer:dispatch",
-    "builtin:collaboration:timeline.renderer:report",
-    "builtin:collaboration:timeline.renderer:work",
+    "builtin:collaboration:timeline.renderer:message",
     "builtin:collaboration:tool.view:brief_assistant",
     "builtin:collaboration:tool.view:consult",
     "builtin:collaboration:tool.view:discussion",
-    "builtin:collaboration:tool.view:dispatch",
-    "builtin:collaboration:tool.view:report",
-    "builtin:collaboration:tool.view:work_create",
-    "builtin:collaboration:tool.view:work_update",
-    "builtin:collaboration:tool.view:work_wait",
+    "builtin:collaboration:tool.view:send",
     "builtin:context-receipt:plugin.slot:context-receipt-pill",
     "builtin:follow-up:plugin.slot:follow-up-suggestions",
     "builtin:magpie:commandPalette:magpie-refresh",
