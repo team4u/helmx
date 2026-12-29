@@ -58,4 +58,4 @@ flowchart LR
 
 工作流可以从仓库自带的真实示例起步：多视角交叉审查见 [cross-review.js](../workflows/examples/cross-review.js)，单模块评估与并行开发见 [module-dev.js](../workflows/examples/module-dev.js)，多模块协同合入见 [arch-master.js](../workflows/examples/arch-master.js)（后两个示例包含实际写入与分支合入步骤，运行前请先通读脚本并核对目标会话的节点、仓库和分支）。
 
-跨机器派工时，只需为会话、Profile 或成员指定节点与绝对路径；要本地直接访问远端节点启动的网页或服务，配合 [端口映射](../plugins/port-forward.md) 使用即可。
+跨机器派工时，只需为项目工作区、会话或成员指定节点与绝对路径；要本地直接访问远端节点启动的网页或服务，配合 [端口映射](../plugins/port-forward.md) 使用即可。

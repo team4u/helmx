@@ -26,6 +26,8 @@ flowchart LR
   Topo --> Prepare --> Start --> Reconcile
 ```
 
+仅 Hub 可在注册内置插件时指定 `required`。当前仅 Projects 必需，停用（含强制停用）或卸载请求会被拒绝。正常关闭仍按统一生命周期释放资源。以下停用规则适用于可选插件。
+
 1. **停用即净身**：一旦插件停用或卸载，内核同步注销其全部工具、Action、CLI 命令、受管技能、Hook 与前端 UI 贡献，绝不在模型系统提示词或菜单中保留残留条目。
 2. **停用与热重载门控**：
    - 存在在途 `liveTasks`（后台执行中任务或未关闭的流式 HTTP 路由）时，硬阻断停用/重载并返回 **`409 plugin_has_live_tasks`**（不可 `--force`）；
@@ -52,7 +54,7 @@ flowchart LR
 
 - **模型侧动态发现与自省**：工具 `run_action` 支持 **`{ discover: true, pluginId?, query? }`** 列出当前可用动作，传入插件或关键词时还会返回参数摘要。支持 **`{ describe: true, actionId }`** 拉取精确参数 Schema，再通过默认调用形态执行业务操作。
 - **会话工具策略**（`CONVERSATION_TOOL_POLICY_CAPABILITY_ID`）。策略提供方用 `appliesTo(id)` 同步判断成员身份，命中后由 `resolve(id)` 返回 `allowsTool` 与 `readOnlyActions`。成员判断也用于会话摘要，仅读取插件内的成员索引，避免回读会话引起递归。命中任意策略的会话带 `requiresHostTools: true`，只能选用宿主可以控制工具调用的模型。宿主在组装提示词、列出动作和执行前应用所有提供方的限制。动作提供方通过 `readOnly: true` 声明只读语义，工具提供方可用 `DISPATCH_TOOLS_CAPABILITY_ID` 和 `INTERACTION_TOOLS_CAPABILITY_ID` 声明派工与交互工具名。用法见[临时问](../plugins/btw.md)。
-- **独立分叉初始化**（`FORK_INITIALIZER_CAPABILITY_ID`）。宿主在新顶层分叉可见前同步调用 `initializeFork({ sourceConversationId, targetConversationId })`。插件可根据来源写入目标的 `sessionDoc`，禁止异步操作。抛错会撤销新会话并清理其会话文档。具有 `parentConversationId` 的执行子会话跳过这一步。
+- **会话初始化**（`CONVERSATION_INITIALIZER_CAPABILITY_ID`，`helmx.conversation-initializer`）。顶层创建与分叉共用唯一提供方。Projects 声明 `defaultGroupId`，通过 `resolve({ init, sourceConversationId? })` 返回初始归属及可选的默认角色、节点和目录。宿主在登记前同步调用 `validate()`，在同一事务写入根会话与归属文档，持久化后调用 `committed()` 更新投影。子会话直接继承根会话归属。
 - **跨插件动作守卫（`CONVERSATION_ACTION_GUARD_CAPABILITY_ID`）**：能力 ID `helmx.conversation-action-guard` 允许策略插件（如 `builtin:plan` 只读规划模式）拦截会话内通过 `run_action`、委托 `invokeAction` 或该会话子进程携带 `process` Token 发起的非幂等写操作，违规时返回 **`403 action_read_only_violation`**。
 
 ---

@@ -2,13 +2,13 @@
 
 Helmx 采用微内核 + 全业务插件化架构：内核包（`@helmx/kernel`）只保留持久会话与通用 Profile/技能底座、跨节点执行底座（EnvFabric）、Model/Auth 与插件宿主（`PluginHost`）四块通用机制；协作编排、记忆、界面渲染与运维连接器全部以插件形态承载，由产品组合根（`packages/hub/src/app.ts` 的 `createHelmx`）装配并开放统一扩展面。
 
-本文面向内核/插件贡献者与技术选型开发者，系统说明 25 个内置插件生态、`definePlugin(ctx)` 完整契约、`ctx.action` 六端映射（含 `/api/mcp`）、`ctx.host` 八大切片与安全/协作边界、存储与能力共享机制，以及依赖与两段式停用守卫。端到端开发教程见[插件与微应用开发实战](plugin-development.md)，4 个 Hook 与 10 个 UI surface 的逐项契约见[生命周期 Hook 与全界面扩展点](../architecture/extension-points.md)。
+本文面向内核/插件贡献者与技术选型开发者，系统说明 内置插件生态、`definePlugin(ctx)` 完整契约、`ctx.action` 六端映射（含 `/api/mcp`）、`ctx.host` 八大切片与安全/协作边界、存储与能力共享机制，以及依赖与两段式停用守卫。端到端开发教程见[插件与微应用开发实战](plugin-development.md)，4 个 Hook 与 10 个 UI surface 的逐项契约见[生命周期 Hook 与全界面扩展点](../architecture/extension-points.md)。
 
 ```mermaid
 flowchart LR
   P["@helmx/protocol (跨端契约、零重依赖)"]
   K["@helmx/kernel (PluginHost 与四大通用机制)"]
-  PL["@helmx/plugins (25 个内置插件与业务契约)"]
+  PL["@helmx/plugins (内置插件与业务契约)"]
   PB["@helmx/plugin-build (外部插件管理 / TS 转译 / client 构建)"]
   H["@helmx/hub (createHelmx 组合根)"]
   EXT["external plugins (dataDir/installed-plugins/)"]
@@ -31,13 +31,13 @@ flowchart LR
 
 `packages/hub/src/app.ts` 中的 `createHelmx` 共注册 **27 个官方内置插件**（隐私掩码默认关闭，其他插件默认启用），随后调用 `kernel.pluginManagement.scan()`（`@helmx/plugin-build` 外部插件管理端口，经 `PluginHost.managementHost()` 驱动通用宿主）扫描并加载 `<dataDir>/installed-plugins/` 下的外部插件（首次发现默认停用；与运行期数据目录 `<dataDir>/plugins/<id>/` 物理隔离）。内核包 `@helmx/kernel` 自身不注册任何内置插件，也不含任何外部插件管理策略：未装配 `pluginManagementProvider` 时 doctor / reload / rescan / install / update / remove 一律显式 `501 unsupported_plugin_management`。
 
-按生态分工分组总览如下：
+只有 Hub 组合根可在注册时标记 `required`，目前仅 `builtin:projects` 为系统必需。插件清单、外部安装包和用户配置均不可声明或取消此属性。必需插件缺失、初始化失败或无法建立有效会话归属时，Hub 报告插件、阶段和原因后停止启动。其他插件可按需停用。
 
 | 分组 | 插件 ID | 名称 | 核心职责与关键能力 | 深度文档 |
 | :--- | :--- | :--- | :--- | :--- |
 | 协作与编排 | `builtin:plan` | 计划模式 | 只读调研、结构化澄清问答、计划草拟与 `AskDoc` 审批、产物归档与可选新上下文/模型/跨角色交接（含独立 `/handoff`）；`CONVERSATION_ACTION_GUARD_CAPABILITY_ID` 在规划期拦截非幂等写动作 | [plan](plan.md) |
 | 协作与编排 | `builtin:collaboration` | 会话协作 | 临时咨询、项目事件通知、独立讨论、跨会话通信、等待恢复、指定消息回复、结果复核与外部操作回执 | [collaboration](collaboration.md) |
-| 协作与编排 | `builtin:projects` | 项目 | 项目引用、项目会话总览、会话对照、项目资料、共享记忆 | [projects](projects.md) |
+| 协作与编排 | `builtin:projects` | 项目（系统必需） | 个人空间、会话归属与移动、默认角色、工作区、项目指令与资料、活动与历史检索 | [projects](projects.md) |
 | 协作与编排 | `builtin:swarm` | Swarm 对等协同 | 会话内扁平序号黑板、正交唤醒、`turn_settled` 纯事件防掉棒自愈、受管会话删除保护与按会话编排面板 | [swarm](swarm.md) |
 | 协作与编排 | `builtin:workflow` | 工作流与子代理 | `subagent` / `SubagentWorkflow` 工具、确定性 JS DSL 引擎、持久化账本与跨重启恢复 | [workflow](workflow.md) |
 | 协作与编排 | `builtin:worktree` | 受管工作树 | 当前会话经 `worktree_attach_current` / `worktree_detach_current` 原地取得 / 释放隔离 Git Worktree（不派子代理）；经 `agent_spawn` around 钩子为子代理分配、持久租约与持有锁（`ctx.kv`）、`cleanup_worktree` 工具与 `worktrees` CLI | [worktree](worktree.md) |
@@ -98,9 +98,11 @@ sequenceDiagram
   participant S as Plugin Services
   participant K as Kernel Scheduler
 
+  Note over H,K: 注册内置插件，默认项目就绪后登记初始会话
   H->>S: 1. 全局 prepare()（按 dependencies 拓扑序）
   S-->>H: 全部 prepare 完成
   H->>S: 2. 挂载 providers 并执行 start()（按 dependencies 拓扑序）
+  Note over H,K: 完成中断的项目删除并校验已有会话归属
   H->>K: 3. 恢复持久化会话调度（harness.resume）
   H->>S: 4. reconcile()（dependencies + 活跃 soft reconcileAfter 拓扑序）
   Note over H,S: 停用或关闭：逆拓扑序进入 stopWindow -> stop() -> 句柄失效
@@ -165,7 +167,7 @@ Swarm 主控汇总和 Workflow 父会话汇报在投递时核对 Work 归属。�
 1. **全平权会话协作与 `*Guarded` 后台 GC 核验（`ownedBy: 'human' | 'helmx'`）**：
    - `helmx_conversations.owned_by` 缺省为 `'human'`，仅承担 Web 前后台降噪分类与内部后台 GC 核验，**不作为阻断插件或 Agent 操作 `human` 会话的权限墙**。
    - **常规 `ctx.host` 会话端口（内置与外部插件一致）**：
-     - `createConversation` 未传 `ownedBy` 时默认 `'human'`；`forkConversation` 未传 `ownedBy` 时默认继承源会话 `ownedBy` 且保持同级（`parentConversationId: undefined`），同步投影只读 `forkedFrom?: { conversationId, entryId? }` 血缘；
+     - `createConversation` 未传 `ownedBy` 时默认 `'human'`；`forkConversation` 在来源根会话所属项目创建顶层会话，未传 `ownedBy` 时继承源会话 `ownedBy`，同步投影只读 `forkedFrom?: { conversationId, entryId? }` 血缘；
      - `updateConversation`、`setConversationRuntimeModel`、`deliverAgentReport` 与 `markConversationOwnership` 均对内置及外部插件开放。`deliverAgentReport` 锁定 `origin: 'agent'`，必填非空 `requestId` 与 `meta.renderer`，支持附件和引用。`whenBusy` 缺省为 `followUp`，也可选 `steer` 或 `reject`。新提交可通过 `whenPendingAsk: 'reject'`、`expectedStateSeq` 和同步 `assertBeforeCommit` 复核待答状态、水位及路由。
    - **后台 GC 守护端口（`*Guarded`）**：`submitInputGuarded`、`updateConversationGuarded`、`abortAgentSubmission`、`abortConversationGuarded`、`deleteConversationGuarded`、`resetConversationGuarded`、`compactConversationGuarded` 保留用于内部自动化回路（如 `triggers` `keepLast` 清理、`workflow` 恢复与级联中止、`swarm` 成员唤醒与清理、`spawn` 中止桥），在会话串行域内、于不可逆 SDK 调用前同步复核存在性、`expectedOwnership`（严禁误删 `'human'` 会话）与可选 `expectedStateSeq` CAS 水位；失配抛 `404` / `409 ownership_conflict` / `409 state_seq_conflict`，绝不执行副作用。
 2. **第一方人类交互渠道（`ctx.humanChannel`）**：
@@ -218,7 +220,7 @@ helmx plugins config release-notifier --input '{"delivery":{"timeoutMs":null}}'
 
 ### 两段式停用守卫
 
-内建命名空间（`builtin:*` / `core:*`）禁止外部热重载与受管卸载（`403 plugin_locked`）。停用任意插件固定经过两道关卡：
+内建命名空间（`builtin:*` / `core:*`）禁止外部热重载与受管卸载（`403 plugin_locked`）。宿主拒绝停用、强制停用或卸载必需插件（`409 plugin_required`），正常关闭仍执行 `stop()`。可选插件停用时经过两道检查。
 
 1. **在途任务硬阻断（不可 `--force`）**：汇总 `PluginTaskTracker` 活跃追踪任务、各服务 `liveTasks()` 返回标签与活跃模型供应商流；非空即拒 `409 plugin_has_live_tasks`。若 `liveTasks()` 抛错或返回非法格式，按 `500 plugin_live_tasks_check_failed` 拒绝，绝不默认放行。
 2. **持久资源知情确认（可 `--force` 越过）**：聚合依赖者占用（`plugin_dependency`）、服务 `inUse()` 声明（如 `cron_job`、`webhook_endpoint`、`profile_runtime`）以及 Profile/会话对本插件所提供模型的引用（`profile_model` / `conversation_model`）；非空默认 `409 plugin_in_use` 并附带 `usages` 详情。显式 `--force` 可强制停用（磁盘配置与 KV/文档保留，重新启用后恢复）；`inUse()` 抛错或返回非法格式同样以 `500 plugin_in_use_check_failed` 拒绝。

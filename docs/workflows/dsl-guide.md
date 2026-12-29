@@ -113,8 +113,8 @@ return { summary, aOk: a?.ok ?? false, bOk: b?.ok ?? false }
 | `model` | `string` | 继承 Profile/Hub 默认 | 显式模型 `provider/model` 或语义分层 `tier/<id>` |
 | `agentType` | `string` | 默认子代理类型 | 指定子代理类型标签（校验合法标识语法） |
 | `effort` | `'off' \| 'minimal' \| 'low' \| 'medium' \| 'high' \| 'xhigh' \| 'max'` | 继承模型默认 | 推理思考深度 |
-| `nodeId` | `string`（符合节点 ID 规范） | 继承 Profile / 父会话 / `'local'` | 指定子代理运行节点；**v0.8.0 强校验节点在线，离线直接报错** |
-| `cwd` | `string`（非空） | 继承 Profile / 父会话 / 主机默认 | 目标节点上的工作目录；**v0.8.0 spawn 前跨节点校验目录存在** |
+| `nodeId` | `string`（符合节点 ID 规范） | 继承父会话 | 指定子代理运行节点；**v0.8.0 强校验节点在线，离线直接报错** |
+| `cwd` | `string`（非空） | 同节点默认继承父会话 | 目标节点上的工作目录；**v0.8.0 spawn 前跨节点校验目录存在** |
 | `isolation` | `'worktree'` | 无隔离 | 在目标节点 Git 仓库上创建受管独立工作树执行本次任务 |
 | `gate` | `string`（非空命令字符串） | 无门禁 | 子代理完成后在生效工作目录（含 worktree）执行的验收命令 |
 | `gateTimeoutMs` | 整数 `1_000 .. 1_800_000` ms | `120_000`（2 分钟） | 门禁命令超时时间，**上限 30 分钟（`1_800_000` ms）**；必须配合 `gate` 使用 |
@@ -156,7 +156,7 @@ interface AgentWithMetaResult<T = unknown> {
 
 #### Spawn 前强校验与零静默回退（v0.8.0）
 
-在创建任何子会话或 Worktree 之前，内核按 `request > profile > parent > default` 解析目标 `(nodeId, cwd)` 并执行两步强校验（详见 [Worktree 分配时序](worktree-and-gate.md) 与 [EnvFabric 架构](../architecture/envfabric.md)）：
+子会话沿用根会话的项目，默认继承父会话的执行环境。仅同节点可继承父目录。切换到远端节点时须指定该节点上的目录，切回本机而未指定目录时使用本机默认目录。显式目标和隔离工作树均受父会话的访问限制。创建前内核对 `(nodeId, cwd)` 执行两步校验（详见 [Worktree 分配时序](worktree-and-gate.md) 与 [EnvFabric 架构](../architecture/envfabric.md)）：
 
 1. **节点在线检查（`assertNodeAvailable`）**：若目标 `nodeId` 离线，直接抛出 `409 node_offline`，**绝不静默回退到 `local` 节点**。
 2. **目录平台标准化与存在性探测（`assertSpawnTargetDirExists`）**：按目标节点的操作系统规范校验路径格式（如阻止将不可映射的 POSIX 路径发往 Windows 节点），并通过节点目录探测确认该目录真实存在且为可访问目录。目录不存在报 `cwd_not_found`，权限受阻或非目录均显式失败。

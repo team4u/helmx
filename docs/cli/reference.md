@@ -13,7 +13,7 @@
 | 场景 | 高频命令 |
 | --- | --- |
 | 本地 Hub 启停、服务与升级 | `helmx start -d` · `helmx stop` · `helmx restart` · `helmx service install` · `helmx update --check` · `helmx update` · `helmx status` · `helmx doctor` |
-| 单次问答与会话续跑 | `helmx ask "总结仓库结构"` · `helmx send <id> "继续" --model provider/model --thinking high --wait` · `helmx conversations continue <id> --wait` |
+| 单次问答与会话续跑 | `helmx ask "总结仓库结构" --project <id> --workspace <id>` · `helmx send <id> "继续" --model provider/model --thinking high --wait` · `helmx conversations continue <id> --wait` |
 | 会话排查、文件与审批 | `helmx conversations list` · `helmx conversations get <id> --view compact` · `helmx conversations file <id> README.md` · `helmx conversations watch <id>` · `helmx asks list` |
 | 节点配对、浏览、升级与隧道 | `helmx nodes issue <nodeId>` · `helmx nodes list` · `helmx nodes dirs <nodeId> --path /srv` · `helmx nodes upgrade <nodeId>` · `helmx nodes retry-upgrade <nodeId>` · `helmx nodes forward <nodeId> 8080 3000` |
 | 节点守护进程运维（远端） | `helmx-node service install --hub <url> --token <tok>` · `helmx-node start -d` · `helmx-node stop` · `helmx-node status` · `helmx-node doctor` · `helmx-node upgrade` |
@@ -89,18 +89,22 @@
 | `helmx conversations grep [id...]` | `--current`、`--pattern <text>`、`--roles <json>`、`--tool-name <name>`、`--tool-phase <call\|result>`、`--tool-call-id <id>`、`--is-error`、`--after-reset-only`、`--limit <1-100>`、`--cursor <str>`。`--current` 默认只查最近一次 `/clear` 之后的记录，传 `--after-reset-only=false` 可查更早记录。显式传入会话 ID 时默认搜索全部可见历史。在最多 20 个会话中查找脱敏的可见条目。文本按字面匹配，支持单独筛选工具调用或结果 |
 | `helmx conversations file [id] <path>` | `--current`、`--output <path>`、`--expected-resolved-path <absolute-path>`。指定预期路径时，节点上的实际绝对路径必须与其一致，否则在打开前返回 `409 file_changed`。读取会话绑定工作区文件（二进制文件未带 `--output` 会拒绝输出提示传 `--output`） |
 | `helmx conversations file-watch [id] <path>` | `--current`。订阅会话文件变化，按行输出 `ready`、`change`、`overflow` 或 `error`。建立订阅或收到变化后用 `conversations file` 重读当前文件，Ctrl+C 结束订阅。 |
-| `helmx conversations create` | `--request-id <uuid>`、`--title <t>`、`--profile-id <id>`、`--node <nodeId>`、`--cwd <dir>`、`--model <provider/model>`、`--tags <csv\|json>`、`--parent-conversation-id <id>`、`--owned-by <human\|helmx>` |
+| `helmx conversations create` | `--request-id <uuid>`、`--title <t>`、`--profile-id <id>`、`--project <id> [--workspace <id>]`、`--node <nodeId>`、`--cwd <dir>`、`--model <provider/model>`、`--tags <csv\|json>`、`--parent-conversation-id <id>`、`--owned-by <human\|helmx>` |
 | `helmx conversations update [id]` | `--current`、`--expected-scope <scope>`、`--title <t>`、`--model <m\|null>`、`--thinking <level\|null>`、`--profile-id <id>`、`--node <nodeId>`、`--cwd <dir>`、`--tags <csv\|json>`、`--pinned[=bool]`、`--unread[=bool]`、`--clear-error[=bool]`（至少需提供一项更新字段；`--clear-error` 确认已知晓该会话最近一次回合失败，侧栏状态灯与待关注摘要不再报错，下次失败重新出现，`=false` 恢复报错） |
 | `helmx conversations runtime-model [id]` | `--current`、`--model <provider/model\|tier/<id>\|null>`、`--thinking <level>`、`--reset-on-run-end`。设置临时模型覆写，`--model null` 恢复持久配置。存在待回答问题时，设置覆写会返回 `409 ask_pending` |
 | `helmx conversations delete [id...]` | `--current`、`--expected-archived=true\|false`、`--json`。`true` 只删除已归档目标，`false` 只删除未归档目标，省略时两种状态均可删除。删除会级联清理衍生子会话。插件托管保护和受管进程自删拦截（CLI `self_delete_forbidden`、服务端 `409 self_mutation_forbidden`）仍生效。 |
 | `helmx conversations reset [id]` | `--current`、`--handoff <text>`（保留可选交接文本开启全新上下文；受管进程内对自身调用报 `409 self_mutation_forbidden`） |
 | `helmx conversations compact [id]` | `--current`、`--instructions <text>`（触发上下文后台摘要压缩） |
-| `helmx conversations fork [id]` | `--current`、`--entry-id <entryId>`（默认从最新 clean anchor 分叉）、`--title <title>`、`--owned-by <human\|helmx>`。保持同级（`parentConversationId: undefined`）且摘要记录只读 `forkedFrom: { conversationId, entryId? }` 分叉血缘；人类凭据（`authKind === 'user'`）缺省生成 `'human'` 会话，`process` Token 缺省继承源会话 `ownedBy`（均支持显式指定 `ownedBy`） |
+| `helmx conversations fork [id]` | `--current`、`--entry-id <entryId>`（默认从最新 clean anchor 分叉）、`--title <title>`、`--owned-by <human\|helmx>`。在提交时来源根会话所属的项目创建顶层会话，摘要记录只读 `forkedFrom: { conversationId, entryId? }` 分叉血缘；人类凭据（`authKind === 'user'`）缺省生成 `'human'` 会话，`process` Token 缺省继承源会话 `ownedBy`（均支持显式指定 `ownedBy`） |
 | `helmx conversations continue [id]` | `--current`、`--wait`。在不回退历史、不新增用户消息的前提下继续执行处于空闲状态（`idle`）的会话（传 `--wait` 等待本轮回复文本；受管进程内对自身调用报 `409 self_mutation_forbidden`） |
 | `helmx conversations withdraw [id]` | `--current`、`--submission-id <n>`（必填）、`--require-direct-human`。撤回尚在队列中未执行的提交 |
 | `helmx conversations promote [id]` | `--current`、`--submission-id <n>`（必填）、`--require-direct-human`。将排队中的 `followUp` 提交转为插话，在下一步骤边界投递 |
 | `helmx conversations queued-input [id]` | `--current`、`--submission-id <n>`（必填）。读取一条仍在队列中的输入的完整未截断正文与元数据（实时预览超限时会裁剪）；提交已离开队列时输出提示，改用 `conversations entry` 读取已落地条目 |
 | `helmx conversations watch <id>` | `--timeout <ms>`（超时以退出码 `124` 退出）、`--quiet`。监听指定会话直至 `done` / `idle` / `error` 终态（**不支持 `--current`**，防止死锁） |
+
+`helmx conversations create --project <id> [--workspace <id>]` 和 `helmx ask [text] --project <id> [--workspace <id>]` 都在指定项目创建顶层会话。未指定项目时进入个人空间（`personal`）。工作区须属于目标项目，`--workspace` 与 `--node`、`--cwd` 互斥。角色和环境按[项目默认规则](../plugins/projects.md#新建项目和会话)解析。
+
+`conversations create` 的 `--project <id>` 与 `--scope <json>` 互斥。HTTP 和 `core:conversations.create` 使用 `scope: { pluginId: "builtin:projects", id: "<项目 ID>" }` 和可选的 `workspaceId`。指定 `parentConversationId` 时，子会话跟随根会话的归属，不传 `scope` 或 `workspaceId`。
 
 `helmx conversations list --q <keywords> --fuzzy` 在字面匹配之外查找标题、角色和标签中的拼音与首字母。单个检索词也可以匹配标题中的紧凑子序列。使用 `--fuzzy` 时，`--q` 最多 512 字符。
 
@@ -108,7 +112,7 @@
 
 - `groupsOnly: true` 读取有序分组和筛选选项目录，`page` 为 `null`。仅需分组时传 `includeOptions: false`。存在 `nextMetadataOffset` 时，保持筛选条件和 `includeOptions`，同时传回 `metadataOffset` 与 `metadataRevision`。目录内容变化时返回 `409 conversation_query_metadata_changed`，从目录首片重读。跨片的 `groups`、筛选选项和不可用目录按返回顺序合并，同键目录的子分组合并到同一目录。
 - 显式传 `groupKey` 时返回指定组的卡片和组计数。省略 `groupKey` 时返回目录首片和首组卡片，传 `anchorRowId` 则返回锚点所在组的卡片。锚点必须匹配当前条件，否则返回 `404 not_found`。`counts` 忽略当前标签选择，按其余条件统计各标签，`all` 统计未归档行。归档只收录人类归属的顶层树，归档计数忽略 `source`。
-- `options` 以当前目录范围内的根为基数，包含活跃和归档的 Profile、节点、工作目录及来源数量，供切换筛选。工作目录分组用 `groupBy: "project"`，未指定工作目录的组键为 `project`。插件目录分组用公开注册的 `groupBy: "groups:<pluginId>/<doc>"`。`scope` 支持 `independent`、`groups:<pluginId>/<doc>/<groupId>` 和以 `/` 结尾的目录未关联范围。所需公开目录不可读时返回 `409 conversation_directory_unavailable`。
+- `options` 以当前目录范围内的根为基数，包含活跃和归档的 Profile、节点、工作目录及来源数量，供切换筛选。工作目录分组用 `groupBy: "project"`，未指定工作目录的组键为 `project`。插件目录分组用公开注册的 `groupBy: "groups:<pluginId>/<doc>"`。`query --project <path>` 按工作目录筛选。按项目筛选用 `--scope groups:builtin:projects/directory/<项目 ID>`，省略范围可跨项目查询。所需公开目录不可读时返回 `409 conversation_directory_unavailable`。
 - 批选时传 `selectionOnly: true` 和 `groupKey`。可配合 `after`、`before`、`limit`、`rowsRevision`，不能同时传 `groupsOnly`、`recentIdle` 或 `anchorRowId`（含 CLI `--current`）。`page.rows` 为空数组，`page.selection` 按卡片顺序保留每个命中位置，返回 `rowId`、`bucket`、`descendantCount` 和可用的 `subtreeRevision`。仅直接命中且没有父会话的根含 `root`，其中有 `id`、`ownedBy`、`status`、`pinned`、`unread`、`tags` 和 `stateChangeSeq`。子会话命中仍占一个位置，批量写入时只取含 `root` 的项。全程使用 `rootsOnly: true` 可排除子命中。
 - 卡片与批选页共用 `startIndex` 和不透明游标。保持 `groupKey` 和筛选条件，将 `page.nextCursor` 传给 `after`，或将 `page.previousCursor` 传给 `before`。游标自动校验全局 `rowsRevision`。读取各组首屏或批量校验时可显式传 `rowsRevision`（CLI `--rows-revision`）。任何组的成员、排序键或 Hub 启动代次变化都会返回 `409 conversation_query_rows_changed`，请重新读取目录和所需页。仅卡片内容变化时可继续翻页。日期分组请传浏览器的 `timeZone`，默认使用 UTC，跨日时重新读取。读取期间 Profile 或插件目录持续变更会返回 `409 conversation_query_catalog_changed`，客户端可重试。
 - `coverage.activity` 为 `native`，按 `needs_attention`、`running`、`unread_done`、`idle` 的顺序聚合整棵执行树。`running` 包含静默运行、原生压缩和公开工作台徽标声明的后台活动。`archived` 单独查询。只可标记已完成的结果为已读，执行树已变化且无法标记时返回 `409 conversation_result_not_ready`。`viewedConversationIds` 可传当前打开的会话 ID。`coverage.unavailableDirectories` 列出不可用的目录。
@@ -116,9 +120,9 @@
 
 `POST /api/conversations/bulk-delete` 和 `core:conversations.bulk_delete` 每次接受 1 至 1000 个 ID。例如 `{"ids":[12,15],"expectedArchived":true}` 会在各目标的变更锁内检查 `helmx:archived` 标签。已恢复的目标及其子树保留，冲突记入 `failures`（`archive_state_conflict`），其他目标继续处理。条件只检查直接删除的目标，级联清理不检查子会话的标签。`--expected-subtrees <json>` 可以为每个直接目标传入 `{ "id": 12, "revision": "…" }`，其中 `revision` 取自 `conversations query` 的 `subtreeRevision`。子会话集合变化时，该目标返回 `conversation_subtree_changed`。
 
-`--expected-scope <scope>` 使用 `conversations query` 的范围复核根会话归属。独立会话传 `independent`，分组会话传 `groups:<plugin>/<doc>/<group>`。删除时逐个复核目标。`conversations update` 仅在修改标签、置顶、已读、错误状态、模型或思考等级时支持此选项，也可传入含两个范围的 JSON 数组，要求两者同时匹配。归属不匹配时返回 `409 conversation_scope_changed`。
+`--expected-scope <scope>` 使用 `conversations query` 的范围复核根会话归属。范围键格式为 `groups:<plugin>/<doc>/<group>`，`expectedScope` 不接受 `null`。删除时逐个复核目标。`conversations update` 仅在修改标签、置顶、已读、错误状态、模型或思考等级时支持此选项，也可传入含两个范围的 JSON 数组，要求两者同时匹配。归属不匹配时返回 `409 conversation_scope_changed`。
 
-例如，`helmx conversations update 42 --model tier/deep --thinking high --expected-scope independent` 只在根会话仍独立时设置模型和思考等级。使用 `--model null` 或 `--thinking null` 可按同一条件清除对应覆写。
+例如，`helmx conversations update 42 --model tier/deep --thinking high --expected-scope groups:builtin:projects/directory/personal` 只在根会话仍属个人空间时设置模型和思考等级。使用 `--model null` 或 `--thinking null` 可按同一条件清除对应覆写。
 
 CLI 去重后按上限顺序分批，每批独立执行。存在单项失败时仍汇总 `deleted` 和 `failures`，退出码为 1。请求中断后停止发送，`--json` 的标准错误输出在 `error.details` 中保留已确认的结果，并列出结果未知的 `unknownIds` 和尚未发送的 `skippedIds`。重试前请先核实状态。
 
@@ -128,7 +132,7 @@ CLI 去重后按上限顺序分批，每批独立执行。存在单项失败时�
 
 | 命令 | 说明与参数 |
 | --- | --- |
-| `helmx ask [text]` | 一次性问答（建会话 -> 提交并等待回复；支持与非 TTY stdin 拼接）。标志：`--profile <id>`、`--node <nodeId>`、`--title <t>`、`--cwd <dir>`、`--model <m>`、`--tags <csv\|json>`、`--timeout <ms>`、`--delete-on-success`（失败始终保留会话供排查） |
+| `helmx ask [text]` | 一次性问答（建会话 -> 提交并等待回复；支持与非 TTY stdin 拼接）。标志：`--profile <id>`、`--project <id> [--workspace <id>]`、`--node <nodeId>`、`--title <t>`、`--cwd <dir>`、`--model <m>`、`--tags <csv\|json>`、`--timeout <ms>`、`--delete-on-success`（失败始终保留会话供排查） |
 | `helmx send [id] [text]` | 可加 `--request-id <uuid>`。向已有会话发送消息（支持 `human` 与 `helmx` 会话；使用受管 `process` Token 时服务端锁定 `origin: 'agent'`；传入 `--references`/`--references-file` 或 `--attach` 时可省略 `[text]`）。标志：`--current`、`--model <provider/model\|tier/<id>>`（要求会话空闲）、`--thinking <off\|minimal\|low\|medium\|high\|xhigh\|max\|''>`（要求会话空闲）、`--when-busy <steer\|followUp\|reject>`、`--when-pending-ask <supersede\|reject>`、`--meta <json>`、`--attach <id1,id2>`、`--references <json>`、`--references-file <path\|->`（与 `--references` 互斥）、`--wait`（阻塞等待结果并打印答复） |
 | `helmx conversations rewrite [id]` | `--current`、`--entry-id <n>`、`--expected-state-seq <n>`、`--text <text>`、`--wait`。在空闲会话中替换本会话直接收到的用户输入并重新执行。版本来自最近读取的 `stateChangeSeq`。进程凭据与智能体操作自身会话返回 `409 self_mutation_forbidden` |
 | `helmx abort [id]` | `--current`。中止正在运行中的会话当前轮次（受管进程内对自身调用报 `409 self_mutation_forbidden`） |
@@ -140,11 +144,11 @@ CLI 去重后按上限顺序分批，每批独立执行。存在单项失败时�
 
 `helmx conversations create` 和 `helmx send` 各自支持 `--request-id`。HTTP 请求体和 `core:conversations.create`、`core:conversations.send` 用可选字段 `requestId`。客户端在调用前生成并保存 UUID，创建和发送各用一个。省略时每次调用都会独立执行。发送时加 `--verify-only`（HTTP 和 Action 为 `verifyOnly: true`），可用原请求 ID 和原始参数只查回执。未登记过的键返回 `404 request_id_missing`，已登记且无法核实的键返回 `409 request_id_uncertain`。两种情况都不会提交新消息。
 
-响应丢失或等待中断后，向同一个 Hub 重放原请求。保留目标会话、来源、文本、附件 ID、引用、`meta`、模型和 `expectedStateSeq` 等原参数。创建返回当时的摘要，发送返回原 `submissionId` 或 `handled`。可增减 `--wait` 以等待同一份答复。要读最新状态，请用 `helmx conversations get <id> --view summary`。
+响应丢失或等待中断后，向同一个 Hub 重放原请求。创建指纹包含 `scope` 与 `workspaceId`。发送时保留目标会话、来源、文本、附件 ID、引用、`meta`、模型和 `expectedStateSeq` 等原参数。创建返回当时的摘要，发送返回原 `submissionId` 或 `handled`。可增减 `--wait` 以等待同一份答复。要读最新状态，请用 `helmx conversations get <id> --view summary`。
 
 - 同一操作复用键却改变载荷或人类／智能体来源，会收到 `409 request_id_conflict`。会话已删除时，原请求返回 `404`。
 - `409 request_id_uncertain` 表示服务端已保留该键，但无法确认结果。先核对会话和消息记录，禁止自动换键重发。已收到明确拒绝时，核实未执行并修正原因后，用新键发起新请求。
-- 首发到项目时传 `--meta '{"builtin:projects":{"scopeId":"<项目 ID>"}}'`。要求保持独立时传 `--meta '{"core:conversationGroups":{"scopeId":null}}'`。省略范围时，服务端无法推断原草稿预期的归属。
+- 首发时用 `--meta '{"builtin:projects":{"scopeId":"personal"}}'` 校验草稿预期的项目（示例为个人空间）。会话已移动时，过期草稿被拒绝。成功请求重放不重复创建、发送或改变归属。
 
 ### 审批（Asks）
 
@@ -164,8 +168,8 @@ CLI 去重后按上限顺序分批，每批独立执行。存在单项失败时�
 | --- | --- |
 | `helmx profiles list` | 列出所有 Profile 摘要 |
 | `helmx profiles get <id>` | 查看单个 Profile 完整配置及系统提示词 |
-| `helmx profiles read-resource <id> <resourceId>` | 读取角色文件或插件引用。`--conversation <id>` 与 `--current` 互斥，会话外读取引用时需指定会话。`--offset <行号>` 从 1 开始，`--limit <1–500>` 默认 200。`--json` 返回 `content`、`totalLines`、`truncated` 和可选的 `nextOffset`、`readMoreHint`。工作目录不可作为文件读取 |
-| `helmx profiles create [id]` | `--name <n>`、`--model <m>`、`--thinking <level>`、`--node <nodeId>`、`--cwd <dir>`、`--tags <csv\|json>`、`--system <text>`、`--system-file <path>`、`--skills <jsonArray>`、`--all-skills`（与 `--skills` 互斥）、`--starters <jsonArray>`（最多 20 条）、`--resources <jsonArray>`（最多 64 个[角色资源](../guides/profiles-skills-memory.md#profile-resources)）、`--restrict-to-cwd`、`--input <json>` |
+| `helmx profiles read-resource <id> <resourceId>` | 读取角色文件或插件引用。`--conversation <id>` 与 `--current` 互斥，会话外读取引用时需指定会话。`--offset <行号>` 从 1 开始，`--limit <1–500>` 默认 200。`--json` 返回 `content`、`totalLines`、`truncated` 和可选的 `nextOffset`、`readMoreHint` |
+| `helmx profiles create [id]` | `--name <n>`、`--model <m>`、`--thinking <level>`、`--tags <csv\|json>`、`--system <text>`、`--system-file <path>`、`--skills <jsonArray>`、`--all-skills`（与 `--skills` 互斥）、`--starters <jsonArray>`（最多 20 条）、`--resources <jsonArray>`（最多 64 个[文件或引用](../guides/profiles-skills-memory.md#profile-resources)）、`--restrict-to-cwd`、`--input <json>` |
 | `helmx profiles update <id>` | 同 `create` 全部语义参数。使用语义参数时先 GET 再合并，`--resources` 替换整组资源，`--resources '[]'` 清空，`--restrict-to-cwd=false` 关闭目录限制。单传 `--input` 执行全量替换 |
 | `helmx profiles delete <id>` | 删除 Profile（受管或在用 Profile 受服务端保护） |
 | `helmx preferences ui` | 读取或更新服务端持久化的侧栏视图偏好（`GET/PUT /api/preferences/ui`）。选项式编辑会核对原设置，`--input` 可用 `expected` 传入上一次完整快照，冲突返回 `409 ui_preferences_conflict`。支持 `--input <json>`、`--pin <pluginId/screenId>`（可重复）、`--unpin <pluginId/screenId>`（可重复）、`--order <a,b,...>`（空串清空自定义排序）、`--reset`（恢复插件默认） |
@@ -178,11 +182,11 @@ CLI 去重后按上限顺序分批，每批独立执行。存在单项失败时�
 | `helmx plugins config-catalog` | 查看所有声明了 `configSchema` 的插件配置 Schema（自动剥离机密值） |
 | `helmx plugins manifest <id>` | 查看插件声明的只读扩展契约清单（tools / actions / docs / hooks / ui） |
 | `helmx plugins doc <pluginId> <name>` | 读取公开插件文档；传 `--conversation <id>` 或 `--current` 读会话级文档；传 `--watch`（需配合 `--conversation` 或 `--current`）订阅 SSE 实时文档变更流 |
-| `helmx plugins group-memberships <pluginId> <directory> --conversation-ids '[12,18]'` | 批读已声明逐会话归属的目录，每批最多 100 个 ID。可用 `--current` 代替 ID 列表。`known` 且 `groupId: null` 表示确认无归属。`missing` 和 `child` 表示会话不存在或没有直接归属可读。 |
+| `helmx plugins group-memberships <pluginId> <directory> --conversation-ids '[12,18]'` | 批读已声明逐会话归属的目录，每批最多 100 个 ID。可用 `--current` 代替 ID 列表。`missing` 表示会话不存在，`child` 表示子会话，查项目时取根会话的归属。 |
 | `helmx plugins client <id>` | 下载已编译的插件前端模块。支持 `--module <path>`（默认 `client.tsx`）、`--chunk <file>`、`--output <path>`（加 `--json` 时仍会写盘并打印 `{ pluginId, module, contentHash, bytes, outputPath? }` 元数据） |
 | `helmx plugins config <id>` | 不传写标志为只读；写配置支持 `--input <json>`、`--set <k=v>`（可重复，自动解析合法 JSON 布尔与数值）、`--unset <k>`（可重复，传 `null` 恢复默认值；`--set` 与 `--unset` 禁指同一键） |
 | `helmx plugins enable <id>` | 启用已注册插件 |
-| `helmx plugins disable <id>` | `--force`（跳过持久资源占用 `409 plugin_in_use` 告警；**运行中 `liveTasks` 触发的 `409 plugin_has_live_tasks` 始终不可强制跳过**） |
+| `helmx plugins disable <id>` | 系统必需的 `builtin:projects` 禁止停用或卸载。其他插件可用 `--force`（跳过持久资源占用 `409 plugin_in_use` 告警；**运行中 `liveTasks` 触发的 `409 plugin_has_live_tasks` 始终不可强制跳过**） |
 | `helmx plugins reload <id>` | 对外部插件先执行 doctor 预检后再原地热重载（保留启用状态） |
 | `helmx plugins rescan` | 增量扫描外部插件目录，将新发现插件注册为默认禁用状态 |
 | `helmx plugins doctor [<id>\|<dir>]` | `--id <id>`、`--path <dir>`（互斥）。对外部插件源码执行静态 dry-run 加载、注册与前端编译体检 |
@@ -201,7 +205,7 @@ CLI 去重后按上限顺序分批，每批独立执行。存在单项失败时�
 | 命令 | 说明与参数 |
 | --- | --- |
 | `helmx artifacts list [id]` | `--current`。列出指定会话下的产物元数据 |
-| `helmx artifacts put <filePath> [id]` | `--current`、`--name <name>`、`--mime-type <mime>`、`--expected-scope <scope>`。相对路径按 CLI 当前工作目录解析。可指定一个范围 `independent` 或 `groups:<plugin>/<doc>/<group>`。写入前或登记前归属不匹配时，服务端返回 `409 conversation_scope_changed` 并清理本次上传的文件。 |
+| `helmx artifacts put <filePath> [id]` | `--current`、`--name <name>`、`--mime-type <mime>`、`--expected-scope <scope>`。相对路径按 CLI 当前工作目录解析。可指定单个范围 `groups:<plugin>/<doc>/<group>`。写入前或登记前归属不匹配时，服务端返回 `409 conversation_scope_changed` 并清理本次上传的文件。 |
 | `helmx artifacts get <id>` | `--output <path>`。下载产物文本内容，或写入本地文件（二进制产物必须传 `--output`） |
 | `helmx skills list` | 无作用域标志时读取 Hub 全局技能目录；传 `--current`（读取当前会话 `nodeId` 与绑定 `cwd`）或 `--node <nodeId> [--cwd <dir>]` 查看目标节点及项目 `.helmx/skills`、`.agents/skills`，Git 工作区内包含父目录技能。同名时依次选择托管、项目、执行节点和 Hub 全局技能（`--current` 与 `--node`/`--cwd` 互斥，`--cwd` 须配 `--node`）；两种模式均支持 `--q <keywords>` 关键词过滤（大小写不敏感、分词 AND，匹配 `id`、名称、描述、来源与托管插件） |
 | `helmx skills read <id>` | `--path <rel>`（读取技能包内指定相对文件，默认 `SKILL.md`）、`--current`、`--node <nodeId>`、`--cwd <dir>` |
@@ -287,8 +291,8 @@ helmx env exec --node gpu-1 --cwd /srv/project --timeout 300000 --stream -- pnpm
 | `builtin:triggers` | `cron list` · `cron create` · `cron update [--expected-rev <rev>]` · `cron delete` · `cron trigger` · `webhook list` · `webhook create` · `webhook update [--expected-rev <rev>]` · `webhook delete`。创建或更新时可用 `--workflow-preset-id <id> --notify inherit\|auto\|always\|never` 绑定工作流。Webhook 可用 `--pass-payload` 传入签名 JSON。详见[触发器手册](../plugins/triggers.md) |
 | `builtin:tiers` | `tiers list` · `tiers set --id <id> --model <ref> [--thinking-level <l>]` · `tiers remove --id <id> [--force]` · `tiers save-template --id <id> --name <name>` · `tiers apply-template --id <id> [--force]` · `tiers delete-template --id <id>` |
 | `builtin:collaboration` | `collaboration send` · `messages` · `relations` · `retry` · `withdraw` · `stop_waiting` · `handoff_candidates` · `handoff` · `takeover` · `publish_reply` · `wait` · `waits` · `wait_cancel` · `effect` · `effects` · `effect_cancel` · `effect_check` · `suggest_discussion` · `activity` · `artifacts` · `consult` · `consult_status` · `consult_cancel` · `brief_assistant` · `topics` · `bring_back` · `discussion_source`。参见[会话协作示例](../plugins/collaboration.md#cli-示例) |
-| `builtin:projects` | `projects create --name <name>` · `list` · `get` · `update` · `archive` · `restore` · `delete` · `current` · `attach` · `detach` · `activity` · `conversations` · `search` · `read_resource`（笔记库和目录可传 `--query` 检索或 `--path` 读取）· `file_conversation` · `artifacts`（可传 `--q`、`--limit`、`--offset`）。项目内的委托和回报使用 `collaboration` 命令。参见[项目操作示例](../plugins/projects.md#cli-示例) |
-| `builtin:memory` | 项目记忆使用 `--project-id <uuid>`，也可以通过 `--current --scope project` 选择当前项目。`dream_configure` 使用 `--project-id <uuid> --enabled <true\|false>` 切换项目自动整理。`memory get [--profile-id <id> \| --current] [--topic <slug>]` · `memory set [--topic <slug>] [--description <str>] --text <str> [--mode append\|replace]` · `memory delete --topic <slug>` · `memory search --query <str> [--profile-id <id> \| --current] [--all-profiles] [--limit <1-200>]` · `memory configure --enabled <bool> [--text <str>]` · `memory dream [--profile-id <id> \| --current]` · `memory dream_status` · `memory dream_configure [--enabled <bool>] [--hour <0-23>] [--timezone <iana>]` |
+| `builtin:projects` | `projects create --name <name>` · `list` · `get` · `update` · `archive` · `restore` · `delete` · `current` · `move_candidates --project-id <id> [--q <词>]` · `move --conversation-id <n> --from-project-id <id> --project-id <id>` · `activity` · `conversations` · `search` · `read_resource`（笔记库和目录可传 `--query` 检索或 `--path` 读取）· `file_conversation` · `artifacts`（可传 `--q`、`--limit`、`--offset`）。项目内的委托和回报使用 `collaboration` 命令。参见[项目操作示例](../plugins/projects.md#cli-示例) |
+| `builtin:memory` | 项目记忆使用 `--project-id <id>`，也可以通过 `--current --scope project` 选择当前项目。`dream_configure` 使用 `--project-id <id> --enabled <true\|false>` 切换项目自动整理。`memory get [--profile-id <id> \| --current] [--topic <slug>]` · `memory set [--topic <slug>] [--description <str>] --text <str> [--mode append\|replace]` · `memory delete --topic <slug>` · `memory search --query <str> [--profile-id <id> \| --current] [--all-profiles] [--limit <1-200>]` · `memory configure --enabled <bool> [--text <str>]` · `memory dream [--profile-id <id> \| --current]` · `memory dream_status` · `memory dream_configure [--enabled <bool>] [--hour <0-23>] [--timezone <iana>]` |
 | `builtin:port-forward` | `port-forward list` · `port-forward create --node-id <id> --listen-port <p> --target-port <p>` · `port-forward update --id <id>` · `port-forward delete --id <id>` · `port-forward start --id <id>` · `port-forward stop --id <id>` · `port-forward stop-all` · `port-forward pause-runtime` |
 | `builtin:terminal` | `terminal list [--node-id <id>] [--conversation-id <n>]` · `terminal mark-read [--id <id>] [--all]` · `terminal probe --node-id <id> [--refresh]`（按目标节点平台探测后端：POSIX `tmux >= 3.0` / 原生 Windows `psmux >= 3.4.1` 或白名单 `3.4.0` 构建；返回 `backend`/`status`/`version`/`buildCommit`/`defaultShell`/`managedBinDir`/`installHint`） · `terminal create --node-id <id> --cwd <dir> [--preset-id <id>] [--model <id>] [--title <str>] [--command <cmd>] [--args <json>] [--env <json>] [--cols <n>] [--rows <n>] [--request-id <id>] [--conversation-id <n>]` · `terminal duplicate --id <id> [--title <str>] [--cols <n>] [--rows <n>] [--request-id <id>]` · `terminal workspaces [--node-id <id>] [--limit <n>]` · `terminal read --id <id> [--lines <n>] [--ansi] [--offset <n>] [--grep <str>] [--case-sensitive] [--context-lines <n>]` · `terminal send --id <id> [--text <str>] [--enter] [--keys <json>] [--bracketed-paste <auto\|true\|false>] [--enter-delay-ms <n>] [--steps <json>] [--request-id <id>] [--expected-generation <n>]` · `terminal wait --id <id> [--targets <json>] [--timeout-ms <n>] [--include-tail-lines <n>] [--match-text <str>] [--match-case-sensitive]` · `terminal restart --id <id> [--expected-generation <n>]` · `terminal rename --id <id> --title <str>` · `terminal clear --id <id>` · `terminal close --id <id>` · `terminal prune-exited [--node-id <id>] [--only-clean]` · `terminal presets` · `terminal preset-save --id <id> --name <name> [--icon <name>] [--command <cmd>] [--args <json>] [--env <json>] [--probe-binary <name>] [--status-strategy <shell\|agent-hook\|agent-heuristic>] [--blocked-patterns <json>] [--model-flag <flag>] [--default-model <id>] [--models <json>]` · `terminal preset-delete --id <id>` · `terminal preset-models --preset-id <id> [--node-id <id>] [--refresh]` · `terminal workspace-files --id <id> [--query <q>] [--limit <n>]` · `terminal complete [--query <q>] [--limit <n>] [--node-id <id>] [--conversation-id <n>]` |
 | `builtin:steps` | `steps get [--conversation-id <n> \| --current]` · `steps clear [--conversation-id <n> \| --current]` |
@@ -296,7 +300,7 @@ helmx env exec --node gpu-1 --cwd /srv/project --timeout 300000 --stream -- pnpm
 | `builtin:follow-up` | 通过 `plugins config builtin:follow-up --set enabled=true --set model=<ref>` 开启回复预测。会话页按需预测用户下一条消息。 |
 | `builtin:title` | `title generate [--conversation-id <n> \| --current]` |
 | `builtin:btw` | `btw ask <question> [--conversation-id <n> \| --current] [--profile-id <id>] [--model <m>] [--timeout-ms <n>] [--wait=false] [--keep-open]` · `btw turns [--conversation-id <n> \| --current]` · `btw join [--conversation-id <n> \| --current] [--note <text>] [--turn-ids <json>] [--dismiss]` · `btw stop [--conversation-id <n> \| --current]` · `btw keep [--conversation-id <n> \| --current]` · `btw dismiss [--conversation-id <n> \| --current]` |
-| `builtin:mentions` | `mentions list_mentionable [--query <q>] [--conversation-id <n> \| --profile-id <id> \| --current]` · `mentions list_workspace_files [--query <q>] [--conversation-id <n> \| --profile-id <id> \| --current]` |
+| `builtin:mentions` | `mentions list_mentionable [--query <q>] [--conversation-id <n> \| --profile-id <id> \| --current]` · `mentions list_workspace_files [--query <q>] [--conversation-id <n> \| --current]` |
 | `builtin:magpie` | `magpie status` · `magpie refresh [--only-if-changed]` · `magpie quota [--model <m>]` |
 | `builtin:privacy`（按需启用） | `privacy get` · `privacy save --config <json> --revision <revision>` · `privacy preview --text <text> [--config <json>]` · `privacy history [--conversation-id <n> \| --current]` |
 | `builtin:notes` | `notes vaults` · `notes add-vault <path> [--node-id <nodeId>] [--id <id>] [--label <label>]` · `notes update-vault <id> --label <label>` · `notes remove-vault <id>` · `notes index [--vault <id>] [--folder <dir>]` · `notes search <query> [--vault <id>] [--folder <dir>] [--limit <n>] [--offset <n>]` · `notes read <path> [--vault <id>] [--offset <n>] [--limit <n>] [--editable]` · `notes read-text <path> [--vault <id>] [--offset <n>] [--limit <n>] [--editable]` · `notes grep <path> [query] [--vault <id>] [--queries <json>] [--ignore-case] [--context-lines <n>] [--max-matches <n>]` · `notes edit <path> [--vault <id>] [--revision <rev>] [--start <line>] [--end <line>] [--before <line>] [--after <line>] [--text <text>] [--old-text <text>] [--new-text <text>] [--edits <json>] [--append <text>] [--expected-sha256 <sha>]` · `notes create [--vault <id>] [--folder <dir>] [--title <title>] [--content <md>]` · `notes import [sourcePath] [--artifact-id <id>] [--conversation-id <id>] [--node-id <id>] [--vault <id>] [--folder <dir>] [--title <title>]` · `notes save <path> --content <md> [--vault <id>] [--expected-sha256 <sha>]` · `notes rename <path> [--title <title>] [--new-path <relPath>] [--vault <id>]` · `notes delete <path> [--vault <id>] [--delete-orphan-assets] [--exclude-assets <json>]` · `notes create-folder <path> [--vault <id>]` · `notes rename-folder <path> --new-path <newPath> [--vault <id>]` · `notes delete-folder <path> [--vault <id>] [--recursive] [--delete-orphan-assets]` · `notes capture [--conversation-id <id> \| --current] [--vault <id>] [--hint <text>] [--model <ref>]` · `notes history <path> [--vault <id>] [--limit <n>]` · `notes revision <path> --rev <sha> [--vault <id>]` · `notes init-git [--vault <id>]` · `notes assets [--vault <id>] [--note-path <path>] [--include-references]` · `notes import-asset <sourcePath> [--vault <id>] [--filename <name>] [--note-path <path>]` · `notes delete-asset <path> [--vault <id>] [--force]` · `notes complete_notes [--query <q>] [--limit <n>]` |
