@@ -79,6 +79,13 @@ export function createDelivery(ctx: HelmxPluginContext, store: MessageStore, dir
       try {
         if (row.inputId && await confirm(row)) continue
         if (!eligible(row) || store.answer(store.resolve(row.replyTo!)) !== row) { row.delivery = 'stored'; await store.save(row); continue }
+        // Copies and references belong to this recipient. A new recipient needs a fresh, explicitly addressed reply.
+        if ((row.attachments?.length || row.references?.length) && !directory.get(id)) {
+          row.delivery = 'stored'
+          row.error = 'Recipient deleted. Delivery cannot be confirmed and shared materials cannot be redirected.'
+          await store.save(row)
+          continue
+        }
         if (!directory.allowed(id, row.targetScope) || !directory.visible(row)) throw scopeChanged()
         const target = host.getConversation(id)
         const sender = directory.get(row.sourceConversationId)

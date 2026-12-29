@@ -96,18 +96,23 @@ export function createSender(ctx: HelmxPluginContext, store: MessageStore, direc
       assertCanDispatch(ctx, id, actor)
     }
     let target = topLevel(ctx, peer)
+    // Retrying an unplaced append can cross a verified attach/detach boundary. Keep
+    // the original snapshot for explicit environments and recheck the live binding at commit.
+    const checkPeer = row.intent === 'append' && row.environment!.cwd !== target.cwd && !options.requiredWorktreeId && options.isolation !== 'worktree'
+      ? await verifyEnvironment(ctx, row, target)
+      : (current: typeof target) => verifyPeer(row, current)
     const checkTarget = () => {
       check()
       const current = topLevel(ctx, peer)
       if (!directory.allowed(peer, row.targetScope)) throw scopeChanged()
       if (current.stateChangeSeq !== target.stateChangeSeq) throw conflict('Target changed before delivery')
       if (row.creation) assertFreshPeer(current)
-      verifyPeer(row, current)
+      checkPeer(current)
       assertOnline(ctx, current.nodeId ?? 'local')
       assertAvailable(current, options.whenBusy === 'reject')
     }
     check()
-    verifyPeer(row, target)
+    checkPeer(target)
     const { checkDestination } = selectTarget(ctx, { ...options, text: row.text, ...(row.targetScope && { targetScope: row.targetScope }), ...(!row.creation && { targetConversationId: peer }) }, row, provider, provider?.impl.resolve(id))
     if (row.creation?.bindingPending) {
       if (!destination || !provider) throw scopeChanged()

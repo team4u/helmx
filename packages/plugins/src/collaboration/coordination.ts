@@ -133,8 +133,10 @@ export function createCoordination(ctx: HelmxPluginContext, store: MessageStore,
       assertRunning()
       let last: ConversationReport | undefined
       for (const row of store.related(id)) {
-        if (row.sourceConversationId !== id || (row.intent !== 'result' && row.intent !== 'blocked') || row.delivery === 'stored' ||
+        if (row.sourceConversationId !== id || (row.intent !== 'result' && row.intent !== 'blocked') || !row.replyTo ||
           (scope && !sameScope(scope, row.sourceScope)) || !directory.visible(row) || (last && last.createdAt >= row.createdAt)) continue
+        const owner = store.records.get(row.replyTo)
+        if (!owner || store.answer(owner) !== row || store.superseded(owner)) continue
         last = { kind: row.intent, summary: compactOneLine(row.text, 500) ?? row.text.slice(0, 500), createdAt: row.createdAt, ...(row.sourceEntryId && { entryId: row.sourceEntryId }) }
       }
       return last
@@ -143,7 +145,7 @@ export function createCoordination(ctx: HelmxPluginContext, store: MessageStore,
       assertRunning()
       for (const row of store.incoming(id)) {
         if (isReply(row) || scope && !sameScope(row.targetScope, scope) || !directory.visible(row) || row.stoppedWaiting) continue
-        if (row.delivery === 'failed' || store.answer(row)?.automatic) return true
+        if (row.delivery === 'failed' || store.answer(row)?.automatic && !store.superseded(row)) return true
         if (executions && executionsFor(row, [...executions]).some(e => e.childConversationIds?.some(child => directory.get(child)?.pendingAskCount))) return true
       }
       return false

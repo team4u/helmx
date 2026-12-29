@@ -88,6 +88,8 @@ export function registerMessages(ctx: HelmxPluginContext, changed: () => void) {
         if (reply.delivery === 'queued') throw conflict('A prior reply is still queued')
         if (reply.delivery === 'pending' && (reply.attachments || reply.references)) throw conflict('Cannot redirect shared materials')
       }
+      // A lost admission response can turn into a confirmed receipt in the loop above.
+      if (store.answer(row)?.delivery === 'delivered') throw conflict('The current recipient already received a reply')
       if (!directory.allowed(target, input.targetScope ?? undefined) || !directory.visible(row)) throw scopeChanged()
       row.replyConversationId = target
       row.handoffVersion++

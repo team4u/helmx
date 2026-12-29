@@ -144,6 +144,37 @@ async function workFixture(t: TestContext, mode: 'existing' | 'attached' | 'isol
   return { root, repo, git, conversations, plugins, profiles, source, id, current, attach, detach, amend, assertNotDelivered, worktreeId }
 }
 
+test.for(['ordinary', 'pinned', 'foreign'] as const)('追加受理前失败，切换受管树后以原请求号重试 (%s)', async (mode, t) => {
+  const { plugins, source, id, attach, detach, amend, worktreeId, conversations } = await workFixture(t, mode === 'pinned' ? 'isolated' : 'existing')
+  let block = true
+  await plugins.register({ id: 'test:reject-append', definePlugin(ctx) {
+    ctx.hook.onInput(({ input }) => {
+      if (block && input.meta?.intent === 'append') return { action: 'block', reason: 'test interruption' }
+    })
+  } })
+  await assert.rejects(amend(1, worktreeId), /test interruption/)
+  const history = () => plugins.invokeAction(COLLABORATION_PLUGIN_ID, 'messages', { conversationId: source.id, intent: 'append' }) as Promise<MessagePage>
+  const [failed] = (await history()).items
+  assert.equal(failed?.delivery, 'failed')
+  block = false
+  if (mode === 'pinned') {
+    assert.ok(worktreeId)
+    await detach()
+    await assertRejectsCode(() => amend(1, worktreeId), 'message_target_changed')
+  } else if (mode === 'foreign') {
+    await attach(source.id)
+    await conversations.updateConversation(id, { cwd: conversations.getConversation(source.id).cwd })
+    await assertRejectsCode(() => amend(), 'message_target_changed')
+  } else {
+    await attach(id)
+    const retried = await amend()
+    assert.equal(retried.view.messageId, failed.messageId)
+    assert.equal(retried.view.delivery, 'delivered')
+    assert.equal((await amend()).amendments.length, 1)
+  }
+  assert.equal((await history()).total, 1)
+})
+
 test('发送后进入自己的受管树，未指定的模型与思考等级可变，树内及清理后各收到一次追加消息', async t => {
   const { attach, detach, amend, conversations, id } = await workFixture(t)
   await attach(id)

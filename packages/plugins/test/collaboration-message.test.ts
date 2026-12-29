@@ -272,6 +272,74 @@ messageTest('追加形成独立消息，迟到旧回复和重复回执不满足�
   assert.equal(f.sent.length, 4)
 })
 
+messageTest('迟到回复只关联原消息，重启后最新摘要仍属于追加', async ({ h, f }) => {
+  const a = await h.send()
+  const b = await h.send({ intent: 'append', text: 'fix', requestId: 'fix', replyTo: a.messageId })
+  await h.reply(b.messageId, '最新结论')
+  await h.reply(a.messageId, '早期结论')
+  const next = await f.restart(h)
+  assert.equal(next.coordination.latest(2)?.summary, '最新结论')
+  assert.equal((await next.query({ replyTo: a.messageId, intent: 'result' })).items[0]?.text, '早期结论')
+})
+
+messageTest('附件读取失败不抵消有效回复，换号后成功送达', async ({ h, f }) => {
+  const { messageId } = await h.send()
+  await assertRejectsCode(() => h.reply(messageId, '结果', { expectedScope: scope, attachments: ['missing'] }), 'not_found')
+  const next = await f.restart(h)
+  assert.equal(next.coordination.latest(2), undefined)
+  assert.equal((await next.query({ messageId })).items[0]?.replyMessageId, undefined)
+  const valid = await next.reply(messageId, '结果', { requestId: 'valid' })
+  assert.equal(valid.delivery, 'delivered')
+  assert.equal(next.coordination.replyStatus(1, messageId), 'completed')
+  assert.equal((await next.query({ messageId })).items[0]?.replyMessageId, valid.messageId)
+  assert.equal(f.sent.length, 2)
+})
+
+messageTest('失败回复不阻止执行结束后的缺失通知', async ({ h, f }) => {
+  const row = await h.send()
+  await assertRejectsCode(() => h.reply(row.messageId, '结果', { expectedScope: scope, attachments: ['missing'] }), 'not_found')
+  await h.settle(2, row.inputId!)
+  assert.equal(f.sent[1]?.opts.meta.intent, 'blocked')
+  assert.equal(h.coordination.replyStatus(1, row.messageId), 'completed')
+})
+
+messageTest('接管前核实响应丢失的投递，只有真正收到结果的一方可以完成等待', async ({ h, f }) => {
+  const { messageId } = await h.send()
+  f.options.after = async () => { f.options.failLookup = true; throw new Error('ambiguous') }
+  assert.equal((await h.reply(messageId)).delivery, 'pending')
+  f.options.failLookup = false
+  await assertRejectsCode(() => h.invoke('takeover', {
+    messageId, expectedReplyConversationId: 1, expectedHandoffVersion: 0, targetConversationId: 3, targetScope: scope,
+  }, 3), 'message_conflict')
+  const next = await f.restart(h)
+  assert.equal(next.coordination.replyStatus(1, messageId), 'completed')
+  assert.equal(next.coordination.replyStatus(3, messageId), 'unavailable')
+  assert.equal((await next.query({ intent: 'result' }, 3)).total, 0)
+  assert.deepEqual(f.sent.map(d => d.id), [2, 1])
+})
+
+messageTest('收件人删除后暂存的附件留在原记录，释放项目占用，接管不转发材料', async ({ h, f }) => {
+  const { messageId } = await h.send()
+  await h.upsert(1, { status: 'working' })
+  const file = await h.backend.createArtifact!(2, { name: 'private.txt', bytes: Buffer.from('private') })
+  const reply = await h.reply(messageId, '原收件人专用', { expectedScope: scope, attachments: [file.id] })
+  assert.equal(reply.delivery, 'pending')
+  const [before] = (await h.query({ messageId: reply.messageId }, 2)).items
+  assert.ok(before?.attachments?.length)
+  await h.remove(1)
+  const next = await f.restart(h)
+  assert.equal(next.coordination.pending(2), false)
+  const [after] = (await next.query({ messageId: reply.messageId }, 2)).items
+  assert.equal(after?.delivery, 'stored')
+  assert.deepEqual(after.attachments, before.attachments)
+  await next.invoke('takeover', { messageId, expectedReplyConversationId: 1, expectedHandoffVersion: 0, targetConversationId: 3, targetScope: scope }, 3)
+  assert.equal(next.coordination.replyStatus(3, messageId), 'pending')
+  assert.equal((await next.query({ intent: 'result' }, 3)).total, 0)
+  assert.deepEqual(f.sent.map(d => d.id), [2])
+  await next.invoke('stop_waiting', { messageId }, 3)
+  assert.equal(next.coordination.pending(2), false)
+})
+
 messageTest('五条独立请求，发起会话忙且重启，空闲后只入队一批并分别确认', async ({ h, f }) => {
   await h.upsert(1, { status: 'working' })
   const ids = []
