@@ -137,7 +137,7 @@ export function readActivity<T extends object>(
 export function registerConversationQueries(ctx: HelmxPluginContext): void {
   ctx.action<Infer<typeof inputSchema>, ConversationActivity>({
     id: 'activity', idempotent: true, readOnly: true, exposeToPrompt: false, inputSchema, outputSchema,
-    description: 'Find activity with or without registered work. Global lists unarchived conversations needing attention, running or done and unread, in that order. Pass conversationIds for specific trees including idle ones. Manual follow-ups are separate. Check unavailable sources.',
+    description: 'Find conversation and execution activity. Global lists unarchived conversations needing attention, running or done and unread, in that order. Pass conversationIds for specific trees including idle ones. Manual follow-ups are separate. Check unavailable sources.',
     handler: input => readActivity(ctx, collectTrees(ctx, input.range ?? explicitRoots(ctx, input.conversationIds!), input.rootId), input, () => ({})),
   })
   registerConversationArtifacts(ctx)

@@ -1,31 +1,30 @@
 import type { DraftScope } from '@helmx/protocol/browser'
 import { useState } from 'react'
 import { PluginQueryState, useDirectoryMembership, useConversationSummaries, usePluginAction, usePluginDoc, usePluginQuery } from '@helmx/plugin-client'
-import { Button, Callout, Card, EmptyState, Field, KvGrid, ScreenSection, Select, Stack, ToolDetailText } from '@helmx/ui'
+import { Button, Callout, Card, EmptyState, Field, KvGrid, Select, Stack, ToolDetailText } from '@helmx/ui'
 import type { ScopeDirectory } from '../discussion.ts'
-import type { WorkOwnerCandidatePage } from '../work-owner-candidates.ts'
-import type { WorkDetail } from '../work-contracts.ts'
+import type { HandoffCandidatePage } from '../handoff-candidates.ts'
+import type { Message } from '../message-contracts.ts'
 import type { Directory } from './topic-model.ts'
-import { deliveryLabel, reportSummary, useRootSummary, useText } from './model.ts'
-import { currentReport, phaseStatus } from './work-model.ts'
+import { useRootSummary, useText } from './model.ts'
 
 type Props = {
-  task: WorkDetail; ownerIssue?: string; pending: boolean; error?: string; clearError: () => void
+  task: Message; ownerIssue?: string; pending: boolean; error?: string; clearError: () => void
   submit: (id: number, scope: DraftScope | null) => void; close: () => void
 }
 
 type OwnerOption = { id: number; scope: DraftScope | null; value: string; label: string }
-type Candidate = WorkOwnerCandidatePage['items'][number]
+type Candidate = HandoffCandidatePage['items'][number]
 
-export function WorkHandoff({ task, ownerIssue, pending, error, clearError, submit, close }: Props) {
+export function MessageHandoff({ task, ownerIssue, pending, error, clearError, submit, close }: Props) {
   const t = useText()
   const [selection, select] = useState<OwnerOption | null>()
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState('')
-  const [page, setPage] = useState<{ after: NonNullable<WorkOwnerCandidatePage['next']>; previous: Candidate[] }>()
-  const currentOwnerId = task.ownerConversationId
+  const [page, setPage] = useState<{ after: NonNullable<HandoffCandidatePage['next']>; previous: Candidate[] }>()
+  const currentOwnerId = task.replyConversationId
   const q = search.trim()
-  const query = usePluginQuery<WorkOwnerCandidatePage>('work_owner_candidates', {
+  const query = usePluginQuery<HandoffCandidatePage>('handoff_candidates', {
     currentOwnerId, q: q || undefined, after: page?.after,
   }, { enabled: open, delay: q && !page ? 180 : 0 })
   const data = query.ready ? query.data : undefined
@@ -40,10 +39,10 @@ export function WorkHandoff({ task, ownerIssue, pending, error, clearError, subm
   const summary = selected?.summary
   const revision = JSON.stringify([selection?.value, selected?.missing, summary?.title, summary?.profileId, summary?.tags,
     summary?.parentConversationId, summary?.ownedBy, binding?.pluginId, groupId, group?.label, group?.archived])
-  const verification = usePluginQuery<WorkOwnerCandidatePage>('work_owner_candidates', selectionInput, { enabled: !!selection && (!binding || groupId !== undefined), revision })
-  const recheck = usePluginAction<WorkOwnerCandidatePage>()
+  const verification = usePluginQuery<HandoffCandidatePage>('handoff_candidates', selectionInput, { enabled: !!selection && (!binding || groupId !== undefined), revision })
+  const recheck = usePluginAction<HandoffCandidatePage>()
   const busy = pending || recheck.pending
-  const ownerTitle = useRootSummary(task.ownerConversationId, c => c.title)
+  const ownerTitle = useRootSummary(task.replyConversationId, c => c.title)
   const workerTitle = useRootSummary(task.targetConversationId, c => c.title)
   const describe = (id: number, title?: string) => [`#${id}`, title].filter(Boolean).join(' · ')
   const option = ({ id, title, profileId, scope, projectLabel }: Candidate): OwnerOption => {
@@ -56,7 +55,7 @@ export function WorkHandoff({ task, ownerIssue, pending, error, clearError, subm
   if (selection && verification.ready && !target) select(null)
   const confirm = () => {
     if (!target || busy) return
-    void recheck.run('work_owner_candidates', selectionInput, { onSuccess: result => {
+    void recheck.run('handoff_candidates', selectionInput, { onSuccess: result => {
       const row = result.items[0]
       if (!row || option(row).value !== target.value) select(null)
       else submit(target.id, target.scope)
@@ -89,16 +88,14 @@ export function WorkHandoff({ task, ownerIssue, pending, error, clearError, subm
     {selection === null && <Callout tone="warn">{t('Destination changed. Choose a new owner again.', '目标会话已变化，请重新选择负责人。')}</Callout>}
     {target && <Card variant="subtle" title={t('Handoff summary', '交接摘要')}>
       <KvGrid items={[
-        { key: t('Current owner', '原负责人'), value: task.ownerConversationId
-          ? [describe(task.ownerConversationId, ownerTitle), ownerIssue].filter(Boolean).join(' · ') : t('No owner', '暂无负责人') },
+        { key: t('Current owner', '原负责人'), value: task.replyConversationId
+          ? [describe(task.replyConversationId, ownerTitle), ownerIssue].filter(Boolean).join(' · ') : t('No owner', '暂无负责人') },
         { key: t('New owner', '新负责人'), value: target.label },
         { key: t('Worker', '执行会话'), value: describe(task.targetConversationId, workerTitle) },
       ]} />
-      <div>{t('The worker stays the same. The new owner receives future reports and can accept or cancel this task.',
-        '执行会话不变。后续回报将发给新负责人，由新负责人验收或取消工作。')}</div>
-      <ScreenSection key={target.value} title={t('Requirements, revisions and evidence', '原始要求、修订与证据')} collapsible defaultOpen={false}>
-        <Stack gap="sm"><HandoffContext task={task} /></Stack>
-      </ScreenSection>
+      <div>{t('Future replies will go to the selected conversation.',
+        '后续回复将发给选定的会话。')}</div>
+      <ToolDetailText text={task.text} />
     </Card>}
     {(recheck.error || error) && <Callout tone="err">{recheck.error || error}</Callout>}
     <Stack direction="horizontal" justify="end" wrap gap="sm">
@@ -108,30 +105,4 @@ export function WorkHandoff({ task, ownerIssue, pending, error, clearError, subm
       </Button>
     </Stack>
   </Stack>
-}
-
-function HandoffContext({ task }: Pick<Props, 'task'>) {
-  const t = useText()
-  const status = phaseStatus(task, t)
-  const current = currentReport(task)
-  const report = current ?? task.reports.at(-1)
-  return <>
-    <strong>{status.label} · {t(`Rev ${task.revision}`, `第 ${task.revision} 版`)} · {t(`Requested by #${task.sourceConversationId}`, `发起人 #${task.sourceConversationId}`)}</strong>
-    {task.title && task.title !== task.text && <ToolDetailText text={task.title} />}
-    {task.summary && task.summary !== task.text && task.summary !== report?.summary && task.summary !== task.error && <ToolDetailText text={task.summary} />}
-    {task.error && <Callout tone="warn">{task.error}</Callout>}
-    {task.runIds?.map(id => <ToolDetailText key={id} text={t(`Run · ${id}`, `运行 · ${id}`)} />)}
-    <strong>{t('Original request', '原要求')}</strong>
-    <ToolDetailText text={task.text} />
-    {task.changes?.filter(c => c.operation === 'amend').map((c, i) => <ToolDetailText key={i} text={t(`Rev ${c.revision} · ${c.text}`, `第 ${c.revision} 版 · ${c.text}`)} />)}
-    {report && <>
-      <strong>{current ? t('Report', '回报') : t('Earlier report', '历史回报')} · {t(`Rev ${report.revision}`, `第 ${report.revision} 版`)} · {deliveryLabel(report, t)}</strong>
-      <ToolDetailText text={reportSummary(report, t)} />
-      {report.error && <Callout tone="info">{report.error}</Callout>}
-      {report.entryId && <div>{t(`Source #${task.targetConversationId} · Entry ${report.entryId}`, `原文 #${task.targetConversationId} · 消息 ${report.entryId}`)}</div>}
-      {report.evidence?.map((e, i) => <ToolDetailText key={i} text={[
-        t(`Evidence #${e.conversationId}`, `证据 #${e.conversationId}`), e.entryId && t(`Entry ${e.entryId}`, `消息 ${e.entryId}`), e.artifactId, e.runId,
-      ].filter(Boolean).join(' · ')} />)}
-    </>}
-  </>
 }

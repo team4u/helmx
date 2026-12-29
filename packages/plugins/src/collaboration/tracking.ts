@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { CONVERSATION_TRACKING_LOOKUP_LIMIT, s, sameJsonValue, type ConversationTrackingDoc, type HelmxPluginContext, type Infer } from '@helmx/protocol'
+import { CONVERSATION_TRACKING_LOOKUP_LIMIT, s, type ConversationTrackingDoc, type HelmxPluginContext, type Infer } from '@helmx/protocol'
 import { asDeletedConversationId, getConversationOrUndefined, ignoreConversationNotFound } from '../shared-helpers.js'
 import { cid, trackingSchema, type Tracking } from './contracts.js'
 import { memberId, topLevel } from './member.js'
@@ -22,14 +22,12 @@ export function registerTracking(ctx: HelmxPluginContext, changed: () => void) {
   const history = { sessionDoc: SESSION_DOC, action: HISTORY_ACTION, generation: randomUUID(), revision: 0 }
   const projection = ctx.doc<ConversationTrackingDoc>(TRACKING_DOC, { byConversation: {}, history }, { public: true, durable: false })
   const open = new Set<number>()
-  let work: ConversationTrackingDoc['work']
-  let completions: ConversationTrackingDoc['completions']
   let unsubscribe: () => void
 
   function publish() {
     const byConversation: ConversationTrackingDoc['byConversation'] = {}
     for (const id of open) byConversation[id] = 'open'
-    projection.set({ byConversation, history, ...(work?.length && { work }), ...(completions && { completions }) })
+    projection.set({ byConversation, history })
   }
 
   ctx.service({
@@ -108,14 +106,5 @@ export function registerTracking(ctx: HelmxPluginContext, changed: () => void) {
       return { total, items }
     },
   })
-  return {
-    get,
-    publishWork(nextWork: typeof work, nextCompletions: typeof completions) {
-      const active = nextWork?.length ? nextWork : undefined
-      if (sameJsonValue(work, active) && sameJsonValue(completions, nextCompletions)) return
-      work = active
-      completions = nextCompletions
-      publish()
-    },
-  }
+  return { get }
 }

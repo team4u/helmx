@@ -1,13 +1,5 @@
 .collab-change { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; padding-block: 5px; border-top: 1px solid var(--border); }
-.collab-change .collab-change-open { flex: 1 1 5em; min-width: 0; justify-content: flex-start; white-space: nowrap; text-align: start; color: var(--fg); }
-.collab-change-open > svg { flex: none; color: var(--fg-muted); }
-.collab-change:has(> .collab-result:only-child) { padding-block: 2px 0; }
-.collab-change .collab-result { order: 2; flex: 1 1 100%; min-width: 0; min-height: var(--control-h-sm); padding-inline: 0; justify-content: space-between; font-size: var(--control-font-sm); }
-.collab-change .collab-all { order: 1; }
-.collab-change-summary { order: -1; flex-basis: 100%; overflow-wrap: anywhere; color: var(--fg-muted); font-size: var(--control-font-sm); line-height: 1.5; }
-.collab-change:not([data-signal="failed"], [data-signal="blocked"], [data-phase="blocked"], [data-phase="uncertain"]) .collab-change-summary { min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
-.collab-change[data-signal="failed"] .collab-change-summary { color: var(--err); }
-.collab-change[data-signal="blocked"] .collab-state { color: var(--warn); }
+.collab-change-summary { flex-basis: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-muted); font-size: var(--control-font-sm); line-height: 1.5; }
 .collab-inline { display: grid; gap: 8px; margin-block: 10px; min-width: 0; }
 .collab-node { position: relative; min-width: 0; }
 .collab-node .helmx-action-card[data-compact] { padding: 5px 8px 5px 12px; gap: 7px; }
@@ -15,7 +7,5 @@
 .collab-node .helmx-action-card-description { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
 .collab-node .helmx-action-card-text::after { content: ''; position: absolute; inset: 0; }
 .collab-node .helmx-action-card-actions { position: relative; max-width: 38%; }
-.collab-node .helmx-action-card-actions > .collab-action { color: var(--accent); }
-.collab-state, .collab-meta { color: var(--fg-muted); font-size: var(--control-font-sm); font-weight: 400; }
 .collab-quote { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
 .collab-excerpt { overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }

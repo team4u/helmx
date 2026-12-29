@@ -1,7 +1,5 @@
 import type { ConversationSummary, DraftScope } from '@helmx/protocol/browser'
 import { useConversationSummaries, usePluginClientHost, usePluginLocale } from '@helmx/plugin-client'
-import type { Report } from './work-model.ts'
-import type { ReportOutput } from '../dispatch-actions.ts'
 export { questionLabel, useConversationLink, useConversationComparison as useComparison, useEnvironmentCheck } from '@helmx/plugin-client'
 
 export function usePeerSummary(id: number | undefined) {
@@ -38,21 +36,6 @@ export function decodeActionResult(value: unknown): unknown {
 export function useText() {
   const locale = usePluginLocale()
   return (en: string, zh: string) => locale === 'zh-CN' ? zh : en
-}
-
-export function reportSummary(report: Report, t: ReturnType<typeof useText>) {
-  const reporter = report.reportedByConversationId
-  if (reporter !== undefined) return t(`Reported by #${reporter}`, `由会话 #${reporter} 代报`) + `\n${report.summary}`
-  if (!report.automaticAsk) return report.summary
-  const id = report.targetConversationId
-  return t(`Conversation #${id} requested a response.`, `会话 #${id} 发起了答复请求。`)
-}
-
-export function deliveryLabel(report: Pick<ReportOutput, 'delivery' | 'recipientConversationId'>, t: ReturnType<typeof useText>) {
-  if (report.delivery === 'pending') return t('Report delivery pending', '回报待投递')
-  if (report.delivery === 'stored') return t('Report saved', '回报已保存')
-  const id = report.recipientConversationId
-  return id ? t(`Delivered to #${id}`, `已送达 #${id}`) : t('Delivered', '已送达')
 }
 
 export function sameScope(a?: DraftScope | null, b?: DraftScope | null) {

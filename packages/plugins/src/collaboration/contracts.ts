@@ -36,7 +36,6 @@ export interface Coordination {
   needsAttention(id: number, scope?: DraftScope, executions?: readonly ConversationExecution[]): boolean
   pending(id: number): boolean
   latest(id: number, scope?: DraftScope): ConversationReport | undefined
-  instruction(id: number): string | undefined
 }
 export interface Collaboration extends Coordination {
   tracking(id: number): Tracking | undefined
