@@ -152,9 +152,11 @@ export async function alignConversationModel(
 
 export async function alignConversations(ctx: ConversationCtx, profileId?: string): Promise<void> {
   const batchProfiles: ProfileCache = new Map()
-  for (const meta of ctx.store.listConvs()) {
-    if (profileId !== undefined && meta.profileId !== profileId) continue
-    try { await alignConversationModel(ctx, meta.id, true, batchProfiles) } catch (err) {
+  // Snapshot only the IDs before awaiting model updates, which can change the live indexes.
+  const ids: number[] = []
+  for (const meta of ctx.store.scanConvs('id')) if (profileId === undefined || meta.profileId === profileId) ids.push(meta.id)
+  for (const id of ids) {
+    try { await alignConversationModel(ctx, id, true, batchProfiles) } catch (err) {
       if (err instanceof HelmxError && err.code === 'model_tier_not_found') continue
       throw err
     }
@@ -415,7 +417,7 @@ export async function resetRuntimeModelOnRunEnd(ctx: ConversationCtx, id: number
 
 function collectDeletionSubtree(ctx: ConversationCtx, id: number): number[] {
   const childrenOf = new Map<number, number[]>()
-  for (const meta of ctx.store.listConvs()) {
+  for (const meta of ctx.store.scanConvs('id')) {
     if (meta.parentConversationId === undefined) continue
     const list = childrenOf.get(meta.parentConversationId)
     if (list) list.push(meta.id)
@@ -498,8 +500,17 @@ async function reserveDeletionSubtree(ctx: ConversationCtx, id: number, options:
 }
 
 function collectRetainedArtifactIds(ctx: ConversationCtx, excludingId?: number): Set<number> {
-  const roots = ctx.store.listConvs().filter((m) => m.id !== excludingId).map((m) => m.id)
-  return collectReachableConversationIds(roots, ctx.parentsOf)
+  // Only ancestors can be retained after their own conversation disappears. Isolated live
+  // roots have no bearing on the reachability of a deleted conversation's artifacts.
+  function* parents() {
+    for (const { id, parentConversationId } of ctx.store.scanConvs('id')) {
+      if (id !== excludingId && parentConversationId !== undefined) yield parentConversationId
+    }
+    for (const [id, source] of ctx.forkSources) {
+      if (id !== excludingId && ctx.store.getConv(id)) yield source.conversationId
+    }
+  }
+  return collectReachableConversationIds(parents(), ctx.parentsOf)
 }
 
 async function deleteOneConversation(ctx: ConversationCtx, id: number, assertGuarded?: () => void): Promise<void> {

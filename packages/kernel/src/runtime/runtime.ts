@@ -461,7 +461,11 @@ export class KernelRuntime {
         const addIfOffline = (nodeId: string) => {
           if (nodeId && nodeId !== 'local' && this.nodes.hasNode(nodeId) && !this.envFabric.isOnline(nodeId)) needed.add(nodeId)
         }
-        for (const meta of this.store.listConvs()) if (this.svc.tracker.hasRunnableWork(meta.id)) addIfOffline(meta.nodeId)
+        for (const id of this.svc.tracker.mirrors.keys()) {
+          if (!this.svc.tracker.hasRunnableWork(id)) continue
+          const meta = this.store.getConv(id)
+          if (meta) addIfOffline(meta.nodeId)
+        }
         for (const nodeId of this.pluginHost?.collectRecoveryNodeIds() ?? []) addIfOffline(nodeId)
         await waitForNodesOnline({
           nodeIds: needed,
@@ -524,8 +528,8 @@ export class KernelRuntime {
 
   describeNodeBusy(nodeId: string): string | undefined {
     let busyConvs = 0
-    for (const meta of this.store.listConvs()) {
-      if (meta.nodeId === nodeId && this.svc.tracker.isConversationBusy(meta.id)) busyConvs += 1
+    for (const id of this.svc.tracker.mirrors.keys()) {
+      if (this.svc.tracker.isConversationBusy(id) && this.store.getConv(id)?.nodeId === nodeId) busyConvs += 1
     }
     if (busyConvs > 0) return `active conversation(s) bound to node (${busyConvs})`
     if (this.nodeControl.hasActiveTunnels(nodeId)) return 'active passthrough tunnel(s) on node'
