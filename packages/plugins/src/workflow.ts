@@ -254,7 +254,9 @@ export function createWorkflowPlugin(): PluginDefinition {
         configuredMaxSubagentDepth: readMaxSubagentDepth,
         externalDepthSources: () => ctx.consume<ConversationDepthCapability>(CONVERSATION_DEPTH_CAPABILITY_ID),
       })
-      ctx.provide<ConversationSpawnGuardCapability>(CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, { assertCanSpawn: registry.assertCanSpawn })
+      ctx.provide<ConversationSpawnGuardCapability>(CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, {
+        assertCanSpawn: (id, inherited) => registry.spawnParent(id, undefined, inherited),
+      })
       const backgroundPolicy = createBackgroundPolicy({ getConversationOwnership: (id) => ctx.host.getConversationOwnership(id) })
       const backgroundReporter = createBackgroundReporter({
         getConversation: (id) => ctx.host.getConversation(id),
@@ -293,6 +295,8 @@ export function createWorkflowPlugin(): PluginDefinition {
       const workflows = new WorkflowService({
         dataDir: ctx.dataDir,
         kv: runsKv,
+        ownsChild: (id, runId) => registry.ownsChild(id, runId) && ctx.host.getConversationOwnership(id) === 'helmx',
+        spawnParent: registry.spawnParent,
         presetsKv,
         concurrency: initialConcurrency,
         autoRecoverOnRestart: isEffectiveAutoRecover,

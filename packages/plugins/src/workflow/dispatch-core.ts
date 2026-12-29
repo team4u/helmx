@@ -23,6 +23,7 @@ import {
   withWorkflowSpawnMeta,
   type WorkflowRunSummary,
 } from '../contracts.js'
+import type { ActionOrigin } from './action-origin.js'
 import type { BackgroundPolicy } from './background.js'
 import { canonicalJsonStringify, EFFORT_LEVELS, executionResumeRef, isValidAttachments } from './dsl/boundary.js'
 import { WORKFLOW_REFERENCE_INPUT } from './references.js'
@@ -239,6 +240,7 @@ export interface WorkflowDispatchDeps {
 
 export interface WorkflowDispatchCallContext extends Pick<PluginToolContext, 'conversationId' | 'callId' | 'signal'> {
   callerConversationId?: number
+  upstream?: ActionOrigin
   source?: ExecutionSource
   inputIds?: readonly string[]
   turnReferences?: PluginToolContext['turnReferences']
@@ -359,7 +361,7 @@ export async function executeSubagentDispatch(
           : background)
 
   const work = workflows.resolveWork(execCtx.conversationId, optionalString(args['workId']), prior, execCtx.inputIds)
-  const source = continuedSource(execCtx.source, prior)
+  const source = execCtx.upstream?.source ?? continuedSource(execCtx.source, prior)
   const common = {
     prompt: String(args['prompt']),
     agentType,
@@ -410,7 +412,7 @@ export async function executeSubagentDispatch(
     assertCanSpawn(execCtx.conversationId)
     const started = await workflows.startBackgroundAgent(
       compactObj({ ...baseSpawnRequest, title: resume === undefined ? label : undefined }),
-      compactObj({ source, parentToolCallId: execCtx.callId, label, notifyParentOnSettle: background, work, inputIds: execCtx.inputIds }),
+      compactObj({ source, callerConversationId: execCtx.callerConversationId, upstream: execCtx.upstream, parentToolCallId: execCtx.callId, label, notifyParentOnSettle: background, work, inputIds: execCtx.inputIds }),
     )
     if (!background) return await foregroundSubagentOutcome(workflows, started.run.id, execCtx.signal)
     return buildBackgroundSubagentOutcome(workflows, started.run.id, started.execution)
@@ -456,7 +458,7 @@ export async function executeWorkflowGraphDispatch(
         resumeFromRunId: optionalString(args['resumeFromRunId']),
         conversationId,
       }),
-      compactObj({ source: execCtx.source, callerConversationId: execCtx.callerConversationId, parentToolCallId: callId, notifyParentOnSettle: background, inputIds: execCtx.inputIds, turnReferences, signal }),
+      compactObj({ source: execCtx.source, callerConversationId: execCtx.callerConversationId, upstream: execCtx.upstream, parentToolCallId: callId, notifyParentOnSettle: background, inputIds: execCtx.inputIds, turnReferences, signal }),
     )
     runId = started.id
   }

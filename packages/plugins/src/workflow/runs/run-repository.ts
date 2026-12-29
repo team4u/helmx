@@ -22,7 +22,7 @@ import {
   type Schema,
 } from '@helmx/protocol'
 import {
-  EXECUTION_SOURCE_SCHEMA, sameInput, type ExecutionSource,
+  EXECUTION_SOURCE_SCHEMA, HARD_MAX_SUBAGENT_DEPTH, sameInput, type ExecutionSource,
   WORK_ID_PATTERN,
   WORKFLOW_NOTIFY_SCHEMA,
   type WorkflowTrigger,
@@ -39,6 +39,7 @@ import {
 import { encodeBoundedJson, MAX_DETAIL_BYTES } from '../budgets.js'
 import { previewLine } from '../preview.js'
 import { omitUndefined as compactObj } from '../dsl/boundary.js'
+import { MAX_WORKFLOW_NESTING_DEPTH } from '../dsl/worker-source.js'
 import type { RunProgressSnapshot } from '../dsl/progress.js'
 import { writeRedactedStderr } from './diagnostics.js'
 import { RunDetailStore, validSnapshotCoordinates } from './run-detail-store.js'
@@ -355,6 +356,15 @@ function validateHeader(key: string, value: unknown): RunHeader {
     pending.some(g => !validGuidance(g) || !isPosInt(g.childId) || g.childId !== execution['conversationId'] || !isNonEmptyStr(g.requestId)))) {
     fail('pending guidance invalid')
   }
+  const parent = r['spawnParent']
+  if (parent !== undefined && (!isPlainObject(parent) || !isPosInt(parent.depth) || !isPosInt(parent.maxSubagentDepth) ||
+    Number(parent.depth) >= Number(parent.maxSubagentDepth) || Number(parent.maxSubagentDepth) > HARD_MAX_SUBAGENT_DEPTH)) fail('spawn parent invalid')
+  const nesting = r['nesting']
+  if (nesting !== undefined && (r['kind'] !== 'workflow' || !isPlainObject(nesting) || typeof nesting.depth !== 'number' ||
+    !Number.isInteger(nesting.depth) || nesting.depth < 0 || nesting.depth > MAX_WORKFLOW_NESTING_DEPTH ||
+    !Array.isArray(nesting.scripts) || !nesting.scripts.length || nesting.scripts.length > nesting.depth + 1 ||
+    nesting.scripts.some(hash => typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash)) ||
+    new Set(nesting.scripts).size !== nesting.scripts.length)) fail('workflow nesting invalid')
   if (r['workId'] !== undefined || r['revision'] !== undefined) {
     if (r['conversationId'] === undefined || typeof r['workId'] !== 'string' || !WORK_ID_PATTERN.test(r['workId']) || !isPosInt(r['revision'])) fail('work binding invalid')
   }

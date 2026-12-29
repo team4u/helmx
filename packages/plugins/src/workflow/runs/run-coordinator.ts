@@ -41,6 +41,7 @@ import {
   assertBoundarySafe,
   defaultWorkflowConcurrency,
   MAX_SCRIPT_LENGTH,
+  MAX_WORKFLOW_NESTING_DEPTH,
   precheckScriptSyntax,
   validateWorkflowInputArgs,
   WORKFLOW_ACTION_CAP,
@@ -49,6 +50,7 @@ import {
   WORKFLOW_NESTED_CAP,
   WORKFLOW_TIMELINE_CAP,
 } from '../dsl/index.js'
+import type { ActionOrigin, SpawnParent } from '../action-origin.js'
 import { RunProgress } from '../dsl/progress.js'
 import { canonicalJsonStringify } from '../dsl/boundary.js'
 import { encodeBoundedJson, MAX_WORKER_MESSAGE_BYTES, WorkflowBudgetError } from '../budgets.js'
@@ -122,20 +124,19 @@ export type RunOutcome =
 export interface CancellationTrackerOptions {
   active: ReadonlyMap<string, ActiveRun>
   parentConversationOf(id: number): number | undefined
+  ownsChild?(id: number, runId: string): boolean
 }
 
-export type BoundaryMatch = (
-  run: ActiveRun,
-  isWithin: (candidate: number, seed: number) => boolean,
-  seeds: ReadonlySet<number>,
-) => boolean
-
-/** Subtree boundary cancellation tracker: separates `boundarySeeds` from `aborted` runs with 64-round convergence. */
+/** Explicit abort follows live execution ownership. Conversation deletion covers the entire conversation subtree. */
 export class CancellationTracker {
   private readonly cancellingCounts = new Map<number, number>()
   private readonly boundaryCancels = new Map<string, Promise<void>>()
 
   constructor(private readonly options: CancellationTrackerOptions) {}
+
+  ownsChild(run: ActiveRun, id: number): boolean {
+    return run.childConversations.has(id) && this.options.ownsChild?.(id, run.runId) === true
+  }
 
   isCancelling(conversationId: number): boolean {
     return this.cancellingCounts.has(conversationId)
@@ -147,72 +148,81 @@ export class CancellationTracker {
     }
   }
 
-  async cancelBoundary(key: string, initialBoundarySeeds: readonly number[], match: BoundaryMatch): Promise<void> {
+  async cancelBoundary(root: ActiveRun | number, caller?: number, callerRunId?: string): Promise<void> {
+    const key = typeof root === 'number' ? `conv:${root}` : `run:${root.runId}`
     const inflight = this.boundaryCancels.get(key)
     if (inflight !== undefined) return inflight
-    return trackLatest(this.boundaryCancels, key, this.runBoundaryCancel(key, initialBoundarySeeds, match))
+    return trackLatest(this.boundaryCancels, key, this.runBoundaryCancel(key, root, caller, callerRunId))
   }
 
-  private async runBoundaryCancel(key: string, initialBoundarySeeds: readonly number[], match: BoundaryMatch): Promise<void> {
-    const seeds = new Set<number>()
+  private async runBoundaryCancel(key: string, root: ActiveRun | number, caller?: number, callerRunId?: string): Promise<void> {
+    const aborted = new Map<string, ActiveRun>()
+    const held = new Map<number, () => void>()
     using releases = new DisposableStack()
-    const markSeed = (id: number): void => {
-      if (seeds.has(id)) return
-      seeds.add(id)
-      releases.defer(hold(this.cancellingCounts, id))
-    }
-    for (const seed of initialBoundarySeeds) markSeed(seed)
-
-    const parentCache = new Map<number, number | undefined>()
-    const parentOf = (id: number): number | undefined => {
-      if (!parentCache.has(id)) {
-        try { parentCache.set(id, this.options.parentConversationOf(id)) } catch { parentCache.set(id, undefined) }
+    const { parentConversationOf: parentOf } = this.options
+    const collect = () => {
+      // Rebuild from current claims after each await. A journal node remains visible after takeover.
+      const seeds = new Set<number>()
+      const selected = new Map<string, ActiveRun>()
+      const include = (run: ActiveRun) => {
+        selected.set(run.runId, run)
+        for (const id of run.childConversations) if (this.ownsChild(run, id)) seeds.add(id)
       }
-      return parentCache.get(id)
-    }
-
-    const isWithin = (candidate: number, seed: number): boolean => isAncestorOrSelf(candidate, seed, parentOf)
-
-    const aborted = new Set<ActiveRun>()
-    const pending = (run: ActiveRun) => run.phase === 'active' && !aborted.has(run) && match(run, isWithin, seeds)
-    const markChildren = (run: ActiveRun) => {
-      for (const childId of run.childConversations) markSeed(childId)
-    }
-    for (let round = 0; round < 64; round++) {
-      // Abort callbacks can publish previously unknown children synchronously.
-      const previousSize = seeds.size
-      aborted.forEach(markChildren)
-      const next = [...this.options.active.values()].filter(pending)
-      if (next.length === 0 && seeds.size === previousSize) break
-      for (const run of next) {
-        markChildren(run)
-        for (const convId of [run.conversationId, run.carrierConversationId]) {
-          if (convId === undefined) continue
-          for (const seed of seeds) {
-            if (isWithin(convId, seed)) {
-              markSeed(convId)
-              break
-            }
+      if (typeof root === 'number') seeds.add(root)
+      else include(root)
+      const candidates = new Set([...aborted.values(), ...this.options.active.values()])
+      let changed = true
+      while (changed) {
+        changed = false
+        for (const run of candidates) {
+          if (selected.has(run.runId) || (run.phase !== 'active' && !aborted.has(run.runId))) continue
+          const source = run.header.source
+          const parent = source?.upstreamExecutionId && selected.get(source.upstreamExecutionId)
+          const actor = source?.conversationId
+          const linked = parent && (actor === undefined || !parent.childConversations.has(actor) || this.ownsChild(parent, actor))
+          const target = run.conversationId ?? run.carrierConversationId
+          if (typeof root === 'number' && target !== undefined && isAncestorOrSelf(target, root, parentOf)) seeds.add(target)
+          if ((target !== undefined && seeds.has(target)) || linked) {
+            include(run)
+            changed = true
           }
         }
-        aborted.add(run)
+      }
+      if (aborted.size === 0 && typeof root !== 'number') {
+        const containsCaller = caller !== undefined && seeds.has(caller)
+        if (containsCaller || (callerRunId && selected.has(callerRunId))) {
+          throw new HelmxError('self_mutation_forbidden', '不能中止包含当前会话的运行', 409, { runId: root.runId, caller })
+        }
+      }
+      for (const [id, release] of held) {
+        if (!seeds.has(id)) { release(); held.delete(id) }
+      }
+      for (const id of seeds) {
+        if (held.has(id)) continue
+        const release = hold(this.cancellingCounts, id)
+        held.set(id, release)
+        releases.defer(release)
+      }
+      return [...selected.values()].filter(run => !aborted.has(run.runId))
+    }
+
+    let next = collect()
+    for (let round = 0; next.length > 0 && round < 64; round++) {
+      for (const run of next) {
+        aborted.set(run.runId, run)
         run.userAborted = true
         run.abort.abort()
       }
+      // A synchronous abort callback can publish an initially unresolved execution.
+      next = collect()
+      if (next.length === 0) {
+        await Promise.all([...aborted.values()].map(run => run.done))
+        next = collect()
+      }
     }
-
-    if (aborted.size > 0 && [...this.options.active.values()].some(pending)) {
+    if (next.length > 0) {
       process.stderr.write(`workflow: boundary cancel ${key} reached 64-round cap\n`)
-    }
-
-    await Promise.all([...aborted].map((r) => r.done))
-
-    aborted.forEach(markChildren)
-    for (const run of [...this.options.active.values()].filter(pending)) {
-      markChildren(run)
-      run.userAborted = true
-      run.abort.abort()
-      await run.done
+      await Promise.all([...aborted.values()].map(run => run.done))
     }
   }
 }
@@ -226,6 +236,7 @@ export class RunCoordinatorCore {
   readonly repo: RunRepository
   readonly library: WorkflowLibrary
   readonly cancellation: CancellationTracker
+  readonly spawnParent: WorkflowServiceOptions['spawnParent']
   readonly redact: (text: string) => string
   readonly caps: RunRuntimeCaps
   readonly deferReconcile: boolean
@@ -240,6 +251,7 @@ export class RunCoordinatorCore {
   constructor(options: WorkflowServiceOptions) {
     this.host = options.host
     this.getConversationSubmission = options.getConversationSubmission
+    this.spawnParent = options.spawnParent
     this.resolveWork = options.resolveWork ?? ((_id, requested) => {
       if (requested !== undefined) throw new HelmxError('work_binding_unavailable', '未提供工作归属服务', 409)
       return undefined
@@ -268,7 +280,8 @@ export class RunCoordinatorCore {
     this.library = new WorkflowLibrary(options.dataDir)
     this.cancellation = new CancellationTracker({
       active: this.live,
-      parentConversationOf: (id) => this.host.getConversation(id).parentConversationId,
+      parentConversationOf: createSafeParentLookup(id => this.host.getConversation(id)),
+      ownsChild: options.ownsChild,
     })
   }
 
@@ -739,6 +752,8 @@ export class RunCoordinatorCore {
 
 export interface WorkflowServiceOptions extends Partial<RunRuntimeCaps> {
   dataDir: string
+  ownsChild?: CancellationTrackerOptions['ownsChild']
+  spawnParent?(target?: number, caller?: number, upstream?: SpawnParent): SpawnParent | undefined
   kv?: AnyWorkflowKvStore
   presetsKv?: WorkflowKvStore<WorkflowPreset>
   host: WorkflowServiceHost
@@ -763,6 +778,7 @@ function validatePositiveCap(name: string, value: number): number {
 
 interface WorkflowLaunchContext {
   source?: ExecutionSource
+  upstream?: ActionOrigin
   callerConversationId?: number
   parentToolCallId?: string
   notifyParentOnSettle?: boolean
@@ -1071,6 +1087,10 @@ export class WorkflowService {
     return out
   }
 
+  spawnParentOf(runId: string): SpawnParent | undefined {
+    return this.core.live.get(runId)?.header.spawnParent
+  }
+
   findRunHeader(runId: string): RunHeader | undefined {
     const run = this.core.live.get(runId)
     return run !== undefined ? this.core.headerWithProgress(run) : this.core.repo.tryGetHeader(runId)
@@ -1154,44 +1174,26 @@ export class WorkflowService {
     await Promise.all(pending)
   }
 
-  async abort(runId: string, caller?: number): Promise<void> {
+  async abort(runId: string, caller?: number, callerRunId?: string): Promise<void> {
     const activeRun = this.core.activeRun(runId)
     if (activeRun === undefined) {
       this.core.repo.getHeader(runId)
       return
     }
-    const children = [...activeRun.childConversations]
-    if (caller !== undefined) {
-      const parentOf = createSafeParentLookup(id => this.core.host.getConversation(id))
-      if (children.some(child => isAncestorOrSelf(caller, child, parentOf))) {
-        throw new HelmxError('self_mutation_forbidden', '不能中止包含当前会话的运行', 409, { runId, caller })
-      }
-    }
-    await this.core.cancellation.cancelBoundary(`run:${runId}`, children, (run, isWithin, seeds) => {
-      if (run === activeRun) return true
-      for (const seed of seeds) {
-        if ((run.conversationId !== undefined && isWithin(run.conversationId, seed)) || (run.carrierConversationId !== undefined && isWithin(run.carrierConversationId, seed))) {
-          return true
-        }
-      }
-      return false
-    })
+    await this.core.cancellation.cancelBoundary(activeRun, caller, callerRunId)
     if (activeRun.settleError !== undefined) throw activeRun.settleError
   }
 
   async cancelRunsUnderConversation(conversationId: number): Promise<void> {
     if (this.core.isHostClosing() && this.core.isAutoRecoverOnRestart()) return
-    await this.core.cancellation.cancelBoundary(`conv:${conversationId}`, [conversationId], (run, isWithin) =>
-      (run.conversationId !== undefined && isWithin(run.conversationId, conversationId)) ||
-      (run.carrierConversationId !== undefined && isWithin(run.carrierConversationId, conversationId)),
-    )
+    await this.core.cancellation.cancelBoundary(conversationId)
   }
 
   async abortSubagentRunByChildConversation(childConversationId: number): Promise<void> {
     if (this.core.closed || (this.core.isHostClosing() && this.core.isAutoRecoverOnRestart())) return
     const matching: string[] = []
     for (const activeRun of this.core.activeRuns()) {
-      if (activeRun.header.kind === 'subagent' && !activeRun.pendingRestart && activeRun.childConversations.has(childConversationId)) {
+      if (activeRun.header.kind === 'subagent' && !activeRun.pendingRestart && this.core.cancellation.ownsChild(activeRun, childConversationId)) {
         matching.push(activeRun.runId)
       }
     }
@@ -1330,6 +1332,8 @@ export class WorkflowService {
       }
       return this.subagentDriver.resumeSubagentByRunId(origin.header, origin.detail, {
         source: context?.source,
+        callerConversationId: context?.callerConversationId,
+        upstream: context?.upstream,
         work: this.resolveWork(origin.header.conversationId, request.workId, origin.header, context?.inputIds),
         parentToolCallId, explicitLabel, notifyParentOnSettle: context?.notifyParentOnSettle, hasSources: origin.hasSources,
       })
@@ -1410,6 +1414,15 @@ export class WorkflowService {
     if (script.length > MAX_SCRIPT_LENGTH) {
       throw new HelmxError('validation_error', `工作流脚本 ${script.length} 字符，超过上限 ${MAX_SCRIPT_LENGTH}`, 400)
     }
+    const upstream = context?.upstream?.nesting
+    const depth = upstream ? upstream.depth + 1 : 0
+    if (depth > MAX_WORKFLOW_NESTING_DEPTH) {
+      throw new HelmxError('workflow_depth_exceeded', `工作流嵌套不能超过 ${MAX_WORKFLOW_NESTING_DEPTH} 层`, 409)
+    }
+    const scriptHash = automationSourceHash(script)
+    if (upstream?.scripts.includes(scriptHash)) {
+      throw new HelmxError('workflow_cycle', '工作流不能通过动作递归调用自身或上游工作流', 409)
+    }
     const meta = binding?.meta ?? this.core.library.peekMeta(script)
     const { createdAt, reuseArgs, args: initialArgs } = prepareLaunchArgs(request, origin, meta?.inputSchema, binding?.checkedAt, automation?.payload)
     let args = initialArgs
@@ -1443,7 +1456,7 @@ export class WorkflowService {
     }
     const approvalRequired = referenced && parent !== undefined && parentEnvironment !== undefined && launchedName !== undefined
     // Compare resolved launches across saved, inline and preset entry points. Never serialize arguments in the header.
-    const executionSource = continuedSource(context?.source, replayHeader)
+    const executionSource = context?.upstream?.source ?? continuedSource(context?.source, replayHeader)
     const dispatchKey = () => this.checkDispatch(automationSourceHash(canonicalJsonStringify([
       conversationId, executionSource, workIdentity(work), script, args, explicitLabel, replayHeader?.id,
     ])))
@@ -1509,6 +1522,8 @@ export class WorkflowService {
       id: runId,
       kind: 'workflow' as const,
       source: executionSource,
+      spawnParent: this.core.spawnParent?.(conversationId, callerConversationId, context?.upstream?.spawnParent),
+      nesting: { depth, scripts: [...(upstream?.scripts ?? []), scriptHash] },
       ...workIdentity(work),
       runtime: meta?.runtime,
       name: this.core.redact(explicitLabel ?? resolvedPreset?.name ?? rerunHeader?.name ?? meta?.name ?? replayHeader?.name ?? skillDisplayName ?? (scriptBase || runId)),
@@ -1533,7 +1548,7 @@ export class WorkflowService {
       notify: conversationId === undefined
         ? requestedNotify ?? automation?.notify ?? inheritedNotify ?? 'always'
         : undefined,
-      automationSourceHash: automation === undefined ? undefined : automationSourceHash(script),
+      automationSourceHash: automation === undefined ? undefined : scriptHash,
       dispatchKey: conversationId !== undefined && !automation ? dispatchKey() : undefined,
       skillSource,
       replayedFrom: replayHeader?.id,

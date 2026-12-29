@@ -186,7 +186,9 @@ export function createSwarmPlugin(): PluginDefinition {
         depthOf(conversationId) {
           if (!isActive()) return undefined
           const found = groupsRuntime.findWorkerMember(conversationId)
-          return found ? { depth: 1, ...(found.member.forked === true ? { leaf: true } : {}) } : undefined
+          if (!found) return undefined
+          const { spawnParent, forked } = found.member
+          return { depth: (spawnParent?.depth ?? 0) + 1, maxSubagentDepth: spawnParent?.maxSubagentDepth, ...(forked && { leaf: true }) }
         },
       })
       ctx.provide<ExternalMcpExtraActionsCapability>(EXTERNAL_MCP_EXTRA_ACTIONS_CAPABILITY_ID, {

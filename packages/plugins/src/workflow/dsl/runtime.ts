@@ -29,7 +29,7 @@ import type {
   JournalScope, JournalWriteInput, RunWorkflowOptions, WorkerActionCallPayload, WorkerMessage,
   WorkerSleepCallPayload, WorkerWorkflowCallPayload, WorkflowHost, WorkflowMeta, WorkflowRunResult,
 } from './types.js'
-import { WORKER_SOURCE } from './worker-source.js'
+import { MAX_WORKFLOW_NESTING_DEPTH, WORKER_SOURCE } from './worker-source.js'
 
 const MAX_JOURNAL_NODE_BYTES = 2 * MAX_WORKER_MESSAGE_BYTES
 
@@ -422,7 +422,10 @@ export class WorkflowRunState {
     const slot = this.allocateSlot(callId, 'action', opts.label ?? opts.actionId, payload, opts.actionId)
     if (slot === undefined) return
     const key = actionJournalKey(opts.actionId, opts.input)
-    const context = { index: slot.index, signal: this.executionAbort.signal }
+    if (!Number.isInteger(payload.depth) || payload.depth < (this.options.nestingDepth ?? 0) || payload.depth > MAX_WORKFLOW_NESTING_DEPTH) {
+      throw new WorkflowRuntimeError('Invalid workflow action nesting depth')
+    }
+    const context = { index: slot.index, signal: this.executionAbort.signal, depth: payload.depth }
     const prepare = async () => {
       if (!this.host.prepareAction) return undefined
       return (await this.host.prepareAction(opts.actionId, opts.input, context))?.idempotent === true
@@ -621,7 +624,7 @@ export class WorkflowRunState {
         eval: true,
         resourceLimits: { maxOldGenerationSizeMb: 64, maxYoungGenerationSizeMb: 16, stackSizeMb: 4 },
         workerData: {
-          body, argsJson: normalizedArgs === undefined ? undefined : JSON.stringify(normalizedArgs),
+          body, argsJson: normalizedArgs === undefined ? undefined : JSON.stringify(normalizedArgs), depth: this.options.nestingDepth ?? 0,
           itemCap: this.options.itemCap ?? WORKFLOW_ITEM_CAP, nestedCap: this.options.nestedCap ?? WORKFLOW_NESTED_CAP,
         },
       })

@@ -206,6 +206,7 @@ export class DslRunDriver {
           compactObj({
             runId: run.runId,
             script: opts.script,
+            nestingDepth: run.header.nesting?.depth,
             args: opts.args,
             argsPrepared: true,
             host: engineHost,
