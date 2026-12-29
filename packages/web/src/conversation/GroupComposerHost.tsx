@@ -4,9 +4,8 @@ import type { GroupComposerPurpose } from '@helmx/plugin-client'
 import { isPlainObject, type DraftScope } from '@helmx/protocol/browser'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isDraftId } from '../lib/target-path-model.js'
-import { draftGroup } from '../lib/conversation-directory.js'
 import { useGroupedUi, useHelmxExternalStore, usePluginDocsSubset, useProfilesSlice, useStoreActions } from '../lib/store-context.js'
-import { defaultTopicProfile } from '../shell/contextual-new-topic.js'
+import { newTopicPreset } from '../shell/contextual-new-topic.js'
 import {
   canRestoreStandbyDraft, isStandbyDraftDirty, matchingTopic, resolveTopicDraft, standbyDraftKey, subscribeStandbyDrafts, topicById, useStandbyDraft,
 } from './agent-standby/standby-drafts.js'
@@ -27,12 +26,11 @@ export function GroupComposerHost({ draftScope, isSplit, purpose, onPendingDraft
   const { openTarget } = useStoreActions()
   const docs = usePluginDocsSubset(sidebarItems.flatMap(({ pluginId, spec }) => pluginId === draftScope.pluginId && spec.conversationGroups
     ? [`${pluginId}/${spec.conversationGroups.doc}`] : []))
-  const group = draftGroup(draftScope, sidebarItems, key => docs[key])
   if (!profilesLoaded || (!purpose && !assetsLoaded)) return <LoadingState label={t('composer.standby.loadingProfile')} />
-  if (!store || !group || group.archived) return <Callout tone="warn">{t('shell.scope.loadFailed')}</Callout>
-  const preferred = group.profileId ?? defaultTopicProfile(store)
-  if (!preferred) return <Button size="sm" onClick={() => openTarget({ kind: 'profiles' })}>{t('composer.standby.goToProfiles')}</Button>
-  return <StandbyDraftPane key={group.id} purpose={purpose} onPendingDraftChange={onPendingDraftChange} draftScope={draftScope} profileId={preferred} isSplit={isSplit} />
+  const preset = store && newTopicPreset(store, { draftScope }, key => docs[key])
+  if (!preset) return <Callout tone="warn">{t('shell.scope.loadFailed')}</Callout>
+  if (preset.kind === 'profiles') return <Button size="sm" onClick={() => openTarget({ kind: 'profiles' })}>{t('composer.standby.goToProfiles')}</Button>
+  return <StandbyDraftPane key={draftScope.id} purpose={purpose} onPendingDraftChange={onPendingDraftChange} draftScope={draftScope} profileId={preset.profileId} isSplit={isSplit} />
 }
 
 // Empty editors follow updated defaults. An in-progress draft keeps its original destination.
