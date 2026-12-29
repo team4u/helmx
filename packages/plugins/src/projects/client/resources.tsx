@@ -304,7 +304,7 @@ export function ProjectResourceDialogs({ directory, ...props }: ResourceDialogPr
     dirtyChanged(false)
     if (!leaving) dialog.close()
   }
-  const preview = !draft && project.resources.find(r => dialog.itemId === `file-${r.id}`)
+  const preview = project.resources.find(r => itemId === `file-${r.id}`)
   if (preview?.kind === 'file' || preview?.kind === 'reference') return <ResourceReader key={preview.id} projectId={project.id}
     resource={preview} directory={directory} close={() => dialog.close()} />
   if (!itemId || (!draft && project.archivedAt !== undefined)) return null
