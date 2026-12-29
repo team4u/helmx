@@ -31,7 +31,7 @@ export function registerTracking(ctx: HelmxPluginContext, changed: () => void) {
   function publish(exclude?: number) {
     const byConversation: ConversationTrackingDoc['byConversation'] = {}
     for (const id of open) byConversation[id] = 'open'
-    // A resolved target still suppresses attention from its live work.
+    // Preserve the follow-up label alongside live work, independently of its execution status.
     for (const id of new Set(work?.map(row => row.targetConversationId))) {
       if (id !== exclude && !open.has(id) && get(id) === 'resolved') byConversation[id] = 'resolved'
     }

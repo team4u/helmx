@@ -4,7 +4,8 @@ import { useAuthenticated, useGroupedUi, useHelmxExternalStore, useHelmxSelector
 import { useActivityCopy } from '../assistant/activity-copy.js'
 import { collectEnabledPluginIds } from '../shell/conversation-status-model.js'
 import type { HelmxZustandState } from '../lib/helmx-store.js'
-import { collectAttentionTrees, hasTrackedAttention } from '../shell/attention-model.js'
+import { treeStatusAggregate, type StatusAggregateCounts, type TreeStatusIndex } from '../shell/background-activity-model.js'
+import { collectAttentionTrees, projectAttentionTree } from '../shell/attention-model.js'
 import { directorySources, useConversationGrouping, useDirectoryMembers } from './use-conversation-grouping.js'
 import { readConversationDirectory, withTrackedGroupMemberships, type TrackedGroupMemberships, type ConversationDirectory, type ConversationScope } from './conversation-groups.js'
 
@@ -81,22 +82,24 @@ export function useConversationTracking(directories: readonly ConversationDirect
 }
 
 // Both tab strips observe the same unscoped tracking and execution trees, even with the sidebar closed.
-export function tabAttention(state: HelmxZustandState): ReadonlySet<number> | undefined {
+export function tabAttention(state: HelmxZustandState): TreeStatusIndex | undefined {
   const { groupedUi, live, auth, prefs, profilesSlice, conversationBackground } = state
+  if (!live.conversations.length) return
   const sources = trackingSources(groupedUi.pluginSlots, live.plugins)
-  if (!sources.size) return
-  const groups = directorySources(groupedUi.sidebarItems, live.plugins)
+  const groups = sources.size ? directorySources(groupedUi.sidebarItems, live.plugins) : []
   const directories = groups.flatMap(({ item, key }) => readConversationDirectory(item, live.pluginDocs[key], prefs.locale) ?? [])
-  if (directories.length !== groups.length) return
-  const docs = Array.from(sources.keys(), key => live.pluginDocs[key])
+  const docs = directories.length === groups.length ? Array.from(sources.keys(), key => live.pluginDocs[key]) : []
   const byId = auth.authenticated && auth.sseConnected ? state.summaryById : undefined
-  const { attention } = projectConversationTracking({ docs, directories: directories.map(d => withTrackedGroupMemberships(d, auth.sseConnected ? state.trackedGroupMemberships : undefined)), byId })
-  if (!attention.size) return
+  const { attention, failures } = projectConversationTracking({ docs, directories: directories.map(d => withTrackedGroupMemberships(d, auth.sseConnected ? state.trackedGroupMemberships : undefined)), byId })
   const trees = collectAttentionTrees({ conversations: live.conversations, plugins: live.plugins,
     profiles: profilesSlice.profiles, background: conversationBackground.snapshot.byConversation })
-  const ids = new Set<number>()
-  for (const tree of trees) if (hasTrackedAttention(tree, attention)) ids.add(tree.root.id)
-  if (!ids.size) return
+  const signals = new Map<number, StatusAggregateCounts>()
+  const scope = { attention, failures, asks: state.pendingAsksByConv }
+  for (const tree of trees) {
+    const aggregate = treeStatusAggregate(projectAttentionTree(tree, scope))
+    if (aggregate) signals.set(tree.root.id, aggregate)
+  }
+  if (!signals.size) return
   const previous = state.workspaceTabs.trackedAttention
-  return previous?.size === ids.size && [...ids].every(id => previous.has(id)) ? previous : ids
+  return previous?.size === signals.size && [...signals].every(([id, signal]) => previous.get(id) === signal) ? previous : signals
 }

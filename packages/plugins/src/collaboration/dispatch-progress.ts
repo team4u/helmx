@@ -4,7 +4,7 @@ import { getConversationOrUndefined } from '../shared-helpers.js'
 import { active, askKey, keyOf, latestReport, submissionKey, type Work, type WorkLedger } from './work-ledger.js'
 import type { createDispatchReports } from './dispatch-reports.js'
 import type { registerWorkActions } from './work-actions.js'
-import { workExecutions } from './work-index.js'
+import { workExecutions } from './executions.js'
 
 // Leave time for the worker's own delivery and background execution hand-offs.
 const progressDue = () => Date.now() + 30_000

@@ -1,5 +1,6 @@
 import { HelmxError, pickDefinedFields, type AskSpec, type HelmxPluginContext } from '@helmx/protocol'
 import { CONVERSATION_ACTIVITY_CAPABILITY_ID, type ConversationActivityCapability, type ConversationExecution } from '../contracts.js'
+import { workExecutions } from './executions.js'
 import { isPersonalAssistant } from '../assistant.js'
 import { compactOneLine } from '../search-utils.js'
 import { getConversationOrUndefined } from '../shared-helpers.js'
@@ -14,24 +15,6 @@ export const invalidWork = (message: string, code = 'work_conflict') => new Helm
 export function assertRevision(task: Work, revision: number) {
   if (revision !== task.revision) throw invalidWork(`Work changed. Read revision ${task.revision} before proceeding.`, 'work_revision_conflict')
 }
-export function workExecutions(ctx: HelmxPluginContext, targets: ReadonlySet<number>, unavailable: string[] = []) {
-  const executions = new Map<string, ConversationExecution[]>()
-  if (!targets.size) return executions
-  for (const { impl, pluginId } of ctx.consume<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID)) {
-    try {
-      for (const { conversationId, execution } of impl.active(targets)) {
-        if (!execution.workId || !targets.has(conversationId)) continue
-        const rows = executions.get(execution.workId) ?? []
-        rows.push(execution)
-        executions.set(execution.workId, rows)
-      }
-    } catch (e) {
-      unavailable.push(`${pluginId}: ${ctx.host.redact(String(e)).slice(0, 200)}`)
-    }
-  }
-  return executions
-}
-
 export function createWorkIndex(
   ctx: HelmxPluginContext,
   ledger: WorkLedger,
@@ -41,7 +24,7 @@ export function createWorkIndex(
     approval(workId: string): string | undefined
     uncertain(workId: string): boolean
     executing(workId: string): boolean
-    changed(id: string): void
+    changed(id: string | string[]): void
   },
 ) {
   const { host } = ctx
@@ -152,6 +135,7 @@ export function createWorkIndex(
     const { workId, title, revision, targetConversationId, sourceConversationId, waiting } = task
     const errors: string[] = []
     const executions = runs ?? workExecutions(ctx, new Set([targetConversationId]), errors).get(workId) ?? []
+    const runIds = executions.filter(e => e.revision === revision && e.status === 'running').map(e => e.id)
     const report = latestReport(task)
     const responsible = ownership(task)
     const { ownerConversationId } = responsible
@@ -202,17 +186,10 @@ export function createWorkIndex(
       ...(ask && { ask }),
       ...(task.completion?.revision === revision && { completionSeq: task.completion.seq }),
       ...(active(task) && !task.turnEnded && (!task.wake || task.wake.reason === 'amend') && !task.waiting && task.submissionId && { submissionId: task.submissionId }),
-      ...(executions.length && { runIds: executions.map(e => e.id) }),
+      ...(runIds.length && { runIds }),
     }
   }
-  const query = registerWorkQueries(ctx, ledger, {
-    ownerOf, allowed: options.allowed,
-    summaries(tasks, unavailable) {
-      const before = unavailable.length
-      const runs = workExecutions(ctx, new Set(tasks.map(t => t.targetConversationId)), unavailable)
-      return tasks.map(t => view(t, runs.get(t.workId) ?? [], before !== unavailable.length))
-    },
-  })
+  const query = registerWorkQueries(ctx, ledger, { ownerOf, allowed: options.allowed, view })
   function context(id: number) {
     const { items, total, unavailable } = query(id, { limit: 8 })
     const provider = scopeProvider(ctx)
@@ -240,11 +217,31 @@ export function createWorkIndex(
       if (options.approval(t.workId) === askId || t.targetConversationId === cid || runs.get(t.workId)?.some(r => r.childConversationIds?.includes(cid)))
         options.changed(t.workId)
   }
+  // Work revisions invalidate mounted queries. Unrelated board and workflow updates must not reload them.
+  let signatures = new Map<string, string>()
+  function refreshExecutions(initial = false) {
+    if (!ledger.open.size) { signatures.clear(); return }
+    const runs = workExecutions(ctx, new Set([...ledger.open].map(t => t.targetConversationId)))
+    const next = new Map<string, string>()
+    const changed: string[] = []
+    for (const { workId } of ledger.open) {
+      const rows = runs.get(workId)
+      if (rows) next.set(workId, JSON.stringify(rows))
+      if (next.get(workId) !== signatures.get(workId)) changed.push(workId)
+    }
+    signatures = next
+    if (!initial && changed.length) options.changed(changed)
+  }
   const subscriptions: Array<() => void> = []
   ctx.service({
     id: 'work-context',
     start() {
       subscriptions.push(
+        ctx.onCapabilityChanged(CONVERSATION_ACTIVITY_CAPABILITY_ID, () => refreshExecutions()),
+        host.onEvent('plugin.doc.updated', ({ doc }) => {
+          if (ledger.open.size && ctx.consume<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID)
+            .some(p => p.pluginId === doc.pluginId && p.impl.activityDoc === doc.name)) refreshExecutions()
+        }),
         host.onEvent('ask.upsert', ({ ask }) => {
           if (ask.status === 'pending') asks.set(ask.id, ask)
           else asks.delete(ask.id)
@@ -258,6 +255,7 @@ export function createWorkIndex(
       )
     },
     async reconcile() {
+      refreshExecutions(true)
       // In a partial plugin host these optional catalogs may not be installed.
       const catalog = host.listActions()
       if (catalog.some(a => a.pluginId === 'core:asks' && a.id === 'list')) {
@@ -267,6 +265,7 @@ export function createWorkIndex(
     },
     stop() {
       for (const off of subscriptions.splice(0)) off()
+      signatures.clear()
       asks.clear()
     },
   })

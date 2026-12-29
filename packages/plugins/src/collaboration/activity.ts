@@ -1,12 +1,8 @@
 import {
-  errorMessageOf,
-  CONVERSATION_DTO_SCHEMAS, HelmxError, isConversationArchived, redactJsonValue, s, summarizeConversationActivity,
+  CONVERSATION_DTO_SCHEMAS, isConversationArchived, isUnreadConversationResult, redactJsonValue, s, summarizeConversationActivity,
   type DraftScope, type HelmxPluginContext, type Infer, type Schema,
 } from '@helmx/protocol'
-import {
-  CONVERSATION_ACTIVITY_CAPABILITY_ID, SWARM_PLUGIN_ID, WORKFLOW_PLUGIN_ID,
-  type ConversationActivityCapability, type ConversationExecution,
-} from '../contracts.js'
+import { conversationExecutions, executionSchema } from './executions.js'
 import { isConsultation } from '../projects/visibility.js'
 import { registerConversationArtifacts } from './artifacts.js'
 import { cid, collaboration, trackingSchema } from './contracts.js'
@@ -23,7 +19,7 @@ export const activityItemSchema = s.object({
   bucket: s.enum(['attention', 'running', 'tracking', 'recent', 'resolved']), targetConversationId: cid,
   tracking: s.optional(trackingSchema),
   report: s.optional(s.object({ kind: s.enum(['result', 'blocked']), summary: s.string(), createdAt: s.number(), entryId: s.optional(cid) })),
-  executions: s.array(s.object({ kind: s.enum(['workflow', 'subagent', 'swarm']), id: s.string(), workId:s.optional(s.string()), revision:s.optional(cid), childConversationIds:s.optional(s.array(cid)), title: s.string(), status: s.string(), target: s.optional(s.string()) })),
+  executions: s.array(executionSchema),
 })
 export function activityPageSchema<T>(item: Schema<T>) {
   return s.object({ total: s.integer(), unavailable: s.array(s.string()), items: s.array(item) })
@@ -35,29 +31,8 @@ const inputSchema = s.extend(activityOptions, {
 const outputSchema = activityPageSchema(activityItemSchema)
 export type ConversationActivity = Infer<typeof outputSchema>
 
-function executionsFor(ctx: HelmxPluginContext, ids: ReadonlySet<number>, strict = false) {
-  const byConversation = new Map<number, ConversationExecution[]>()
-  const providers = ctx.consume<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID)
-  const unavailable: string[] = [WORKFLOW_PLUGIN_ID, SWARM_PLUGIN_ID].filter((id) => !providers.some((p) => p.pluginId === id))
-  for (const { impl, pluginId } of providers) {
-    try {
-      for (const { conversationId, execution } of impl.active(ids)) {
-        if (!ids.has(conversationId)) continue
-        const items = byConversation.get(conversationId) ?? []
-        items.push(execution)
-        byConversation.set(conversationId, items)
-      }
-    } catch (error) {
-      const reason = `${pluginId}: ${ctx.host.redact(errorMessageOf(error)).slice(0, 240)}`
-      if (strict) throw new HelmxError('activity_unavailable', `无法核实在途工作 (${reason})`, 409)
-      unavailable.push(reason)
-    }
-  }
-  return { byConversation, unavailable }
-}
-
 export function hasExecutions(ctx: HelmxPluginContext, ids: ReadonlySet<number>): boolean {
-  return executionsFor(ctx, ids, true).byConversation.size > 0
+  return conversationExecutions(ctx, ids).size > 0
 }
 
 const rank = { attention: 0, running: 1, tracking: 2, recent: 3, resolved: 4 }
@@ -68,7 +43,8 @@ export function readActivity<T extends object>(
   fieldsFor: (id: number) => T | undefined, scope?: DraftScope,
 ) {
   const { offset = 0, limit = 100 } = input
-  const { byConversation, unavailable } = executionsFor(ctx, ids)
+  const unavailable: string[] = []
+  const byConversation = conversationExecutions(ctx, ids, unavailable)
   const running = new Set<number>()
   for (const [id, executions] of byConversation) if (executions.some(e => e.status === 'running')) running.add(id)
   const service = collaboration(ctx)
@@ -89,13 +65,14 @@ export function readActivity<T extends object>(
     })
     if (global && isConsultation(root) && !states.some(c => c.pendingAskCount > 0)) continue
     const tree = summarizeConversationActivity(states[0]!, states, id => running.has(id))
-    const userAction = tracking !== 'resolved' && !tree.hasMachineActive && service?.requiresUser(root.id, scope)
+    const work = service?.workAttention(root.id, scope, byConversation.get(root.id) ?? [])
+    const userAction = work === 'failed' || work === 'owner' && tracking !== 'resolved' && !tree.hasMachineActive
     if (global && root.ownedBy === 'helmx' && !tree.hasWaiting && !tree.hasError && !userAction) continue
-    const unread = global && root.unread && (root.status === 'done' || (root.quiet && root.status === 'working'))
+    const unread = global && isUnreadConversationResult(root)
     const bucket = tree.hasWaiting || tree.hasError || userAction ? 'attention' : tree.hasMachineActive ? 'running' : unread ? 'recent'
       : tracking === 'resolved' ? 'resolved' : tracking === 'open' ? 'tracking' : 'recent'
     if (global && !unread && (bucket === 'recent' || bucket === 'resolved')) continue
-    const targetConversationId = !tree.hasWaiting && tree.hasError ? states.find(c => c.status === 'error')!.id : tree.targetConversationId
+    const targetConversationId = !tree.hasWaiting && tree.hasError ? tree.representative.id : tree.targetConversationId
     items.push({ id: root.id, updatedAt: root.updatedAt, members, fields, bucket, targetConversationId, tracking })
   }
   const latest = (a: Candidate, b: Candidate) => b.updatedAt - a.updatedAt || b.id - a.id

@@ -6,7 +6,7 @@ import {
 import { useHelmxExternalStore, useHelmxSelector } from '../lib/store-context.js'
 import { useRetainedConversationSummaries } from '../lib/store/use-retained-conversation-summaries.js'
 import { composeHonestTreeSummary } from '../shell/attention-model.js'
-import { conversationSubtreeIds, type ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
+import { conversationSubtreeIds, unreadCompletion, type ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import {
   archivedOverviewCard, byRecency, overviewGroupFromQuery,
@@ -102,7 +102,7 @@ export function usePagedOverview({ filters, enabled, scope, active, day, collaps
   const retained = useRetainedConversationSummaries(coldViewed)
   const profileNames = useMemo(() => new Map(profiles.map(profile => [profile.id, profile.name || profile.id])), [profiles])
   const viewedKey = [...retained.summaries, ...[...viewed].flatMap(id => byId.get(id) ?? [])]
-    .filter(root => root.parentConversationId === undefined && root.status === 'done' && root.unread && root.ownedBy !== 'helmx')
+    .filter(root => root.parentConversationId === undefined && unreadCompletion(root) && root.ownedBy !== 'helmx')
     .map(root => root.id).sort((a, b) => a - b).slice(0, 100).join(',')
   const query = useMemo<ConversationQuery | undefined>(() => enabled ? {
     bucket, source, q: text || undefined, profileId: profileId || undefined, nodeId: nodeId || undefined,

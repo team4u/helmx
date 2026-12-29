@@ -2,7 +2,8 @@ import { pickDefinedFields, type ConversationTrackingDoc, type HelmxPluginContex
 import { sameScope, type ConversationReport, type Coordination } from './contracts.js'
 import { active, latestReport, unfinished, type Work, type WorkLedger } from './work-ledger.js'
 import { assignedOwner, type DispatchScope } from './dispatch-scope.js'
-import { workExecutions, type createWorkIndex } from './work-index.js'
+import type { createWorkIndex } from './work-index.js'
+import { workExecutions } from './executions.js'
 
 export function createCoordination(
   ctx: HelmxPluginContext, ledger: WorkLedger, index: ReturnType<typeof createWorkIndex>,
@@ -29,13 +30,16 @@ export function createCoordination(
         }
       })
     },
-    requiresUser(id, scope) {
+    workAttention(id, scope, executions) {
       assertRunning()
+      let owner = false
       for (const task of ledger.byTarget.get(id) ?? []) {
-        if (!unfinished(task) || (scope && !sameScope(task.scope ?? task.targetScope, scope))) continue
-        if (!directory.recipient(task) && index.view(task).requiresUser) return true
+        if (!unfinished(task) || !directory.allowed(task) || (scope && !sameScope(task.scope ?? task.targetScope, scope))) continue
+        const work = index.view(task, executions?.filter(e => e.workId === task.workId))
+        if (work.executionFailed) return 'failed'
+        owner ||= !!work.requiresUser
       }
-      return false
+      return owner ? 'owner' : undefined
     },
     pending(id) {
       assertRunning()

@@ -18,6 +18,23 @@ const subRun = (id: string, parentId: number, childId: number, status: WorkflowR
   run({ id, kind: 'subagent', name: 'subagent', conversationId: parentId, status, nodes: [node({ id: `n-${childId}`, status: status === 'running' ? 'running' : status === 'aborted' ? 'aborted' : status === 'failed' ? 'failed' : 'done', conversationId: childId })], ...overrides })
 const keyOf = (n: { conversationId?: number; run?: { id: string } }): number | string => n.conversationId ?? n.run!.id
 
+test('同一会话的新回合不覆盖历史节点模型、运行状态或审批，仍可看到实际在途的后代', () => {
+  const step = node({ id: 'a', conversationId: 11, status: 'done', model: 'original/model', thinkingLevel: 'high', settledAt: 2_000 })
+  const graph = run({ status: 'completed', settledAt: 2_100, nodes: [step] })
+  const later = summary(11, 'blocked', 1, { model: 'other/model', runStartedAt: 3_000, pendingAskCount: 1, pendingAskSince: 3_050 })
+  const byId = new Map([[11, later]])
+  const tree = { rootConversationId: 1, conversations: [later], runs: [graph] }
+  assert.equal(m.buildExecutionTree(tree)[0]?.aggregated.status, 'done')
+  assert.equal(m.buildActiveTraySummary(tree).items.length, 0)
+  assert.deepEqual(m.resolveRunModelSpecs(graph, byId), [{ model: 'original/model', thinkingLevel: 'high' }])
+  assert.equal(m.resolveRunDisplayStatus({ ...graph, status: 'running' }, byId), 'working')
+  const grandchild = summary(12, 'blocked', 11, { pendingAskCount: 1, runStartedAt: 2_200 })
+  const nested = m.buildExecutionTree({ ...tree, conversations: [later, grandchild], runs: [graph, subRun('still-live', 11, 12, 'running')] })
+  assert.equal(nested[0]?.aggregated.status, 'blocked')
+  byId.set(12, grandchild)
+  assert.deepEqual(m.collectPendingAskConversations(graph, byId, nested[0]?.children).map(c => c.id), [12])
+})
+
 test('状态聚合、StatusLight 映射与各来源状态推导（诚实保留 aborted）', () => {
   for (const [input, exp] of [[[], 'pending'], [['done', 'done'], 'done'], [['pending', 'done'], 'pending'], [['done', 'aborted'], 'aborted'], [['aborted', 'error'], 'error'], [['error', 'working'], 'working'], [['working', 'blocked'], 'blocked']] as const) {
     assert.equal(m.aggregateStatuses([...input]), exp)

@@ -77,11 +77,6 @@ export function unviewedTreeTone({ root, members, trackedAttention, trackedFailu
   return tone ?? (unreadCompletion(root, viewed) ? 'done' : null)
 }
 
-// Only promote idle or unread trees. A live execution and native requests keep their own status.
-export function hasTrackedAttention(tree: AttentionTreeAggregate, attention?: ReadonlySet<number>) {
-  return (!tree.bucket || tree.bucket === 'unread_done') && attention?.has(tree.root.id)
-}
-
 export interface CardScope {
   attention?: ReadonlySet<number>
   failures?: ReadonlySet<number>
@@ -92,7 +87,10 @@ export interface CardScope {
 export function projectAttentionTree(tree: AttentionTreeAggregate, { attention, failures, asks }: CardScope): AttentionTreeAggregate {
   const target = !tree.hasWaiting && asks?.size ? tree.members.find(c => asks.get(c.id)?.some(a => a.status === 'pending' && a.conversationId === c.id)) : undefined
   const projection = projectConversationAttention(tree, attention, failures, target?.id)
-  return projection ? { ...tree, ...projection } : tree
+  if (!projection) return tree
+  // An ask upsert can precede the summary. Keep member-level indicators on the same target.
+  const members = target ? tree.members.map(c => c === target ? { ...c, pendingAskCount: asks!.get(c.id)!.length } : c) : tree.members
+  return { ...tree, ...projection, members }
 }
 
 export function resolveViewedAttentionBucket(tree: AttentionTreeAggregate, viewed: ReadonlySet<number>): AttentionBucket | null {

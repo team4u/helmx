@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import {
-  GroupActivity, isPosInt, PluginQueryState, PluginSlot, questionLabel, useConversation, useConversationSummaries, usePluginAction,
+  ExecutionRows, GroupActivity, isPosInt, PluginQueryState, PluginSlot, questionLabel, useConversation, useConversationSummaries, usePluginAction,
   usePluginDoc, usePluginDocState, usePluginLocale, usePluginQuery, usePlugins, usePluginTranslator,
   type GroupAttentionItem, type UseScreenDialogResult,
 } from '@helmx/plugin-client'
@@ -141,8 +141,7 @@ function ConversationDialog({ project, item, close, saved, revision }: {
       <PluginSlot name="builtin:collaboration/requests" conversationId={c.id} slotProps={{
         scope: { pluginId: 'builtin:projects', id: project.id }, directoryDoc: 'directory', targetConversationId: c.id, jump, revision, saved,
       }} />
-      {!!executions.length && <List density="compact" label={t('Executions', '执行详情')}>{executions.map(e => <ListRow key={`${e.kind}:${e.id}`}
-        title={e.title} meta={e.kind} description={e.status} onSelect={e.target ? () => jump(e.target!) : undefined} />)}</List>}
+      {!!executions.length && <ExecutionRows executions={executions} jump={jump} close={close} />}
     </Stack>
     <ConfirmDialog danger open={detach} onOpenChange={setDetach} title={remove} confirmText={t('Remove', '移出')} cancelText={t('Cancel', '取消')}
       description={t(`Remove #${c.id} from “${project.name}”? The conversation will be kept.`, `将 #${c.id} 移出「${project.name}」？会话会保留。`)}

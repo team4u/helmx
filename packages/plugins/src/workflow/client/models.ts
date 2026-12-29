@@ -12,7 +12,7 @@ import {
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import type { WorkflowNodeState, WorkflowRunSummary } from '../../contracts-types.js'
 import { COPY, STATUS_COPY, fallbackConversationTitle, traceResumeFallbackLabel } from './copy.js'
-import { type ExecutionStatus, type ExecutionNodeKind, type ExecutionNode, isActiveExecutionStatus, firstPositiveTimestamp } from '../execution-status.js'
+import { type ExecutionStatus, type ExecutionNodeKind, type ExecutionNode, isActiveExecutionStatus, firstPositiveTimestamp, executionTurn } from '../execution-status.js'
 import { aggregateExecutionNodes, buildExecutionTree, buildLeafNodesForRun, type BuildExecutionTreeInput } from '../execution-tree.js'
 import {
   asPlainRecord, extractCleanPreviewLine, firstLineOf, formatShortModelName, inputString, inspectString,
@@ -183,8 +183,11 @@ export const extractWorkflowLogs = (run: WorkflowRunSummary): WorkflowLogLine[] 
 export interface ExecutionModelSpec { model: string; thinkingLevel?: string }
 const normThinking = (raw: string | undefined): string | undefined => { const t = raw?.trim(); return t && t !== 'off' ? t : undefined }
 
-export function resolveNodeModelSpec(node: Pick<WorkflowNodeState, 'kind' | 'model' | 'thinkingLevel'>, summary?: Partial<Pick<ConversationSummary, 'model' | 'thinkingLevel'>>): ExecutionModelSpec | undefined {
+type ModelSummary = Partial<Pick<ConversationSummary, 'model' | 'thinkingLevel' | 'runStartedAt' | 'pendingAskSince'>>
+export function resolveNodeModelSpec(node: Pick<WorkflowNodeState, 'kind' | 'model' | 'thinkingLevel' | 'settledAt'>, current?: ModelSummary, run?: Pick<WorkflowRunSummary, 'status' | 'settledAt'>): ExecutionModelSpec | undefined {
   if (node.kind === 'action') return undefined
+  const recorded = node.settledAt !== undefined || run && run.status !== 'running'
+  const summary = recorded && node.model ? undefined : executionTurn(current, node, run)
   const model = summary?.model?.trim() || node.model?.trim()
   if (!model) return undefined
   const thinkingLevel = normThinking(summary?.thinkingLevel !== undefined ? summary.thinkingLevel : node.thinkingLevel)
@@ -192,7 +195,7 @@ export function resolveNodeModelSpec(node: Pick<WorkflowNodeState, 'kind' | 'mod
 }
 export const resolveNodeModel = (node: Pick<WorkflowNodeState, 'kind' | 'model'>, summary?: Pick<ConversationSummary, 'model'>): string | undefined => resolveNodeModelSpec(node, summary)?.model
 
-export function resolveRunModelSpecs(run: Pick<WorkflowRunSummary, 'nodes' | 'phases'>, byId?: ReadonlyMap<number, Pick<ConversationSummary, 'model' | 'thinkingLevel'>>): ExecutionModelSpec[] {
+export function resolveRunModelSpecs(run: Pick<WorkflowRunSummary, 'nodes' | 'phases' | 'status' | 'settledAt'>, byId?: ReadonlyMap<number, ModelSummary>): ExecutionModelSpec[] {
   const seen = new Set<string>(), specs: ExecutionModelSpec[] = []
   const push = (spec: ExecutionModelSpec | undefined) => {
     const trimmed = spec?.model.trim()
@@ -200,11 +203,11 @@ export function resolveRunModelSpecs(run: Pick<WorkflowRunSummary, 'nodes' | 'ph
     const thinkingLevel = normThinking(spec?.thinkingLevel), key = `${trimmed}\0${thinkingLevel ?? ''}`
     if (!seen.has(key)) { seen.add(key); specs.push({ model: trimmed, ...(thinkingLevel ? { thinkingLevel } : {}) }) }
   }
-  for (const n of run.nodes ?? []) push(resolveNodeModelSpec(n, n.conversationId !== undefined ? byId?.get(n.conversationId) : undefined))
+  for (const n of run.nodes ?? []) push(resolveNodeModelSpec(n, n.conversationId !== undefined ? byId?.get(n.conversationId) : undefined, run))
   if (specs.length === 0) for (const p of run.phases ?? []) if (p.model) push({ model: p.model })
   return specs
 }
-export const resolveRunModels = (run: Pick<WorkflowRunSummary, 'nodes' | 'phases'>, byId?: ReadonlyMap<number, Pick<ConversationSummary, 'model' | 'thinkingLevel'>>): string[] =>
+export const resolveRunModels = (run: Pick<WorkflowRunSummary, 'nodes' | 'phases' | 'status' | 'settledAt'>, byId?: ReadonlyMap<number, ModelSummary>): string[] =>
   [...new Set(resolveRunModelSpecs(run, byId).map((s) => s.model))]
 
 export const formatNodeStats = (n: WorkflowNodeState): string[] => (n.tokens !== undefined && n.tokens > 0 ? [`${n.tokens >= 1000 ? `${(n.tokens / 1000).toFixed(1)}k` : String(n.tokens)} tok`] : [])
@@ -225,9 +228,22 @@ export function executionConversationIds(nodes: readonly ExecutionNode[]): numbe
   return nodes.flatMap(node => [...(node.conversationId === undefined ? [] : [node.conversationId]), ...executionConversationIds(node.children)])
 }
 
-export function collectPendingAskConversations(run: Pick<WorkflowRunSummary, 'carrierConversationId' | 'nodes'>, byId: ReadonlyMap<number, ConversationSummary>, descendants?: ReadonlyArray<ExecutionNode>): ConversationSummary[] {
-  const ids = new Set([...runConversationIds(run), ...executionConversationIds(descendants ?? [])])
-  return [...ids].map((id) => byId.get(id)).filter((c): c is ConversationSummary => c !== undefined && c.pendingAskCount > 0).sort((a, b) => a.id - b.id)
+export function collectPendingAskConversations(run: WorkflowRunSummary, byId: ReadonlyMap<number, ConversationSummary>, descendants?: ReadonlyArray<ExecutionNode>): ConversationSummary[] {
+  const pending = new Map<number, ConversationSummary>()
+  function include(id: number | undefined, node?: WorkflowNodeState, owner = run) {
+    const c = id !== undefined && executionTurn(byId.get(id), node, owner)
+    if (c && c.pendingAskCount > 0) pending.set(c.id, c)
+  }
+  function visit(nodes: readonly ExecutionNode[]) {
+    for (const node of nodes) {
+      include(node.conversationId, node.runNode, node.run)
+      visit(node.children)
+    }
+  }
+  include(run.carrierConversationId)
+  for (const node of run.nodes ?? []) include(node.conversationId, node)
+  if (descendants) visit(descendants)
+  return [...pending.values()].sort((a, b) => a.id - b.id)
 }
 
 // 5. Workflow node status and output

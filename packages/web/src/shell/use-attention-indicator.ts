@@ -1,4 +1,4 @@
-import { collectBackgroundBadgeConversationIds, collectBackgroundBadgeDocs, isPlainObject, projectConversationTracking, type ConversationSummary } from '@helmx/protocol/browser'
+import { collectBackgroundBadgeConversationIds, collectBackgroundBadgeDocs, conversationTrackingCandidates, projectConversationTracking, type ConversationSummary } from '@helmx/protocol/browser'
 import { useEffect, useMemo } from 'react'
 import { useConversationGrouping } from '../overview/use-conversation-grouping.js'
 import { trackingSources, useConversationTracking, useTrackedGroupDirectories } from '../overview/use-conversation-tracking.js'
@@ -121,20 +121,6 @@ export function useActivityConversations(referencedIds?: ReadonlySet<number>, en
   }, [conversations, live, liveById, liveBackground, livePending, summaries, missing, workbenchPanels, docs, locale, t])
 }
 
-function includeTrackingWorkReferences(docs: Readonly<Record<string, unknown>>, ids: Set<number>) {
-  for (const doc of Object.values(docs)) {
-    if (!isPlainObject(doc) || !isPlainObject(doc.byConversation) || !Array.isArray(doc.work)) continue
-    for (const work of doc.work) {
-      if (!isPlainObject(work) || work.ask || work.phase === 'completed' || work.phase === 'cancelled' ||
-        !(work.requiresUser === true || work.executionFailed === true || work.phase === 'review')) continue
-      if (typeof work.targetConversationId !== 'number' || doc.byConversation[work.targetConversationId] === 'resolved') continue
-      for (const id of [work.targetConversationId, work.ownerConversationId]) {
-        if (typeof id === 'number' && Number.isSafeInteger(id) && id > 0) ids.add(id)
-      }
-    }
-  }
-}
-
 export function useActivityTrees() {
   const plugins = usePlugins()
   const { profiles } = useProfilesSlice()
@@ -148,7 +134,7 @@ export function useActivityTrees() {
   const referencedIds = useMemo(() => {
     if (!directoriesReady) return NO_CONVERSATION_IDS
     const { attention } = projectConversationTracking({ docs: Object.values(docs), directories: all })
-    includeTrackingWorkReferences(docs, attention)
+    for (const id of conversationTrackingCandidates(Object.values(docs), true)) attention.add(id)
     return attention
   }, [docs, all, directoriesReady])
   const activity = useActivityConversations(referencedIds)
@@ -160,14 +146,8 @@ export function useActivityTrees() {
     if (!asks.size && (!directoriesReady || !attention.size && !workLabels.size)) return rawTrees
     return rawTrees.map(raw => {
       const tree = projectAttentionTree(raw, directoriesReady ? { attention, failures, asks } : { asks })
-      // An ask upsert can precede the summary. The signal still belongs to the focused child.
-      if (!raw.hasWaiting && tree.hasWaiting) {
-        const members = tree.members.map(member => member.id === tree.targetConversationId
-          ? { ...member, pendingAskCount: asks.get(member.id)!.length } : member)
-        return { ...tree, members }
-      }
       const workLabel = directoriesReady ? workLabels.get(tree.root.id) : undefined
-      return workLabel && !tree.hasWaiting && !tree.hasMachineActive ? { ...tree, workLabel } : tree
+      return workLabel && !tree.hasWaiting && (tree.trackedFailure || !tree.hasError && !tree.hasMachineActive) ? { ...tree, workLabel } : tree
     })
   }, [conversations, profiles, plugins, background, attention, failures, asks, workLabels, directoriesReady])
   return { ...activity, trees }

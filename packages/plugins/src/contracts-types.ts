@@ -274,6 +274,6 @@ export interface ConversationExecution {
   kind: 'workflow' | 'subagent' | 'swarm'
   id: string
   title: string
-  status: string
+  status: 'running' | 'idle'
   target?: string
 }

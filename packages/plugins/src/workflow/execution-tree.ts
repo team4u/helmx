@@ -9,6 +9,7 @@ import {
   NODE_TO_TOOL_STATUS,
   aggregateStatuses,
   executionListSortBucket,
+  executionTurn,
   firstPositiveTimestamp,
   isActiveExecutionStatus,
   statusFromConversation,
@@ -232,7 +233,7 @@ function childrenOf<T extends ExecutionConversation>(idx: TreeIndex<T>, conversa
       const convId = node.conversationId
       if (convId === undefined || ancestry.has(convId) || idx.dslConvOwner.get(convId) !== run || mounted.has(convId)) return runNodeLeaf<T>(run, node)
       mounted.add(convId)
-      const summary = idx.convById.get(convId)
+      const summary = executionTurn(idx.convById.get(convId), node, run)
       return conversationNode(idx, { convId, summary, run, runNode: node, label: node.label, status: node.status === 'aborted' ? 'aborted' : statusFromConversation(summary, undefined, NODE_TO_TOOL_STATUS[node.status]) }, ancestry)
     })
     out.push(finalizeNode({ key: `run:${run.id}`, kind: 'workflow', run, label: run.name, status: statusFromRun(run), updatedAt: run.updatedAt, children }))

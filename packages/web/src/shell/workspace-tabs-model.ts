@@ -54,7 +54,7 @@ import {
   type QualifiedUiSpec,
   type ResolvedTarget,
 } from '../lib/types.js'
-import { resolveConversationStatusLight, resolveConversationSubtreeBackground } from './background-activity-model.js'
+import { resolveConversationStatusLight, resolveConversationSubtreeBackground, type TreeStatusIndex } from './background-activity-model.js'
 import {
   collectEnabledPluginIds,
   isHumanSelectableProfile,
@@ -94,7 +94,7 @@ export interface WorkspaceTabsCatalog {
   conversations: ReadonlyArray<ConversationSummary>
   /** Absence confirmed by the server, independent of the summary cache. */
   missingConversations?: Pick<ReadonlySet<number>, 'has'>
-  trackedAttention?: ReadonlySet<number>
+  trackedAttention?: TreeStatusIndex
   background?: ConversationBackgroundIndex
   plugins: ReadonlyArray<{ id: string } & PluginActivityLike>
   pluginsLoaded: boolean
@@ -140,7 +140,7 @@ export interface WorkspaceTabReplacement {
 
 export interface WorkspaceTabsControllerState {
   strip: TabStripState
-  trackedAttention?: ReadonlySet<number>
+  trackedAttention?: TreeStatusIndex
   targetByKey: Readonly<Record<string, ResolvedTarget>>
   persistedLabels: Readonly<Record<string, string>>
   conversationBaselines: Readonly<Record<number, ConversationActivityBaseline>>
@@ -379,13 +379,13 @@ export function resolveConversationTabStatus(
   background?: ConversationBackgroundIndex,
   conversations?: ReadonlyArray<Pick<ConversationSummary, 'id' | 'parentConversationId'>>,
   t?: WebMessageTranslator,
-  trackedAttention?: ReadonlySet<number>,
+  trackedAttention?: TreeStatusIndex,
 ): ConversationTabStatus {
   if (!conv) return {}
   const resolved = resolveConversationStatusLight({
     conv,
     background: resolveConversationSubtreeBackground(conv.id, background, conversations),
-    aggregate: trackedAttention?.has(conv.id) ? { needsAttention: true } : undefined,
+    aggregate: trackedAttention?.get(conv.id),
     showDone: conv.unread === true && !isActive,
     t,
   })

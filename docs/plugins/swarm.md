@@ -76,6 +76,7 @@ flowchart LR
 
 - **查看协作记录**。用编组切换器选择活跃组或最近的结单组，超过 50 个结单组可继续翻页。点正文里的 `#seq` 预览原帖，点「定位到列表」或预览中的其他引用可直接定位，再用「返回」回到刚才的阅读位置。通过 `groupId` 和 `postSeq` 也能直接定位。
 - **查看历史**。「查看完整记录」支持加载更早记录和回到最新。消息统一通过 `board_read` 读取，首次打开已结单编组也会加载最近消息。最近窗口最多 200 条和 `256 KiB`，另保留当前浏览的历史页。实时追赶以服务端游标或最后实际收到的序号为准。
+- 成员卡、输入框托盘和累计耗时共用成员快照。编组保持开放且没有在途成员或需关注事项时显示空闲。待答成员优先显示等待状态，已归档成员和已结单编组不会随会话的新回合重新进入托盘。点击成员卡预览会话，黑板帖子、引用定位与结单操作仍在原面板。
 - **无缝衔接改动检视**：活跃工作树成员行、结单后的「保留待合入分支」行及看板 `worktreeSnapshot` 行均通过 `worktree-actions` 插槽开放给 [`builtin:changes`](changes.md)，一键直达对应工作树的只读彩色 Diff。
 - **输入框 `@` 补全与成员管理**：参与者会话输入 `@` 可补全活跃成员、`@coordinator` 或 `@all`；`swarm_switch_worker_model` 支持在**成员空闲、失败或正在运行（`working`）**时原位更换模型（`provider/model` 或 `tier/<id>`）与思考强度（保留会话历史与工作树持有锁）：默认 `restart: false` 走运行中热切换（`appliedMode: 'live'`，不中断在途工具，当前回合下一次 LLM 请求即切到新模型），显式传 `restart: true` 则中止当前回合、等待结算、切模并立即唤醒续跑（`appliedMode: 'restarted'`）；若目标成员存在待审批 `AskDoc`，在内核串行域原子拒报 `409 ask_pending`（`restart: true` 会先行中止并释放审批后再切模）；`swarm_create_group`、`swarm_dispatch_worker`、`swarm_archive_worker`、`swarm_board_status` 与 `<swarm_board_report>` 均前置披露单组并发活跃成员上限 `maxWorkersPerGroup`（默认 `12`）与剩余名额，便于主控分批派工并归档闲置成员；`swarm_abort_worker` 在中止前携带 `expectedStateSeq` 做受守护中止（遇同轮并发状态推进最多重试 2 次）、等待成员回合结算至空闲，并撤防尚未投递的 `pendingWakeupSeq`（不丢弃未读帖子，后续新 `brief` 或带 `prompt` 切模会自动一并扫入）同时返回 `settled` 与可选 `pausedWakeupCount`；`swarm_board_status` 对存在已暂停未读唤醒的空闲成员附带 `pausedWakeups=N`。
 

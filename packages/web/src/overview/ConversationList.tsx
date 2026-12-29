@@ -1,3 +1,4 @@
+import { treeStatusAggregate } from '../shell/background-activity-model.js'
 import { useOverviewResultTail } from './use-overview-result-tail.js'
 import type { TrackedWork } from './tracked-work.js'
 import { resultPreview } from '../assistant/result-preview.js'
@@ -294,12 +295,8 @@ const OverviewCardView = memo(function OverviewCardView({
   const reason = needsAttention && (errorText || (!card.hasWaiting && workLabel) ||
     (card.hasWaiting && !requests.length && (!ctx.embedded || !status.hasLight) && t('shell.overview.waitingForYou')))
   const backgroundRun = running && !isVisibleRun(card.root)
-  const aggregate = ctx.embedded ? status.aggregate : {
-    errorCount: Number(!!(card.hasError || card.trackedFailure)),
-    waitingCount: Number(card.hasWaiting),
-    needsAttention: card.trackedAttention,
-  }
-  const hasStatusLight = status.hasLight || !ctx.embedded && (backgroundRun || !!aggregate?.waitingCount || !!aggregate?.errorCount)
+  const aggregate = ctx.embedded ? status.aggregate : treeStatusAggregate(card)
+  const hasStatusLight = status.hasLight || !ctx.embedded && (backgroundRun || !!aggregate)
   const staticTiming = !running && !extra?.restricted && waitingSince === undefined ? resolveOverviewCardTiming(card) : undefined
 
   const leadingParts: ReactNode[] = []

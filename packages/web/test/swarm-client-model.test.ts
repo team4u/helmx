@@ -120,7 +120,7 @@ describe('swarm-client-model', () => {
       [42_500, 3, undefined, undefined, 45_000, NOW - 12_000, undefined],
     )
 
-    const activeTiming = resolveGroupTimingView(parsed, [], NOW, 'zh-CN')!
+    const activeTiming = resolveGroupTimingView(parsed.group, buildSwarmPanelModel(parsed, []).rows, NOW, 'zh-CN')!
     assert.equal(activeTiming.label, '3m05s')
     for (const re of [/端到端总耗时：3m05s/, /全员累计运行：1m39s/, /创建时间：/]) assert.match(activeTiming.tooltip, re)
     assert.doesNotMatch(activeTiming.tooltip, /结单时间：/)
@@ -133,7 +133,7 @@ describe('swarm-client-model', () => {
       ],
       activeWorkingMembers: [],
     }))!
-    const closedTiming = resolveGroupTimingView(closedBoard, [], undefined, 'zh-CN')!
+    const closedTiming = resolveGroupTimingView(closedBoard.group, buildSwarmPanelModel(closedBoard, []).rows, undefined, 'zh-CN')!
     assert.equal(closedTiming.label, '2m5s')
     for (const re of [/端到端总耗时：2m5s/, /全员累计运行：1m8s/, /创建时间：/, /结单时间：/]) assert.match(closedTiming.tooltip, re)
 
@@ -286,6 +286,12 @@ describe('swarm-client-model', () => {
       members: [makeMember('verifier', 201, { profileId: 'assistant', access: 'readonly', liveState: 'idle', briefPostSeq: 1, readCursorSeq: 0, pendingWakeupSeq: 0, turnCount: 0, createdAt: T0 })],
       posts: [makePost(1, { groupId: 'grp-1', from: 'coordinator', wake: false, kind: 'brief', body: 'Standby verifier brief', createdAt: T0 })],
     }))!
+    assert.equal(buildSwarmPanelModel(parsed, []).status, 'idle')
+    const pending = [makeConversation({ id: parsed.members[0]!.conversationId, pendingAskCount: 1 })]
+    assert.equal(buildSwarmPanelModel(parsed, pending).status, 'attention')
+    assert.equal(buildSwarmTraySummary(parsed, pending).blockedCount, 1)
+    const closed = { ...parsed, group: { ...parsed.group, status: 'closed' as const } }
+    assert.equal(buildSwarmTraySummary(closed, pending).items.length, 0)
     assert.deepEqual([parsed.members[0]!.briefPostSeq, isMemberStandby(parsed.members[0]!), buildSwarmPanelModel(parsed, []).rows[0]!.standby], [1, true, true])
     // 态势摘要去重：待命 / 执行中 / 空闲名单由成员卡承载，面板不再重复；仅无活跃成员时保留派工引导
     assert.deepEqual([resolvePanelHeadlineText(parsed, 'en'), resolvePanelHeadlineText(parsed, 'zh-CN')], ['', ''])

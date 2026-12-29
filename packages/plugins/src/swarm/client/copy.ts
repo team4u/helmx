@@ -16,7 +16,7 @@ export const MEMBER_LIVE_STATE_LABELS: Readonly<Record<MemberLiveState, Localize
 }
 export const memberLiveStateLabel = (state: MemberLiveState, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string => resolveLocalizedText(MEMBER_LIVE_STATE_LABELS[state], locale)
 
-export const PANEL_STATUS_LABELS = { running: L('In progress', '进行中'), attention: L('Needs attention', '需要关注'), completed: L('Completed', '已完成') } as const
+export const PANEL_STATUS_LABELS = { idle: L('Idle', '空闲'), running: L('In progress', '进行中'), attention: L('Needs attention', '需要关注'), completed: L('Completed', '已完成') } as const
 export type PanelStatusKey = keyof typeof PANEL_STATUS_LABELS
 export const panelStatusLabel = (status: PanelStatusKey, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string => resolveLocalizedText(PANEL_STATUS_LABELS[status], locale)
 

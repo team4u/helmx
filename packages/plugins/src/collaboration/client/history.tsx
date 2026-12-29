@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react'
 import type { DraftScope } from '@helmx/protocol/browser'
 import { type PluginQuery, PluginQueryState, useConversationPreview, useDirectoryMembership, usePluginAction, usePluginDocState, usePluginQuery } from '@helmx/plugin-client'
-import { Button, Callout, ConfirmDialog, EmptyState, IconButton, List, ListRow, ModalDialog, MonoId, ScreenSection, SearchBox, SegmentedControl, Stack, formatTime } from '@helmx/ui'
+import { Button, Callout, ConfirmDialog, EmptyState, IconButton, List, ListRow, ModalDialog, MonoId, ScreenSection, SearchBox, SegmentedControl, Stack, StatusLight, formatTime } from '@helmx/ui'
 import type { WorkDetail, WorkSummary } from '../work-contracts.ts'
 import { deliveryLabel, useConversationLink, usePeerSummary, useRootSummary, useText } from './model.ts'
 import { WorkDetails, WorkWarning } from './work-detail.tsx'
-import { phaseStatus, stopRequestId, workMeta, type WorkPage } from './work-model.ts'
+import { phaseStatus, workSignal, stopRequestId, workMeta, type WorkPage } from './work-model.ts'
 import { useSharedQuery, type QueryRevision } from './work-query.ts'
 import { useAttentionTarget } from './use-attention-target.ts'
 import type { Directory } from './topic-model.ts'
@@ -111,7 +111,10 @@ function RequestLink({ worker, work, leave, open }: { worker: NonNullable<Return
 function WorkRow({ work, select, leave, unread }: { unread: boolean; work: WorkSummary; select: (id: string) => void; leave: () => void }) {
   const t = useText()
   const kind = work.local ? t('Local work', '本地工作') : `#${work.sourceConversationId} → #${work.targetConversationId}`
-  return <ListRow title={work.title} meta={`${kind} · ${unread ? t('Unread completion', '未读完成') : phaseStatus(work, t).label} · ${workMeta(work, t)}`}
+  const signal = workSignal(work, undefined, unread)
+  const label = signal === 'done' ? t('Unread completion', '未读完成') : phaseStatus(work, t).label
+  return <ListRow title={work.title} meta={`${kind} · ${label} · ${workMeta(work, t)}`}
+    status={signal && <StatusLight tone={signal} label={label} />}
     description={work.summary} trailing={work.ask ? <WorkRequest work={work} leave={leave} /> : <span className="tabular-nums">{formatTime(work.updatedAt)}</span>} onSelect={() => select(work.workId)} />
 }
 

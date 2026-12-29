@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { isConversationArchived, PluginQueryState, PluginSlot, useConversationPreview, usePluginAction, usePluginContext, usePluginQuery } from '@helmx/plugin-client'
+import { ExecutionRows, isConversationArchived, PluginQueryState, PluginSlot, useConversationPreview, usePluginAction, usePluginContext, usePluginQuery } from '@helmx/plugin-client'
 import { Badge, Button, Callout, MonoId, ScreenSection, Stack, ToolDetailText, formatTime } from '@helmx/ui'
 import type { WorkDetail, WorkSummary } from '../work-contracts.ts'
 import { deliveryLabel, reportSummary, useRootSummary, useText } from './model.ts'
@@ -84,7 +84,17 @@ function DeliveryDetails({ task, conversationId, ready, refresh }: Pick<DetailPr
   </>
 }
 
-export function WorkInfo({ task, receiptId, children, ...props }: Pick<DetailProps, 'conversationId' | 'ready' | 'refresh'> & { task: WorkDetail; receiptId?: string; children?: ReactNode }) {
+export function WorkExecutionDetails({ task, jump, close }: Navigation & { task: WorkDetail }) {
+  const report = currentReport(task)
+  return <>
+    {!!task.executions?.length && <ExecutionRows executions={task.executions} jump={jump} close={close} />}
+    {report && task.worktreeId && <PluginSlot name="result-changes" slotProps={{
+      worktreeId: task.worktreeId, targetConversationId: task.targetConversationId, reportedAt: report.createdAt, jump,
+    }} />}
+  </>
+}
+
+export function WorkInfo({ task, receiptId, children, jump, close, ...props }: DetailProps & { task: WorkDetail; receiptId?: string; children?: ReactNode }) {
   const t = useText()
   const report = currentReport(task)
   const status = phaseStatus(task, t)
@@ -114,6 +124,7 @@ export function WorkInfo({ task, receiptId, children, ...props }: Pick<DetailPro
       ? t('Stopping is unconfirmed. A new owner can retry the stop.', '停止结果待核实，交接后可由新负责人重试停止。')
       : t('Verify the last operation before a handoff. It may already have taken effect.', '上次操作可能已生效，请先核实结果再交接。')}</Callout>}
     <WorkWarning unavailable={task.unavailable} />
+    {current && props.ready && !task.unavailable.includes(task.workId) && <WorkExecutionDetails task={task} jump={jump} close={close} />}
     {current && <DeliveryDetails task={task} {...props} />}
     {current ? <WorkActions {...props} item={task} ownerIssue={ownerIssue}>
       <Stack className="w-full" gap="md">
@@ -143,18 +154,16 @@ export function WorkDetails({ task, showEntry, showQuestion, jump, close, ...pro
     {r.entryId && <Button size="sm" variant="inline" onClick={() => showEntry ? showEntry(r.entryId!) : jump(`conversation:${target}?entry=${r.entryId}`)}>{t('View source', '查看原文')}</Button>}
     <Evidence report={r} close={close} />
   </ScreenSection>
-  return <WorkInfo {...props} task={task}>
+  return <WorkInfo {...props} task={task} jump={jump} close={close}>
     {task.summary && !['blocked', 'uncertain', 'waiting'].includes(task.phase) && task.summary !== task.text && task.summary !== report?.summary && task.summary !== task.error &&
       <div className="text-muted">{task.summary}</div>}
     {task.error && task.phase !== 'blocked' && <Callout tone="err">{task.error}</Callout>}
     {report && renderReport(report)}
-    {report && task.worktreeId && <PluginSlot name="result-changes" slotProps={{ worktreeId: task.worktreeId, targetConversationId: target, reportedAt: report.createdAt, jump }} />}
     <ScreenSection title={task.local ? t('Local work', '本地工作') : t('Request', '委托内容')} rule
       titleExtra={<MonoId value={task.workId} display={task.workId.slice(0, 8)} />}>
       <ToolDetailText text={task.text} />
       {showQuestion && task.sourceEntryId && <Button size="sm" variant="inline" onClick={() => showQuestion(task.sourceEntryId!)}>{t('Original question', '原问题')}</Button>}
       {task.parentWorkId && <div>{t('Parent work', '上级工作')} <MonoId value={task.parentWorkId} /></div>}
-      {task.runIds?.map(id => <div key={id}>{t('Run', '运行')} <MonoId value={id} /></div>)}
     </ScreenSection>
     <Changes task={task} />
     {task.reports.toReversed().filter(r => r !== report).map(renderReport)}

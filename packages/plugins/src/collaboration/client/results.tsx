@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
 import type { DraftScope } from '@helmx/protocol/browser'
-import { PluginQueryState, PluginSlot, useDirectoryMembership, type GroupMembershipLookup, usePluginDocState, usePluginQuery } from '@helmx/plugin-client'
+import { PluginQueryState, useDirectoryMembership, type GroupMembershipLookup, usePluginDocState, usePluginQuery } from '@helmx/plugin-client'
 import { Button, Callout, EmptyState, List, ListRow, ModalDialog, MonoId, ScreenSection, Stack, ToolDetailText, formatTime } from '@helmx/ui'
 import type { WorkPage, WorkSummary, WorkDetail } from '../work-contracts.ts'
-import { Changes, Evidence } from './work-detail.tsx'
+import { Changes, Evidence, WorkExecutionDetails } from './work-detail.tsx'
 import { workMeta, currentReport, phaseStatus } from './work-model.ts'
 import type { Directory } from './topic-model.ts'
 import { WorkPager } from './history.tsx'
@@ -158,10 +158,8 @@ function ResultDetail({ task, jump, close }: { task: WorkDetail; jump: Props['ju
     <Stack direction="horizontal" wrap gap="sm">
       <Button size="sm" onClick={() => jump(`conversation:${id}`)}>{t('Open conversation', '打开目标会话')}</Button>
       {report.entryId && <Button size="sm" onClick={() => jump(`conversation:${id}?entry=${report.entryId}`)}>{t('View source', '查看原文')}</Button>}
-      {task.worktreeId && <PluginSlot name="result-changes" slotProps={{
-        worktreeId: task.worktreeId, targetConversationId: id, reportedAt: report.createdAt, jump,
-      }} />}
     </Stack>
+    <WorkExecutionDetails task={task} jump={jump} close={close} />
     <Evidence report={report} close={close} />
     <Changes task={task} />
     <ScreenSection title={t('Request', '委托内容')} rule><ToolDetailText text={task.text} /></ScreenSection>

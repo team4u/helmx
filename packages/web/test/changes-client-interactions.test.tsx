@@ -1,6 +1,6 @@
 /**
  * `builtin:changes` compiled client TSX interactive DOM tests:
- * Inspector screen, Workbench panel, SwarmWorktreeActionsSlot, PreviewFileDiffSlot & narrow/wide URL params.
+ * Inspector screen, Workbench panel, WorktreeActionsSlot, PreviewFileDiffSlot & narrow/wide URL params.
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
@@ -24,11 +24,11 @@ const e = React.createElement
 const EMOJI_RE = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F1E6}-\u{1F1FF}]/u
 
 const C = await loadBuiltinExports<ChangesViews & {
-  SwarmWorktreeActionsSlot: (p: { onNavigate?: () => void; worktreeId?: string; path?: string; branch?: string; nodeId?: string; parentConversationId?: number; mode?: 'member' | 'retained' | 'snapshot' }) => React.ReactElement
+  WorktreeActionsSlot: (p: { onNavigate?: () => void; worktreeId?: string; path?: string; branch?: string; nodeId?: string }) => React.ReactElement
   PreviewFileDiffSlot: (p: PreviewToolbarSlotProps) => React.ReactElement | null
 }>('builtin:changes', {
   ChangesInspectorScreen: 'screen.tsx', ChangesWorkbenchPanel: 'workbench.tsx',
-  SwarmWorktreeActionsSlot: 'slots.tsx', PreviewFileDiffSlot: 'slots.tsx',
+  WorktreeActionsSlot: 'slots.tsx', PreviewFileDiffSlot: 'slots.tsx',
 })
 
 const makeConv = (id: number, overrides: Partial<ConversationSummary> = {}) =>
@@ -235,7 +235,7 @@ describe('changes-client-interactions', () => {
     }, { conv: '1' })
   })
 
-  test('ChangesWorkbenchPanel & SwarmWorktreeActionsSlot：统一 MasterDetail 自适应舞台、本会话收敛、无嵌套分屏与工作台切签', async () => {
+  test('ChangesWorkbenchPanel & WorktreeActionsSlot：统一 MasterDetail 自适应舞台、本会话收敛、无嵌套分屏与工作台切签', async () => {
     const conv = makeConv(1)
     const cleanH = createChangesHarness({
       conversationId: 1, conversations: [conv],
@@ -255,10 +255,10 @@ describe('changes-client-interactions', () => {
 
     const h = createChangesHarness({ conversationId: 1, conversations: [conv, makeConv(99, { title: 'Unrelated conv' })], onAction: handleSampleAction })
     let closes = 0
-    const swarmSlot = () => e(C.SwarmWorktreeActionsSlot, {
+    const swarmSlot = () => e(C.WorktreeActionsSlot, {
       onNavigate: () => { assert.equal(h.logs.workbenchOpens.length, 0); closes++ },
       worktreeId: SAMPLE_WORKTREE_INSPECT.record.id, path: SAMPLE_WORKTREE_INSPECT.record.path,
-      branch: SAMPLE_WORKTREE_INSPECT.record.branch, nodeId: 'local', parentConversationId: 1, mode: 'retained',
+      branch: SAMPLE_WORKTREE_INSPECT.record.branch, nodeId: 'local',
     })
     await h.withMount(e('div', null, e(C.ChangesWorkbenchPanel, { conversation: conv }), swarmSlot()), async ({ container, rerender }) => {
       const text = container.textContent ?? ''

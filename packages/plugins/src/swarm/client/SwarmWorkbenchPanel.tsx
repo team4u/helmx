@@ -1,7 +1,6 @@
 /**
  * builtin:swarm right workbench panel (single sequential board orchestration card, Fast Refresh compliant).
  */
-import { useConversationPreview } from '@helmx/plugin-client'
 import type { ReactNode } from 'react'
 import type { WorkbenchPanelProps } from '@helmx/protocol/browser'
 import {
@@ -15,7 +14,6 @@ import { useSwarmPanelController } from './useSwarmPanelController.ts'
 import { SwarmBoardPostsSection, SwarmCloseGroupDialog, SwarmMembersSection, SwarmRetainedWorktreesSection } from './SwarmPanelSections.tsx'
 
 export function SwarmWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): ReactNode {
-  const preview = useConversationPreview()
   const s = useSwarmPanelController(props)
   const t = (text: LocalizedText): string => resolveLocalizedText(text, s.locale)
 
@@ -68,7 +66,7 @@ export function SwarmWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): React
   const headlineText = C.resolvePanelHeadlineText(effectiveBoard, s.locale)
   const resolvePostConversationId = ({ from }: { from: string }): number => from === 'coordinator'
     ? effectiveBoard.group.coordinatorConversationId : externalConversationId(from) ?? s.memberConvByName.get(from) ?? currentConvId
-  const statusLight: StatusLightTone = model.status === 'attention' ? 'blocked' : model.status === 'completed' ? 'done' : 'working'
+  const statusLight: StatusLightTone = model.status === 'attention' ? 'blocked' : model.status === 'completed' ? 'done' : model.status === 'idle' ? 'idle' : 'working'
   const statusLabel = C.panelStatusLabel(model.status, s.locale)
 
   return (
@@ -92,7 +90,7 @@ export function SwarmWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): React
       </div>
       {headlineText ? <p className={`sw-panel-headline sw-panel-headline-${model.headlineTone} break-word`}>{headlineText}</p> : null}
       {model.objective !== undefined ? <div className="sw-panel-objective flex-col"><span className="sw-panel-kv-key text-xs">{t(C.PANEL_OBJECTIVE)}</span><p className="sw-panel-objective-text break-word">{model.objective}</p></div> : null}
-      <SwarmMembersSection locale={s.locale} effectiveBoard={effectiveBoard} model={model} nowMs={s.nowMs} onOpenConversation={preview} />
+      <SwarmMembersSection locale={s.locale} effectiveBoard={effectiveBoard} model={model} nowMs={s.nowMs} />
       {effectiveBoard.nextArchivedBefore !== undefined || s.archivedBefore !== undefined ? (
         <Stack direction="horizontal" gap="xs">
           {effectiveBoard.nextArchivedBefore !== undefined ? <Button size="xs" variant="ghost" pending={s.archivePage.loading} onClick={() => s.showArchive(effectiveBoard.nextArchivedBefore)}>{t(C.PANEL_OLDER_MEMBERS)}</Button> : null}
@@ -100,7 +98,7 @@ export function SwarmWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): React
         </Stack>
       ) : null}
       {s.archivePage.error ? <Callout tone="err" title={s.archivePage.error}><Button size="xs" onClick={s.archivePage.reload}>{t(C.PANEL_RETRY)}</Button></Callout> : null}
-      {model.retainedWorktrees?.length ? <SwarmRetainedWorktreesSection locale={s.locale} items={model.retainedWorktrees} coordinatorConversationId={effectiveBoard.group.coordinatorConversationId} /> : null}
+      {model.retainedWorktrees?.length ? <SwarmRetainedWorktreesSection locale={s.locale} items={model.retainedWorktrees} /> : null}
       <SwarmBoardPostsSection
         locale={s.locale} conversationId={currentConvId} effectiveBoard={effectiveBoard} model={model}
         historyExpanded={s.historyExpanded} highlightedSeq={s.highlightedSeq} returnSeq={s.returnSeq}

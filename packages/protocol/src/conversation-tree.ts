@@ -19,6 +19,11 @@ export function isVisibleConversationRun(conversation: Pick<ConversationSummary,
   return conversation.status === 'working' && conversation.quiet !== true
 }
 
+/** A quiet wake can retain an unread answer from a previous turn. */
+export function isUnreadConversationResult(c: Pick<ConversationSummary, 'status' | 'quiet'> & { unread?: boolean }): boolean {
+  return c.unread === true && (c.status === 'done' || c.status === 'working' && c.quiet === true)
+}
+
 /** Follow the same bounded lineage for list rows, notifications and approval targets. */
 export function resolveConversationTreeRootId(
   byId: ReadonlyMap<number, Pick<ConversationSummary, 'parentConversationId'>>, conversationId: number,

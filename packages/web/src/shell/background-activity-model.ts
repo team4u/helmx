@@ -1,4 +1,4 @@
-import { projectWorkbenchBackgroundBadges, type BackgroundBadgePanel, type ConversationSummary, type HelmxLocale } from '@helmx/protocol/browser'
+import { isUnreadConversationResult, projectWorkbenchBackgroundBadges, type BackgroundBadgePanel, type ConversationSummary, type HelmxLocale } from '@helmx/protocol/browser'
 import type { StatusLightTone } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { conversationStatusTooltip, conversationSubtreeIds, isPublishedBackgroundIndex, isVisibleRun, type ConversationBackgroundActivity, type ConversationBackgroundIndex } from './conversation-status-model.js'
@@ -13,10 +13,26 @@ const CONVERSATION_STATUS_LIGHT_TONES: Record<ConversationSummary['status'], Sta
 }
 
 export interface StatusAggregateCounts {
+  backgroundActive?: boolean
   activeCount?: number
   errorCount?: number
   waitingCount?: number
   needsAttention?: boolean
+}
+
+const failed = { errorCount: 1 }
+const waiting = { waitingCount: 1 }
+const attention = { needsAttention: true }
+const backgroundRun = { backgroundActive: true }
+
+export type TreeStatusIndex = ReadonlyMap<number, StatusAggregateCounts>
+export function treeStatusAggregate(tree: {
+  hasError: boolean; hasWaiting: boolean; trackedAttention?: true; trackedFailure?: true; activeSource?: ConversationSummary
+}): StatusAggregateCounts | undefined {
+  if (tree.hasError || tree.trackedFailure) return failed
+  if (tree.hasWaiting) return waiting
+  if (tree.trackedAttention) return attention
+  if (tree.activeSource && isVisibleRun(tree.activeSource)) return backgroundRun
 }
 
 export interface ResolvedConversationStatusLight {
@@ -26,7 +42,7 @@ export interface ResolvedConversationStatusLight {
 }
 
 export interface ResolveConversationStatusLightInput {
-  conv: Pick<ConversationSummary, 'status'> & { pendingAskCount?: number; doing?: string; lastError?: string; contextUsage?: ConversationSummary['contextUsage'] }
+  conv: Pick<ConversationSummary, 'status' | 'quiet'> & { unread?: boolean; pendingAskCount?: number; doing?: string; lastError?: string; contextUsage?: ConversationSummary['contextUsage'] }
   background?: ConversationBackgroundActivity
   aggregate?: StatusAggregateCounts
   showDone?: boolean
@@ -66,13 +82,14 @@ export function summarizeConversationBackgroundActivity(input: {
 }
 
 export function resolveAggregateConversationStatus(
-  conv: Pick<ConversationSummary, 'status'> & { pendingAskCount?: number },
+  conv: Pick<ConversationSummary, 'status' | 'quiet'> & { unread?: boolean; pendingAskCount?: number },
   aggregate?: StatusAggregateCounts,
 ): ConversationSummary['status'] {
   if (conv.status === 'error' || (aggregate?.errorCount ?? 0) > 0) return 'error'
   if (aggregate?.needsAttention || conv.status === 'blocked' || (conv.pendingAskCount ?? 0) > 0 || (aggregate?.waitingCount ?? 0) > 0) return 'blocked'
   if (isVisibleRun(conv) || (aggregate?.activeCount ?? 0) > 0) return 'working'
-  return conv.status === 'working' ? 'idle' : conv.status
+  if (conv.status !== 'working') return conv.status
+  return isUnreadConversationResult(conv) ? 'done' : 'idle'
 }
 
 export function resolveConversationSubtreeBackground(
@@ -99,7 +116,7 @@ export function resolveConversationStatusLight(input: ResolveConversationStatusL
   const status = resolveAggregateConversationStatus(input.conv, input.aggregate)
   const compacting = input.conv.contextUsage?.compacting === true
   const isExclusive = status === 'error' || status === 'blocked' || status === 'working'
-  const backgroundActive = !isExclusive && (input.background?.active === true || compacting)
+  const backgroundActive = !isExclusive && (input.background?.active === true || input.aggregate?.backgroundActive === true || compacting)
   if (status === 'done' && !showDone && !backgroundActive) return { tone: null, background: false, tooltip: '' }
   const tone = backgroundActive ? 'background' : CONVERSATION_STATUS_LIGHT_TONES[status]
   if (tone === null) return { tone: null, background: false, tooltip: '' }
@@ -112,7 +129,7 @@ export function resolveConversationStatusLight(input: ResolveConversationStatusL
 }
 
 export const hasConversationStatusLight = (input: {
-  conv: Pick<ConversationSummary, 'status'> & { pendingAskCount?: number; contextUsage?: ConversationSummary['contextUsage'] }
+  conv: Pick<ConversationSummary, 'status' | 'quiet'> & { unread?: boolean; pendingAskCount?: number; contextUsage?: ConversationSummary['contextUsage'] }
   background?: ConversationBackgroundActivity
   showDone?: boolean
   aggregate?: StatusAggregateCounts

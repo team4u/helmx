@@ -40,7 +40,7 @@ test('parseWorktreeInspectResult / buildChangesScreenTarget / parseWorkflowArgsI
   }
 })
 
-test('工作流节点卡 WorktreeInspectSlot 与 Replay Popover（正常提交、JSON 覆盖、非法阻断、双击防重）', async () => {
+test('工作流节点卡 WorktreeActionsSlot 与 Replay Popover（正常提交、JSON 覆盖、非法阻断、双击防重）', async () => {
   const parent = makeConvSummary(1, { cwd: '/repo' })
   const wtNode = node({ id: 'c1', status: 'done', label: '实现者', prompt: '实现功能', worktree: { path: '/repo/.helmx-worktrees/app-ab12cd34', branch: 'helmx/spawn-ab12cd34', id: 'local:/repo/.helmx-worktrees/app-ab12cd34', baseCommit: '5f1e9c0aaa' } })
   const h = createWorkflowHostHarness({
@@ -89,7 +89,7 @@ test('工作流节点卡 WorktreeInspectSlot 与 Replay Popover（正常提交�
   })
 })
 
-test('独立子代理卡与直接挂载的 WorkflowWorktreeInspectSlot：按 nodeId 构造 target，无会话上下文回退分屏且不触发抽屉', async () => {
+test('独立子代理卡与直接挂载的 WorktreeActionsSlot：按 nodeId 构造 target，无会话上下文回退分屏且不触发抽屉', async () => {
   const parent = makeConvSummary(1)
   const child12 = makeConvSummary(12, { parentConversationId: 1, nodeId: 'remote-1', cwd: '/wt' })
   const bgRun = run({ id: 'wf_bg2', kind: 'subagent', name: '远端后台任务', nodes: [{ id: 'n1', kind: 'agent', status: 'done', conversationId: 12, worktree: { path: '/shared/wt', branch: 'helmx/wt' } }] })
@@ -104,14 +104,14 @@ test('独立子代理卡与直接挂载的 WorkflowWorktreeInspectSlot：按 nod
     assert.deepEqual([collapseBtn.getAttribute('aria-expanded'), ui.container.querySelectorAll('.chg-compact-slot-btn').length], ['true', 1])
   })
 
-  await h.withMounted(e(worktreeSlots.WorktreeInspectSlot!, { worktree: { path: '/standalone/wt', branch: 'helmx/standalone' }, nodeId: 'local' }), async (ui) => {
+  await h.withMounted(e(worktreeSlots.WorktreeActionsSlot!, { path: '/standalone/wt', branch: 'helmx/standalone', nodeId: 'local' }), async (ui) => {
     await actClick(buttonByText(ui.container, 'View changes'))
     assert.deepEqual([h.log.workbenchTabs, h.log.workbenchParams, h.log.splitScreens], [['plugin:builtin:changes/changes', 'plugin:builtin:changes/changes'], [{ wt: 'remote-1:/shared/wt' }, { wt: 'local:/standalone/wt' }], []])
   })
 
   const noConvCtx = SDK.createPluginClientContext(h.port, 'builtin:changes', undefined)
   await h.withMounted(
-    e(SDK.PluginClientContext.Provider, { value: noConvCtx }, e(worktreeSlots.WorktreeInspectSlot!, { worktree: { path: '/no-conv/wt', branch: 'helmx/no-conv' }, nodeId: 'local' })),
+    e(SDK.PluginClientContext.Provider, { value: noConvCtx }, e(worktreeSlots.WorktreeActionsSlot!, { path: '/no-conv/wt', branch: 'helmx/no-conv', nodeId: 'local' })),
     async (ui) => {
       await actClick(buttonByText(ui.container, 'View changes'))
       assert.deepEqual(h.log.splitScreens, ['screen:builtin:changes/inspector?wt=local%3A%2Fno-conv%2Fwt'])

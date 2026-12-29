@@ -3,7 +3,7 @@ import {
   ARCHIVED_TAG, CONVERSATION_TREE_BUCKETS, CONVERSATION_TREE_DEFAULT_LIMIT, CONVERSATION_TREE_MAX_ANCESTORS,
   CONVERSATION_TREE_STATUS_GROUPS, collectBackgroundBadgeDocs, collectBackgroundBadgePanels, conversationStatusGroup, createPluginBackgroundActivityProjection,
   normalizeProjectPathKey, projectPathLabels, HelmxError, isConversationArchived, isProfileOwnerActive, OVERVIEW_CARD_META_SLOT,
-  isPlainObject, isRecord, isVisibleConversationRun, parseCanonicalId, parseNavigationTarget, parsePluginUiContribution, readConversationTrackingHistory,
+  isPlainObject, isRecord, isUnreadConversationResult, isVisibleConversationRun, parseCanonicalId, parseNavigationTarget, parsePluginUiContribution, readConversationTrackingHistory,
   projectConversationAttention, projectConversationTracking, resolveConversationTreeRootId, resolveLocalizedText, summarizeConversationActivity,
   type BackgroundBadgeCandidate, type ConversationTrackingScope, type ConversationSummary, type ConversationTreeBucket, type ConversationTreeCardConversation, type ConversationTreeQuery,
   type ConversationTreeQueryResult, type ConversationTreeRow, type Profile,
@@ -232,7 +232,7 @@ function treeFacts(meta: RootMeta, branch: number[] | undefined, query: Query, s
   const { conversations, pluginBackground, pendingAskConversationIds: asks } = snapshot
   const root = treeMember(conversations, meta), archived = root.tags.includes(ARCHIVED_TAG)
   const follow = archived ? undefined : tracking?.tracking.get(root.id)
-  const resting = archived ? 'archived' : root.ownedBy !== 'helmx' && root.status === 'done' && root.unread && !query.viewed.has(root.id) ? 'unread_done' : 'quiet'
+  const resting = archived ? 'archived' : root.ownedBy !== 'helmx' && isUnreadConversationResult(root) && !query.viewed.has(root.id) ? 'unread_done' : 'quiet'
   // A lone resting root needs neither a member list nor activity aggregation.
   if (!branch && root.status === idleStatus(root) && (archived || !root.pendingAskCount && !compacting(root) &&
     !asks?.has(root.id) && !tracking?.attention.has(root.id) && !tracking?.failures.has(root.id) && !pluginBackground?.(root))) {

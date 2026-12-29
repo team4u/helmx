@@ -1,4 +1,6 @@
-import { compareCodeUnit, HelmxError, pickDefinedFields, type DraftScope, type HelmxPluginContext, type PluginActionContext } from '@helmx/protocol'
+import { compareCodeUnit, HelmxError, pickDefinedFields, redactJsonValue, type DraftScope, type HelmxPluginContext, type PluginActionContext } from '@helmx/protocol'
+import type { ConversationExecution } from '../contracts.js'
+import { workExecutions } from './executions.js'
 import { getConversationOrUndefined } from '../shared-helpers.js'
 import { sameScope, scopeProvider } from './contracts.js'
 import { assignedOwner, assignedScope } from './dispatch-scope.js'
@@ -11,7 +13,7 @@ const priority: Record<WorkPhase, number> = { uncertain: 0, blocked: 1, review: 
 export function registerWorkQueries(ctx: HelmxPluginContext, ledger: WorkLedger, index: {
   ownerOf(task: Work): number | undefined
   allowed(task: Work): boolean
-  summaries(tasks: Work[], unavailable: string[]): WorkSummary[]
+  view(task: Work, runs: ConversationExecution[], missing: boolean): WorkSummary
 }) {
   const { host } = ctx
   function viewer(input: WorkQuery, context: PluginActionContext) {
@@ -86,13 +88,18 @@ export function registerWorkQueries(ctx: HelmxPluginContext, ledger: WorkLedger,
     return rows
   }
 
-  function summaries(rows: Work[], unavailable: string[]) {
-    const items = index.summaries(rows, unavailable)
-    if (unavailable.length) {
-      const excluded = new Set(unavailable)
-      for (const item of items) if (excluded.has(item.workId)) item.operations = []
-    }
-    return items
+  function summaries(rows: Work[], unavailable: string[], detail = false) {
+    const excluded = new Set(unavailable)
+    const before = unavailable.length
+    const runs = workExecutions(ctx, new Set(rows.map(t => t.targetConversationId)), unavailable)
+    return rows.map(task => {
+      const matches = runs.get(task.workId) ?? []
+      const item = index.view(task, matches, before !== unavailable.length)
+      if (excluded.has(task.workId)) item.operations = []
+      if (!detail || excluded.has(task.workId)) return item
+      const executions = matches.filter(e => e.revision === task.revision)
+      return executions.length ? { ...item, executions: redactJsonValue(executions, text => host.redact(text), { stripUndefined: 'plain' }) as ConversationExecution[] } : item
+    })
   }
 
   function query(id: number | undefined, input: WorkQuery = {}) {
@@ -124,7 +131,7 @@ export function registerWorkQueries(ctx: HelmxPluginContext, ledger: WorkLedger,
       const unavailable: string[] = []
       const [task] = select(viewer(input, context), { ...input, ...(resultOnly && { orderBy: 'resultAt' }) }, unavailable)
       if (!task) throw new HelmxError('not_found', 'Work unavailable in this range', 404)
-      const [summary] = summaries([task], unavailable)
+      const [summary] = summaries([task], unavailable, true)
       const history = ledger.history(task)
       return {
         ...summary!, unavailable, text: task.text, ...pickDefinedFields(task, 'independent', 'worktreeId', 'turnEnded', 'error', 'decision'),

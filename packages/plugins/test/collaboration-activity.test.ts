@@ -90,6 +90,7 @@ test('quiet turns keep requests, existing unread results and real executions acr
 
 test('activity aggregates execution descendants once, excludes forks and orders attention before running and tracking', async t => {
   const calls: number[][] = []
+  let failed = false
   const { host, conversations } = await openPluginHostHarness(t, {
     seedConversations: [
       ...[1, 2, 3, 4, 5, 6].map(id => makeConversationSummary({ id, updatedAt: id })),
@@ -110,7 +111,10 @@ test('activity aggregates execution descendants once, excludes forks and orders 
       } },
       { id: pluginId, definePlugin(ctx) {
         ctx.provide<Collaboration>(COLLABORATION_CAPABILITY_ID, {
-          requiresUser: () => false,
+          workAttention: (id, _, runs) => {
+            if (id === 2) assert.deepEqual(runs, [])
+            return failed && id === 6 ? 'failed' : undefined
+          },
           pending: () => false, instruction: () => undefined,
           tracking: id => id === 1 || id === 6 ? 'resolved' : id === 5 ? undefined : 'open',
           latest: id => id === 2 || id === 3 ? { kind: 'blocked', summary: 'SECRET', createdAt: 1 } : undefined,
@@ -138,6 +142,10 @@ test('activity aggregates execution descendants once, excludes forks and orders 
   conversations.get(8)!.pendingAskCount = 0
   assert.equal((await query({ rootId: 1 })).items[0]!.targetConversationId, 7)
   assert.deepEqual(calls.at(-1), [1, 7, 8])
+  failed = true
+  conversations.get(6)!.status = 'working'
+  const fresh = (await query({ rootId: 6 })).items[0]!
+  assert.deepEqual([fresh.bucket, fresh.tracking, fresh.conversation.status], ['attention', 'resolved', 'working'])
   assert.equal((await query({ rootId: 10 })).total, 0)
   assert.equal((await query({ conversationIds: [10] })).items[0]!.targetConversationId, 10)
 })
@@ -149,7 +157,7 @@ test('projects request only their own reports and keep serving activity after co
     plugins: [
       { id: pluginId, definePlugin(ctx) {
         ctx.provide<Collaboration>(COLLABORATION_CAPABILITY_ID, {
-          requiresUser: () => false,
+          workAttention: () => undefined,
           pending: () => false, instruction: () => undefined, tracking: () => 'open',
           latest: (_, scope) => scope?.pluginId === PROJECTS_PLUGIN_ID && scope.id === project.id
             ? { kind: 'blocked', summary: 'alpha', createdAt: 1 } : { kind: 'result', summary: 'other', createdAt: 2 },

@@ -1,10 +1,10 @@
 import type { ConversationSummary, Profile, SkillSummary } from '@helmx/protocol/browser'
-import { isProfileOwnerActive, isSkillOwnerActive } from '@helmx/protocol/browser'
+import { isProfileOwnerActive, isSkillOwnerActive, isUnreadConversationResult } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { isPluginSummaryActive, type PluginActivityLike } from '../lib/live-state.js'
 
-export const unreadCompletion = (conv: ConversationSummary, viewed?: ReadonlySet<number>) =>
-  conv.status === 'done' && conv.unread && !viewed?.has(conv.id)
+export const unreadCompletion = (conv: Pick<ConversationSummary, 'id' | 'status' | 'quiet' | 'unread'>, viewed?: ReadonlySet<number>) =>
+  isUnreadConversationResult(conv) && !viewed?.has(conv.id)
 
 export const isWaitingForUser = (conv: ConversationSummary) => conv.status === 'blocked' || conv.pendingAskCount > 0
 

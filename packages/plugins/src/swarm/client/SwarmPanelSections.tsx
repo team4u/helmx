@@ -4,10 +4,10 @@
 import type { MutableRefObject, ReactNode } from 'react'
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import {
-  Badge, Button, Callout, Checkbox, ExecutionCard, HelmxIcon, IconButton, LoadingState, ModalDialog, ModelBadge,
-  Stack, StatusLight, Tooltip, resolveLocalizedText, type LocalizedText, type StatusLightTone,
+  Badge, Button, Callout, Checkbox, HelmxIcon, IconButton, LoadingState, ModalDialog,
+  Stack, Tooltip, resolveLocalizedText, type LocalizedText,
 } from '@helmx/ui'
-import { ConversationActivityLine, PluginSlot } from '@helmx/plugin-client'
+import { ExecutionTaskCard, WorktreeAction } from '@helmx/plugin-client'
 import { extractPostRefs, isMemberInFlight, postKindBadgeTone, shouldCollapsePostBody, type BoardPost, type BoardViewDoc } from './board-model.ts'
 import type { SwarmPanelModel } from './model-panel.ts'
 import { resolvePanelMemberTimingView, resolvePostTimeDisplay } from './model-timing.ts'
@@ -17,16 +17,12 @@ import { PostBodyText } from './PostBodyText.tsx'
 import { SwarmPostPeekPopover } from './SwarmPostPeekPopover.tsx'
 import { PostRefButtons, PostWakeBadge, PostWorktreeLine } from './SwarmPostFragments.tsx'
 
-const LIVE_STATE_LIGHT: Record<string, StatusLightTone> = {
-  working: 'working', blocked: 'blocked', error: 'failed', done: 'done', missing: 'pending', idle: 'idle',
-}
-
 export interface SwarmMembersSectionProps {
   locale: HelmxLocale; effectiveBoard: BoardViewDoc; model: SwarmPanelModel
-  nowMs: number | undefined; onOpenConversation: (conversationId: number) => void
+  nowMs: number | undefined
 }
 
-export function SwarmMembersSection({ locale, effectiveBoard, model, nowMs, onOpenConversation }: SwarmMembersSectionProps): ReactNode {
+export function SwarmMembersSection({ locale, effectiveBoard, model, nowMs }: SwarmMembersSectionProps): ReactNode {
   const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
   return (
     <div className="sw-panel-section flex-col">
@@ -43,14 +39,9 @@ export function SwarmMembersSection({ locale, effectiveBoard, model, nowMs, onOp
             const activityText = row.latestActivity
               ? `${t(row.latestActivity.direction === 'received' ? C.PANEL_ACTIVITY_RECEIVED : C.PANEL_ACTIVITY_AUTHORED)} · ${C.postKindLabel(row.latestActivity.kind, locale)}: ${row.latestActivity.digest}` : undefined
             const timing = resolvePanelMemberTimingView(row, effectiveBoard.group.status, nowMs, locale)
-            const activity = isMemberInFlight(row)
-              ? <ConversationActivityLine conversationId={row.conversationId} status={row.liveState === 'blocked' ? 'blocked' : 'working'} />
-              : activityText !== undefined ? <span title={activityText}>{activityText}</span> : undefined
             return (
-              <ExecutionCard
-                key={row.name} className="sw-panel-member-item"
-                tone={row.liveState === 'error' ? 'error' : row.liveState === 'blocked' ? 'warn' : 'default'}
-                status={<StatusLight tone={LIVE_STATE_LIGHT[row.liveState] ?? 'pending'} label={row.standby ? t(C.PANEL_MEMBER_STANDBY) : C.memberLiveStateLabel(row.liveState, locale)} />}
+              <ExecutionTaskCard key={row.name} className="sw-panel-member-item"
+                state={row.liveState} statusLabel={row.standby ? t(C.PANEL_MEMBER_STANDBY) : C.memberLiveStateLabel(row.liveState, locale)}
                 title={`@${row.name}`} idTag={`#${row.conversationId}`}
                 badges={<>{row.lifecycle === 'archived' ? <Badge tone="neutral">{t(C.PANEL_MEMBER_ARCHIVED)}</Badge> : null}{row.standby ? <Badge tone="neutral">{t(C.PANEL_MEMBER_STANDBY)}</Badge> : null}{row.access === 'readonly' ? <Badge tone="neutral">{C.memberAccessLabel(row.access, locale)}</Badge> : null}</>}
                 timing={timing ? (
@@ -58,21 +49,13 @@ export function SwarmMembersSection({ locale, effectiveBoard, model, nowMs, onOp
                     <span className={`sw-panel-member-elapsed truncate text-xs mono tabular-nums${timing.tone === 'warn' ? ' sw-panel-member-elapsed-warn' : ''}`}>{timing.label}</span>
                   </Tooltip>
                 ) : undefined}
-                navigation={{ label: C.panelRowOpenLabel(row.name, locale), onClick: () => onOpenConversation(row.conversationId) }}
-                actions={row.worktreeId !== undefined ? (
-                  <PluginSlot name="worktree-actions" inline slotProps={{ worktreeId: row.worktreeId, ...(row.worktree?.branch !== undefined ? { branch: row.worktree.branch } : {}), nodeId: row.nodeId, parentConversationId: effectiveBoard.group.coordinatorConversationId, mode: 'member' }} />
-                ) : undefined}
-                meta={row.model !== undefined || row.worktree !== undefined ? (
-                  <>
-                    <ModelBadge model={row.model} thinkingLevel={row.thinkingLevel} />
-                    {row.worktree ? (
-                      <span className="sw-panel-member-worktree truncate text-xs" title={[row.worktree.worktreeId, C.panelWorktreeSummary(row.worktree, locale)].filter(Boolean).join(' · ')}>
-                        <HelmxIcon name="git-branch" size={11} /><span className="truncate">{C.panelMemberWorktreeSummary(row.worktree, locale)}</span>
-                      </span>
-                    ) : null}
-                  </>
-                ) : undefined}
-                live={activity}
+                conversationId={row.conversationId} previewLabel={C.panelRowOpenLabel(row.name, locale)}
+                model={row.model} thinkingLevel={row.thinkingLevel}
+                worktree={row.worktreeId ? { worktreeId: row.worktreeId, branch: row.worktree?.branch, nodeId: row.nodeId } : undefined}
+                branchClass="sw-panel-member-worktree truncate text-xs"
+                branchLabel={row.worktree && C.panelMemberWorktreeSummary(row.worktree, locale)}
+                branchTitle={row.worktree && [row.worktree.worktreeId, C.panelWorktreeSummary(row.worktree, locale)].filter(Boolean).join(' · ')}
+                live={!isMemberInFlight(row) && activityText ? <span title={activityText}>{activityText}</span> : undefined}
               />
             )
           })}
@@ -83,10 +66,10 @@ export function SwarmMembersSection({ locale, effectiveBoard, model, nowMs, onOp
 }
 
 export interface SwarmRetainedWorktreesSectionProps {
-  locale: HelmxLocale; items: NonNullable<SwarmPanelModel['retainedWorktrees']>; coordinatorConversationId?: number
+  locale: HelmxLocale; items: NonNullable<SwarmPanelModel['retainedWorktrees']>
 }
 
-export function SwarmRetainedWorktreesSection({ locale, items, coordinatorConversationId }: SwarmRetainedWorktreesSectionProps): ReactNode {
+export function SwarmRetainedWorktreesSection({ locale, items }: SwarmRetainedWorktreesSectionProps): ReactNode {
   const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
   return (
     <div className="sw-panel-section flex-col">
@@ -100,7 +83,7 @@ export function SwarmRetainedWorktreesSection({ locale, items, coordinatorConver
             <HelmxIcon name="git-branch" size={11} />
             <span className="sw-panel-retained-label flex-1 truncate" title={`${item.path} · ${item.worktreeId}`}>{C.panelRetainedSummary(item, locale)}</span>
             <span className="sw-panel-retained-actions shrink-0">
-              <PluginSlot name="worktree-actions" inline slotProps={{ worktreeId: item.worktreeId, path: item.path, branch: item.branch, nodeId: item.nodeId, ...(coordinatorConversationId !== undefined ? { parentConversationId: coordinatorConversationId } : {}), mode: 'retained' }} />
+              <WorktreeAction worktreeId={item.worktreeId} path={item.path} branch={item.branch} nodeId={item.nodeId} />
             </span>
           </li>
         ))}

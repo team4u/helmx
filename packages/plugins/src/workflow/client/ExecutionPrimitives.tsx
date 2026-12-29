@@ -3,13 +3,12 @@
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import { useEffect, useState, type ReactNode } from 'react'
-import { Badge, Button, Callout, ConfirmDialog, ModelBadge, StatusLight, useModelDisplay } from '@helmx/ui'
-import { MarkdownView, PluginSlot } from '@helmx/plugin-client'
-import type { WorktreeExecutionDescriptor } from '../../contracts-types.js'
-import { COPY, abortRunConfirmDesc, statusLabel } from './copy.js'
-import { useT } from './hooks.js'
-import { executionLightStatus, type ExecutionModelSpec, type ExecutionStatus } from './models.js'
-import { isPlaceholderNodeLabel } from './parsers.js'
+import { Badge, Button, Callout, ConfirmDialog, IconButton, ModelBadge, StatusLight, useModelDisplay } from '@helmx/ui'
+import type { WorkflowRunSummary } from '../../contracts-types.js'
+import { MarkdownView, PluginSlot, usePluginContext } from '@helmx/plugin-client'
+import { COPY, abortRunConfirmDesc, resumeInitiatedNotice, statusLabel } from './copy.js'
+import { launchExistingWorkflowRun, useT } from './hooks.js'
+import { executionLightStatus, type ExecutionModelSpec, type ExecutionStatus, type NodeStatusSnippet } from './models.js'
 
 export interface StatusDotProps { status: ExecutionStatus; label?: string; ariaOnly?: boolean; size?: 'sm' | 'md'; className?: string }
 
@@ -41,24 +40,6 @@ export function RunModelBadges({ specs, max }: { specs: ReadonlyArray<ExecutionM
   )
 }
 
-export interface WorktreeSlotsProps { worktree?: WorktreeExecutionDescriptor; nodeId?: string; taskLabel?: string; parentConversationId?: number; trace?: boolean; onNavigate?: () => void }
-
-export function WorktreeSlots({ worktree, nodeId, taskLabel, parentConversationId, trace = false, onNavigate }: WorktreeSlotsProps): ReactNode {
-  if (!worktree) return null
-  return (
-    <PluginSlot
-      name={trace ? 'worktree-trace-inspect' : 'worktree-inspect'}
-      inline
-      slotProps={{
-        worktree: { path: worktree.path, branch: worktree.branch, ...(worktree.id !== undefined ? { id: worktree.id } : {}) },
-        ...(nodeId !== undefined ? { nodeId } : {}),
-        ...(trace ? { onNavigate } : { baseCommit: worktree.baseCommit, taskLabel: !isPlaceholderNodeLabel(taskLabel) ? taskLabel : undefined }),
-        parentConversationId,
-      }}
-    />
-  )
-}
-
 export function ExternalExecutionSlot(props: { executionId: string; agentType?: string; label: string; nodeId?: string; status?: string; surface: 'card' | 'trace'; onNavigate?: () => void }): ReactNode {
   return (
     <PluginSlot
@@ -72,6 +53,24 @@ export function ExternalExecutionSlot(props: { executionId: string; agentType?: 
       }}
     />
   )
+}
+
+export function ExecutionSnippet({ snippet: { tag, text } }: { snippet: NodeStatusSnippet }) {
+  return <span title={tag ? `${tag}: ${text}` : text}>
+    {tag && <span className="wf-node-subline-tag">{`${tag}: `}</span>}<span>{text}</span>
+  </span>
+}
+
+export function ResumeRunButton({ run, action, feedback }: {
+  run: WorkflowRunSummary; action: Parameters<typeof launchExistingWorkflowRun>[0] & { pending: boolean; pendingKey?: string }
+  feedback?: (message: string, tone: 'info' | 'err') => void
+}) {
+  const ctx = usePluginContext(), { locale, t } = useT()
+  return <IconButton variant="secondary" size="xs" icon="rotate-cw" label={t(COPY.resume)} title={t(COPY.resume)}
+    pending={action.pendingKey === `resume:${run.id}`} disabled={action.pending} onClick={() => launchExistingWorkflowRun(action, {
+      run, kind: 'resume', onError: feedback && (message => feedback(message, 'err')),
+      onSuccess: id => (feedback ?? ctx.notify)(resumeInitiatedNotice(id, locale), 'info'),
+    })} />
 }
 
 export function AbortConfirmDialog(props: { open: boolean; onOpenChange: (open: boolean) => void; onConfirm: () => void; targetName: string; kind: 'workflow' | 'subagent'; pending?: boolean }): ReactNode {

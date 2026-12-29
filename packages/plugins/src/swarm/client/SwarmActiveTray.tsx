@@ -39,7 +39,7 @@ function SwarmCoordinatorTray({ conversationId, groupId }: { conversationId: num
 
   const hasBlocked = summary.blockedCount > 0, countText = C.trayCount(summary.blockedCount, summary.workingCount, locale)
   const headlineItem = summary.items.find((i) => i.isBlocked) ?? summary.items[0]
-  const groupTiming = resolveGroupTimingView(board, conversations, nowMs, locale)
+  const groupTiming = resolveGroupTimingView(board.group, summary.members, nowMs, locale)
   const baseTitle = resolveLocalizedText(expanded ? C.TRAY_COLLAPSE : C.TRAY_EXPAND, locale)
   const workbenchLabel = resolveLocalizedText(C.TRAY_WORKBENCH, locale)
 

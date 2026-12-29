@@ -176,9 +176,9 @@ type TaskIndex = ReturnType<typeof indexWorkflowTasks>
 type TaskChild = ExecutionConversation & { parentConversationId: number; pendingAskCount: 0 | 1 }
 
 function taskChildOf(conversation: ConversationSummary): TaskChild | undefined {
-  const { id, parentConversationId, parentToolCallId, createdAt, status, pendingAskCount } = conversation
+  const { id, parentConversationId, parentToolCallId, createdAt, status, pendingAskCount, runStartedAt, pendingAskSince } = conversation
   return parentConversationId === undefined ? undefined : {
-    id, parentConversationId, parentToolCallId, createdAt, status, pendingAskCount: pendingAskCount > 0 ? 1 : 0,
+    id, parentConversationId, parentToolCallId, createdAt, status, runStartedAt, pendingAskSince, pendingAskCount: pendingAskCount > 0 ? 1 : 0,
   }
 }
 
@@ -189,6 +189,7 @@ function linkFactsChanged(before: TaskChild | undefined, after: TaskChild | unde
 
 function taskFactsChanged(before: TaskChild | undefined, after: TaskChild | undefined): boolean {
   return linkFactsChanged(before, after) || before?.createdAt !== after?.createdAt ||
+    before?.runStartedAt !== after?.runStartedAt || before?.pendingAskSince !== after?.pendingAskSince ||
     before?.status !== after?.status || before?.pendingAskCount !== after?.pendingAskCount
 }
 

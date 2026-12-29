@@ -92,6 +92,8 @@ export type {
 export { MarkdownText } from './markdown.js'
 export type { MarkdownTextProps } from './markdown.js'
 export { GroupActivity, GroupComposer } from './group-composer.js'
+export { ExecutionTaskCard, WorktreeAction, type ExecutionWorktree } from './ui/ExecutionTaskCard.js'
+export { ExecutionRows } from './ui/ExecutionRows.js'
 export { ConversationActivityLine } from './conversation-activity-host.js'
 export { ConversationPreview, type ConversationPreviewProps } from './conversation-preview.js'
 export { MarkdownView, CodeBlockView } from './markdown-host.js'

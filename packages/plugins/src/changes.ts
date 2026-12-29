@@ -52,9 +52,8 @@ export function createChangesPlugin(): PluginDefinition {
         client: { module: 'workbench.tsx', export: 'ChangesWorkbenchPanel' },
       })
       const slots = [
-        ['workflow-worktree-inspect', `${WORKFLOW_PLUGIN_ID}/worktree-inspect`, 100, 'WorkflowWorktreeInspectSlot'],
-        ['workflow-trace-inspect', `${WORKFLOW_PLUGIN_ID}/worktree-trace-inspect`, 100, 'WorktreeTraceInspectSlot'],
-        ['swarm-worktree-actions', `${SWARM_PLUGIN_ID}/worktree-actions`, 100, 'SwarmWorktreeActionsSlot'],
+        ['workflow-worktree-actions', `${WORKFLOW_PLUGIN_ID}/worktree-actions`, 100, 'WorktreeActionsSlot'],
+        ['swarm-worktree-actions', `${SWARM_PLUGIN_ID}/worktree-actions`, 100, 'WorktreeActionsSlot'],
         ['report-changes', `${COLLABORATION_PLUGIN_ID}/result-changes`, 100, 'ReportChangesSlot'],
         ['preview-file-diff', PREVIEW_TOOLBAR_SLOT, 90, 'PreviewFileDiffSlot'],
       ] as const

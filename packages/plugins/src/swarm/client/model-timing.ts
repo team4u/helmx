@@ -37,6 +37,21 @@ export function extractMemberTimingFields(member: BoardMemberView, summary: Conv
   }
 }
 
+export function boardExecutions(view: Pick<BoardStateDoc, 'group' | 'members'>, conversations: readonly ConversationSummary[]) {
+  const byId = new Map(conversations.map(c => [c.id, c]))
+  return view.members.map(member => {
+    const summary = byId.get(member.conversationId)
+    const settled = view.group.status === 'closed' || member.lifecycle === 'archived'
+    const timing = extractMemberTimingFields(member, summary, view.group.status)
+    const state = member.liveState
+    const liveState = settled && (state === 'working' || state === 'blocked') ? 'idle'
+      : timing.pendingAskCount ? 'blocked' : state
+    const model = (!settled && summary?.model?.trim()) || member.model?.trim() || undefined
+    const level = (!settled && summary ? summary.thinkingLevel : member.thinkingLevel)?.trim()
+    return { ...member, ...timing, liveState, model, thinkingLevel: level && level !== 'off' ? level : undefined }
+  })
+}
+
 export function resolveMemberTimingSnapshot(member: MemberTimingInput, options: { isSettled: boolean; nowMs?: number }): ConversationTimingSnapshot {
   const { isSettled, nowMs } = options
   const status: ConversationStatus = isSettled
@@ -68,8 +83,7 @@ function buildMemberTooltip(timing: ConversationTimingSnapshot, input: Pick<Memb
   return lines.join('\n')
 }
 
-export function resolveGroupTimingView(view: Pick<BoardStateDoc, 'group' | 'members'>, conversations: ReadonlyArray<ConversationSummary>, nowMs: number | undefined, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): GroupTimingView | undefined {
-  const { group } = view
+export function resolveGroupTimingView(group: BoardStateDoc['group'], members: readonly MemberTimingInput[], nowMs: number | undefined, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): GroupTimingView | undefined {
   if (!Number.isFinite(group.createdAt) || group.createdAt <= 0) return undefined
   let label = '', closedTs: number | undefined
   if (group.status === 'closed') {
@@ -82,13 +96,9 @@ export function resolveGroupTimingView(view: Pick<BoardStateDoc, 'group' | 'memb
   }
   if (!label) return undefined
 
-  const byId = new Map(conversations.map((c) => [c.id, c]))
   let membersTotalRunMs = 0, hasMemberRun = false, hasRunning = false
-  for (const m of view.members) {
-    const timing = resolveMemberTimingSnapshot(
-      { ...extractMemberTimingFields(m, byId.get(m.conversationId), group.status), liveState: m.liveState, lifecycle: m.lifecycle, createdAt: m.createdAt },
-      { isSettled: group.status === 'closed' || m.lifecycle === 'archived', nowMs },
-    )
+  for (const m of members) {
+    const timing = resolveMemberTimingSnapshot(m, { isSettled: group.status === 'closed' || m.lifecycle === 'archived', nowMs })
     if (timing.totalRunMs !== undefined) { membersTotalRunMs += timing.totalRunMs; hasMemberRun = true }
     if (timing.isRunning && timing.currentRunMs !== undefined) hasRunning = true
   }

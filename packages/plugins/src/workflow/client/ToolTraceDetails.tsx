@@ -1,10 +1,10 @@
 import type { ReactNode } from 'react'
-import { usePluginContext } from '@helmx/plugin-client'
+import { usePluginContext, WorktreeAction } from '@helmx/plugin-client'
 import type { ToolDetailProps } from '@helmx/protocol/browser'
 import { Button, Callout, KvGrid, List, ListRow, ModelBadge, ToolDetailSection, ToolDetailText } from '@helmx/ui'
 import { COPY, runStatusLabel, statusLabel, SWITCH_MODEL_APPLIED_COPY, toolNodeProgressLabel, traceOpenChildLabel } from './copy.js'
 import { ElapsedClock, WorkflowTimingClock } from './ElapsedClock.js'
-import { ExternalExecutionSlot, RetryableErrorCallout, WorktreeSlots } from './ExecutionPrimitives.js'
+import { ExternalExecutionSlot, RetryableErrorCallout } from './ExecutionPrimitives.js'
 import { useT } from './hooks.js'
 import { firstPositiveTimestamp, resolveNodeElapsedMs, statusFromRun, statusFromRunNode } from './models.js'
 import { inspectString } from './parsers.js'
@@ -119,7 +119,7 @@ export function SubagentToolDetail(props: ToolDetailProps): ReactNode {
       </ToolDetailSection>
       {worktree ? (
         <ToolDetailSection title={t(COPY.nodeKvWorktree)} actions={
-          <WorktreeSlots worktree={worktree} nodeId={nodeId} parentConversationId={props.conversationId} trace onNavigate={props.onClose} />
+          <WorktreeAction worktreeId={worktree.id} path={worktree.path} branch={worktree.branch} nodeId={nodeId} onNavigate={props.onClose} />
         }>
           <KvGrid items={[
             ...(worktree.branch ? [{ key: t(COPY.toolWorktreeBranch), value: <span className="mono">{worktree.branch}</span> }] : []),

@@ -6,7 +6,7 @@ import './styles.css'
 import { useCallback, useEffect, useState, type MouseEvent, type ReactNode } from 'react'
 import type { PreviewToolbarSlotProps } from '@helmx/protocol/browser'
 import { Button, HelmxIcon, IconButton, resolveLocalizedText } from '@helmx/ui'
-import { usePluginAction, usePluginContext, usePluginLocale, usePlugins } from '@helmx/plugin-client'
+import { usePluginAction, usePluginContext, usePluginLocale, usePlugins, type ExecutionWorktree } from '@helmx/plugin-client'
 import { WORKTREE_PLUGIN_ID } from './inspector-helpers.ts'
 import { useInspection } from './useChangesInspectorModel.ts'
 import { CHG_COPY, chgInspectTitle, chgPreviewGitDiffTitle } from './copy.ts'
@@ -14,42 +14,23 @@ import { buildChangesScreenTarget, parseWorkspaceInspectResult, parseWorktreeLis
 
 const CHANGES_WORKBENCH_TAB_ID = 'plugin:builtin:changes/changes'
 
-export interface WorktreeRef { id?: string; path: string; branch: string }
-export interface WorkflowWorktreeInspectSlotProps { worktree?: WorktreeRef; nodeId?: string; baseCommit?: string; taskLabel?: string; parentConversationId?: number }
-export interface WorktreeTraceInspectSlotProps { onNavigate?: () => void; worktree?: WorktreeRef; nodeId?: string; parentConversationId?: number }
-export interface SwarmWorktreeActionsSlotProps { onNavigate?: () => void; worktreeId?: string; path?: string; branch?: string; nodeId?: string; parentConversationId?: number; mode?: 'member' | 'retained' | 'snapshot' }
-
-const resolveWorktreeId = (worktree: WorktreeRef, nodeId?: string): string => worktree.id ?? `${nodeId || 'local'}:${worktree.path}`
-
-function WorktreeInspectButton({ worktreeId, targetLabel, className, onNavigate }: { onNavigate?: () => void; worktreeId: string; targetLabel: string; className?: string }): ReactNode {
+export function WorktreeActionsSlot({ worktreeId, branch, path, nodeId, onNavigate }: ExecutionWorktree & { onNavigate?: () => void }): ReactNode {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
-  const label = chgInspectTitle(targetLabel, locale)
+  const wt = worktreeId ?? (path ? `${nodeId || 'local'}:${path}` : undefined)
+  if (!wt) return null
+  const label = chgInspectTitle(branch ?? wt, locale)
   return (
     <IconButton
-      variant="ghost" size="xs" icon="file-diff" className={className} label={label} title={label}
+      variant="ghost" size="xs" icon="file-diff" className="chg-compact-slot-btn" label={label} title={label}
       onClick={(e: MouseEvent<HTMLButtonElement>) => {
         e.stopPropagation()
         onNavigate?.()
-        if (ctx.conversationId !== undefined) ctx.openWorkbench(CHANGES_WORKBENCH_TAB_ID, { wt: worktreeId })
-        else ctx.openSplitScreen(buildChangesScreenTarget({ wt: worktreeId }))
+        if (ctx.conversationId !== undefined) ctx.openWorkbench(CHANGES_WORKBENCH_TAB_ID, { wt })
+        else ctx.openSplitScreen(buildChangesScreenTarget({ wt }))
       }}
     />
   )
-}
-
-export function WorkflowWorktreeInspectSlot({ worktree, nodeId }: WorkflowWorktreeInspectSlotProps): ReactNode {
-  return worktree ? <WorktreeInspectButton worktreeId={resolveWorktreeId(worktree, nodeId)} targetLabel={worktree.branch} className="chg-compact-slot-btn" /> : null
-}
-
-export function WorktreeTraceInspectSlot({ worktree, nodeId, onNavigate }: WorktreeTraceInspectSlotProps): ReactNode {
-  // 几何由宿主 TimelineRow 的公共动作容器统一约束，不带私有尺寸类。
-  return worktree ? <WorktreeInspectButton worktreeId={resolveWorktreeId(worktree, nodeId)} targetLabel={worktree.branch} onNavigate={onNavigate} /> : null
-}
-
-export function SwarmWorktreeActionsSlot({ worktreeId, path, branch, nodeId, onNavigate }: SwarmWorktreeActionsSlotProps): ReactNode {
-  const resolvedWtId = worktreeId ?? (path ? `${nodeId || 'local'}:${path}` : undefined)
-  return resolvedWtId ? <WorktreeInspectButton worktreeId={resolvedWtId} targetLabel={branch ?? resolvedWtId} onNavigate={onNavigate} className="chg-compact-slot-btn" /> : null
 }
 
 interface ReportChangesProps {

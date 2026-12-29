@@ -44,7 +44,7 @@ export function selectRunPage<T>(ordered: readonly T[], getPosition: (row: T) =>
   return { rows, nextCursor }
 }
 
-type RunState = Pick<ConversationSummary, 'status' | 'pendingAskCount'>
+type RunState = Pick<ConversationSummary, 'status' | 'pendingAskCount' | 'runStartedAt' | 'pendingAskSince'>
 
 /** Per query, let resolveRunDisplayStatus decide which carriers and nodes need a live read. */
 export class RunConversationStates extends Map<number, RunState> {
@@ -53,7 +53,7 @@ export class RunConversationStates extends Map<number, RunState> {
   override get(id: number) {
     if (!this.has(id)) {
       const c = getConversationOrUndefined(this.reader, id)
-      if (c) this.set(id, { status: c.status, pendingAskCount: c.pendingAskCount })
+      if (c) this.set(id, { status: c.status, pendingAskCount: c.pendingAskCount, runStartedAt: c.runStartedAt, pendingAskSince: c.pendingAskSince })
     }
     return super.get(id)
   }

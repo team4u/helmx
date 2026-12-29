@@ -104,6 +104,27 @@ test('dispatch details separate verified progress and delivery from the initial 
   })
 })
 
+test('verified work details open the exact run and preview its child without another work query', async () => {
+  const h = fixture(true)
+  const target = 'screen:builtin:workflow/library?tab=runs&run=wf_exact'
+  const executions = [{ kind: 'workflow', id: 'wf_exact', title: 'Device checks', status: 'running', target, childConversationIds: [9] }]
+  h.state.task = { ...dispatch, ...{ executions } }
+  let closed = 0
+  await h.withMount(<Detail {...props} toolName="collaboration_dispatch" presentationMeta={request} onClose={() => { closed++ }} />, async ({ container }) => {
+    assert.match(container.textContent!, /Device checks/)
+    await actClick(mustQuery<HTMLButtonElement>(container, 'button[aria-label="预览会话 #9"]'))
+    assert.equal(closed, 1)
+    assert.deepEqual(h.logs.previews, [[9]])
+    await actClick(buttonByText(container, 'Device checks'))
+    assert.deepEqual(h.logs.splitScreens, [target])
+    assert.equal(closed, 2)
+    assert.equal(h.logs.actions.length, 1)
+    h.state.task = { ...dispatch }
+    await h.revise()
+    assert.doesNotMatch(container.textContent!, /Device checks/)
+  })
+})
+
 test('only successful calls can look up a dispatch or show navigation', async () => {
   const h = fixture()
   for (const outcome of [{ status: 'running' }, { status: 'unknown' }, { status: 'error' }, { isError: true }] as const) {

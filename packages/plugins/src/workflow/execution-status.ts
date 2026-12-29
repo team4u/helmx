@@ -4,7 +4,7 @@ import type { WorkflowNodeState, WorkflowRunSummary } from '../contracts-types.j
 export type ExecutionStatus = 'blocked' | 'working' | 'aborted' | 'error' | 'done' | 'pending'
 export type ExecutionNodeKind = 'workflow' | 'agent' | 'action'
 export interface ExecutionAggregate { status: ExecutionStatus; total: number; done: number; running: number; blocked: number; error: number; aborted: number }
-export type ExecutionConversation = Pick<ConversationSummary, 'id' | 'parentConversationId' | 'parentToolCallId' | 'createdAt' | 'status' | 'pendingAskCount'>
+export type ExecutionConversation = Pick<ConversationSummary, 'id' | 'parentConversationId' | 'parentToolCallId' | 'createdAt' | 'status' | 'pendingAskCount' | 'runStartedAt' | 'pendingAskSince'>
 export interface ExecutionNode<T extends ExecutionConversation = ConversationSummary> {
   key: string; kind: ExecutionNodeKind; conversationId?: number; run?: WorkflowRunSummary; runNode?: WorkflowNodeState
   summary?: T; label?: string; status: ExecutionStatus; children: ExecutionNode<T>[]; aggregated: ExecutionAggregate; updatedAt: number; settledAt: number
@@ -48,11 +48,21 @@ export function toSyntheticWorkflowNode(node: ExecutionNode, options?: { include
   }
 }
 
-export function resolveRunDisplayStatus(run: Pick<WorkflowRunSummary, 'status' | 'carrierConversationId' | 'nodes'>, byId?: ReadonlyMap<number, Pick<ConversationSummary, 'status' | 'pendingAskCount'>>): ExecutionStatus {
+type TurnTime = Pick<ConversationSummary, 'runStartedAt' | 'pendingAskSince'>
+
+/** A settled node may still have a live descendant. Only discard evidence of a later turn on this conversation. */
+export function executionTurn<T extends TurnTime>(summary: T | undefined, node?: Pick<WorkflowNodeState, 'settledAt'>, run?: Pick<WorkflowRunSummary, 'settledAt'>) {
+  const end = node?.settledAt ?? run?.settledAt
+  if (end !== undefined && Math.max(summary?.runStartedAt ?? 0, summary?.pendingAskSince ?? 0) > end) return
+  return summary
+}
+
+export function resolveRunDisplayStatus(run: Pick<WorkflowRunSummary, 'status' | 'carrierConversationId' | 'nodes'>, byId?: ReadonlyMap<number, TurnTime & Pick<ConversationSummary, 'status' | 'pendingAskCount'>>): ExecutionStatus {
   if (run.status === 'running' && byId) {
-    for (const id of [run.carrierConversationId, ...(run.nodes ?? []).map((n) => n.conversationId)]) {
-      const conv = id !== undefined ? byId.get(id) : undefined
-      if (conv && (conv.pendingAskCount > 0 || conv.status === 'blocked')) return 'blocked'
+    const waiting = (conv?: Pick<ConversationSummary, 'status' | 'pendingAskCount'>) => conv && (conv.pendingAskCount > 0 || conv.status === 'blocked')
+    if (run.carrierConversationId !== undefined && waiting(byId.get(run.carrierConversationId))) return 'blocked'
+    for (const node of run.nodes ?? []) {
+      if (node.conversationId !== undefined && waiting(executionTurn(byId.get(node.conversationId), node))) return 'blocked'
     }
   }
   return statusFromRun(run)

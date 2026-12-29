@@ -4,7 +4,7 @@
 import type { ReactNode } from 'react'
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import { Badge, HelmxIcon, resolveLocalizedText } from '@helmx/ui'
-import { PluginSlot } from '@helmx/plugin-client'
+import { WorktreeAction } from '@helmx/plugin-client'
 import { resolveNonDefaultWakeBadge, type BoardPost } from './board-model.ts'
 import * as C from './copy.ts'
 
@@ -38,7 +38,7 @@ export function PostWorktreeLine({ snapshot, locale, onNavigate }: PostWorktreeL
       <HelmxIcon name="git-branch" size={11} />
       <span className="truncate">{C.panelWorktreeSummary(snapshot, locale)}</span>
       <span className="sw-panel-post-worktree-actions shrink-0">
-        <PluginSlot name="worktree-actions" inline slotProps={{ worktreeId: snapshot.worktreeId, ...(snapshot.branch !== undefined ? { branch: snapshot.branch } : {}), mode: 'snapshot', onNavigate }} />
+        <WorktreeAction worktreeId={snapshot.worktreeId} branch={snapshot.branch} onNavigate={onNavigate} />
       </span>
     </div>
   )

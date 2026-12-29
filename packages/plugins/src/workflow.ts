@@ -388,9 +388,10 @@ export function createWorkflowPlugin(): PluginDefinition {
       registerWorkflowTools(ctx, sharedDispatchDeps)
       ctx.provide<WorkflowAutomation>(AUTOMATION_CAPABILITY_ID, workflows.automation)
       ctx.provide<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID, {
+        activityDoc: WORKFLOW_RUN_BADGES_DOC,
         active: (ids) => workflows.activeExecutions(ids).map(({ header, conversationId, childConversationIds }) => ({
           conversationId, execution: {
-            kind: header.kind, id: header.id, title: header.name, status: header.status,
+            kind: header.kind, id: header.id, title: header.name, status: 'running',
             target: `${WORKFLOW_LIBRARY_TARGET}?tab=runs&run=${encodeURIComponent(header.id)}`,
             ...workIdentity(header), childConversationIds,
           },

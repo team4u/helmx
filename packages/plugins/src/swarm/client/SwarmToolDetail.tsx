@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import type { ToolDetailProps } from '@helmx/protocol/browser'
 import { Button, CopyButton, EmptyState, KvGrid, Stack, ToolDetailSection, ToolDetailText, resolveLocalizedText, useModelDisplay } from '@helmx/ui'
-import { PluginSlot, readEnumValue, usePluginContext, usePluginDoc, usePluginLocale } from '@helmx/plugin-client'
+import { WorktreeAction, readEnumValue, usePluginContext, usePluginDoc, usePluginLocale } from '@helmx/plugin-client'
 import { MEMBER_LIVE_STATES } from '../contracts-types.js'
 import { isNonNegInt, isPlainObject, isPosInt, resolveConversationBoardLink } from './board-model.ts'
 import type { SwarmIndexDoc } from './models.ts'
@@ -72,8 +72,8 @@ function BoardReadDetails({ meta, t, locale, jump }: {
   </>
 }
 
-function WorktreeField({ id, mode, onClose }: { id: string; mode: 'member' | 'retained'; onClose: () => void }) {
-  return <>{code(id)}<PluginSlot name="worktree-actions" inline slotProps={{ worktreeId: id, mode, onNavigate: onClose }} /></>
+function WorktreeField({ id, onClose }: { id: string; onClose: () => void }) {
+  return <>{code(id)}<WorktreeAction worktreeId={id} onNavigate={onClose} /></>
 }
 
 function WorktreeDetails({ worktrees, total, title, t, onClose }: { worktrees: unknown; total: unknown; title: string; t: Translate; onClose: () => void }) {
@@ -82,7 +82,7 @@ function WorktreeDetails({ worktrees, total, title, t, onClose }: { worktrees: u
     <Stack gap="sm">
       {worktrees.filter(isPlainObject).map((tree) => <Fields key={String(tree.worktreeId)} items={[
         { key: t('Member', '成员'), value: actor(tree.memberName) },
-        { key: t('Worktree', '工作树'), value: typeof tree.worktreeId === 'string' && tree.worktreeId ? <WorktreeField id={tree.worktreeId} mode="retained" onClose={onClose} /> : undefined },
+        { key: t('Worktree', '工作树'), value: typeof tree.worktreeId === 'string' && tree.worktreeId ? <WorktreeField id={tree.worktreeId} onClose={onClose} /> : undefined },
         { key: t('Node', '节点'), value: code(text(tree.nodeId)) },
         { key: t('Branch', '分支'), value: code(text(tree.branch)) },
         { key: t('Path', '路径'), value: code(text(tree.path)) },
@@ -134,7 +134,7 @@ export function SwarmToolDetail(props: ToolDetailProps): ReactNode {
   }
   const textSection = (title: string, value: unknown) => typeof value === 'string' && value.trim()
     ? <ToolDetailSection title={title} actions={<CopyButton text={value} className="btn btn-ghost btn-icon-xs" />}><ToolDetailText text={value} /></ToolDetailSection> : null
-  const worktreeField = { key: t('Worktree', '工作树'), value: typeof meta.worktreeId === 'string' && meta.worktreeId ? <WorktreeField id={meta.worktreeId} mode="member" onClose={props.onClose} /> : undefined }
+  const worktreeField = { key: t('Worktree', '工作树'), value: typeof meta.worktreeId === 'string' && meta.worktreeId ? <WorktreeField id={meta.worktreeId} onClose={props.onClose} /> : undefined }
   const messageField = { key: t('Message', '消息'), value: code(ref(facts.seq)) }
   const wake = facts.wake === undefined ? undefined : facts.wake ? t('Wake on dispatch', '派工时唤醒') : t('Standby', '待命')
   const capacity = meta.maxWorkersPerGroup !== undefined || meta.activeWorkerCount !== undefined ? <CapacityFields meta={meta} t={t} /> : undefined

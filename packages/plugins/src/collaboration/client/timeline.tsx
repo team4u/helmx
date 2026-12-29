@@ -209,7 +209,7 @@ function IncomingMessage({ row, verified, issue }: { row: RecordProps & { incomi
           </>}><ToolDetailText text={text} /></ToolDetailSection>
         )}
         {available && verified && <>
-          <WorkInfo task={task} conversationId={row.conversationId} receiptId={receipt?.reportId} ready refresh={verified.refresh} />
+          <WorkInfo task={task} conversationId={row.conversationId} receiptId={receipt?.reportId} jump={open} close={close} ready refresh={verified.refresh} />
           {receipt && <Evidence report={receipt} close={close} />}
           <Changes task={task} />
         </>}
@@ -274,7 +274,7 @@ function VerifiedRecord(row: RecordProps & { incoming: false } & Verified) {
       {selected?.model && <span className="text-muted">{t('Current conversation model', '目标会话当前模型')} · {selected.model}</span>}
       <ToolDetailText text={text} />
     </ToolDetailSection>
-    <WorkInfo task={task} conversationId={row.conversationId} receiptId={receipt?.reportId} ready refresh={row.refresh} />
+    <WorkInfo task={task} conversationId={row.conversationId} receiptId={receipt?.reportId} jump={open} close={row.onClose} ready refresh={row.refresh} />
     <Changes task={task} />
     {response && <ToolDetailSection title={[
       response.kind === 'blocked' ? t('Blocker reported', '阻塞回报') : t('Result', '工作结果'), deliveryLabel(response, t),

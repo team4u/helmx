@@ -1,4 +1,5 @@
 import { s, type Infer } from '@helmx/protocol'
+import { executionSchema } from './executions.js'
 import { cid, expectedScopeSchema, scopeSchema } from './contracts.js'
 
 export const workId = s.string({ pattern: '^[a-f0-9]{32}$' })
@@ -52,6 +53,7 @@ const summaryFields = {
 }
 export const workSummary = s.object(summaryFields)
 export const workDetail = s.object({
+  executions: s.optional(s.array(executionSchema)),
   ...summaryFields, text: s.string(), worktreeId: s.optional(s.string()), independent: s.optional(s.literal(true)),
   lastSubmissionId: s.optional(cid), turnEnded: s.optional(s.literal(true)), error: s.optional(s.string()),
   changes: s.array(workChange), deliveryIssues: s.array(deliveryIssue),

@@ -155,6 +155,7 @@ export function createSwarmPlugin(): PluginDefinition {
           const matches = [...groupsRuntime.activeGroups()].filter(group => group.workId === workId && group.revision === revision)
           await Promise.all(matches.map(group => closeGroup({ groupId: group.id, abortRunning: true, keepWorktree: true }, group.coordinatorConversationId)))
         },
+        activityDoc: BOARD_BADGES_DOC_NAME,
         active: (ids) => [...groupsRuntime.activeGroups()].flatMap(group => {
           const { id, title, coordinatorConversationId, members } = group
           if (!ids.has(coordinatorConversationId)) return []

@@ -178,13 +178,14 @@ export function buildGlobalActivitySummary(
     const target: ResolvedTarget = { kind: 'conversation', conversationId: agg.targetConversationId }
     const tabKey = targetToWorkspaceTabKey(target, enabledScreens)
     const erroredIds = agg.hasError ? members.filter((m) => m.status === 'error').map((m) => m.id) : []
-    const previewConversation = agg.hasError && !agg.hasWaiting ? agg.representative : existingConvIds.get(agg.targetConversationId) ?? root
+    const previewConversation = agg.hasError && !agg.hasWaiting && agg.representative.status === 'error'
+      ? agg.representative : existingConvIds.get(agg.targetConversationId) ?? root
     byBucket[bucket].push({
       id: `conv:${root.id}`,
       sourceKind: 'conversation',
       bucket,
       statusTone,
-      statusLabel: t(agg.trackedAttention ? 'status.needsAttention' : TONE_LABEL_KEY[statusTone]),
+      statusLabel: t(agg.trackedAttention && !agg.hasError && !agg.hasWaiting ? 'status.needsAttention' : TONE_LABEL_KEY[statusTone]),
       title: root.title.trim() || t('conv.labelWithId', { id: root.id }),
       icon: 'message-square',
       sourceLabel: resolveProfileSourceLabel(root.profileId, profiles, locale),

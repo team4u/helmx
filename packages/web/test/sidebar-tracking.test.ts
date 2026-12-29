@@ -137,15 +137,16 @@ test('sidebar, overview and global activity agree on scoped work blockers, unrea
   t.onTestFinished(resetPluginClientCache)
   const work = ['blocked', 'uncertain', 'review', 'blocked', 'waiting', 'blocked'].map((phase, i) => ({
     workId: `job-${i}`, title: `Job ${i}`, phase, updatedAt: 100, sourceConversationId: 7, targetConversationId: i + 1,
-    ownerConversationId: 7, ...(i === 1 && { requiresUser: true, summary: 'Choose an owner' }), ...(i === 5 && { targetScope: { pluginId: 'other', id: 'missing' } }),
+    ownerConversationId: 7, ...(i === 3 && { executionFailed: true, summary: 'Build failed' }), ...(i === 1 && { requiresUser: true, summary: 'Choose an owner' }), ...(i === 5 && { targetScope: { pluginId: 'other', id: 'missing' } }),
   }))
   const store = makeTestStore({ primaryTarget: { kind: 'overview' },
     plugins: [makePlugin({ id: 'tasks', clientHashes: { 'index.tsx': 'seeded' } })],
     uiContributions: [{ pluginId: 'tasks', surface: 'plugin.slot', spec: {
       id: 'badge', target: OVERVIEW_CARD_META_SLOT, trackingDoc: 'live', client: { module: 'index.tsx', export: 'Badge' },
     } }],
-    conversations: Array.from({ length: 7 }, (_, i) => makeConversation(i + 1, i === 2 ? { status: 'done', unread: true } : {})),
-    pluginDocs: { 'tasks/live': { byConversation: { 1: 'open', 3: 'open' }, attentionScopes: { 1: [null] }, work,
+    conversations: Array.from({ length: 7 }, (_, i) => makeConversation(i + 1, i === 2 ? { status: 'working', quiet: true, unread: true }
+      : i === 3 ? { status: 'working' } : {})),
+    pluginDocs: { 'tasks/live': { byConversation: { 1: 'open', 3: 'open', 4: 'resolved' }, attentionScopes: { 1: [null] }, work,
       history: { sessionDoc: 'tracking', action: 'tracking_by_ids', generation: 'sidebar-history', revision: 1 } } },
     actionOverrides: { invokePluginAction: async (pluginId, actionId, input) => {
       assert.equal(pluginId, 'tasks')
@@ -155,7 +156,7 @@ test('sidebar, overview and global activity agree on scoped work blockers, unrea
       return { items: conversationIds.map(conversationId => ({ conversationId, tracking: conversationId === 7 ? 'resolved' : null })) }
     } },
   })
-  const tones = ['blocked', 'blocked', 'done', null, null, null]
+  const tones = ['blocked', 'blocked', 'done', 'failed', null, null]
   function Probe() {
     const activity = useGlobalActivity()
     const { indicator } = useGlobalAttention()
@@ -170,12 +171,17 @@ test('sidebar, overview and global activity agree on scoped work blockers, unrea
     assert.match(host.querySelector('[data-conversation-id="3"]')!.textContent!, /Awaiting review/)
     assert.equal(host.querySelector('output')!.title, 'Awaiting review')
     const summary = () => JSON.parse(host.querySelector('output')!.textContent!)
-    assert.deepEqual(summary(), [3, [[1, 'blocked'], [2, 'blocked'], [3, 'done']]])
+    assert.deepEqual(summary(), [4, [[1, 'blocked'], [2, 'blocked'], [3, 'done'], [4, 'failed']]])
+    const { tabAttention } = await import('../src/overview/use-conversation-tracking.js')
+    const { resolveConversationTabStatus } = await import('../src/shell/workspace-tabs-model.js')
+    const tabTone = () => resolveConversationTabStatus(store.getState().summaryById.get(4), false, undefined, undefined, undefined, tabAttention(store.getState())).statusTone
+    assert.equal(tabTone(), 'failed')
     assert.deepEqual(work.map(({ targetConversationId: id }) => host.querySelector(`[data-conversation-id="${id}"] .sidebar-status-slot [data-tone]`)?.getAttribute('data-tone') ?? null), tones)
     const resolved = () => host.querySelector('[data-conversation-id="7"] .sidebar-tracking')?.getAttribute('title')
     await waitForCondition(() => resolved() === 'Resolved')
     act(() => store.updateLive(s => ({ ...s, plugins: [] })))
     assert.equal(resolved(), undefined)
-    assert.deepEqual(summary(), [1, [[3, 'done']]])
+    assert.deepEqual(summary(), [2, [[3, 'done'], [4, 'working']]])
+    assert.equal(tabTone(), 'working')
   }, { tooltip: true })
 })

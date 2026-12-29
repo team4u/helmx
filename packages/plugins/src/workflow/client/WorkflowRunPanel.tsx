@@ -4,15 +4,15 @@
  */
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { WorkbenchPanelProps } from '@helmx/protocol/browser'
-import { Badge, Button, EmptyState, ExecutionCard, IconButton, LoadingState, PaneToolbar } from '@helmx/ui'
-import { usePluginContext } from '@helmx/plugin-client'
+import { Badge, Button, EmptyState, LoadingState, PaneToolbar } from '@helmx/ui'
+import { ExecutionTaskCard, usePluginContext } from '@helmx/plugin-client'
 import type { WorkflowNodeState, WorkflowRunSummary } from '../../contracts-types.js'
 import { compareSettledTasks } from '../execution-tree.js'
 import { isActiveExecutionStatus } from '../execution-status.js'
-import { COPY, replayAcceptedNotice, reportToggleLabel, resumeInitiatedNotice, selfVsSubtreeAriaLabel, statusLabel, workbenchResumeFailedButton, workflowLoadMoreLabel } from './copy.js'
+import { COPY, replayAcceptedNotice, reportToggleLabel, selfVsSubtreeAriaLabel, statusLabel, workbenchResumeFailedButton, workflowLoadMoreLabel } from './copy.js'
 import { WorkflowTimingClock } from './ElapsedClock.js'
 import { ExecutionNodeRow } from './ExecutionNodeRow.js'
-import { ProgressBadge, RetryableErrorCallout, RunModelBadges, StatusDot } from './ExecutionPrimitives.js'
+import { ExecutionSnippet, ProgressBadge, ResumeRunButton, RetryableErrorCallout, RunModelBadges } from './ExecutionPrimitives.js'
 import { WorkflowReplayPopover, WorkflowRunDetail } from './WorkflowRunDetail.js'
 import {
   aggregateExecutionNodes, canReplayWorkflowRun, canResumeWorkflowRun, effectiveRunStatus, executionConversationIds,
@@ -50,28 +50,17 @@ function WorkflowRunCard(props: {
   )
 
   return (
-    <ExecutionCard
-      containerHeader
-      tone={effectiveStatus === 'error' ? 'error' : effectiveStatus === 'blocked' ? 'warn' : 'default'}
+    <ExecutionTaskCard containerHeader state={effectiveStatus}
       disclosure={{ open, controls: bodyId, label: reportToggleLabel(displayName, open, locale), onToggle }}
-      status={<StatusDot status={effectiveStatus} label={effectiveStatus !== selfStatus ? selfVsSubtreeAriaLabel(selfStatus, effectiveStatus, locale) : statusLabel(effectiveStatus, locale)} />}
+      statusLabel={effectiveStatus !== selfStatus ? selfVsSubtreeAriaLabel(selfStatus, effectiveStatus, locale) : statusLabel(effectiveStatus, locale)}
       title={displayName}
       badges={run.savedName || totalNodes > 0 ? <>{run.savedName ? <Badge tone="neutral">{t(COPY.runSavedBadge)}</Badge> : null}<ProgressBadge done={doneNodes} total={totalNodes} /></> : undefined}
       timing={<WorkflowTimingClock run={run} className="wf-run-elapsed" />}
-      live={collapsedSnippet ? (
-        <span title={collapsedSnippet.tag ? `${collapsedSnippet.tag}: ${collapsedSnippet.text}` : collapsedSnippet.text}>
-          {collapsedSnippet.tag ? <span className="wf-node-subline-tag">{`${collapsedSnippet.tag}: `}</span> : null}<span>{collapsedSnippet.text}</span>
-        </span>
-      ) : undefined}
+      live={collapsedSnippet && <ExecutionSnippet snippet={collapsedSnippet} />}
       liveError={collapsedSnippet?.isError === true}
       actions={canResume || canReplay ? (
         <>
-          {canResume ? (
-            <IconButton
-              variant="secondary" size="xs" icon="rotate-cw" pending={actionCtl.pendingKey === `resume:${run.id}`} disabled={actionCtl.pending} label={t(COPY.resume)} title={t(COPY.resume)}
-              onClick={() => launchExistingWorkflowRun(actionCtl, { run, kind: 'resume', onSuccess: (newId) => ctx.notify(resumeInitiatedNotice(newId, locale), 'info') })}
-            />
-          ) : null}
+          {canResume && <ResumeRunButton action={actionCtl} run={run} />}
           {canReplay ? (
             <WorkflowReplayPopover
               run={run} iconOnly buttonSize="xs" buttonVariant="secondary" popoverAlign="end"
@@ -100,7 +89,7 @@ function WorkflowRunCard(props: {
           />
         </div>
       ) : undefined}
-    </ExecutionCard>
+    </ExecutionTaskCard>
   )
 }
 

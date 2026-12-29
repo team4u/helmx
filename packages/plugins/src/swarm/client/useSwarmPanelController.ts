@@ -212,7 +212,7 @@ export function useSwarmPanelController(props?: Partial<WorkbenchPanelProps>) {
   const timerActive = effectiveBoard !== undefined && effectiveBoard.group.status === 'active' &&
     (effectiveBoard.group.createdAt > 0 || effectiveBoard.members.some((m) => m.lifecycle === 'active' && (m.liveState === 'working' || m.liveState === 'blocked')))
   const nowMs = useElapsedNowMs(timerActive)
-  const groupTiming = effectiveBoard ? resolveGroupTimingView(effectiveBoard, conversations, nowMs, locale) : undefined
+  const groupTiming = effectiveBoard && model ? resolveGroupTimingView(effectiveBoard.group, model.rows, nowMs, locale) : undefined
   const memberConvByName = useMemo(() => new Map((effectiveBoard?.members ?? []).map((m) => [m.name, m.conversationId])), [effectiveBoard])
 
   const isGuardValid = (targetConvId: number, epoch: number): boolean => mountedRef.current && activeConvRef.current === targetConvId && sessionEpochRef.current === epoch

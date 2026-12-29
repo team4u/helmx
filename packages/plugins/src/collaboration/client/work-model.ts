@@ -1,5 +1,6 @@
 import { truncateText } from '@helmx/plugin-client'
-import type { WorkDetail, WorkPhase, WorkSummary } from '../work-contracts.ts'
+import type { ConversationSummary } from '@helmx/protocol/browser'
+import type { WorkDetail, WorkSummary } from '../work-contracts.ts'
 import type { useText } from './model.ts'
 
 export type { WorkSummary }
@@ -7,14 +8,21 @@ export type { WorkPage } from '../work-contracts.ts'
 export type Report = WorkDetail['reports'][number]
 type Text = ReturnType<typeof useText>
 
-export function phaseStatus(work: WorkSummary | WorkPhase, t: Text) {
-  const phase = typeof work === 'string' ? work : work.phase
-  if (typeof work !== 'string' && work.stoppedWaiting) return { label: t('Stopped waiting for report', '已停止等待回报'), tone: 'neutral' } as const
-  if (typeof work !== 'string' && work.admission === 'preparing') return { label: t('Preparing', '准备中'), tone: 'neutral' } as const
-  if (typeof work !== 'string' && work.admission === 'sending') return { label: t('Sending', '投递中'), tone: 'accent' } as const
-  if (typeof work !== 'string' && work.executionFailed) return { label: t('Execution failed', '执行失败'), tone: 'err' } as const
-  if (typeof work !== 'string' && work.requiresUser) return { label: t('Assign owner', '待指定负责人'), tone: 'warn' } as const
-  if (phase === 'active' && typeof work !== 'string' && work.runIds?.length) return { label: t('In progress', '进行中'), tone: 'accent' } as const
+export function workSignal(work: WorkSummary, worker?: ConversationSummary, unread = false) {
+  if (work.executionFailed || worker?.status === 'error') return 'failed'
+  if (work.requiresUser || worker?.status === 'blocked' || worker?.pendingAskCount) return 'blocked'
+  if (unread) return 'done'
+  if (worker?.status === 'working' && !worker.quiet || work.phase === 'active' && work.runIds?.length) return 'working'
+}
+
+export function phaseStatus(work: WorkSummary, t: Text) {
+  const { phase } = work
+  if (work.stoppedWaiting) return { label: t('Stopped waiting for report', '已停止等待回报'), tone: 'neutral' } as const
+  if (work.admission === 'preparing') return { label: t('Preparing', '准备中'), tone: 'neutral' } as const
+  if (work.admission === 'sending') return { label: t('Sending', '投递中'), tone: 'accent' } as const
+  if (work.executionFailed) return { label: t('Execution failed', '执行失败'), tone: 'err' } as const
+  if (work.requiresUser) return { label: t('Assign owner', '待指定负责人'), tone: 'warn' } as const
+  if (workSignal(work) === 'working') return { label: t('In progress', '进行中'), tone: 'accent' } as const
   return ({
     active: { label: t('Open', '未完成'), tone: 'neutral' },
     waiting: { label: t('Waiting', '等待中'), tone: 'neutral' },

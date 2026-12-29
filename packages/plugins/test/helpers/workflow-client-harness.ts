@@ -38,8 +38,7 @@ mkdirSync(WORKFLOW_CLIENT_CACHE_DIR, { recursive: true })
 mkdirSync(CHANGES_CLIENT_CACHE_DIR, { recursive: true })
 
 export interface WorktreeSlotComponents {
-  WorktreeInspectSlot?: ReactTypes.ComponentType<Record<string, unknown>>
-  WorktreeTraceInspectSlot?: ReactTypes.ComponentType<Record<string, unknown>>
+  WorktreeActionsSlot?: ReactTypes.ComponentType<Record<string, unknown>>
 }
 
 export interface WorkflowClientStubOptions {
@@ -90,8 +89,7 @@ const stubPluginClientNamespace = {
     if (!slots) return fallback
     const shortName = props.name.includes('/') ? props.name.slice(props.name.indexOf('/') + 1) : props.name
     const Component =
-      shortName === 'worktree-inspect' ? slots.WorktreeInspectSlot
-      : shortName === 'worktree-trace-inspect' ? slots.WorktreeTraceInspectSlot
+      shortName === 'worktree-actions' ? slots.WorktreeActionsSlot
       : undefined
     if (Component === undefined) return fallback
     const className = props.className?.trim() ? props.className : undefined
@@ -144,8 +142,7 @@ export async function loadWorkflowComponents(...entries: Array<'index.tsx' | 'wo
 export async function loadWorktreeSlots(scope: string): Promise<WorktreeSlotComponents> {
   const slots = await importChangesClientModule('slots.tsx', undefined, { realHooks: true, scope })
   return {
-    WorktreeInspectSlot: slots['WorkflowWorktreeInspectSlot'] as WorktreeSlotComponents['WorktreeInspectSlot'],
-    WorktreeTraceInspectSlot: slots['WorktreeTraceInspectSlot'] as WorktreeSlotComponents['WorktreeTraceInspectSlot'],
+    WorktreeActionsSlot: slots['WorktreeActionsSlot'] as WorktreeSlotComponents['WorktreeActionsSlot'],
   }
 }
 
@@ -331,8 +328,7 @@ export function createWorkflowHostHarness(init: {
   const pluginsSnapshot = { plugins: [], screens: [] }
 
   const slotMap = [
-    ['builtin:workflow/worktree-inspect', 'builtin:changes', 'workflow-worktree-inspect', 'WorkflowWorktreeInspectSlot', init.worktreeSlots?.WorktreeInspectSlot],
-    ['builtin:workflow/worktree-trace-inspect', 'builtin:changes', 'workflow-trace-inspect', 'WorktreeTraceInspectSlot', init.worktreeSlots?.WorktreeTraceInspectSlot],
+    ['builtin:workflow/worktree-actions', 'builtin:changes', 'workflow-worktree-actions', 'WorktreeActionsSlot', init.worktreeSlots?.WorktreeActionsSlot],
     ['builtin:workflow/external-execution-inspect', 'test:external', 'inspect', 'Inspect', init.externalExecutionSlot],
   ] as const
 

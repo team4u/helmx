@@ -528,7 +528,7 @@ dispatchTest('direct requests return to their source. Ordinary turns, queued wor
   assert.equal(f.sent[1]?.id, 3)
   assert.equal(h.coordination.latest(2, scope)?.kind, 'blocked')
   await h.upsert(2, { pendingAskCount: 0 })
-  assert.equal(h.coordination.requiresUser(2), false)
+  assert.equal(h.coordination.workAttention(2), undefined)
   const fixed = await h.report(workId, 'fixed')
   await h.accept(workId,fixed.reportId,3)
   assert.equal(f.sent.length, 3)
@@ -759,7 +759,7 @@ dispatchTest('一条委托完成不隐藏其他阻塞，用户可以关闭未完
   const done = await h.report(second.workId, 'Done')
   await h.accept(second.workId,done.reportId)
   assert.equal(h.coordination.latest(2, scope)?.summary, 'Need help')
-  assert.equal(h.coordination.requiresUser(2, scope), false)
+  assert.equal(h.coordination.workAttention(2, scope), undefined)
   assert.equal(h.coordination.projection()?.find(w => w.workId === first.workId)?.summary, 'Need help')
   const close = (conversationId: number, expectedRevision = 1) => h.host.invokeAction(COLLABORATION_PLUGIN_ID, 'work_update', { operation: 'stop_waiting', requestId: 'stop-waiting', workId:first.workId, expectedRevision, expectedOwnerVersion: 0 },{conversationId})
   await assertRejectsCode(() => close(3),'conversation_scope_violation')
@@ -767,7 +767,7 @@ dispatchTest('一条委托完成不隐藏其他阻塞，用户可以关闭未完
   await close(1)
   assert.equal(h.coordination.pending(2), false)
   assert.equal(f.tracking.get(2), 'open')
-  assert.equal(h.coordination.requiresUser(2), false)
+  assert.equal(h.coordination.workAttention(2), undefined)
   await assertRejectsCode(() => h.dispatch(), 'dispatch_closed')
 })
 
@@ -1008,6 +1008,7 @@ dispatchTest('跨范围自动阻塞回报不转发目标的错误内容或无关
   assert.equal(report.kind, 'blocked')
   assert.equal(report.entryId, undefined)
   assert.equal(h.coordination.projection()?.[0]?.executionFailed, true)
+  assert.equal(h.coordination.workAttention(5), 'failed')
   assert.equal((await h.query()).items[0]?.executionFailed, true)
   assert.doesNotMatch(report.summary, /private context/)
   assert.doesNotMatch(f.sent.at(-1)!.text, /private context/)
@@ -1350,6 +1351,45 @@ dispatchTest('列表不读取历史。详情按同一版本返回证据、负责
   const accept = { workId, expectedRevision: 2, expectedOwnerVersion: 0, requestId: 'accept', operation: 'accept' }
   await assertRejectsCode(() => next.work('update', { ...accept, reportId: old.reportId }), 'work_conflict')
   assert.equal((await next.work('update', { ...accept, reportId: detail.reportId })).phase, 'completed')
+})
+
+dispatchTest('执行详情按工作版本核对，空闲编组不显示为运行，验收仍保护未关闭的执行', async ({ h }) => {
+  const { workId } = await h.dispatch()
+  const current = { workId, revision: 1, id: 'board', title: 'Review', kind: 'swarm', status: 'idle', childConversationIds: [4] }
+  let calls = 0
+  await h.host.register({ id: 'test:activity', definePlugin(ctx) {
+    ctx.provide(CONVERSATION_ACTIVITY_CAPABILITY_ID, { activityDoc: 'runs', active() {
+      calls++
+      return [
+        { conversationId: 2, execution: current },
+        { conversationId: 2, execution: { ...current, id: 'old', revision: 2, status: 'running' } },
+        { conversationId: 3, execution: { ...current, id: 'foreign', status: 'running' } },
+      ]
+    } })
+  } })
+  const notify = () => h.dispatchEvent('plugin.doc.updated', { doc: { pluginId: 'test:activity', name: 'runs' } })
+  await notify()
+  calls = 0
+  const [summary] = (await h.query()).items
+  assert.equal(calls, 1)
+  assert.ok(summary && !summary.runIds && !('executions' in summary))
+  const detail = await h.detail(workId)
+  assert.equal(calls, 2)
+  assert.deepEqual(detail.executions, [current])
+  assert.ok(!h.coordination.instruction(2)?.includes('childConversationIds'))
+  const before = h.revision()
+  current.status = 'running'
+  await notify()
+  await notify()
+  assert.deepEqual(h.revisions.slice(before), [workId])
+  assert.deepEqual((await h.detail(workId)).runIds, ['board'])
+  current.status = 'idle'
+  await h.report(workId, 'ready')
+  const review = await h.detail(workId)
+  assert.equal(review.phase, 'review')
+  assert.ok(!review.operations.includes('accept'))
+  await h.host.disable('test:activity')
+  assert.equal((await h.detail(workId)).executions, undefined)
 })
 
 dispatchTest('验收时重新核实在途执行、审批和执行目录，不能沿用详情中的旧操作', async ({ h }) => {
@@ -2637,12 +2677,12 @@ dispatchTest('待负责人排障、暂停与无人可处理的工作只有最后
   await h.report(workId, '构建失败', { kind: 'blocked' })
   assert.equal((await h.query()).items[0]?.requiresUser, undefined)
   await h.upsert(1, { tags: ['helmx:archived'] })
-  assert.equal(h.coordination.requiresUser(2, scope), true)
+  assert.equal(h.coordination.workAttention(2, scope), 'owner')
   assert.equal(h.coordination.projection()?.[0]?.executionFailed, undefined)
   assert.equal(h.coordination.projection()?.[0]?.requiresUser, true)
   await h.upsert(1, { tags: [] })
   await h.work('update', { workId, operation: 'pause', expectedOwnerVersion: 0, expectedRevision: 1, requestId: 'pause' })
-  assert.equal(h.coordination.requiresUser(2, scope), false)
+  assert.equal(h.coordination.workAttention(2, scope), undefined)
   assert.equal(h.coordination.projection()?.[0]?.requiresUser, undefined)
 })
 

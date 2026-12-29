@@ -1,5 +1,5 @@
 import {
-  conversationStatusGroup, isConversationArchived, isPlainObject, projectConversationTracking, resolveConversationTreeRootId,
+  conversationStatusGroup, conversationTrackingCandidates, isConversationArchived, resolveConversationTreeRootId,
   type ConversationSummary,
 } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
@@ -13,20 +13,7 @@ import type { ConversationBackgroundIndex } from './conversation-status-model.js
 export const SIDEBAR_RECENT_LIMIT = 8
 
 export function sidebarTrackingIds(docs: readonly unknown[]): Set<number> {
-  const { tracking } = projectConversationTracking({ docs, directories: [] })
-  const ids = new Set<number>()
-  for (const [id, state] of tracking) if (state === 'open') ids.add(id)
-  // Work projection checks the target and, when present, its owner against the directory.
-  for (const doc of docs) {
-    if (!isPlainObject(doc) || !Array.isArray(doc.work)) continue
-    for (const work of doc.work) {
-      if (!isPlainObject(work) || work.phase === 'completed' || work.phase === 'cancelled') continue
-      for (const id of [work.targetConversationId, work.ownerConversationId]) {
-        if (typeof id === 'number' && Number.isSafeInteger(id) && id > 0) ids.add(id)
-      }
-    }
-  }
-  return ids
+  return new Set(conversationTrackingCandidates(docs))
 }
 
 export function mergeSidebarTrees(

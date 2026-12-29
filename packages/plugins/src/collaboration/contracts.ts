@@ -1,4 +1,5 @@
 import { HelmxError, s, type DraftScope, type HelmxPluginContext } from '@helmx/protocol'
+import type { ConversationExecution } from '../contracts.js'
 import { PROJECT_MEMBERSHIP_DOC, PROJECTS_PLUGIN_ID } from '../projects/contracts.js'
 
 export const COLLABORATION_PLUGIN_ID = 'builtin:collaboration'
@@ -36,7 +37,7 @@ export interface FollowUps {
   set(id: number, tracking: Tracking | null): Promise<void>
 }
 export interface Coordination {
-  requiresUser(id: number, scope?: DraftScope): boolean
+  workAttention(id: number, scope?: DraftScope, executions?: ConversationExecution[]): 'failed' | 'owner' | undefined
   pending(id: number): boolean
   latest(id: number, scope?: DraftScope): ConversationReport | undefined
   instruction(id: number): string | undefined

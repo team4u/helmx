@@ -47,10 +47,10 @@ function isWork(row: unknown): row is TrackedConversationWork {
     && (!row.ownerScope || positive(row.ownerConversationId))
 }
 
-export function* conversationTrackingCandidates(docs: Iterable<unknown>): Generator<number> {
+export function* conversationTrackingCandidates(docs: Iterable<unknown>, activityOnly = false): Generator<number> {
   for (const doc of docs) {
     if (!isPlainObject(doc) || !isPlainObject(doc.byConversation)) continue
-    for (const [key, tracking] of Object.entries(doc.byConversation)) {
+    if (!activityOnly) for (const [key, tracking] of Object.entries(doc.byConversation)) {
       if (tracking !== 'open') continue
       const id = parseCanonicalId(key)
       if (id !== undefined) yield id
@@ -58,10 +58,15 @@ export function* conversationTrackingCandidates(docs: Iterable<unknown>): Genera
     if (!Array.isArray(doc.work)) continue
     for (const work of doc.work) {
       if (!isWork(work) || work.phase === 'completed' || work.phase === 'cancelled') continue
+      if (activityOnly && !visibleTrackingWork(work, doc.byConversation[work.targetConversationId])) continue
       yield work.targetConversationId
       if (work.ownerConversationId !== undefined) yield work.ownerConversationId
     }
   }
+}
+
+function visibleTrackingWork(work: TrackedConversationWork, tracking: unknown) {
+  return !work.ask && (work.executionFailed || tracking !== 'resolved' && (work.requiresUser || work.phase === 'review'))
 }
 
 export const needsConversationWorkAttention = (work: Pick<TrackedConversationWork, 'requiresUser'>) => work.requiresUser === true
@@ -122,7 +127,7 @@ export function projectConversationTracking({ docs, directories, byId, scope, on
   if (byId) for (const { doc, byConversation } of available) {
     for (const work of openConversationWork(doc, directories, byId)) {
       const id = work.targetConversationId
-      if (work.ask || !byId.has(id) || byConversation[id] === 'resolved') continue
+      if (!byId.has(id) || !visibleTrackingWork(work, byConversation[id])) continue
       const target = work.scope ?? work.targetScope
       if (scope && (target?.id !== scope.group?.id || (target && target.pluginId !== scope.directory.pluginId))) continue
       if (work.executionFailed || needsConversationWorkAttention(work)) {

@@ -1,9 +1,9 @@
 import { useMemo, type ReactNode } from 'react'
 import type { TimelineRendererProps } from '@helmx/protocol/browser'
 import { Badge, Button, Callout, CopyButton, KvGrid, ModelBadge, TimelineDetailRow, ToolDetailSection, formatCompactTimestamp, formatDurationMs } from '@helmx/ui'
-import { MarkdownView, usePluginContext } from '@helmx/plugin-client'
+import { MarkdownView, usePluginContext, WorktreeAction } from '@helmx/plugin-client'
 import { COPY, reportNodeCount, runStatusLabel, steerSource, traceOpenParentLabel, traceOpenSourceLabel } from './copy.js'
-import { DetailBlock, ExternalExecutionSlot, MarkdownOrCode, WorktreeSlots } from './ExecutionPrimitives.js'
+import { DetailBlock, ExternalExecutionSlot, MarkdownOrCode } from './ExecutionPrimitives.js'
 import { useT } from './hooks.js'
 import { firstLineOf, isPlaceholderRunName, parseBackgroundReportEntry, parseSubagentSteerEntry, type BackgroundReportView } from './parsers.js'
 import { ToolDetailNavigation } from './ToolTraceDetails.js'
@@ -42,7 +42,7 @@ function ReportExpandedBody({ view, parentId, close }: { view: BackgroundReportV
         ...(worktree ? [{ key: t(COPY.nodeKvWorktree), value: (
           <span className="flex-row-sm">
             <span className="mono">{worktree.branch} · {worktree.path}</span>
-            <WorktreeSlots worktree={worktree} nodeId={nodeId} parentConversationId={parentId} trace onNavigate={close} />
+            <WorktreeAction worktreeId={worktree.id} path={worktree.path} branch={worktree.branch} nodeId={nodeId} onNavigate={close} />
           </span>
         ) }] : []),
         ...(executionId ? [{ key: t(COPY.nodeKvExecution), value: (
