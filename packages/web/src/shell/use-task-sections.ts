@@ -12,6 +12,7 @@ import {
 import { useRetainedConversationSummaries } from '../lib/store/use-retained-conversation-summaries.js'
 import type { OmniboxItem } from '../omnibox/types.js'
 import type { GlobalActivityGroup } from './activity-model.js'
+import { useStandbyTabLabels } from './use-standby-tab-labels.js'
 import { resolveConversationTabStatus, resolveWorkspaceTabTarget, type WorkspaceTabsControllerState } from './workspace-tabs-model.js'
 
 const EMPTY_CONVERSATIONS: readonly ConversationSummary[] = []
@@ -74,7 +75,7 @@ export function buildOpenSections(
     if (targets.some(target => target && isDuplicateOfPrimaryTarget(frame, target, screens))) continue
     const item = rightItems[index]!
     // Keep the original key for close and pin, including primary-relative workbench tabs.
-    extra.push({ ...item, key: `right:${item.key}`, rightTabKey: item.key, subtitle: item.title !== item.label ? item.title : labels.right })
+    extra.push({ ...item, key: `right:${item.key}`, rightTabKey: item.key, subtitle: item.subtitle ?? (item.title !== item.label ? item.title : labels.right) })
   }
   if (!extra.length) return { items: tabs, groups }
   const main = tabs.length >= 4 ? groups : [{ id: 'open', label: labels.open, itemKeys: tabs.map(tab => tab.key) }]
@@ -91,6 +92,8 @@ export function useTaskSections(
   const workspace = useWorkspaceTabs()
   const rightStage = useRightStage()
   const primary = usePrimaryTarget()
+  const displayTab = useStandbyTabLabels(workspace, scope === 'open')
+  const displayRightTab = useStandbyTabLabels(rightStage, scope === 'open')
   const ids = useMemo(() => {
     if (scope !== 'open') return new Set<number>()
     const ids = collectOpenWorkspaceConversationIds(workspace)
@@ -124,7 +127,7 @@ export function useTaskSections(
     const tabs = workspace.strip.tabs.map(tab => {
       const target = resolveWorkspaceTabTarget(workspace, tab.key)
       const summary = target?.kind === 'conversation' ? byId.get(target.conversationId) : undefined
-      if (!summary) return tab
+      if (!summary) return displayTab(tab)
       const label = summary.title.trim() || t('conv.labelWithId', { id: summary.id })
       const { statusTone, statusLabel } = resolveConversationTabStatus(summary, tab.key === workspace.strip.activeKey,
         snapshot.byConversation, conversations, t, workspace.trackedAttention)
@@ -136,8 +139,8 @@ export function useTaskSections(
       background: snapshot.byConversation, trackedAttention: workspace.trackedAttention,
       primaryConversationId: primary.kind === 'conversation' ? primary.conversationId : undefined,
     })
-    return buildOpenSections(workspace, groups, rightStage, rightItems, groupedUi.screens, {
+    return buildOpenSections(workspace, groups, rightStage, rightItems.map(displayRightTab), groupedUi.screens, {
       open: t('shell.tabs.openTabs'), right: t('common.workbench'),
     }, tabs)
-  }, [scope, activityItems, activityGroups, workspace, groups, rightStage, primary, retained, backgroundLineage, snapshot, dynamicMetaByKey, groupedUi, locale, t])
+  }, [scope, activityItems, activityGroups, workspace, groups, rightStage, displayTab, displayRightTab, primary, retained, backgroundLineage, snapshot, dynamicMetaByKey, groupedUi, locale, t])
 }

@@ -1,7 +1,7 @@
 import { PreviewModeContext, PreviewOwnerContext } from '../lib/preview-model.js'
 import { rightStageOwnerKey } from '../lib/workspace-transition.js'
 /** Unified right-stage host container (`RightStageShell`). */
-import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type Ref } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Badge, Dialog, EmptyState, DialogContent, DialogOverlay, DialogPortal, DialogTitle,
@@ -34,6 +34,7 @@ import { useScreenTabBinding } from '../screens/use-screen-tab-binding.js'
 import { buildCanonicalScreenSidebarEntries, partitionSidebarViewEntries } from '../shell/rail-views-preference.js'
 import { formatModShortcut } from '../shell/shortcuts-model.js'
 import { SplitOpenMenu } from '../shell/SplitOpenMenu.js'
+import { useStandbyTabLabels } from '../shell/use-standby-tab-labels.js'
 import { LockRightStageButton, MaximizeRightStageButton } from '../ui/SplitControls.js'
 import { ArtifactPreviewSurface } from './ArtifactPreviewSurface.js'
 import { getComposerDirtySummary } from './composer-dirty.js'
@@ -85,6 +86,12 @@ function RightStageFrameWrapper({ active, visible, children }: { active: boolean
   )
 }
 
+function RightStageTabSwitcher({ rightStage, ...props }: ComponentProps<typeof TabSwitcherDialog> & { rightStage: RightStageState }) {
+  const displayTab = useStandbyTabLabels(rightStage, props.open)
+  const items = useMemo(() => props.items.map(displayTab), [props.items, displayTab])
+  return <TabSwitcherDialog {...props} items={items} />
+}
+
 function RightStageTabBar({
   rightStage, tabItems, conversations, inline, visible, rightMaximized, rightLocked, closeShortcut,
   workbenchScopeConvId, availableWorkbenchTabs, openWorkbenchTabIds, unopenedWorkbenchTabs,
@@ -98,6 +105,8 @@ function RightStageTabBar({
 }) {
   const { t } = useWebLocale()
   const actions = useStoreActions()
+  const displayTab = useStandbyTabLabels(rightStage, visible)
+  const items = useMemo(() => tabItems.map(displayTab), [tabItems, displayTab])
   // Count only unopened panels so the add button does not repeat visible tab indicators.
   const unopenedBadgeTone = useMemo<'warn' | 'accent' | undefined>(
     () => (unopenedWorkbenchTabs.some((p) => p.count > 0 && p.tone === 'warn') ? 'warn' : unopenedWorkbenchTabs.some((p) => p.count > 0) ? 'accent' : undefined),
@@ -132,7 +141,7 @@ function RightStageTabBar({
 
   return (
     <TabStrip
-      variant="panel" collapse="never" visible={visible} className="right-stage-tab-bar" items={tabItems} activeKey={rightStage.activeKey}
+      variant="panel" collapse="never" visible={visible} className="right-stage-tab-bar" items={items} activeKey={rightStage.activeKey}
       ariaLabel={t('conv.rightStage.tabStripAria')}
       onActivate={actions.activateRightTab} onReorder={actions.reorderRightTab} onPin={actions.pinRightTab}
       onClose={actions.closeRightTab} onCloseOthers={actions.closeOtherRightTabs} onCloseToRight={actions.closeRightTabsToRight}
@@ -583,7 +592,7 @@ export function RightStageShell({
     </>
   )
   const switcherDialog = mergedNavigation ? (
-    <TabSwitcherDialog
+    <RightStageTabSwitcher rightStage={rightStage}
       open={isVisibleStage && stageSwitcherOpen} onOpenChange={setStageSwitcherOpen}
       title={t('conv.rightStage.tabStripAria')}
       items={tabItems} activeKey={rightStage.activeKey}
