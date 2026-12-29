@@ -121,7 +121,8 @@ export async function assembleHub(
     if (autoStart) await kernel.start()
     return { kernel, autoUpgrade, close }
   } catch (error) {
-    await close()
+    // Kernel teardown reports its own failures. Preserve the startup failure for the caller.
+    await close().catch(() => {})
     throw error
   }
 }

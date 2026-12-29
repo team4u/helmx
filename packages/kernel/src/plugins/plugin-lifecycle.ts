@@ -101,14 +101,18 @@ export function assertPluginIdle(state: PluginState, tracker: PluginTaskTracker,
   }
 }
 
-function initializationError(state: PluginState, stage: string, err: unknown): unknown {
+type ServiceStage = 'prepare' | 'start' | 'reconcile';
+
+function initializationError(state: PluginState, stage: 'define' | 'enable' | ServiceStage, err: unknown): unknown {
   if (!state.required) return err;
   const pluginId = state.definition.id;
-  return new HelmxError('required_plugin_failed', `Required plugin ${pluginId} failed during ${stage}: ${errorMessageOf(err)}`, 500,
-    { pluginId, stage, cause: toJsonSafeError(err) });
+  const cause = toJsonSafeError(err);
+  return new HelmxError('required_plugin_failed', `Required plugin ${pluginId} failed during ${stage}: ${cause.message}`, 500,
+    { pluginId, stage, cause });
 }
 
-async function runServiceHook(state: PluginState, stage: 'prepare' | 'reconcile'): Promise<void> {
+async function runServiceStage(state: PluginState, stage: ServiceStage): Promise<void> {
+  if (stage === 'start') return startServices(state);
   for (const svc of state.services) {
     const fn = svc[stage];
     if (!fn || (stage === 'prepare' ? svc.prepared : !svc.started || svc.reconciled)) continue;
@@ -160,7 +164,7 @@ async function rollbackStartedPlugins(started: PluginState[], err: unknown): Pro
 }
 
 export async function runServiceBarrier(
-  stage: 'prepare' | 'start' | 'reconcile',
+  stage: ServiceStage,
   plugins: ReadonlyMap<string, PluginState>,
   ordered: PluginState[],
   onIsolatedFailure: (state: PluginState, err: unknown) => Promise<void>,
@@ -172,13 +176,16 @@ export async function runServiceBarrier(
     if (!state.enabled || (stage === 'reconcile' && state.lastError !== undefined)) continue;
     try {
       assertDependenciesSatisfied(plugins, state.definition.id, state.dependencies);
-      if (stage === 'start') await startServices(state);
-      else await runServiceHook(state, stage);
+      await runServiceStage(state, stage);
       completed.push(state);
     } catch (err) {
-      if (state.isolateFailure === true) await onIsolatedFailure(state, err);
-      else if (stage === 'reconcile') throw initializationError(state, stage, err);
-      else await rollbackStartedPlugins(completed, initializationError(state, stage, err));
+      if (state.isolateFailure) {
+        await onIsolatedFailure(state, err);
+        continue;
+      }
+      const failure = initializationError(state, stage, err);
+      if (stage === 'reconcile') throw failure;
+      await rollbackStartedPlugins(completed, failure);
     }
   }
   return completed;
@@ -373,17 +380,6 @@ function checkActivation(state: PluginState, ctx: PluginLifecycleContext, bindin
   assertDependenciesSatisfied(ctx.plugins, pluginId, state.dependencies);
 }
 
-async function activateServicesAndProviders(state: PluginState, ctx: PluginLifecycleContext): Promise<void> {
-  const pluginId = state.definition.id;
-  ctx.ensureTransientSessionDocListener?.(pluginId);
-  await ctx.uiRegistry.precompileClientModules(pluginId, ctx);
-  await registerProviders(state, ctx.providers);
-  if (!ctx.servicesStarted) return;
-  await runServiceHook(state, 'prepare');
-  await startServices(state);
-  if (ctx.servicesReconciled) await runServiceHook(state, 'reconcile');
-}
-
 function notifyProvided(state: PluginState, ctx: PluginLifecycleContext): void {
   const provided = ctx.capabilityServiceRegistry.getProvidedCapabilityIds(state.definition.id);
   if (provided.length > 0) ctx.capabilityServiceRegistry.notifyChanged(provided);
@@ -475,7 +471,7 @@ async function defineAndActivate(
     state.humanChannel = null;
     state.phase = 'defining';
   }
-  let stage: 'define' | 'enable' = registration ? 'define' : 'enable';
+  let stage: 'define' | 'enable' | ServiceStage = registration ? 'define' : 'enable';
   let persisted = false;
   try {
     await state.definition.definePlugin(ctx.createPluginContext(state, state.epoch));
@@ -491,7 +487,16 @@ async function defineAndActivate(
       stage = 'enable';
       // A hot enable checks external bindings at commit. Initial registration also checks before mounting.
       checkActivation(state, ctx, !!registration);
-      await activateServicesAndProviders(state, ctx);
+      ctx.ensureTransientSessionDocListener?.(pluginId);
+      await ctx.uiRegistry.precompileClientModules(pluginId, ctx);
+      await registerProviders(state, ctx.providers);
+      if (ctx.servicesStarted) {
+        for (stage of ['prepare', 'start', 'reconcile'] as const) {
+          if (stage === 'reconcile' && !ctx.servicesReconciled) break;
+          await runServiceStage(state, stage);
+        }
+        stage = 'enable';
+      }
       if (!registration) {
         await persistEnabled(ctx.configStore, state, true);
         persisted = true;
@@ -504,7 +509,7 @@ async function defineAndActivate(
       notifyProvided(state, ctx);
     }
   } catch (err) {
-    if (registration && state.isolateFailure) return rollbackIsolatedPlugin(state, err, stage, ctx);
+    if (registration && state.isolateFailure) return rollbackIsolatedPlugin(state, err, stage === 'define' ? 'define' : 'enable', ctx);
     let rollbackError: JsonSafeErrorInfo | undefined;
     try { await teardownPluginState(state, ctx); } catch (e) { rollbackError = toJsonSafeError(e); }
     state.enabled = false;
@@ -594,12 +599,11 @@ export async function deactivatePlugin(
       throw new HelmxError('plugin_in_use', `Plugin ${pluginId} has ${usages.length} active resource usage(s); ${verb} may break dependent features (pass force to override)`, 409, { pluginId, usages });
     }
   }
-  if (!remove && options.force === true) {
-    const dependent = collectDependents(ctx.plugins, pluginId).find(dep => dep.required);
-    if (dependent) {
-      throw new HelmxError('plugin_required', `Required plugin ${dependent.definition.id} depends on ${pluginId}`, 409,
-        { pluginId, operation, requiredBy: dependent.definition.id });
-    }
+  // A required dependent may have registered while the occupancy checks yielded.
+  const dependent = collectDependents(ctx.plugins, pluginId).find(dep => dep.required);
+  if (dependent) {
+    throw new HelmxError('plugin_required', `Required plugin ${dependent.definition.id} depends on ${pluginId}`, 409,
+      { pluginId, operation, requiredBy: dependent.definition.id });
   }
   // No await between the last occupancy check and closing admission.
   assertPluginIdle(state, ctx.tracker, ctx.providers);

@@ -186,7 +186,7 @@ export class PluginHost {
       throw new HelmxError('invalid_plugin_definition', `Plugin id '${definition.id}' cannot use reserved 'core:' namespace`, 400, { pluginId: definition.id });
     }
     const builtin = isBuiltinNamespace(definition.id);
-    const required = options.required;
+    const required = Object.hasOwn(options, 'required') && options.required;
     if (required !== undefined && (typeof required !== 'boolean' || (required && !builtin))) {
       throw new HelmxError('invalid_plugin_definition', `Only built-in plugins can be required: ${definition.id}`, 400, { pluginId: definition.id });
     }
@@ -450,7 +450,7 @@ export class PluginHost {
     this.assertNotDisposed();
     return (this.managementHostPort ??= {
       register: async (definition, options = {}) => {
-        if (Object.hasOwn(options, 'required') || isBuiltinNamespace(definition.id)) {
+        if (Object.hasOwn(options, 'required') || (typeof definition?.id === 'string' && isBuiltinNamespace(definition.id))) {
           throw new HelmxError('invalid_plugin_definition', 'External registration cannot declare a required or built-in plugin', 400, { pluginId: definition.id });
         }
         const { enabled, isolateFailure, tsRoot } = options;

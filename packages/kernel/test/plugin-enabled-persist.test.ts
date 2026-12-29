@@ -50,6 +50,16 @@ test('required registration overrides activation preferences and rejects all dis
   assert.equal(events.filter(event => event === `release:${id}:7`).length, 1)
 })
 
+test('eager required plugin startup cannot be isolated and reports the failing service stage', async t => {
+  const { host } = await openTestPluginHost(t)
+  const id = 'builtin:critical'
+  const plugin = servicePlugin(id, { onStart() { throw new Error('bad state') } })
+  const error = await rejectsCode(host.register(plugin, { required: true, isolateFailure: true }), 'required_plugin_failed', 500)
+  assert.partialDeepStrictEqual(error.details, { pluginId: id, stage: 'start' })
+  assert.match(error.message, /builtin:critical.*start.*bad state/)
+  assert.equal(host.get(id), undefined)
+})
+
 test('definitions, external registration and plugin config cannot confer required status', async t => {
   const store = new MemoryToggleStore()
   const { host } = await openTestPluginHost(t, { config: store })
