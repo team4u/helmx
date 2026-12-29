@@ -107,7 +107,7 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
     }
   }
   async function removeDeleted(id: number) {
-    if (getConversationOrUndefined(host, id) || !byConversation.has(id)) return
+    if (!byConversation.has(id) || getConversationOrUndefined(host, id)) return
     for (const row of related(id)) {
       const target = row.targetConversationId
       if (target !== id && getConversationOrUndefined(host, target)) {

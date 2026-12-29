@@ -187,6 +187,7 @@ export function registerSwarmHooks(ctx: HelmxPluginContext, coordinator: SwarmCo
       const { group, member } = participant
       const memberKey = nativeRuntimeKey(conv.id)
       const release = hold(settlingWorkers, memberKey)
+      coordinator.syncActivity(group.id)
       try {
         const lastReplySummary = payload.outcome === 'completed' ? await collectMemberLastReplySummary(ctx.host, conv.id) : ''
         const still = groups.findGroupByParticipant(conv.id)
@@ -197,6 +198,7 @@ export function registerSwarmHooks(ctx: HelmxPluginContext, coordinator: SwarmCo
         })
       } finally {
         release()
+        coordinator.syncActivity(group.id)
       }
     } finally {
       coordinator.noteTurnSettled?.(nativeRuntimeKey(conv.id), conv.completionSeq)

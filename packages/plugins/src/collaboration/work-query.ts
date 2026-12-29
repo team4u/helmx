@@ -1,6 +1,6 @@
 import { compareCodeUnit, HelmxError, pickDefinedFields, redactJsonValue, type DraftScope, type HelmxPluginContext, type PluginActionContext } from '@helmx/protocol'
 import type { ConversationExecution } from '../contracts.js'
-import { workExecutions } from './executions.js'
+import { sampleWork } from './executions.js'
 import { getConversationOrUndefined } from '../shared-helpers.js'
 import { sameScope, scopeProvider } from './contracts.js'
 import { assignedOwner, assignedScope } from './dispatch-scope.js'
@@ -90,14 +90,12 @@ export function registerWorkQueries(ctx: HelmxPluginContext, ledger: WorkLedger,
 
   function summaries(rows: Work[], unavailable: string[], detail = false) {
     const excluded = new Set(unavailable)
-    const before = unavailable.length
-    const runs = workExecutions(ctx, new Set(rows.map(t => t.targetConversationId)), unavailable)
+    const sample = sampleWork(ctx, ledger, new Set(rows.map(t => t.targetConversationId)), unavailable)
     return rows.map(task => {
-      const matches = runs.get(task.workId) ?? []
-      const item = index.view(task, matches, before !== unavailable.length)
+      const { runs: executions, missing } = sample(task.workId)
+      const item = index.view(task, executions, missing)
       if (excluded.has(task.workId)) item.operations = []
       if (!detail || excluded.has(task.workId)) return item
-      const executions = matches.filter(e => e.revision === task.revision)
       return executions.length ? { ...item, executions: redactJsonValue(executions, text => host.redact(text), { stripUndefined: 'plain' }) as ConversationExecution[] } : item
     })
   }
@@ -125,7 +123,7 @@ export function registerWorkQueries(ctx: HelmxPluginContext, ledger: WorkLedger,
   })
   ctx.action({
     id: 'work_detail', exposeToPrompt: false, idempotent: true, readOnly: true,
-    description: 'Read one work by workId including requirements, changes, reports, evidence, delivery issues and current operations. Same ranges as work. Only the current revision and reportId are eligible for acceptance.',
+    description: 'Read one work by workId including requirements, changes, reports, evidence, open executions across all revisions, delivery issues and current operations. Same ranges as work. Only the current revision and reportId are eligible for acceptance.',
     inputSchema: detailQuery, outputSchema: workDetail,
     handler({ resultOnly, ...input }: DetailQuery, context): WorkDetail {
       const unavailable: string[] = []

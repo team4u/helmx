@@ -108,6 +108,19 @@ export function *entries<T>(store: PluginKvHandle<T>, prefix?: string) {
 // itself is the state transition and the delivery intent, so neither can be lost alone.
 export function createLedger(ctx: HelmxPluginContext) {
   const tasks = ctx.kv<Row | Creation>('work')
+  // Only a successful Swarm inventory can discharge a previously observed open board.
+  const boards = ctx.kv<true>('work-open-boards')
+  const openBoards = new Set<string>()
+  function reconcileBoards(ids: ReadonlyMap<string, unknown>) {
+    for (const id of ids.keys()) if (!openBoards.has(id) && records.has(id)) {
+      boards.set(id, true)
+      openBoards.add(id)
+    }
+    for (const id of openBoards) if (!ids.has(id)) {
+      boards.delete(id)
+      openBoards.delete(id)
+    }
+  }
   const reports = ctx.kv<Report>('work-reports')
   const issues = ctx.kv<DeliveryIssue>('work-delivery-issues')
   const commands = ctx.kv<WorkCommand>('work-commands')
@@ -127,6 +140,7 @@ export function createLedger(ctx: HelmxPluginContext) {
     if (hadChildren !== !!children.size) changedParents.add(id)
   }
   const byTarget = new Map<number, Set<Work>>()
+  const targetIds = new Set<number>()
   const latestCompletion = new Map<number, Work>()
   // Even archived revisions determine the next arrival time after eviction or restart.
   const lastReportAt = new Map<string, number>()
@@ -149,7 +163,10 @@ export function createLedger(ctx: HelmxPluginContext) {
     if (unfinished(task)) open.add(task)
     else open.delete(task)
     let peers = byTarget.get(task.targetConversationId)
-    if (!peers) byTarget.set(task.targetConversationId, peers = new Set())
+    if (!peers) {
+      byTarget.set(task.targetConversationId, peers = new Set())
+      targetIds.add(task.targetConversationId)
+    }
     peers.add(task)
   }
   const outstanding = (id: number) => [...byTarget.get(id) ?? []].filter(active)
@@ -194,6 +211,8 @@ export function createLedger(ctx: HelmxPluginContext) {
     wakes.clear()
     open.clear()
     byTarget.clear()
+    targetIds.clear()
+    openBoards.clear()
     latestCompletion.clear()
     lastReportAt.clear()
     outbox.clear()
@@ -204,6 +223,10 @@ export function createLedger(ctx: HelmxPluginContext) {
       else index({ ...value, reports: [] })
     }
     changedParents.clear()
+    for (const { key } of entries(boards)) {
+      if (records.has(key)) openBoards.add(key)
+      else boards.delete(key)
+    }
     for (const { key, value } of entries(reports)) {
       const task = records.get(value.workId)
       if (!task) { reports.delete(key); continue }
@@ -293,6 +316,7 @@ export function createLedger(ctx: HelmxPluginContext) {
       open.delete(task)
       wakes.delete(task)
       tasks.delete(task.workId)
+      if (openBoards.delete(task.workId)) boards.delete(task.workId)
       removed.push(task.workId)
       records.delete(task.workId)
       updateParent(task, false)
@@ -302,7 +326,10 @@ export function createLedger(ctx: HelmxPluginContext) {
       if (latestCompletion.get(task.targetConversationId) === task) latestCompletion.delete(task.targetConversationId)
       const peers = byTarget.get(task.targetConversationId)
       peers?.delete(task)
-      if (!peers?.size) byTarget.delete(task.targetConversationId)
+      if (!peers?.size) {
+        byTarget.delete(task.targetConversationId)
+        targetIds.delete(task.targetConversationId)
+      }
     }
     await Promise.all([tasks.flush(), reports.flush(), commands.flush(), issues.flush()])
     return removed
@@ -310,7 +337,7 @@ export function createLedger(ctx: HelmxPluginContext) {
   return {
     children: (task: Work) => [...dependents.get(task.workId) ?? []],
     hasChildren: (task: Work) => dependents.has(task.workId),
-    prepare, open, wakes, changedParents, history, changes, deliveryIssues, command: (key: string) => commands.get(key), findReport, records,
+    prepare, open, wakes, changedParents, history, changes, deliveryIssues, targetIds, openBoards, reconcileBoards, command: (key: string) => commands.get(key), findReport, records,
     amendment(task: Work) {
       const key = task.requirement?.key
       if (!key) return
