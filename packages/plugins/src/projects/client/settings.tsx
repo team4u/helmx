@@ -17,12 +17,12 @@ export function CreateProject({ close, created }: { close: () => void; created: 
   const requestClose = () => trimmed ? setDiscard(true) : close()
   return <ModalDialog open size="sm" closeWatcher={false} dirty={!!trimmed} initialFocus="first-field"
     title={t('New project', '新建项目')} onClose={requestClose} closeDisabled={action.pending} onSubmit={submit}
-    footer={<EditorActions onCancel={requestClose} onSave={submit} saveLabel={t('Create', '创建')} saving={action.pending} saveDisabled={!trimmed} />}>
+    footer={<EditorActions onCancel={requestClose} cancelLabel={t('Cancel', '取消')} onSave={submit} saveLabel={t('Create', '创建')} saving={action.pending} saveDisabled={!trimmed} />}>
     <Field label={t('Name', '名称')} required error={action.error}>
       <Input value={name} disabled={action.pending} maxLength={120} onChange={event => setName(event.target.value)} />
     </Field>
     <ConfirmDialog open={discard} onOpenChange={setDiscard} danger title={t('Discard changes?', '放弃修改？')}
-      confirmText={t('Discard', '放弃修改')} onConfirm={close} />
+      confirmText={t('Discard', '放弃修改')} cancelText={t('Cancel', '取消')} onConfirm={close} />
   </ModalDialog>
 }
 

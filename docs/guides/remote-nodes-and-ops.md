@@ -63,7 +63,7 @@ helmx-node start -d --hub <hubUrl> --token <nodeId>:<secret>
   - `helmx-node doctor`：只读体检身份文件权限、与 Hub 的连通性及安装包完整性；
   - `helmx-node restart --token <新令牌>`：节点重签令牌后原地平滑换绑；
   - `helmx-node stop` / `helmx-node service status` / `helmx-node service uninstall`：停止或卸载系统服务。
-- **Web 节点体检与删除**：在「计算节点中心」点开任意节点抽屉，可点击**「健康体检」**查看 CPU 负载、内存、磁盘剩余空间和版本状态；不再使用的节点可直接在抽屉底部「删除节点」（令牌立即失效并断开连接）。
+- **Web 节点体检与删除**：在「计算节点中心」点开任意节点抽屉，可点击**「健康体检」**查看 CPU 负载、内存、磁盘剩余空间和版本状态；不再使用的节点可直接在抽屉底部点「删除」（令牌立即失效并断开连接）。
 - **重要诚实边界——绝不回退本机**：当某个会话或子代理绑定的远端节点离线时，需要访问该节点的文件或 Shell 操作会**直接报错（`node_offline`）并附诊断信息**，绝不会悄悄回退到 Hub 本机目录执行以免误读误改。与此同时，不依赖节点文件系统的工具（例如 `ask_user`、`read_artifact`、`run_action`）在节点离线时仍然照常可用。
 
 ---
