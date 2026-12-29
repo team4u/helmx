@@ -436,6 +436,7 @@
         "rootsOnly",
         "rowsRevision",
         "scope",
+        "selectionOnly",
         "source",
         "timeZone",
         "viewedConversationIds"
@@ -3696,6 +3697,7 @@
         "rootsOnly",
         "rowsRevision",
         "scope",
+        "selectionOnly",
         "source",
         "timeZone",
         "viewedConversationIds"

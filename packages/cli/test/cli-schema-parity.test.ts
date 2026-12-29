@@ -145,7 +145,13 @@ test('conversation query CLI forwards overview filters and translates --current 
     groups: [], page: null, coverage: { activity: 'native', tracking: 'unavailable', unavailableDirectories: [] },
     options: { profiles: [], nodes: [], projects: [], directories: [], hasUnspecifiedProject: false, sources: { human: 0, automated: 0, archived: 0 }, automatedNeedsAttention: 0 },
   } satisfies ConversationTreeQueryResult
-  const { json, lastHit, fail, hits } = await openMockHubCli(t, { 'POST /api/conversations/query': () => ({ body: result }) })
+  const selection = { ...result, page: { groupKey: 'flat', rows: [], startIndex: 5, selection: [
+    { rowId: 42, bucket: 'quiet', descendantCount: 1, root: { id: 42, ownedBy: 'human', status: 'idle', pinned: false, unread: false, tags: [], stateChangeSeq: 3 } },
+    { rowId: 43, bucket: 'quiet', descendantCount: 1 },
+  ] } } satisfies ConversationTreeQueryResult
+  const { json, ok, lastHit, fail, hits } = await openMockHubCli(t, { 'POST /api/conversations/query': body => ({
+    body: (body as Record<string, unknown>).selectionOnly ? selection : result,
+  }) })
   const args = ['conversations', 'query', '--group-by', 'node', '--node', 'local', '--q', '#42', '--limit', '5']
   const current = { extraEnv: { HELMX_CONVERSATION_ID: '42' } }
   assert.deepEqual(await json([...args, '--current'], current), result)
@@ -156,7 +162,15 @@ test('conversation query CLI forwards overview filters and translates --current 
   assert.deepEqual(lastHit()?.body, { groupBy: 'node', nodeId: 'local', q: '#42', limit: 5, groupsOnly: true })
   await json([...args, '--groups-only', '--include-options=false', '--metadata-offset', '256', '--metadata-revision', 'revision'])
   assert.deepEqual(lastHit()?.body, { groupBy: 'node', nodeId: 'local', q: '#42', limit: 5, groupsOnly: true, includeOptions: false, metadataOffset: 256, metadataRevision: 'revision' })
+  const batch = [...args, '--group-key', 'flat', '--selection-only', '--rows-revision', 'rows', '--after', 'next']
+  assert.deepEqual(await json(batch), selection)
+  assert.deepEqual(lastHit()?.body, { groupBy: 'node', nodeId: 'local', q: '#42', limit: 5, groupKey: 'flat', selectionOnly: true, rowsRevision: 'rows', after: 'next' })
+  const { out } = await ok(batch)
+  assert.match(out, /#42 \[quiet\] human idle/)
+  assert.match(out, /#43 \[quiet\] no selectable root/)
   const called = hits.length
+  await fail([...args, '--selection-only'], 'invalid_flag_value')
+  await fail([...args, '--selection-only', '--group-key', 'flat', '--current'], 'invalid_flag_value', current)
   await fail([...args, '--groups-only', '--metadata-offset', '256'], 'invalid_flag_value')
   await fail([...args, '--current', '--anchor-row-id', '42'], 'conflicting_flags', current)
   await fail([...args, '--groups-only', '--group-key', 'flat'], 'invalid_flag_value')

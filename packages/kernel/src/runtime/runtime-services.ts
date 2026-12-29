@@ -535,44 +535,39 @@ export function assembleRuntimeServices(
       store.conversationQueryRevision, conversationActivityRevision, pluginPrefixEpoch, profilesSvc.mutationEpoch,
       plugins.conversationProjectionRevision, stashService.redactionRevision, plugins.activePluginIds(),
     ])
-    // The query index stores IDs and sort keys. Loading row metadata here keeps CAS versions fresh.
-    const project = (index: ReturnType<typeof indexConversationTreeQuery>) => {
-      const visited = new Map<number, ConversationSummary | undefined>()
-      const read = (id: number) => {
-        if (!visited.has(id)) {
-          try { visited.set(id, conversations.getConversation(id)) }
-          catch (error) {
-            if (!(error instanceof HelmxError && error.code === 'not_found')) throw error
-            visited.set(id, undefined)
-          }
-        }
-        return visited.get(id)
-      }
-      return readConversationTreeQuery(input, prepared, index, { bootId: events.bootId, seq: events.seq, read, redact })
-    }
-    const cached = cache.get(prepared, revision())
-    if (cached) return project(cached)
-
-    for (let attempt = 0; attempt < 2; attempt++) {
+    let index = cache.get(prepared, revision())
+    for (let attempt = 0; !index && attempt < 2; attempt++) {
       const epoch = profilesSvc.mutationEpoch
       const profiles = await profilesSvc.list()
       // File watchers also invalidate profile reads without a profile.changed event.
       if (epoch !== profilesSvc.mutationEpoch) continue
-      const current = cache.get(prepared, revision())
-      if (current) return project(current)
+      index = cache.get(prepared, revision())
+      if (index) break
       const activePlugins = new Set(plugins.activePluginIds())
       const directories = conversationTreeDirectories(plugins, input.locale ?? 'en', redact)
       const trackingHistory = conversationTreeTracking(plugins)
       const pluginBackground = conversationTreeBackground(plugins)
       const pendingAskConversationIds = new Set(asks.listAsks('pending').map(ask => ask.conversationId))
-      const index = indexConversationTreeQuery(prepared, {
+      index = indexConversationTreeQuery(prepared, {
         conversations: conversations.conversationTreeSource(), profiles, activePlugins, directories,
         trackingDocs: trackingHistory.docs, trackingHistory, pendingAskConversationIds, pluginBackground, redact,
       })
       cache.set(prepared.digest, index)
-      return project(index)
     }
-    throw new HelmxError('conversation_query_catalog_changed', 'The profile or plugin catalog changed during the query', 409)
+    if (!index) throw new HelmxError('conversation_query_catalog_changed', 'The profile or plugin catalog changed during the query', 409)
+    // Only card pages materialize summaries. Shared ancestors need one read per page.
+    const visited = new Map<number, ConversationSummary | undefined>()
+    const read = (id: number) => {
+      if (!visited.has(id)) {
+        try { visited.set(id, conversations.getConversation(id)) }
+        catch (error) {
+          if (!(error instanceof HelmxError && error.code === 'not_found')) throw error
+          visited.set(id, undefined)
+        }
+      }
+      return visited.get(id)
+    }
+    return readConversationTreeQuery(input, prepared, index, { bootId: events.bootId, seq: events.seq, read, redact })
   }
 
   return {

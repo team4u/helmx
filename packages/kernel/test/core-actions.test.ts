@@ -219,6 +219,22 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.equal(second.page?.startIndex, 2)
     assert.ok(second.page?.previousCursor)
     assert.deepEqual(ids(await query({ ...filters, groupKey, before: second.page.previousCursor })), ids(first))
+    const select = { ...filters, groupKey, selectionOnly: true, rowsRevision: first.rowsRevision } as const
+    const summaries = vi.spyOn(trackerOf(k), 'summaryOf')
+    t.onTestFinished(() => summaries.mockRestore())
+    const forward = await query({ ...select, after: first.page.nextCursor })
+    const backward = await query({ ...select, before: forward.page!.previousCursor })
+    assert.equal(summaries.mock.calls.length, 0)
+    for (const [cards, batch] of [[first, backward], [second, forward]] as const) {
+      assert.deepEqual(batch.groups, cards.groups)
+      assert.equal(batch.rowsRevision, cards.rowsRevision)
+      assert.deepEqual(batch.page, { ...cards.page, rows: [], selection: cards.page!.rows.map(({ rowId, root, bucket, subtreeRevision, descendantCount }) => {
+        const { id, ownedBy, status, pinned, unread, tags, stateChangeSeq } = root
+        return { rowId, bucket, descendantCount, ...(subtreeRevision && { subtreeRevision }),
+          ...(rowId === id && { root: { id, ownedBy, status, pinned, unread, tags, stateChangeSeq } }) }
+      }) })
+    }
+    assert.deepEqual(ids(await query({ ...filters, groupKey, after: backward.page!.nextCursor })), ids(second))
     const anchored = await query({ ...filters, anchorRowId: child.id })
     assert.deepEqual(ids(anchored), [leaf.id, child.id])
     const exact = await query({ q: `#${leaf.id}` })
@@ -238,6 +254,9 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       { ...filters, groupKey, before: 'invalid' },
       { ...filters, after: first.page.nextCursor },
       { ...filters, groupKey, after: first.page.nextCursor, anchorRowId: leaf.id },
+      { ...filters, selectionOnly: true }, { ...filters, groupKey, selectionOnly: false },
+      { ...select, anchorRowId: root.id }, { ...select, groupsOnly: true }, { ...select, groupsOnly: false },
+      { groupKey, selectionOnly: true, recentQuiet: true },
       { ...filters, limit: 101 },
       { ...filters, timeZone: 'invalid' },
     ]) {
@@ -245,18 +264,13 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       await apiErr(k, 'POST', '/api/conversations/query', 400, 'validation_error', invalid)
     }
     await k.conversations.deleteConversation(leaf.id)
-    const resumed = await query({ ...filters, groupKey, after: first.page.nextCursor })
-    assert.deepEqual(ids(resumed), [child.id, unrelated.id])
-    assert.equal(resumed.counts.all, 3)
-    assert.equal(resumed.page?.startIndex, 1)
-    assert.ok(resumed.seq > first.seq)
+    await postErr(k, 'conversations', 'query', { ...filters, groupKey, after: first.page.nextCursor }, 409, 'conversation_query_rows_changed')
     await postErr(k, 'conversations', 'query', { ...filters, anchorRowId: leaf.id }, 404, 'not_found')
     await k.conversations.deleteConversation(root.id)
     assert.equal((await query({ q: `#${child.id}` })).page, null)
-    const emptied = await query({ ...filters, groupKey, before: second.page.previousCursor })
-    assert.deepEqual(ids(emptied), [])
-    assert.ok(emptied.page?.nextCursor)
-    assert.deepEqual(ids(await query({ ...filters, groupKey, after: emptied.page.nextCursor })), [unrelated.id])
+    await apiErr(k, 'POST', '/api/conversations/query', 409, 'conversation_query_rows_changed',
+      { ...filters, groupKey, selectionOnly: true, before: second.page.previousCursor })
+    assert.deepEqual(ids(await query({ ...filters, groupKey })), [unrelated.id])
   })
 
   it('reads a bounded recent quiet root page within a public directory before projecting summaries', async (t) => {
@@ -330,6 +344,9 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const groupKey = groups.groups[0]!.key
     await apiErr(k, 'POST', '/api/conversations/query', 400, 'validation_error', { ...filters, groupsOnly: true, groupKey })
 
+    const selected = await query({ ...filters, groupKey, selectionOnly: true, rowsRevision: groups.rowsRevision })
+    assert.equal(selected.page?.selection?.[0]?.root?.id, second.id)
+    assert.equal(read.mock.calls.length, 0)
     const page = (await query({ ...filters, groupKey })).page!
     assert.equal(page.rows[0]?.rowId, second.id)
     assert.deepEqual(page.rows[0]?.root.tags, [ARCHIVED_TAG, 'retain'])
@@ -415,7 +432,13 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.equal(first.counts.all, count)
     assert.equal(first.page!.rows[0]!.descendantCount, count - 1)
     assert.ok(first.page!.rows[0]!.subtreeRevision)
-    const next = await k.queryConversationTrees({ q: 'shared hit', groupKey: first.page!.groupKey, after: first.page!.nextCursor })
+    const continuation = { q: 'shared hit', groupKey: first.page!.groupKey, after: first.page!.nextCursor }
+    read.mockClear()
+    const selection = await k.queryConversationTrees({ ...continuation, selectionOnly: true })
+    assert.equal(read.mock.calls.length, 0)
+    assert.equal(selection.page?.selection?.length, 50)
+    assert.ok(selection.page!.selection!.every(hit => !('root' in hit) && hit.descendantCount === count - 1))
+    const next = await k.queryConversationTrees(continuation)
     assert.equal(next.page!.startIndex, 50)
     assert.equal(next.page!.rows[0]!.rowId, count - 49)
     assert.equal(next.page!.rows[0]!.subtreeRevision, undefined)
@@ -491,27 +514,44 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.notEqual(next.metadataRevision, first.metadataRevision)
   })
 
-  it('rejects stale row revisions even when group metadata is unchanged', () => {
-    const input = { bucket: 'archived', groupBy: 'project', includeOptions: false } as const
-    const bootId = 'fixture'
-    const redact = (text: string) => text
-    const prepared = prepareConversationTreeQuery(input, bootId, Date.now())
-    const conversations = ['/a', '/b', '/a', '/b'].map((cwd, i) => makeConversationSummary({
-      id: i + 1, cwd, createdAt: i + 1, tags: [ARCHIVED_TAG],
-    }))
-    const snapshot = { get conversations() { return conversationTreeFixture(conversations) }, profiles: [], activePlugins: new Set<string>(),
-      directories: { directories: new Map(), unavailableDirectories: new Set<string>() }, redact }
-    const context = { bootId, seq: 1, redact, read: (id: number) => conversations[id - 1] }
-    const first = readConversationTreeQuery({ ...input, groupsOnly: true }, prepared, indexConversationTreeQuery(prepared, snapshot), context)
-    conversations[0] = { ...conversations[0]!, cwd: '/b' }
-    conversations[1] = { ...conversations[1]!, cwd: '/a' }
-    const moved = indexConversationTreeQuery(prepared, snapshot)
-    const latest = readConversationTreeQuery({ ...input, groupsOnly: true }, prepared, moved, { ...context, seq: 2 })
-    const groupCounts = (result: ConversationTreeQueryResult) => result.groups.map(({ key, count }) => ({ key, count }))
-    assert.deepEqual(groupCounts(first), groupCounts(latest))
-    assert.notEqual(first.rowsRevision, latest.rowsRevision)
-    assert.throws(() => readConversationTreeQuery({ ...input, groupKey: 'project:/a', rowsRevision: first.rowsRevision }, prepared, moved, context),
-      isHelmxError('conversation_query_rows_changed', 409))
+  it('binds cursors and explicit revisions to global membership and order while allowing card-only changes', () => {
+    const rows = ['/a', '/b', '/a', '/b'].map((cwd, i) => makeConversationSummary({ id: i + 1, cwd, createdAt: i + 1 }))
+    const query = (page: ConversationTreeQuery, bootId = 'boot') => {
+      const input = { groupBy: 'project', groupKey: 'project:/a', limit: 1, ...page }
+      const prepared = prepareConversationTreeQuery(input, bootId, 1)
+      const redact = (value: string) => value
+      const index = indexConversationTreeQuery(prepared, {
+        conversations: conversationTreeFixture(rows), profiles: [], activePlugins: new Set(), redact,
+        directories: { directories: new Map(), unavailableDirectories: new Set() },
+      })
+      return readConversationTreeQuery(input, prepared, index, { bootId, seq: 1, read: id => rows[id - 1], redact })
+    }
+    const first = query({})
+    const after = first.page!.nextCursor!
+    const before = query({ after, selectionOnly: true }).page!.previousCursor!
+    rows[0] = { ...rows[0]!, title: 'renamed', stateChangeSeq: 20 }
+    const updated = query({ after })
+    assert.equal(updated.page!.rows[0]!.root.title, 'renamed')
+    assert.equal(updated.rowsRevision, first.rowsRevision)
+    assert.notEqual(updated.groups[0]!.projectionRevision, first.groups[0]!.projectionRevision)
+    const stale = isHelmxError('conversation_query_rows_changed', 409)
+    assert.throws(() => query({ after }, 'restarted'), stale)
+    rows[1] = { ...rows[1]!, pinned: true }
+    assert.deepEqual(query({}).groups, updated.groups)
+    assert.throws(() => query({ after }), stale)
+    assert.throws(() => query({ before, selectionOnly: true }), stale)
+    assert.throws(() => query({ rowsRevision: first.rowsRevision, selectionOnly: true }), stale)
+
+    for (const row of rows) row.tags = [ARCHIVED_TAG]
+    const catalog = { groupKey: undefined, groupsOnly: true, includeOptions: false, bucket: 'archived' } as const
+    const archived = query(catalog)
+    rows[0]!.cwd = '/b'
+    rows[1]!.cwd = '/a'
+    const moved = query(catalog)
+    const counts = (r: ConversationTreeQueryResult) => r.groups.map(({ key, count }) => [key, count])
+    assert.deepEqual(counts(archived), counts(moved))
+    assert.notEqual(archived.rowsRevision, moved.rowsRevision)
+    assert.throws(() => query({ bucket: 'archived', rowsRevision: archived.rowsRevision }), stale)
   })
 
   it('checks the reviewed descendant identities under the bulk deletion reservation', async (t) => {
@@ -735,6 +775,24 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     await apiErr(k, 'POST', '/api/plugins/group-memberships', 409, 'conversation_directory_unavailable', { pluginId, name, conversationIds: [root.id] })
   })
 
+  it('selects direct roots from metadata and reads only active members for tree facts and tracking', () => {
+    const rows = [makeConversationSummary({ id: 1 }), makeConversationSummary({ id: 2, parentConversationId: 1 }),
+      makeConversationSummary({ id: 3, status: 'error', lastError: 'failed' })]
+    const source = conversationTreeFixture(rows)
+    const read = vi.fn(source.read), redact = (value: string) => value
+    const input = { selectionOnly: true, groupKey: 'bucket:needs_attention' } as const
+    const prepared = prepareConversationTreeQuery(input, 'test', 1)
+    const index = indexConversationTreeQuery(prepared, {
+      conversations: { ...source, read }, profiles: [], activePlugins: new Set(), redact,
+      directories: { directories: new Map(), unavailableDirectories: new Set() },
+      trackingDocs: [{ byConversation: {}, work: [{ workId: 'review', sourceConversationId: 3, targetConversationId: 1,
+        ownerConversationId: 1, requiresUser: true, title: 'Review', phase: 'review', updatedAt: 1 }] }],
+    })
+    const result = readConversationTreeQuery(input, prepared, index, { bootId: 'test', seq: 1, read, redact })
+    assert.deepEqual(read.mock.calls, [[3]])
+    assert.deepEqual(result.page?.selection?.map(hit => [hit.root?.id, hit.root?.status, hit.descendantCount]), [[3, 'error', 0], [1, 'idle', 1]])
+  })
+
   it('reclassifies cached roots when public workbench activity and tracking docs change', async (t) => {
     const k = await openTestRuntime(t, { buildProvider: createPluginBuildProvider(), prefix: 'helmx-overview-facts-' })
     const root = await k.conversations.createConversation({ title: 'tracked overview root' })
@@ -830,6 +888,10 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.equal(query({ q: 'internal progress' }).page, null)
     assert.deepEqual(query({ q: 'child failure' }).page?.rows.map(row => row.rowId), [23])
     assert.equal(query({ q: '#50' }).counts.all, 0)
+    const orphan = query({ q: '#40', groupKey: 'bucket:quiet', selectionOnly: true }).page!.selection![0]!
+    assert.equal(orphan.rowId, 40)
+    assert.ok(!('root' in orphan))
+    assert.equal(orphan.subtreeRevision, undefined)
     const projects = [makeConversationSummary({ id: 60, cwd: 'none' }), makeConversationSummary({ id: 61, cwd: ' ' })]
     const projectView = prepareConversationTreeQuery({ groupBy: 'project' }, 'fixture', now)
     const projectIndex = indexConversationTreeQuery(projectView, {
@@ -849,12 +911,16 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
   it('routes the overview query through the read gate and masks searchable secrets on every surface', async (t) => {
     const k = await useCoreRuntime(t)
     const secret = 'query-fixture-private-token'
-    const conversation = await k.conversations.createConversation({ title: `visible ${secret}`, ownedBy: 'helmx' })
+    const conversation = await k.conversations.createConversation({ title: `visible ${secret}`, tags: [secret], ownedBy: 'helmx' })
     k.stash.addRedaction(secret)
     const input = { q: `#${conversation.id}`, source: 'all' } as const
     const direct = await k.plugins.invokeAction('core:conversations', 'query', input, { conversationId: 1 }, { surface: 'run_action', intent: 'query' }) as ConversationTreeQueryResult
     assert.equal(direct.page?.rows[0]?.rowId, conversation.id)
     assert.ok(!JSON.stringify(direct).includes(secret))
+    const batch = await k.queryConversationTrees({ ...input, groupKey: direct.page!.groupKey, selectionOnly: true })
+    assert.equal(batch.page!.selection![0]!.root!.ownedBy, 'helmx')
+    assert.deepEqual(batch.page!.selection![0]!.root!.tags, direct.page!.rows[0]!.root.tags)
+    assert.ok(!JSON.stringify(batch).includes(secret))
     const tool = await runActionTool(k, { actionId: 'core:conversations.query', input: { ...input, q: secret } }, 1)
     assert.equal(tool.isError, undefined)
     assert.equal((JSON.parse(tool.text) as ConversationTreeQueryResult).counts.all, 0)

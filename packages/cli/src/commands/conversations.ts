@@ -335,6 +335,9 @@ export const conversations = {
       const page = result.page
       if (!page) return
       ctx.io.out(`\n${page.groupKey}\n`)
+      for (const { rowId, bucket, root, descendantCount } of page.selection ?? []) {
+        ctx.io.out(`#${rowId} [${bucket}] ${root ? `${root.ownedBy} ${root.status} (${descendantCount} descendants)` : 'no selectable root'}\n`)
+      }
       for (const { root, childMatch, bucket } of page.rows) {
         const row = childMatch ?? root
         ctx.io.out(`#${row.id} [${bucket}] ${row.title}${childMatch ? ` (root #${root.id})` : ''}\n`)

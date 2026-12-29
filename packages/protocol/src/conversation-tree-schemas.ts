@@ -25,6 +25,7 @@ export const conversationTreeQuerySchema = s.object({
   timeZone: s.optional(s.string({ minLength: 1, maxLength: 64 })),
   viewedConversationIds: s.optional(s.array(POS, { maxItems: 100 })),
   groupsOnly: s.optional(s.boolean({ description: 'Read group and filter counts without projecting any card page.' })),
+  selectionOnly: s.optional(s.literal(true, { description: 'Read lightweight selection rows for groupKey. Only direct top-level hits include root.' })),
   includeOptions: s.optional(s.boolean({ description: 'Include filter option catalog pages.' })),
   metadataOffset: s.optional(s.integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: 'Continue reading the catalog at nextMetadataOffset.' })),
   metadataRevision: s.optional(s.string({ minLength: 1, maxLength: 128, description: 'Catalog revision returned with nextMetadataOffset.' })),
@@ -45,6 +46,9 @@ export const conversationTreeQuerySchema = s.object({
     { required: ['rootsOnly'], properties: { rootsOnly: { const: false } } },
     { required: ['includeOptions'], properties: { includeOptions: { const: true } } },
   ] },
+  { required: ['selectionOnly'], anyOf: [
+    { required: ['groupsOnly'] }, { required: ['anchorRowId'] }, { required: ['recentQuiet'] },
+  ] },
   { required: ['metadataOffset'], not: { required: ['metadataRevision', 'groupsOnly'], properties: { groupsOnly: { const: true } } } },
   { required: ['metadataRevision'], not: { required: ['metadataOffset'] } },
   { required: ['before', 'after'] },
@@ -53,30 +57,31 @@ export const conversationTreeQuerySchema = s.object({
   { required: ['groupsOnly'], properties: { groupsOnly: { const: true } }, anyOf: [
     { required: ['groupKey'] }, { required: ['before'] }, { required: ['after'] }, { required: ['anchorRowId'] },
   ] },
-  { anyOf: [{ required: ['before'] }, { required: ['after'] }], not: { required: ['groupKey'] } },
+  { anyOf: [{ required: ['before'] }, { required: ['after'] }, { required: ['selectionOnly'] }], not: { required: ['groupKey'] } },
 ] } })
 
 const summary = CONVERSATION_DTO_SCHEMAS.summary.properties
+const selectionRoot = {
+  id: POS, ownedBy: field.choice(['human', 'helmx'] as const), status: summary.status, parentConversationId: summary.parentConversationId,
+  pinned: summary.pinned, unread: summary.unread, tags: summary.tags, stateChangeSeq: summary.stateChangeSeq,
+}
 const cardConversation = s.object({
-  id: POS, title: summary.title, profileId: summary.profileId, nodeId: field.nonEmpty, cwd: summary.cwd,
-  tags: summary.tags, model: summary.model, thinkingLevel: summary.thinkingLevel,
-  parentConversationId: summary.parentConversationId, ownedBy: field.choice(['human', 'helmx'] as const),
-  hasGroupMembership: summary.hasGroupMembership,
-  status: summary.status, quiet: summary.quiet, unread: summary.unread, pinned: summary.pinned,
-  pendingAskCount: summary.pendingAskCount, pendingAskSince: summary.pendingAskSince,
-  stateChangeSeq: summary.stateChangeSeq, completionSeq: summary.completionSeq,
+  ...selectionRoot, title: summary.title, profileId: summary.profileId, nodeId: field.nonEmpty, cwd: summary.cwd,
+  model: summary.model, thinkingLevel: summary.thinkingLevel, hasGroupMembership: summary.hasGroupMembership, quiet: summary.quiet,
+  pendingAskCount: summary.pendingAskCount, pendingAskSince: summary.pendingAskSince, completionSeq: summary.completionSeq,
   failureTaskId: summary.failureTaskId, lastEntryId: summary.lastEntryId,
   runStartedAt: summary.runStartedAt, runDurationMs: summary.runDurationMs,
   createdAt: summary.createdAt, updatedAt: summary.updatedAt,
   doing: summary.doing, lastError: summary.lastError, archived: field.bool, compacting: field.bool,
 })
+const hit = { rowId: POS, bucket, subtreeRevision: field.optNonEmpty, descendantCount: COUNT }
 const row = s.object({
-  rowId: POS,
+  ...hit,
   root: cardConversation,
   childMatch: s.optional(cardConversation),
   ancestorPath: s.array(s.object({ id: POS, title: field.str }), { maxItems: CONVERSATION_TREE_MAX_ANCESTORS }),
   ancestorPathTruncated: field.bool,
-  bucket, profileLabel: field.str,
+  profileLabel: field.str,
   targetConversationId: POS, targetStateChangeSeq: COUNT,
   representative: cardConversation,
   activeSourceId: field.optPosInt,
@@ -89,8 +94,7 @@ const row = s.object({
   backgroundActive: s.optional(s.literal(true)), childBackgroundActive: s.optional(s.literal(true)),
   tracking: s.optional(s.enum(['open', 'resolved'] as const)),
   trackedAttention: s.optional(s.literal(true)), trackedFailure: s.optional(s.literal(true)),
-  descendantCount: COUNT, activeDescendantCount: COUNT,
-  subtreeRevision: field.optNonEmpty,
+  activeDescendantCount: COUNT,
 })
 const option = s.object({ id: field.nonEmpty, label: field.str })
 const group = s.object({
@@ -121,8 +125,9 @@ export const conversationTreeQueryResultSchema = s.object({
   page: s.union([s.null(), s.object({
     groupKey: field.nonEmpty, startIndex: COUNT,
     rows: s.array(row, { maxItems: CONVERSATION_TREE_MAX_LIMIT }),
+    selection: s.optional(s.array(s.object({ ...hit, root: s.optional(s.object(selectionRoot)) }), { maxItems: CONVERSATION_TREE_MAX_LIMIT })),
     nextCursor: s.optional(cursor), previousCursor: s.optional(cursor),
-  })]),
+  }, { not: { required: ['selection'], properties: { rows: { minItems: 1 } } } })]),
 })
 
 export type ConversationTreeQuery = Infer<typeof conversationTreeQuerySchema>

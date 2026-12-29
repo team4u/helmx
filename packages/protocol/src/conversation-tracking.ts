@@ -14,7 +14,8 @@ export interface ConversationTrackingScope {
   directory: ConversationTrackingDirectory
   group?: Membership
 }
-type SummaryLookup = Pick<ReadonlyMap<number, ConversationSummary>, 'get' | 'has'>
+type TrackingTarget = Pick<ConversationSummary, 'id' | 'parentConversationId' | 'tags' | 'hasGroupMembership'>
+type SummaryLookup = Pick<ReadonlyMap<number, TrackingTarget>, 'get' | 'has'>
 
 const positive = (n: unknown) => Number.isSafeInteger(n) && Number(n) > 0
 const text = (value: unknown): value is string => typeof value === 'string' && !!value.trim()
@@ -68,7 +69,7 @@ export const needsConversationWorkAttention = (work: Pick<TrackedConversationWor
 // The tracking document and project directory can arrive independently.
 export function* openConversationWork(doc: Record<string, unknown>, directories: readonly ConversationTrackingDirectory[], byId: Pick<SummaryLookup, 'get'>) {
   if (!Array.isArray(doc.work)) return
-  function matches(c: ConversationSummary, scope?: DraftScope) {
+  function matches(c: TrackingTarget, scope?: DraftScope) {
     if (!scope) return !c.hasGroupMembership && !directories.some(directory => directory.byConversation.has(c.id))
     return directories.some(directory => {
       const group = directory.byConversation.get(c.id)

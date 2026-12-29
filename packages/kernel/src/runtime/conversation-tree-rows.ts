@@ -1,88 +1,79 @@
-import { CONVERSATION_TREE_BUCKETS, type ConversationTracking, type ConversationTreeBucket } from '@helmx/protocol'
+import { hash } from 'node:crypto'
+import { CONVERSATION_TREE_BUCKETS, type ConversationTracking, type ConversationTreeQueryResult } from '@helmx/protocol'
 
-export type Position = readonly [number, number, number, number, number, number, number]
+export type Position = readonly [bucket: number, unpinned: number, ...keys: number[]]
 export function comparePosition(a: Position, b: Position): number {
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i]! - b[i]!
   return 0
 }
 
-// The store already provides (createdAt, id) descending. Splitting that stream by bucket and pin
-// preserves the complete cursor order without sorting or retaining a JS object for every root.
-// Search hits add root ID, child rank, creation time and background flag. The rest of the
-// projection is shared by every match on the same root, including its attention list.
+type Group = ConversationTreeQueryResult['groups'][number]
 const followStates = [undefined, 'open', 'resolved'] as const
-interface Partition { rank: number; unpinned: number; entries: number[] }
-type Detail = { rowId: number; position: Position; attentionIds?: number[] }
 
-export class ConversationTreeRows<T extends Detail> {
-  private partitions?: Partition[]
-  private details?: Map<number, T>
-  private current?: Partition
-  length = 0
-  estimatedBytes = 0
+// Bound temporary strings without retaining one native hash context per project.
+export function extendRevision(previous: string, part: string) {
+  const value = previous + part
+  return value.length < 4096 ? value : hash('sha256', value, 'base64url')
+}
 
-  constructor(private readonly width: 3 | 7 = 3) {}
+// Roots arrive in descending (createdAt, id) order, with their matching children already sorted.
+// Partitioning by bucket and pin preserves that order. Only search pages need child columns.
+export class ConversationTreeRows {
+  readonly group: Group
+  private readonly partitions: number[][] = []
+  private order = ''
+  private projection = ''
+  private lastRoot?: number
 
-  append(position: Position, tracking?: ConversationTracking, detail?: T, childBackground?: boolean) {
-    const [rank, unpinned, created, id] = position
-    const rootId = detail?.rowId ?? -id
-    const rowId = position[6] ? -position[6] : rootId
-    const follow = followStates.indexOf(tracking)
-    let part = this.current
-    if (!part || part.rank !== rank || part.unpinned !== unpinned) {
-      part = this.partitions?.find(p => p.rank === rank && p.unpinned === unpinned)
+  constructor(group: Omit<Group, 'count'>, public first: Position, private readonly width: 2 | 4) {
+    this.group = { ...group, count: 0 }
+  }
+
+  append(position: Position, rootId: number, tracking: ConversationTracking | undefined, projection: string,
+    childId?: number, background?: boolean) {
+    const partition = position[0] * 2 + position[1]
+    const entries = this.partitions[partition] ??= []
+    entries.push(childId ?? rootId, followStates.indexOf(tracking))
+    if (this.width === 4) entries.push(rootId, Number(!!background))
+    if (comparePosition(position, this.first) < 0) this.first = position
+    this.group.count++
+    if (!childId && CONVERSATION_TREE_BUCKETS[position[0]] === 'unread_done') {
+      this.group.unreadRootCount = (this.group.unreadRootCount ?? 0) + 1
     }
-    if (part) part.entries.push(rowId, created, follow)
-    else {
-      part = { rank, unpinned, entries: [rowId, created, follow] }
-      if (!this.partitions) this.partitions = [part]
-      else {
-        this.partitions.push(part)
-        this.partitions.sort((a, b) => a.rank - b.rank || a.unpinned - b.unpinned)
-      }
+    this.order = extendRevision(this.order, `\n${position.join(',')}`)
+    if (this.lastRoot !== rootId) {
+      this.lastRoot = rootId
+      this.projection = extendRevision(this.projection, projection)
     }
-    this.current = part
-    if (this.width === 7) part.entries.push(rootId, position[4], position[5], Number(!!childBackground))
-    this.estimatedBytes += this.width * 8
-    if (detail && !this.details?.has(rootId)) {
-      this.details ??= new Map()
-      this.details.set(rootId, detail)
-      this.estimatedBytes += 384 + (detail.attentionIds?.length ?? 0) * 8
-    }
-    this.length++
+    if (background) this.projection = extendRevision(this.projection, `+${childId}`)
+  }
+
+  finish() {
+    const order = hash('sha256', this.order, 'base64url')
+    this.group.projectionRevision = hash('sha256', this.projection + order, 'base64url')
+    this.order = this.projection = ''
+    return { order, bytes: this.group.count * this.width * 8 }
   }
 
   findRow(id: number): number {
     let index = 0
-    for (const { entries } of this.partitions ?? []) {
+    for (const entries of this.partitions) {
+      if (!entries) continue
       for (let i = 0; i < entries.length; i += this.width, index++) if (entries[i] === id) return index
     }
     return -1
   }
 
-  at(index: number): { rowId: number; position: Position; bucket: ConversationTreeBucket; tracking?: ConversationTracking; detail?: T; childBackgroundActive?: true } {
+  at(index: number) {
     let offset = index * this.width
-    for (const { rank, unpinned, entries } of this.partitions ?? []) {
+    for (const [partition, entries] of this.partitions.entries()) {
+      if (!entries) continue
       if (offset >= entries.length) { offset -= entries.length; continue }
       const rowId = entries[offset]!
-      const rootId = this.width === 7 ? entries[offset + 3]! : rowId
-      const detail = this.details?.get(rootId)
-      return { rowId, bucket: CONVERSATION_TREE_BUCKETS[rank]!, tracking: followStates[entries[offset + 2]!], detail,
-        childBackgroundActive: this.width === 7 && entries[offset + 6] ? true : undefined,
-        position: rowId !== rootId ? [rank, unpinned, entries[offset + 1]!, -rootId, entries[offset + 4]!, entries[offset + 5]!, -rowId]
-          : detail?.position ?? [rank, unpinned, entries[offset + 1]!, -rowId, 0, 0, 0] }
+      return { rowId, rootId: this.width === 4 ? entries[offset + 2]! : rowId,
+        bucket: CONVERSATION_TREE_BUCKETS[Math.floor(partition / 2)]!, tracking: followStates[entries[offset + 1]!],
+        childBackgroundActive: this.width === 4 && entries[offset + 3] ? true as const : undefined }
     }
     throw new RangeError(`Conversation row ${index} outside index`)
-  }
-
-  seek(position: Position, inclusive: boolean) {
-    let lo = 0, hi = this.length
-    while (lo < hi) {
-      const mid = lo + Math.floor((hi - lo) / 2)
-      const cmp = comparePosition(this.at(mid).position, position)
-      if (cmp < 0 || (inclusive && cmp === 0)) lo = mid + 1
-      else hi = mid
-    }
-    return lo
   }
 }
