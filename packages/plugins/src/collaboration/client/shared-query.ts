@@ -32,7 +32,8 @@ export function useSharedQuery<T>(action: string, input: object | null, revision
   }, [host, key, body])
   // The view also checks live membership. Keep editors mounted for unrelated directory changes.
   // Single-record lookups must invalidate their navigation immediately.
-  const retained = (query: Query) => query.checked?.generation === revision.generation ? query.snapshot.data : undefined
+  const retained = (query: Query) => query.checked?.generation === revision.generation &&
+    (action !== 'relations' || query.checked.directoryRevision === revision.directoryRevision) ? query.snapshot.data : undefined
   const read = () => {
     const query = queries.get(host)?.get(key)
     return query && (valid(query, revision) || retained(query)) ? query.snapshot : undefined

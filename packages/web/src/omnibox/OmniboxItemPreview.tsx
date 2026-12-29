@@ -140,7 +140,7 @@ export function OmniboxItemPreview({
                   {focusedChildConvId !== undefined && <Badge tone="neutral" className="mono tabular-nums">{t('modals.omnibox.previewActivityFocusChild', { id: focusedChildConvId })}</Badge>}
                   {activityUpdated && <span className="omnibox-preview-activity-time tabular-nums">{activityUpdated}</span>}
                 </div>
-                {activityMeta.statusTone === 'working' && item.conv?.status === 'working' ? (
+                {activityMeta.statusTone === 'working' && item.conv?.status === 'working' && !item.conv.quiet ? (
                   <ConversationActivityLine conversationId={item.conv.id} status="working" className="omnibox-preview-activity-detail" />
                 ) : activityMeta.detail ? <p className="omnibox-preview-activity-detail">{activityMeta.detail}</p> : null}
               </div>

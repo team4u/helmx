@@ -1,4 +1,4 @@
-import { isConversationRunning, type ConversationSummary, type HelmxLocale, type ScreenSpec, type SidebarItemBadgeSpec } from '@helmx/protocol/browser'
+import { isConversationRunning, type AskSpec, type ConversationSummary, type HelmxLocale, type ScreenSpec, type SidebarItemBadgeSpec } from '@helmx/protocol/browser'
 import { type StatusLightTone } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { activeRightStageFrame } from '../lib/right-stage-model.js'
@@ -36,6 +36,7 @@ export interface AttentionTreeAggregate {
   readonly backgroundSummary: string
   readonly activeDescendantCount: number
   readonly targetConversationId: number
+  readonly pendingAsks?: readonly AskSpec[]
 }
 
 export interface MobileNavScreenEntry {
@@ -63,16 +64,28 @@ export function unviewedTreeTone(tree: AttentionTreeAggregate, background: Conve
   const { root, members } = tree
   const visible = (c: ConversationSummary) => !viewed.has(c.id)
   if (members.some(c => visible(c) && c.status === 'error')) return 'failed'
-  if (members.some(c => visible(c) && isWaitingForUser(c))) return 'blocked'
+  if (members.some(c => visible(c) && isWaitingForUser(c)) || tree.pendingAsks?.some(a => !viewed.has(a.conversationId))) return 'blocked'
+  if (root.ownedBy === 'helmx') return null
   if (members.some(c => visible(c) && (isConversationRunning(c) || background.get(c.id)?.active))) return 'working'
   return tree.bucket === 'unread_done' && unreadCompletion(root, viewed) ? 'done' : null
 }
 
+export function firstPendingRequest(asks: readonly AskSpec[]) {
+  return asks.reduce<AskSpec | undefined>((first, ask) => !first || ask.createdAt < first.createdAt ||
+    ask.createdAt === first.createdAt && ask.id < first.id ? ask : first, undefined)
+}
+
 /** A pending ask can arrive before its source summary. */
 export function projectAttentionTree(tree: AttentionTreeAggregate, asks?: PendingRequests): AttentionTreeAggregate {
-  if (tree.hasWaiting || !asks?.size) return tree
-  const target = tree.members.find(c => asks.get(c.id)?.some(a => a.status === 'pending' && a.conversationId === c.id))
-  return target ? { ...tree, bucket: 'needs_attention', hasWaiting: true, targetConversationId: target.id } : tree
+  if (!asks?.size || tree.pendingAsks) return tree
+  let pendingAsks: AskSpec[] | undefined
+  for (const { id } of tree.members) {
+    for (const ask of asks.get(id) ?? []) {
+      if (ask.status === 'pending' && ask.conversationId === id) (pendingAsks ??= []).push(ask)
+    }
+  }
+  const first = pendingAsks && firstPendingRequest(pendingAsks)
+  return first ? { ...tree, bucket: 'needs_attention', hasWaiting: true, targetConversationId: first.conversationId, pendingAsks } : tree
 }
 
 export function resolveViewedAttentionBucket(tree: AttentionTreeAggregate, viewed: ReadonlySet<number>): AttentionBucket | null {
@@ -89,7 +102,6 @@ export function summarizeAttentionTrees(
     const signal = unviewedTreeTone(tree, background, viewed)
     if (!signal) continue
     if (signal === 'failed' || signal === 'blocked') needsAttentionCount++
-    else if (tree.root.ownedBy === 'helmx') continue
     else if (signal === 'done') unreadDoneCount++
     else runningCount++
     if (!tone || ACTIVITY_PRIORITY[signal] > ACTIVITY_PRIORITY[tone]) tone = signal
@@ -108,8 +120,8 @@ export function composeHonestTreeSummary(input: {
 }): string {
   const { representative: rep, root, t } = input
   if (rep.status === 'error' && rep.lastError?.trim()) return rep.lastError.trim()
-  if (isConversationRunning(root)) return ''
   if (input.activeDescendantCount > 0) return t('shell.attention.descendantsActive', { count: input.activeDescendantCount })
+  if (isConversationRunning(root)) return ''
   if (input.backgroundActive && input.backgroundSummary.trim()) return input.backgroundSummary.trim()
   return ''
 }

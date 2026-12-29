@@ -28,7 +28,7 @@ afterEach(() => { resetPluginClientCache(); resetHappyDom() })
 
 function SidebarRows() {
   const store = useHelmxStore()
-  return <SidebarConversationList store={store} background={new Map()} viewedConversationIds={new Set()} />
+  return <SidebarConversationList store={store} viewedConversationIds={new Set()} />
 }
 
 function setup(pending?: Promise<void>) {

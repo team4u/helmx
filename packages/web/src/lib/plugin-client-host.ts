@@ -28,7 +28,7 @@ import { serverNow } from './server-clock.js'
 import { agentStandbyTarget } from './target-path-model.js'
 import { isNarrowViewportForSplit, isSameResolvedTarget, matchesUiScope } from './types.js'
 import { createWorkbenchNavigation, resolveConversationSplit } from './workbench-navigation.js'
-import { selectAskDockPendingAsks } from '../conversation/ask-dock-model.js'
+import { openWithAsk } from '../conversation/ask-dock-model.js'
 
 export function createPluginClientHostPort(store: HelmxExternalStore): PluginClientHostPort {
   let cachedLocale: HelmxLocale | undefined
@@ -39,19 +39,6 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
     return cachedTranslator
   }
   const resolveSplit = (prefer: boolean): boolean => prefer && !(store.getRightStage().tabs.length === 0 && isNarrowViewportForSplit())
-  const openWithAsk = (open: () => void, conversationId?: number, askId?: string): void => {
-    if (askId === undefined) return open()
-    const { pendingAsks } = store.getLiveState()
-    const read = (id: number) => getConversationSummaryState(id)?.summary
-    if (conversationId === undefined || !selectAskDockPendingAsks(pendingAsks, read, conversationId).some(ask => ask.id === askId)) {
-      store.actions.pushNotice({ type: 'notification', level: 'warning', title: store.ttInternal('composer.ask.unavailable') })
-      return
-    }
-    store.runInBatch(() => {
-      open()
-      store.patchNav({ requestedAsk: { conversationId, id: askId } })
-    })
-  }
   const resolveStandbyProfile = (profileId?: string): string => {
     const explicit = profileId?.trim()
     if (explicit) return explicit
@@ -177,7 +164,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
         setRecoverableDraft({ conversationId: link.conversationId, kind: 'prefill', text: draft.text,
           groups, attachments: [], references: draft.references?.map(r => ({ ...r })) })
       }
-      openWithAsk(open, link?.kind === 'conversation' ? link.conversationId : undefined, id)
+      openWithAsk(store, open, link?.kind === 'conversation' ? link.conversationId : undefined, id)
     },
     closeTarget: (target, options) => store.actions.closeTarget(target, options),
     openAgentStandby: (profileId, options) => {
@@ -235,7 +222,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
         },
       })
     },
-    openConversationInSplit: (id, entryId, askId) => openWithAsk(() => {
+    openConversationInSplit: (id, entryId, askId) => openWithAsk(store, () => {
       if (entryId === undefined) store.actions.openRightConversation(id)
       else store.actions.openTarget({ kind: 'conversation', conversationId: id, entryId }, { split: true })
     }, id, askId),

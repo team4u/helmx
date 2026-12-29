@@ -80,8 +80,8 @@ export interface OmniboxActivityMeta {
   readonly rootTitle?: string
   readonly targetConversationId?: number
   readonly previewConversationId?: number
-  readonly erroredConversationIds?: ReadonlyArray<number>
-  readonly unreadConversationId?: number
+  readonly errors?: readonly ConversationSummary[]
+  readonly askId?: string
   readonly pluginId?: string
   readonly pluginItemId?: string
   readonly markRead?: ScreenActivityMarkReadSpec

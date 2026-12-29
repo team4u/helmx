@@ -8,7 +8,8 @@
  * target folding) and unnecessary full-tree recomputation on plain local toasts.
  */
 import type { ConversationSummary, ScreenSpec } from '@helmx/protocol/browser'
-import type { PluginActivityLike } from '../lib/live-state.js'
+import { conversationIndex } from '../lib/conversation-index.js'
+import type { PluginActivityLike, SseCursor } from '../lib/live-state.js'
 import {
   resolveTargetString,
   type QualifiedUiSpec,
@@ -27,6 +28,7 @@ import {
 
 export interface ToastDismissModelInput {
   conversations: ReadonlyArray<ConversationSummary>
+  getColdWatermark?: (id: number) => SseCursor | undefined
   background?: ConversationBackgroundIndex
   pendingAsks?: PendingRequests
   plugins: ReadonlyArray<{ id: string } & PluginActivityLike>
@@ -82,17 +84,42 @@ export function collectNoticeDismissDocRefs(
   return refs
 }
 
+// The notice can wait behind other toasts or outlive its overlay. Keep the proof with its identity.
+const noticeVersions = new WeakMap<object, { cursor: SseCursor | null; versions: Map<number, number> }>()
+
+export function captureNoticeVersions(notice: ToastNotice, conversations: readonly ConversationSummary[], cursor: SseCursor | null) {
+  if (notice.action) return
+  const target = resolveNoticeTarget(notice, conversations)
+  if (target?.kind !== 'conversation') return
+  const byId = conversationIndex(conversations)
+  const versions = new Map<number, number>()
+  for (const id of conversationSubtreeIds(conversations, [target.conversationId], true)) {
+    const member = byId.get(id)
+    if (member && (id === target.conversationId || member.status === 'error')) versions.set(id, member.stateChangeSeq)
+  }
+  noticeVersions.set(notice, { cursor, versions })
+}
+
 function resolveConversationDismissAction(
-  conversationId: number,
-  { conversations, background, pendingAsks }: ToastDismissModelInput,
+  notice: object, conversationId: number,
+  { conversations, background, pendingAsks, getColdWatermark }: ToastDismissModelInput,
 ): OmniboxDismissIndicatorAction | null {
-  const targetConv = conversations.find((c) => c.id === conversationId)
+  const targetConv = conversationIndex(conversations).get(conversationId)
   if (!targetConv) return null
-  const subtree = conversationSubtreeIds(conversations, [conversationId])
-  const erroredIds = conversations.filter((c) => c.status === 'error' && subtree.has(c.id)).map((c) => c.id)
-  if (erroredIds.length) return clearConvError(erroredIds)
+  const proof = noticeVersions.get(notice)
+  const current = (c: ConversationSummary) => {
+    if (!proof) return true
+    if (proof.versions.has(c.id)) return proof.versions.get(c.id) === c.stateChangeSeq
+    // Cold hydration after a newer server frame cannot prove which result the toast described.
+    const watermark = getColdWatermark?.(c.id)
+    return c.id === conversationId && watermark && proof.cursor?.bootId === watermark.bootId && watermark.seq <= proof.cursor.seq
+  }
+  const subtree = conversationSubtreeIds(conversations, [conversationId], true)
+  const errors = conversations.filter(c => c.status === 'error' && subtree.has(c.id))
+  if (errors.length) return errors.every(current) ? clearConvError(errors) : null
+  if (!current(targetConv)) return null
   const tree = conversationSubtreeStatus(targetConv, conversations, background, pendingAsks)
-  return canMarkResultRead(tree) ? markConvRead(conversationId) : null
+  return canMarkResultRead(tree) ? markConvRead(targetConv) : null
 }
 
 function dismissSource(target: Extract<ResolvedTarget, { kind: 'screen' }>, screens: ToastDismissModelInput['screens']) {
@@ -135,7 +162,7 @@ export function resolveToastDismissAction(
   if (target === null) return null
 
   if (target.kind === 'conversation') {
-    return resolveConversationDismissAction(target.conversationId, input)
+    return resolveConversationDismissAction(notice, target.conversationId, input)
   }
   if (target.kind === 'screen') {
     return resolveScreenDismissAction(target, input)

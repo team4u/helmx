@@ -450,7 +450,7 @@ export function Sidebar({
   const conversationDrawer = drawerMode && drawerOpen && drawerSpace === 'conversations'
   const isQuickEntrySpace = !showingLocatedConversation && !conversationDrawer && activeQuickEntry !== null
   const baseSpace: SidebarSpace | null = showingLocatedConversation || conversationDrawer ? 'conversations' : isQuickEntrySpace ? null : spaceForTarget(primaryTarget)
-  const { indicator: attentionIndicator, background, viewedConversationIds } = useGlobalAttention()
+  const { indicator: attentionIndicator, viewedConversationIds } = useGlobalAttention()
   const sidebarSlotCtx = useScreenSidebarSlot()
   const sidebarClaim = sidebarSlotCtx?.claim ?? null
 
@@ -622,7 +622,7 @@ export function Sidebar({
         </div>
         <div className="sidebar-scroll">
           {contextSpace === 'conversations' ? (
-            <SidebarConversationList store={sidebarStore} background={background} viewedConversationIds={viewedConversationIds} onNavigate={handleNavigate} locateRequest={locateRequest} />
+            <SidebarConversationList store={sidebarStore} viewedConversationIds={viewedConversationIds} onNavigate={handleNavigate} locateRequest={locateRequest} />
           ) : contextSpace === 'views' ? (
             pluginSidebarActive ? null : managingViews ? (
               <SidebarViewsManager

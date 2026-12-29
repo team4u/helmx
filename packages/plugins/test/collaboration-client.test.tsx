@@ -21,7 +21,7 @@ const pluginId = 'builtin:collaboration'
 const scope = { pluginId: 'test:groups', id: 'one' }
 const second = { ...scope, id: 'two' }
 const root = makeConversationSummary({ id: 1 })
-const worker = makeConversationSummary({ id: 2, status: 'working', runSubmissionId: 7, runStartedAt: 50, doing: 'Testing layouts' })
+const worker = makeConversationSummary({ id: 2, status: 'working', runSubmissionIds: [7], runStartedAt: 50, doing: 'Testing layouts' })
 const quiet: ConversationAttention = { targets: [], hasError: false, hasRunning: false, hasUnread: false, hasWaiting: false }
 const topic: DiscussionTopic = { sourceConversationId: 1, targetConversationId: 2, scope, createdAt: 5, canRemember: true }
 const request = (text: string): Message => ({

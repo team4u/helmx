@@ -7,7 +7,8 @@ import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { buildSidebarGroupedWorkingSet, overviewGroupFromQuery } from '../src/overview/overview-model.js'
 import { overviewProjectKey, overviewProjectLabel } from '../src/overview/project-path-model.js'
-import { collectAttentionTrees } from '../src/shell/attention-model.js'
+import type { PendingRequests } from '../src/shell/conversation-status-model.js'
+import { collectAttentionTrees, projectAttentionTree } from '../src/shell/attention-model.js'
 import { querySummaries } from '../src/lib/store/conversation-query.js'
 import { buildSidebarLiveCards, mergeSidebarSearchCards } from '../src/shell/sidebar-search-model.js'
 import { makeAsk } from './helpers/fixtures.js'
@@ -20,10 +21,10 @@ import {
 const zhT = createWebTranslator('zh-CN')
 const enT = createWebTranslator('en')
 
-function liveCards(conversations: ConversationSummary[], overrides: Partial<Parameters<typeof buildSidebarLiveCards>[0]> = {}) {
+function liveCards(conversations: ConversationSummary[], overrides: Partial<Parameters<typeof buildSidebarLiveCards>[0]> & { asks?: PendingRequests } = {}) {
   const background = overrides.background ?? new Map()
   return buildSidebarLiveCards({
-    trees: collectAttentionTrees({ conversations, background, profiles: BASE_PROFILES, plugins: [] }),
+    trees: collectAttentionTrees({ conversations, background, profiles: BASE_PROFILES, plugins: [] }).map(tree => projectAttentionTree(tree, overrides.asks)),
     background, profileLabels: new Map(BASE_PROFILES.map(p => [p.id, p.name])), hiddenProfileIds: new Set(),
     viewed: new Set(), heldUnreadIds: new Set(), retainedIds: new Set(), queryIds: new Set(), t: enT,
     ...overrides,
@@ -92,6 +93,46 @@ test('sidebar keeps server root matches while refreshing live display fields and
   assert.equal(find(' #5 ').singleMatchId, 5)
   for (const q of ['Worker', 'sub-conversations active', '#50', 'missing']) assert.deepEqual(find(q).groups, [])
   assert.deepEqual(find('Release', 'assistant').groups, [])
+})
+
+test('sidebar search respects a newer child projection even when the local tree has the same size', () => {
+  const root = conv({ id: 1, status: 'done', unread: true })
+  const child = conv({ id: 2, parentConversationId: 1, status: 'idle', stateChangeSeq: 2 })
+  const running: ConversationSummary = { ...child, status: 'working', quiet: true, stateChangeSeq: 3 }
+  const { page, seq } = archiveQueryResponse({ rootsOnly: true }, { conversations: [root, running] })
+  const rows = page!.rows.map(row => ({ row, seq }))
+  const retained = new Map([[1, root], [2, child]])
+  const latest = querySummaries(retained, seq)
+  const [card] = mergeSidebarSearchCards({ liveCards: liveCards([root, child]), retained, result: { latest, rows, total: 1, stale: true }, background: new Map(), t: enT })
+  assert.equal(card?.bucket, 'running')
+  assert.equal(card?.activeSource?.id, child.id)
+  assert.equal(card?.activeDescendantCount, 1)
+  const finished = { ...child, stateChangeSeq: 4 }
+  retained.set(child.id, finished)
+  const [updated] = mergeSidebarSearchCards({ liveCards: liveCards([root, finished]), retained,
+    result: { latest: querySummaries(retained, seq + 1), rows, total: 1, stale: true }, background: new Map(), t: enT })
+  assert.equal(updated?.bucket, 'unread_done')
+})
+
+test('a stale sparse sidebar page cannot hide new child activity or withdraw an unseen error', () => {
+  const root = conv({ id: 1, status: 'done', unread: true })
+  const child = conv({ id: 2, parentConversationId: 1, status: 'idle' })
+  const other = conv({ id: 3, parentConversationId: 1 })
+  const running = conv({ ...child, status: 'working', quiet: true, stateChangeSeq: child.stateChangeSeq + 1 })
+  const merge = (remaining = other, ask = false) => {
+    const { page, seq } = archiveQueryResponse({ rootsOnly: true }, { conversations: [root, child, remaining] })
+    const rows = page!.rows.map(row => ({ row, seq, stale: ask }))
+    const retained = new Map([[1, root], [2, running]])
+    const asks = ask ? new Map([[2, [makeAsk({ conversationId: 2 })]]]) : undefined
+    return mergeSidebarSearchCards({ liveCards: liveCards([root, running], { asks }), retained,
+      result: { latest: querySummaries(retained, seq + 1), rows, total: 1, stale: !ask }, background: new Map(), t: enT })[0]!
+  }
+  assert.equal(merge().bucket, 'running')
+  assert.equal(merge().activeDescendantCount, 1)
+  assert.equal(merge(other, true).bucket, 'needs_attention')
+  const mixed = merge({ ...other, status: 'error' }, true)
+  assert.ok(mixed.hasError && mixed.hasWaiting)
+  assert.equal(mixed.activeDescendantCount, 1)
 })
 
 test('pending approvals outrank running and completed trees in overview and sidebar', () => {

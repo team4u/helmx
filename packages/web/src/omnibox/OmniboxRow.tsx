@@ -69,7 +69,7 @@ export function OmniboxRow({
     return () => clearTimeout(timer)
   }, [isRenaming])
 
-  const liveConvId = item.activity?.statusTone === 'working' && item.conv?.status === 'working' ? item.conv.id : undefined
+  const liveConvId = item.activity?.statusTone === 'working' && item.conv?.status === 'working' && !item.conv.quiet ? item.conv.id : undefined
   const hasSubtitle = Boolean(item.subtitle)
   const hasBreadcrumb = Boolean(item.breadcrumb?.length)
   const isMessage = item.kind === 'message'

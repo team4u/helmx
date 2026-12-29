@@ -1679,6 +1679,14 @@
       ]
     },
     {
+      "qualifiedId": "builtin:collaboration:mark_result_read",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "messageId"
+      ]
+    },
+    {
       "qualifiedId": "builtin:collaboration:messages",
       "visibility": "public",
       "inputFields": [
@@ -1711,7 +1719,10 @@
       "qualifiedId": "builtin:collaboration:relations",
       "visibility": "public",
       "inputFields": [
-        "conversationId"
+        "conversationId",
+        "limit",
+        "offset",
+        "peerConversationId"
       ]
     },
     {

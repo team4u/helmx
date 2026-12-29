@@ -10,7 +10,6 @@ import { actClick, actKey, actType, createMemoryStorage, ensureHappyDom, resetHa
 import { makeConversation } from './helpers/fixtures.js'
 import { parsePositiveIntArray, useCollapsibleGroups, type UseCollapsibleGroupsResult } from '../src/shell/use-collapsible-groups.js'
 import type { SidebarStoreView } from '../src/shell/sidebar-model.js'
-import type { ConversationBackgroundIndex } from '../src/shell/conversation-status-model.js'
 
 ensureHappyDom()
 const { HostStoreProviders } = await import('./helpers/host-store.js')
@@ -131,7 +130,7 @@ describe('Sidebar & Overview collapse and tree expansion persistence', () => {
       locale: 'en', openTarget: appStore.actions.openTarget, pushNotice: appStore.actions.pushNotice,
     }
     const renderSidebar = (uiStore: UiStateStore) => wrapHosted(appStore, uiStore,
-      e(SidebarConversationList, { store: sidebarView, background: new Map() as ConversationBackgroundIndex, viewedConversationIds: new Set([10]) }))
+      e(SidebarConversationList, { store: sidebarView, viewedConversationIds: new Set([10]) }))
     for (const phase of ['initial', 'refresh', 'cold'] as const) {
       const { host, unmount } = await mountTracked(renderSidebar(makeUiStore(local, phase === 'cold' ? createMemoryStorage() : session)))
       const section = () => host.querySelector<HTMLButtonElement>('.sidebar-overview-section-toggle')!

@@ -902,7 +902,13 @@ export class ConversationTracker {
     const inputs = mirror?.live?.run?.inputs
     const lastSettlementQuiet = mirror?.lastSettlementQuiet ?? this.idleProjection.get(conversationId)?.lastSettlementQuiet
     if (quiet ?? (inputs ? isQuietTurn(mirror.currentInputs()) : lastSettlementQuiet)) summary.quiet = true
-    if (doing !== undefined && inputs?.length === 1 && (mirror?.consumedInputs?.size ?? 0) <= 1) summary.runSubmissionId = inputs[0]
+    if (doing !== undefined && inputs && mirror) {
+      const submissions = new Set(inputs)
+      for (const [submission, request] of mirror.submissionIndex) {
+        if (mirror.consumedInputs?.has(request)) submissions.add(submission)
+      }
+      if (submissions.size) summary.runSubmissionIds = [...submissions]
+    }
     const usage = this.usage.peek(conversationId)
     return usage === undefined ? summary : { ...summary, contextUsage: usage }
   }

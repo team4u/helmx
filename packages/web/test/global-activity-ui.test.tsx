@@ -25,6 +25,7 @@ import { withShortcutListener } from './helpers/shortcuts-harness.js'
 import { applyEventFrame, applySnapshot, type LiveState } from '../src/lib/live-state.js'
 import { useGlobalActivity } from '../src/shell/use-global-activity.js'
 import { useGlobalAttention } from '../src/shell/use-attention-indicator.js'
+import { openActivityConversation } from '../src/shell/task-locations.js'
 import { useActivityItems } from '../src/shell/use-activity-items.js'
 import { makeDomainCtx } from './helpers/omnibox-context.js'
 
@@ -68,7 +69,7 @@ describe('global-activity-ui', () => {
   test('sparse activity keeps approval and error targets, hydrates approval sources outside the working set, and batch reads the unread set', async () => {
     const pluginId = 'builtin:workflow'
     const root = makeConversation(10, { status: 'idle' })
-    const failed = makeConversation(11, { status: 'error', parentConversationId: 10, stateChangeSeq: 5, lastError: 'Worker failed' })
+    const failed = makeConversation(11, { status: 'error', parentConversationId: 10, stateChangeSeq: 5, lastEntryId: 111, lastError: 'Worker failed' })
     const approval = makeConversation(12, { status: 'idle', parentConversationId: 10, title: 'Pending worker' })
     const done = makeConversation(20, { status: 'done', unread: true, stateChangeSeq: 8 })
     const target = makeConversation(30, { status: 'idle', title: 'Review changes' })
@@ -112,14 +113,19 @@ describe('global-activity-ui', () => {
       await waitForCondition(() => row(30)?.activity?.statusTone === 'blocked' && activity.counts.unreadDone === 2)
       assert.deepEqual(activity.counts, { total: 4, needsAttention: 2, unreadDone: 2, running: 0 })
       assert.equal(attention.tone, 'failed')
-      assert.deepEqual(row(10)?.activity?.erroredConversationIds, [11])
+      assert.deepEqual(row(10)?.activity?.errors?.map(c => c.id), [11])
       assert.equal(row(10)?.conv?.id, 11)
+      await act(async () => { openActivityConversation(store, row(10)!, true) })
+      assert.deepEqual(store.getRightTarget(), { kind: 'conversation', conversationId: 11, entryId: 111 })
       assert.equal(row(30)?.conv?.title, target.title)
       assert.deepEqual([...reads].sort((a, b) => a - b), [30, 40, 41])
 
-      await apply({ type: 'ask.upsert', ask: makeAsk({ conversationId: 12 }) })
+      await apply({ type: 'ask.upsert', ask: makeAsk({ id: 'child', conversationId: 12 }) })
       await waitForCondition(() => row(10)?.conv?.id === 12)
       assert.deepEqual(row(10)?.intent, { type: 'navigate', target: { kind: 'conversation', conversationId: 12 } })
+      await act(async () => { openActivityConversation(store, row(10)!) })
+      assert.deepEqual(store.getNavSlice().requestedAsk, { conversationId: 12, id: 'child' })
+      await act(async () => store.actions.openTarget({ kind: 'overview' }))
       await apply({ type: 'conversation.upsert', conversation: { ...failed, status: 'idle' } })
       assert.equal(attention.tone, 'blocked')
       await apply({ type: 'ask.resolved', askId: 'review-changes', status: 'superseded', answers: {} })
@@ -135,10 +141,16 @@ describe('global-activity-ui', () => {
       await act(async () => items.dismissItemIndicatorFromOmnibox(row(20)!))
       assert.equal(row(20), undefined)
       await apply({ type: 'conversation.upsert', conversation: { ...done, stateChangeSeq: 10 } })
-      assert.equal(row(20)?.activity?.unreadConversationId, 20)
-      await apply({ type: 'conversation.upsert', conversation: { ...done, quiet: true, status: 'working', stateChangeSeq: 11 } })
+      assert.equal(row(20)?.activity?.bucket, 'unread_done')
+      const previous = row(20)!
+      const previousBatch = items.markAllDoneActivityReadFromOmnibox
+      await apply({ type: 'conversation.upsert', conversation: { ...done, stateChangeSeq: 11, lastEntryId: 112 } })
+      await act(async () => items.dismissItemIndicatorFromOmnibox(previous))
+      await act(async () => previousBatch())
+      assert.deepEqual(patches.slice(-2).map(p => p.body), Array(2).fill({ unread: false, expectedStateSeq: 10 }))
+      assert.equal(row(20)?.conv?.stateChangeSeq, 11)
+      await apply({ type: 'conversation.upsert', conversation: { ...done, quiet: true, status: 'working', stateChangeSeq: 12 } })
       assert.equal(row(20)?.activity?.statusTone, 'working')
-      assert.equal(row(20)?.activity?.unreadConversationId, undefined)
       assert.deepEqual(store.getConversationWorkingSet().map(c => c.id).sort((a, b) => a - b), [10, 11, 20])
     })
   })

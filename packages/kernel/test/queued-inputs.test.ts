@@ -382,10 +382,10 @@ describe('ConversationTracker & KernelRuntime queuedInputs', () => {
   it('promoteQueuedInput flips followUp->steer at postTools boundary & deliverAgentReport preserves meta', async (t) => {
     const k = await openTestRuntime(t, { prefix: 'helmx-queued-promote-' })
     const hold = await registerHoldTool(k, t, 'ext:hold-step', 'hold_step')
-    let mixedSubmission: number | undefined = -1
+    let mixedSubmission: number[] | undefined
     k.__faux.setResponses([
       () => fauxToolMsg('hold_step', {}),
-      () => { mixedSubmission = k.conversations.getConversation(conv.id).runSubmissionId; return fauxAssistantMessage('after steer postTools boundary') },
+      () => { mixedSubmission = k.conversations.getConversation(conv.id).runSubmissionIds; return fauxAssistantMessage('after steer postTools boundary') },
     ])
     const conv = await k.conversations.createConversation({ title: 'promote-test' })
     const other = await k.conversations.createConversation({ title: 'other-conv' })
@@ -393,7 +393,7 @@ describe('ConversationTracker & KernelRuntime queuedInputs', () => {
     const first = await k.conversations.submitInput(conv.id, 'start multi-step turn', { whenBusy: 'steer' })
     await hold.started
     assert.equal(first.status, 'accepted')
-    assert.equal(k.conversations.getConversation(conv.id).runSubmissionId, first.submissionId)
+    assert.deepEqual(k.conversations.getConversation(conv.id).runSubmissionIds, [first.submissionId])
     const qFollow = await k.conversations.submitInput(conv.id, 'agent progress report', { origin: 'agent', whenBusy: 'followUp', meta: { renderer: 'ext:custom-report', seq: 7 } })
     assert.equal(qFollow.status, 'accepted')
     await waitFor(() => findLive(k, conv.id)?.queuedInputs?.[0]?.mode === 'followUp', 5_000)
@@ -416,8 +416,8 @@ describe('ConversationTracker & KernelRuntime queuedInputs', () => {
 
     hold.release()
     await k.conversations.waitForIdle(conv.id)
-    assert.equal(mixedSubmission, undefined)
-    assert.equal(k.conversations.getConversation(conv.id).runSubmissionId, undefined)
+    assert.deepEqual(new Set(mixedSubmission), new Set([first.submissionId, qFollow.submissionId, repLive.submissionId]))
+    assert.equal(k.conversations.getConversation(conv.id).runSubmissionIds, undefined)
     const detail = await k.conversations.getConversationDetail(conv.id, { limit: 30 })
     const aIdx = detail.entries.findIndex((e) => e.kind === 'helmx.input' && (e.data as { text?: string })?.text === 'agent progress report')
     const bIdx = detail.entries.findIndex((e) => e.kind === 'pi.assistant' && JSON.stringify(e.model ?? []).includes('after steer postTools boundary'))

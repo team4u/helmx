@@ -1,45 +1,11 @@
-import {
-  conversationActivityBucket, hasUnreadConversationResult, isConversationArchived, resolveConversationTreeRootId,
-  type ConversationSummary,
-} from '@helmx/protocol/browser'
+import { isConversationArchived, type ConversationSummary } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
-import { compareSummaries } from '../lib/conversation-index.js'
 import type { querySummaries, QueryRow } from '../lib/store/conversation-query.js'
-import { SIDEBAR_RECENT_LIMIT, cardFromTree, compareOverviewCards, conversationCardState, projectViewedOverviewCards, type OverviewCard } from '../overview/overview-model.js'
-import { projectAttentionTree, resolveViewedAttentionBucket, type AttentionTreeAggregate } from './attention-model.js'
-import { aggregateAttentionTree } from './attention-tree-index.js'
-import type { PendingRequests, ConversationBackgroundIndex } from './conversation-status-model.js'
-
-export function mergeSidebarTrees(
-  liveTrees: readonly AttentionTreeAggregate[], cold: readonly ConversationSummary[],
-  lookup: ReadonlyMap<number, ConversationSummary>, background: ConversationBackgroundIndex,
-): readonly AttentionTreeAggregate[] {
-  if (!cold.length) return liveTrees
-  const byRoot = new Map<number, AttentionTreeAggregate>()
-  const additions = new Map<number, ConversationSummary[]>()
-  const addMembers = (rootId: number, extra: readonly ConversationSummary[]) => {
-    const members = additions.get(rootId)
-    if (members) for (const member of extra) members.push(member)
-    else additions.set(rootId, [...extra])
-  }
-  for (const summary of cold) addMembers(resolveConversationTreeRootId(lookup, summary.id), [summary])
-  for (const tree of liveTrees) {
-    const { root } = tree
-    const rootId = root.parentConversationId === undefined ? root.id : resolveConversationTreeRootId(lookup, root.id)
-    if (rootId === root.id) byRoot.set(rootId, tree)
-    else addMembers(rootId, tree.members)
-  }
-  for (const [id, members] of additions) {
-    const live = byRoot.get(id)
-    const root = live?.root ?? lookup.get(id)!
-    const combined = live ? [...live.members, ...members] : members
-    byRoot.set(id, aggregateAttentionTree(root, combined.sort(compareSummaries), background))
-  }
-  return [...byRoot.values()]
-}
+import { SIDEBAR_RECENT_LIMIT, cardFromTree, compareOverviewCards, projectQueryCard, projectViewedOverviewCards, type OverviewCard } from '../overview/overview-model.js'
+import { composeHonestTreeSummary, resolveViewedAttentionBucket, type AttentionTreeAggregate } from './attention-model.js'
+import type { ConversationBackgroundIndex } from './conversation-status-model.js'
 
 export function buildSidebarLiveCards(input: {
-  asks?: PendingRequests
   trees: readonly AttentionTreeAggregate[]
   background: ConversationBackgroundIndex
   profileLabels: ReadonlyMap<string, string>
@@ -63,11 +29,8 @@ export function buildSidebarLiveCards(input: {
     const retained = tree.members.some(member => retainedIds.has(member.id))
     const inScope = !includeRoot || includeRoot(root)
     if (!inScope && !retained) continue
-    if (!root.unread && heldUnreadIds.has(root.id)) {
-      const heldRoot = { ...root, unread: true }
-      tree = aggregateAttentionTree(heldRoot, tree.members.map(member => member === root ? heldRoot : member), background)
-    }
-    tree = projectAttentionTree(tree, input.asks)
+    // Hold only the row position for the second click. Never invent an actionable unread result.
+    if (!tree.bucket && root.status === 'done' && heldUnreadIds.has(root.id)) tree = { ...tree, bucket: 'unread_done' }
     const bucket = resolveViewedAttentionBucket(tree, viewed) ?? 'idle'
     if (retained || queryIds.has(root.id) || root.pinned || bucket !== 'idle') {
       emit(tree)
@@ -86,10 +49,9 @@ function compareSidebarRecency(a: ConversationSummary, b: ConversationSummary) {
   return b.updatedAt - a.updatedAt || b.createdAt - a.createdAt || b.id - a.id
 }
 
-export interface SidebarSearchResult { latest: ReturnType<typeof querySummaries>; rows: readonly QueryRow[]; total: number }
+export interface SidebarSearchResult { latest: ReturnType<typeof querySummaries>; rows: readonly QueryRow[]; total: number; stale?: boolean }
 
 export function mergeSidebarSearchCards(input: {
-  asks?: PendingRequests
   liveCards: readonly OverviewCard[]
   retained?: ReadonlyMap<number, ConversationSummary>
   result: SidebarSearchResult
@@ -100,38 +62,43 @@ export function mergeSidebarSearchCards(input: {
   const { liveCards, retained, result, includeRoot, background, t } = input
   const byRoot = new Map(liveCards.map(card => [card.root.id, card]))
   const cards = new Map<number, OverviewCard>()
-  for (const { row, seq } of result.rows) {
-    const root = result.latest(row.root, seq, retained)
+  const read = (wire: ConversationSummary, seq: number) => result.latest(wire, seq, retained)
+  for (const { row, seq, stale } of result.rows) {
+    const root = read(row.root, seq)
     if (root.parentConversationId !== undefined || root.ownedBy === 'helmx' || isConversationArchived(root) ||
         (includeRoot && !includeRoot(root))) {
       cards.delete(root.id)
       continue
     }
     const local = byRoot.get(root.id)
-    if (local?.root === root && local.tree.descendantCount >= row.descendantCount) {
-      cards.set(root.id, local)
-      continue
+    const validating = stale || result.stale
+    // The page can be ahead of SSE even when the child count is unchanged.
+    if (local?.root === root) {
+      const complete = local.tree.descendantCount >= row.descendantCount
+      const same = local.bucket === row.bucket && local.hasWaiting === row.hasWaiting && local.hasError === row.hasError &&
+        local.activeDescendantCount === row.activeDescendantCount && local.activeSource?.id === row.activeSourceId
+      const current = [row.representative, row.activeSource].every(wire => !wire || read(wire, seq) === retained?.get(wire.id))
+      if (complete && current && (same || validating)) {
+        cards.set(root.id, local)
+        continue
+      }
     }
-    // A query row has tree facts and a representative, even when the rest of its members are cold.
-    const representative = row.representative.id === root.id ? root : result.latest(row.representative, seq, retained)
-    const members = local?.tree.members.map(member => member.id === root.id ? root : member) ?? [root]
-    if (!members.some(member => member.id === representative.id)) members.push(representative)
-    const native = aggregateAttentionTree(root, members, background)
-    const hasError = native.hasError || row.hasError
-    const hasWaiting = native.hasWaiting || row.hasWaiting
-    const compacting = row.compacting && (root === row.root || native.backgroundActive)
-    const hasMachineActive = native.hasMachineActive || row.bucket === 'running'
-    const bucket = conversationActivityBucket({ hasError, hasWaiting, hasMachineActive }, hasUnreadConversationResult(root))
-    const tree: AttentionTreeAggregate = {
-      ...native, representative, hasError, hasWaiting, hasMachineActive,
-      bucket: bucket === 'idle' ? null : bucket,
-      targetConversationId: row.targetConversationId,
-      backgroundActive: native.backgroundActive || row.backgroundActive === true,
-      backgroundSummary: native.backgroundSummary || (compacting ? t('shell.background.compacting') : ''),
-      activeDescendantCount: Math.max(native.activeDescendantCount, row.activeDescendantCount),
-    }
-    const card = cardFromTree(tree, background, local?.profileLabel ?? row.profileLabel, t)
-    cards.set(root.id, { ...card, ...conversationCardState(projectAttentionTree(tree, input.asks)), runningSince: row.runningSince, waitingSince: row.waitingSince })
+    const card = projectQueryCard(row, seq, read, local?.tree.members ?? [], background, t, local?.profileLabel)
+    // Missing siblings may still own a failure or request. Only add positive live evidence.
+    if (validating && local?.root === root && (local.bucket === 'needs_attention' || local.bucket === 'running')) {
+      const hasError = card.hasError || local.hasError
+      const hasWaiting = card.hasWaiting || local.hasWaiting
+      const combined: OverviewCard = {
+        ...card, hasError, hasWaiting, bucket: hasError || hasWaiting ? 'needs_attention' : 'running',
+        representative: local.hasError ? local.representative : card.representative,
+        targetConversationId: local.hasWaiting ? local.targetConversationId : card.targetConversationId,
+        activeSource: local.activeSource ?? card.activeSource,
+        activeDescendantCount: Math.max(card.activeDescendantCount, local.activeDescendantCount),
+        backgroundActive: local.backgroundActive || card.backgroundActive,
+        backgroundSummary: local.backgroundSummary || card.backgroundSummary,
+      }
+      cards.set(root.id, { ...combined, summaryText: composeHonestTreeSummary({ ...combined, t }) })
+    } else cards.set(root.id, card)
   }
   return [...cards.values()].sort(compareOverviewCards)
 }

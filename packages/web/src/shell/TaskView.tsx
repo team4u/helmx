@@ -4,7 +4,7 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useHelmxExternalStore, useStoreActions } from '../lib/store-context.js'
 import { resolveOmniboxItemDismissAction } from '../omnibox/item-helpers.js'
 import { isAltShiftActivityKey } from './shortcuts-model.js'
-import { activateTaskTab, locateActivity } from './task-locations.js'
+import { activateTaskTab, locateActivity, openActivityConversation } from './task-locations.js'
 import { useActivityItems } from './use-activity-items.js'
 import { useGlobalActivity } from './use-global-activity.js'
 import { useTaskSections } from './use-task-sections.js'
@@ -47,7 +47,9 @@ export function TaskView({ initialScope = 'activity', onClose, inline, portalCon
     if (!item || !store) return
     navigating.current = true
     onClose()
-    if (item.activityItem) locateActivity(store, item.activityItem.intent)
+    if (item.activityItem) {
+      if (!openActivityConversation(store, item.activityItem)) locateActivity(store, item.activityItem.intent)
+    }
     else if (item.rightTabKey) activateTaskTab(store, item.rightTabKey, 'split')
     else activateTaskTab(store, key, 'primary')
   }

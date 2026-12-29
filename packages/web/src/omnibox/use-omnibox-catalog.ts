@@ -31,6 +31,7 @@ import { archiveUndoContext, executeSingleArchiveWithUndo } from '../shell/archi
 import { collectEnabledPluginIds } from '../shell/conversation-status-model.js'
 import { isConversationArchivable } from '../shell/sidebar-model.js'
 import type { HelmxShortcutDetail } from '../shell/shortcuts-model.js'
+import { openActivityConversation } from '../shell/task-locations.js'
 import { higherActivityTone } from '../shell/activity-model.js'
 import { useActivityItems } from '../shell/use-activity-items.js'
 import { useWorkspaceTabClose, useWorkspaceTabHistory } from '../shell/use-group-tab-items.js'
@@ -364,6 +365,10 @@ export function useOmniboxCatalog({
       return
     }
     const nav = resolveIntentNavigation(intent, activePanel, forceSplit)
+    if (item.activity?.sourceKind === 'conversation' && item.conv && externalStore && intent === item.intent) {
+      navigateAfterClose(() => openActivityConversation(externalStore, item, nav?.split ?? false))
+      return
+    }
     if (nav !== null) {
       skipCloseAutoFocusRef.current = true
       const opts = nav.split || nav.highlightEntryId !== undefined

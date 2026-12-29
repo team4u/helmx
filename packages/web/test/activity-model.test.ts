@@ -319,6 +319,24 @@ describe('activity-model pure aggregation', () => {
     assert.equal(collectGlobalActivityDocRefs([TERMINAL_SCREEN, WORKFLOW_SCREEN, PORT_FORWARD_SCREEN], plugins).some((r) => r.pluginId === 'builtin:port-forward'), false)
   })
 
+  test('quiet foreground work keeps the size of its active subtree visible', () => {
+    const summary = buildSummary({ conversations: [
+      makeConversation(1, { status: 'working', quiet: true }),
+      ...[2, 3].map(id => makeConversation(id, { parentConversationId: 1, status: 'working' })),
+    ] })
+    assert.equal(summary.items[0]?.detail, '2 sub-conversations active')
+  })
+
+  test('a viewed failure keeps its row while the unviewed indicator reflects the quiet worker', () => {
+    const summary = buildSummary({ conversations: [
+      makeConversation(1, { status: 'error' }),
+      makeConversation(2, { parentConversationId: 1, status: 'working', quiet: true }),
+    ], viewedConversationIds: new Set([1]) })
+    assert.equal(summary.highestTone, 'failed')
+    assert.equal(summary.unviewedTone, 'working')
+    assert.match(summary.unviewedSummaryText, /running/i)
+  })
+
   test('member-level isViewed hides unread_done optimistically and drives unviewedTone without hiding running/needs_attention', () => {
     const summary = buildSummary({
       conversations: [makeConversation(1, { title: 'Working chat', status: 'working', updatedAt: 100 })],

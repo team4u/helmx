@@ -2,10 +2,41 @@ import './helpers/register-happy-dom.js'
 import { afterEach, expect, test } from 'vitest'
 import { createViewport } from './helpers/shell-viewport.js'
 import { makeConversation } from './helpers/fixtures.js'
-import { activateTaskTab, locateActivity } from '../src/shell/task-locations.js'
+import { buildActivityScopeOmniboxItem } from '../src/shell/activity-model.js'
+import { createWebTranslator } from '../src/i18n/catalog.js'
+import { activateTaskTab, locateActivity, openActivityConversation } from '../src/shell/task-locations.js'
 import { disposeTestStores, makeTestStore } from './helpers/store.js'
 
 afterEach(disposeTestStores)
+
+for (const split of [false, true]) test(`an activity anchor reveals the selected pane and preserves preview mode, split=${split}`, t => {
+  const viewport = createViewport()
+  t.onTestFinished(viewport.restore)
+  viewport.set(split ? 390 : 1480)
+  const conv = makeConversation(2, { status: 'done', unread: true, lastEntryId: 77 })
+  const store = makeTestStore({ conversations: [makeConversation(1), conv] })
+  const target = { kind: 'conversation', conversationId: 2 } as const
+  if (!split) {
+    store.actions.openTarget(target, { tabMode: 'pinned' })
+    store.actions.openRightWorkbench({ conversationId: 2 })
+    store.actions.setRightMaximized(true)
+    expect(store.getNavSlice().rightMaximized).toBe(true)
+  }
+  store.actions.openTarget('conversation:1', { tabMode: 'pinned' })
+  if (split) {
+    store.actions.openTarget(target, { split, tabMode: 'preview' })
+    store.actions.collapseRightStage()
+  }
+  const item = buildActivityScopeOmniboxItem({ id: 'conv:2', sourceKind: 'conversation', title: 'Result', icon: 'message-square',
+    statusLabel: 'Done', statusTone: 'done', sourceLabel: 'Agent', target, bucket: 'unread_done', tabKey: 'c/2',
+    openTabKey: split ? null : 'c/2', isViewed: false, previewConversation: conv,
+  }, { t: createWebTranslator('en'), workspaceTabs: store.getWorkspaceTabs() })
+  openActivityConversation(store, item, split ? undefined : false)
+  expect(store.getNavSlice().highlightedEntry).toEqual({ conversationId: 2, entryId: 77 })
+  expect(store.getNavSlice().rightMaximized).toBe(false)
+  expect(store.getFocusedPanel()).toBe(split ? 'split' : 'primary')
+  if (split) expect(store.getRightStage().previewKey).toBe('c:2')
+})
 
 test('a selected workbench tab reopens in place with its original file anchor', () => {
   const store = makeTestStore()

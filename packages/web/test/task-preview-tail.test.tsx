@@ -80,14 +80,17 @@ test('compact replies stay local and a failed refresh clears stale entries', asy
   const { coreRpc } = await import('../src/lib/api.js')
   const conversation = makeConversation(1, { lastEntryId: 5, status: 'done' })
   const detail = makeConversationDetail({ ...conversation, entries: [makeAssistantEntry('Compact reply', { id: 5 })] })
-  const call = vi.spyOn(coreRpc, 'call').mockResolvedValueOnce(detail).mockRejectedValueOnce(new Error('offline'))
+  const call = vi.spyOn(coreRpc, 'call').mockResolvedValueOnce(detail).mockResolvedValueOnce(detail).mockRejectedValueOnce(new Error('offline'))
   const store = makeTestStore({ conversations: [conversation] })
   try {
     await withStoreRoot(store, <Tail />, async ({ container }) => {
       assert.equal(container.textContent, '5')
       assert.equal(store.zustand.getState().live.conversationDetails[1], undefined)
-      await act(async () => store.updateLive((state) => ({ ...state, conversations: [{ ...conversation, lastEntryId: 6 }] })))
-      assert.equal(container.textContent, '')
+      for (const lastEntryId of [6, 7]) {
+        await act(async () => store.updateLive(state => ({ ...state, conversations: [{ ...conversation, lastEntryId }] })))
+        assert.equal(container.textContent, '')
+      }
+      assert.equal(call.mock.calls.length, 3)
     })
   } finally {
     call.mockRestore()

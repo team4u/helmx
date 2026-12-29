@@ -1,8 +1,8 @@
 import { createContext, useMemo } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
-import { useConversationSummary, useConversationWorkingSet, useHelmxSelector, usePlugins, useProfilesSlice } from '../lib/store-context.js'
-import { collectAttentionTrees, projectAttentionTree } from '../shell/attention-model.js'
-import { mergeActivityConversations, useActivityBackground, useReadingTargets, useViewedConversations } from '../shell/use-attention-indicator.js'
+import { conversationIndex } from '../lib/conversation-index.js'
+import { useConversationSummaryState, useHelmxSelector } from '../lib/store-context.js'
+import { useActivityTrees, useReadingTargets, useViewedConversations } from '../shell/use-attention-indicator.js'
 import { resolveNotificationRootId } from '../shell/quiet-notify-model.js'
 import { projectOf } from './conversation-groups.js'
 import { useConversationGrouping, useDirectoryMembers } from './use-conversation-grouping.js'
@@ -11,16 +11,13 @@ import { treeAttention } from './tree-attention.js'
 
 export function useConversationActivity(conversationId?: number, peers?: readonly ConversationSummary[]) {
   const { all: catalog, directoryIssue: catalogIssue } = useConversationGrouping('status')
-  const live = useConversationWorkingSet()
-  const plugins = usePlugins()
-  const { profiles } = useProfilesSlice()
-  const { background, pendingBadgeDocs } = useActivityBackground()
-  const conversations = useMemo(() => peers ? mergeActivityConversations(live, peers) : live, [live, peers])
-  const raw = useMemo(() => collectAttentionTrees({ conversations, plugins, profiles, background }), [conversations, plugins, profiles, background])
-  const conversation = useConversationSummary(conversationId)
-  const rootId = useHelmxSelector(s => conversationId === undefined ? undefined : resolveNotificationRootId(s.summaryById, conversationId))
-  const asks = useHelmxSelector(s => s.pendingAsksByConv)
-  const membership = useDirectoryMembers(catalog, [...raw.map(tree => tree.root.id), ...(rootId === undefined ? [] : [rootId])])
+  // A pane opened from a query can have a detail but no working-set summary.
+  const conversation = useConversationSummaryState(conversationId)?.summary
+  const retained = useMemo(() => conversation && !peers?.some(peer => peer.id === conversation.id)
+    ? [...(peers ?? []), conversation] : peers, [peers, conversation])
+  const { trees, conversations, asks, background, pendingBadgeDocs } = useActivityTrees(retained)
+  const rootId = conversationId === undefined ? undefined : resolveNotificationRootId(conversationIndex(conversations), conversationId)
+  const membership = useDirectoryMembers(catalog, [...trees.map(tree => tree.root.id), ...(rootId === undefined ? [] : [rootId])])
   const directories = membership.directories
   const directoryIssue = useMemo(() => catalogIssue ?? (membership.error ? { status: 'error' as const, retry: membership.retry }
     : membership.pending ? { status: 'loading' as const } : undefined), [catalogIssue, membership.error, membership.pending, membership.retry])
@@ -28,9 +25,8 @@ export function useConversationActivity(conversationId?: number, peers?: readonl
   const project = useMemo(() => rootId === undefined ? undefined : projectOf(directories, rootId), [directories, rootId])
   const scope = useMemo(() => conversationId === undefined || rootId === undefined ? undefined : { id: conversationId, rootId, project, conversation },
     [conversationId, rootId, project, conversation])
-  const trees = useMemo(() => asks.size ? raw.map(tree => projectAttentionTree(tree, asks)) : raw, [raw, asks])
   const byRoot = useMemo(() => new Map(trees.map(tree => [tree.root.id, tree])), [trees])
-  const global = useHelmxSelector(s => conversationId === undefined || canUseAssistant(s, conversationId))
+  const global = useHelmxSelector(s => conversationId === undefined || canUseAssistant(s, conversationId, conversation))
   const pending = useMemo(() => {
     const cache = new WeakMap<object, ReturnType<typeof treeAttention>>()
     return (tree: typeof trees[number], members = tree.members) => {

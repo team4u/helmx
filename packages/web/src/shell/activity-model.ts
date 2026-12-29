@@ -15,7 +15,7 @@ import type { PluginActivityLike } from '../lib/live-state.js'
 import { isSameResolvedTarget, type QualifiedUiSpec, type ResolvedTarget } from '../lib/types.js'
 import { dedupeStrings } from '../omnibox/item-helpers.js'
 import type { OmniboxItem } from '../omnibox/types.js'
-import { collectAttentionTrees, composeHonestTreeSummary, composeSignalCounts, resolveViewedAttentionBucket, unviewedTreeTone, type AttentionTreeAggregate } from './attention-model.js'
+import { collectAttentionTrees, firstPendingRequest, composeHonestTreeSummary, composeSignalCounts, resolveViewedAttentionBucket, unviewedTreeTone, type AttentionTreeAggregate } from './attention-model.js'
 import { ACTIVITY_PRIORITY, collectEnabledPluginIds, conversationTone, type ConversationBackgroundIndex } from './conversation-status-model.js'
 import { collectExcludedScreenItemIds, collectScreenActivityDocs, resolveScreenActivityItems, screenMarkReadAction, type ResolvedScreenActivityItem, type ScreenActivityDocRef } from './screen-status-model.js'
 import { targetToWorkspaceTabKey, type ConversationTabStatus, type WorkspaceTabsControllerState } from './workspace-tabs-model.js'
@@ -45,8 +45,8 @@ export interface GlobalActivityItem {
   readonly conversationId?: number
   readonly previewConversationId?: number
   readonly previewConversation?: ConversationSummary
-  readonly erroredConversationIds?: ReadonlyArray<number>
-  readonly unreadConversationId?: number
+  readonly errors?: readonly ConversationSummary[]
+  readonly askId?: string
   readonly pluginId?: string
   readonly screenId?: string
   readonly pluginItemId?: string
@@ -160,6 +160,14 @@ export function buildGlobalActivitySummary(
   const existingConvIds = conversationIndex(conversations)
   // Preserve the shared tree index's creation order within each bucket.
   const byBucket: Record<GlobalActivityBucket, GlobalActivityItem[]> = { needs_attention: [], unread_done: [], running: [] }
+  const unviewed = { needs_attention: 0, unread_done: 0, running: 0 }
+  let unviewedTone: StatusLightTone | null = null
+  const countSignal = (tone: StatusLightTone | null) => {
+    const bucket = resolveActivityBucket(tone)
+    if (!bucket) return
+    unviewed[bucket]++
+    unviewedTone = higherActivityTone(unviewedTone, tone ?? undefined)
+  }
 
   for (const agg of attentionTrees) {
     const bucket = resolveViewedAttentionBucket(agg, viewedConvs)
@@ -167,13 +175,15 @@ export function buildGlobalActivitySummary(
     const { root, members } = agg
     if (root.ownedBy === 'helmx' && bucket !== 'needs_attention') continue
     const statusTone = conversationTone(bucket, agg.hasError)!
-    const isViewed = unviewedTreeTone(agg, background, viewedConvs) === null
+    const signal = unviewedTreeTone(agg, background, viewedConvs)
+    countSignal(signal)
+    const isViewed = signal === null
     const maxUpdatedAt = members.reduce((latest, member) => member.updatedAt > latest ? member.updatedAt : latest, root.updatedAt)
     const detail = composeHonestTreeSummary({ ...agg, t })
     const target: ResolvedTarget = { kind: 'conversation', conversationId: agg.targetConversationId }
     const tabKey = targetToWorkspaceTabKey(target, enabledScreens)
-    const erroredIds = agg.hasError ? members.filter((m) => m.status === 'error').map((m) => m.id) : []
-    const previewConversation = agg.hasError && !agg.hasWaiting ? agg.representative : existingConvIds.get(agg.targetConversationId) ?? root
+    const errors = agg.hasError ? members.filter(m => m.status === 'error') : []
+    const previewConversation = existingConvIds.get(agg.targetConversationId) ?? root
     byBucket[bucket].push({
       id: `conv:${root.id}`,
       sourceKind: 'conversation',
@@ -194,8 +204,8 @@ export function buildGlobalActivitySummary(
       conversationId: agg.targetConversationId,
       previewConversationId: previewConversation.id,
       previewConversation,
-      ...(erroredIds.length > 0 ? { erroredConversationIds: erroredIds } : {}),
-      ...(bucket === 'unread_done' ? { unreadConversationId: root.id } : {}),
+      ...(errors.length > 0 ? { errors } : {}),
+      ...(agg.pendingAsks && { askId: firstPendingRequest(agg.pendingAsks)?.id }),
     })
   }
 
@@ -213,6 +223,7 @@ export function buildGlobalActivitySummary(
     }
     const isViewed = pi.source.itemParam ? viewedInfo.excludedItemIds.has(pi.itemId) : viewedInfo.wholeScreenViewed
     if (bucket === 'unread_done' && isViewed) continue
+    if (!isViewed) countSignal(pi.statusTone)
     const screenEntry = screenByCoord.get(coord)
     const tabKey = targetToWorkspaceTabKey(pi.target, enabledScreens)
     const markRead = screenMarkReadAction(pi.source.markRead, pi.statusTone)
@@ -241,16 +252,8 @@ export function buildGlobalActivitySummary(
   for (const item of pluginItems) byBucket[item.bucket].push(item)
   const groups: GlobalActivityGroup[] = BUCKET_ORDER.filter((b) => byBucket[b].length > 0).map((b) => ({ bucket: b, label: t(BUCKET_META[b].labelKey), items: byBucket[b] }))
   const items = groups.flatMap(group => group.items)
-  const unviewed = { needs_attention: 0, unread_done: 0, running: 0 }
   let highestTone: StatusLightTone | null = null
-  let unviewedTone: StatusLightTone | null = null
-  for (const item of items) {
-    highestTone = higherActivityTone(highestTone, item.statusTone)
-    if (!item.isViewed) {
-      unviewed[item.bucket]++
-      unviewedTone = higherActivityTone(unviewedTone, item.statusTone)
-    }
-  }
+  for (const item of items) highestTone = higherActivityTone(highestTone, item.statusTone)
   const counts: GlobalActivityCounts = { total: items.length, needsAttention: byBucket.needs_attention.length, unreadDone: byBucket.unread_done.length, running: byBucket.running.length }
   return {
     items,
@@ -374,7 +377,7 @@ export function buildActivityScopeOmniboxItem(
       openTabKey: item.openTabKey,
       ...(item.rootConversationId !== undefined ? { rootConversationId: item.rootConversationId, rootTitle: item.title } : {}),
       ...(item.conversationId !== undefined ? { targetConversationId: item.conversationId } : {}),
-      ...pickDefinedFields(item, 'previewConversationId', 'erroredConversationIds', 'unreadConversationId', 'pluginId', 'pluginItemId', 'markRead'),
+      ...pickDefinedFields(item, 'previewConversationId', 'errors', 'askId', 'pluginId', 'pluginItemId', 'markRead'),
     },
     intent: nav.kind === 'activate-tab' ? { type: 'activate-tab', tabKey: nav.tabKey, splitTarget: item.target } : { type: 'navigate', target: item.target },
   }

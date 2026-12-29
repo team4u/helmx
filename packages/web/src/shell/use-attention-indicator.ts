@@ -13,7 +13,6 @@ import {
   useGroupedUi,
   useLocationTargets,
   usePluginDocsSubset,
-  useProfilesSlice,
   useRightMaximized,
   useRightStage,
   useStoreActions,
@@ -48,24 +47,40 @@ export interface GlobalAttentionValue {
   background: ConversationBackgroundIndex
 }
 
-export function selectAttentionTrees(state: HelmxZustandState): ReturnType<typeof collectAttentionTrees> {
-  const { conversations, plugins } = state.live
-  const { profiles } = state.profilesSlice
-  const background = state.conversationBackground.snapshot.byConversation
-  return collectAttentionTrees({ conversations, plugins, profiles, background })
+type Trees = ReturnType<typeof collectAttentionTrees>
+const projections = new WeakMap<Trees, { asks: HelmxZustandState['pendingAsksByConv']; trees: Trees }>()
+
+export function selectAttentionTrees(state: HelmxZustandState, sources?: { conversations: readonly ConversationSummary[]; background: ConversationBackgroundIndex }): Trees {
+  const conversations = sources?.conversations ?? state.live.conversations
+  const background = sources?.background ?? state.conversationBackground.snapshot.byConversation
+  const raw = collectAttentionTrees({ conversations, plugins: state.live.plugins, profiles: state.profilesSlice.profiles, background })
+  const asks = state.pendingAsksByConv
+  if (!asks.size) return raw
+  const cached = projections.get(raw)
+  if (cached?.asks === asks) return cached.trees
+  const trees = raw.map(tree => projectAttentionTree(tree, asks))
+  projections.set(raw, { asks, trees })
+  return trees
 }
 
 const NO_CONVERSATION_IDS: ReadonlySet<number> = new Set()
 
+// Readers subscribe independently. Reuse the merged index without retaining cold rows after the last reader closes.
+const mergedCatalogs = new WeakMap<readonly ConversationSummary[], WeakRef<readonly ConversationSummary[]>>()
 export function mergeActivityConversations(live: readonly ConversationSummary[], retained: readonly ConversationSummary[]) {
   if (!retained.length) return live
   const byId = conversationIndex(live)
   const extra = retained.filter(c => !byId.has(c.id))
-  return extra.length ? [...live, ...extra].sort(compareSummaries) : live
+  if (!extra.length) return live
+  const cached = mergedCatalogs.get(live)?.deref()
+  if (cached?.length === live.length + extra.length && extra.every(c => conversationIndex(cached).get(c.id) === c)) return cached
+  const merged = [...live, ...extra].sort(compareSummaries)
+  mergedCatalogs.set(live, new WeakRef(merged))
+  return merged
 }
 
 /** Unscoped live summaries plus retained activity references, with badge state for the same set. */
-export function useActivityConversations(referencedIds?: ReadonlySet<number>, enabled = true) {
+export function useActivityConversations(referencedIds?: ReadonlySet<number>, enabled = true, peers?: readonly ConversationSummary[]) {
   const live = useConversationWorkingSet()
   const liveById = conversationIndex(live)
   const asks = useHelmxSelector(s => s.pendingAsksByConv)
@@ -103,10 +118,13 @@ export function useActivityConversations(referencedIds?: ReadonlySet<number>, en
     return ids
   }, [enabled, liveById, missingParents, referencedIds, asks, badgeIds, liveBackground])
   const { summaries, missing } = useRetainedConversationSummaries(ids, 'parents')
-  const conversations = useMemo(() => mergeActivityConversations(live, summaries), [live, summaries])
+  const conversations = useMemo(() => {
+    const merged = mergeActivityConversations(live, summaries)
+    return peers ? mergeActivityConversations(merged, peers) : merged
+  }, [live, summaries, peers])
   return useMemo(() => {
-    if (conversations === live) return { conversations, background: liveBackground, pendingBadgeDocs: livePending, missing }
-    const cold = summaries.filter(c => !liveById.has(c.id))
+    if (conversations === live) return { conversations, background: liveBackground, pendingBadgeDocs: livePending, missing, asks }
+    const cold = conversations.filter(c => !liveById.has(c.id))
     const activity = summarizeConversationBackgroundActivity({ panels: workbenchPanels, conversations: cold, pluginDocs: docs, locale, t })
     const pendingBadgeDocs = new Set(livePending)
     for (const { pluginId, doc } of collectBackgroundBadgeDocs(workbenchPanels, cold)) {
@@ -114,42 +132,20 @@ export function useActivityConversations(referencedIds?: ReadonlySet<number>, en
       if (!Object.hasOwn(docs, key)) pendingBadgeDocs.add(key)
     }
     return {
-      conversations,
+      conversations, asks,
       background: activity.size ? publishBackgroundIndex(new Map([...liveBackground, ...activity])) : liveBackground,
       pendingBadgeDocs: pendingBadgeDocs.size === livePending.size ? livePending : pendingBadgeDocs,
       missing,
     }
-  }, [conversations, live, liveById, liveBackground, livePending, summaries, missing, workbenchPanels, docs, locale, t])
+  }, [conversations, live, liveById, liveBackground, livePending, missing, workbenchPanels, docs, locale, t, asks])
 }
 
-export function useActivityTrees() {
-  const plugins = usePlugins()
-  const { profiles } = useProfilesSlice()
-  const asks = useHelmxSelector(s => s.pendingAsksByConv)
-  const activity = useActivityConversations()
-  const { conversations, background } = activity
-  const trees = useMemo(() => {
-    const rawTrees = collectAttentionTrees({ conversations, profiles, plugins, background })
-    if (!asks.size) return rawTrees
-    return rawTrees.map(raw => {
-      const tree = projectAttentionTree(raw, asks)
-      // An ask upsert can precede the summary. The signal still belongs to the focused child.
-      if (!raw.hasWaiting && tree.hasWaiting) {
-        const members = tree.members.map(member => member.id === tree.targetConversationId
-          ? { ...member, pendingAskCount: asks.get(member.id)!.length } : member)
-        return { ...tree, members }
-      }
-      return tree
-    })
-  }, [conversations, profiles, plugins, background, asks])
+export function useActivityTrees(peers?: readonly ConversationSummary[], enabled = true) {
+  const activity = useActivityConversations(undefined, enabled, peers)
+  const trees = useHelmxSelector(s => selectAttentionTrees(s, activity))
   return { ...activity, trees }
 }
 
-export function useAttentionTrees() {
-  return useActivityTrees().trees
-}
-
-type Trees = ReturnType<typeof collectAttentionTrees>
 const globalByTrees = new WeakMap<Trees, { active: Trees; last?: GlobalAttentionValue }>()
 
 // The rail, sidebar and mobile controls observe the same store. Navigation only
