@@ -8,7 +8,7 @@ import { asDeletedConversationId, getConversationOrUndefined } from '../shared-h
 import { deferredTask, watchTask } from '../task-lifetime.js'
 import { cid } from './contracts.js'
 import { entries, keyOf } from './dispatch-ledger.js'
-import { caller, topLevel } from './member.js'
+import { caller, memberId, topLevel } from './member.js'
 
 export const WORK_EFFECT_CAPABILITY_ID = 'helmx.work-effect'
 type Receipt = { askId: string; receiptId: string }
@@ -39,7 +39,10 @@ const busy = () => new HelmxError('work_effect_pending', 'Resolve the original a
 function member(id: number | undefined, context: PluginActionContext) {
   // A scoped token's grant for this action says nothing about the provider's action.
   if (context.callerPrincipal) throw new HelmxError('forbidden', 'Scoped callers cannot delegate work effects', 403)
-  return { ...context, conversationId: caller(id, context) }
+  const participant = memberId(id, context)
+  // Approvals and provider guards must follow the actual caller, even for another worker's ledger.
+  const actor = caller(context.conversationId ?? participant, context)
+  return { participant, context: { ...context, conversationId: actor } }
 }
 
 function provider(ctx: HelmxPluginContext, { pluginId, actionId }: Pick<Effect, 'pluginId' | 'actionId'>,
@@ -102,7 +105,7 @@ export function registerWorkEffects(ctx: HelmxPluginContext, deps: {
   check(workId: string, revision: number, conversationId: number): void
   changed(workId: string): void
   delegatedWorker(workId: string): number | undefined
-  canInspect(workId: string, context: PluginActionContext & { conversationId: number }): boolean
+  canInspect(workId: string, participant: number): boolean
 }) {
   const { host } = ctx
   const records = ctx.sessionDoc<RecordRow[]>('work-effects', [])
@@ -119,11 +122,12 @@ export function registerWorkEffects(ctx: HelmxPluginContext, deps: {
     await pending.done
   }
   const uncertain = (workId: string) => unresolved.has(workId)
-  function rows(context: PluginActionContext & { conversationId: number }, workId: string, submit = false) {
+  function rows(participant: number, workId: string, submit = false) {
+    topLevel(ctx, participant)
     const worker = deps.delegatedWorker(workId)
-    if (worker === undefined) return records.get(context.conversationId).filter(r => r.workId === workId)
-    if (worker !== context.conversationId && (submit || !deps.canInspect(workId, context))) {
-      throw new HelmxError('conversation_scope_violation', 'Only the worker or its responsible reviewer may inspect these receipts', 403)
+    if (worker === undefined) return records.get(participant).filter(r => r.workId === workId)
+    if (worker !== participant && (submit || !deps.canInspect(workId, participant))) {
+      throw new HelmxError('conversation_scope_violation', 'Select the worker or an eligible reviewer to inspect these receipts', 403)
     }
     return Array.from(entries(delegated, `${workId}:`), entry => entry.value)
   }
@@ -194,10 +198,9 @@ export function registerWorkEffects(ctx: HelmxPluginContext, deps: {
 
   ctx.action<Infer<typeof request>, Effect>({
     id: 'work_effect', exposeToPrompt: false, inputSchema: request, outputSchema: view,
-    description: 'Request original AskDoc approval and execute one opted-in public plugin action for this work revision. Include the exact target in input. Reuse requestId on replay. For uncertain results use work_effect_check only.',
+    description: 'Select the worker with conversationId. Request AskDoc approval in the calling conversation and execute one opted-in public plugin action for this work revision. Include the exact target in input. Reuse requestId on replay. For uncertain results use work_effect_check only.',
     async handler(raw, callerContext) {
-      const context = member(raw.conversationId, callerContext)
-      const {conversationId:id} = context
+      const { participant: id, context } = member(raw.conversationId, callerContext)
       const controller = new AbortController()
       const signal = context.signal ? AbortSignal.any([context.signal,controller.signal]) : controller.signal
       const { workId, expectedRevision: revision, requestId, pluginId, actionId } = raw
@@ -205,7 +208,7 @@ export function registerWorkEffects(ctx: HelmxPluginContext, deps: {
       const input = assertJsonSafe(raw.input, { requirePlainObject: true, redact: safe, maxNodes: 2048, maxDepth: 16, maxStringUnits: 16000 })
       const json = JSON.stringify(input, (_, v) => isPlainObject(v) ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v)
       const fingerprint = keyOf(id, workId, revision, pluginId, actionId, json)
-      const history = rows(context, workId, true)
+      const history = rows(id, workId, true)
       const previous = history.find(r => r.requestId === requestId)
       if (previous) {
         if (previous.fingerprint !== fingerprint) throw new HelmxError('request_id_conflict', 'Changed effects require a new request and approval', 409)
@@ -215,11 +218,16 @@ export function registerWorkEffects(ctx: HelmxPluginContext, deps: {
       const check = () => {
         signal?.throwIfAborted()
         if (host.isClosing) throw new HelmxError('work_effect_unavailable', 'Host is closing', 409)
+        if (id !== context.conversationId) topLevel(ctx, id)
         deps.check(workId, revision, id)
         const impl = provider(ctx, { pluginId, actionId }, context, input)
         const target = impl.target(structuredClone(input), { ...context })
         if (typeof target !== 'string' || !target.trim() || target.length > 512) throw new HelmxError('validation_error', 'Missing or invalid effect target', 400)
-        return { impl, target: safe(target), description: safe(JSON.stringify({ target, input, workId, revision, requestId, pluginId, actionId }, null, 2)) }
+        const description = safe(JSON.stringify({
+          target, input, workId, revision, requestId, pluginId, actionId,
+          ...(id !== context.conversationId && { workerConversationId: id }),
+        }, null, 2))
+        return { impl, target: safe(target), description }
       }
       const original = check()
       const sent = history.find(r => r.fingerprint === fingerprint && r.target === original.target && r.status === 'confirmed')
@@ -261,16 +269,15 @@ export function registerWorkEffects(ctx: HelmxPluginContext, deps: {
   })
   ctx.action<Infer<typeof query>, { items: Effect[] }>({
     id: 'work_effects', exposeToPrompt: false, inputSchema: query, outputSchema: s.object({ items: s.array(view) }), idempotent: true, readOnly: true,
-    description: 'List work effect requests, approval IDs and receipts. After worker deletion the owner can verify delegated effects. Never submits or contacts a provider.',
-    handler({ workId, conversationId }, context) { return { items: rows(member(conversationId, context), workId).map(project) } },
+    description: 'List work effect requests, approval IDs and receipts. Select the worker with conversationId, or an eligible reviewer after worker deletion. Never submits or contacts a provider.',
+    handler({ workId, conversationId }, context) { return { items: rows(member(conversationId, context).participant, workId).map(project) } },
   })
   ctx.action<Infer<typeof lookup>, Effect>({
     id: 'work_effect_check', exposeToPrompt: false, inputSchema: lookup, outputSchema: view,
     description: 'Check a previously submitted work effect by original approval ID. Only a matching provider receipt settles uncertainty. Never sends again.',
     async handler({ workId, conversationId, askId }, callerContext) {
-      const context = member(conversationId, callerContext)
-      const id = context.conversationId
-      const row = rows(context, workId).find(r => r.askId === askId)
+      const { participant: id, context } = member(conversationId, callerContext)
+      const row = rows(id, workId).find(r => r.askId === askId)
       if (!row) throw new HelmxError('not_found', 'Unknown work effect', 404)
       if (row.status !== 'uncertain') return project(row)
       if (active.has(workId)) throw busy()

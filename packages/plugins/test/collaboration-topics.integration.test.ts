@@ -113,7 +113,7 @@ test('only placed references link peers, preserve verified call anchors, and exp
   await send((await offer()).reference)
   assert.deepEqual(await topics(target), [topic])
   assert.deepEqual(await plugins.invokeAction(work, 'dispatches', {}), { total: 0, dispatches: [] })
-  await assertRejectsCode(() => bring({}, source), 'validation_error')
+  assert.deepEqual(await plugins.invokeAction(work, 'topics', { conversationId: target }, { conversationId: source }), { topics: [topic] })
   await assertRejectsCode(() => bring({ conversationId: source, sourceConversationId: target }, source), 'discussion_not_found')
   await assertRejectsCode(() => bring({ conversationId: source }, source), 'discussion_not_found')
   const fork = await conversations.forkConversation(target)
@@ -123,7 +123,7 @@ test('only placed references link peers, preserve verified call anchors, and exp
   await assertRejectsCode(() => bring({ text: ' ' }), 'validation_error')
   await assertRejectsCode(() => bring({ remember: true }), 'project_memory_unavailable')
   const old = conversations.getConversation(source)
-  const saved = await bring({ entryId })
+  const saved = await bring({ entryId }, source)
   assert.deepEqual(saved.conclusion, { text: input.text, entryId, remembered: false, createdAt: saved.conclusion!.createdAt })
   assert.deepEqual(await topics(), [saved])
   assert.deepEqual(conversations.getConversation(source), old)
@@ -136,7 +136,7 @@ test('only placed references link peers, preserve verified call anchors, and exp
   assert.ok(!prompt.includes(input.text))
 })
 
-test('only a bound endpoint can revise a conclusion, keeping the answer in the discussion', async t => {
+test('explicit discussion endpoints support remote edits while preserving scoped callers and answer ownership', async t => {
   const { plugins, conversations, faux, source, target, offer, send, input, bring, topics } = await fixture(t)
   const entryId = await send((await offer()).reference)
   const { id: outsider } = await conversations.createConversation({})
@@ -145,16 +145,17 @@ test('only a bound endpoint can revise a conclusion, keeping the answer in the d
   await conversations.waitForIdle(source)
   const sourceAnswer = (await conversations.getConversationDetail(source)).entries.find(e => e.kind === 'pi.assistant')!
   const question = (await conversations.getConversationDetail(target)).entries.find(e => e.kind === 'helmx.input')!
-  await assertRejectsCode(() => plugins.invokeAction(work, 'bring_back', input), 'validation_error')
-  await assertRejectsCode(() => bring({}, source), 'validation_error')
-  const first = await bring({ entryId })
+  const scoped = (conversationId: number, patch = {}) => plugins.invokeAction(work, 'bring_back', { ...input, ...patch }, { conversationId },
+    { surface: 'http', authKind: 'process', callerPrincipal: 'acp' })
+  await assertRejectsCode(() => scoped(source), 'validation_error')
+  const first = await bring({ entryId }, outsider)
   const edit = { text: 'Add Windows builds.', entryId, expectedCreatedAt: first.conclusion!.createdAt, requestId: 'source-edit' }
-  await assertRejectsCode(() => bring(edit, outsider), 'validation_error')
-  await assertRejectsCode(() => plugins.invokeAction(work, 'bring_back', { ...input, ...edit }), 'validation_error')
+  await assertRejectsCode(() => scoped(outsider, edit), 'validation_error')
   await assertRejectsCode(() => bring({ ...edit, entryId: sourceAnswer.id }, source), 'not_found')
   await assertRejectsCode(() => bring({ ...edit, entryId: question.id }, source), 'discussion_anchor_invalid')
   await assertRejectsCode(() => bring({ ...edit, scope: { pluginId: projects, id: 'other' } }, source), 'discussion_scope_changed')
-  const revised = await bring(edit, source)
+  const revised = await bring(edit, outsider)
+  assert.deepEqual(await plugins.invokeAction(work, 'bring_back', { ...input, ...edit }), revised)
   assert.deepEqual([revised.targetConversationId, revised.sourceConversationId, revised.conclusion?.entryId], [target, source, entryId])
   assert.equal(revised.conclusion?.text, edit.text)
   assert.deepEqual(await bring(edit, source), revised)

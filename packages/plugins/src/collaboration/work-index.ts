@@ -6,7 +6,7 @@ import { getConversationOrUndefined } from '../shared-helpers.js'
 import { scopeProvider } from './contracts.js'
 import { active, involvesScope, keyOf, latestReport, submissionKey, unfinished, type createLedger, type Dispatch } from './dispatch-ledger.js'
 import { assignedScope } from './dispatch-scope.js'
-import { caller, topLevel } from './member.js'
+import { memberId, topLevel } from './member.js'
 import { describeWait } from './work-wait.js'
 import { workPage, workQuery, type WorkPhase, type WorkQuery, type WorkView } from './work-contracts.js'
 
@@ -169,7 +169,7 @@ export function createWorkIndex(
       (options.uncertain(workId) ? '外部操作结果待核实，禁止自动重试' : undefined) ??
       (interrupted ? '执行会话已删除，工作中断' : undefined) ??
       (unavailable ? '工作范围不可用' : undefined) ??
-      (unfinished(task) && !ownerConversationId ? '等待人工接管' : undefined) ??
+      (unfinished(task) && !ownerConversationId ? '等待接管' : undefined) ??
       task.error ??
       (ask ? '等待答复' : waiting ? describeWait(waiting.wait) : undefined) ??
       (report?.kind === 'result' || phase === 'blocked' ? report?.summary : undefined) ??
@@ -261,7 +261,7 @@ export function createWorkIndex(
     idempotent: true,
     readOnly: true,
     handler(input: WorkQuery, context) {
-      const id = caller(input.conversationId, context)
+      const id = memberId(input.conversationId, context)
       topLevel(ctx, id)
       return query(id, input)
     },

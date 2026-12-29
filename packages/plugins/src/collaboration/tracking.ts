@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { CONVERSATION_TRACKING_LOOKUP_LIMIT, s, sameJsonValue, type ConversationTrackingDoc, type HelmxPluginContext, type Infer } from '@helmx/protocol'
-import { asDeletedConversationId, getConversationOrUndefined, ignoreConversationNotFound, resolveTargetConversationId } from '../shared-helpers.js'
+import { asDeletedConversationId, getConversationOrUndefined, ignoreConversationNotFound } from '../shared-helpers.js'
 import { cid, trackingSchema, type Tracking } from './contracts.js'
-import { topLevel } from './member.js'
+import { memberId, topLevel } from './member.js'
 
 export const TRACKING_DOC = 'tracking-index'
 const SESSION_DOC = 'tracking'
@@ -71,8 +71,8 @@ export function registerTracking(ctx: HelmxPluginContext, changed: () => void) {
   ctx.action({
     id: 'track', visibility: 'public', exposeToPrompt: false, inputSchema: record, outputSchema: record,
     description: 'Mark a top-level conversation open or resolved, or clear its follow-up with null. Does not change execution status.',
-    handler: async (input: Infer<typeof record>) => {
-      await set(input.conversationId, input.tracking)
+    handler: async (input: Infer<typeof record>, context) => {
+      await set(memberId(input.conversationId, context), input.tracking)
       return input
     },
   })
@@ -80,7 +80,7 @@ export function registerTracking(ctx: HelmxPluginContext, changed: () => void) {
     ...query, id: 'tracking', inputSchema: lookup, outputSchema: record,
     description: 'Read the follow-up for a top-level conversation or --current. Null means no follow-up.',
     handler: (input: Infer<typeof lookup>, context) => {
-      const conversationId = input.conversationId ?? resolveTargetConversationId(undefined, context)
+      const conversationId = memberId(input.conversationId, context)
       topLevel(ctx, conversationId)
       return { conversationId, tracking: doc.get(conversationId) }
     },

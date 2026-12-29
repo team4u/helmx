@@ -34,10 +34,10 @@ export function registerCoordination(
       const task = ledger.records.get(id)
       if (task && (!task.local || task.takeover)) return task.targetConversationId
     },
-    canInspect(id, context) {
+    canInspect(id, participant) {
       const task = index.resolve(id)
       if (exists(task.targetConversationId)) return false
-      return index.ownerOf(task) === context.conversationId || (context.authKind === 'user' && !!ownerBinding(context.conversationId))
+      return !!ownerBinding(participant)
     },
     check(id, revision, actor) { index.check(index.resolve(id), revision, actor) },
     changed(id) { lifecycle.afterEffect(id) },

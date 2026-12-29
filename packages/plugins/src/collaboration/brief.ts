@@ -6,7 +6,7 @@ import { readEntry } from './anchors.js'
 import { cid, hiddenMembership, scopeProvider, scopeSchema } from './contracts.js'
 import { keyOf } from './dispatch-ledger.js'
 import { assertOnline } from './dispatch-target.js'
-import { caller, topLevel } from './member.js'
+import { memberId, topLevel } from './member.js'
 
 const inputSchema = s.object({
   conversationId: s.optional(cid), scope: scopeSchema, assistantConversationId: cid,
@@ -26,7 +26,7 @@ export function registerBrief(ctx: HelmxPluginContext) {
     description: 'Relay a requested project alert to the independent assistant conversation referenced by the user or configured as replyToConversationId on the trigger. Never infer a destination from recent activity. Cite the original input entry. Never relay a peer message, use for routine progress or duplicate an assigned work report. A receipt confirms admission only.',
     async handler(input, context) {
       const { scope, assistantConversationId: target, sourceEntryId } = input
-      const source = caller(input.conversationId, context)
+      const source = memberId(input.conversationId, context)
       const provider = scopeProvider(ctx, scope.pluginId)?.impl
       if (!provider) throw changed()
       function check() {
@@ -39,9 +39,9 @@ export function registerBrief(ctx: HelmxPluginContext) {
       check()
       const event = await readEntry(ctx, source, sourceEntryId)
       const data = event.data
-      if (event.kind !== 'helmx.input' || !isJsonObject(data) || !['human', 'trigger'].includes(String(data.origin)) ||
-        (context.authKind !== 'user' && !context.turnInputs?.some(i => i.origin === data.origin && i.id === data.id))) {
-        throw new HelmxError('brief_source_invalid', 'Cite the current human or trigger input. Use report for delegated work.', 409)
+      if (event.kind !== 'helmx.input' || !isJsonObject(data) || (data.origin !== 'human' && data.origin !== 'trigger') ||
+        (context.callerPrincipal && !context.turnInputs?.some(i => i.origin === data.origin && i.id === data.id))) {
+        throw new HelmxError('brief_source_invalid', 'Cite the original human or trigger input. Use report for delegated work.', 409)
       }
       // Verify the address on the original input before reserving its one delivery slot.
       if (data.origin === 'trigger') {
