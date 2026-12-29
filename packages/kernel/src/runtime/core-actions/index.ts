@@ -13,9 +13,11 @@ import {
   HelmxError,
   MODEL_CORE_OPERATIONS,
   NODE_CORE_OPERATIONS,
+  OMNIBOX_CORE_OPERATIONS,
   PLUGIN_CORE_OPERATIONS,
   PREFERENCE_CORE_OPERATIONS,
   PROFILE_CORE_OPERATIONS,
+  PROVIDER_CORE_OPERATIONS,
   SKILL_CORE_OPERATIONS,
   TEMPLATE_CORE_OPERATIONS,
   filterModelCatalog,
@@ -27,15 +29,16 @@ import {
   type PluginActionContext,
   type PluginManagementPort,
 } from '@helmx/protocol'
-import type { ProfileCatalogPort, ProfileMutationHooks, TemplateStorePort } from '../../platform-ports.js'
+import type { ProfileCatalogPort, ProfileMutationHooks, ProviderCatalogPort, TemplateStorePort } from '../../platform-ports.js'
 import type { PluginHost } from '../../plugins/plugin-host.js'
 import { stripUndefinedProperties } from '../../shared/json.js'
 import { normalizeProfileBody, parseDocNameParam } from '../../shared/request-validation.js'
 import type { AskService } from '../asks.js'
 import type { ConversationService } from '../conversation-service.js'
-import { assertNotSelfConversationId, readSanitizedPluginConfig, resolvePluginDoctorTarget } from '../guards/index.js'
+import { assertNotSelfConversationId, normalizeConversationSearchInput, readSanitizedPluginConfig, resolvePluginDoctorTarget } from '../guards/index.js'
 import { getModelDefaults, normalizeModelRefreshInput, updateModelDefaults } from '../model-config-helpers.js'
 import type { ModelRegistry } from '../model-registry.js'
+import { runOmniboxSearch, runOmniboxSuggest, type OmniboxSearchDeps } from '../omnibox-search.js'
 import type { CoreActionsRuntimeHost } from '../runtime-types.js'
 import type { UiPreferencesStore } from '../ui-preferences-store.js'
 import { createConversationCommands, type ConversationCommandsDeps } from './conversation.js'
@@ -128,7 +131,7 @@ export function registerCoreActionsFromOperations<const TOps extends readonly Co
 }
 
 // ---------------------------------------------------------------------------
-// Asks / Models / Preferences / Profiles / Templates command tables
+// Domain command tables
 // ---------------------------------------------------------------------------
 
 export type AskCommandsDeps = {
@@ -190,6 +193,37 @@ export function createModelCommands(
       ok: true,
       catalog: await deps.models.setDisabledModels(input.provider, input.disabledModels),
     }),
+  }
+}
+
+export type ProviderCommandsDeps = {
+  readonly providers: Pick<ProviderCatalogPort, 'list' | 'save'>
+  readonly models: Pick<ModelRegistry, 'reloadModels'>
+}
+
+export function createProviderCommands(deps: ProviderCommandsDeps): CoreOperationCommands<typeof PROVIDER_CORE_OPERATIONS> {
+  return {
+    'providers.list': () => deps.providers.list(),
+    'providers.set': async ({ providers }) => {
+      const saved = await deps.providers.save(providers)
+      await deps.models.reloadModels()
+      return saved
+    },
+  }
+}
+
+export function createOmniboxCommands(
+  deps: OmniboxSearchDeps,
+  redact?: (text: string) => string,
+): CoreOperationCommands<typeof OMNIBOX_CORE_OPERATIONS> {
+  const options = ({ signal }: CoreOperationCaller) => ({ signal, surfaceParamsFirst: true, redact })
+  return {
+    'omnibox.search': (input, caller) => {
+      // Validate before aggregation, which reports FTS failures as partial results.
+      normalizeConversationSearchInput(input.q)
+      return runOmniboxSearch(deps, input, options(caller))
+    },
+    'omnibox.suggest': (input, caller) => runOmniboxSuggest(deps, input, options(caller)),
   }
 }
 
@@ -323,10 +357,13 @@ export function createPluginCommands(
     },
     'plugins.reload': (input) => requirePluginManagement(deps).reload(input.id),
     'plugins.rescan': () => requirePluginManagement(deps).rescan(),
+    'plugins.install': (input) => requirePluginManagement(deps).install(input.source, pickDefinedFields(input, 'enable')),
+    'plugins.update': (input) => requirePluginManagement(deps).update(input.id, pickDefinedFields(input, 'source')),
+    'plugins.remove': (input) => requirePluginManagement(deps).remove(input.id),
   }
 }
 
-type CommandDeps = ConversationCommandsDeps & ProfileCommandsDeps & ModelCommandsDeps & NodeCommandsDeps &
+type CommandDeps = ConversationCommandsDeps & ProfileCommandsDeps & ModelCommandsDeps & ProviderCommandsDeps & NodeCommandsDeps &
   AskCommandsDeps & SkillCommandsDeps & TemplateCommandsDeps & PreferenceCommandsDeps & { readonly pluginManagement?: PluginManagementPort }
 
 type CoreCommandsOptions =
@@ -348,6 +385,8 @@ export function createCoreCommands(
     ...bind(CONVERSATION_CORE_OPERATIONS, createConversationCommands(deps, plugins)),
     ...bind(PROFILE_CORE_OPERATIONS, createProfileCommands(deps, plugins)),
     ...bind(MODEL_CORE_OPERATIONS, createModelCommands(deps, registrar ? redact : undefined)),
+    ...bind(PROVIDER_CORE_OPERATIONS, createProviderCommands(deps)),
+    ...bind(OMNIBOX_CORE_OPERATIONS, createOmniboxCommands({ conversations: deps.conversations, plugins }, redact)),
     ...bind(NODE_CORE_OPERATIONS, createNodeCommands(deps)),
     ...bind(PLUGIN_CORE_OPERATIONS, createPluginCommands(pluginDeps, { doctorAllowsTarget: !!registrar, redact })),
     ...bind(ASK_CORE_OPERATIONS, createAskCommands(deps)),

@@ -131,8 +131,8 @@ CLI 去重后按上限顺序分批，每批独立执行。存在单项失败时�
 | `helmx conversations rewrite [id]` | `--current`、`--entry-id <n>`、`--expected-state-seq <n>`、`--text <text>`、`--wait`。在空闲会话中替换本会话直接收到的用户输入并重新执行。版本来自最近读取的 `stateChangeSeq`。进程凭据与智能体操作自身会话返回 `409 self_mutation_forbidden` |
 | `helmx abort [id]` | `--current`。中止正在运行中的会话当前轮次（受管进程内对自身调用报 `409 self_mutation_forbidden`） |
 | `helmx search <query>` | 会话全文搜索（FTS5，覆盖标题与消息正文）。标志：`--profile <id>`、`--owned-by <human\|helmx>`、`--top-level`、`--conversation <id>` 或 `--conversation-ids '[3,7]'`（互斥，JSON 数组最多 1000 个正整数，自动去重，`[]` 返回空页）、`--tag <tag>`、`--updated-after <ms>`、`--updated-before <ms>`（会话更新时间窗，epoch 毫秒）、`--limit <1-100>`、`--offset <0-10000>`、`--max-per-conversation <1-20>`（默认每个会话 2 条，`--conversation` 默认不限）。`GET /api/search` 的 `conversationIds` 查询参数使用 URL 编码的 JSON 数组。返回 `{ hits, hasMore }`，每条命中含 `conversationId`、`entryId?`、`title?`、`profileId?`、`ownedBy?`、`updatedAt?`、`snippet` 与 `highlights`；人类表格在还有下一页时提示下一次的 `--offset` |
-| `helmx omnibox search <query>` | 上下文感知联合搜索（`GET /api/omnibox/search`，融合会话全文搜索与活跃 `helmx.search` 插件提供方）。标志：`--surface <conversation\|agent\|overview\|screen\|profiles\|models\|skills\|nodes\|plugins>`、`--plugin <id>`、`--screen <id>`、`--profile <id>`、`--entity <id>`、`--surface-params <json>`（纯字符串键值对 JSON 对象，最多 8 键、每键/值上限 128 字符，拒绝原型键）、`--context-only`（仅查当前界面亲和提供方及界面作用域 FTS）、`--limit <1-100>`、`--locale <en\|zh-CN>`、`--conversation <id>`、`--current`（`--conversation` 与 `--current` 互斥） |
-| `helmx omnibox suggest` | 获取当前界面的 Omnibox 空态上下文推荐（`GET /api/omnibox/suggest`，仅调用匹配当前界面亲和度且实现 `suggest()` 的激活插件）。必填：`--surface <conversation\|agent\|overview\|screen\|profiles\|models\|skills\|nodes\|plugins>`；可选：`--plugin <id>`、`--screen <id>`、`--profile <id>`、`--entity <id>`、`--surface-params <json>`、`--limit <1-100>`、`--locale <en\|zh-CN>`、`--conversation <id>`、`--current`（`--conversation` 与 `--current` 互斥） |
+| `helmx omnibox search <query>` | `core:omnibox.search` 用 `q` 传入关键词，`surfaceParams` 传 JSON 字符串。上下文感知联合搜索（`GET /api/omnibox/search`，融合会话全文搜索与活跃 `helmx.search` 插件提供方）。标志：`--surface <conversation\|agent\|assistant\|overview\|screen\|profiles\|models\|skills\|nodes\|plugins>`、`--plugin <id>`、`--screen <id>`、`--profile <id>`、`--entity <id>`、`--surface-params <json>`（纯字符串键值对 JSON 对象，最多 8 键、每键/值上限 128 字符，拒绝原型键）、`--context-only`（仅查当前界面亲和提供方及界面作用域 FTS）、`--limit <1-100>`、`--locale <en\|zh-CN>`、`--conversation <id>`、`--current`（`--conversation` 与 `--current` 互斥） |
+| `helmx omnibox suggest` | `core:omnibox.suggest` 要求传入 `surface`，获取当前界面的 Omnibox 空态上下文推荐（`GET /api/omnibox/suggest`，仅调用匹配当前界面亲和度且实现 `suggest()` 的激活插件）。必填：`--surface <conversation\|agent\|assistant\|overview\|screen\|profiles\|models\|skills\|nodes\|plugins>`；可选：`--plugin <id>`、`--screen <id>`、`--profile <id>`、`--entity <id>`、`--surface-params <json>`、`--limit <1-100>`、`--locale <en\|zh-CN>`、`--conversation <id>`、`--current`（`--conversation` 与 `--current` 互斥） |
 
 ### 审批（Asks）
 
@@ -177,9 +177,9 @@ CLI 去重后按上限顺序分批，每批独立执行。存在单项失败时�
 | `helmx plugins init [name]` | **本地离线命令**：生成外部插件脚手架（默认目录 `<dataDir>/installed-plugins`）。参数：`--name <name>`、`--dir <parentDir>`、`--template <minimal\|full\|app>`（默认 `full`；`app` 含独立 `Screen` 与侧边栏入口）、`--force` |
 | `helmx plugins types [dir]` | **本地离线命令**：传 `--dir <dir>` 或位置参数 `[dir]`，写入/刷新 `.helmx/types/` 下的 SDK 类型声明（`@helmx/protocol` / `browser` / `@helmx/ui` / `@helmx/plugin-client`）而不改写用户现有 `tsconfig.json` |
 | `helmx plugins build [dir]` | **本地离线命令**：默认将插件前端源码预编译至静态 `dist-client/`（支持 `--dir <dir>`、`--out <outDir>`、`--module <relPath>` 可重复）；传 `--bundle <outDir>`（与 `--out`、`--module` 互斥）时打包免依赖独立单产物（`plugin.json` + 单文件 `index.mjs` + 无 `.gz` 纯文本 `dist-client/`）并强制通过 4 阶段 `doctor` 校验 |
-| `helmx plugins install <source>` | `--enable`。由 Hub 服务端解析 `npm:` / `git:` / HTTPS Git URL / 本地路径并安装注册外部插件（默认禁用） |
-| `helmx plugins update [<id>\|--all]` | `--all`（顺序更新全部托管外部插件）、`--source <source>`（仅限单个插件切换安装源，保留插件数据） |
-| `helmx plugins remove <id>` | `--yes`。彻底卸载外部插件并删除 Hub 安装目录（非 TTY 环境必须传 `--yes` 或 `--json`） |
+| `helmx plugins install <source>` | `core:plugins.install` 接收 `{ source, enable? }`。Hub 解析 `npm:` / `git:` / HTTPS Git URL / 本地路径。首次安装默认禁用，CLI 用 `--enable` 请求启用。检查返回的 `enableError` 判断启用是否失败 |
+| `helmx plugins update [<id>\|--all]` | `core:plugins.update` 每次接收一个 `{ id, source? }`。CLI 用 `--all` 顺序更新全部托管外部插件，用 `--source <source>` 切换单个插件的安装源并保留插件数据 |
+| `helmx plugins remove <id>` | `core:plugins.remove` 接收 `{ id }`，卸载受管外部插件并删除 Hub 安装目录。CLI 在非 TTY 环境下要求 `--yes` 或 `--json` |
 | `helmx actions list` | 查看全部插件动作及其自动映射的 CLI 命令路径 |
 
 ---
@@ -209,8 +209,8 @@ CLI 去重后按上限顺序分批，每批独立执行。存在单项失败时�
 | `helmx models refresh` | `--provider <id>`、`--providers <csv\|json>`（二者互斥）、`--force`（跳过缓存 TTL） |
 | `helmx models test <provider>` | 对已配置供应商执行只读测连（核验目录可达性、认证状态与模型可用性，不触发付费推理或改写配置） |
 | `helmx models filter` | 不传写标志列出禁用模型；传入 `--provider <id>` 配合可重复 `--disable <modelId>` 替换禁用列表，或传 `--clear`（配 `--provider` 清空该网关，省略 `--provider` 清空全部） |
-| `helmx providers list` | 读取已配置的自定义网关列表（不包含密钥） |
-| `helmx providers set` | `--input <jsonArray>`（必填，完整替换 `ProviderConfig[]`，严禁含明文密钥） |
+| `helmx providers list` | `core:providers.list` 读取已配置的自定义网关列表（不包含密钥） |
+| `helmx providers set` | CLI 用 `--input <jsonArray>`，`core:providers.set` 接收 `{ providers: [...] }`。完整替换自定义网关列表并重载模型，严禁含明文密钥 |
 | `helmx credentials list` | 查看服务端加密凭据 ID 列表（不暴露明文；`credentials.*` 维持 `action: false` 不进入 LLM 工具上下文，CLI 正常可用） |
 | `helmx credentials set <id>` | `--value <secret>`（只写不读；省略 `--value` 在 TTY 掩码交互输入；支持人类与 `process` Token 调用） |
 | `helmx credentials delete <id>` | 删除指定服务端凭据（支持人类与 `process` Token 调用） |

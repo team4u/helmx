@@ -1,6 +1,6 @@
 /**
  * End-to-end tests for kernel `core:*` actions (`core:conversations`, `core:profiles`, `core:models`,
- * `core:nodes`, `core:plugins`, `core:asks`, `core:skills`, `core:templates`, `core:preferences`):
+ * `core:providers`, `core:omnibox`, `core:nodes`, `core:plugins`, `core:asks`, `core:skills`, `core:templates`, `core:preferences`):
  * parity, discovery, self-mutation/self-approval guards (`409`), honest `origin: 'agent'`,
  * `expectedStateSeq` CAS + TOCTOU races, secret masking, managed protections, FTS & grep bounds.
  */
@@ -1045,7 +1045,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.deepEqual(await byProcess.result, answered('ordinary-process'))
   })
 
-  it('registers all 9 core domains, excludes core:* from /api/plugins, enforces discovery/CLI/prompt hiding', async (t) => {
+  it('registers all core action domains, excludes core:* from /api/plugins, enforces discovery/CLI/prompt hiding', async (t) => {
     const k = await useCoreRuntime(t)
     const pluginsBody = (await expectApi(k, 'GET', '/api/plugins')) as Array<{ id: string }>
     assert.ok(Array.isArray(pluginsBody) && !pluginsBody.some((p) => p.id.startsWith('core:')))
@@ -1054,17 +1054,19 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
 
     const coreManifests = k.plugins.listActions().filter((m) => m.pluginId.startsWith('core:'))
     assert.deepEqual([...new Set(coreManifests.map((m) => m.pluginId))].sort(), [
-      'core:asks', 'core:conversations', 'core:models', 'core:nodes', 'core:plugins',
-      'core:preferences', 'core:profiles', 'core:skills', 'core:templates',
+      'core:asks', 'core:conversations', 'core:models', 'core:nodes', 'core:omnibox', 'core:plugins',
+      'core:preferences', 'core:profiles', 'core:providers', 'core:skills', 'core:templates',
     ])
     const idsOf = (pid: string) => coreManifests.filter((m) => m.pluginId === pid).map((m) => m.id)
     assert.deepEqual(idsOf('core:templates'), ['list', 'save', 'delete'])
     assert.deepEqual(idsOf('core:profiles'), ['list', 'get', 'read_resource', 'create', 'update', 'delete'])
     assert.deepEqual(idsOf('core:models'), ['list', 'providers', 'refresh', 'test', 'override_counts', 'default_get', 'default', 'filter'])
+    assert.deepEqual(idsOf('core:providers'), ['list', 'set'])
+    assert.deepEqual(idsOf('core:omnibox'), ['search', 'suggest'])
     assert.deepEqual(idsOf('core:plugins'), [
       'list', 'config_catalog', 'manifest', 'doc', 'group_memberships', 'config_get', 'doctor', 'config_set', 'enable', 'disable', 'reload', 'rescan',
+      'install', 'update', 'remove',
     ])
-    for (const excluded of ['install', 'update', 'remove']) assert.equal(idsOf('core:plugins').includes(excluded), false)
     assert.ok((coreManifests.find((m) => m.pluginId === 'core:plugins' && m.id === 'doctor')!.inputSchema.properties as Record<string, unknown>).target)
     assert.equal(coreManifests.find((m) => m.pluginId === 'core:plugins' && m.id === 'manifest')!.inputSchema.required, undefined)
 
@@ -1083,7 +1085,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     }
 
     const qualified = new Set(coreManifests.map((m) => `${m.pluginId}.${m.id}`))
-    for (const forbidden of ['core:credentials.set', 'core:credentials.delete', 'core:providers.set', 'core:nodes.issue', 'core:env.exec']) {
+    for (const forbidden of ['core:credentials.set', 'core:credentials.delete', 'core:nodes.issue', 'core:env.exec']) {
       assert.equal(qualified.has(forbidden), false)
     }
     assert.equal(coreManifests.some((m) => m.pluginId === 'core:credentials' || m.pluginId === 'core:env'), false)
@@ -1099,6 +1101,11 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       const items = JSON.parse(listed.text) as Array<{ actionId: string; idempotent?: boolean }>
       const ids = new Set(items.map((i) => i.actionId))
       for (const id of expected) assert.ok(ids.has(id), `missing ${id}`)
+      for (const key of ['providers.list', 'providers.set', 'plugins.install', 'plugins.update', 'plugins.remove', 'omnibox.search', 'omnibox.suggest']) {
+        const action = items.find(item => item.actionId === `core:${key}`)
+        assert.ok(action, `missing core:${key}`)
+        assert.equal(action.idempotent === true, ['providers.list', 'omnibox.search', 'omnibox.suggest'].includes(key))
+      }
       if (cid === 1) {
         const defGet = items.find((i) => i.actionId === 'core:models.default_get')!
         assert.equal(defGet.idempotent, true)
@@ -1436,6 +1443,30 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.equal(k.conversations.getConversation(owner.id).cwd, cwd)
     const override = await k.conversations.createConversation({ profileId: id, nodeId: 'local', cwd })
     assert.deepEqual([override.nodeId, override.cwd], ['local', cwd])
+  })
+
+  it('core:providers replaces the HTTP catalog, reloads models and keeps credentials out of tool results', async (t) => {
+    const k = await openTestRuntime(t, { useFaux: false })
+    const gateway = { id: 'gw-demo', protocol: 'openai', baseUrl: 'https://gw.example/v1', models: ['m1'], enabled: true }
+    const secret = 'registered-gateway-key'
+    await k.credentials.set(gateway.id, secret)
+    const result = await runActionTool(k, { actionId: 'core:providers.set', input: { providers: [gateway] } }, 1)
+    assert.equal(result.isError, undefined, result.text)
+    assert.deepEqual(JSON.parse(result.text), [gateway])
+    assert.ok(k.models.listModelProviders().some(p => p.id === gateway.id))
+    assert.equal(k.models.apiKeyCache[gateway.id], secret)
+    assert.deepEqual(await expectApi(k, 'GET', '/api/providers'), [gateway])
+    await postErr(k, 'providers', 'set', { providers: [{ ...gateway, apiKey: 'invalid-field' }] }, 400, 'validation_error')
+    await postErr(k, 'providers', 'list', { extra: true }, 400, 'validation_error')
+    assert.deepEqual(await postOk(k, 'providers', 'list', {}), [gateway])
+    k.stash.addRedaction('gw.example')
+    const list = await runActionTool(k, { actionId: 'core:providers.list' }, 1)
+    assert.equal(list.isError, undefined, list.text)
+    assert.equal(list.text.includes(secret), false)
+    assert.equal(JSON.parse(list.text)[0].baseUrl, k.stash.redact(gateway.baseUrl))
+    await expectApi(k, 'PUT', '/api/providers', { providers: [] })
+    assert.deepEqual(await postOk(k, 'providers', 'list', {}), [])
+    assert.ok(!k.models.listModelProviders().some(p => p.id === gateway.id))
   })
 
   it('core:profiles, models, nodes, plugins, asks, and skills E2E + secret/managed enforcement', async (t) => {

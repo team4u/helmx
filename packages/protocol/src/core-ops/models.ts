@@ -1,4 +1,4 @@
-/** Core Operation specifications for `models`, `providers`, and `credentials` (`providers.*`/`credentials.*` keep `action: false`). */
+/** Core Operation specifications for `models`, `providers`, and `credentials` (`credentials.*` keep `action: false`). */
 import { REQUEST_SCHEMAS } from '../request-schemas.js'
 import { s, SCHEMA_PRIMITIVES } from '../schema-builder.js'
 import { field } from '../wire.js'
@@ -70,7 +70,7 @@ export const PROVIDER_CORE_OPERATIONS = [
     description: 'List configured custom model providers',
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
     http: { methodNotAllowed: true },
-    action: false,
+    action: { idempotent: true, readOnly: true },
   }),
   defineCoreOp('providers.set', {
     description: 'Replace the full model provider list (complete array, must not contain secrets)',
@@ -78,7 +78,6 @@ export const PROVIDER_CORE_OPERATIONS = [
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
     http: { methodNotAllowed: true },
     cli: { description: 'Replace the full model provider list (PUT /api/providers; complete array, must not contain secrets)', flagAliases: { providers: 'input' } },
-    action: false,
   }),
 ] as const satisfies readonly CoreOperationSpec[]
 
