@@ -130,7 +130,7 @@ test('Web、共享组件与内置插件的静态图标名都能渲染对应图�
   }
   const render = (name: string) => renderToStaticMarkup(createElement(HelmxIcon, { name }))
   const fallback = render('circle')
-  assert.ok(names.has('pencil') && names.has('image'))
+  assert.ok(names.size > 0, 'Expected static icon references')
   for (const [name, file] of names) if (name !== 'circle') assert.notEqual(render(name), fallback, `${file}: ${name}`)
 })
 

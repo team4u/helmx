@@ -72,7 +72,10 @@ test('plugins init: all three templates pass real standalone tsc --noEmit outsid
   const origIndex = await fsp.readFile(path.join(dirs.app, 'index.ts'), 'utf8')
 
   await fsp.writeFile(path.join(dirs.app, 'client/modal-probe.tsx'), `
-import { EditorActions, ModalDialog, type ModalDialogProps } from '@helmx/ui'
+import { Button, ConfirmDialog, EditorActions, ModalDialog, ScreenSection, type ModalDialogProps } from '@helmx/ui'
+export const section = <ScreenSection title="Folders" count={0} actions={<Button icon="plus">Add</Button>} />
+export const archived = <EditorActions sticky leading={<Button>Restore</Button>} />
+export const confirm = <ConfirmDialog open title="Delete folder?" confirmDisabled onOpenChange={() => {}} onConfirm={() => {}} />
 import type { EditorSectionProps, ModelProviderDetailSlotProps, ProfileDetailSlotProps } from '@helmx/protocol/browser'
 export function register(section: EditorSectionProps | ModelProviderDetailSlotProps | ProfileDetailSlotProps) {
   return section.registerEditSection?.('dirty')

@@ -43,7 +43,7 @@ export const PLAN_COPY = {
   emptyTitle: { en: 'No plan draft yet', 'zh-CN': '暂无计划草稿' },
   emptyHint: { en: 'Enter plan mode to draft and review an implementation plan before making edits.', 'zh-CN': '进入计划模式后，可先起草并审阅执行计划再开始修改。' },
   draftEmptyMarkdown: { en: 'Plan draft body is empty.', 'zh-CN': '计划草稿内容为空。' },
-  copyDraft: { en: 'Copy plan', 'zh-CN': '复制计划' },
+  copyDraft: { en: 'Copy', 'zh-CN': '复制' },
   editDraft: { en: 'Edit', 'zh-CN': '编辑' },
   discardTitle: { en: 'Discard unsaved changes?', 'zh-CN': '放弃未保存的修改？' },
   discard: { en: 'Discard', 'zh-CN': '放弃修改' },

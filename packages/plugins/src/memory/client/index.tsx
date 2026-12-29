@@ -78,6 +78,10 @@ function MemoryMarkdownField(props: {
   )
 }
 
+function hasTopicDraft(topic: CreatingTopic | null) {
+  return !!(topic?.slug || topic?.description || topic?.content)
+}
+
 function MemoryCreateTopicForm(props: {
   duplicate: boolean; creating: CreatingTopic; disabled: boolean; busy: Operation | null; dreamLocksContent: boolean
   onUpdate: (patch: Partial<CreatingTopic>) => void; onCancel: () => void; onCreate: () => void
@@ -85,13 +89,15 @@ function MemoryCreateTopicForm(props: {
   const t = usePluginTranslator()
   const { creating, disabled, busy, dreamLocksContent, onUpdate, onCancel, onCreate } = props
   const slugInputRef = useRef<HTMLInputElement | null>(null)
-  const canCreate = !props.duplicate && !disabled && busy === null && !dreamLocksContent && creating.slug.trim() !== ''
+  const [discard, setDiscard] = useState(false)
+  const requestCancel = () => hasTopicDraft(creating) ? setDiscard(true) : onCancel()
+  const canCreate = !discard && !props.duplicate && !disabled && busy === null && !dreamLocksContent && creating.slug.trim() !== ''
   useEffect(() => { slugInputRef.current?.focus({ preventScroll: true }) }, [])
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (event.defaultPrevented || isImeComposingEvent(event)) return
     if (event.key === 'Escape' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
-      if (busy === null) { event.preventDefault(); event.stopPropagation(); onCancel() }
+      if (busy === null) { event.preventDefault(); event.stopPropagation(); requestCancel() }
       return
     }
     if (event.key === 'Enter' && !event.altKey && !event.shiftKey && event.metaKey !== event.ctrlKey) {
@@ -111,7 +117,9 @@ function MemoryCreateTopicForm(props: {
         </Field>
         <MemoryMarkdownField editorKey="create" value={creating.content} isTopic placeholder={t(C.topicPlaceholder)} ariaLabel={t(C.topicTextareaLabel)} disabled={disabled || busy !== null} onSave={() => { if (canCreate) onCreate() }} onChange={(content) => onUpdate({ content })} />
         <EditorActions busy={busy !== null} saving={busy === 'save'} saveDisabled={!canCreate}
-          onCancel={onCancel} cancelLabel={t(C.cancelNewTopic)} onSave={onCreate} saveLabel={t(busy === 'save' ? C.creatingTopic : C.createTopic)} />
+          onCancel={requestCancel} cancelLabel={t(C.cancelNewTopic)} onSave={onCreate} saveLabel={t(busy === 'save' ? C.creatingTopic : C.createTopic)} />
+        <ConfirmDialog open={discard} danger onOpenChange={setDiscard} onConfirm={onCancel}
+          title={t(C.discardTitle)} description={t(C.discardBody)} confirmText={t(C.discard)} cancelText={t(C.keepEditing)} />
       </Stack>
     </div>
   )
@@ -264,7 +272,7 @@ function MemorySection({ scope, disabled, onDirtyChange, registerEditSection }: 
   const t = usePluginTranslator()
   const projectId = 'projectId' in scope ? scope.projectId : undefined
   const [view, setView] = useState(emptyPanel)
-  const dirty = [...view.editors.values()].some(isDirty) || !!(view.creating?.slug || view.creating?.description || view.creating?.content)
+  const dirty = [...view.editors.values()].some(isDirty) || hasTopicDraft(view.creating)
   const writing = view.busy === 'save' || view.busy === 'topic-delete'
   useEffect(() => {
     if (writing || dirty) return registerEditSection?.(writing ? 'busy' : 'dirty')
