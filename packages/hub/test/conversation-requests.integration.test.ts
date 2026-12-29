@@ -38,7 +38,11 @@ test('concurrent user requests replay the original creation and admission before
   const body = { requestId: randomUUID(), conversationId: id, text: 'First prompt', expectedStateSeq: stateChangeSeq, meta }
   const send = () => env.rpc.call('conversations.send', body)
   env.faux.setResponses([fauxAssistantMessage('First answer')])
+  const verify = () => env.rpc.call('conversations.send', { ...body, verifyOnly: true })
+  await assert.rejects(verify(), uncertain)
+  assert.equal(inputs.length, 0)
   const [admission, other] = await Promise.all([send(), send()])
+  assert.deepEqual(await verify(), admission)
   assert.equal(admission.status, 'accepted')
   assert.deepEqual(other, admission)
   const answer = await env.rpc.call('conversations.send', { ...body, wait: true, meta: { ...meta, custom: { b: 2, a: 1 } } })
@@ -63,6 +67,7 @@ test('concurrent user requests replay the original creation and admission before
   await env.kernel.conversations.deleteConversation(id)
   await assert.rejects(create(), { status: 404 })
   await assert.rejects(send(), { status: 404 })
+  await assert.rejects(verify(), { status: 404 })
 })
 
 test('interruption between side effect and receipt recovers only a proven submission and never repeats a hook', async t => {
@@ -102,6 +107,29 @@ test('interruption between side effect and receipt recovers only a proven submis
   await assert.rejects(send(handled, 'consumed'), uncertain)
   await assert.rejects(send(handled, 'changed'), conflict)
   assert.deepEqual(await send(accepted, 'original prompt'), admission)
+})
+
+test('deletion while a handled hook is running also invalidates concurrent receipt readers', async t => {
+  const env = await boot(useTempDir(t, 'helmx-request-delete-'))
+  t.onTestFinished(() => env.close())
+  const { id } = await env.rpc.call('conversations.create', {})
+  const started = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>()
+  await env.kernel.plugins.register({ id: 'test:pause', definePlugin(ctx) {
+    ctx.hook.onInput(async () => {
+      started.resolve()
+      await resume.promise
+      return { action: 'handled', result: 'ok' }
+    })
+  } })
+  const body = { conversationId: id, requestId: randomUUID(), text: 'pause' }
+  const first = assert.rejects(env.rpc.call('conversations.send', body), { status: 404 })
+  await started.promise
+  try {
+    await env.kernel.conversations.deleteConversation(id)
+    const check = assert.rejects(env.rpc.call('conversations.send', { ...body, verifyOnly: true }), { status: 404 })
+    resume.resolve()
+    await Promise.all([first, check])
+  } finally { resume.resolve() }
 })
 
 test('requestId is a bounded identifier available only on create and send', async t => {

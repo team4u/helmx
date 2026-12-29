@@ -116,7 +116,7 @@ export function installStandbyFetch(): void {
       if (standbyState.submitFailures > 0) { standbyState.submitFailures--; return failJson('invalid_input', 'submit failed', 400) }
       return jsonResponse(standbyState.inputHandled ? { status: 'handled' } : { status: 'accepted', submissionId: 1 })
     }
-    if ((hit = m(/^\/api\/conversations\/(\d+)\/artifacts$/))) {
+    if ((hit = m(/^\/api\/conversations\/(\d+)\/artifacts\?expectedScope=independent$/))) {
       const [id, name] = [Number(hit[1]), decodeURIComponent(new Headers(init?.headers).get('X-Artifact-Filename') ?? 'attachment.bin')]
       standbyState.uploadStarted = true
       if (standbyState.uploadGate) await standbyState.uploadGate.promise

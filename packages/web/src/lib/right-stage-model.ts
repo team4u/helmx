@@ -286,7 +286,9 @@ export function normalizeRightStageState(stage: RightStageState): RightStageStat
   const tabs = [...byKey.values()]
   const activeKey = byKey.has(stage.activeKey) ? stage.activeKey : (stage.mru.find((k) => byKey.has(k)) ?? rightStageFrameKey(tabs[0]!))
   const previewKey = stage.previewKey !== undefined && byKey.has(stage.previewKey) ? stage.previewKey : undefined
-  return capRightStage(makeState(tabs, activeKey, touchMru(stage.mru, tabs, activeKey), previewKey), [])
+  // Drafts can legitimately exceed the soft runtime limit. Restore their exact addresses.
+  const protectedKeys = tabs.filter(frame => frame.kind === 'agent' && frame.draftId).map(rightStageFrameKey)
+  return capRightStage(makeState(tabs, activeKey, touchMru(stage.mru, tabs, activeKey), previewKey), protectedKeys)
 }
 
 /**

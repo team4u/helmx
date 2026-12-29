@@ -46,6 +46,7 @@ import { useLocalFilePreviewUrls } from '../preview-blob-hooks.js'
 import { buildStandbyAttachmentItems, type StandbyDraftActions, type StandbyPluginCommands } from './standby-hooks.js'
 
 interface StandbyComposerProps extends Pick<ComposerToolbarSlotProps, 'draftScope' | 'setDraftScope' | 'carryDraft'> {
+  historyId?: number
   action?: ConversationDraftAction
   draftKey: string
   draft: StandbyDraftState
@@ -66,6 +67,7 @@ interface StandbyComposerProps extends Pick<ComposerToolbarSlotProps, 'draftScop
 }
 
 export function StandbyComposer({
+  historyId,
   action,
   draftScope,
   setDraftScope,
@@ -94,7 +96,8 @@ export function StandbyComposer({
   const { openTarget, openArtifactPreview } = useStoreActions()
   const draftPersistence = useComposerDraftPersistence()
   const persistenceScopeKey = standbyDraftScopeKey(draftKey)
-  const sessionHistory = useComposerInputHistory(action ? conversationDraftScopeKey(action.sourceConversationId) : persistenceScopeKey)
+  const historyConversation = action?.sourceConversationId ?? historyId
+  const sessionHistory = useComposerInputHistory(historyConversation ? conversationDraftScopeKey(historyConversation) : persistenceScopeKey)
   const history = useConversationDetail(action?.sourceConversationId)
   const mergedStandbyHistory = useMemo(() => buildMergedInputHistory(sessionHistory, history?.entries), [sessionHistory, history?.entries])
   const [restoredSessionDraft, setRestoredSessionDraft] = useState(false)

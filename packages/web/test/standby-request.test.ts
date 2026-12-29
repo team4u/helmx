@@ -96,9 +96,39 @@ test('lost create and submit responses survive reload and retry with exactly the
   })
 })
 
-test.each(['request_id_uncertain', 'request_id_conflict'])('%s does not authorize a fresh write', async code => {
+test('two copies of an interrupted creation share the subsequent submission key', async () => {
+  const first = scenario()
+  first.patch({ text: 'copied' })
+  first.deps.create.mockRejectedValueOnce(new TypeError('offline'))
+  assert.equal(await first.send(), 'failed')
+  const copy = JSON.stringify(first.draft().pendingRequest)
+  const keys: string[] = []
+  for (let i = 0; i < 2; i++) {
+    resetStandbyDrafts()
+    const { patch, send, draft, deps } = scenario()
+    const pendingRequest = parseStandbyPendingRequest(JSON.parse(copy))
+    assert.ok(pendingRequest?.kind === 'create')
+    patch({ text: 'copied', pendingRequest })
+    deps.submit.mockImplementation(async () => { keys.push(draft().pendingRequest!.requestId) })
+    assert.equal(await send(), 'sent')
+    assert.equal(keys[i], pendingRequest.submitRequestId)
+  }
+  assert.equal(keys[0], keys[1])
+})
+
+test('deletion invalidates even an unconfirmed send, leaving later edits available', async () => {
+  const { patch, send, draft, deps } = scenario()
+  deps.submit.mockRejectedValueOnce(new TypeError('offline'))
+  patch({ text: 'old' })
+  await send()
+  patch({ text: 'new' })
+  assert.ok(detachAnchoredStandbyDraft(7, true))
+  assert.deepEqual([draft().conversationId, draft().pendingRequest, draft().submitRequestId, draft().text], [undefined, undefined, undefined, 'new'])
+})
+
+test.each(['request_id_uncertain', 'request_id_conflict', 'http_404', 'http_409'])('%s does not authorize a fresh write', async code => {
   const { draft, patch, deps, send } = scenario()
-  deps.submit.mockRejectedValueOnce(new TypeError('offline')).mockRejectedValueOnce(new CoreRpcError(code, 'check original', 409))
+  deps.submit.mockRejectedValueOnce(new TypeError('offline')).mockRejectedValueOnce(new CoreRpcError(code, 'check original', code === 'http_404' ? 404 : 409))
   patch({ text: 'first' })
   assert.equal(await send(), 'failed')
   const original = draft().pendingRequest

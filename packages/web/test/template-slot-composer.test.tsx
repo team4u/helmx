@@ -395,6 +395,7 @@ describe('TemplateSlotComposer & starter integration', () => {
     await actType(paneA.querySelector<HTMLInputElement>('input[data-slot-name="出处"]'), 'RFC-42')
     await actType(paneA.querySelector<HTMLTextAreaElement>('textarea[data-slot-name="原文内容"]'), '重要结论')
     await act(async () => { setActiveId(22) })
+    assert.equal(window.dispatchEvent(new Event('beforeunload', { cancelable: true })), false)
     await act(async () => { setActiveId(21) })
     assert.deepEqual([paneA.querySelector<HTMLInputElement>('input[data-slot-name="出处"]')?.value, paneA.querySelector<HTMLTextAreaElement>('textarea[data-slot-name="原文内容"]')?.value], ['RFC-42', '重要结论'])
   })
@@ -543,7 +544,7 @@ describe('TemplateSlotComposer & starter integration', () => {
       await actType(modInput, 'gateway')
       await actKey(modInput, 'Enter')
       await flushMacrotask(10)
-      assert.deepEqual([created[0]?.[0]?.model, patched[0]?.[1], submitted.length, submitted[0]![1].model], ['anthropic/claude-sonnet-4', { thinkingLevel: 'high' }, 1, undefined])
+      assert.deepEqual([created[0]?.[0]?.model, patched[0]?.[1], submitted.length, submitted[0]![1].model], ['anthropic/claude-sonnet-4', { thinkingLevel: 'high', expectedScope: 'independent' }, 1, undefined])
       m.unmount()
     })
 

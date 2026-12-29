@@ -217,7 +217,7 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, draftId, isSpl
 
   const canAutoSend = () => !action && !getStandbyDraft(draftKey).pendingRequest && envError === null && hasUsableModel && !commands.commandPendingRef.current
 
-  const { submitDraft } = useStandbySend({
+  const { submitDraft, historyId } = useStandbySend({
     draftKey, target, modelDefaultEnv, modelPreflight, profile, isSplit, embedded, paneRef, purpose,
     commandPendingRef: commands.commandPendingRef, executeStandbyPluginCommand: commands.executeStandbyPluginCommand,
     slashPluginCommands, pushNotice, t,
@@ -347,6 +347,7 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, draftId, isSpl
         {standbyReady && profile !== undefined ? (
           <ComposerCommandContext.Provider value={commands.commandRegistry}>
             <StandbyComposer
+              historyId={historyId}
               action={action}
               draftScope={draftScope}
               setDraftScope={purpose ? undefined : setDraftScope}

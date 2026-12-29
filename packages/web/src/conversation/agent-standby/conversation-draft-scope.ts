@@ -1,4 +1,4 @@
-import { isPluginSummaryActive, type ConversationSummary } from '@helmx/protocol/browser'
+import { isPluginSummaryActive, type ConversationSummary, type DraftScope } from '@helmx/protocol/browser'
 import { readGroupCatalog, readGroupDirectory } from '../../lib/conversation-directory.js'
 import type { HelmxExternalStore } from '../../lib/helmx-store.js'
 import { agentStandbyTarget, isDraftScope, type AgentTarget } from '../../lib/target-path-model.js'
@@ -21,6 +21,22 @@ export function conversationDraftProviders(store: HelmxExternalStore): Provider[
     providers.push({ pluginId, doc: groups.doc, pointMembership: groups.membershipField !== undefined, membershipDoc: groups.membershipDoc, membershipField: groups.membershipField })
   }
   return providers
+}
+
+/** Before the first input, even a project draft normally owns an independent conversation.
+ * The server checks the selected scope again before publishing each write. */
+export function standbyWriteScope(store: HelmxExternalStore | null, id: number, scope?: DraftScope): string {
+  if (store && scope) {
+    for (const provider of conversationDraftProviders(store)) {
+      if (provider.pluginId !== scope.pluginId) continue
+      const key = `${provider.pluginId}/${provider.doc}`
+      const value = store.getPluginDoc(key)
+      if (!draftGroupCatalog(provider, value)?.has(scope.id)) continue
+      const member = provider.pointMembership ? store.getConversationSummary(id)?.hasGroupMembership : readGroupDirectory(value)?.byConversation.has(id)
+      if (member) return `groups:${key}/${scope.id}`
+    }
+  }
+  return 'independent'
 }
 
 /** Only a group's declared environment is reusable. The conversation may be inside a temporary worktree. */

@@ -41,6 +41,7 @@ import {
   useStandbyFocusRequest, type StandbyFocusRequest,
 } from '../standby-focus.js'
 import { conversationDraftScopeKey, standbyDraftScopeKey, useComposerDraftPersistence } from '../composer-persistence.js'
+import { standbyWriteScope } from './conversation-draft-scope.js'
 import { executeStandbySend, standbyRequestOptions, type StandbySendModelPreflight, type StandbySendResult } from './standby-send.js'
 import { standbyManageAction, type StandbyModelDefaultEnv } from './standby-model.js'
 import { useFocusComposerShortcut, type FocusComposerShortcutTarget } from '../composer-focus.js'
@@ -302,6 +303,7 @@ export function useStandbySend(input: {
   const uiState = store?.uiState
   const scopeKey = standbyDraftScopeKey(draftKey)
   const { active } = useScreenTabHost()
+  const [lastSent, setLastSent] = useState<{ slot: string; id: number }>()
   const generation = useRef(0)
   const mounted = useRef(false)
   useIsomorphicLayoutEffect(() => {
@@ -351,8 +353,11 @@ export function useStandbySend(input: {
         return !!group && !group.archived
       },
       create: init => conversationsApi.create(init, standbyRequestOptions(draftKey, init)),
-      patchThinkingLevel: (id, thinkingLevel) => conversationsApi.patch(id, { thinkingLevel: thinkingLevel || null }).then(() => undefined),
-      upload: (id, file) => conversationsApi.uploadArtifact(id, file),
+      patchThinkingLevel: (id, thinkingLevel) => conversationsApi.patch(id, {
+        thinkingLevel: thinkingLevel || null, expectedScope: standbyWriteScope(store, id, target.draftScope),
+      }),
+      upload: (id, file) => conversationsApi.uploadArtifact(id, file, standbyWriteScope(store, id, target.draftScope)),
+      verify: (id, payload) => conversationsApi.submitInput(id, payload, { ...standbyRequestOptions(draftKey, payload), verifyOnly: true }),
       submit: (id, payload) => conversationsApi.submitInput(id, payload, standbyRequestOptions(draftKey, payload)),
       notifyError: (title, err, conversationId) => pushNotice({ type: 'notification', level: 'error', title, body: errorText(err), ...(conversationId !== undefined ? { target: { kind: 'conversation', conversationId } } : {}) }),
       notifySentInBackground: (conversationId) => pushNotice({ type: 'notification', level: 'info', title: t('composer.standby.sentInBackgroundTitle'), body: t('composer.standby.sentInBackgroundBody', { id: conversationId }), target: { kind: 'conversation', conversationId } }),
@@ -379,7 +384,8 @@ export function useStandbySend(input: {
             if (!current.uneditedPrefill && !current.templateSession) draftPersistence.writeSavedDraft(scopeKey, current)
           } else draftPersistence.clearSavedDraft(scopeKey)
         }
-        recordInputHistory(purpose?.action ? conversationDraftScopeKey(conversationId) : scopeKey, text, references)
+        recordInputHistory(purpose && !purpose.action ? scopeKey : conversationDraftScopeKey(conversationId), text, references)
+        if (embedded && !purpose && mounted.current) setLastSent({ slot: agentSlot(target), id: conversationId })
         if (!purpose?.isDialogOpen) purpose?.onAccepted(conversationId)
       },
     }, t, modelDefaultEnv, modelPreflight, profile)
@@ -406,7 +412,7 @@ export function useStandbySend(input: {
     void send()
   })
 
-  return { submitDraft }
+  return { submitDraft, historyId: embedded && lastSent?.slot === agentSlot(target) ? lastSent.id : undefined }
 }
 
 // ---- Profile / Env Navigation ----

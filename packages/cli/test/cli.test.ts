@@ -131,6 +131,7 @@ test('conversations create/send/abort/update/delete paths, bodies, validation, a
     [['--thinking', 'ultra'], 'invalid_flag_value'],
   ])
   const requestId = 'aa2adc28-ae5d-4192-bc11-c4099c7c2401'
+  await jsonRequest(['send', '--current', 'hi', '--request-id', requestId, '--verify-only'], { method: 'POST', path: '/api/conversations/7/input', body: { text: 'hi', requestId, verifyOnly: true } }, cur7)
   await jsonRequest(['send', '--current', 'hi', '--request-id', requestId], { method: 'POST', path: '/api/conversations/7/input', body: { text: 'hi', requestId } }, cur7)
   await jsonRequest(['abort', '--current'], { method: 'POST', path: '/api/conversations/7/abort' }, cur7)
   await writes(['conversations', 'update', '7'], 'PATCH', '/api/conversations/7', [

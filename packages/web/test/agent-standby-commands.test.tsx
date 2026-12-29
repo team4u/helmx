@@ -500,7 +500,7 @@ describe('agent-standby-commands', () => {
     await actClick(q<HTMLButtonElement>('button.composer-model-button')!); await settle()
     await actClick([...document.body.querySelectorAll<HTMLButtonElement>('.composer-model-row-main')].find((b) => b.textContent?.includes('claude-opus-4-6'))!)
     await waitForCondition(() => state.patchCalls.length === 1)
-    assert.deepEqual(state.patchCalls[0], { id: 9, body: { model: 'anthropic/claude-opus-4-6' } })
+    assert.deepEqual(state.patchCalls[0], { id: 9, body: { model: 'anthropic/claude-opus-4-6', expectedScope: 'independent' } })
     assert.ok(q('.agent-standby-error') === null)
 
     await typeAndSend(input, '（已修正）')

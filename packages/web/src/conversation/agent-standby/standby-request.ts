@@ -10,8 +10,10 @@ import { containsSensitiveCredentialPattern } from '../credential-patterns.js'
 
 export type StandbySubmission = Pick<SubmitInputPayload, 'text' | 'model' | 'thinkingLevel' | 'meta' | 'attachments' | 'references'>
 export type StandbyPendingRequest =
-  | { kind: 'create'; requestId: string; init: ConversationInit }
+  | { kind: 'create'; requestId: string; submitRequestId: string; init: ConversationInit }
   | { kind: 'submit'; requestId: string; conversationId: number; payload: StandbySubmission; draftText?: string }
+
+export const isStandbyRequestId = (id: unknown): id is string => typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)
 
 export function newStandbyRequestId(): string {
   // Web Crypto exposes randomUUID only on secure origins. LAN deployments also need UUID v4.
@@ -63,10 +65,11 @@ export function parseStandbyPendingRequest(value: unknown, conversationId?: numb
   let raw: Record<string, unknown>
   try { raw = assertJsonSafe(value, { requirePlainObject: true, maxDepth: 64 }) } catch { return }
   const { requestId, kind, init, payload, draftText } = raw
-  if (typeof requestId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId)) return
+  if (!isStandbyRequestId(requestId)) return
   if (containsSensitiveCredentialPattern(JSON.stringify(raw))) return
-  if (kind === 'create' && conversationId === undefined && only(raw, ['kind', 'requestId', 'init']) && validStandbyInit(init)) {
-    return { kind, requestId, init }
+  if (kind === 'create' && conversationId === undefined && only(raw, ['kind', 'requestId', 'submitRequestId', 'init']) &&
+      isStandbyRequestId(raw.submitRequestId) && raw.submitRequestId !== requestId && validStandbyInit(init)) {
+    return { kind, requestId, submitRequestId: raw.submitRequestId, init }
   }
   if (kind !== 'submit' || !only(raw, ['kind', 'requestId', 'conversationId', 'payload', 'draftText']) ||
       !conversationId || !Number.isSafeInteger(conversationId) || conversationId < 1 || conversationId !== raw.conversationId || !validSubmission(payload)) return

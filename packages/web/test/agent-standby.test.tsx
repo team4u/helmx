@@ -121,13 +121,14 @@ describe('agent-standby', () => {
     const restored = await mountStandbyPane(original, { uiState: uiState() })
     assert.equal(textarea().value, 'first message')
     assert.match(q('.agent-standby-anchored')!.textContent!, /original message/)
-    await typeAndSend(textarea(), 'next topic')
+    await typeAndSend(textarea(), '/new')
     assert.equal(state.requests.length, 0)
     await actClick(buttonByText(document, /^Retry$/))
     await waitForCondition(() => state.submitCalls.length === 1 && !q('.agent-standby-anchored'))
     assert.deepEqual(state.requests, [{ operation: 'submit', requestId }])
     assert.equal(state.submitCalls[0]?.body.text, 'first message')
-    assert.equal(textarea().value, 'next topic')
+    assert.equal(state.submitCalls[0]?.body.verifyOnly, true)
+    assert.equal(textarea().value, '/new')
     assert.deepEqual(restored.getPrimaryTarget(), original)
   })
 
@@ -358,7 +359,7 @@ describe('agent-standby', () => {
     await typeAndSend(textarea(), '带模型偏好')
     await waitForCondition(() => state.submitCalls.length === 1 && state.patchCalls.length === 1)
     assert.equal((state.createCalls[0] as { model?: string }).model, 'faux/glm-4.6')
-    assert.deepEqual(state.patchCalls, [{ id: 9, body: { thinkingLevel: 'high' } }])
+    assert.deepEqual(state.patchCalls, [{ id: 9, body: { thinkingLevel: 'high', expectedScope: 'independent' } }])
     resetStandbyHarness(false)
 
     state.modelsOverride = { ...TWO_MODELS, defaultModel: 'faux/glm-4.6' }
@@ -397,7 +398,7 @@ describe('agent-standby', () => {
     assert.ok(q('.agent-standby-pane .callout-warn') === null)
     await actKey(noDefIn, 'Enter')
     await waitForCondition(() => noDefStore.getPrimaryTarget().kind === 'conversation')
-    assert.deepEqual([state.createCalls[0], state.patchCalls], [{ profileId: 'assistant', model: 'faux/glm-4.6', nodeId: 'local' }, [{ id: 9, body: { thinkingLevel: 'high' } }]])
+    assert.deepEqual([state.createCalls[0], state.patchCalls], [{ profileId: 'assistant', model: 'faux/glm-4.6', nodeId: 'local' }, [{ id: 9, body: { thinkingLevel: 'high', expectedScope: 'independent' } }]])
     resetStandbyHarness(false)
 
     state.modelsOverride = TWO_MODELS
@@ -412,7 +413,7 @@ describe('agent-standby', () => {
     await waitForCondition(() => state.submitCalls.length === 1 && state.patchCalls.length === 1)
     assert.deepEqual([state.createCalls[0], state.patchCalls, state.submitCalls[0]?.body], [
       { profileId: 'assistant', model: 'faux/glm-4.6', nodeId: 'local' },
-      [{ id: 9, body: { thinkingLevel: 'low' } }],
+      [{ id: 9, body: { thinkingLevel: 'low', expectedScope: 'independent' } }],
       { text: '单轮模型首发', meta: { [CORE_CONVERSATION_GROUPS]: { scopeId: null } }, model: 'anthropic/claude-opus-4-6', thinkingLevel: 'max' },
     ])
   })

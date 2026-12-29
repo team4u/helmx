@@ -151,10 +151,10 @@ export const conversationsApi = {
   patch: (id: number, patch: ConversationPatch & { expectedStateSeq?: number; expectedScope?: string | string[] }) =>
     coreRpc.call('conversations.update', { conversationId: id, ...patch }),
   remove: (id: number, expectedScope?: string) => coreRpc.call('conversations.delete', { conversationId: id, expectedScope }),
-  async submitInput(id: number, input: SubmitInputPayload, opts?: { wait?: boolean; requestId?: string }) {
-    const { wait, requestId } = opts ?? {}
+  async submitInput(id: number, input: SubmitInputPayload, opts?: { wait?: boolean; requestId?: string; verifyOnly?: boolean }) {
+    const { wait, requestId, verifyOnly } = opts ?? {}
     const result = await coreRpc.call('conversations.send', {
-      conversationId: id, ...(wait && { wait: true }), ...input, ...(requestId && { requestId }),
+      conversationId: id, ...(wait && { wait: true }), ...input, ...(requestId && { requestId }), ...(verifyOnly && { verifyOnly }),
     }, requestOptions(requestId))
     if (requestId && result?.status !== 'handled' && (
       (result?.status !== 'accepted' && result?.status !== 'completed') ||
@@ -185,8 +185,9 @@ export const conversationsApi = {
   /** 读取仍在队列中的完整输入；已出队返回 null（改读落地条目）。 */
   getQueuedInput: (id: number, submissionId: number, opts?: { signal?: AbortSignal }): Promise<ConversationQueuedInput | null> =>
     coreRpc.call('conversations.queued_input', { conversationId: id, submissionId }, sigOpt(opts?.signal)),
-  async uploadArtifact(id: number, file: File): Promise<ArtifactMetadata> {
-    const res = await coreRpc.requestRaw('POST', `/api/conversations/${id}/artifacts`, {
+  async uploadArtifact(id: number, file: File, expectedScope?: string): Promise<ArtifactMetadata> {
+    const guard = expectedScope === undefined ? '' : `?expectedScope=${encodeURIComponent(expectedScope)}`
+    const res = await coreRpc.requestRaw('POST', `/api/conversations/${id}/artifacts${guard}`, {
       headers: {
         'Content-Type': 'application/octet-stream',
         'X-Artifact-Filename': encodeURIComponent(file.name || 'attachment.bin'),

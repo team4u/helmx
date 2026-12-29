@@ -9,6 +9,7 @@ import { ensureHappyDom } from './helpers/dom-harness.js'
 import { makeConversation } from './helpers/fixtures.js'
 import { configureTopic, getStandbyDraft, resetStandbyDrafts, updateStandbyDraft, clearStandbyDraft } from '../src/conversation/agent-standby/standby-drafts.js'
 import { guardTopicUnload } from '../src/conversation/agent-standby/standby-session.js'
+import { hydrateTabRightStage, serializeTabRightStage } from '../src/lib/workspace-scene-model.js'
 import { formatLocationHash, parseLocationHash } from '../src/lib/url-hash-model.js'
 import { startNewTopic } from '../src/shell/contextual-new-topic.js'
 import { draftAddress, standbyDraftScopeKey } from '../src/conversation/composer-persistence.js'
@@ -49,6 +50,43 @@ test('同目标多份草稿复用空稿，区分主从窗格，关闭后按原 I
   await startNewTopic(store, { panel: 'primary', source: a })
   assert.deepEqual(topic(store), b)
   assert.equal(getStandbyDraft(a.draftId).text, 'Alpha')
+})
+
+test('最近关闭恢复另一份草稿时保留仅剩的未发稿，工作台逐份恢复超过软上限的草稿', async () => {
+  const store = makeTestStore({ ...options, primaryTarget: { kind: 'agent', profileId: 'coder' } })
+  const a = topic(store)
+  updateStandbyDraft(a.draftId, { text: 'A' })
+  await startNewTopic(store, { blank: true })
+  const b = topic(store)
+  updateStandbyDraft(b.draftId, { text: 'B' })
+  store.actions.closeWorkspaceTab(`agent:draft:${b.draftId}`)
+  store.actions.reopenLastClosedWorkspaceTab()
+  assert.deepEqual(store.getWorkspaceTabs().strip.tabs.map(tab => tab.key), [a, b].map(t => `agent:draft:${t.draftId}`))
+  for (let i = 0; i < 13; i++) {
+    await startNewTopic(store, { blank: true, panel: 'split' })
+    updateStandbyDraft(topic(store, true).draftId, { text: `work ${i}` })
+  }
+  const stage = store.getRightStage()
+  assert.equal(stage.tabs.length, 13)
+  assert.deepEqual(hydrateTabRightStage(serializeTabRightStage({ stage, collapsed: false, maximized: false }))?.stage, stage)
+  store.actions.moveWorkspaceTabToRightStage(`agent:draft:${b.draftId}`)
+  assert.deepEqual(topic(store), b)
+  assert.deepEqual(store.getRightStage().tabs, stage.tabs)
+})
+
+test('最近关闭的工作台跟随移动到其他项目的草稿', async () => {
+  const store = makeTestStore(options)
+  store.actions.pinWorkspaceTab('c/1')
+  store.actions.openTarget({ kind: 'overview' }, { tabMode: 'pinned' })
+  store.actions.openTarget({ kind: 'agent', profileId: 'coder', draftScope: { pluginId: 'team', id: 'a' } }, { split: true })
+  const original = topic(store, true)
+  updateStandbyDraft(original.draftId, { text: 'project work' })
+  store.actions.closeWorkspaceTab('overview')
+  const moved = configureTopic(original.draftId, { ...original, draftScope: { pluginId: 'team', id: 'b' } })
+  store.updateTopicTargets(moved)
+  assert.deepEqual(store.getWorkspaceTabs().recentlyClosed[0]?.right?.stage.tabs, [moved])
+  store.actions.reopenLastClosedWorkspaceTab()
+  assert.deepEqual(topic(store, true), moved)
 })
 
 test('主标签来回切换和移到工作台保留选区、滚动位置与附件，切换目录阻止误用工作区引用', async () => {

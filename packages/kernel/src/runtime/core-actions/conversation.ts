@@ -101,8 +101,9 @@ export function createConversationCommands(
   const submitWith = (
     normalize: (body: Record<string, unknown>) => ReturnType<typeof normalizeInputBody> | ReturnType<typeof normalizeRewriteBody>,
     selfAction?: 'rewrite',
-  ): CoreOperationCommand<MutationInput & { requestId?: string; wait?: boolean }> =>
-    async ({ conversationId: id, expectedStateSeq, requestId, wait, ...body }, caller) => {
+  ): CoreOperationCommand<MutationInput & { requestId?: string; verifyOnly?: boolean; wait?: boolean }> =>
+    async ({ conversationId: id, expectedStateSeq, requestId, verifyOnly, wait, ...body }, caller) => {
+      if (verifyOnly && !requestId) throw new HelmxError('validation_error', 'verifyOnly requires requestId', 400)
       if (selfAction) assertNotSelfConversationId(caller.conversationId, id, 'core:conversations.rewrite', { actionId: selfAction })
       const parsed = normalize(body)
       // A replay may itself have advanced the watermark. Keyed sends check CAS inside admission after lookup.
@@ -115,6 +116,7 @@ export function createConversationCommands(
         ...options,
         ...(caller.agentOrigin ? { origin: 'agent' } as const : {}),
         ...(requestId !== undefined ? { clientRequestId: requestId } : {}),
+        ...(verifyOnly && { verifyOnly }),
         ...(expectedStateSeq !== undefined ? { expectedStateSeq } : {}),
       })
       return settleSubmission(deps, caller, id, admission, wait)

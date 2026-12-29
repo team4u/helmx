@@ -6,6 +6,7 @@ import {
 } from '@helmx/protocol/browser'
 import type { ConversationDraftAction } from '@helmx/plugin-client'
 import { errorText } from '../../lib/error-text.js'
+import { isSameResolvedTarget } from '../../lib/types.js'
 import { isDraftScope } from '../../lib/target-path-model.js'
 import { composerInput, textRevision, uploadedAttachment } from '../composer-model.js'
 import { normalizeDroppedArtifact } from '../composer-drag-drop.js'
@@ -15,7 +16,7 @@ import {
 } from './standby-model.js'
 import {
   type StandbyDraftState, type StandbyCoordinate, standbyDraftKey, getStandbyDraft, updateStandbyDraft,
-  beginStandbySend, clearStandbyDraft, unanchored,
+  beginStandbySend, clearStandbyDraft, topicById, unanchored,
 } from './standby-drafts.js'
 import {
   newStandbyRequestId, standbyReferences, validStandbyInit, type StandbyPendingRequest, type StandbySubmission,
@@ -31,6 +32,7 @@ export interface StandbySendDeps {
   create: (init: ConversationInit) => Promise<ConversationSummary>
   patchThinkingLevel: (conversationId: number, thinkingLevel: string) => Promise<unknown>
   upload: (conversationId: number, file: File) => Promise<PublicArtifactMetadata>
+  verify?: (conversationId: number, payload: StandbySubmission) => Promise<ConversationSubmissionResult>
   submit: (conversationId: number, payload: StandbySubmission) => Promise<ConversationSubmissionResult | void>
   notifyError: (title: string, err: unknown, conversationId?: number) => void
   notifySentInBackground: (conversationId: number) => void
@@ -76,8 +78,9 @@ export function standbyRequestOptions(key: string, body: ConversationInit | Stan
 
 function confirmedRejection(error: unknown): boolean {
   if (!(error instanceof CoreRpcError) || error.status < 400 || error.status >= 500) return false
-  // An auth challenge or throttled retry cannot resolve the outcome of the first write.
-  return ![401, 403, 408, 429].includes(error.status) && error.code !== 'request_id_uncertain' && error.code !== 'request_id_conflict'
+  // A proxy status or invalid response body cannot prove that the original write was rejected.
+  return ['validation_error', 'invalid_request', 'invalid_input', 'input_blocked', 'node_offline', 'node_draining',
+    'conversation_scope_changed', 'project_membership_conflict', 'conversation_busy', 'pending_ask', 'not_found'].includes(error.code)
 }
 
 // Preserve edit-away-and-back, including across an interrupted submit in this browser session.
@@ -161,6 +164,9 @@ export async function executeStandbySend(
     const ready = () => {
       if (stale()) return false
       const current = getStandbyDraft(key)
+      if (!coordinate.purpose && coordinate.draftId && !isSameResolvedTarget(topicById(key) ?? null, { kind: 'agent', ...coordinate })) {
+        throw new Error(t('shell.nav.invalidTarget'))
+      }
       deps.assertTarget?.(action?.inheritedEnvironment ? undefined : init.nodeId)
       checkProviders(deps, t, scope, references, replay ? inputMeta : current.inputMeta)
       if (current.conversationId !== conversationId) return false
@@ -181,6 +187,25 @@ export async function executeStandbySend(
       else deps.notifySentInBackground(id)
       return 'sent'
     }
+    // A committed receipt remains authoritative after a scope, provider or membership change.
+    if (replay && deps.verify) {
+      try {
+        const result = await deps.verify(replay.conversationId, replay.payload)
+        if (stale()) return 'stale'
+        if (coordinate.purpose && result.status === 'handled') {
+          updateStandbyDraft(key, { pendingRequest: undefined, submitRequestId: undefined })
+          throw new Error(t('composer.standby.inputHandled'))
+        }
+        return finish(replay.conversationId, submittedRevisions.get(replay) ?? ((replay.draftText ?? text) === draft.text ? revision : undefined))
+      } catch (err) {
+        if (stale()) return 'stale'
+        if (err instanceof CoreRpcError && err.code === 'not_found' && err.status === 404) {
+          updateStandbyDraft(key, unanchored(getStandbyDraft(key)))
+        }
+        if (!(err instanceof CoreRpcError && err.code === 'request_id_uncertain')) throw err
+        // The original request may never have arrived. Only the original key can claim it.
+      }
+    }
     if (!ready()) return 'stale'
     if (action) {
       const { model, thinkingLevel, nextTurnModel, nextTurnThinkingLevel } = record
@@ -193,7 +218,7 @@ export async function executeStandbySend(
       return finish(id, revision)
     }
     if (conversationId === undefined) {
-      const request = pending?.kind === 'create' ? pending : { kind: 'create' as const, requestId: newStandbyRequestId(), init }
+      const request = pending?.kind === 'create' ? pending : { kind: 'create' as const, requestId: newStandbyRequestId(), submitRequestId: newStandbyRequestId(), init }
       updateStandbyDraft(key, { pendingRequest: request, uneditedPrefill: undefined })
       if (stale()) return 'stale'
       inFlight = request
@@ -201,7 +226,7 @@ export async function executeStandbySend(
       if (stale()) return 'stale'
       inFlight = undefined
       conversationId = created.id
-      updateStandbyDraft(key, { conversationId, pendingRequest: undefined })
+      updateStandbyDraft(key, { conversationId, pendingRequest: undefined, submitRequestId: request.submitRequestId })
       if (stale()) return 'stale'
       deps.onCreated?.(created.profileId)
     }
@@ -233,7 +258,7 @@ export async function executeStandbySend(
     if (!ready()) return 'stale'
     const meta = scopeKey ? { ...inputMeta, [scopeKey]: membership } : inputMeta
     const request = replay ?? {
-      kind: 'submit' as const, requestId: newStandbyRequestId(), conversationId: id,
+      kind: 'submit' as const, requestId: getStandbyDraft(key).submitRequestId ?? newStandbyRequestId(), conversationId: id,
       ...(draft.text !== text && { draftText: draft.text }),
       payload: {
         ...composerInput({ text, references }, uploaded, { model: record.nextTurnModel, thinkingLevel: record.nextTurnThinkingLevel }),
@@ -249,7 +274,7 @@ export async function executeStandbySend(
     if (stale()) return 'stale'
     inFlight = undefined
     if (coordinate.purpose && result?.status === 'handled') {
-      updateStandbyDraft(key, { pendingRequest: undefined })
+      updateStandbyDraft(key, { pendingRequest: undefined, submitRequestId: undefined })
       throw new Error(t('composer.standby.inputHandled'))
     }
     return finish(id, submittedRevision)
@@ -257,7 +282,7 @@ export async function executeStandbySend(
     if (stale()) return 'stale'
     // A transport failure, timeout or gateway error says nothing about whether the write committed.
     const rejected = inFlight && confirmedRejection(err)
-    updateStandbyDraft(key, { error: errorText(err), ...(rejected && { pendingRequest: undefined }) })
+    updateStandbyDraft(key, { error: errorText(err), ...(rejected && { pendingRequest: undefined, submitRequestId: undefined }) })
     if (action) {
       if (!deps.isStillViewing()) deps.notifyError(action.label, err)
       return 'failed'

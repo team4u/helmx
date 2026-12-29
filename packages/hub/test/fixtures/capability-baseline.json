@@ -570,6 +570,7 @@
         "requestId",
         "text",
         "thinkingLevel",
+        "verifyOnly",
         "wait",
         "whenBusy",
         "whenPendingAsk"
@@ -3852,6 +3853,7 @@
         "requestId",
         "text",
         "thinkingLevel",
+        "verifyOnly",
         "wait",
         "whenBusy",
         "whenPendingAsk"

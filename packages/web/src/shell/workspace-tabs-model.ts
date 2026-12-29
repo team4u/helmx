@@ -1067,6 +1067,7 @@ export function reopenClosedWorkspaceTab(
   catalog: WorkspaceTabsCatalog,
   key?: string,
   dynamicMetaByKey?: TabMetadata,
+  dirtyStandbyTabKeys?: ReadonlySet<string>,
 ): { state: WorkspaceTabsControllerState; reopened: ClosedWorkspaceTabEntry | null } {
   const openKeys = new Set(state.strip.tabs.map((t) => t.key))
   const candidates = reopenableWorkspaceTabs(state.recentlyClosed, openKeys, catalog)
@@ -1079,7 +1080,7 @@ export function reopenClosedWorkspaceTab(
     persistedLabels: trimmedLabel ? { ...state.persistedLabels, [reopened.key]: trimmedLabel } : state.persistedLabels,
     recentlyClosed,
   }
-  return { state: syncWorkspacePrimaryTarget(baseState, reopened.target, catalog, { mode: 'pinned', dynamicMetaByKey }), reopened }
+  return { state: syncWorkspacePrimaryTarget(baseState, reopened.target, catalog, { mode: 'pinned', dynamicMetaByKey, dirtyStandbyTabKeys }), reopened }
 }
 
 export function seedSinglePreviewWorkspaceTab(

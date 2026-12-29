@@ -837,11 +837,13 @@ export class StoreWorkspaceTabsController {
     })
   }
 
-  private revealCompanionDraft(owners: readonly string[]): boolean {
-    if (!this.state.rightTabMeta.size && !getComposerDirtySummary().anyDirty) return false
+  private revealCompanionDraft(owners: readonly string[], moving = false): boolean {
+    if (!this.state.rightTabMeta.size && !getComposerDirtySummary().anyDirty && !(moving && standbyDirtyDraftKeys().length)) return false
     const stages = this.snapshotRightByKey()
     for (const owner of owners) {
-      const draft = stages.get(owner)?.stage.tabs.find(this.hasCompanionDraft)
+      // Closing records a restorable companion stage. Moving its owner drops that stage entirely.
+      const draft = stages.get(owner)?.stage.tabs.find(frame => this.hasCompanionDraft(frame) ||
+        (moving && frame.kind === 'agent' && frame.draftId && isStandbyDraftDirty(frame.draftId)))
       if (!draft) continue
       this.store.runInBatch(() => {
         if (this.state.nav.rightLocked && this.state.nav.rightLockKey !== owner) this.setWorkbenchLock(false)
@@ -958,7 +960,7 @@ export class StoreWorkspaceTabsController {
 
   reopenClosedTab = (key?: string): void => {
     this.store.runInBatch(() => {
-      const { state: next, reopened } = reopenClosedWorkspaceTab(this.workspace, this.buildCatalog(), key, this.tabs.dynamicMeta)
+      const { state: next, reopened } = reopenClosedWorkspaceTab(this.workspace, this.buildCatalog(), key, this.tabs.dynamicMeta, this.dirtyStandbys(this.workspace).open)
       if (!reopened || this.revealRightDraft(reopened.target)) return
       if (reopened.right?.stage.tabs.length) {
         const { stage, collapsed, maximized } = reopened.right
@@ -984,7 +986,12 @@ export class StoreWorkspaceTabsController {
     }
     this.store.runInBatch(() => {
       const state = this.workspace
-      if (state.targetByKey[key]) this.setWorkspaceTabs({ ...state, targetByKey: { ...state.targetByKey, [key]: target } })
+      const recentlyClosed = state.recentlyClosed.map(entry => ({
+        ...entry, ...(entry.key === key && { target }),
+        ...(entry.right && { right: { ...entry.right, stage: replace(entry.right.stage) } }),
+      }))
+      this.setWorkspaceTabs({ ...state, recentlyClosed,
+        targetByKey: state.targetByKey[key] ? { ...state.targetByKey, [key]: target } : state.targetByKey })
       this.mapStages(replace)
     })
   }
@@ -1040,7 +1047,7 @@ export class StoreWorkspaceTabsController {
     const { strip } = this.workspace
     const tab = strip.tabs.find(item => item.key === key)
     if (!this.live || !tab || tab.fixed || strip.tabs.length === 1 || this.tabs.inFlight.primary.has(key)) return
-    if (this.revealCompanionDraft([key])) return
+    if (this.revealCompanionDraft([key], true)) return
     const nav = this.state.nav
     const moved = resolveWorkspaceTabTarget(this.workspace, key)
     if (!moved) return

@@ -150,6 +150,7 @@ export const REQUEST_SCHEMAS = Object.freeze({
   conversationInput: object({
     ...CONVERSATION_INPUT_PROPS,
     requestId: ConversationRequestId,
+    verifyOnly: optional(s.boolean({ description: 'Only retrieve a previous send with the same requestId and payload. Never submit a new input.' })),
     whenBusy: optional(field.choice(['steer', 'followUp', 'reject'] as const)),
   }),
   conversationRewrite: s.object({ ...CONVERSATION_INPUT_PROPS, entryId: field.safePosInt }),

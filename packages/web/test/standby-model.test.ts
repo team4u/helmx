@@ -33,6 +33,7 @@ const meta = { [CORE_CONVERSATION_GROUPS]: { scopeId: null } }
 const files = (...names: string[]) => admitStandbyFiles(getStandbyDraft(key), names.map(name => makeFile(name)), enT).draft
 
 function scenario(coordinate: StandbyCoordinate = assistant) {
+  if (coordinate.draftId) resolveTopicDraft({ ...coordinate, kind: 'agent' })
   let nextId = 9
   let artifact = 0
   const deps = {

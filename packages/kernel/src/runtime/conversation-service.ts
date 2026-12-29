@@ -457,11 +457,12 @@ export class ConversationService {
   buildAttachmentBlock = submissions.buildAttachmentBlock
   buildAttachmentContent = this.operation(submissions.buildAttachmentContent)
 
-  submitInput = this.operation((ctx, id: number, text: string, options: SubmitInputOptions & { clientRequestId?: string } = {}) => {
-    const { clientRequestId, ...opts } = options
+  submitInput = this.operation((ctx, id: number, text: string, options: SubmitInputOptions & { clientRequestId?: string; verifyOnly?: boolean } = {}) => {
+    const { clientRequestId, verifyOnly, ...opts } = options
+    if (verifyOnly && !clientRequestId) throw new HelmxError('validation_error', 'verifyOnly requires clientRequestId', 400)
     if (clientRequestId === undefined) return submitInput(ctx, id, text, opts)
     return ctx.store.conversationRequests.run<ConversationInputAdmission>({
-      operation: 'send', requestId: clientRequestId, conversationId: id, payload: { id, text, ...opts },
+      operation: 'send', requestId: clientRequestId, verifyOnly, conversationId: id, payload: { id, text, ...opts },
       execute: requestId => submitInput(ctx, id, text, { ...opts, requestId }),
       recover: async (conversationId, requestId) => {
         const previous = await submissions.getConversationSubmission(ctx, conversationId, requestId)

@@ -11,7 +11,7 @@ type Request<T extends Result> = {
   payload: object
   execute: (key: string) => Promise<T>
   recover: (conversationId: number, inputId: string) => Promise<T | undefined>
-} & ({ operation: 'create'; conversationId?: never } | { operation: 'send'; conversationId: number })
+} & ({ operation: 'create'; conversationId?: never } | { operation: 'send'; conversationId: number; verifyOnly?: boolean })
 type Receipt = { fingerprint: string; input_id: string; conversation_id: number | null; result_json: string | null }
 
 function digest(value: unknown): string {
@@ -40,14 +40,20 @@ export class ConversationRequestRepo {
     }
     const key = digest([operation, requestId])
     const fingerprint = digest(payload)
+    const checked = (result: T): T => {
+      const id = 'id' in result ? result.id : request.conversationId
+      if (id !== undefined && this.isDeleted(id)) throw new HelmxError('not_found', 'The original conversation has been deleted.', 404)
+      return result
+    }
     const current = this.active.get(key)
     if (current) {
       if (current.fingerprint !== fingerprint) throw conflict()
-      return current.result as Promise<T>
+      return checked(await current.result as T)
     }
     const result = this.executeOnce(key, fingerprint, request)
+    if (request.operation === 'send' && request.verifyOnly) return checked(await result)
     this.active.set(key, { fingerprint, result })
-    try { return await result }
+    try { return checked(await result) }
     finally { this.active.delete(key) }
   }
 
@@ -56,7 +62,7 @@ export class ConversationRequestRepo {
     // A client key must never match a plugin's internal SDK submission ID.
     const inputId = randomUUID()
     let claimed = false
-    queue.enqueue(async () => {
+    if (request.operation !== 'send' || !request.verifyOnly) queue.enqueue(async () => {
       claimed = await queue.db.runCounted(
         `INSERT INTO helmx_conversation_requests (request_key, fingerprint, input_id, conversation_id)
          VALUES (?, ?, ?, ?) ON CONFLICT(request_key) DO NOTHING`,

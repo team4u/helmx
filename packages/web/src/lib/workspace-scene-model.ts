@@ -28,7 +28,6 @@ import {
 import {
   EMPTY_RIGHT_STAGE,
   excludePrimaryTargetFrame,
-  MAX_RIGHT_STAGE_TABS,
   normalizeRightStageState,
   provisionalRightStageFrame,
   pruneRightStageFrames,
@@ -147,7 +146,7 @@ export function hydrateTabRightStage(raw: unknown): RememberedTabRightStage | un
   const frames: RightStageFrame[] = []
   const seen = new Set<string>()
   for (const item of raw['tabs']) {
-    if (frames.length >= MAX_RIGHT_STAGE_TABS) break
+    if (frames.length >= MAX_PERSISTED_WORKSPACE_TABS) break
     if (typeof item !== 'string' || item === '') continue
     const parsedFrame = parseRightFrameToken(item)
     if (!parsedFrame) continue

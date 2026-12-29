@@ -21,6 +21,7 @@ const attempt = Symbol('standby send')
 export interface StandbyDraftState extends ComposerContent {
   [attempt]?: symbol
   pendingRequest?: StandbyPendingRequest
+  submitRequestId?: string
   /** An untouched suggestion must not evict a user draft from the session quota. */
   uneditedPrefill?: true
   restored?: true
@@ -231,7 +232,7 @@ export const releaseStandbyAnchor = (key: string): boolean => detachStandbyDraft
 
 // Uploaded IDs belong to the anchored conversation, even if a drop finished during submission.
 export function unanchored(draft: StandbyDraftState): StandbyDraftState {
-  return patchComposerContent(draft, { conversationId: undefined, pendingRequest: undefined, uploaded: [], error: null, thinkingLevelSynced: undefined })
+  return patchComposerContent(draft, { conversationId: undefined, pendingRequest: undefined, submitRequestId: undefined, uploaded: [], error: null, thinkingLevelSynced: undefined })
 }
 
 function detachStandbyDraftsWhere(shouldDetach: (id: number, key: string) => boolean, explicit = false): boolean {
@@ -240,17 +241,22 @@ function detachStandbyDraftsWhere(shouldDetach: (id: number, key: string) => boo
   for (const [key, draft] of current) {
     // Progress may be the result of a submission whose response was lost.
     if (!explicit && draft.pendingRequest?.kind === 'submit') continue
-    if (draft.sending || draft.conversationId === undefined || !shouldDetach(draft.conversationId, key)) continue
+    if ((!explicit && draft.sending) || draft.conversationId === undefined || !shouldDetach(draft.conversationId, key)) continue
     drafts ??= new Map(current)
     if (!hasStandbyUserContent(draft)) drafts.delete(key)
-    else drafts.set(key, unanchored(draft))
+    else {
+      const next = unanchored(draft)
+      next.sending = false
+      delete next[attempt]
+      drafts.set(key, next)
+    }
   }
   if (drafts) setStandbyDrafts(drafts)
   return !!drafts
 }
 
-export const detachAnchoredStandbyDraft = (conversationId: number): boolean =>
-  detachStandbyDraftsWhere((id) => id === conversationId)
+export const detachAnchoredStandbyDraft = (conversationId: number, deleted = false): boolean =>
+  detachStandbyDraftsWhere((id) => id === conversationId, deleted)
 
 export function reconcileAnchoredStandbyDrafts(
   conversations: ReadonlyArray<Pick<ConversationSummary, 'id' | 'completionSeq' | 'status' | 'pendingAskCount'>>,

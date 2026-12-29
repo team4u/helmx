@@ -277,6 +277,7 @@ export const conversations = {
     skipSchemaValidation: true,
     validateInput: (input, ctx) => {
       const requestId = flagValue<string>(ctx.flags, 'request-id')
+      if (input.verifyOnly && !requestId) throw new CliError('--verify-only requires --request-id', 'invalid_flag_value')
       if (requestId !== undefined && !REQUEST_SCHEMA_PATTERNS.id.test(requestId)) {
         throw new CliError('--request-id expects a client-generated identifier such as a UUID', 'invalid_flag_value')
       }

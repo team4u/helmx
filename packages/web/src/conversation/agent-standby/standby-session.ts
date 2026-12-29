@@ -1,6 +1,6 @@
 import { isPlainObject, MODEL_REF_PATTERN, MODEL_THINKING_LEVELS } from '@helmx/protocol/browser'
 import type { UiStateStore } from '@helmx/ui'
-import { parseStandbyPendingRequest } from './standby-request.js'
+import { isStandbyRequestId, parseStandbyPendingRequest } from './standby-request.js'
 import { isDraftId } from '../../lib/target-path-model.js'
 import { formatResolvedTargetToken, parseResolvedTargetToken, type WorkspaceLocationState } from '../../lib/url-hash-model.js'
 import { COMPOSER_DRAFT_KEY, draftAddress, parsePersistedSessionDraft, standbyDraftScopeKey } from '../composer-persistence.js'
@@ -28,8 +28,11 @@ function savedTopic(raw: unknown) {
   if (raw.referenceEnvironment !== undefined && typeof raw.referenceEnvironment !== 'string') return
   const pendingRequest = parseStandbyPendingRequest(raw.pendingRequest, conversationId)
   if (raw.pendingRequest !== undefined && !pendingRequest) return
+  const submitRequestId = raw.submitRequestId
+  if (submitRequestId !== undefined && (!conversationId || !isStandbyRequestId(submitRequestId) ||
+      (pendingRequest && pendingRequest.requestId !== submitRequestId))) return
   const result = {
-    pendingRequest,
+    pendingRequest, submitRequestId,
     referenceEnvironment: raw.referenceEnvironment,
     ...content, attachments: content.attachments ?? [], target: raw.target, conversationId, model: model as string | undefined, nextTurnModel: nextTurnModel as string | undefined,
     thinkingLevel: thinkingLevel as string | undefined, nextTurnThinkingLevel: nextTurnThinkingLevel as string | undefined,
@@ -71,7 +74,7 @@ export function watchTopicSession(store: UiStateStore, allowed: () => boolean) {
     }
     const { text, references, uploaded, conversationId, model, thinkingLevel, nextTurnModel, nextTurnThinkingLevel,
       envCustomized, envNodeId, envCwd, thinkingLevelSynced } = draft
-    const saved = savedTopic({ text, references, pendingRequest: draft.pendingRequest, referenceEnvironment: draft.referenceEnvironment, target: formatResolvedTargetToken(target), attachments: uploaded, conversationId,
+    const saved = savedTopic({ text, references, pendingRequest: draft.pendingRequest, submitRequestId: draft.submitRequestId, referenceEnvironment: draft.referenceEnvironment, target: formatResolvedTargetToken(target), attachments: uploaded, conversationId,
       model, thinkingLevel, nextTurnModel, nextTurnThinkingLevel, envCustomized, envNodeId, envCwd, thinkingLevelSynced })
     if (saved) store.set(key, saved, session)
     else store.clear(key, session)
