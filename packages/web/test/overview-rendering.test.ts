@@ -64,8 +64,10 @@ test('contributed overview groups, URL scope and bucket totals track directory c
     assert.ok(cardById(container, 2) && !cardById(container, 1))
     await actClick(segTab(container, 'Archived')!)
     assert.ok(cardById(container, 4) && !cardById(container, 5))
+    assert.deepEqual(sectionGroupKeys(container), [])
     await actClick(container.querySelector<HTMLButtonElement>('.overview-filter-chip')!)
     assert.deepEqual(sectionGroupKeys(container), ['groups:demo:teams/roster/', 'groups:demo:teams/roster/a'])
+    assert.ok(!container.querySelector('.overview-sections .screen-section-head .helmx-status-light'))
     await actClick(buttonByText(container, /^Load more archived/))
     assert.equal(cardsCount(container), 2)
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { group: 'groups:demo:teams/roster', bucket: 'archived' } })
@@ -382,25 +384,7 @@ test('ConversationOverview：背景空心环状态灯、网格渲染、主/分�
   })
 })
 
-test('ConversationOverview：桶分段筛选、深链 sp.* 恢复/修复与来源筛选横幅', async () => {
-  const store = overviewScenarioStore()
-  await withOverview(store, async ({ container }) => {
-    const labels = [...container.querySelectorAll('.segmented-control-btn')].map((b) => b.textContent?.trim() ?? '')
-    for (const [idx, prefix] of ['All', 'Needs attention', 'Unread', 'Running'].entries()) assert.equal(labels[idx]?.startsWith(prefix), true)
-    const runningTab = segTab(container, 'Running')!
-    await actClick(runningTab)
-    assert.ok(cardsCount(container) === 1 && container.querySelector('.overview-card')?.textContent?.includes('在跑的调研'))
-    assert.deepEqual(store.getNavSlice().primaryTarget, { kind: 'overview', params: { bucket: 'running' } })
-
-    await actClick(segTab(container, 'All', true)!)
-    assert.deepEqual(store.getNavSlice().primaryTarget, { kind: 'overview' })
-    assert.equal(cardsCount(container), 3)
-
-    await actClick(runningTab)
-    await applyHash(store, '#/overview')
-    assert.equal(cardsCount(container), 3)
-  })
-
+test('ConversationOverview：深链 sp.* 恢复/修复与来源筛选横幅', async () => {
   const deepStore = overviewStore({
     conversations: [conv({ id: 1, title: '出错的重构', status: 'error', createdAt: 9000 }), conv({ id: 2, title: '在跑的调研', profileId: 'coder', status: 'working', createdAt: 8000 }), conv({ id: 3, title: '安静会话', profileId: 'coder', createdAt: 7000 })],
     primaryTarget: { kind: 'overview', params: { profile: 'coder' } },
@@ -412,10 +396,6 @@ test('ConversationOverview：桶分段筛选、深链 sp.* 恢复/修复与来�
     assert.ok(cardsCount(container) === 1 && container.querySelector('.overview-card')?.textContent?.includes('在跑的调研'))
   })
 
-  // 高级筛选只在能真正改变结果时出现：单角色、单节点、单项目且无自动化会话时整个筛选入口隐藏
-  await withOverview(overviewStore({ conversations: [conv({ id: 2, status: 'working' })], primaryTarget: { kind: 'overview' } }), ({ container }) => {
-    assert.ok(container.querySelector('.overview-filter-trigger') === null && container.querySelector('.overview-automated-banner') === null && container.querySelector('.overview-active-filters') === null)
-  })
   await withOverview(overviewStore({ conversations: [conv({ id: 2, cwd: '/work/alpha', createdAt: 9000 }), conv({ id: 3, createdAt: 8000 })], primaryTarget: { kind: 'overview' } }), async ({ container }) => {
     // 仅一个项目但仍有未指定目录的会话：项目筛选保留
     const popover = await openOverviewFilters(container)
@@ -610,14 +590,7 @@ test('ConversationOverview：卡片 meta slot 卸载零残留与侧栏总览入�
   for (const token of ['rail-overview-btn', 'sidebar-overview-open-btn', 'rail-space-dot']) assert.ok(!quietHtml.includes(token))
 })
 
-test('ConversationOverview：归档分组无状态灯、数据就绪门控、空态清除、紧凑卡片与分屏预览', async () => {
-  const archStore = overviewStore({ conversations: [conv({ id: 1, status: 'working', createdAt: 9000 }), conv({ id: 60, tags: [ARCHIVED_TAG], createdAt: 6000 })], primaryTarget: { kind: 'overview', params: { bucket: 'archived' } } })
-  await withArchiveOverview(archStore, async ({ container }) => {
-    assert.ok(cardsCount(container) === 1 && container.querySelectorAll('.overview-section').length === 0 && container.querySelectorAll('.overview-sections .screen-section-head .helmx-status-light').length === 0)
-    await applyHash(archStore, '#/overview?sp.bucket=archived&sp.group=profile')
-    assert.ok(sectionGroupKeys(container).every((k) => k?.startsWith('profile:')) && container.querySelectorAll('.overview-sections .screen-section-head .helmx-status-light').length === 0)
-  })
-
+test('ConversationOverview：数据就绪门控、空态清除、紧凑卡片与分屏预览', async () => {
   const loadingStore = overviewStore({ conversations: [], profilesLoaded: false, assetsLoaded: false, sseConnected: false, primaryTarget: { kind: 'overview' } })
   await withOverview(loadingStore, ({ container }) => {
     assert.ok(container.textContent?.includes('Loading conversations') && !container.textContent?.includes('No conversations yet'))
@@ -625,20 +598,17 @@ test('ConversationOverview：归档分组无状态灯、数据就绪门控、空
   const emptyStore = overviewStore({ conversations: [], primaryTarget: { kind: 'overview' } })
   await withOverview(emptyStore, async ({ container }) => {
     assert.ok(container.textContent?.includes('No conversations yet') && !container.textContent?.includes('Loading conversations'))
-    await runAct(() => emptyStore.updateLive(live => ({ ...live, conversations: overviewScenarioStore().getConversationWorkingSet() })))
-    assert.ok(cardsCount(container) > 0)
-  })
-
-  const filterStore = overviewScenarioStore()
-  await withOverview(filterStore, async ({ container }) => {
-    await runAct(() => filterStore.actions.setScreenParams({ q: '不存在的词' }, {}))
+    await runAct(() => emptyStore.updateLive(live => ({ ...live, conversations: [conv({ id: 1 })] })))
+    assert.equal(cardsCount(container), 1)
+    assert.ok(!container.querySelector('.overview-filter-trigger, .overview-automated-banner, .overview-active-filters'))
+    await runAct(() => emptyStore.actions.setScreenParams({ q: '不存在的词' }, {}))
     await overviewSettle()
     assert.ok(cardsCount(container) === 0 && container.textContent?.includes('No conversations match') && !container.textContent?.includes('No conversations yet'))
     const clearBtn = container.querySelector<HTMLButtonElement>('.overview-clear-filters')!
     assert.equal(clearBtn.textContent, 'Clear filters')
     await actClick(clearBtn)
-    assert.deepEqual(filterStore.getNavSlice().primaryTarget, { kind: 'overview' })
-    assert.equal(cardsCount(container), 3)
+    assert.deepEqual(emptyStore.getPrimaryTarget(), { kind: 'overview' })
+    assert.equal(cardsCount(container), 1)
   })
 
   const descStore = overviewStore({
@@ -847,22 +817,22 @@ test('ConversationOverview：卡片结构语义、单行元信息、分组切换
     assert.ok(container.querySelector<HTMLElement>('.overview-card')?.classList.contains('is-selected') && container.querySelector<HTMLButtonElement>('.overview-card-open')?.getAttribute('aria-pressed') === 'true')
   })
 
-  await withOverview(overviewStore({
-    conversations: [conv({ id: 9, title: '远端调研', profileId: 'coder', nodeId: 'remote-1', status: 'working', doing: 'thinking...', createdAt: 9000 })],
-    conversationLives: { 9: { conversationId: 9, text: '', thinking: 'researching docs', tools: [], updatedAt: 9001 } },
-    primaryTarget: { kind: 'overview' },
-  }), ({ container }) => {
-    const sub = container.querySelector<HTMLElement>('.overview-card .overview-card-sub')!
-    assert.match(sub.querySelector('.overview-running-metadata')?.textContent ?? '', /编码专员.*@remote-1/)
-    assert.equal(sub.querySelector('.overview-running-activity')?.textContent, 'Thinking')
-    assert.ok(!sub.textContent?.includes('researching docs'))
-  })
-
   const grpStore = overviewStore({
-    conversations: [conv({ id: 1, title: '出错的重构', status: 'blocked', createdAt: 9000 }), conv({ id: 2, title: '远端调研', profileId: 'coder', nodeId: 'remote-1', status: 'working', createdAt: 8000 }), conv({ id: 3, title: '安静会话', profileId: 'coder', createdAt: 7000 })],
+    conversations: [
+      conv({ id: 1, status: 'blocked', createdAt: 9000 }),
+      conv({ id: 2, profileId: 'coder', nodeId: 'remote-1', status: 'working', doing: 'thinking...', createdAt: 8000 }),
+      conv({ id: 3, profileId: 'coder', createdAt: 7000 }),
+    ],
+    conversationLives: { 2: { conversationId: 2, text: '', thinking: 'researching docs', tools: [], updatedAt: 9001 } },
     primaryTarget: { kind: 'overview' },
   })
   await withOverview(grpStore, async ({ container }) => {
+    const sub = cardById(container, 2)!.querySelector('.overview-card-sub')!
+    assert.match(sub.querySelector('.overview-running-metadata')?.textContent ?? '', /编码专员.*@remote-1/)
+    assert.equal(sub.querySelector('.overview-running-activity')?.textContent, 'Thinking')
+    assert.ok(!sub.textContent?.includes('researching docs'))
+    const labels = [...container.querySelectorAll('.segmented-control-btn')].map(b => b.textContent?.trim())
+    for (const [idx, prefix] of ['All', 'Needs attention', 'Unread', 'Running'].entries()) assert.ok(labels[idx]?.startsWith(prefix))
     const sections = [...container.querySelectorAll<HTMLElement>('.overview-section')]
     assert.deepEqual(sectionGroupKeys(container), ['bucket:needs_attention', 'bucket:running', 'bucket:quiet'])
     assert.deepEqual(sections.map((s) => s.querySelector('.screen-section-head .helmx-status-light')?.getAttribute('data-tone')), ['blocked', 'working', 'idle'])
@@ -880,8 +850,13 @@ test('ConversationOverview：卡片结构语义、单行元信息、分组切换
     await actKey(menuBtns[2]!, 'ArrowLeft'); assert.ok(document.activeElement === openBtns[2])
 
     const runningTab = segTab(container, 'Running')!
-    await actClick(runningTab); assert.equal(container.querySelectorAll('.overview-section').length, 0)
+    await actClick(runningTab)
+    assert.equal(container.querySelectorAll('.overview-section').length, 0)
+    assert.ok(cardsCount(container) === 1 && cardById(container, 2))
+    assert.deepEqual(grpStore.getPrimaryTarget(), { kind: 'overview', params: { bucket: 'running' } })
     await actClick(segTab(container, 'All', true)!)
+    assert.deepEqual(grpStore.getPrimaryTarget(), { kind: 'overview' })
+    assert.equal(cardsCount(container), 3)
     await clickOverviewViewMenuItem(container, '[data-group-by-option="profile"]')
     assert.deepEqual(grpStore.getNavSlice().primaryTarget, { kind: 'overview', params: { group: 'profile' } })
     assert.deepEqual(sectionGroupKeys(container), ['profile:assistant', 'profile:coder'])
