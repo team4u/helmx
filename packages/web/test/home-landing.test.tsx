@@ -93,8 +93,8 @@ test.each([
   } finally { restore() }
 })
 
-test.each(['#/', '#/assistant', '#/assistant?right=overview', '#/overview?right=assistant'])('从 %s 打开最近更新的独立助手会话及分屏，不增加历史', async (hash) => {
-  const snapshot = snapshotOf([makeConversation(1), makeConversation(2, { updatedAt: 99 })])
+test.each(['#/', '#/assistant', '#/assistant?right=overview', '#/overview?right=assistant'])('从 %s 打开个人空间最近更新的助手会话及分屏，不增加历史', async (hash) => {
+  const snapshot = snapshotOf([makeConversation(1, { inDefaultGroup: true }), makeConversation(2, { inDefaultGroup: true, updatedAt: 99 }), makeConversation(3, { updatedAt: 100 })])
   onTestFinished(stubHomeFetch({ snapshotPayload: snapshot }))
   resetEmptyHash()
   window.history.replaceState(null, '', hash)
@@ -124,7 +124,7 @@ test.each([[860, '#/overview'], [861, '#/c/2']])('裸根入口在 %i px 落到 %
   const viewport = createViewport()
   viewport.set(width)
   onTestFinished(viewport.restore)
-  onTestFinished(stubHomeFetch({ snapshotPayload: snapshotOf([makeConversation(2)]) }))
+  onTestFinished(stubHomeFetch({ snapshotPayload: snapshotOf([makeConversation(2, { inDefaultGroup: true })]) }))
   resetEmptyHash()
   window.history.replaceState(null, '', '#/')
   const history = window.history.length

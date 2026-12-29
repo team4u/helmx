@@ -405,7 +405,7 @@ test('mobile coarse viewport (390x800): passive standby skips focus while all Ne
       await act(async () => standbyTa(container, 'coder')!.blur())
       await actClick(toggleBtn)
       await actClick(container.querySelector('button.sidebar-new-topic-btn'))
-      await waitStandbyFocus('coder', true)
+      await waitStandbyFocus('assistant', true)
 
       await navigateHash('#/overview', () => container.querySelector('button.overview-newtopic-btn') !== null)
       await openListboxAndClick(container.querySelector('button.overview-newtopic-btn')?.parentElement?.querySelector('.new-topic-profile-trigger'), 'Assistant')
@@ -456,7 +456,7 @@ test('手机侧栏与总览在项目待命页实际聚焦输入框', async () =>
     await openListboxAndClick(container.querySelector('[aria-label="Filter by project"]'), 'Alpha')
     assert.ok(container.querySelector('.sidebar-open'))
     await clickAndWait(container.querySelector('.sidebar-new-topic-btn'), () => focused('coder') && !container.querySelector('.sidebar-open'))
-    assert.match(window.location.hash, /^#\/a\/coder\/scope\/demo:teams\/a\?draft=[a-f0-9]{32}&node=remote&cwd=%2Fwork%2Ftools$/)
+    assert.match(window.location.hash, /^#\/a\/coder\/scope\/demo:teams\/a\?draft=[a-f0-9]{32}$/)
   })
 })
 

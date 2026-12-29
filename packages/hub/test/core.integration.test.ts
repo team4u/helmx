@@ -145,7 +145,7 @@ test('核心协同 1：mentions/memory 默认装配、SYSTEM/MEMORY 段落注入
 
   const MEMORY_FACT = 'FAVORITE_COLOR=cyan porcelain green'
   const recorded = await captureTurn(mainEnv, conv.id, 'record color', [
-    fauxToolMsg('update_memory', { text: MEMORY_FACT, mode: 'append' }),
+    fauxToolMsg('update_memory', { text: MEMORY_FACT, mode: 'append', scope: 'profile' }),
   ])
   assert.ok((await new MemoryStore(createProfileFileHost(kernel.dataDir)).getMemory('assistant')).includes(MEMORY_FACT))
   assert.ok(recorded.systemSections.join('\n').includes(MEMORY_FACT))
@@ -687,9 +687,9 @@ test('核心 HTTP / CLI 动作与流式检查（复用 mainEnv）：202/?wait=1�
     await kernel.services.profiles.save({ id: 'coder-probe', name: 'CoderProbe', tags: [] })
     const coderConv = await kernel.conversations.createConversation({ profileId: 'coder-probe' })
     const curEnv = { HELMX_CONVERSATION_ID: String(coderConv.id) }
-    assert.equal((await run(['memory', 'set', '--current', '--text', '# Coder memory', '--json'], curEnv)).code, 0)
+    assert.equal((await run(['memory', 'set', '--current', '--scope', 'profile', '--text', '# Coder memory', '--json'], curEnv)).code, 0)
     assert.equal(JSON.parse((await run(['memory', 'get', '--current', '--json'], curEnv)).out).content, '# Coder memory')
-    assert.equal(JSON.parse((await run(['memory', 'configure', '--current', '--enabled=false', '--json'], curEnv)).out).enabled, false)
+    assert.equal(JSON.parse((await run(['memory', 'configure', '--current', '--scope', 'profile', '--enabled=false', '--json'], curEnv)).out).enabled, false)
     assert.equal(JSON.parse((await run(['memory', 'get', '--profile-id', 'assistant', '--current', '--json'], curEnv)).out).profileId, 'assistant')
     assert.notEqual((await run(['memory', 'get', '--json'])).code, 0)
 

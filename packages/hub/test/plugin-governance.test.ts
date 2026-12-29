@@ -467,7 +467,7 @@ test('createHelmx 全部内置插件的只读契约投影完整暴露 presentati
     ])
     assert.deepEqual(notes.ui.filter((u) => u.surface === 'commandPalette').map((u) => u.spec.id), ['ask-ai-note', 'capture-conversation', 'create-note', 'edit-note', 'new-note', 'note-history', 'open-assistant', 'open-library', 'view-all-notes', 'view-inbox'])
     const capCmd = uiSpec('builtin:notes', 'commandPalette', 'capture-conversation')
-    assert.deepEqual([capCmd?.slash, capCmd?.acceptsArgs, capCmd?.argField, capCmd?.actionId, notes.configFields?.map((f) => f.key)], ['capture', true, 'hint', 'capture_conversation', ['vaultDir']])
+    assert.deepEqual([capCmd?.slash, capCmd?.acceptsArgs, capCmd?.argField, capCmd?.actionId, notes.configFields?.map((f) => f.key)], ['capture', true, 'hint', 'capture_conversation', ['vaultDir', 'vaultNodeId']])
 
     const receipt = get('builtin:context-receipt')
     assert.deepEqual([receipt.tools.length, docFlags('builtin:context-receipt', 'receipt'), receipt.actions.map((a) => a.id).sort(), uiSpec('builtin:context-receipt', 'plugin.slot')?.target], [0, [false, true], ['get', 'history'], 'builtin:composer/status'])

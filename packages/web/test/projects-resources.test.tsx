@@ -101,7 +101,7 @@ test('quick resources use member files and verified notes, and leave the sheet o
     await click('Project memory')
     await click('Manage resources')
     await actClick(labeled('New conversation in Source'))
-    assert.deepEqual(standby.mock.calls, [[undefined, { nodeId: 'local', cwd: '/code', draftScope: { pluginId, id: 'alpha' } }]])
+    assert.deepEqual(standby.mock.calls, [[undefined, { workspaceId: 'src', nodeId: 'local', cwd: '/code', draftScope: { pluginId, id: 'alpha' } }]])
     assert.deepEqual(h.logs.screens, [`${resources}&dialog=file-remote`, note.target,
       'screen:builtin:notes/library?vault=default&folder=Design%20%26%20UX', resources, resources])
     assert.equal(leave.mock.calls.length, 7)

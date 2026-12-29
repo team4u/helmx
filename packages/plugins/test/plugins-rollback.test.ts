@@ -118,7 +118,7 @@ test('memory：同 Profile 双会话并发 update_memory append 最终不超上�
   for (const id of [10, 20]) conversations.set(id, makeConversationSummary({ id }))
   const writes = [[10, 'y'], [20, 'z'], [1, 'w']] as const
   const outcomes = await Promise.allSettled(writes.map(([conversationId, char]) =>
-    host.executeTool('update_memory', { text: char.repeat(800), mode: 'append' }, { conversationId }),
+    host.executeTool('update_memory', { text: char.repeat(800), mode: 'append', scope: 'profile' }, { conversationId }),
   ))
   const rejected = outcomes.filter((o) => o.status === 'rejected')
   assert.ok(rejected.length >= 1, '并发 append 必有超限方被锁内拒绝')
