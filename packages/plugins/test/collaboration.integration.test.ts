@@ -40,6 +40,8 @@ test('复用未命名会话时，消息标题和首条投递正文都不改变�
   assert.equal(record?.text, '核对最新的构建日志')
   const first = (await conversations.getConversationDetail(id)).entries.find(e => e.kind === 'helmx.input')
   assert.ok(first && record?.targetEntryId === first.id)
+  const page = await conversations.getConversationDetail(id, { view: 'outline' })
+  assert.equal(page.outline?.[0]?.question, '检查构建')
 })
 
 test('同一输入换请求号重复派给忙碌的会话，只排队一次且不等待对方完成', async t => {

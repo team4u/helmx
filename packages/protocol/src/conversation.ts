@@ -26,6 +26,13 @@ export function parseInputOrigin(value: unknown): InputOrigin | undefined {
   return value === 'human' || value === 'agent' || value === 'trigger' ? value : undefined
 }
 
+/** Agent cards can supply a public summary so previews do not quote routing instructions. */
+export function agentInputSummary(data: unknown): string | undefined {
+  if (!isPlainObject(data) || data.origin !== 'agent' || !isPlainObject(data.meta)) return
+  const { renderer, summary } = data.meta
+  if (typeof renderer === 'string' && typeof summary === 'string' && summary.trim()) return summary.trim()
+}
+
 /** Inputs sent directly by the user can be reused as local drafts. Human channels have their own sender identity. */
 export function isDirectHumanInput(data: unknown): boolean {
   return isPlainObject(data) && data.origin === 'human' && data.channel === undefined && data.quiet !== true

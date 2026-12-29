@@ -2,7 +2,7 @@ import { setImmediate } from 'node:timers/promises'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { Conversation, EntryRecord } from '@earendil-works/pi-durable'
 import {
-  HelmxError, MAX_CONVERSATION_DETAIL_LIMIT, RECENT_PROCESS_ENTRIES, isPlainObject, omitUndefined, redactJsonValue,
+  agentInputSummary, HelmxError, MAX_CONVERSATION_DETAIL_LIMIT, RECENT_PROCESS_ENTRIES, isPlainObject, omitUndefined, redactJsonValue,
   type QuietReplyInputs, type QuietReplySource, type ConversationDetail, type ConversationDetailOptions, type ConversationEntry,
   type ConversationOutlineItem, type ConversationProcessData, type ConversationSummary,
 } from '@helmx/protocol'
@@ -71,7 +71,7 @@ async function outlineItem(index: ReadingIndex, turn: ReadingTurn, ordinal: numb
   const message = input.model?.[0]
   const createdAt = data?.createdAt ?? (isPlainObject(message) ? message.timestamp : undefined)
   return {
-    entryId: head.id, origin: head.origin, turnIndex: ordinal, question: excerpt(textOf(input)) || excerpt(labels.join(' · ')), hasChildren,
+    entryId: head.id, origin: head.origin, turnIndex: ordinal, question: excerpt(agentInputSummary(data) ?? textOf(input)) || excerpt(labels.join(' · ')), hasChildren,
     ...omitUndefined({ matchEntryId, answerEntryId: reply?.id, answer: reply ? excerpt(textOf(await load(reply.id)), true) : undefined,
       createdAt: typeof createdAt === 'number' && Number.isSafeInteger(createdAt) && createdAt >= 0 ? createdAt : undefined }),
   }

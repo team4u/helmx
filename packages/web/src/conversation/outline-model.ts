@@ -1,4 +1,5 @@
 /** Conversation outline pure-function layer (zero React/DOM deps). */
+import { agentInputSummary } from '@helmx/protocol/browser'
 import type { ConversationDetail, ConversationEntry, HelmxLocale, ContextReference, InputOrigin, TimelineRendererProps } from '@helmx/protocol/browser'
 import { extractMarkdownFrontmatter, getOutlineHeadingParents } from '@helmx/ui'
 import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
@@ -114,7 +115,7 @@ export function summarizePluginCardEntry(entry: TimelineRendererProps['entry'], 
     const data = parseHelmxInputData(entry.data)
     if (data !== undefined && (data.text.trim() !== '' || (data.references?.length ?? 0) > 0)) {
       return {
-        label: summarizeOutlineText(data.text, data.attachments?.length ?? 0, t, data.references),
+        label: summarizeOutlineText(agentInputSummary(data) ?? data.text, data.attachments?.length ?? 0, t, data.references),
         searchText: data.text !== '' ? data.text : (data.references ?? []).map((r) => r.label).join(' '),
       }
     }
@@ -219,7 +220,7 @@ function outlineRoot(item: TimelineItem, turnIndex: number, t: WebMessageTransla
     const attachmentCount = item.attachments?.length ?? 0
     return {
       kind: 'human', key: `outline:human:${item.key}`, entryId: timelineAnchorId(item), turnIndex,
-      label: summarizeOutlineText(item.text, attachmentCount, t, item.references), fullText: item.text, origin: item.origin,
+      label: summarizeOutlineText(agentInputSummary(item) ?? item.text, attachmentCount, t, item.references), fullText: item.text, origin: item.origin,
       createdAt: item.createdAt, queuedMode: item.queuedMode, attachmentCount,
     }
   }
