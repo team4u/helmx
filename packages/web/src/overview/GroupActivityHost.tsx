@@ -1,7 +1,6 @@
 import { useMemo } from 'react'
 import type { GroupActivityProps, GroupAttentionItem } from '@helmx/plugin-client'
 import { conversationTrackingCandidates } from '@helmx/protocol/browser'
-import { conversationIndex } from '../lib/conversation-index.js'
 import { useGroupedUi, useHelmxSelector, usePlugins, useProfilesSlice } from '../lib/store-context.js'
 import { collectAttentionTrees, projectAttentionTree } from '../shell/attention-model.js'
 import { useActivityConversations, useActivityDocs } from '../shell/use-attention-indicator.js'
@@ -25,7 +24,7 @@ export function GroupActivityHost({ pluginId, directoryDoc, groupId, attentionLi
   const { directories } = useDirectoryMembers(all, trees.map(tree => tree.root.id))
   const scope = useMemo(() => resolveConversationScope(directories, key), [directories, key])
   const includeRoot = useMemo(() => conversationRootFilter(scope), [scope])
-  const { attention, failures } = useConversationTracking(directories, scope, conversationIndex(conversations))
+  const { attention, failures } = useConversationTracking(directories, scope)
   const counts = useMemo(() => {
     if (!scope?.group || !includeRoot) return
     const preview: { item: AttentionItem; row: GroupAttentionItem }[] = []

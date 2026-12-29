@@ -27,7 +27,7 @@ export function ActivityEntry(props: EntryProps) {
   const { kind, source } = props.item
   // Closed buttons and long lists must never fan out into a request per conversation.
   const settled = source.status === 'done' || source.status === 'idle'
-  const canPreview = kind === 'done' || !props.item.work && (kind === 'following' || kind === 'blocked')
+  const canPreview = kind === 'done' || kind === 'following' || kind === 'blocked'
   if (canPreview && (props.preview || props.expanded) && source.lastEntryId && settled) {
     return <ResultEntry {...props} />
   }
@@ -38,28 +38,24 @@ function Entry({ item, expanded, onToggle, onLeave, detail, entryId }: EntryProp
   const { t } = useWebLocale()
   const copy = useActivityCopy()
   const host = usePluginClientHost()
-  const { source, root, kind, at, work } = item
-  const sourceTitle = source.title.trim() || t('conv.labelWithId', { id: source.id })
-  const title = work?.title ?? sourceTitle
-  const context = [...new Set([item.project, root.id !== source.id && root.title.trim(), work && sourceTitle])]
+  const { source, root, kind, at } = item
+  const title = source.title.trim() || t('conv.labelWithId', { id: source.id })
+  const context = [...new Set([item.project, root.id !== source.id && root.title.trim()])]
     .filter(value => value && value !== title).join(' / ')
   const description = detail || item.detail
   const excerpt = description && stripInlineMarkdown(description.slice(0, 640).replace(/^#{1,6}\s+/, ''))
-  const phase = kind !== 'running' && kind !== 'error' && !(work?.requiresUser && work.summary) && work?.phase
-  const label = phase && Object.hasOwn(copy.phases, phase) ? copy.phases[phase] : undefined
   const stamp = formatMessageTime(at)
-  const targetEntry = work ? undefined : entryId
   const jump = () => {
     onLeave()
     const target = `conversation:${source.id}`
-    host.openTarget(targetEntry ? `${target}?entry=${targetEntry}` : target)
+    host.openTarget(entryId ? `${target}?entry=${entryId}` : target)
   }
-  const action = kind === 'blocked' ? copy.handle : targetEntry ? copy.original : copy.open
+  const action = kind === 'blocked' ? copy.handle : entryId ? copy.original : copy.open
   const meta = <span className="assistant-source">
     {context && <span className="truncate">{context}</span>}<span className="mono">#{source.id}</span>
     <time title={formatFullTimestamp(at)}>{stamp}</time>
   </span>
-  const subtitle = [label, context, excerpt].filter(Boolean).join(' · ')
+  const subtitle = [context, excerpt].filter(Boolean).join(' · ')
   return (
     <ListRow selected={expanded} onSelect={onToggle}
       title={<span className="assistant-line"><span className="truncate">{title}</span>{subtitle && <small className="truncate">{subtitle}</small>}</span>}

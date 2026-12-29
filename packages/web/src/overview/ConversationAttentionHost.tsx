@@ -47,7 +47,7 @@ function snapshot({ scope, tracking, viewed, pending }: ConversationActivity, tr
     const { id } = tree.root
     const items = pending(tree)
     const targets = items.length ? items.flatMap(({ kind, source, ask, at, tracked }) => {
-      // A work reminder is not an event from the current execution.
+      // Explicit reminders are independent of the current execution.
       if (tracked) return []
       const since = source.id === id ? ask?.createdAt ?? source.pendingAskSince ?? at : branchStart(id, tree.members, source)
       return since === undefined ? [] : { reason: kind, conversationId: source.id, askId: ask?.id, since }

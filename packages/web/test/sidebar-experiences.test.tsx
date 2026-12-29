@@ -188,10 +188,7 @@ test('侧栏通过服务端搜索快照外的根会话，保留 tracking、工�
       id: 'tracking', target: OVERVIEW_CARD_META_SLOT, trackingDoc: 'index', client: { module: 'index.tsx', export: 'Badge' },
     } }], pluginDocs: [
       { pluginId: project.plugins[0]!.id, name: 'roster', value: { ...roster, byConversation: { ...roster.byConversation, 42: 'a' } } },
-      { pluginId: plugin.id, name: 'index', value: { byConversation: { 42: 'open' }, work: [
-        { workId: 'release', sourceConversationId: 1, targetConversationId: 42, title: 'Release', phase: 'review', updatedAt: 1,
-          requiresUser: true, scope: { id: 'a', pluginId: project.plugins[0]!.id } },
-      ] } },
+      { pluginId: plugin.id, name: 'index', value: { byConversation: { 42: 'open' }, attentionScopes: { 42: [{ id: 'a', pluginId: project.plugins[0]!.id }] } } },
     ],
   })
   store.observeConversationSnapshot(snapshot, snapshot.conversations)

@@ -11,7 +11,6 @@ import {
 } from '@helmx/ui'
 import { conversationGroupTarget, conversationScopeKey, isConversationGroupKey } from './conversation-groups.js'
 import { ConversationScopeStatus } from './ConversationScopeStatus.js'
-import { useConversationTracking } from './use-conversation-tracking.js'
 import { useOverviewBatch } from './use-overview-batch.js'
 import { usePagedOverview } from './use-paged-overview.js'
 import { useConversationGrouping, useDirectoryMembers, type ScopeIssue } from './use-conversation-grouping.js'
@@ -120,7 +119,7 @@ function OverviewContent({ isSplit, active, title, fixedScope, params: overviewP
   const { profiles, assetsLoaded } = useProfilesSlice()
   const { authenticated } = useAuthConnection()
   const { bucket: bucketFilter, profileId: profileFilter, nodeId: nodeFilter, project: projectFilter, source: sourceFilter, query: routeQueryFilter } = routeFilters
-  const { all: allDirectories, directories, groupingDirectory, groupBy, scope, independent } = grouping
+  const { directories, groupingDirectory, groupBy, scope, independent } = grouping
   const fixedGroup = fixedScope ? scope?.group : undefined
   const directory = fixedGroup ? scope?.directory : undefined
   const groupDirectories = fixedScope ? directories.filter(d => !independent && d !== scope?.directory) : directories
@@ -181,7 +180,6 @@ function OverviewContent({ isSplit, active, title, fixedScope, params: overviewP
     applyFilterParam({ bucket: undefined, profile: undefined, node: undefined, project: undefined, source: undefined, q: undefined, scope: fixedScope })
   }, [applyFilterParam, fixedScope])
 
-  const { workLabels } = useConversationTracking(allDirectories, scope)
   const pendingAsksByConv = useHelmxSelector(s => s.pendingAsksByConv)
   const isArchivedView = bucketFilter === 'archived'
   const searchPending = searchDraft.trim() !== routeQueryFilter.trim()
@@ -547,7 +545,7 @@ function OverviewContent({ isSplit, active, title, fixedScope, params: overviewP
           viewed={viewedConversationIds} isSplit={isSplit} onTarget={openTargetRequest} onSplit={openRightConversation}
           scopeKey={overviewParams?.scope} page={{ batch, groupingDirectory, projectDirectories: showProjectLabels ? pageMembership.directories : [], onSelectProject: handleSelectProject,
             showAutomated: () => applyFilterParam({ source: 'automated' }),
-            searching: !!searchDraft.trim(), workLabels: isArchivedView ? undefined : workLabels, pendingAsksByConv,
+            searching: !!searchDraft.trim(), pendingAsksByConv,
             onWindowChange: page.onWindowChange, restored: page.restored, restoring: page.initialLoading }} />
       )}
       {(showMore || moreFocused) && (
