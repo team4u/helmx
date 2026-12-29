@@ -17,7 +17,6 @@ export const COLD_SLOW_TEST_PRIORITY = new Map([
   ['packages/plugins/test/acp-provider.integration.test.ts', 62],
   ['packages/hub/test/worktree-inspect.integration.test.ts', 55],
   ['packages/plugins/test/swarm-worktree.integration.test.ts', 46],
-  ['packages/cli/test/cli-scaffold-app.test.ts', 42],
   ['packages/hub/test/env-app.integration.test.ts', 37],
   ['packages/web/test/conversation-right-stage-desktop.test.tsx', 35],
   ['packages/hub/test/worktree-runtime.integration.test.ts', 26],

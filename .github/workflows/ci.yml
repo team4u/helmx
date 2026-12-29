@@ -31,12 +31,12 @@ jobs:
             shard: '2/2'
           - os: windows-latest
             shard: '1/4'
+            full_build: true
           - os: windows-latest
             shard: '2/4'
             run_static_checks: true
           - os: windows-latest
             shard: '3/4'
-            full_build: true
           - os: windows-latest
             shard: '4/4'
 
