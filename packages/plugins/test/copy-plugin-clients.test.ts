@@ -384,6 +384,11 @@ describe('pruneDist & build-web incremental caching', () => {
       assert.rejects(run('broken', retryEnv), /incomplete dist output/), run('retry', retryEnv),
     ])
     assert.equal(retried.status, 'built')
+    const drift = { VITE_TARGET: 'drift' }
+    const owner = run('leader', drift)
+    const waiter = run('waiter', drift)
+    writeFixtureFile(path.join(root, 'waiter/packages/web'), 'src/main.ts', 'export const app = 2')
+    await Promise.all([owner, assert.rejects(waiter, /inputs changed/)])
     for (const env of [{ CI: 'true', VITE_TARGET: 'ci' }, { HELMX_SHARED_CAS: '0' }]) {
       const builds = await Promise.all([run('c', env), run('d', env)])
       assert.deepEqual(builds.map(r => r.status), ['built', 'built'])

@@ -2,6 +2,7 @@ export interface FlightOptions {
   casRoot: string | null
   key: string
   signal?: AbortSignal
+  waitMs?: number
 }
 
 export declare function tryAcquireFlight(options: FlightOptions): (() => void) | null

@@ -89,6 +89,7 @@ export interface ChildSupervision {
   signal?: AbortSignal
   timeout?: { ms: number; reason: string }
   cleanupGraceMs: number
+  drainOnFailure?: boolean
   lastResortMs: number
   pollMs?: number
   onStop: (reason: string) => void

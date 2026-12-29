@@ -87,7 +87,7 @@ export function planVerifyStages(options = {}) {
   };
 }
 
-async function runTests(plan, repoRoot, env, signal) {
+function prepareTests(plan, repoRoot, env) {
   // The build consumed the clean flag. Test workers can reuse the freshly compiled backend.
   const { HELMX_CLEAN_DIST: _clean, ...testEnv } = env;
   testEnv.VITEST_USE_DIST ??= '1';
@@ -102,6 +102,11 @@ async function runTests(plan, repoRoot, env, signal) {
       throw new Error('Test inputs changed during verification. Rerun pnpm verify.');
     }
   };
+  return { cas, assertUnchanged, command, testEnv };
+}
+
+async function runTests(plan, repoRoot, env, signal, { cas, assertUnchanged, command, testEnv }) {
+  if (cas.enabled) assertUnchanged();
   const execute = async (files) => {
     const code = await runManagedCommand(files.length === cas.totalFiles ? command : {
       cmd: command.cmd, args: [command.args[0], '--use-dist', '--files', ...files], label: `test:files(${files.length})`,
@@ -147,6 +152,7 @@ export async function runVerify(options = {}) {
   const { env = process.env, execPath, tscBin } = options;
   /** @type {Record<string, number>} */
   const timings = {};
+  let tests;
   const code = await runBuildPlan(plan.buildPlan, options, {
     timings, lint: plan.lintCommand, hygiene: plan.hygieneCommand,
     typecheck: (early, signal) => runParallelTypecheck({
@@ -154,7 +160,8 @@ export async function runVerify(options = {}) {
       targets: early ? EARLY_TYPECHECK_TARGETS : POST_TSC_TYPECHECK_TARGETS,
       concurrency: early ? 1 : undefined,
     }),
-    tests: plan.testsCommand ? (signal) => runTests(plan, repoRoot, env, signal) : undefined,
+    prepareTests: () => { tests = prepareTests(plan, repoRoot, env); },
+    tests: plan.testsCommand ? (signal) => runTests(plan, repoRoot, env, signal, tests) : undefined,
   });
   if (!code && !plan.quiet) {
     const labels = ['phase1', 'tsc', 'web', 'post-tsc', 'payload', 'typecheck-early', 'typecheck', 'lint', 'hygiene', 'tests'];

@@ -371,16 +371,25 @@ export async function runWebBuild(options = {}) {
       }
     });
 
+  const checkInputs = () => {
+    if (computeWebBuildFingerprint({ pkgRoot, repoRoot, env }) !== fingerprint) {
+      throw new Error('Web inputs changed during the build. Rerun the build.');
+    }
+  };
   const build = () => withWorkBudget({ repoRoot, env, signal, weight: 2 }, () =>
-    buildWebDist({ runVite, distDir, publicDir, cacheFile, cas, force, quiet }));
+    buildWebDist({ runVite, checkInputs, distDir, publicDir, cacheFile, cas, force, quiet }));
   if (!flightRoot) return build();
-  return withFlight({ casRoot, key: `${cas.namespace}:${cas.key}`, signal }, () => restore() ?? build());
+  return withFlight({ casRoot, key: `${cas.namespace}:${cas.key}`, signal }, () => {
+    checkInputs();
+    return restore() ?? build();
+  });
 }
 
-async function buildWebDist({ runVite, distDir, publicDir, cacheFile, cas, force, quiet }) {
+async function buildWebDist({ runVite, checkInputs, distDir, publicDir, cacheFile, cas, force, quiet }) {
   const fingerprint = cas.key;
   try {
     await runVite();
+    checkInputs();
   } catch (err) {
     rmSync(cacheFile, { force: true });
     throw err;

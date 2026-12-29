@@ -16,6 +16,7 @@ import { join, sep } from 'node:path';
  * @typedef {object} CollectFilesOptions
  * @property {ReadonlySet<string> | null} [ignoredDirNames] Directory names pruned at every depth.
  * @property {ReadonlySet<string> | null} [skipTopLevelDirs] Directory names pruned only directly under the root directory.
+ * @property {(relativeDir: string) => boolean} [skipDir] Check paths relative to the collected root.
  * @property {readonly string[] | null} [extensions] When set, keep only files ending with one of these suffixes.
  */
 
@@ -66,7 +67,8 @@ export function collectFilesSorted(rootDir, options = {}) {
       if (ent.isDirectory()) {
         if (ignoredDirNames && ignoredDirNames.has(ent.name)) continue;
         if (depth === 0 && skipTopLevelDirs && skipTopLevelDirs.has(ent.name)) continue;
-        walk(join(dir, ent.name), prefix === '' ? ent.name : `${prefix}/${ent.name}`, depth + 1);
+        const child = prefix === '' ? ent.name : `${prefix}/${ent.name}`;
+        if (!options.skipDir?.(child)) walk(join(dir, ent.name), child, depth + 1);
       } else if (ent.isFile()) {
         if (IGNORED_FILE_NAMES.has(ent.name)) continue;
         if (extensionFilter && !extensionFilter.some((ext) => ent.name.endsWith(ext))) continue;

@@ -91,7 +91,7 @@ export async function runVitestSupervised({
   try {
     const { code, signal, stop } = await superviseChild(child, {
       timeout: { ms: timeoutMs, reason: `suite total timeout (${timeoutMs}ms; tunable via HELMX_TEST_SUITE_TIMEOUT_MS)` },
-      label: prefix, signals: ['SIGHUP', 'SIGINT', 'SIGQUIT', 'SIGTERM'],
+      label: prefix, signals: ['SIGHUP', 'SIGINT', 'SIGQUIT', 'SIGTERM'], drainOnFailure: true,
       cleanupGraceMs: killGraceMs, lastResortMs: Math.max(LAST_RESORT_MS, killGraceMs + 10_000),
       onStop: reason => stepLog(`${reason}; terminating the test process tree (pid ${child.pid})`),
     });

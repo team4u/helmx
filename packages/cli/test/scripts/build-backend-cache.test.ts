@@ -92,6 +92,11 @@ test('a source edit invalidates its consumers transitively, preserving unrelated
   assert.deepEqual(build.calls().at(-1), ['app'])
   assert.equal(await build.run(), 0)
   assert.equal(build.calls().length, 2)
+  // Only the top-level plugin client is excluded by tsconfig.
+  writeTree(peer, { 'packages/plugins/src/example/server/client/parser.ts': 'export const parser = 1' })
+  assert.equal(await build.run(), 0)
+  assert.deepEqual(build.calls().at(-1), ['plugins'])
+  assert.match(read(peer, 'packages/plugins/dist/example/server/client/parser.js'), /parser = 1/)
 })
 
 test('local tampering, partial dist and damaged shared graphs cannot yield a false backend hit', async t => {

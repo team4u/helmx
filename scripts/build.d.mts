@@ -49,6 +49,7 @@ export interface BuildChecks {
   lint: ManagedCommand
   hygiene: ManagedCommand
   typecheck: (early: boolean, signal: AbortSignal) => Promise<number>
+  prepareTests?: () => void
   tests?: (signal: AbortSignal) => Promise<number>
 }
 export declare function runBuildPlan(plan: BuildPlan, options: RunBuildOptions, checks?: BuildChecks): Promise<number>

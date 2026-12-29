@@ -33,13 +33,15 @@ function parentPids() {
 function usage(dir, parents) {
   let used = 0;
   for (const name of readdirSync(dir)) {
-    const [pid, cost] = name.split('-', 2).map(Number);
+    const [pid, cost, supervisor] = name.split('-', 3).map(Number);
     if (!Number.isSafeInteger(pid) || pid < 1 || !Number.isSafeInteger(cost) || cost < 1) continue;
     if (parents && (parents.has(pid) || (pid === process.pid && name.endsWith(`-${testOwner}`)))) {
       return { nested: true, used };
     }
     try {
       process.kill(pid, 0);
+      // A fork can outlive a crashed Vitest coordinator. It cannot complete a file for that run.
+      if (supervisor) process.kill(supervisor, 0);
     } catch (err) {
       if (err.code === 'ESRCH') {
         rmSync(join(dir, name), { force: true });
@@ -57,7 +59,8 @@ function usage(dir, parents) {
 async function reserve(root, { weight = 1, limit = capacity, signal = undefined, parents = undefined }) {
   const dir = join(root, 'work-budget');
   const owner = parents ? 'task' : testOwner;
-  const token = join(dir, `${process.pid}-${weight}-${randomUUID()}-${owner}`);
+  const supervisor = !parents && threadId === 0 ? process.ppid : 0;
+  const token = join(dir, `${process.pid}-${weight}-${supervisor}-${randomUUID()}-${owner}`);
   mkdirSync(dir, { recursive: true });
   for (;;) {
     signal?.throwIfAborted();

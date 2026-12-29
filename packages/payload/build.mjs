@@ -146,6 +146,7 @@ if (!forceClean && casRoot) {
   if (process.env.CI !== '1' && process.env.CI !== 'true') {
     process.once('exit', await acquireFlight({ casRoot, key: `payload-dist:${inputSha256}` }));
   }
+  if (computeInputFingerprint() !== inputSha256) throw new Error('Payload inputs changed while waiting. Rerun the build.');
   const restored = restoreMultiDirFromCas({ casRoot, namespace: 'payload-dist', key: inputSha256, dirs: casDirs });
   if (restored) {
     const currentOutputSha256 = computeOutputsFingerprint();
@@ -356,6 +357,7 @@ writeFileSync(
 
 for (const dir of RUNTIME_DIRS) rmSync(path.join(stagingDir, dir), { recursive: true, force: true });
 
+if (computeInputFingerprint() !== inputSha256) throw new Error('Payload inputs changed during assembly. Rerun the build.');
 const outputSha256 = computeOutputsFingerprint();
 if (outputSha256 !== null) {
   writeFingerprintCache(inputSha256, outputSha256);

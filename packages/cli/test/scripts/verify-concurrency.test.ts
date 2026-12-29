@@ -45,6 +45,7 @@ test('cancellation leaves the owner intact, independent work proceeds and failed
     controller.abort()
     await assert.rejects(waiting, { name: 'AbortError' })
     assert.equal(tryAcquireFlight(options), null)
+    await assert.rejects(withFlight({ ...options, waitMs: 0 }, () => assert.fail('stole lease')), /Timed out.*shared/)
     assert.equal(await withFlight({ ...options, key: 'other' }, () => 7), 7)
     throw new Error('owner failed')
   }), /owner failed/)

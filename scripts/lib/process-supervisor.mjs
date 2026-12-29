@@ -388,8 +388,12 @@ export function superviseChild(child, opts) {
     child.once('exit', (code, sig) => {
       if (done) return;
       if (stopping) return drain.checkNow();
+      const status = code ?? signalToExitCode(sig);
+      if (opts.drainOnFailure && status !== 0 && groupAlive(pid)) {
+        return stop('SIGTERM', status, `leader exited (${status}) with live workers`);
+      }
       cleanup();
-      resolve({ code: code ?? signalToExitCode(sig), signal: sig });
+      resolve({ code: status, signal: sig });
     });
     if (signal?.aborted) onAbort();
     else signal?.addEventListener('abort', onAbort, { once: true });

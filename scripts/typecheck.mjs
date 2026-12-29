@@ -339,7 +339,7 @@ export async function runParallelTypecheck(options = {}) {
     }
   }
 
-  const computeEntry = (meta, graph) => hasher.computeFingerprint({
+  const computeEntry = (meta, graph, snapshot) => snapshot.computeFingerprint({
     rootFiles: meta.rootFiles,
     trackedFiles: [...graph.files, ...meta.rootFiles, ...meta.configs, ...globalManifests],
     missing: graph.missing,
@@ -349,6 +349,7 @@ export async function runParallelTypecheck(options = {}) {
   /** @param {import('./typecheck.d.mts').TypecheckTarget} target */
   const runOneTarget = async (target) => {
     const meta = resolveTargetMetadata(repoRoot, target, ts, compiler);
+    let snapshot = hasher;
     const sharedKey = `${compilerId}-${target.label}`;
     // A config the JS parser cannot read must still keep the native compiler
     // away from the workspace tsc's incremental state.
@@ -365,7 +366,7 @@ export async function runParallelTypecheck(options = {}) {
     const reuse = (entry) => {
       if (typeof entry?.buildInfoHash !== 'string' || !Array.isArray(entry.files) || !Array.isArray(entry.missing)) return false;
       if (![...entry.files, ...entry.missing].every(file => typeof file === 'string')) return false;
-      const current = computeEntry(meta, entry);
+      const current = computeEntry(meta, entry, snapshot);
       if (!current || current.resolutionHash !== entry.resolutionHash) return false;
       const hit = current.fingerprint === entry.fingerprint;
       if (!hit && seedHash) return false;
@@ -384,23 +385,29 @@ export async function runParallelTypecheck(options = {}) {
       return { target, skipped: true, code: 0, output: '' };
     };
     if (!force && meta && reuse(cachedEntry)) return skipped();
-    const run = () => {
-      if (!force && meta && sharedEntries().some(reuse)) return skipped();
+    const run = async () => {
+      if (meta && casRoot && !force) {
+        snapshot = createFingerprintHasher(repoRoot, compilerId);
+        if (rootKey(snapshot) !== key) throw new Error(`Typecheck inputs changed while waiting for ${target.label}`);
+        if (sharedEntries().some(reuse)) return skipped();
+      }
       return withWorkBudget({ repoRoot, env, signal: controller.signal }, () =>
-        compileTarget({ target, meta, infoFile, seedHash, sharedKey, sharedEntries }));
+        compileTarget({ target, meta, infoFile, seedHash, sharedKey, sharedEntries, snapshot }));
     };
+    // A cold checkout only knows the project roots. Check the entire resolved graph under the lease.
+    const rootKey = (inputs) => {
+      const roots = createHash('sha256');
+      for (const file of [...meta.configs, ...meta.rootFiles]) {
+        roots.update(normalizePathKey(repoRoot, file)).update('\0').update(inputs.digestFile(file) ?? 'missing');
+      }
+      return `typecheck:${sharedKey}:${roots.digest('hex')}`;
+    };
+    const key = meta && rootKey(hasher);
     if (!casRoot || !meta || force || env.CI === 'true' || env.CI === '1') return run();
-    // Cold checkouts only know the project roots. Recheck the complete resolved
-    // graph after acquiring the lease, including imports outside those roots.
-    const roots = createHash('sha256');
-    for (const file of [...meta.configs, ...meta.rootFiles]) {
-      roots.update(normalizePathKey(repoRoot, file)).update('\0').update(hasher.digestFile(file) ?? 'missing');
-    }
-    const key = `typecheck:${sharedKey}:${roots.digest('hex')}`;
     return withFlight({ casRoot, key, signal: controller.signal }, run);
   };
 
-  const compileTarget = async ({ target, meta, infoFile, seedHash, sharedKey, sharedEntries }) => {
+  const compileTarget = async ({ target, meta, infoFile, seedHash, sharedKey, sharedEntries, snapshot }) => {
     if (!seedHash) rmSync(infoFile, { force: true });
 
     const res = await runManagedCommandDetailed(
@@ -427,8 +434,12 @@ export async function runParallelTypecheck(options = {}) {
     if (interruptedCode === null && !externalAborted) {
       const graph = res.code === 0 && meta ? readTsBuildInfoFiles(meta, options.tscBin ? null : nativeTsc.version) : null;
       // A successful exit alone cannot attest an unchanged seed to new inputs.
-      const next = graph && graph.buildInfoHash !== seedHash && computeEntry(meta, graph);
+      const next = graph && graph.buildInfoHash !== seedHash && computeEntry(meta, graph, snapshot);
       if (next) {
+        const fresh = resolveTargetMetadata(repoRoot, target, ts, compiler);
+        if (!fresh || computeEntry(fresh, graph, createFingerprintHasher(repoRoot, compilerId))?.fingerprint !== next.fingerprint) {
+          throw new Error(`Typecheck inputs changed during ${target.label}. Rerun the check.`);
+        }
         updatedTargets.set(target.label, next);
         if (saveFileToCas({
           casRoot,
@@ -437,7 +448,7 @@ export async function runParallelTypecheck(options = {}) {
           srcFile: infoFile,
           maxEntries: 48,
         })) {
-          await withFlight({ casRoot, key: `typecheck-index:${sharedKey}` }, () => {
+          await withFlight({ casRoot, key: `typecheck-index:${sharedKey}`, signal: controller.signal },  () => {
             const entries = [next, ...sharedEntries().filter((e) => e && e.fingerprint !== next.fingerprint)];
             writeCasJson({
               casRoot, namespace: 'typecheck-target', key: sharedKey,

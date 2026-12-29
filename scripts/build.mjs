@@ -37,7 +37,7 @@ const TYPECHECK_BACKEND_PACKAGES = ALL_BACKEND_PACKAGES.filter(pkg => pkg !== 'c
 const UNIT_DEPS_PACKAGES = ['protocol', 'env-io', 'envfabric', 'platform', 'plugin-build', 'kernel', 'hub-http'];
 const BUILD_MODES = new Set(['full', 'skip-payload', 'for-typecheck', 'unit-deps']);
 const BACKEND_TSC_CAS_SCHEMA = 3;
-const PLUGIN_CLIENTS = new Set(['client', 'dist-client']);
+const pluginOutputs = { skipDir: dir => /^[^/]+\/(?:client|dist-client)$/.test(dir) };
 const require = createRequire(import.meta.url);
 
 // Project references are the compile graph. Workspace devDependencies also include tests and cycles.
@@ -59,8 +59,9 @@ function backendPackages(repoRoot, plan, casRoot) {
     const hash = shared.copy().update(`pkg:${pkg}\0`);
     hashFileInto(hash, 'package.json', path.join(root, 'package.json'));
     hashFileInto(hash, 'tsconfig.json', config);
-    const collectOptions = pkg === 'plugins' ? { ignoredDirNames: PLUGIN_CLIENTS } : {};
-    hashDirectoryInto(hash, 'src', path.join(root, 'src'), collectOptions);
+    const collectOptions = pkg === 'plugins' ? pluginOutputs : {};
+    hashDirectoryInto(hash, 'src', path.join(root, 'src'), pkg === 'plugins'
+      ? { skipDir: dir => /^[^/]+\/client$/.test(dir) } : {});
     const references = isRegularFile(config) ? JSON.parse(readFileSync(config, 'utf8')).references : [];
     for (const ref of references ?? []) {
       const target = path.resolve(root, ref.path);
@@ -330,8 +331,6 @@ export async function runBuildPlan(plan, options, checks) {
   const { env = process.env, quiet = false } = options;
   const prefix = checks ? 'verify' : 'build';
   const timings = checks?.timings ?? {};
-  prepareBuildDist(repoRoot, plan, env);
-
   const controller = new AbortController();
   const { signal } = controller;
   let interrupted = 0;
@@ -368,8 +367,15 @@ export async function runBuildPlan(plan, options, checks) {
 
   process.on('SIGINT', onSignal);
   process.on('SIGTERM', onSignal);
+  let release;
   try {
+    // Only this checkout's writer can replace dist while its tests are using it.
+    if (plan.cleanPackages.length) {
+      release = await acquireFlight({ casRoot: path.join(repoRoot, 'node_modules', '.cache'), key: 'workspace-build', signal });
+    }
+    prepareBuildDist(repoRoot, plan, env);
     const start = Date.now();
+    if (checks?.tests) checks.prepareTests?.();
     const gates = checks ? [
       step('lint', () => budgeted(checks.lint)),
       step('hygiene', () => command(checks.hygiene)),
@@ -391,6 +397,7 @@ export async function runBuildPlan(plan, options, checks) {
     if (signal.reason instanceof Error) throw signal.reason;
     return signal.reason ?? 0;
   } finally {
+    release?.();
     process.off('SIGINT', onSignal);
     process.off('SIGTERM', onSignal);
   }

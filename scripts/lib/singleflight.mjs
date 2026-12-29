@@ -1,9 +1,23 @@
 /** Repository-local exclusion. The callback must check its CAS entry under the lease:
  * only the artifact, never the disappearance of a lease, proves success. */
 import { hash, randomUUID } from 'node:crypto';
-import { mkdirSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { performance } from 'node:perf_hooks';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+
+// Linux keeps a zombie PID visible to kill(0) and may reuse it after reaping.
+function processStart(pid) {
+  if (process.platform !== 'linux') return '0';
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+    return fields[0] === 'Z' ? 'dead' : fields[19];
+  } catch {
+    return '0';
+  }
+}
+const started = processStart(process.pid);
 
 function removeOwner(dir, owner) {
   // Concurrent reapers may only unlink the exact owner they observed. A successor's
@@ -25,10 +39,12 @@ function occupied(dir) {
     throw error;
   }
   if (owner) {
-    if (!/^\d+-[a-f0-9-]+$/.test(owner)) throw new Error(`Invalid flight owner in ${dir}`);
+    const [pid, birth] = owner.split('-');
+    if (!/^[1-9]\d*$/.test(pid) || !/^\d+$/.test(birth)) throw new Error(`Invalid flight owner in ${dir}`);
     try {
-      process.kill(Number(owner.split('-')[0]), 0);
-      return true;
+      process.kill(Number(pid), 0);
+      const actual = processStart(pid);
+      if (actual === '0' || (actual !== 'dead' && (birth === '0' || birth === actual))) return true;
     } catch (error) {
       if (error.code === 'EPERM') return true;
       if (error.code !== 'ESRCH') throw error;
@@ -46,7 +62,7 @@ export function tryAcquireFlight({ casRoot, key, signal }) {
   const root = join(casRoot, 'flights');
   const dir = join(root, hash('sha256', key));
   if (occupied(dir)) return null;
-  const owner = `${process.pid}-${randomUUID()}`;
+  const owner = `${process.pid}-${started}-${randomUUID()}`;
   const stage = join(root, owner);
   mkdirSync(stage, { recursive: true });
   try {
@@ -66,7 +82,13 @@ export function tryAcquireFlight({ casRoot, key, signal }) {
 export async function acquireFlight(options) {
   let release;
   let backoff = 10;
+  const start = performance.now();
   while (!(release = tryAcquireFlight(options))) {
+    if (performance.now() - start > (options.waitMs ?? 30 * 60_000)) {
+      const dir = join(options.casRoot, 'flights', hash('sha256', options.key));
+      const owner = readdirSync(dir, { recursive: false })[0];
+      throw new Error(`Timed out after ${Math.round(performance.now() - start)}ms waiting for ${options.key} (${owner})`);
+    }
     await delay(backoff, undefined, { signal: options.signal });
     backoff = Math.min(100, backoff * 2);
   }

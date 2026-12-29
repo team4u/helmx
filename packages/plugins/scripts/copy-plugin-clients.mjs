@@ -607,6 +607,13 @@ export async function copyAndPrebuildPluginClients(options = {}) {
     rebuildQueue.map(async (item) => {
       const { pluginDirName, outDir, buildDef, buildRefs, buildFingerprint } = item;
       const cas = { casRoot, namespace: 'plugin-client', key: `${pluginDirName}-${buildFingerprint}` };
+      function checkInputs() {
+        const current = computePluginClientFingerprint({
+          pkgRoot, pluginDirName, pluginId: buildDef.id, refs: buildRefs,
+          sharedInputsHash: computeSharedInputsHash({ pkgRoot, repoRoot }), includeEntryServerJs: item.buildHasNpmDeps,
+        });
+        if (current !== buildFingerprint) throw new Error(`[plugins] ${pluginDirName} changed during the build`);
+      }
       function restore() {
         if (!restoreDirectoryFromCas({ ...cas, destDir: outDir })) return null;
         const postCheck = verifyPrebuiltClientDir(outDir, buildDef.id, buildRefs);
@@ -622,6 +629,7 @@ export async function copyAndPrebuildPluginClients(options = {}) {
       const flight = { casRoot: flightRoot, key: `${cas.namespace}:${cas.key}`, signal: options.signal };
       return withFlight(flight, async () => {
         if (flightRoot) {
+          checkInputs();
           const hit = restore();
           if (hit) return hit;
         }
@@ -652,6 +660,7 @@ export async function copyAndPrebuildPluginClients(options = {}) {
           throw new Error(`[plugins] prebuilt dist-client verification failed for ${buildDef.id}: ${postCheck.reason}`);
         }
 
+        checkInputs();
         saveDirectoryToCas({ ...cas, srcDir: outDir, maxEntries: 64 });
         return { item, postCheck, fromCache: false };
       });

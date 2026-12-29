@@ -1135,10 +1135,13 @@ function prepareSnapshotWrite(options) {
     }
     return null;
   }
-  return { cas, force, restore, generate: () => generateSnapshot(locations, cas) };
+  const checkInputs = () => {
+    if (computeInputsFingerprint(locations) !== fingerprint) throw new Error('SDK inputs changed during the build. Rerun the build.');
+  };
+  return { cas, force, restore, checkInputs, generate: () => generateSnapshot(locations, cas, checkInputs) };
 }
 
-function generateSnapshot({ repoRoot, outFile, outMapFile, cacheFile }, cas) {
+function generateSnapshot({ repoRoot, outFile, outMapFile, cacheFile }, cas, checkInputs) {
   const fingerprint = cas.key;
   const bundle = buildSdkTypesBundle({ repoRoot });
   const json = JSON.stringify(bundle);
@@ -1146,6 +1149,7 @@ function generateSnapshot({ repoRoot, outFile, outMapFile, cacheFile }, cas) {
   const base64 = compressed.toString('base64');
   const moduleSource = `// Auto-generated at @helmx/cli build time by scripts/generate-sdk-types.mjs.\nexport const EMBEDDED_SDK_TYPES_PAYLOAD = ${JSON.stringify(base64)};\n`;
 
+  checkInputs();
   writeFileSync(outFile, moduleSource, 'utf8');
   rmSync(outMapFile, { force: true });
 
@@ -1176,14 +1180,17 @@ function generateSnapshot({ repoRoot, outFile, outMapFile, cacheFile }, cas) {
 
 // Only the build entry point waits for peers. Workspace consumers keep a synchronous generator.
 async function runSnapshotBuild() {
-  const { cas, force, restore, generate } = prepareSnapshotWrite({ force: process.argv.includes('--force') });
+  const { cas, force, restore, generate, checkInputs } = prepareSnapshotWrite({ force: process.argv.includes('--force') });
   const hit = restore();
   if (hit) return hit;
   const { withWorkBudget } = await import('../../../scripts/lib/worktree-concurrency.mjs');
   const build = () => withWorkBudget({ repoRoot: defaultRepoRoot }, generate);
   if (force || !cas.casRoot || process.env.CI === 'true' || process.env.CI === '1') return build();
   const { withFlight } = await import('../../../scripts/lib/singleflight.mjs');
-  return withFlight({ casRoot: cas.casRoot, key: `${cas.namespace}:${cas.key}` }, () => restore() ?? build());
+  return withFlight({ casRoot: cas.casRoot, key: `${cas.namespace}:${cas.key}` }, () => {
+    checkInputs();
+    return restore() ?? build();
+  });
 }
 
 if (import.meta.main) {
