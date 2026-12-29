@@ -28,7 +28,7 @@ export function createLoadSkillTool(
   return defineTool({
     name: LOAD_SKILL_TOOL_NAME,
     description:
-      "Read a skill's SKILL.md (returns available file index), read a specific relative file, or pass a relative subdirectory path to expand a collapsed directory's file list.",
+      "Read a skill's SKILL.md (returns available file index), read a specific relative file, or pass a relative subdirectory path to expand a collapsed directory's file list. Use skills marked disable-model-invocation: true only when explicitly requested by the user or referenced by active instructions. Do not enumerate hidden skills for automatic selection.",
     parameters: loadSkillParameters,
     outputLimits: {
       maxBytes: MAX_SKILL_FILE_BYTES + 16 * 1024,

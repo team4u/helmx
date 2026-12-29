@@ -30,6 +30,7 @@ const SKILL_SUMMARY_SCHEMA = s.object({
   id: s.string(),
   name: s.string(),
   description: s.optional(s.string()),
+  disableModelInvocation: s.optional(s.boolean()),
   references: s.array(s.string()),
   managedByPlugin: s.optional(s.string()),
   source: s.optional(s.enum(['data', 'agents', 'node'] as const)),

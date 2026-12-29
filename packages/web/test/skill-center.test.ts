@@ -268,7 +268,8 @@ test('SkillDetailDialog: SSR/layout, frontmatter KvGrid, Rich/Source toggle, fil
   assert.ok(!ssrHtml.includes('skill file list') && !ssrHtml.includes('# Helmx CLI 技能规范'))
   assertNoEmoji(ssrHtml)
 
-  const sharedHtml = renderDrawerHtml({ skill: mockSkills[5], initialContent: '# Git 提交技能' })
+  const sharedHtml = renderDrawerHtml({ skill: { ...mockSkills[5]!, disableModelInvocation: true }, initialContent: '# Git 提交技能' })
+  assert.ok(sharedHtml.includes('Excluded from automatic suggestions') && !ssrHtml.includes('Excluded from automatic suggestions'))
   assert.ok(sharedHtml.includes('Shared') && sharedHtml.includes('badge-accent') && sharedHtml.includes('Machine-level shared root') && !sharedHtml.includes('Workspace'))
   assertNoEmoji(sharedHtml)
   const emptyHtml = renderDrawerHtml({ skill: null })

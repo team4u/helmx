@@ -271,6 +271,7 @@ async function discover(env: ExecutionEnv, nodeId: string, cwd: string, options?
               ...(!sameCanonicalPath(joinUnderCwd(realRoot, id), directory) || (isAbsoluteTargetPath(sourceRoot) && !sameCanonicalPath(sourceRoot, realRoot)) ? { resolvedDirectory: directory } : {}),
             },
             ...(frontmatter.description !== '' ? { description: frontmatter.description } : {}),
+            ...(frontmatter.disableModelInvocation !== undefined ? { disableModelInvocation: frontmatter.disableModelInvocation } : {}),
           } }
         }))
         for (const item of items) if (item !== undefined) result.items.push(item)

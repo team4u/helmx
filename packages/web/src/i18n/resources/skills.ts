@@ -34,6 +34,7 @@ export const skillsMessages = defineMessages({
   'skills.center.emptyTitle': ['No matching skills', '未找到匹配的技能'],
   'skills.center.emptyHint': ['Try adjusting the search keywords or switching category tabs.', '请尝试调整搜索关键字或切换分类标签。'],
   'skills.drawer.detailsTitle': ['{name} skill details', '{name} 技能详情'],
+  'skills.drawer.explicitUse': ['Excluded from automatic suggestions. Use a slash command or explicit reference.', '不自动推荐。可通过斜杠命令或明确引用使用。'],
   'skills.drawer.detailsFallback': ['Skill details', '技能详情'],
   'skills.drawer.machineSharedRoot': ['Machine-level shared root', '机器级共享根'],
   'skills.drawer.noSkillSelected': ['No skill selected', '未选择技能'],

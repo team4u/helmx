@@ -71,6 +71,8 @@ export interface SkillSummary {
   id: string
   name: string
   description?: string
+  /** Omit from automatic discovery while allowing explicit reads. */
+  disableModelInvocation?: boolean
   references: string[]
   managedByPlugin?: string
   source?: 'data' | 'agents' | 'node'

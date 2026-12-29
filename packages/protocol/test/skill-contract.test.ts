@@ -42,6 +42,12 @@ test('parseSkillFrontmatterLines & parseSkillFrontmatter: YAML ordering, duplica
   assert.deepEqual(parseSkillFrontmatterLines(['description: >', '  first', '  second']), [{ key: 'description', value: 'first second' }])
 
   assert.deepEqual(parseSkillFrontmatter('---\nname: a\ndescription: >\n  first\n  second\nname: b\n---\nbody'), { name: 'b', description: 'first second' })
+  for (const value of [true, false]) {
+    assert.equal(parseSkillFrontmatter(`---\ndisable-model-invocation: ${value}\n---`).disableModelInvocation, value)
+  }
+  for (const value of ['', 'yes', '0']) {
+    assert.throws(() => parseSkillFrontmatter(`---\ndisable-model-invocation: ${value}\n---`), /disable-model-invocation/)
+  }
   assert.deepEqual(parseSkillFrontmatter('# no frontmatter\n'), { name: '', description: '' })
   assert.throws(() => parseSkillFrontmatter('---\nmanagedByPlugin:\n---\n'), /managedByPlugin value is empty/)
 })

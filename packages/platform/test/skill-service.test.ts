@@ -245,6 +245,9 @@ test('skills: saveCustomSkill & deleteCustomSkill boundaries (frontmatter/manage
   await skills.ensureSkill({ id: 'active-managed', skillMd: '---\nname: active-managed\nmanagedByPlugin: core:host\n---\nm\n', references: {} })
   await seedSkill(dataDir, 'disabled-managed', [], { skillMd: '---\nname: disabled-managed\nmanagedByPlugin: builtin:notes\n---\nd\n' })
 
+  await seedSkill(dataDir, 'invalid-managed', [], { skillMd: '---\nmanagedByPlugin: builtin:notes\ndisable-model-invocation: bad\n---\n' })
+  await assert.rejects(() => skills.deleteCustomSkill('invalid-managed'), isHelmx('managed_skill_readonly', 403))
+
   // User skill untouched by ensureSkill and writable
   await skills.saveCustomSkill('user-skill', { skillMd: '---\nname: user-skill\n---\nuser can write\n', references: { 'references/extra.md': '# extra\n' } })
   assert.ok((await skills.readFile('user-skill')).includes('user can write'))
@@ -284,6 +287,7 @@ test('skills: saveCustomSkill & deleteCustomSkill boundaries (frontmatter/manage
     ['../evil', { skillMd: '---\nname: x\n---\nhi\n' }, 'validation_error', 400],
     ['bad:colon', { skillMd: '---\nname: x\n---\nhi\n' }, 'validation_error', 400],
     ['deploy-runbook', { skillMd: '   \n' }, 'validation_error', 400],
+    ['invalid-discovery', { skillMd: '---\ndisable-model-invocation: yes\n---\n' }, 'validation_error', 400],
     ['spoof-empty', { skillMd: '---\nname: x\nmanagedByPlugin:\n---\nhi\n' }, 'validation_error', 400],
     ['spoof-owner', { skillMd: '---\nname: x\nmanagedByPlugin: core:host\n---\nhi\n' }, 'managed_skill_readonly', 403],
     ['active-managed', { skillMd: '---\nname: x\n---\nt\n' }, 'managed_skill_readonly', 403],

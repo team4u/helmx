@@ -56,7 +56,7 @@ describe('server-side /skill:<id> inline expansion in submitInput', () => {
     const { kernel, writeSkill, capturePrompts } = await openFixture(t)
     writeSkill(
       'my-skill',
-      '---\nname: My Skill\ndescription: Custom workflow skill\n---\n\n# Steps\n\nFollow these steps carefully.\n',
+      '---\nname: My Skill\ndescription: Custom workflow skill\ndisable-model-invocation: true\n---\n\n# Steps\n\nFollow these steps carefully.\n',
       { 'references/guide.md': '# Detailed Guide\n' },
     )
     const prompts = capturePrompts(['skill applied', 'bare skill applied', 'rewound skill applied'])

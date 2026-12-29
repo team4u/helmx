@@ -59,7 +59,8 @@ function resolveSkillScope(flags: Map<string, unknown>, env: NodeJS.ProcessEnv):
 
 function printSkillCatalog(ctx: CommandContext, skills: SkillSummary[]): void {
   printResult(ctx, skills)
-  for (const { id, origin, shadowed } of skills) {
+  for (const { id, origin, shadowed, disableModelInvocation } of skills) {
+    if (disableModelInvocation) printText(ctx.io, `${id} excluded from automatic suggestions`)
     if (origin) printText(ctx.io, `${id} source: ${formatSkillOrigin(origin)}`)
     for (const source of shadowed ?? []) printText(ctx.io, `${id} shadowed: ${formatSkillOrigin(source)}`)
   }

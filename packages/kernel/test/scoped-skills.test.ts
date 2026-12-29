@@ -136,6 +136,27 @@ function controlledEnv(workspace: string, over: {
   })
 }
 
+test('Explicit skills remain readable and shadow lower-priority skills without entering the prompt', async (t) => {
+  const env = await createSkillEnv(t)
+  const cwd = allocTempDir(t, 'helmx-explicit-skills-')
+  const explicit = '---\ndisable-model-invocation: true\n---\nExplicit instructions'
+  writeHubSkill(env.dataDir, 'entry', explicit)
+  writeHubSkill(env.dataDir, 'leaf', SKILL_MD('Hub leaf', 'shadowed'))
+  writeNodeSkill(cwd, 'leaf', explicit, { 'references/guide.md': 'Leaf guide' })
+  for (const nodeId of ['local', 'remote-1']) {
+    env.conversations.set(1, makeConv(1, { cwd, nodeId }))
+    const catalog = await env.scopedSkills.listCatalog({ conversationId: 1 })
+    assert.deepEqual(catalog.skills.map(s => [s.id, s.disableModelInvocation]), [['entry', true], ['leaf', true]])
+    assert.equal(skillSection(await assembleTurn(env, cwd, { nodeId })), undefined)
+    assert.match(await loadSkillOk(env, 1, { skillId: 'leaf' }), /Explicit instructions/)
+    assert.match(await loadSkillOk(env, 1, { skillId: 'leaf', path: 'references/guide.md' }), /Leaf guide/)
+  }
+  writeNodeSkill(cwd, 'visible', '---\ndisable-model-invocation: false\n---\nVisible')
+  const section = skillSection(await assembleTurn(env, cwd))!
+  assert.match(section, /- visible/)
+  assert.doesNotMatch(section, /entry|leaf|shadowed/)
+})
+
 test('Skill catalog & TurnContextAssembler: empty/remote roots, filtering, managedByPlugin strip, project priority, isolation, online/offline, and profile dedup', async (t) => {
   // Local and remote both scan the declared machine roots without a workspace.
   const emptyWs = allocTempDir(t, 'helmx-node-skills-ws-')

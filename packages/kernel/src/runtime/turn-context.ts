@@ -136,8 +136,9 @@ export class TurnContextAssembler {
     if (skillCatalog.nodeUnavailable !== undefined) {
       postSections.push(nodeSkillsUnavailableSection(conversation.nodeId, conversation.cwd, skillCatalog.nodeUnavailable))
     }
-    if (skillCatalog.available.length > 0) {
-      postSections.push({ id: 'profile.skills', text: renderAvailableSkillsSection(skillCatalog.available) })
+    const discoverable = skillCatalog.available.filter(skill => !skill.disableModelInvocation)
+    if (discoverable.length > 0) {
+      postSections.push({ id: 'profile.skills', text: renderAvailableSkillsSection(discoverable) })
     }
     return { preSections, resolvePostSections: (loadSkillActive) => (loadSkillActive ? postSections : []) }
   }

@@ -49,6 +49,7 @@ Read the reference files first when a scenario matches:
 
 - The `id` directory name must match `[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}`.
 - Sub-file paths (e.g. inside `references/` or `workflows/`) forbid absolute paths, `..`, backslashes, and symlinks (strictly validated; max 256 KiB per file).
+- Set `disable-model-invocation: true` in frontmatter to omit a skill from automatic discovery. Omit it or use `false` for normal discovery. Other values are invalid. Use an omitted skill only on explicit user request or when active instructions reference it. `/skill:<id>` and `load_skill` still work within the existing scope. This flag does not restrict access. Reference another skill by ID with `load_skill({ skillId: "other-skill" })`, never by a `../` path.
 - Custom skills must NOT declare `managedByPlugin` in frontmatter.
 - Prefer `run_action` with `core:skills.save` (`{ id, skillMd, references? }`) and `core:skills.delete` (`{ id }`) to create/update/remove Hub global custom skills atomically (equivalent terminal CLI: `helmx skills save <id> ...` and `helmx skills delete <id>`).
 - The `description` decides triggering — write it concretely and scenario-specific; keep details out of `SKILL.md` and let the index point to `references/*.md`.

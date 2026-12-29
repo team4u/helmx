@@ -43,6 +43,7 @@ export function SkillDetailDialog({
       meta={skill ? <MonoId value={skill.id} /> : undefined}
       headerDetails={
         <>
+          {skill?.disableModelInvocation && <div className="text-subtle">{t('skills.drawer.explicitUse')}</div>}
           <SkillProvenance skill={skill} scope={nodeScope} onOpenOwner={handleOpenOwner} lineClassName="text-subtle" />
           {skill && centerScope && <PluginSlot ownerPluginId="builtin:skill" name={SKILL_DETAIL_SECTION_SLOT}
             slotProps={{ scope: centerScope, skill } satisfies SkillDetailSlotProps} />}

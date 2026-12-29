@@ -16,6 +16,7 @@ import {
   MAX_CUSTOM_SKILL_REFERENCES,
   MAX_SKILL_FILE_BYTES,
   parseSkillFrontmatter,
+  skillOwnerClaim,
   rankSkillCandidates,
   type CustomSkillSaveInput,
   type EnsureSkillOptions,
@@ -465,7 +466,7 @@ export class SkillService {
     try { frontmatter = parseSkillFrontmatter(text) } catch (err) {
       return { skillId: id, message: `Invalid SKILL.md in ${join(sourceRoot, id)}: ${errorMessageOf(err)}` }
     }
-    const { name, description, managedByPlugin } = frontmatter
+    const { name, description, managedByPlugin, disableModelInvocation } = frontmatter
     const owner = source === undefined ? managedByPlugin : undefined
     const path = join(sourceRoot, id)
     return {
@@ -473,6 +474,7 @@ export class SkillService {
       summary: {
         id, name: name || id, references: [],
         ...(description ? { description } : {}),
+        ...(disableModelInvocation !== undefined ? { disableModelInvocation } : {}),
         ...(owner !== undefined ? { managedByPlugin: owner } : {}),
         ...(source !== undefined ? { source } : {}),
         sourceRoot,
@@ -658,5 +660,5 @@ function readManagedClaim(path: string): string | undefined {
     if (isErrno(err, 'ENOENT')) return undefined
     throw err
   }
-  try { return parseSkillFrontmatter(text).managedByPlugin } catch { return undefined }
+  return skillOwnerClaim(text)
 }

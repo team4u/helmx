@@ -37,6 +37,7 @@ export interface SkillFrontmatterField {
 export interface SkillFrontmatter {
   name: string
   description: string
+  disableModelInvocation?: boolean
   managedByPlugin?: string
 }
 
@@ -126,12 +127,25 @@ export function parseSkillFrontmatterLines(lines: readonly string[]): SkillFront
   return fields
 }
 
-/** Parse top YAML frontmatter `name`, `description`, and optional `managedByPlugin` from SKILL.md. */
-export function parseSkillFrontmatter(text: string): SkillFrontmatter {
+function skillFrontmatterFields(text: string): Map<string, string> {
   const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)
-  if (!match) return { name: '', description: '' }
   const fields = new Map<string, string>()
+  if (!match) return fields
   for (const f of parseSkillFrontmatterLines((match[1] ?? '').split(/\r?\n/))) fields.set(f.key, f.value)
+  return fields
+}
+
+/** Invalid discovery metadata must not make a managed bundle writable. */
+export function skillOwnerClaim(text: string): string | undefined {
+  return skillFrontmatterFields(text).get('managedByPlugin') || undefined
+}
+
+export function parseSkillFrontmatter(text: string): SkillFrontmatter {
+  const fields = skillFrontmatterFields(text)
+  const disabled = fields.get('disable-model-invocation')
+  if (disabled !== undefined && disabled !== 'true' && disabled !== 'false') {
+    throw new Error('SKILL.md frontmatter disable-model-invocation must be true or false')
+  }
   const managedRaw = fields.get('managedByPlugin')
   if (managedRaw === '') {
     throw new Error('SKILL.md frontmatter managedByPlugin value is empty (when present, it must be a non-empty plugin ID)')
@@ -139,6 +153,7 @@ export function parseSkillFrontmatter(text: string): SkillFrontmatter {
   return {
     name: fields.get('name') ?? '',
     description: fields.get('description') ?? '',
+    ...(disabled !== undefined ? { disableModelInvocation: disabled === 'true' } : {}),
     ...(managedRaw !== undefined ? { managedByPlugin: managedRaw } : {}),
   }
 }
