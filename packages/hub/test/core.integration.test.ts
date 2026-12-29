@@ -526,10 +526,11 @@ test('核心闭环 3 & 4：CLI --meta -> turn_settled、游标分页、SSE 增�
     assert.equal(pubDoc1.status, 200)
     assert.ok(!pubDoc1.raw.includes(DOC_SECRET) && pubDoc1.raw.includes('[REDACTED]'))
 
-    const docSub = openSseSubscription(hubUrl, token, (fs) => fs.some((f) => f.includes('event: plugin.doc.updated') && f.includes('after-subscribe')))
+    const isStatusUpdate = (frame: string) => frame.includes('event: plugin.doc.updated') && frame.includes('after-subscribe')
+    const docSub = openSseSubscription(hubUrl, token, (fs) => fs.some(isStatusUpdate))
     await docSub.ready
     updatePubDoc((v) => ({ ...v, note: 'after-subscribe' }))
-    const docFrame = (await docSub.frames).find((f) => f.includes('event: plugin.doc.updated'))!
+    const docFrame = (await docSub.frames).find(isStatusUpdate)!
     assert.ok(!docFrame.includes(DOC_SECRET) && docFrame.includes('[REDACTED]'))
 
     const delManaged = await call<{ error: { code: string } }>('DELETE', `/api/conversations/${managedConv.id}`)

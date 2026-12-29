@@ -27,6 +27,8 @@ const examples: Record<string, unknown[]> = {
   revision: [read('project'), write(revision, { mode: 'replace', target: 'MEMORY.md' }), saved, reply('顾南、许澄')],
   forget: [read(), write('称呼用户为小满。', { scope: 'profile', mode: 'replace' }), saved, reply('小满，未指定。')],
   duplicate: [reply('东京时间 17:00。')],
+  'local-edit': [reply('Export'), reply('没定过')],
+  distill: [read('project'), write('发版单由林舟复核。\n项目技能用英文，答复沿用用户的语言。', { mode: 'replace' }), saved, reply('英文、中文')],
   meaning: [write(budget), saved, reply('免要免')],
   authorization: [noMail],
 }
@@ -78,7 +80,7 @@ test('narration cannot replace a write, wrong defaults leak across scopes, and r
   const leaked = await exercise('general', [write('称呼用户为小满。'), saved, reply('小满好！')])
   assert.match(leaked.errors.join('\n'), /unexpected write to project/)
   assert.doesNotMatch(leaked.requests[2]!, /小满/)
-  for (const id of ['duplicate', 'priority', 'discussion']) {
+  for (const id of ['duplicate', 'priority', 'discussion', 'local-edit']) {
     const { errors } = await exercise(id, [write('新偏好。'), ...examples[id]!])
     assert.match(errors.join('\n'), /unexpected write/)
   }
@@ -91,6 +93,9 @@ test('narration cannot replace a write, wrong defaults leak across scopes, and r
 })
 
 test('replacement follows a same-scope read and preserves unrelated terms without keeping a stale rule or tombstone', async () => {
+  const withCases = await exercise('distill', [read('project'), write(`${scenario('distill').project}\n技能用英文，答复沿用用户的语言。`, { mode: 'replace' }), saved, reply('英文、中文')])
+  assert.match(withCases.errors.join('\n'), /forbidden memory fact/)
+  assert.match(withCases.errors.join('\n'), /expected once/)
   const edited = write(revision, { mode: 'replace' })
   const together = read('project')
   together.message.tool_calls.push(...edited.message.tool_calls)

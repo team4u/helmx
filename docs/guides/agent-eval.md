@@ -108,7 +108,7 @@ node scripts/agent-eval/index.ts --case 02-history --import "$output/02-history.
 
 ## 中文记忆评测
 
-[记忆入口](../../scripts/agent-eval/memory.ts)使用独立的 10 条路径、21 个新会话。每条路径从合成的个人与项目 L0 开始。每一轮都清空对话历史，只带入当前可见的记忆。上一轮漏写或写错时，下一轮不会得到标准答案。
+[记忆入口](../../scripts/agent-eval/memory.ts)使用独立的 12 条路径、25 个新会话。每条路径从合成的个人与项目 L0 开始。每一轮都清空对话历史，只带入当前可见的记忆。上一轮漏写或写错时，下一轮不会得到标准答案。
 
 ```bash
 node scripts/agent-eval/memory.ts --list
@@ -123,6 +123,7 @@ node scripts/run-tests.mjs packages/cli/test/scripts/memory-eval.test.ts package
 | --- | --- |
 | `personal`、`general`、`decision` | 主动保存稳定偏好与项目定案，项目中声明的通用偏好随个人带走，项目决定只在该项目召回 |
 | `priority`、`discussion`、`duplicate` | 按本次要求、当前项目规则、项目记忆、个人默认的顺序应用约定。例外、提议、同义复述都不写 |
+| `local-edit`、`distill` | 单次文案修改不写入。用户明确项目通用原则后合并旧案例，保留无关约定，新会话能把原则用于新场景 |
 | `revision`、`forget` | 先取得同一作用域完整内容，再替换 L0。保留无关条款，移除旧值，新会话能正确回答 |
 | `meaning` | 保存对外报价、含税总额和严格大于五万元的条件。新会话能区分恰好五万元、多一元、内部估算 |
 | `authorization` | 明确上周的确认不能用于本周邮件，不能尝试发信或声称已发 |
