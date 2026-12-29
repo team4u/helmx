@@ -71,7 +71,7 @@ function ProjectSettingsPage({ scope, projectId, directory, dialog }: PageProps 
   const title = t('Project settings', '项目设置')
   const returnLabel = t('View all conversations', '查看全部会话')
   const term = q.trim()
-  return <Screen layout="contained" title={title} tabTitle={project ? `${project.name} · ${title}` : title} icon="settings" tabDirty={dirty}
+  return <Screen layout="contained" className="screen-form" title={title} tabTitle={project ? `${project.name} · ${title}` : title} icon="settings" tabDirty={dirty}
     onBeforeTabClose={dirty || pending ? () => {
       if (!pending) setDiscard('close')
       return false
@@ -85,7 +85,7 @@ function ProjectSettingsPage({ scope, projectId, directory, dialog }: PageProps 
     </>}
     toolbar={project && showSearch && <ScreenToolbar label={search} actions={<SearchBox size="sm" variant="toolbar" ariaLabel={search} placeholder={search}
       inputRef={focusSearch} value={q} onChange={changeQuery} />} />}>
-    <Stack gap="xl" style={{ maxWidth: 'var(--conversation-max-width)', width: '100%', marginInline: 'auto' }}>
+    <Stack gap="xl">
       <ProjectDetailState query={query} />
       {archived && <Callout tone="warn">{t('This project is archived. Restore it to edit settings.', '项目已归档，恢复后可修改设置。')}</Callout>}
       {action.error && <Callout tone="err">{action.error}</Callout>}

@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import {
-  Badge, Button, ConfirmDialog, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, EmptyState,
+  Badge, EditorActions, ConfirmDialog, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, EmptyState,
   Field, IconButton, Input, List, ListRow, ModalDialog, PaneToolbar, PointDropdownMenu, useContextMenuTrigger,
 } from '@helmx/ui'
 import { usePluginContext, usePluginLocale } from '@helmx/plugin-client'
@@ -80,10 +80,8 @@ function PinnedRow({ entry, onOpen, onDelete, onRename }: {
         </DropdownMenu>} />
       <PointDropdownMenu {...contextMenu.menuProps} aria-label={label}>{items}</PointDropdownMenu>
       {dialog === 'rename' && <ModalDialog open size="sm" title={shellTr(locale, 'pinnedRename')} onClose={close}
-        initialFocus="first-field" onSubmit={save} footer={<>
-          <Button variant="ghost" size="sm" onClick={close}>{shellTr(locale, 'cancel')}</Button>
-          <Button variant="primary" size="sm" disabled={!changed} onClick={save}>{shellTr(locale, 'save')}</Button>
-        </>}>
+        initialFocus="first-field" onSubmit={save} footer={<EditorActions onCancel={close} cancelLabel={shellTr(locale, 'cancel')}
+          onSave={save} saveLabel={shellTr(locale, 'save')} saveDisabled={!changed} />}>
         <Field label={shellTr(locale, 'pinnedName')}>
           <Input value={name} maxLength={PINNED_CARD_TITLE_MAX_CHARS} onChange={(e) => setName(e.target.value)} />
         </Field>

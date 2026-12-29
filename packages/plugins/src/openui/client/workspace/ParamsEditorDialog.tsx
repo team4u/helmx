@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { Button, Field, Input, ModalDialog, Stack, Switch } from '@helmx/ui'
+import { EditorActions, Field, Input, ModalDialog, Stack, Switch } from '@helmx/ui'
 import { usePluginLocale } from '@helmx/plugin-client'
 import { shellTr } from '../shell-copy.ts'
 import { containsCredential, PINNED_PARAM_VALUE_MAX_CHARS, type CardParams } from './pinned-model.ts'
@@ -29,10 +29,8 @@ export function ParamsEditorDialog({ initialParams, onClose, onSave }: {
   return (
     <ModalDialog open onClose={onClose} title={shellTr(locale, 'pinnedEditParams')} size="sm" initialFocus="first-field"
       description={shellTr(locale, 'pinnedParamsHint')} onSubmit={save}
-      footer={<>
-        <Button variant="ghost" size="sm" onClick={onClose}>{shellTr(locale, 'cancel')}</Button>
-        <Button variant="primary" size="sm" disabled={!valid} onClick={save}>{shellTr(locale, 'pinnedSaveParams')}</Button>
-      </>}>
+      footer={<EditorActions onCancel={onClose} cancelLabel={shellTr(locale, 'cancel')}
+        onSave={save} saveDisabled={!valid} saveLabel={shellTr(locale, 'pinnedSaveParams')} />}>
       <Stack direction="vertical" gap="md">
         {fields.length === 0 && <span className="text-subtle">{shellTr(locale, 'pinnedNoEdits')}</span>}
         {fields.map(([key, initial]) => {

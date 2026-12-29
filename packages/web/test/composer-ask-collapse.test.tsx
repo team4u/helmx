@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs'
 import { COMPOSER_ENV_SLOT, type ConversationEntry, type ConversationSummary, type NodeInfo } from '@helmx/protocol'
 import { applyEventFrame } from '../src/lib/live-state.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
-import { actClick, actKey, actType, flushAct, flushMacrotask, mockMatchMedia, resetHappyDom } from './helpers/dom-harness.js'
+import { actClick, actKey, actType, buttonByText, flushAct, flushMacrotask, mockMatchMedia, resetHappyDom } from './helpers/dom-harness.js'
 import { composerStore, withComposerEditor, type ComposerApp } from './helpers/composer-app.js'
 import { waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { deferred, makeAsk, makeConversation, makeEntry, makePlugin, makeTestStore } from './helpers/fixtures.js'
@@ -224,7 +224,8 @@ describe('composer short-screen fold & env telemetry', () => {
       const cwdInput = q<HTMLInputElement>(host, '.composer-env-bar input[aria-label="Conversation working directory"]')!
       assert.ok(cwdInput !== null && q(host, '.composer-env-select') !== null && q(host, '.composer-env-telemetry-row') === null)
       await actType(cwdInput, 'relative/path')
-      assert.ok(q<HTMLButtonElement>(host, '.composer-env-actions button')!.disabled)
+      const controls = q<HTMLElement>(host, '.composer-env-actions')!
+      assert.ok(buttonByText(controls, /^Save$/).disabled && !buttonByText(controls, /^Cancel$/).disabled)
       await actKey(cwdInput, 'Enter')
       assert.ok(q(host, '.composer-env-error')?.textContent?.includes('absolute path'))
     })

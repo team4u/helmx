@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
-import { Button, ErrorText } from '@helmx/ui'
+import { EditorActions, ErrorText } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
 import { isImeComposing } from '../lib/ime.js'
@@ -43,7 +43,7 @@ export function SessionEnvBar({
   }, [currentNodeId, conversation.cwd, dirty])
 
   const save = async (): Promise<void> => {
-    if (saving || sendBlocked || unchanged) return
+    if (saving || sendBlocked || resolving || unchanged) return
     const err = envDraftError(draft, t)
     if (err !== null) { setError(err); return }
     setSaving(true); setError(null); clearError()
@@ -75,10 +75,10 @@ export function SessionEnvBar({
         }}
       />
       {blocked ? (
-        <span className="composer-env-actions">
-          <Button variant="primary" size="sm" icon="check" pending={saving} disabled={validationError !== null} onClick={() => void save()}>{t('common.save')}</Button>
-          <Button size="sm" disabled={saving} onClick={cancel}>{t('common.cancel')}</Button>
-        </span>
+        <div className="composer-env-actions">
+          <EditorActions onSave={save} saving={saving} saveDisabled={validationError !== null || sendBlocked || resolving || unchanged}
+            onCancel={cancel} cancelLabel={t('common.cancel')} saveLabel={t('common.save')} />
+        </div>
       ) : null}
       {shownError !== null ? <ErrorText live className="composer-env-error" title={shownError}>{shownError}</ErrorText>
         : draftNode !== undefined && !draftNode.online && draft.nodeId !== 'local' ? <span className="composer-env-warn">{t('composer.env.nodeOfflineAfterSave')}</span> : null}
