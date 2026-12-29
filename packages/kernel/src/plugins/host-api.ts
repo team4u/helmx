@@ -319,7 +319,6 @@ const BACKEND_PORTS = {
   completeText: 'async',
   refreshModels: 'async',
   dispatchTrigger: 'async',
-  createConversation: 'async',
   forkConversation: 'async',
   getConversationDetail: 'async',
   updateConversation: 'async',
@@ -444,7 +443,13 @@ export function wrapHostApi(state: PluginState, deps: HostApiDependencies): Helm
         const unsubscribe = backend.onEvent(type, (payload: unknown) => {
           // Dispatch snapshots listeners before awaiting each one. Teardown can win between callbacks.
           if (!subscribed || !deps.isCurrent()) return;
-          return deps.tracker.withTask(pluginId, `event:${type}`, async () => { await listener(payload); });
+          // A synchronous filter that ignored an unrelated event must release its hold before the next disable.
+          const release = holdTask(deps.tracker, pluginId, `event:${type}`);
+          try {
+            const pending = listener(payload);
+            if (pending) return Promise.resolve(pending).finally(release);
+            release();
+          } catch (error) { release(); throw error; }
         });
         return () => { subscribed = false; unsubscribe(); };
       });
@@ -467,6 +472,10 @@ export function wrapHostApi(state: PluginState, deps: HostApiDependencies): Helm
       guard('host.resolveTurnRequest');
       return backend.resolveTurnRequest?.(signal);
     },
+    // During hot enable, a service may bootstrap its own managed conversations before public activation.
+    createConversation: (init: Parameters<HelmxHostApi['createConversation']>[0]) =>
+      tracked('host.createConversation', () => backend.createConversation(init,
+        state.startWindow ? () => state.startWindow && deps.isCurrent() ? pluginId : undefined : undefined)),
     deliverAgentReport: (id: number, text: string, opts: HelmxAgentReportOptions) =>
       tracked('host.deliverAgentReport', async () => {
         await backend.deliverAgentReport(id, text, normalizeAgentReportOptions(id, text, opts), pluginId);

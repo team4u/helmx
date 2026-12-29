@@ -68,7 +68,7 @@ export function createPluginHostBackend(runtime: RuntimeHostBackendSource, plugi
       const input = pickDefinedFields(opts ?? {}, 'attachments', 'references', 'model', 'thinkingLevel', 'whenBusy', 'whenIdle', 'meta', 'requestId')
       await conversations.submitInputGuarded(id, text, { ...input, origin: 'agent' }, guard)
     },
-    createConversation: (init) => conversations.createConversation(init),
+    createConversation: (init, startingOwner) => conversations.createConversation(init, 'agent', startingOwner),
     forkConversation: (id, opts) => conversations.forkConversation(id, opts),
     listConversations: (filter) => conversations.listConversations(filter),
     visitConversations: (options) => conversations.visitConversations(options),

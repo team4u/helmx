@@ -404,8 +404,8 @@ export function assembleRuntimeServices(
       tracker,
       events,
       profiles: profilesSvc,
-      assertProfileActive({ id, managedByPlugin }) {
-        if (managedByPlugin && !isProfileOwnerActive(managedByPlugin, new Set(runtime.plugins.activePluginIds()))) {
+      assertProfileActive({ id, managedByPlugin }, startingOwner) {
+        if (managedByPlugin && managedByPlugin !== startingOwner && !isProfileOwnerActive(managedByPlugin, new Set(runtime.plugins.activePluginIds()))) {
           throw new HelmxError('profile_inactive', `Profile '${id}' requires active plugin '${managedByPlugin}'`, 400, { profileId: id, managedByPlugin })
         }
       },

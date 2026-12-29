@@ -211,7 +211,9 @@ function buildFreshConvMeta(fields: Pick<ConvMeta,
   }
 }
 
-export async function createConversation(ctx: ConversationCtx, init: ConversationInit = {}, creationKey?: string): Promise<ConversationSummary> {
+export async function createConversation(
+  ctx: ConversationCtx, init: ConversationInit = {}, creationKey?: string, startingOwner?: () => string | undefined,
+): Promise<ConversationSummary> {
   ctx.assertWritable()
   if (init.ownedBy !== undefined && init.ownedBy !== 'human' && init.ownedBy !== 'helmx') {
     throw new HelmxError('validation_error', `invalid conversation ownership: expected 'human' | 'helmx', got ${String(init.ownedBy)}`, 400, { ownedBy: init.ownedBy })
@@ -234,7 +236,7 @@ export async function createConversation(ctx: ConversationCtx, init: Conversatio
   using _binding = ctx.profiles.reserveBinding(profileId)
   const profile = await readProfile(ctx, profileId)
   if (!profile) throw new HelmxError('validation_error', `profile not found: ${profileId} (create profiles/${profileId} first)`, 400)
-  ctx.assertProfileActive(profile)
+  ctx.assertProfileActive(profile, startingOwner?.())
   const effectiveOwnedBy: ConversationOwnership = init.ownedBy ?? (parentMeta?.ownedBy === 'helmx' ? 'helmx' : 'human')
   const initial = init.model === '' || init.model === undefined ? undefined : resolveExplicitModel(ctx, init.model)
   const frozenModelOverride = initial?.canonicalRef
@@ -270,7 +272,7 @@ export async function createConversation(ctx: ConversationCtx, init: Conversatio
   await ctx.commitChildRegistration(parentConversationId, id, profile, () => {
     parentGuard?.validate()
     return ctx.store.registerConv(convMeta, creationKey, plan)
-  }, { refreshParent: parentGuard?.refresh })
+  }, { refreshParent: parentGuard?.refresh, startingOwner })
   ctx.setEffectiveModelRef(id, effectiveDetails?.rawRef)
   return ctx.tracker.withObservation(id, () => publishUpsert(ctx, id), { finishRegistration: true })
 }

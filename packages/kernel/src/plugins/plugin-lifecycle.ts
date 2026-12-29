@@ -140,7 +140,9 @@ async function stopServices(state: PluginState): Promise<Array<{ serviceId: stri
 async function startServices(state: PluginState): Promise<void> {
   try {
     for (const svc of state.services) {
-      await svc.start();
+      state.startWindow = true;
+      try { await svc.start(); }
+      finally { state.startWindow = false; }
       svc.started = true;
     }
   } catch (err) {

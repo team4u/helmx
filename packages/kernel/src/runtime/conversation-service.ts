@@ -394,12 +394,13 @@ export class ConversationService {
     return lifecycle.alignConversations(this.ctx, profileId)
   }
 
-  createConversation = this.creation((ctx, init: ConversationInit = {}, origin: 'agent' | 'human' = 'agent') => {
+  createConversation = this.creation((ctx, init: ConversationInit = {}, origin: 'agent' | 'human' = 'agent', startingOwner?: () => string | undefined) => {
     const { requestId, ...body } = init
-    if (requestId === undefined) return lifecycle.createConversation(ctx, body)
+    const execute = (key?: string) => lifecycle.createConversation(ctx, body, key, startingOwner)
+    if (requestId === undefined) return execute()
     return ctx.store.conversationRequests.run({
       operation: 'create', requestId, payload: { origin, body },
-      execute: key => lifecycle.createConversation(ctx, body, key),
+      execute,
       recover: async id => this.getConversation(id),
     })
   })

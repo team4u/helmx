@@ -44,7 +44,7 @@ export interface ConversationServiceOptions {
   readonly tracker: ConversationTracker
   readonly events: EventHub
   readonly profiles: ProfileReader
-  readonly assertProfileActive: (profile: Profile) => void
+  readonly assertProfileActive: (profile: Profile, startingOwner?: string) => void
   readonly artifactsSvc: SvcArtifactService
   readonly stash: SecretStash
   readonly toolDeps: Pick<HelmxToolDeps, 'defaultCwd' | 'loadSkillForConversation'>
@@ -163,7 +163,7 @@ export function createConversationCtx(o: ConversationServiceOptions) {
     },
     commitChildRegistration(
       parentId: number | undefined, childId: number, profile: Profile, onAdmitted: () => void | Promise<void>,
-      options: { forkSourceId?: number; refreshParent?: () => Promise<void> } = {},
+      options: { forkSourceId?: number; refreshParent?: () => Promise<void>; startingOwner?: () => string | undefined } = {},
     ): Promise<void> {
       const { forkSourceId, refreshParent } = options
       const ids = [parentId, forkSourceId].filter(id => id !== undefined)
@@ -174,7 +174,7 @@ export function createConversationCtx(o: ConversationServiceOptions) {
             throw new HelmxError('not_found', `conversation not found: ${forkSourceId}`, 404, { conversationId: forkSourceId })
           }
           if (parentId !== undefined) ctx.requireAttachableParent(parentId)
-          ctx.assertProfileActive(profile)
+          ctx.assertProfileActive(profile, options.startingOwner?.())
           await onAdmitted()
         } catch (error) {
           // The SDK has already allocated the child. Recovery must not recreate its mirror after a refusal.
