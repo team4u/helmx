@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import type { ComposerToolbarSlotProps } from '@helmx/protocol/browser'
-import { PluginQueryState, formatErrorMessage, usePluginContext, usePluginDocState, type PluginDocState } from '@helmx/plugin-client'
+import { PluginQueryState, formatErrorMessage, usePluginClientHost, usePluginContext, usePluginDocState, type PluginDocState } from '@helmx/plugin-client'
 import {
-  CompletionPopoverShell, Dialog, DialogTitle, EmptyState, HelmxIcon, MobileSheet, PopoverHeader,
+  Button, Callout, CompletionPopoverShell, ConfirmDialog, Dialog, DialogTitle, EmptyState, HelmxIcon, KvGrid, MobileSheet, PopoverHeader,
   PopoverItem, SearchBox, useListKeyboardNav,
 } from '@helmx/ui'
 import { projectsTarget, useText } from './project-model.ts'
@@ -11,12 +11,15 @@ import './composer.css'
 
 export { ProjectHeader } from './navigation.tsx'
 
-export function ProjectComposer({ conversation, draftScope, setDraftScope, disabled }: ComposerToolbarSlotProps) {
+type Group = ProjectDirectory['groups'][number]
+type DraftActions = Pick<ComposerToolbarSlotProps, 'carryDraft'> & { setDraftScope: NonNullable<ComposerToolbarSlotProps['setDraftScope']> }
+
+export function ProjectComposer({ conversation, draftScope, setDraftScope, carryDraft, disabled, profileId }: ComposerToolbarSlotProps) {
   if (conversation || !setDraftScope) return null
-  return <DraftProjectPicker draftScope={draftScope} setDraftScope={setDraftScope} disabled={disabled} />
+  return <DraftProjectPicker key={profileId} draftScope={draftScope} setDraftScope={setDraftScope} carryDraft={carryDraft} disabled={disabled} />
 }
 
-function DraftProjectPicker({ draftScope, setDraftScope, disabled }: ComposerToolbarSlotProps & { setDraftScope: NonNullable<ComposerToolbarSlotProps['setDraftScope']> }) {
+function DraftProjectPicker({ draftScope, setDraftScope, carryDraft, disabled }: ComposerToolbarSlotProps & DraftActions) {
   const ctx = usePluginContext(), t = useText()
   const directory = usePluginDocState<ProjectDirectory>('directory')
   const [open, setOpen] = useState(false)
@@ -44,8 +47,9 @@ function DraftProjectPicker({ draftScope, setDraftScope, disabled }: ComposerToo
       aria-haspopup="dialog" aria-expanded={open} data-state={open ? 'open' : 'closed'} onClick={() => setOpen(!open)}>
       <HelmxIcon name="folder" size={12}/><span className="truncate">{label}</span><HelmxIcon name="chevron-down" size={12}/>
     </button>
-    {open && !disabled && <DraftOptions triggerRef={triggerRef} title={title} mobile={mobile} directory={directory}
-      scopeId={scopeId} group={group?.archived ? undefined : group} close={() => setOpen(false)} setDraftScope={setDraftScope}/>}
+    {open && !disabled && <DraftOptions key={scopeId} triggerRef={triggerRef} title={title} mobile={mobile} directory={directory}
+      scopeId={scopeId} group={group?.archived ? undefined : group} source={group ? label : scopeId ?? t('No project', '独立会话')}
+      close={() => setOpen(false)} setDraftScope={setDraftScope} carryDraft={draftScope && !scopeId ? undefined : carryDraft}/>}
   </>
 }
 
@@ -75,30 +79,82 @@ interface Choice {
   select: () => void
 }
 
-function DraftOptions({ triggerRef, title, mobile, directory, scopeId, group, close, setDraftScope }: {
+type DraftReview = { source: string; target: Group; references: number; files: number }
+
+function DraftMoveDialog({ review, cancel, confirm }: {
+  review: DraftReview; cancel: () => void; confirm: () => void
+}) {
+  const t = useText()
+  const { source, target, references, files } = review
+  return <ConfirmDialog open onOpenChange={open => { if (!open) cancel() }} onConfirm={confirm}
+    title={t('Move draft to another project', '带到其他项目')}
+    description={t('Only the unsent draft moves. Project resources and access permissions stay with their projects. After sending, the conversation uses the destination project’s instructions and memory.',
+      '仅移动未发送的草稿。项目资料和访问权限不会随草稿转移。发送后，会话使用目标项目的指令和记忆。')}
+    confirmText={t('Move draft', '确认移动')} cancelText={t('Cancel', '取消')}>
+    <KvGrid items={[
+      { key: t('From', '来源'), value: <bdi>{source}</bdi> },
+      { key: t('To project', '目标项目'), value: <bdi>{target.label}</bdi> },
+      { key: t('Working directory', '工作目录'), value: target.cwd
+        ? <bdi className="mono">{target.nodeId} · {target.cwd}</bdi> : t('Profile default', '角色默认目录') },
+      { key: t('References', '引用'), value: references },
+      { key: t('Attachments', '附件'), value: files },
+    ]}/>
+  </ConfirmDialog>
+}
+
+function DraftOptions({ triggerRef, title, mobile, directory, scopeId, group, source, close, setDraftScope, carryDraft }: DraftActions & {
   triggerRef: RefObject<HTMLButtonElement | null>; title: string; mobile: boolean; directory: PluginDocState<ProjectDirectory>
-  scopeId?: string; group?: ProjectDirectory['groups'][number]; close: () => void; setDraftScope: NonNullable<ComposerToolbarSlotProps['setDraftScope']>
+  scopeId?: string; group?: Group; source: string; close: () => void
 }) {
   const ctx = usePluginContext(), t = useText()
+  const host = usePluginClientHost()
   const listId = useId()
   const [query, setQuery] = useState('')
+  const [mode, setMode] = useState<'switch' | 'move' | 'stale' | DraftReview>('switch')
+  const selecting = mode !== 'switch' && !!carryDraft
+  const review = typeof mode === 'object' ? mode : undefined
+  const canMove = carryDraft && !carryDraft.blocked && directory.status === 'ready' && !!directory.data
+  const destinations = directory.data?.groups.filter(g => !g.archived && g.id !== scopeId) ?? []
   const project = useDraftProject(group?.id, directory.data?.revision)
+  const heading = selecting ? t('Choose destination project', '选择目标项目') : title
+  const action = carryDraft && (selecting || destinations.length > 0) && <Button size={mobile ? 'sm' : 'xs'} variant="ghost"
+    disabled={!selecting && !canMove} onClick={() => { setMode(selecting ? 'switch' : 'move'); setQuery('') }}>
+    {selecting ? t('Back', '返回') : t('Move draft to another project', '带到其他项目')}
+  </Button>
+  if (!carryDraft && mode !== 'switch') setMode('switch')
+  else if (review) {
+    const current = destinations.find(item => item.id === review.target.id)
+    if (!canMove || !current || current.label !== review.target.label || current.nodeId !== review.target.nodeId || current.cwd !== review.target.cwd
+      || source !== review.source || carryDraft.references !== review.references || carryDraft.files !== review.files) setMode('stale')
+  }
+  const confirm = () => {
+    if (!review || !canMove) return
+    // The directory can change in the same batch as the click, before the next render.
+    const key = `${ctx.pluginId}/directory`
+    if (host.getPluginDocValue(key) !== directory.data || host.getLoadError(`doc:${key}`)) { setMode('stale'); return }
+    const { id, nodeId, cwd } = review.target
+    close()
+    carryDraft.move({ pluginId: ctx.pluginId, id }, { nodeId, cwd })
+  }
   const choose = (id?: string, nodeId?: string, cwd?: string) => {
     close()
     setDraftScope(id ? { pluginId: ctx.pluginId, id } : undefined, { nodeId, cwd })
   }
   const choices: Choice[] = []
-  if (scopeId) choices.push({ key: 'none', label: t('No project', '独立会话'), icon: 'message-square', select: () => choose() })
-  for (const item of directory.data?.groups ?? []) {
-    if (item.archived || item.id === scopeId) continue
-    choices.push({ key: `project:${item.id}`, label: item.label, icon: 'folder', select: () => choose(item.id, item.nodeId, item.cwd) })
+  if (!selecting && scopeId) choices.push({ key: 'none', label: t('No project', '独立会话'), icon: 'message-square', select: () => choose() })
+  for (const item of destinations) {
+    if (selecting && !canMove) continue
+    choices.push({ key: `project:${item.id}`, label: item.label, icon: 'folder', select: () => {
+      if (selecting) setMode({ source, target: item, references: carryDraft.references, files: carryDraft.files })
+      else choose(item.id, item.nodeId, item.cwd)
+    } })
   }
-  if (directory.data) choices.push({ key: 'create', label: t('New project', '新建项目'), icon: 'plus', select: () => {
+  if (!selecting && directory.data) choices.push({ key: 'create', label: t('New project', '新建项目'), icon: 'plus', select: () => {
     close()
     ctx.openScreen(`${projectsTarget}?dialog=create`)
   } })
   const directories: Choice[] = []
-  if (group && project.data && project.data.archivedAt === undefined) {
+  if (!selecting && group && project.data && project.data.archivedAt === undefined) {
     for (const dir of project.data.resources) {
       if (dir.kind !== 'workspace') continue
       directories.push({ key: `dir:${dir.id}`, label: dir.name, icon: 'folder', title: dir.cwd, meta: dir.nodeId,
@@ -111,13 +167,13 @@ function DraftOptions({ triggerRef, title, mobile, directory, scopeId, group, cl
   const projects = choices.filter(matches)
   const workspaces = directories.filter(matches)
   const rows = [...projects, ...workspaces]
-  const nav = useListKeyboardNav({ count: rows.length, initialIndex: 0, resetKey: `${query}:${rows.length > 0}`, onSelect: index => rows[index]?.select() })
+  const nav = useListKeyboardNav({ count: rows.length, initialIndex: 0, resetKey: `${selecting}:${query}:${rows.length > 0}`, onSelect: index => rows[index]?.select() })
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.target === event.currentTarget) nav.onKeyDown(event)
   }
   const search = {
     value: query, onChange: setQuery, onKeyDown: nav.onKeyDown,
-    placeholder: group ? t('Search projects or directories', '搜索项目或目录') : t('Search projects', '搜索项目'),
+    placeholder: !selecting && group ? t('Search projects or directories', '搜索项目或目录') : t('Search projects', '搜索项目'),
     inputRole: 'combobox', ariaAutocomplete: 'list', ariaControls: listId, ariaExpanded: true,
     ariaActiveDescendant: rows.length ? `${listId}-${nav.activeIndex}` : undefined,
   } as const
@@ -128,15 +184,22 @@ function DraftOptions({ triggerRef, title, mobile, directory, scopeId, group, cl
   const unavailable = directory.status === 'ready' && !directory.data
   const list = <div className={mobile ? 'project-navigation-list' : 'helmx-completion-list'}>
     <PluginQueryState query={unavailable ? { error: t('Projects unavailable', '项目列表不可用'), retry: directory.retry } : directory}/>
-    <div id={listId} role="listbox" aria-label={title}>
+    {carryDraft?.blocked && <Callout tone="warn">{t(
+      'This draft can’t move with references tied to a project or environment, plugin metadata, or uploaded attachments. Switching projects leaves the draft here.',
+      '绑定项目或环境的引用、插件元数据和已上传的附件无法跨项目携带。直接切换项目会将草稿保留在原处。',
+    )}</Callout>}
+    {canMove && mode === 'stale' && <Callout tone="warn">{t('The draft or project changed. Select again to review.', '草稿或项目信息已变更，请重新选择并核对。')}</Callout>}
+    <div id={listId} role="listbox" aria-label={heading}>
       {projects.map(option)}
       {group && workspaces.length > 0 && <div role="group" aria-label={group.label}>
         <div className="helmx-completion-group-header truncate">{t('Working directory', '本次工作目录')} · {group.label}</div>
         {workspaces.map((row, index) => option(row, projects.length + index))}
       </div>}
     </div>
-    {group && <PluginQueryState query={project}/>}
-    {term && !rows.length && directory.data && (!group || project.data) && <EmptyState compact title={t('No matches', '无匹配结果')}/>}
+    {!selecting && group && <PluginQueryState query={project}/>}
+    {!rows.length && (selecting ? canMove : term && directory.data && (!group || project.data)) && <EmptyState compact title={t('No matches', '无匹配结果')}/>}
+    {review && canMove && <DraftMoveDialog review={review} confirm={confirm}
+      cancel={() => setMode(value => value === 'stale' ? value : 'move')}/>}
   </div>
   // The destination editor can receive focus before the overlay finishes closing.
   const hasNewFocus = () => {
@@ -144,7 +207,7 @@ function DraftOptions({ triggerRef, title, mobile, directory, scopeId, group, cl
     return active !== null && active !== document.body && active !== document.documentElement
   }
   return mobile ? <Dialog open onOpenChange={next => { if (!next) close() }}>
-    <MobileSheet heading={<DialogTitle>{title}</DialogTitle>}
+    <MobileSheet heading={<DialogTitle>{heading}</DialogTitle>} headerActions={action}
       onCloseAutoFocus={event => { if (hasNewFocus()) event.preventDefault() }}
       onEscapeKeyDown={event => { if (query) { event.preventDefault(); setQuery('') } }}
       onKeyDown={onKeyDown}
@@ -152,7 +215,7 @@ function DraftOptions({ triggerRef, title, mobile, directory, scopeId, group, cl
       {list}
     </MobileSheet>
   </Dialog> : <CompletionPopoverShell open portalled anchor={triggerRef.current?.closest<HTMLElement>('.composer-box') ?? triggerRef.current}
-    triggerRef={triggerRef} side="top" align="start" ariaLabel={title} header={<PopoverHeader title={title}/>}
+    triggerRef={triggerRef} side="top" align="start" ariaLabel={heading} header={<PopoverHeader title={heading} trailing={action}/>}
     search={search} contentProps={{ onKeyDown }}
     onReturnFocus={hasNewFocus} onClose={close}>
     {list}
