@@ -148,11 +148,14 @@ export function StandbyEnvBar({ draftKey, draft, resources, defaultEnv, disabled
   const fieldsRef = useRef<HTMLDivElement>(null)
   // A directory in use can be a prefix of the path the user is still typing.
   const [conflict, setConflict] = useState<EnvDraft>()
+  const initialEnv = useRef<Pick<StandbyDraftState, 'envCustomized' | 'envNodeId' | 'envCwd'> | null>(null)
   const nodeId = conflict?.nodeId ?? (draft.envCustomized ? draft.envNodeId || 'local' : defaultEnv.nodeId)
   const cwd = conflict?.cwd ?? (draft.envCustomized ? draft.envCwd ?? '' : defaultEnv.cwd ?? home ?? '')
   const editEnv = useCallback(({ nodeId, cwd }: EnvDraft) => {
     const topic = topicById(draftKey)
     if (topic && conflictingTopic(draftKey, { ...topic, nodeId, cwd: cwd.trim() || undefined })) {
+      // Never leave a partially typed path as the send destination after dismissing the picker.
+      if (initialEnv.current) updateStandbyDraft(draftKey, initialEnv.current)
       setConflict({ nodeId, cwd })
       return
     }
@@ -175,6 +178,10 @@ export function StandbyEnvBar({ draftKey, draft, resources, defaultEnv, disabled
   const summary = `${node} · ${path}`
 
   const changeOpen = (next: boolean) => {
+    if (next) {
+      const { envCustomized, envNodeId, envCwd } = getStandbyDraft(draftKey)
+      initialEnv.current = { envCustomized, envNodeId, envCwd }
+    }
     setConflict(undefined)
     setOpen(next)
     // Looking up the default home is only a suggestion. Opening the panel must not pin an environment.

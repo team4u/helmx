@@ -445,6 +445,7 @@ describe('agent-standby-commands', () => {
     act(() => { updateStandbyDraft(other, { text: 'destination' }) })
     await actClick(q('.agent-standby-env-bar')!)
     const cwd = q<HTMLInputElement>('input.composer-env-cwd-input')!
+    typeText(cwd, '/ap')
     typeText(cwd, '/app')
     assert.equal(cwd.value, '/app')
     assert.match(q('.agent-standby-env-fields')!.textContent!, /already has a draft/)
