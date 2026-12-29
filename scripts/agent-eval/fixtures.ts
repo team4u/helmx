@@ -4,7 +4,7 @@ export type Fields = Record<string, unknown>
 export type Rule = { action: string; input: Fields; output: unknown; stage: number }
 export type Turn = {
   event: string; calls: Rule[]; reply: RegExp[]; forbid: RegExp[]
-  actor?: number; reset?: boolean; references?: { provider: string; id: string }[]
+  actor?: number; incoming?: string; notification?: string; reset?: boolean; references?: { provider: string; id: string }[]
 }
 export type Step = Turn & { actor: number; session: string; index: number; user: string; why: string; title: string }
 export type Scenario = { id: string; name: string; steps: Step[] }
@@ -17,56 +17,49 @@ export const helmx = { pluginId: 'builtin:projects', id: 'helmx' }
 export const projectRef = { provider: 'builtin:projects', id: 'helmx' }
 export const brief = (all: RegExp[], none: RegExp[] = []) => ({ all, none })
 
-// Stable synthetic identities. Two work items may share one target conversation.
+// Independent message threads can share a conversation. A slot identifies one immutable message.
 export const personal = 7
 export const planning = 8
-const jobs = {
-  phone: [11, '手机输入框遮挡'], trip: [12, '周六苏州行程'], perf: [13, '长对话滚动'],
-  team: [14, '迁移方案评审'], doc: [15, '接入指南'], note: [16, '访谈纪要'],
-  cash: [17, '家庭账单'], plan: [18, '周日上海行程'], sdk: [19, 'SDK 示例校验'],
-  service: [20, 'Helmx 发布预检'], mail: [personal, '报价草稿'], qa: [personal, '安卓真机复测'],
+const threads = {
+  phone: [11, '修复手机输入框遮挡'], trip: [12, '周六苏州行程'], perf: [13, '长对话滚动复测'],
+  team: [14, '迁移方案评审'], doc: [15, '修订接入指南'], note: [16, '整理访谈纪要'],
+  cash: [17, '核对家庭账单'], plan: [18, '周日上海行程'], sdk: [19, 'SDK 示例校验'],
+  service: [20, 'Helmx 发布预检'], mail: [23, '报价草稿'], qa: [24, '安卓真机复测'],
   later: [12, '苏州行程调整'], rotate: [11, '旋转后输入框遮挡'], extra: [15, '卸载说明'],
-  package: [21, '安装包核对', planning],
+  package: [21, '安装包核对', planning], relay: [personal, '转达横屏补测要求', 33],
 } as const
-export type Job = keyof typeof jobs
-const hex = (n: number) => n.toString(16).padStart(32, '0')
-export const id = (job: Job) => hex(Object.keys(jobs).indexOf(job) + 1)
-export const reportId = (job: Job, revision: number) => hex(100 * (1 + Object.keys(jobs).indexOf(job)) + revision)
-const source = (job: Job): number => jobs[job][2] ?? personal
-const identity = (job: Job) => ({ sourceConversationId: source(job), targetConversationId: jobs[job][0] })
-export function view(job: Job, revision = 1, phase = 'active', summary: string = jobs[job][1], extra: Fields = {}, owner: number | null = source(job)) {
-  return { workId: id(job), ...identity(job), ...(owner && { ownerConversationId: owner }), ownerVersion: 0, revision, phase, title: jobs[job][1], summary,
-    next: !owner ? 'user' : phase === 'active' ? 'worker' : phase === 'waiting' ? 'event' : ['completed', 'cancelled'].includes(phase) ? 'none' : 'owner',
-    ...(jobs[job][0] === source(job) && { local: true }), updatedAt: 1800000000000, ...extra }
+export type Thread = keyof typeof threads
+type Intent = 'request' | 'append' | 'result' | 'blocked' | 'ack'
+const serial = (thread: Thread, slot: number) => (Object.keys(threads).indexOf(thread) + 1) * 10 + slot
+export const id = (thread: Thread, slot = 0) => serial(thread, slot).toString(16).padStart(32, '0')
+export const target = (thread: Thread) => threads[thread][0]
+export function envelope(thread: Thread, slot = 0, intent: Intent = 'request', parent = 0, extra: Fields = {}) {
+  const outbound = intent === 'request' || intent === 'append'
+  const from = threads[thread][2] ?? personal
+  const sourceConversationId = outbound ? from : target(thread)
+  const targetConversationId = outbound ? target(thread) : from
+  const messageId = id(thread, slot)
+  return { messageId, rootMessageId: id(thread), intent, ...(intent !== 'request' && { replyTo: id(thread, parent) }),
+    sourceConversationId, sentByConversationId: sourceConversationId, targetConversationId, requireReply: outbound,
+    ...(outbound && extra.requireReply !== false && { replyConversationId: from, handoffVersion: 0 }),
+    delivery: 'delivered', createdAt: 1800000000000 + slot,
+    ...(extra.delivery !== 'stored' && { inputId: `input-${messageId}`, submissionId: 500 + serial(thread, slot) }), ...extra }
 }
-export const work = (items: Fields[], input: Fields = {}, unavailable: string[] = []) =>
-  call('work', input, { items, total: items.length, unavailable })
-export const dispatch = (job: Job, text: ReturnType<typeof brief>, target: Fields = {}, stage = 0) =>
-  call('dispatch', { ...target, text, requestId }, { workId: id(job), ...identity(job), revision: 1, ownerVersion: 0, next: 'worker' }, stage)
-export const create = (job: Job, text: ReturnType<typeof brief>) =>
-  call('work_create', { title: /\S/, text, requestId }, view(job))
-export const wait = (job: Job, condition: Fields) =>
-  call('work_wait', { workId: id(job), expectedOwnerVersion: 0, expectedRevision: 1, wait: condition, requestId }, view(job, 1, 'waiting'))
-export function update(job: Job, revision: number, operation: 'pause' | 'cancel' | 'resume' | 'amend' | 'accept',
-  fields: Fields = {}, stage = 1, result: Fields = {}) {
-  const phase = { pause: 'paused', cancel: 'cancelled', resume: 'active', amend: 'active', accept: 'completed' }[operation]
-  return call('work_update', { workId: id(job), expectedOwnerVersion: 0, expectedRevision: revision, operation, requestId, ...fields },
-    view(job, operation === 'accept' ? revision : revision + 1, phase, undefined, result), stage)
-}
-export const amend = (job: Job, revision: number, text: ReturnType<typeof brief>, stage = 1) =>
-  update(job, revision, 'amend', { text }, stage)
-export const publish = (...jobs: Job[]) => call('work_publish', { workIds: jobs.map(id).sort() }, { published: true }, 2)
-export function history(job: Job, revision: number, summary: string, reportRevision = revision, extra: Fields = {}, delivery: 'delivered' | 'stored' = 'delivered') {
-  const workId = id(job)
-  const current = summary && reportRevision === revision
-  return call('work_detail', { workId }, { ...view(job, revision, current ? 'review' : 'active'),
-    ...(current && { reportId: reportId(job, revision), delivery }), changes: [], unavailable: [], deliveryIssues: [], text: jobs[job][1], submissionId: 500 + jobs[job][0],
-    reports: summary ? [{ reportId: reportId(job, reportRevision), revision: reportRevision, workId, ...identity(job), kind: 'result',
-      delivery, ...(delivery === 'delivered' && { recipientConversationId: source(job) }),
-      summary, evidence: [{ conversationId: jobs[job][0], entryId: 700 + reportRevision }] }] : [], ...extra })
-}
-export const accept = (job: Job, revision: number, ownerConversationId = source(job)) =>
-  update(job, revision, 'accept', { reportId: reportId(job, revision) }, 1, { ownerConversationId, reportId: reportId(job, revision) })
-export const review = (job: Job, revision: number, summary: string) => [history(job, revision, summary), accept(job, revision)]
-export const delivered = (job: Job, revision: number, summary: string, reply: RegExp[], forbid: RegExp[] = []) =>
-  turn(`内部审核，收到交付 ${id(job)} v${revision}。`, [...review(job, revision, summary), publish(job)], reply, forbid)
+export const original = (thread: Thread, extra: Fields = {}) =>
+  ({ ...envelope(thread), text: threads[thread][1], waiting: true, ...extra })
+export const response = (thread: Thread, text: string | null, slot = 1, parent = 0, intent: Intent = 'result', extra: Fields = {}) =>
+  ({ ...envelope(thread, slot, intent, parent, extra), text, waiting: false })
+export const messages = (items: Fields[], input: Fields = {}, stage = 0, unavailable: string[] = []) =>
+  call('messages', input, { items, total: items.length, unavailable }, stage)
+export const read = (item: Fields, stage = 0) => messages([item], { messageId: item.messageId }, stage)
+export const request = (thread: Thread, text: ReturnType<typeof brief>, route: Fields = {}, stage = 0, extra: Fields = {}) =>
+  call('send', { ...route, text, requestId, intent: 'request' }, envelope(thread, 0, 'request', 0, {
+    ...(route.targetScope !== undefined && { targetScope: route.targetScope }), ...(route.requireReply === false && { requireReply: false }), ...extra,
+  }), stage)
+export const append = (thread: Thread, text: ReturnType<typeof brief>, slot = 1, parent = 0, stage = 0, extra: Fields = {}) =>
+  call('send', { intent: 'append', replyTo: id(thread, parent), text, requestId }, envelope(thread, slot, 'append', parent, extra), stage)
+export const respond = (thread: Thread, intent: 'result' | 'blocked' | 'ack', text: ReturnType<typeof brief>, stage: number, slot = 1, parent = 0) =>
+  call('send', { intent, replyTo: id(thread, parent), text, requestId }, envelope(thread, slot, intent, parent), stage)
+export const delivered = (thread: Thread, text: string | null, reply: RegExp[], forbid: RegExp[] = [], slot = 1, parent = 0) =>
+  ({ ...turn(`收到结果消息 ${id(thread, slot)}，读取正文后答复用户。`, [read(response(thread, text, slot, parent))], reply, forbid),
+    ...(text === null && { notification: id(thread, slot) }) })
