@@ -697,7 +697,7 @@ test('archiving a project while the picker is open discards late workspace resul
 test('mobile project shortcuts count the same roots as the scoped overview and navigate with their filters', async () => {
   onTestFinished(mockMatchMedia(query => /max-width|coarse/.test(query), { innerWidth: 375 }).restore)
   const { store, targets, members } = mobileOverview(true, input => {
-    if (input.rootId === 2) return { items: [{ conversation: conversations[1], bucket: 'needs_attention', targetConversationId: 2 }], total: 1, unavailable: [] }
+    if (input && typeof input === 'object' && 'rootId' in input && input.rootId === 2) return { items: [{ conversation: conversations[1], bucket: 'needs_attention', targetConversationId: 2 }], total: 1, unavailable: [] }
     assert.deepEqual(input, { projectId: 'alpha', rootId: 3 })
     return { items: [{ conversation: conversations[2], bucket: 'needs_attention', targetConversationId: 3,
       report: { kind: 'blocked', summary: 'The invoice rules need clarification' } }], total: 1, unavailable: [] }
