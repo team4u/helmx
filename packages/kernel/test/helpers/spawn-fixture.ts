@@ -169,6 +169,7 @@ export function createSpawnTargetStub(options: {
   const readProfileCalls: string[] = []
   const spawn = new RuntimeAgentSpawn({
     store: { getConv: (id: number) => (id === 1 ? options.parent : undefined) } as never,
+    reserveProfileBinding: () => { throw new Error('unexpected registration') },
     conversations: {
       readProfile: async (id: string) => {
         readProfileCalls.push(id)

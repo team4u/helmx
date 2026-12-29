@@ -44,6 +44,8 @@ type Json = Record<string, unknown>
 
 /** Profile read access for the conversation runtime (inheritance chain, turn context, scoped skills, cwd guard). */
 export interface ProfileReader {
+  /** Prevent deletion while resolving and registering a conversation's profile. */
+  reserveBinding(id: string): Disposable
   /** Read a Profile by id (`undefined` when absent; throws on invalid id or IO failure). */
   get(id: string): Promise<Profile | undefined>
   /** Read `SYSTEM.md` of a Profile (throws `FileNotFoundError` when absent). */

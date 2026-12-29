@@ -331,6 +331,10 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', () =>
 
     const parent = await kernel.conversations.createConversation({ profileId: 'same-remote', nodeId: 'node-parent', cwd: parentCwd })
     await submitAndWait(kernel.conversations, parent.id, 'seed remote')
+    const target = { parentConversationId: parent.id, nodeId: 'node-target', cwd: crossCwd }
+    const child = await hostApi.createConversation(target)
+    assert.deepEqual([child.nodeId, child.cwd], ['node-target', crossCwd])
+    await assertRejectsCode(() => hostApi.createConversation({ ...target, cwd: join(crossCwd, 'missing') }), 'cwd_not_found', 400)
     const pick = createChildPicker(kernel, parent.id)
 
     const targets: [Omit<AgentSpawnRequest, 'parentConversationId'>, string, string][] = [

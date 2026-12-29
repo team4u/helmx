@@ -497,6 +497,7 @@ export function assembleRuntimeServices(
       registry,
       tracker,
       conversations,
+      reserveProfileBinding: id => profilesSvc.reserveBinding(id),
       events,
       envFabric,
       models,

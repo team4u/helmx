@@ -1,10 +1,34 @@
 import { HelmxError } from '@helmx/protocol'
+import { resolveTargetPlatform, type TrustedNodePlatformSource } from './target-cwd.js'
+import { cwdScopeViolationText } from './tools/cwd-scope.js'
 
 export interface SpawnCoordinates {
   requestNodeId?: string
   requestCwd?: string
   parentNodeId?: string
   parentCwd?: string
+}
+
+export function assertParentCwdScope(parentConversationId: number, opts: SpawnCoordinates, trustedPlatform: TrustedNodePlatformSource): void {
+  const parentNodeId = opts.parentNodeId ?? 'local'
+  if (opts.requestNodeId !== undefined && opts.requestNodeId !== parentNodeId) {
+    throw new HelmxError(
+      'path_outside_workspace',
+      `path_outside_workspace: requested nodeId '${opts.requestNodeId}' differs from parent conversation node '${parentNodeId}' (Profile.restrictToCwd)`,
+      403, { parentConversationId, parentNodeId, requestedNodeId: opts.requestNodeId },
+    )
+  }
+  if (opts.requestCwd !== undefined && opts.parentCwd !== undefined) {
+    const parentPlatform = resolveTargetPlatform(parentNodeId, trustedPlatform)
+    const violation = cwdScopeViolationText(opts.requestCwd, opts.parentCwd, parentPlatform, { allowRoot: true })
+    if (violation !== undefined) {
+      throw new HelmxError('path_outside_workspace', violation, 403, {
+        parentConversationId,
+        requestedCwd: opts.requestCwd,
+        parentCwd: opts.parentCwd,
+      })
+    }
+  }
 }
 
 interface SpawnTargetChainInput extends SpawnCoordinates {
