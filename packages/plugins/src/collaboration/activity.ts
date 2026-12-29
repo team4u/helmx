@@ -1,13 +1,15 @@
 import {
   CONVERSATION_ACTIVITY_BUCKETS, CONVERSATION_DTO_SCHEMAS, HelmxError, conversationActivityBucket, errorMessageOf,
-  hasUnreadConversationResult, isConversationArchived, pickDefinedFields, redactJsonValue, s, summarizeConversationActivity,
+  hasUnreadConversationResult, isConversationArchived, pickDefinedFields, redactJsonValue, s, sameJsonValue, summarizeConversationActivity,
   type ConversationSummary, type DraftScope, type HelmxPluginContext, type Infer, type Schema,
 } from '@helmx/protocol'
 import {
-  CONVERSATION_ACTIVITY_CAPABILITY_ID, SWARM_PLUGIN_ID, WORKFLOW_PLUGIN_ID,
+  CONVERSATION_ACTIVITY_CAPABILITY_ID, SWARM_PLUGIN_ID, WORKFLOW_PLUGIN_ID, WORKFLOW_RUNS_DOC,
   type ConversationActivityCapability, type ConversationExecution,
 } from '../contracts.js'
 import { isConsultation } from '../projects/visibility.js'
+import { BOARD_STATE_DOC_NAME } from '../swarm/contracts.js'
+import { WORKFLOW_TASK_SCOPE_DOC } from '../workflow/task-scope.js'
 import { registerConversationArtifacts } from './artifacts.js'
 import { cid, collaboration, trackingSchema } from './contracts.js'
 import { collectTrees, conversationIds, explicitRoots } from './query-scope.js'
@@ -57,6 +59,58 @@ function executionsFor(ctx: HelmxPluginContext, ids: ReadonlySet<number>, strict
     }
   }
   return { byConversation, unavailable }
+}
+
+// Shards identify the owner even after its last execution disappears. Progress and board
+// traffic can rewrite them without changing the activity exposed by the capability.
+export function watchActivity<K extends number | string>(ctx: HelmxPluginContext, options: {
+  scope(): ReadonlySet<number>
+  interested?(id: number): boolean
+  key(id: number, execution: ConversationExecution): K | undefined
+  changed(keys: Set<K>, availabilityChanged: boolean): void
+}) {
+  const previous = new Map<number, Map<K, ConversationExecution[]>>()
+  let unavailable: string[] = []
+  function refresh(ids: ReadonlySet<number>, initial = false) {
+    const snapshot = executionsFor(ctx, ids)
+    const availabilityChanged = !sameJsonValue(unavailable, snapshot.unavailable)
+    unavailable = snapshot.unavailable
+    const changed = new Set<K>()
+    for (const id of ids) {
+      const before = previous.get(id), executions = snapshot.byConversation.get(id)
+      if (!before && !executions) continue
+      const after = new Map<K, ConversationExecution[]>()
+      for (const execution of executions ?? []) {
+        const key = options.key(id, execution)
+        if (key === undefined) continue
+        const rows = after.get(key) ?? []
+        rows.push(execution)
+        after.set(key, rows)
+      }
+      let dirty = false
+      for (const key of new Set([...(before?.keys() ?? []), ...after.keys()])) {
+        if (sameJsonValue(before?.get(key), after.get(key))) continue
+        changed.add(key)
+        dirty = true
+      }
+      if (!dirty) continue
+      if (after.size) previous.set(id, structuredClone(after))
+      else previous.delete(id)
+    }
+    if (!initial && (changed.size || availabilityChanged)) options.changed(changed, availabilityChanged)
+  }
+  refresh(options.scope(), true)
+  const offCapability = ctx.onCapabilityChanged(CONVERSATION_ACTIVITY_CAPABILITY_ID, () => {
+    if (!ctx.host.isClosing) refresh(new Set([...previous.keys(), ...options.scope()]))
+  })
+  const offDoc = ctx.host.onEvent('plugin.session_doc.updated', ({ doc: { pluginId, name, conversationId } }) => {
+    if (pluginId === WORKFLOW_PLUGIN_ID && (name === WORKFLOW_TASK_SCOPE_DOC || name === WORKFLOW_RUNS_DOC) ||
+        pluginId === SWARM_PLUGIN_ID && name === BOARD_STATE_DOC_NAME) {
+      if (options.interested?.(conversationId) !== false) refresh(new Set([conversationId]))
+    }
+  })
+  const offDeleted = ctx.host.onEvent('conversation.deleted', ({ conversationId }) => { previous.delete(conversationId) })
+  return () => { offDoc(); offDeleted(); offCapability() }
 }
 
 export function hasExecutions(ctx: HelmxPluginContext, ids: ReadonlySet<number>): boolean {

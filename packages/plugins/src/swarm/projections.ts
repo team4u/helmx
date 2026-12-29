@@ -9,6 +9,7 @@ import {
   type BoardBadgeEntry, type BoardBadgesDoc, type BoardPost, type CollabGroupRecord,
   type GroupMemberState, type MemberLiveSnapshot, type SwarmCoordinator, type SwarmWorkerPointer,
 } from './contracts.js'
+import { isWorkerBusy } from './actions-group.js'
 import { synthesizeBoardState } from './board-router.js'
 
 export interface ProjectionPorts {
@@ -57,6 +58,8 @@ export function createBoardProjections(ports: ProjectionPorts): BoardProjections
 
     const archive = ports.getArchivedMembers?.(group)
     const { state, badge } = synthesizeBoardState({
+      // Wakeup and settlement can change the activity capability without changing worker status.
+      isBusy: (member, status) => isWorkerBusy(coord, member, status, group.id),
       group, posts, archivedMembers: archive?.members, nextArchivedBefore: archive?.next, maxWorkersPerGroup: coord.getConfig().maxWorkersPerGroup, resolveMemberLive: ports.resolveMemberLive,
     })
 

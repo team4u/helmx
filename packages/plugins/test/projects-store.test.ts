@@ -8,6 +8,7 @@ import {
 } from '../src/projects/contracts.js'
 import { COLLABORATION_CAPABILITY_ID, COLLABORATION_SCOPE_CAPABILITY_ID, type Collaboration, type ScopeProvider } from '../src/collaboration/contracts.js'
 import { createProjectsPlugin } from '../src/projects.js'
+import { CONVERSATION_ACTIVITY_CAPABILITY_ID, WORKFLOW_PLUGIN_ID, WORKFLOW_RUNS_DOC, type ConversationActivityCapability } from '../src/contracts.js'
 import { createProjectStore, type ProjectStore } from '../src/projects/store.js'
 import type { ProjectListResult } from '../src/projects/actions.js'
 import type { ProjectAttachCandidates } from '../src/projects/conversation-catalog.js'
@@ -195,6 +196,53 @@ test('project list aggregates full member trees and attachment search returns bo
     await vi.advanceTimersByTimeAsync(200)
     assert.equal(revision().base, 2)
     assert.deepEqual(revision().byProject, {})
+  } finally { vi.useRealTimers() }
+})
+
+test('既有后代的后台执行只刷新所属项目，重复投影、普通分叉和版本文档不触发刷新', async t => {
+  const running = new Set<number>()
+  const h = await openPluginHostHarness(t, {
+    plugins: [{ id: WORKFLOW_PLUGIN_ID, definePlugin(ctx) {
+      ctx.provide<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID, {
+        active: ids => [...running].filter(id => ids.has(id)).map(conversationId => ({
+          conversationId, execution: { kind: 'workflow', id: String(conversationId), title: 'Test', status: 'running' },
+        })),
+      })
+    } }, createProjectsPlugin()],
+    seedConversations: [makeConversationSummary({ id: 1 }), makeConversationSummary({ id: 2 }),
+      makeConversationSummary({ id: 3, parentConversationId: 1 }), makeConversationSummary({ id: 4, forkedFrom: { conversationId: 1 } })],
+  })
+  const attach = async (conversationId: number) => {
+    const { id } = await h.host.invokeAction(pluginId, 'create', { name: `P${conversationId}` }) as Project
+    await h.host.invokeAction(pluginId, 'attach', { conversationId, projectId: id })
+    return id
+  }
+  const first = await attach(1), second = await attach(2)
+  const scan = vi.spyOn(h.backend, 'visitConversations')
+  const revision = () => h.host.getPublicDoc(pluginId, PROJECT_QUERY_REVISION_DOC).value as ProjectQueryRevision
+  const signal = (conversationId: number) => h.dispatchEvent('plugin.session_doc.updated', {
+    doc: { pluginId: WORKFLOW_PLUGIN_ID, name: WORKFLOW_RUNS_DOC, conversationId, value: { runs: [] } },
+  })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    running.add(3)
+    await signal(3)
+    await signal(1)
+    await vi.advanceTimersByTimeAsync(200)
+    assert.deepEqual(revision().byProject, { [first]: 1 })
+    running.add(4)
+    await signal(4)
+    await signal(3)
+    await h.dispatchEvent('plugin.doc.updated', { doc: h.host.getPublicDoc(pluginId, PROJECT_QUERY_REVISION_DOC) })
+    await vi.advanceTimersByTimeAsync(400)
+    assert.equal(revision().revision, 1)
+    running.delete(3)
+    running.add(2)
+    await signal(3)
+    await signal(2)
+    await vi.advanceTimersByTimeAsync(200)
+    assert.deepEqual(revision().byProject, { [first]: 2, [second]: 2 })
+    assert.equal(scan.mock.calls.length, 0)
   } finally { vi.useRealTimers() }
 })
 

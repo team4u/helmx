@@ -9,6 +9,7 @@ import {
   type CollabGroupRuntime, type GroupMemberState, type MemberLiveSnapshot, type MemberRuntimeKey,
   type SwarmCoordinator,
 } from './contracts.js'
+import { isWorkerBusy } from './actions-group.js'
 import { findMemberBrief, synthesizeBoardView } from './board-router.js'
 import { assertPostParticipants, createBoardBatch, replayDeliveryEffects, type DeliveryEffects } from './board-write.js'
 import { hasUnresolvedTask, reconcileOrphanConversations, reconcileOrphanWorktreeHolds } from './recovery.js'
@@ -372,6 +373,7 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
       if (!group) throw groupNotFoundError(validId)
       const archive = groupCatalog().page(group, archivedBefore)
       const view = synthesizeBoardView({
+        isBusy: (member, status) => isWorkerBusy(getCoordinator(), member, status, group.id),
         group, posts: group.status === 'active' ? projectPosts(group, 'status') : [],
         archivedMembers: archive.members, nextArchivedBefore: archive.next,
         maxWorkersPerGroup: getCoordinator().getConfig().maxWorkersPerGroup, resolveMemberLive,

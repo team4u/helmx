@@ -3,6 +3,7 @@ import { HelmxError, isConversationArchived, type ConversationLive, type Convers
 import { WORKTREE_ATTACHMENT_CAPABILITY_ID } from '../contracts.js'
 import { createScopeWriter } from '../scope-writes.js'
 import { asDeletedConversationId, getConversationOrUndefined, reportPluginError } from '../shared-helpers.js'
+import { watchActivity } from './activity.js'
 import { COLLABORATION_SCOPE_CAPABILITY_ID, scopeProvider } from './contracts.js'
 import type { Work, WorkLedger } from './work-ledger.js'
 import type { DispatchLifecycle } from './dispatch-lifecycle.js'
@@ -148,6 +149,12 @@ export function registerDispatchService(ctx: HelmxPluginContext, ledger: WorkLed
       }
       work.waits.start()
       unsub.push(
+        watchActivity(ctx, {
+          scope: () => new Set([...ledger.open].map(t => t.targetConversationId)),
+          interested: id => ledger.byTarget.has(id),
+          key: (id, { workId }) => workId && ledger.records.get(workId)?.targetConversationId === id ? workId : undefined,
+          changed(workIds) { if (workIds.size) changed([...workIds]) },
+        }),
         host.onEvent('conversation.upsert', ({ conversation }) => onUpsert(conversation)),
         host.onEvent('conversation.live', ({ live }) => onLive(live)),
         host.onEvent('node.changed', ({ node }) => { if (node.online) return retry() }),
