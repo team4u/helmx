@@ -24,8 +24,8 @@ export function trackingSession() {
     },
     getSessionDocState: () => snapshot,
   } satisfies TestStoreOverrides['actionOverrides']
-  const update = async (value: string | null) => {
-    snapshot = { ...snapshot, hasValue: true, value }
+  const update = async (value: string | null, connected = true) => {
+    snapshot = { ...snapshot, hasValue: true, value, connected }
     await act(async () => { for (const listener of listeners.keys()) listener() })
   }
   return { actions, listeners, update }

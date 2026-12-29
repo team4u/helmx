@@ -97,11 +97,29 @@ describe('steps-client-interactions', () => {
       { title: '读取实现', status: 'done' }, { title: '修改卡片', status: 'in_progress' },
       { title: '验证界面', status: 'in_progress' }, { title: '旧检查', status: 'skipped' },
     ]
-    harness.setDocValue(10, makeStepsView(steps))
-    await withStepsHost(makeSpyCtx({ locale: 'zh-CN' }), e(StepsOverviewProgress, { conversation: makeConv(10) }), async ({ host }) => {
+    const initial = makeStepsView(steps)
+    harness.setDocValue(10, initial)
+    const card = (id: number) => e(StepsOverviewProgress, { conversation: makeConv(id) })
+    await withStepsHost(makeSpyCtx({ locale: 'zh-CN' }), card(10), async ({ host, rerender }) => {
       assert.equal(host.querySelector('.steps-overview-current')?.textContent, '修改卡片')
       assert.equal(host.querySelector('.steps-overview-count')?.textContent, '已完成 1/4 步 · 1 跳过')
       assert.equal(host.querySelector('.steps-overview-parallel')?.textContent, '另 1 步并行')
+      const progress = mustQuery(host, '.steps-overview-progress')
+      for (const error of [undefined, 'Subscription interrupted']) {
+        await act(async () => harness.setSessionState(`${STEPS_PLUGIN_ID}/${STEPS_SESSION_DOC}/10`, {
+          value: initial, hasValue: true, deleted: false, connected: false, error,
+        }))
+        assert.ok(host.contains(progress))
+        assert.match(progress.textContent!, /修改卡片/)
+      }
+      await act(async () => harness.setDocValue(10, initial))
+      assert.ok(host.contains(progress))
+      await rerender(card(11))
+      assert.equal(host.textContent, '')
+      await rerender(card(10))
+      assert.match(host.textContent!, /修改卡片/)
+      await act(async () => harness.setDocError(10, 'Access denied'))
+      assert.equal(host.textContent, '')
       await act(async () => harness.setDocValue(10, makeStepsView(steps, 2, { settledOutcome: 'aborted' })))
       assert.equal(host.textContent, '')
       await act(async () => harness.setDocValue(10, makeStepsView(steps, 3, { dismissed: true })))

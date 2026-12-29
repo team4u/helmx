@@ -8,7 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObjec
 import { resolveLocalizedText, useIsomorphicLayoutEffect, usePersistedState, type HelmxLocale, type LocalizedText } from '@helmx/ui'
 import {
   isPosInt, useConversationSummaries, useHostNodes, useHostProfiles, usePluginAction, usePluginContext, usePluginDoc,
-  schemaFormErrorsFrom, schemaValuePath, usePluginLocale, usePluginSessionDocState, type RunPluginActionOptions,
+  schemaFormErrorsFrom, schemaValuePath, usePluginLocale, usePluginSessionDoc, type RunPluginActionOptions,
 } from '@helmx/plugin-client'
 import type { WorkflowNodeState, WorkflowNotifyPolicy, WorkflowRunSummary, WorkflowRunsSignalDocState } from '../../contracts-types.js'
 import { buildWorkflowDateRules, collectWorkflowDateFields, dateRuleDraftPointers, type WorkflowDateRuleDraft } from './date-rule-model.js'
@@ -210,8 +210,8 @@ export function useResumeFailedRuns() {
 }
 
 export function useWorkflowRunsDoc(conversationId: number | undefined) {
-  const state = usePluginSessionDocState<{ runs?: WorkflowRunSummary[] }>('runs', conversationId !== undefined ? { conversationId } : undefined)
-  return { runs: Array.isArray(state.data?.runs) ? state.data.runs : EMPTY_RUNS, status: state.status, retry: state.retry }
+  const doc = usePluginSessionDoc<{ runs?: WorkflowRunSummary[] }>('runs', conversationId)
+  return Array.isArray(doc?.runs) ? doc.runs : EMPTY_RUNS
 }
 export const useWorkflowRunsSignal = (): WorkflowRunsSignalDocState | undefined => usePluginDoc<WorkflowRunsSignalDocState>('runs-signal')
 

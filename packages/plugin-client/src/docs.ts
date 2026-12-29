@@ -9,11 +9,12 @@ import {
   usePluginClientHost, type PluginClientAuthPort, type PluginClientDocsPort,
   type PluginSessionDocKey, type PluginSessionDocState,
 } from './host-port.js'
-import { useHostSubscription, useKeyedHostSubscription } from './internal/hooks.js'
+import { UNDEFINED_SNAPSHOT, useHostSubscription, useKeyedHostSubscription } from './internal/hooks.js'
 import { useRequiredPluginContextBase } from './plugin-context.js'
 
 export type { PluginDocLoadStatus, PluginDocState }
-export type PluginSessionDocOptions = number | { conversationId?: number; pluginId?: string }
+type SessionDocTarget = { conversationId?: number; pluginId?: string }
+export type PluginSessionDocOptions = number | SessionDocTarget
 
 // A loaded document can explicitly contain undefined. Its presence and value share one notification.
 const MISSING_DOC = Symbol('missing document')
@@ -65,15 +66,9 @@ export const usePluginDoc = <T = unknown>(docName: string, pluginId?: string): T
 const EMPTY_SESSION_DOC: PluginSessionDocState = { hasValue: false, deleted: false, connected: false }
 const EMPTY_SESSION_DOC_SNAPSHOT = (): PluginSessionDocState => EMPTY_SESSION_DOC
 
-export function usePluginSessionDocDiagnostics(
-  docName: string,
-  options?: { conversationId?: number; pluginId?: string },
-): PluginSessionDocState {
+function useRetainedSessionDocKey(port: PluginClientDocsPort, docName: string, { pluginId, conversationId }: SessionDocTarget = {}) {
   const boundary = useKeepAliveBoundary()
-  const port: PluginClientDocsPort = usePluginClientHost()
   const { retainSessionDoc } = port
-  const pluginId = options?.pluginId
-  const conversationId = options?.conversationId
   const key = useMemo<PluginSessionDocKey | undefined>(
     () => (pluginId !== undefined && conversationId !== undefined && docName !== '' ? { pluginId, docName, conversationId } : undefined),
     [pluginId, docName, conversationId],
@@ -93,28 +88,41 @@ export function usePluginSessionDocDiagnostics(
     }
   }, [boundary, retainSessionDoc, key, release])
 
+  return key
+}
+
+export function usePluginSessionDocDiagnostics(docName: string, options?: SessionDocTarget): PluginSessionDocState {
+  const port: PluginClientDocsPort = usePluginClientHost()
+  const key = useRetainedSessionDocKey(port, docName, options)
   return useKeyedHostSubscription(
     port, key, port.subscribeSessionDoc, port.getSessionDocState, EMPTY_SESSION_DOC, EMPTY_SESSION_DOC_SNAPSHOT,
   )
 }
 
-export function usePluginSessionDocValue<T = unknown>(
-  docName: string,
-  options?: { conversationId?: number; pluginId?: string },
-): T | undefined {
-  const state = usePluginSessionDocDiagnostics(docName, options)
-  return state.hasValue ? (state.value as T | undefined) : undefined
+// Select inside getSnapshot so reconnects with unchanged data do not invalidate read-only views.
+function readSessionDocValue(this: PluginClientDocsPort, key: PluginSessionDocKey) {
+  const state = this.getSessionDocState(key)
+  return state.hasValue ? state.value : undefined
+}
+
+export function usePluginSessionDocValue<T = unknown>(docName: string, options?: SessionDocTarget): T | undefined {
+  const port: PluginClientDocsPort = usePluginClientHost()
+  const key = useRetainedSessionDocKey(port, docName, options)
+  return useKeyedHostSubscription(port, key, port.subscribeSessionDoc, readSessionDocValue, undefined, UNDEFINED_SNAPSHOT) as T | undefined
+}
+
+function useSessionDocTarget(input?: PluginSessionDocOptions) {
+  const ctx = useRequiredPluginContextBase()
+  const options = typeof input === 'number' ? { conversationId: input } : input
+  return { pluginId: options?.pluginId ?? ctx.pluginId, conversationId: options?.conversationId ?? ctx.conversationId }
 }
 
 export function usePluginSessionDocState<T = unknown>(
   docName: string,
   conversationIdOrOptions?: PluginSessionDocOptions,
 ): PluginDocState<T> {
-  const ctx = useRequiredPluginContextBase()
+  const { pluginId, conversationId } = useSessionDocTarget(conversationIdOrOptions)
   const port: PluginClientDocsPort = usePluginClientHost()
-  const options = typeof conversationIdOrOptions === 'number' ? { conversationId: conversationIdOrOptions } : conversationIdOrOptions
-  const pluginId = options?.pluginId ?? ctx.pluginId
-  const conversationId = options?.conversationId ?? ctx.conversationId
   const hasTarget = conversationId !== undefined && docName !== ''
   const raw = usePluginSessionDocDiagnostics(docName, { pluginId, conversationId })
   const retry = useCallback((): void => {
@@ -124,7 +132,6 @@ export function usePluginSessionDocState<T = unknown>(
   return useDocState<T>(!hasTarget || (raw.hasValue && raw.connected), raw.hasValue ? raw.value : undefined, raw.error, retry)
 }
 
-export const usePluginSessionDoc = <T = unknown>(
-  docName: string,
-  options?: { conversationId?: number; pluginId?: string },
-): T | undefined => usePluginSessionDocState<T>(docName, options).data
+export function usePluginSessionDoc<T = unknown>(docName: string, options?: PluginSessionDocOptions): T | undefined {
+  return usePluginSessionDocValue<T>(docName, useSessionDocTarget(options))
+}

@@ -92,7 +92,7 @@ function ActiveTrayInner({ conversationId, summary }: { conversationId: number; 
 export function WorkflowActiveTray(props: Partial<ComposerScopeProps>): ReactNode {
   const ctx = usePluginContext(), locale = usePluginLocale()
   const conversationId = props.conversation?.id ?? ctx.conversationId
-  const { runs } = useWorkflowRunsDoc(conversationId)
+  const runs = useWorkflowRunsDoc(conversationId)
   const { input, byId } = useWorkflowExecutionConversations(conversationId, runs)
   const summary = useMemo(() => {
     if (!input) return undefined

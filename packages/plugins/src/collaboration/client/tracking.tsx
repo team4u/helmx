@@ -13,23 +13,26 @@ export function TrackingHeader({ conversation, menuOpen, registerMenuItems, reta
   const discussLabel = t('Discuss separately', '单独讨论')
   const { run, pending } = usePluginAction({ notifyError: true })
   const { data, status, retry } = usePluginSessionDocState<Tracking | null>(menuOpen ? 'tracking' : '', conversationId)
+  const initialLoading = status === 'loading' && data === undefined
   const label = status === 'error' ? t('Retry loading follow-up', '重试加载跟进状态')
-    : status === 'loading' ? t('Loading follow-up…', '正在加载跟进状态…')
+    : initialLoading ? t('Loading follow-up…', '正在加载跟进状态…')
     : data === 'open' ? t('Mark resolved', '标记已解决') : data === 'resolved' ? t('Reopen', '重新打开') : t('Follow up', '加入跟进')
   const clear = t('Stop following', '取消跟进')
   const active = menuOpen || pending || discuss
   useLayoutEffect(() => active ? retainMenu?.() : undefined, [active, retainMenu])
   useLayoutEffect(() => {
     if (!menuOpen) return
-    const track = (tracking: Tracking | null) => void run('track', { conversationId, tracking })
+    const track = (tracking: Tracking | null) => {
+      if (status === 'ready' && !pending) void run('track', { conversationId, tracking })
+    }
     const items: ConversationMenuItem[] = [{
-      id: 'track', label, icon: status === 'error' ? 'rotate-ccw' : status === 'loading' ? 'loader' : 'check-square',
-      disabled: pending || status === 'loading', onSelect: status === 'ready' ? () => track(data === 'open' ? 'resolved' : 'open') : retry,
+      id: 'track', label, icon: status === 'error' ? 'rotate-ccw' : initialLoading ? 'loader' : 'check-square',
+      disabled: pending || status === 'loading', onSelect: status === 'error' ? retry : () => track(data === 'open' ? 'resolved' : 'open'),
     }]
-    if (status === 'ready' && data) items.push({ id: 'untrack', label: clear, icon: 'x', disabled: pending, onSelect: () => track(null) })
+    if (data) items.push({ id: 'untrack', label: clear, icon: 'x', disabled: pending || status !== 'ready', onSelect: () => track(null) })
     items.push({ id: 'discuss', label: discussLabel, icon: 'git-branch', onSelect: () => setDiscuss(true) })
     return registerMenuItems(items)
-  }, [menuOpen, registerMenuItems, conversationId, run, pending, status, retry, data, label, clear, discussLabel])
+  }, [menuOpen, registerMenuItems, conversationId, run, pending, status, retry, data, initialLoading, label, clear, discussLabel])
   return discuss ? <DiscussionDialog key={conversationId} conversationId={conversationId}
     close={navigate => { setDiscuss(false); if (navigate) onNavigate?.() }} /> : null
 }
