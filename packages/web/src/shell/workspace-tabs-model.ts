@@ -12,6 +12,8 @@ import {
 } from '@helmx/protocol/browser'
 import {
   activateTab,
+  openTab,
+  pruneTabs,
   pinTab,
   reorderTab,
   STATUS_LIGHT_PRIORITY,
@@ -22,7 +24,7 @@ import {
   type TabStripState,
 } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
-import { openWorkspaceItem, retainWorkspaceItems } from '../lib/workspace-strip.js'
+import { remapWorkspaceItems } from '../lib/workspace-strip.js'
 import { sameRecord } from '../lib/structural-equal.js'
 import { isPluginSummaryActive, type PluginActivityLike } from '../lib/live-state.js'
 import {
@@ -40,9 +42,8 @@ import {
 import { conversationIndex } from '../lib/conversation-index.js'
 import { findScopedOverviewGroup } from '../overview/conversation-groups.js'
 import { draftGroup } from '../lib/conversation-directory.js'
-import { draftSlot, isDraftId, overviewTabKey, parseAgentSlot } from '../lib/target-path-model.js'
+import { isDraftId, overviewTabKey, parseAgentSlot, screenBaseKey, targetToWorkspaceTabKey } from '../lib/target-path-model.js'
 import { normalizeTabMru } from '../lib/tab-mru.js'
-import { screenDocumentQuery } from '../lib/screen-document-key.js'
 import {
   CENTER_META, CENTER_TARGETS,
   isPrototypeParamKey,
@@ -73,6 +74,7 @@ import {
   type ResolvedScreenDocStatus,
 } from './screen-status-model.js'
 
+export { screenBaseKey, targetToWorkspaceTabKey }
 export const MAX_PERSISTED_WORKSPACE_TABS = 64
 export const MAX_RECENTLY_CLOSED_WORKSPACE_TABS = 10
 
@@ -249,8 +251,6 @@ export function resolvePrimaryNewTopicProfileId(input: ResolvePrimaryNewTopicPro
   return preferredId && selectable.some((p) => p.id === preferredId) ? preferredId : selectable[0]!.id
 }
 
-export const screenBaseKey = (pluginId: string, screenId: string): `screen:${string}` => `screen:${pluginId}/${screenId}`
-
 export function parseScreenTabKey(key: string): ParsedScreenTabKey | null {
   if (!key.startsWith('screen:')) return null
   const rest = key.slice(7)
@@ -320,29 +320,6 @@ export function isAutoReplaceableNavTarget(
   sidebarViews?: SidebarViewsPreference,
 ): boolean {
   return previewFamily(targetToWorkspaceTabKey(target, screens), screens, sidebarItems, sidebarViews) !== 'work'
-}
-
-/** Screens without a document key can still display distinct routes side by side. */
-export function screenEditorKey(target: Extract<ResolvedTarget, { kind: 'screen' }>, tabKey: string): string {
-  if (tabKey.includes('?') || !target.params) return tabKey
-  const query = new URLSearchParams(target.params)
-  query.sort()
-  return query.size ? `${tabKey}?${query}` : tabKey
-}
-
-export function targetToWorkspaceTabKey(target: ResolvedTarget, screens?: ScreenEntries): string {
-  switch (target.kind) {
-    case 'conversation': return `c/${target.conversationId}`
-    case 'agent': return `agent:${draftSlot(target)}`
-    case 'assistant': return 'assistant'
-    case 'overview': return overviewTabKey(target)
-    case 'screen': {
-      const base = screenBaseKey(target.pluginId, target.screenId)
-      const query = screenDocumentQuery(target, findScreenEntry(screens, target.pluginId, target.screenId)?.spec.workspaceTabs)
-      return query === undefined ? base : `${base}?${query}`
-    }
-    default: return `settings:${target.kind}`
-  }
 }
 
 export const isTopicTabKey = (key: string): boolean => key.startsWith('agent:draft:') && isDraftId(key.slice(12))
@@ -672,9 +649,7 @@ export function isPluginRightStageFramePruned(frame: RightStageFrame, catalog: W
     const pluginTab = parsePluginWorkbenchTab(frame.tab)
     return pluginTab !== null && isPluginContributionPruned(pluginTab.pluginId, pluginTab.panelId, catalog.groupedUi.workbenchPanels ?? [], catalog)
   }
-  if (frame.kind === 'screen') return isWorkspaceTabKeyPruned(`screen:${frame.pluginId}/${frame.screenId}`, catalog)
-  if (frame.kind === 'agent') return isWorkspaceTabKeyPruned(targetToWorkspaceTabKey(frame), catalog)
-  return false
+  return (frame.kind === 'screen' || frame.kind === 'agent') && isWorkspaceTargetPruned(frame, catalog)
 }
 
 export function isWorkspaceTabKeySoftPruned(
@@ -711,8 +686,9 @@ export function isRightStageFrameSoftPruned(
   options?: { isClosedEntry?: boolean },
 ): boolean {
   if (!softPrune) return false
-  if (frame.kind === 'screen') return isWorkspaceTabKeySoftPruned(targetToWorkspaceTabKey(frame, catalog.groupedUi.screens), catalog, softPrune, options)
-  return frame.kind === 'agent' ? isWorkspaceTabKeySoftPruned(targetToWorkspaceTabKey(frame), catalog, softPrune, { ...options, target: frame }) : false
+  if (frame.kind !== 'screen' && frame.kind !== 'agent') return false
+  return isWorkspaceTabKeySoftPruned(targetToWorkspaceTabKey(frame, catalog.groupedUi.screens), catalog, softPrune,
+    { ...options, target: frame, isTabDirty: softPrune.dirtyKeys?.has(rightStageFrameKey(frame)) })
 }
 
 export function isRightStageFramePruned(frame: RightStageFrame, catalog: WorkspaceTabsCatalog): boolean {
@@ -760,17 +736,13 @@ function limitClosedTabs(entries: readonly ClosedWorkspaceTabEntry[], open: Read
   return entries.filter(entry => !open.has(entry.key) && isPersistableWorkspaceTabKey(entry.key)).slice(0, MAX_RECENTLY_CLOSED_WORKSPACE_TABS)
 }
 
-export function rememberClosedTopics(state: WorkspaceTabsControllerState, frames: readonly RightStageFrame[], catalog: WorkspaceTabsCatalog) {
-  const open = new Set(Object.keys(state.targetByKey))
-  const entries: ClosedWorkspaceTabEntry[] = []
-  for (const target of frames) {
-    if (target.kind !== 'agent' || !target.draftId) continue
-    const key = targetToWorkspaceTabKey(target)
-    if (!open.has(key)) entries.push({ key, target, label: catalog.t('conv.pane.newTopic') })
-  }
-  if (!entries.length) return state
-  const closed = new Set(entries.map(entry => entry.key))
-  return { ...state, recentlyClosed: limitClosedTabs([...entries, ...state.recentlyClosed.filter(item => !closed.has(item.key))], open) }
+export function rememberClosedTabs(state: WorkspaceTabsControllerState, removed: ClosedWorkspaceTabEntry[], activeKey: string) {
+  if (!removed.length) return state.recentlyClosed
+  const ordered = removed.reverse()
+  const active = ordered.findIndex(entry => entry.key === activeKey)
+  if (active > 0) ordered.unshift(ordered.splice(active, 1)[0]!)
+  const keys = new Set(ordered.map(entry => entry.key))
+  return [...ordered, ...state.recentlyClosed.filter(entry => !keys.has(entry.key))].slice(0, MAX_RECENTLY_CLOSED_WORKSPACE_TABS)
 }
 
 function collectClosedTabs(
@@ -786,13 +758,7 @@ function collectClosedTabs(
     const right = rightByKey?.get(tab.key)
     removed.push({ key: tab.key, target, label: tab.label, ...(right && right.stage.tabs.length > 0 ? { right } : {}) })
   }
-  if (removed.length === 0) return state.recentlyClosed
-  // settleTabs already excludes open entries and applies the history limit.
-  const ordered = removed.reverse()
-  const activeIdx = ordered.findIndex(entry => entry.key === state.strip.activeKey)
-  if (activeIdx > 0) ordered.unshift(ordered.splice(activeIdx, 1)[0]!)
-  const keys = new Set(ordered.map(entry => entry.key))
-  return [...ordered, ...state.recentlyClosed.filter(entry => !keys.has(entry.key))]
+  return rememberClosedTabs(state, removed, state.strip.activeKey)
 }
 
 type TabMetadata = ReadonlyMap<string, ScreenTabMetaUpdate>
@@ -875,31 +841,22 @@ export function reconcileWorkspaceTabKeys(
   replacement?: Extract<ResolvedTarget, { kind: 'conversation' | 'agent' }>,
   source = 'assistant',
 ): { state: WorkspaceTabsControllerState; rekeyed: Map<string, string> } {
-  const rekeyed = new Map<string, string>()
-  if ((!screens.length && !replacement) || !state.strip.tabs.length) return { state, rekeyed }
-  const byKey = new Map<string, TabStripItem>()
-  for (const tab of state.strip.tabs) {
+  const { strip, pinned, rekeyed, remap } = remapWorkspaceItems(state.strip, tab => tab.key, tab => {
     const target = tab.key === source ? replacement : screens.length && tab.key.startsWith('screen:') ? state.targetByKey[tab.key] : undefined
-    const mapped = target ? targetToWorkspaceTabKey(target, screens) : tab.key
-    if (mapped !== tab.key) rekeyed.set(tab.key, mapped)
-    const existing = byKey.get(mapped)
-    if (!existing) byKey.set(mapped, mapped === tab.key ? tab : { ...tab, key: mapped })
-    else if (existing.preview && !tab.preview) byKey.set(mapped, { ...existing, preview: false })
-  }
-  if (rekeyed.size === 0) return { state, rekeyed }
-  const remap = (k: string): string => rekeyed.get(k) ?? k
-  const keys = new Set(byKey.keys())
-  const nextTabs = [...byKey.values()]
-  const mru = normalizeTabMru(state.strip.mru.map(remap), keys)
-  const remappedActive = remap(state.strip.activeKey)
+    const key = target ? targetToWorkspaceTabKey(target, screens) : tab.key
+    return key === tab.key ? tab : { ...tab, key }
+  }, tab => !!tab.preview)
+  if (!strip) return { state, rekeyed }
+  strip.tabs = strip.tabs.map(tab => tab.preview && pinned.has(tab.key) ? { ...tab, preview: false } : tab)
   const targetByKey = remapRecordKeys(state.targetByKey, rekeyed)
   const destination = rekeyed.get(source)
   if (destination && replacement) targetByKey[destination] = replacement
-  const activeKey = keys.has(remappedActive) ? remappedActive : (mru[0] ?? nextTabs[0]?.key ?? '')
+  const active = state.targetByKey[state.strip.activeKey]
+  if (active && state.strip.activeKey !== source) targetByKey[strip.activeKey] = active
   return {
     state: {
       ...state,
-      strip: { tabs: nextTabs, activeKey, mru },
+      strip,
       targetByKey,
       persistedLabels: remapRecordKeys(state.persistedLabels, rekeyed),
       suppressedAutoPinKeys: Array.from(new Set(state.suppressedAutoPinKeys.map(remap))),
@@ -966,7 +923,7 @@ export function syncWorkspacePrimaryTarget(
   const source = replacement()
   const inheritPin = explicit && source && strip.tabs.length > 1 && !source.fixed && !source.preview
   const openMode = inheritPin ? 'pinned' : mode
-  const nextStrip = openWorkspaceItem(strip, item, openMode, source, !explicit)
+  const nextStrip = openTab(strip, item, { mode: openMode, replaceKey: source?.key ?? (explicit ? undefined : null) })
   return settleTabs(state, nextStrip, catalog, options?.dynamicMetaByKey, {
     opened: target,
     replaced: explicit && source && !existing ? { fromKey: source.key, toKey: key, seq: (state.lastReplacedTab?.seq ?? 0) + 1 } : undefined,
@@ -992,7 +949,7 @@ export function reconcileWorkspaceTabsCatalog(
   }
   const recentlyClosed = pruneClosedTabEntries(state.recentlyClosed, catalog, validKeys, softPrune)
   const soleFixedPruned = state.strip.tabs.length === 1 && state.strip.tabs[0]!.fixed === true && !validKeys.has(state.strip.tabs[0]!.key)
-  const strip = soleFixedPruned ? EMPTY_STRIP : retainWorkspaceItems(state.strip, validKeys)
+  const strip = soleFixedPruned ? EMPTY_STRIP : pruneTabs(state.strip, validKeys, { keepDirty: false })
   return settleTabs(state, strip.tabs.length ? strip : EMPTY_STRIP, catalog, dynamicMetaByKey, { reconcile: true, closed: recentlyClosed })
 }
 
@@ -1039,7 +996,7 @@ function removeWorkspaceTabs(
 ): WorkspaceTabsControllerState {
   if (keysToRemove.size === 0 || state.strip.tabs.length === 0) return state
   const keepKeys = new Set(state.strip.tabs.filter((t) => t.fixed === true || !keysToRemove.has(t.key)).map((t) => t.key))
-  const nextStrip = retainWorkspaceItems(state.strip, keepKeys, options.fallbackActiveKey)
+  const nextStrip = pruneTabs(state.strip, keepKeys, { keepDirty: false, fallbackActiveKey: options.fallbackActiveKey })
   if (nextStrip === state.strip) return state
   const recentlyClosed = options.recordClosed ? collectClosedTabs(state, keepKeys, options.rightByKey) : state.recentlyClosed
   return settleTabs(state, nextStrip.tabs.length ? nextStrip : EMPTY_STRIP, catalog, options.dynamicMetaByKey, { closed: recentlyClosed })

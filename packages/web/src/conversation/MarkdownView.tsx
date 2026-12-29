@@ -540,7 +540,7 @@ function WorkspaceMarkdownLink({ fileRef, children }: { fileRef: ResolvedWorkspa
     }
     setPending(true)
     try {
-      await openWorkspaceFileVerified({ ...fileRef, ...previewIntent(event, mode) }, { openFilePreview, pushNotice, t, isCurrent }, controller.signal)
+      await openWorkspaceFileVerified({ ...fileRef, ...previewIntent(event, mode) }, { openFilePreview, pushNotice, t, isCurrent, getConversationSummary: store?.getConversationSummary }, controller.signal)
     } finally {
       if (request.current === controller) {
         request.current = null

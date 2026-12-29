@@ -16,9 +16,14 @@ export interface TabStripItem {
 }
 
 export interface TabStripState { tabs: ReadonlyArray<TabStripItem>; activeKey: string; mru: ReadonlyArray<string> }
-export interface OpenTabOptions { mode?: 'preview' | 'pinned'; insertAfterActive?: boolean }
+export interface OpenTabOptions {
+  mode?: 'preview' | 'pinned'
+  insertAfterActive?: boolean
+  /** Replace this slot (rename), append a separate preview (null), or use the first preview (undefined). */
+  replaceKey?: string | null
+}
 export interface CloseTabsOptions { skipDirty?: boolean }
-export interface PruneTabsOptions { keepDirty?: boolean }
+export interface PruneTabsOptions { keepDirty?: boolean; fallbackActiveKey?: string }
 export type TabStripItemMetaPatch = Partial<Pick<TabStripItem, 'label' | 'icon' | 'dirty' | 'statusTone' | 'statusLabel' | 'subtitle' | 'title'>>
 export interface KeepAliveOptions { protectedKeys?: ReadonlySet<string>; cleanMruLimit: number }
 
@@ -83,15 +88,18 @@ export function openTab(state: TabStripState, item: TabStripItem, options?: Open
   const mode = item.fixed ? 'pinned' : (options?.mode ?? (item.preview ? 'preview' : 'pinned'))
   const tabs = state.tabs.slice()
   const existing = tabs.findIndex(tab => tab.key === item.key)
+  const replace = options?.replaceKey
+  const source = replace == null ? -1 : tabs.findIndex(tab => tab.key === replace)
   if (existing >= 0) {
     tabs[existing] = mergeTab(tabs[existing]!, item, mode)
+    if (source >= 0 && source !== existing && !tabs[source]!.fixed) tabs.splice(source, 1)
   } else if (item.fixed) {
     tabs.splice(firstNonFixedIndex(tabs), 0, { ...item, fixed: true, preview: false })
   } else {
     const preview = mode === 'preview' && !item.dirty
-    const slot = preview ? tabs.findIndex(tab => !tab.fixed && tab.preview === true) : -1
+    const slot = preview && replace === undefined ? tabs.findIndex(tab => !tab.fixed && tab.preview === true) : source
     const next = { ...item, preview }
-    if (slot >= 0 && !tabs[slot]!.dirty) tabs[slot] = next
+    if (slot >= 0 && (source >= 0 || !tabs[slot]!.dirty)) tabs[slot] = next
     else {
       if (slot >= 0) tabs[slot] = { ...tabs[slot]!, preview: false }
       const active = options?.insertAfterActive === false ? -1 : tabs.findIndex(tab => tab.key === state.activeKey)
@@ -153,7 +161,9 @@ export function closeAllClosableTabs(state: TabStripState, options?: CloseTabsOp
 }
 
 export function pruneTabs(state: TabStripState, validKeys: ReadonlySet<string>, options?: PruneTabsOptions): TabStripState {
-  return filterAndSettle(state, (t) => validKeys.has(t.key) || keepProtected(t, options?.keepDirty ?? true))
+  const fallback = options?.fallbackActiveKey
+  return filterAndSettle(state, (t) => validKeys.has(t.key) || keepProtected(t, options?.keepDirty ?? true),
+    fallback && validKeys.has(fallback) && state.tabs.some(tab => tab.key === fallback) ? fallback : undefined)
 }
 
 export function updateTabMeta(state: TabStripState, key: string, patch: TabStripItemMetaPatch): TabStripState {

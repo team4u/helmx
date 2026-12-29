@@ -9,10 +9,12 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs, promisify } from 'node:util'
 import { startHub } from '@helmx/hub-http'
 import { makeFauxProvider } from '@helmx/kernel/testing'
-import { createNotesPlugin } from '@helmx/plugins'
+import { createNotesPlugin, createTerminalPlugin } from '@helmx/plugins'
 import { assembleHub } from '../../../hub/dist/app.js'
 
-const { values: { multi, only } } = parseArgs({ options: { multi: { type: 'boolean', default: false }, only: { type: 'string' } } })
+const { values: { multi, only, terminal } } = parseArgs({ options: {
+  multi: { type: 'boolean', default: false }, only: { type: 'string' }, terminal: { type: 'boolean' },
+} })
 const layouts = ['desktop', 'mobile', 'workbench']
 assert.ok(only === undefined || layouts.includes(only), '--only desktop|mobile|workbench')
 const run = promisify(execFile)
@@ -77,7 +79,7 @@ async function scenario(layout) {
     await mkdir(cwd)
     app = await assembleHub({ dataDir: root, cwd, externalSkillRoots: [], autoUpgradeNodes: false,
       providers: [faux.provider], model: 'faux/faux-1',
-    }, [createNotesPlugin])
+    }, terminal && workbench ? [createNotesPlugin, createTerminalPlugin] : [createNotesPlugin])
     const { conversations, profiles } = app.kernel
     await profiles.save({ id: 'writer', name: 'Writer', skills: [] })
     const initial = conversations.listConversations()
@@ -159,9 +161,21 @@ async function scenario(layout) {
       await click(label, mobile ? `.helmx-tab-switcher-row${selector} .helmx-tab-switcher-item` : `.workspace-tab-bar [role="tab"]${selector}`)
     }
     const move = async (right, text) => {
+      await evaluate(`(() => {
+        const input = [...document.querySelectorAll('${editor(!right)}')].find(e => e.checkVisibility());
+        input.setSelectionRange(1, 3, 'backward');
+        window.movingInput = input;
+        return true;
+      })()`)
       await click('标签操作', `${bar(!right)} .helmx-tab-strip-menu-btn`)
       await choose(right ? '移至工作台' : '移至主标签页')
       await expectText(text, right)
+      const retained = await evaluate(`(() => {
+        const input = [...document.querySelectorAll('${editor(right)}')].find(e => e.checkVisibility());
+        return [input === window.movingInput, input.selectionStart, input.selectionEnd, input.selectionDirection];
+      })()`)
+      assert.deepEqual(retained, [true, 1, 3, 'backward'])
+      trace.retainedMoves = (trace.retainedMoves ?? 0) + 1
     }
     const type = async text => {
       const visible = await evaluate(`Array.from(document.querySelectorAll('${editor(workbench)}'), e => e.checkVisibility())`)
@@ -214,6 +228,22 @@ async function scenario(layout) {
       const right = await phase('toRight', () => move(true, a))
       assert.equal(target(right.hash).href, first.href)
       await screenshot('moved')
+      await phase('lock', async () => {
+        await click('标签操作', `${bar(true)} .helmx-tab-strip-menu-btn`)
+        await choose('锁定工作台（切换主标签时保持显示）')
+        await browser('wait', '.right-stage-lock-btn')
+      })
+      await phase('resize', async () => {
+        for (const width of [390, 1480]) {
+          actions.push(`视口 ${width}`)
+          await browser('set', 'viewport', String(width), '920')
+          await wait(`window.movingInput?.checkVisibility() && !!window.movingInput.closest('.right-stage-overlay-dialog') === ${width < 1024}`)
+        }
+      })
+      await phase('unlock', async () => {
+        await click('解锁工作台', '.right-stage-lock-btn')
+        await wait(`!document.querySelector('.right-stage-lock-btn') && window.movingInput?.checkVisibility()`)
+      })
     }
     const twoDrafts = multi && !workbench
     if (twoDrafts) {
@@ -271,6 +301,34 @@ async function scenario(layout) {
     assert.equal(sent.api.filter(r => r.method === 'POST' && r.path === '/api/conversations').length, 1)
     assert.equal(sent.api.filter(r => r.method === 'POST' && r.path === `/api/conversations/${created.id}/input`).length, 1)
     await screenshot('sent')
+    if (workbench && terminal) {
+      const { item: { id } } = await app.kernel.plugins.invokeAction('builtin:terminal', 'create', {
+        nodeId: 'local', cwd, presetId: 'shell', command: '/bin/sh', title: 'Workspace test',
+      })
+      try {
+        let connections = 0
+        hub.server.on('upgrade', () => { connections++ })
+        await evaluate(`location.hash = '#/views/builtin%3Aterminal/workspace?sp.id=${encodeURIComponent(id)}'`)
+        const viewport = `[data-terminal-id="${id}"][data-input-locked="false"] .xterm`
+        await wait(`document.querySelector('${viewport}')?.checkVisibility()`)
+        await settle()
+        assert.ok(connections > 0)
+        const initialConnections = connections
+        await evaluate(`!!(window.terminalCanvas = document.querySelector('${viewport}'))`)
+        for (const split of [true, false]) {
+          await phase(split ? 'terminalToRight' : 'terminalToMain', async () => {
+            await click('标签操作', `${bar(!split)} .helmx-tab-strip-menu-btn`)
+            await choose(split ? '移至工作台' : '移至主标签页')
+            await wait(`document.querySelector('${panel(split)} ${viewport}')?.checkVisibility()`)
+          })
+          assert.ok(await evaluate(`document.querySelector('${viewport}') === window.terminalCanvas`))
+          assert.equal(connections, initialConnections)
+        }
+        trace.terminal = { initialConnections, connections, retained: true }
+      } finally {
+        await app.kernel.plugins.invokeAction('builtin:terminal', 'close', { id })
+      }
+    }
     if (twoDrafts) {
       const survivor = await phase('survivor', async () => {
         if (mobile) await click('标签页', '[data-testid="mobile-nav-tabs"]')

@@ -310,6 +310,17 @@ test('workspaceTabs doc frames derive right-stage keys from keyParams and stay i
   assert.equal(rightStageFrameKey(noteA), 'views:builtin:notes/library?path=inbox%2Fa.md')
   const inVault = (vault: string) => annotateRightStageFrame({ ...noteA, params: { path: 'inbox/a.md', vault } }, screens)
   assert.equal(rightStageFrameKey(inVault('default')), rightStageFrameKey(noteA))
+  const cold = hydrateTabRightStage({
+    tabs: ['views/builtin%3Anotes/library?ssp.path=inbox%2Fa.md', 'views/builtin%3Anotes/library?ssp.path=inbox%2Fa.md&ssp.vault=default&ssp.line=27'],
+    activeKey: 'views:builtin:notes/library?line=27&path=inbox%2Fa.md&vault=default',
+    previewKey: 'views:builtin:notes/library?line=27&path=inbox%2Fa.md&vault=default',
+  })!.stage
+  assert.equal(cold.tabs.length, 2)
+  const merged = rekeyRightStageDocFrames(cold, screens).stage
+  assert.deepEqual(merged.mru, [rightStageFrameKey(noteA)])
+  assert.equal(merged.previewKey, undefined)
+  const selected = activeRightStageFrame(merged)
+  assert.ok(selected?.kind === 'screen' && selected.params?.line === '27')
   assert.notEqual(rightStageFrameKey(inVault('work')), rightStageFrameKey(noteA))
   assert.equal(rightStageFrameKey(noteB), 'views:builtin:notes/library?path=inbox%2Fb.md')
   assert.equal(rightStageFrameKey(plain), 'views:builtin:changes/inspector')

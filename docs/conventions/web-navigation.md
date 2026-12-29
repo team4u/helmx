@@ -130,6 +130,10 @@ flowchart LR
 
 ### 5.1 主标签、多文档、阅读位置与活动
 
+[目标模型](../../packages/web/src/lib/target-path-model.ts)区分内容、标签和位置。`workspaceContentKey` 标识编辑对象，`targetToWorkspaceTabKey` 给出它在指定标签栏里的键。会话按 `conversationId`、独立草稿按 `draftId`、插件文档按声明的键参数识别。非文档页面可以在两栏分别查看不同的路由参数。`locateWorkspaceContent` 按内容查找主区和当前工作台中的位置。文件地址保留会话和路径，预取、加载与阅读恢复还要核对节点、工作目录和角色。验证文件期间执行环境发生变化时会提示重新打开。
+
+两栏共用 `@helmx/ui` 的标签操作。`openTab` 的 `replaceKey` 指定要原位替换的标签，传 `null` 保留其他类别的预览，省略时使用首个预览槽。`pruneTabs` 支持 `fallbackActiveKey`。主区默认选择相邻标签，工作台优先恢复最近访问的标签。批量关闭时，主标签可并行询问，工作台逐项询问并在首次拒绝时停止。异步确认只对原归属下仍在的编辑实例生效。
+
 阅读位置按内容对象记录在当前浏览器。会话在查看历史时记住消息条目和视口偏移，回到最新时清除记录。普通重开和刷新会恢复位置，搜索、条目深链、大纲跳转和仍在保活的视图优先。历史条目不在缓存时，`conversations.get` 的 `dialogue` 视图按 `aroundEntryId` 读取附近问答，可向更早或更新方向继续分页。大纲通过原始消息锚点跳转。`outline` 视图独立读取问题和回复摘要，点击章节箭头只展开目标问答。定位到执行记录时，`process` 视图读取目标附近的步骤。自动恢复不会触发高亮或更新 URL。会话删除时随 `conv:<id>` 清理记录，重置后失效的记录回到最新。
 
 从项目资料进入笔记库时，目标显式携带 `vault`，包括默认库 `default`，避免误用上次浏览的库。进入目录时同时传入库内相对路径 `folder`。从工作台打开项目资料时，笔记也在工作台显示。
@@ -147,7 +151,7 @@ flowchart LR
 2. **声明式多文档平级工作区标签（`ScreenSpec.workspaceTabs`）**：
    - 任意插件 Screen 可在 `ScreenSpec` 上声明 `workspaceTabs: { keyParams, requiredKeyParams?, defaultKeyParams?, itemIcon?, titleParam? }`（零插件 ID 硬编码，由内核 `validateScreenSpec` 强校验），将其文档子路由直接扁平化为宿主顶层平级工作区标签，URL Hash 保持 `#/views/<pluginId>/<screenId>?sp.<k>=<v>` 不变；
    - `defaultKeyParams` 声明可选键的默认值。默认值不写入文档键，原始 URL 参数仍会传给插件。例如笔记库的 `vault=default` 和省略 `vault` 指向同一篇默认库笔记。
-   - 规范标签键：未配 `workspaceTabs` 或缺少 `requiredKeyParams` 时为基页标签 `screen:<pluginId>/<screenId>`；所有 `requiredKeyParams` 均非空时为文档标签 `screen:<pluginId>/<screenId>?<k1>=<encV1>&<k2>=<encV2>`（按 `keyParams` 中存在的非空键字典序 `encodeURIComponent` 编码）；冷启动目录尚未就绪前通过结构化解析并在目录到达后执行 `rekeyPreCatalogScreenTabs` 无损重键；
+   - 规范标签键：未配 `workspaceTabs` 或缺少 `requiredKeyParams` 时为基页标签 `screen:<pluginId>/<screenId>`；所有 `requiredKeyParams` 均非空时为文档标签 `screen:<pluginId>/<screenId>?<k1>=<encV1>&<k2>=<encV2>`（按 `keyParams` 中存在的非空键字典序 `encodeURIComponent` 编码）；冷启动目录尚未就绪前通过结构化解析保留文档，目录到达后两栏用 `remapWorkspaceItems` 校正键。相同文档合并时保留选中项的路由参数和已有的固定状态。
    - 插件在 `multiDocHosted === true` 模式下通过 `<Screen tabTitle tabIcon tabTooltip tabDirty onBeforeTabClose>` 与 `useScreenTabHost()`（`{ hosted, mergedNavigation, multiDocHosted, active, pinTab, closeTab }`）及 `ctx.openScreen(target, { tabMode, history })` / `ctx.closeScreen(target, { force })` 与宿主单层标签栏协同，不再渲染嵌套内部 `<TabStrip>`。**右侧分屏同样按 `workspaceTabs.keyParams` 派生帧键**：满足 `requiredKeyParams` 的文档目标以 `views:<pluginId>/<screenId>?<排序后的 keyParams>` 作为右舞台 frame key（笔记每篇、终端每实例各自为独立右舞台标签，基页/非文档屏幕仍保持单槽 `views:<pluginId>/<screenId>`），持久化帧在插件目录就绪后通过 `rekeyRightStageDocFrames` 无损重键；`ctx.openSplitScreen(target, options?)` 与 `ctx.openScreen` 一样支持 `tabMode` / `history` / `replaceTarget`，`closeTarget` 同步关闭命中的右舞台帧。
    - **分屏同样是 hosted 宿主**（`Screen` 隐藏自身标题并把 `actions` portal 进右舞台 / 分屏顶栏，`onTabMetaChange` 驱动右舞台标签标题），因此顶栏 `tabTitle` / `actions` / `onBeforeTabClose` 必须按「当前是否打开了文档」驱动而非按 `multiDocHosted` 驱动；`multiDocHosted` 只用于决定是否渲染内部 `<TabStrip>` 与 `ctx.openScreen` 导航。分屏文档帧不渲染内部 `<TabStrip>`。`useScreenTabHost().mergedNavigation` 为真时保留文档标题，将次要操作收进菜单。独立标签栏下可用 `<Screen headerLeading={...}>` 将重复标题换成页面导航。关闭时通过 `onBeforeTabClose` 保护草稿。
 3. **`ScreenWindowStage` `<Activity>` 有界保活与 `scrollTop` 恢复**：
@@ -177,7 +181,7 @@ flowchart LR
    - **关闭守卫单点（导航动作层）**：所有常规右标签关闭路径——标签 `×`、`Alt+W` / `Esc`、`···` 菜单的关闭其他 / 右侧 / 全部、命令面板「关闭工作台」、`ctx.closeScreen(target)`（非 `force`）与 `useScreenTabHost().closeTab()`——统一经 `StoreWorkspaceTabsController.close` 执行 `Screen.onBeforeTabClose` 守卫（`ctx.sessionDoc` 外的内存登记，停用/登出即清）：逐帧**顺序**执行、遇到首个否决即停止（批量关闭绝不并发多个确认框）；否决时自动激活该帧并在收起态展开舞台，保证确认可见；异步守卫结算时只关闭请求时存在且仍打开的帧（期间新开的标签不受影响），同帧守卫进行中重复点击不重复触发；`force: true`（如用户确认丢弃后插件自行 `closeTab({ force: true })`）跳过守卫直接关闭；
    - **避免重复显示**。当前主目标与工作台标签按完整目标去重。同一多文档 Screen 中的不同文档可以并排显示。工作台请求打开当前主目标时，聚焦主内容。若工作台处于覆盖或放大状态，先将其无损收起。锁定期间保留来源标签的工作台记录。
    - **分叉来源不占顶栏，右侧舞台子会话顶栏再去父会话返回芯片，血缘统一归入可点击标题浮层**：分叉来源在任何舞台都只在标题点击弹出的 `.pane-title-popover` 中展示；右侧舞台本身是平级多标签工作区，`isSplit === true` 时无论桌面内联还是窄屏浮层均无条件隐藏顶栏 `.pane-parent-link`（主舞台 `!isSplit` 照常显示父会话返回芯片）；父会话与分叉血缘均可在浮层中直接点击跳转（源会话已删除时渲染纯文本），跳转走统一 `openTarget(..., isSplit ? { split: true } : undefined)` 并自动受底层防套娃不变量保护；
-   - **双向移动**。可独立打开的会话和页面可以从主标签栏移到工作台，也可以从工作台移回主标签栏。移动时保留文档身份和阅读位置。工作台专属面板、文件和产物预览留在工作台。`.right-stage-body .pane-topbar` 使用 36px 次级顶栏，避免重复显示主图标。
+   - **双向移动**。可独立打开的会话和页面可以从主标签栏移到工作台，也可以从工作台移回主标签栏。移动时通过 `WorkspaceEditors` 将同一编辑实例挂入目标栏，保留正文、选区和阅读位置。移出的主标签可在本窗口的有界工作台记忆中保留原布局。原工作台存在无法随主标签一起移动的未保存内容时，定位到该内容并提示处理。工作台专属面板、文件和产物预览留在工作台。`.right-stage-body .pane-topbar` 使用 36px 次级顶栏，避免重复显示主图标。
 
 ### 5.2.1 移动端单手底部导航栏（`<= 860px`）与偏好设置入口
 

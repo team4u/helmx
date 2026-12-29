@@ -5,6 +5,7 @@ import { afterAll, afterEach, describe, it, onTestFinished } from 'vitest'
 import React, { act, useState } from 'react'
 import type { ConversationSummary, PluginSummary, PluginUiContribution, Profile } from '@helmx/protocol/browser'
 import { UiStateScope, UiStateStore, usePersistedState, type UiStateStorageLike } from '@helmx/ui'
+import { deferred } from '@helmx/test-kit'
 import { archiveConversationTags } from '../src/conversation/archive-model.js'
 import { beginStandbySend, clearStandbyDraft, getStandbyDraft, resetStandbyDrafts, updateStandbyDraft } from '../src/conversation/agent-standby/standby-drafts.js'
 import { HelmxExternalStore, type AuthSlice, type CatalogSlice } from '../src/lib/helmx-store.js'
@@ -719,6 +720,60 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
     }
     nav.closeRightStage()
     expectStage(store, 0, false)
+  })
+
+  it('moving a background tab into a locked workbench preserves both its companion and the destination on return', () => {
+    setViewportWidth(1280)
+    const store = seedAuthenticatedStore('#/c/1')
+    onTestFinished(() => store.dispose())
+    const { actions } = store
+    actions.openRightWorkbench({ tab: 'artifacts' })
+    actions.openTarget('conversation:2')
+    actions.openTarget(noteScreen('own.md'), { split: true })
+    actions.collapseRightStage()
+    actions.activateWorkspaceTab('c/1')
+    actions.setRightLocked(true)
+    actions.openTarget(firstTopic, { tabMode: 'pinned' })
+    actions.moveWorkspaceTabToRightStage('c/2')
+    assert.equal(store.getRightStageOwnerKey(), 'c/1')
+    expectStage(store, 2, false, 'c:2')
+    actions.openTarget(secondTopic, { split: true, tabMode: 'preview' })
+    updateStandbyDraft(secondTopic.draftId, { text: 'editing' })
+    assert.equal(store.getRightStage().previewKey, undefined)
+    actions.closeRightTabsToRight('c:2')
+    expectStage(store, 2, false, 'c:2')
+    actions.promoteRightTargetToPrimary()
+    assert.equal(store.getRightStageOwnerKey(), 'c/1')
+    expectStage(store, 1, false, 'wb:1:artifacts')
+    actions.setRightLocked(false)
+    expectStage(store, 1, true, 'views:notes/library')
+    assert.deepEqual(store.getRightStage().tabs, [noteScreen('own.md')])
+    actions.activateWorkspaceTab(firstTopicKey)
+    expectStage(store, 0, false)
+    actions.activateWorkspaceTab('c/1')
+    expectStage(store, 1, false, 'wb:1:artifacts')
+  })
+
+  it('a delayed batch close never follows an identical frame into another owner after unlock', async () => {
+    const store = seedAuthenticatedStore('#/c/1')
+    onTestFinished(() => store.dispose())
+    const { actions } = store
+    actions.openTarget(firstTopic, { split: true })
+    actions.openTarget('conversation:2')
+    actions.openTarget(firstTopic, { split: true })
+    actions.setRightLocked(true)
+    actions.activateWorkspaceTab('c/1')
+    const confirmation = deferred<boolean>()
+    const key = store.getRightStage().activeKey
+    store.registerWorkspaceTabCloseGuard(key, () => confirmation.promise, 'split')
+    actions.closeRightStage()
+    actions.setRightLocked(false)
+    confirmation.resolve(true)
+    await confirmation.promise
+    await Promise.resolve()
+    expectStage(store, 1, false, key)
+    actions.activateWorkspaceTab('c/2')
+    expectStage(store, 1, false, key)
   })
 
   it('publishes one layout for each move, collapse, history step and guarded close', () => {

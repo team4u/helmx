@@ -40,7 +40,7 @@ import { ArtifactPreviewSurface } from './ArtifactPreviewSurface.js'
 import { getComposerDirtySummary } from './composer-dirty.js'
 import { ConversationEditor } from './ConversationEditor.js'
 import { EditorSlot } from '../shell/WorkspaceEditors.js'
-import { screenEditorKey, targetToWorkspaceTabKey } from '../shell/workspace-tabs-model.js'
+import { targetToWorkspaceTabKey, workspaceContentKey } from '../lib/target-path-model.js'
 import {
   busyConversationIds, pruneConversationWindows, touchConversationWindows, type ConversationWindowEntry,
 } from './conversation-window-model.js'
@@ -238,7 +238,7 @@ function RightStageConversationFrameHost({ conversationId, isActive }: {
 }): ReactNode {
   return <div className="right-stage-frame" data-right-frame-visible={isActive} hidden={!isActive} aria-hidden={!isActive || undefined}>
     <div className="right-stage-conv-frame">
-      <EditorSlot name={`c:${conversationId}`} panel="split" active visible={isActive}>
+      <EditorSlot name={workspaceContentKey({ kind: 'conversation', conversationId })} panel="split" active visible={isActive}>
         <ConversationEditor panel="split" conversationId={conversationId} visible={isActive} />
       </EditorSlot>
     </div>
@@ -283,28 +283,19 @@ function RightStageAuxiliaryFrameHost({
     if (nav?.rightOpen && nav.rightStage.activeKey === frameKey) setScreenParams(patch, { ...options, split: true })
   }, [frameKey, setScreenParams, store])
   const workbenchConversationId = frame.kind === 'workbench' ? (frame.conversationId ?? primaryConversationId) : undefined
-  if (frame.kind === 'screen') {
+  if (frame.kind !== 'workbench') {
     return <div className="right-stage-frame" data-right-frame-visible={isVisible} hidden={!isVisible} aria-hidden={!isVisible || undefined}>
       <div className="right-stage-target-frame">
-        <EditorSlot name={screenEditorKey(frame, targetToWorkspaceTabKey(frame, screens))} panel="split" active={isActive} visible={isVisible}>
+        <EditorSlot name={workspaceContentKey(frame, screens)} panel="split" active={isActive} visible={isVisible}>
           {renderTargetPane(frame, { visible: isVisible, tabKey: frameKey, onTabMetaChange, setBeforeTabClose, onPinTab, onCloseTab })}
         </EditorSlot>
       </div>
     </div>
   }
-  const body: ReactNode = frame.kind === 'workbench' ? (
-    workbenchConversationId !== undefined ? <RightStageWorkbench key={`${workbenchConversationId}:${frame.tab}`}
+  const body = workbenchConversationId !== undefined ? <RightStageWorkbench key={`${workbenchConversationId}:${frame.tab}`}
       conversationId={workbenchConversationId} tab={frame.tab} params={frame.params} visible={isVisible}
       onDirtyChange={handleDirtyChange} onParamsChange={updateWorkbenchParams} onResetInvalidTab={setWorkbenchTab}
     /> : <EmptyState compact title={t('conv.workbench.noActiveConversation')} />
-  ) : (
-    <div className="right-stage-target-frame">
-      {renderTargetPane(frame, {
-        visible: isVisible, tabKey: frameKey, onTabMetaChange, setBeforeTabClose,
-        onPinTab, onCloseTab,
-      })}
-    </div>
-  )
   return <RightStageFrameWrapper active={isActive} visible={isVisible}><PreviewModeContext value="preview">{body}</PreviewModeContext></RightStageFrameWrapper>
 }
 
@@ -449,7 +440,7 @@ export function RightStageShell({
     const canonical = buildCanonicalScreenSidebarEntries({ sidebarItems: groupedUi.sidebarItems, screens: groupedUi.screens, conversations, locale, plugins })
     const { pinned, unpinned } = partitionSidebarViewEntries(canonical, uiPreferences.sidebarViews)
     const openRightKeysForNav = new Set(rightStage.tabs.map(rightStageFrameKey))
-    const unopenedViews = [...pinned, ...unpinned].filter((e) => !isSameResolvedTarget(e.target, primaryTarget) && !openRightKeysForNav.has(rightStageFrameKey(e.target)))
+    const unopenedViews = [...pinned, ...unpinned].filter((e) => !isSameResolvedTarget(e.target, primaryTarget) && !openRightKeysForNav.has(targetToWorkspaceTabKey(e.target, groupedUi.screens, 'split')))
     if (unopenedViews.length > 0) {
       const targetByKey = new Map(unopenedViews.map((e) => [e.screenKey, e.target] as const))
       sections.push({
@@ -700,9 +691,7 @@ export function RightStageShell({
       const frame = activeRightStageFrame(previous.rightStage)
       if (!frame || !isRightStagePreview(frame)) return
       const screens = externalStore.getState().groupedUi.screens
-      const owner = nav.rightLockKey ?? targetToWorkspaceTabKey(nav.primaryTarget, screens)
-      const previousOwner = previous.rightLockKey ?? targetToWorkspaceTabKey(previous.primaryTarget, screens)
-      if (owner !== previousOwner || nav.rightStage.activeKey !== previous.rightStage.activeKey) dismissStageLayers()
+      if (rightStageOwnerKey(nav, screens) !== rightStageOwnerKey(previous, screens) || nav.rightStage.activeKey !== previous.rightStage.activeKey) dismissStageLayers()
     })
   }, [externalStore, dismissStageLayers])
   useIsomorphicLayoutEffect(() => {

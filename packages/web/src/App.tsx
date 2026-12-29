@@ -20,7 +20,6 @@ import {
   Button,
   isElementVisibleInDocument,
   HelmxIcon,
-  KeepAliveBoundary,
   LoadingState,
   MobilePreviewBar,
   MobilePreviewProvider,
@@ -38,7 +37,7 @@ import { useWebLocale } from './i18n/use-web-locale.js'
 import { ConversationPreviews } from './conversation/ConversationPreviews.js'
 import { HelmxStoreProvider } from './lib/HelmxStoreProvider.js'
 import { activeRightStageFrame } from './lib/right-stage-model.js'
-import { overviewTabKey } from './lib/target-path-model.js'
+import { overviewTabKey, targetToWorkspaceTabKey, workspaceContentKey } from './lib/target-path-model.js'
 import {
   useActiveModal,
   useAuthConnection,
@@ -79,7 +78,7 @@ import { useToastAnchor } from './shell/use-toast-anchor.js'
 import { useVersionWatcher } from './shell/use-version-watcher.js'
 import { createVersionBannerBus, VersionBannerContext, type VersionBannerBus } from './shell/version-banner-bus.js'
 import { ViewerWindowStage } from './shell/ViewerWindowStage.js'
-import { WorkspaceEditors } from './shell/WorkspaceEditors.js'
+import { EditorSlot, WorkspaceEditors } from './shell/WorkspaceEditors.js'
 import { WorkspaceHeader } from './shell/WorkspaceHeader.js'
 import { AppearancePreferencesSync } from './ui/AppearancePreferencesSync.js'
 import { SplitResizeHandle } from './ui/SplitResizeHandle.js'
@@ -172,11 +171,11 @@ function renderPaneTarget(target: ResolvedTarget, options: { panel: 'primary' | 
       <ScreenHost pluginId={target.pluginId} screenId={target.screenId} targetOverride={target} isSplit {...tabOptions} />
     ) : null
     case 'overview': return <ConversationOverview target={target} active={tabOptions.visible} {...splitProps} />
-    case 'plugins': return <PluginCenter key={`${panel}-plugins`} {...splitProps} />
-    case 'profiles': return <ProfileCenter key={`${panel}-profiles`} {...splitProps} />
-    case 'skills': return <SkillCenter key={`${panel}-skills`} {...splitProps} />
-    case 'nodes': return <NodeCenter key={`${panel}-nodes`} {...splitProps} />
-    case 'models': return <ModelCenter key={`${panel}-models`} {...splitProps} />
+    case 'plugins': return <PluginCenter {...splitProps} />
+    case 'profiles': return <ProfileCenter {...splitProps} />
+    case 'skills': return <SkillCenter {...splitProps} />
+    case 'nodes': return <NodeCenter {...splitProps} />
+    case 'models': return <ModelCenter {...splitProps} />
   }
 }
 
@@ -221,9 +220,16 @@ function PrimaryOverview({ target }: { target: ResolvedTarget }) {
   const retained = current ?? (open ? last : undefined)
   if (last !== retained) setLast(retained)
   if (!retained) return null
-  return <KeepAliveBoundary active={!!current}>
-    <ConversationOverview target={retained} active={!!current} />
-  </KeepAliveBoundary>
+  return <PrimaryEditor target={retained} visible={!!current} />
+}
+
+function PrimaryEditor({ target, visible = true }: { target: ResolvedTarget; visible?: boolean }) {
+  const { t } = useWebLocale()
+  return <EditorSlot key={targetToWorkspaceTabKey(target)} name={workspaceContentKey(target)} panel="primary" active={visible} visible={visible}>
+    <Suspense fallback={<div className="screen-loading"><LoadingState label={t('conv.shell.loadingView')} iconSize={13} /></div>}>
+      {renderPaneTarget(target, { panel: 'primary', visible })}
+    </Suspense>
+  </EditorSlot>
 }
 
 const PrimaryStage = memo(function PrimaryStage() {
@@ -243,10 +249,8 @@ const PrimaryStage = memo(function PrimaryStage() {
   return <>
     <ConversationWindowStage activeConversationId={primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : null} />
     <ScreenWindowStage activeScreenTarget={primaryTarget.kind === 'screen' ? primaryTarget : null} />
-    <Suspense fallback={<div className="screen-loading"><LoadingState label={t('conv.shell.loadingView')} iconSize={13} /></div>}>
-      <PrimaryOverview target={primaryTarget} />
-      {primaryTarget.kind !== 'overview' && renderPaneTarget(primaryTarget, { panel: 'primary' })}
-    </Suspense>
+    <PrimaryOverview target={primaryTarget} />
+    {primaryTarget.kind !== 'overview' && primaryTarget.kind !== 'conversation' && primaryTarget.kind !== 'screen' && <PrimaryEditor target={primaryTarget} />}
   </>
 })
 

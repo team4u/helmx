@@ -6,7 +6,7 @@ import {
   useAuthConnection, useGroupedUi, useHelmxExternalStore, usePlugins, useWorkspaceTabs,
 } from '../lib/store-context.js'
 import { EditorSlot } from '../shell/WorkspaceEditors.js'
-import { screenEditorKey, targetToWorkspaceTabKey } from '../shell/workspace-tabs-model.js'
+import { workspaceContentKey, targetToWorkspaceTabKey } from '../lib/target-path-model.js'
 import { ScreenHost } from './ScreenHost.js'
 import { useScreenTabBinding } from './use-screen-tab-binding.js'
 import {
@@ -97,6 +97,7 @@ export function ScreenWindowStage({
 
 function ScreenWindowFrame({ entry, visible }: { entry: ScreenWindowEntry; visible: boolean }): ReactNode {
   const externalStore = useHelmxExternalStore()
+  const { screens } = useGroupedUi()
   const frameRef = useRef<HTMLDivElement | null>(null)
   const scrollPositions = useRef(new Map<HTMLElement, { top: number; left: number }>())
 
@@ -150,7 +151,7 @@ function ScreenWindowFrame({ entry, visible }: { entry: ScreenWindowEntry; visib
       data-screen-frame-visible={visible ? 'true' : 'false'}
       hidden={!visible}
     >
-      <EditorSlot name={screenEditorKey(entry.target, entry.tabKey)} panel="primary" active={visible} visible={visible}>
+      <EditorSlot name={workspaceContentKey(entry.target, screens)} panel="primary" active={visible} visible={visible}>
         <ScreenHost
           pluginId={entry.target.pluginId}
           screenId={entry.target.screenId}

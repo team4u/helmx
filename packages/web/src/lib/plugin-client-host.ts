@@ -239,7 +239,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
     openWorkspaceFile: async (opts) =>
       (await openWorkspaceFileVerified(
         { conversationId: opts.conversationId, path: opts.path, ...(opts.mode ? { mode: opts.mode } : {}), ...(opts.startLine !== undefined ? { startLine: opts.startLine } : {}), ...(opts.endLine !== undefined ? { endLine: opts.endLine } : {}) },
-        { openFilePreview: store.actions.openFilePreview, pushNotice: store.actions.pushNotice, t: createWebTranslator(store.getLocale()) },
+        { openFilePreview: store.actions.openFilePreview, pushNotice: store.actions.pushNotice, t: createWebTranslator(store.getLocale()), getConversationSummary: store.getConversationSummary },
       )).ok,
     workbenchNavigation: createWorkbenchNavigation(store),
     openWorkbench: (opts) => store.actions.openRightWorkbench(opts),

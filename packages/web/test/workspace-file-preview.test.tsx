@@ -86,6 +86,25 @@ const previewModalEl = (store: HelmxExternalStore, props: React.ComponentProps<t
   e(HostStoreProviders, { value: store }, e(WorkspaceFilePreviewModal, props))
 
 describe('MarkdownView workspace file links and inline images', () => {
+  test.each([{ cwd: '/other' }, { nodeId: 'remote' }])('a verified file cannot open under a changed workspace %j', async change => {
+    const { openWorkspaceFileVerified } = await import('../src/conversation/preview-blob-hooks.js')
+    const { createWebTranslator } = await import('../src/i18n/catalog.js')
+    const { store, opened } = makeStoreWithSpy([conv(11, '/repo')])
+    const pending = deferred<Response>()
+    try {
+      await withFilePreviewFetch(async () => {
+        const opening = openWorkspaceFileVerified({ conversationId: 11, path: 'same.md', mode: 'pinned' }, {
+          ...store.actions, getConversationSummary: store.getConversationSummary, t: createWebTranslator('en'),
+        })
+        store.updateLive(state => ({ ...state, conversations: state.conversations.map(item => ({ ...item, ...change })) }))
+        pending.resolve(new Response('previous workspace'))
+        assert.deepEqual(await opening, { ok: false })
+        assert.deepEqual(opened, [])
+        assert.equal(store.getNotices().length, 1)
+      }, () => pending.promise)
+    } finally { store.dispose() }
+  })
+
   test('relative links keep the reader in place on failure and only the latest visible request opens a preview', async () => {
     const { store, opened } = makeStoreWithSpy([conv(1, '/repo'), conv(2, '/other')])
     const slow = deferred<Response>()

@@ -20,6 +20,7 @@ import {
   activeRightWorkbenchTab,
   collectRightStageConversationIds,
   closeRightStageTab,
+  findRightTab,
   findRightWorkbenchFrame,
   isDuplicateOfPrimaryTarget,
   isSameRightStageFrame,
@@ -29,7 +30,6 @@ import {
   reorderRightStageTab,
   replaceActiveRightWorkbenchTab,
   replaceRightFrameParams,
-  replaceRightStageTab,
   resolveRightWorkbenchConversationId,
   rightStageFrameAsResolvedTarget,
   rightStageFrameKey,
@@ -39,6 +39,7 @@ import {
 import { applyRouteParamsPatch, defaultSpaceTarget, partitionScreenParamsPatch, resolveSpaceSwitch, standbyFallbackTarget } from '../space-navigation.js'
 import { conversationEntryHighlight, isInlineRightStageViewport, isNarrowViewportForSplit, isSameResolvedTarget, modalConversationId, resolveTargetString, type ActiveModal, type SidebarSpace, type FocusedPanel, type ResolvedTarget } from '../types.js'
 import { isSameLocationState, type WorkspaceLocationState } from '../url-hash-model.js'
+import { locateWorkspaceContent } from '../workspace-transition.js'
 import { availableWorkbenchTabIds } from '../workbench-navigation.js'
 import type { NavigationChange, NavSlice, StoreUpdater } from './types.js'
 import type { StoreWorkspaceTabsController } from './workspace-tabs-controller.js'
@@ -195,7 +196,7 @@ export function createStoreNavActions(
         revealPrimary(nav, true)
         return
       }
-      const frame: RightStageFrame = nav.rightStage.tabs.find((t) => rightStageFrameKey(t) === `c:${conversationId}`) ?? { kind: 'conversation', conversationId }
+      const frame = findRightTab(nav.rightStage, `c:${conversationId}`) ?? { kind: 'conversation', conversationId }
       showRightStage(tabs.openRightFrame(nav.rightStage, frame, 'pinned'))
     },
 
@@ -220,7 +221,7 @@ export function createStoreNavActions(
       const nav = store.getNavSlice()
       const stage = activateRightStageTab(nav.rightStage, key)
       const frame = activeRightStageFrame(stage)
-      if ((frame?.kind === 'conversation' || frame?.kind === 'screen' || frame?.kind === 'agent') && isDuplicateOfPrimaryTarget(frame, nav.primaryTarget, store.getGroupedUi().screens)) return revealPrimary(nav, true)
+      if (frame && isDuplicateOfPrimaryTarget(frame, nav.primaryTarget, store.getGroupedUi().screens)) return revealPrimary(nav, true)
       patchNav({ rightStage: stage, rightCollapsed: false })
     },
     pinRightTab: (key) => patchNav({ rightStage: pinRightStageTab(store.getRightStage(), key) }),
@@ -233,7 +234,7 @@ export function createStoreNavActions(
 
     promoteRightTargetToPrimary: (key) => {
       const nav = store.getNavSlice()
-      const frame = key !== undefined ? nav.rightStage.tabs.find((t) => rightStageFrameKey(t) === key) : activeRightStageFrame(nav.rightStage)
+      const frame = key !== undefined ? findRightTab(nav.rightStage, key) : activeRightStageFrame(nav.rightStage)
       const nextPrimary = frame ? rightStageFrameAsResolvedTarget(frame) : null
       if (!(frame && nextPrimary)) return
       tabs.promoteRightTab(nextPrimary, rightStageFrameKey(frame))
@@ -329,32 +330,26 @@ export function createStoreNavActions(
 
       if (!resolvedReplace && tabs.revealPrimaryDraft(anchored)) return
       const screens = store.getGroupedUi().screens
+      const replaceKey = resolvedReplace && locateWorkspaceContent(store.getStateInternal(), resolvedReplace).split
       if (isDuplicateOfPrimaryTarget(anchored, nav.primaryTarget, screens)) {
         store.runInBatch(() => {
           if (anchored.kind === 'screen' && !isSameResolvedTarget(anchored, nav.primaryTarget)) {
             tabs.openPrimary(anchored, { focus: opts.focus })
           }
           const current = store.getNavSlice()
-          const key = resolvedReplace && rightStageFrameKey(annotateRightStageFrame(resolvedReplace, screens))
-          const stage = key && !tabs.isRightTabDirty(key) ? closeRightStageTab(current.rightStage, key) : current.rightStage
+          const stage = replaceKey && !tabs.isRightTabDirty(replaceKey) ? closeRightStageTab(current.rightStage, replaceKey) : current.rightStage
           revealPrimary(current, opts.focus !== false || stage !== current.rightStage, anchored, stage)
         })
         return
       }
 
       const frame = annotateRightStageFrame<RightStageFrame>(anchored, screens)
-      let replaceKey: string | undefined
-      if (resolvedReplace) {
-        const key = rightStageFrameKey(annotateRightStageFrame(resolvedReplace, screens))
-        const frames = nav.rightStage.tabs
-        // Pre-catalog frames may still carry a provisional key.
-        const source = frames.find(item => rightStageFrameKey(item) === key) ??
-          frames.find(item => isSameResolvedTarget(rightStageFrameAsResolvedTarget(item), resolvedReplace))
-        replaceKey = source ? rightStageFrameKey(source) : key
+      const key = rightStageFrameKey(frame)
+      const existing = findRightTab(nav.rightStage, key)
+      if (existing && tabs.isRightTabDirty(key) && (replaceKey && replaceKey !== key || !isDuplicateOfPrimaryTarget(existing, anchored, screens))) {
+        return tabs.notifyDirtyRightFrameBlocked()
       }
-      const nextStage = replaceKey !== undefined
-        ? replaceRightStageTab(nav.rightStage, replaceKey, frame, opts.tabMode ? { mode: opts.tabMode } : undefined)
-        : tabs.openRightFrame(nav.rightStage, frame, opts.tabMode ?? 'pinned')
+      const nextStage = tabs.openRightFrame(nav.rightStage, frame, opts.tabMode, replaceKey)
       showRightStage(nextStage, opts.focus, highlightedEntry ? { highlightedEntry } : undefined)
     },
 

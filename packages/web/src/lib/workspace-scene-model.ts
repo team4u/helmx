@@ -286,9 +286,10 @@ function sceneWriter(input: SerializeWorkspaceSceneInput) {
     }
     const recentlyClosed = closed.filter(entry => !included.has(entry.key) && (tier === 'session' || !isTopicTabKey(entry.key)))
       .slice(0, MAX_RECENTLY_CLOSED_WORKSPACE_TABS).map(forTier)
+    const stored = keys.map(key => forTier(tabs.get(key)!))
     return fitSnapshotToMaxBytes({
-      version: 2, activeKey, tabs: keys.map(key => forTier(tabs.get(key)!)), mru, recentlyClosed,
-      ...(rightLockKey && included.has(rightLockKey) && tabs.get(rightLockKey)?.right && { rightLockKey }),
+      version: 2, activeKey, tabs: stored, mru, recentlyClosed,
+      ...(rightLockKey && stored.some(tab => tab.key === rightLockKey && tab.right) && { rightLockKey }),
     })
   }
 }
@@ -315,7 +316,8 @@ export function hydrateTabRightMemoryFromScene(snapshot: WorkspaceSceneSnapshot 
     if (entry) setRememberedTabRightStage(memory, key, entry.stage, entry.collapsed, entry.maximized)
   }
   const byKey = new Map(snapshot.tabs.map((tab) => [tab.key, tab.right]))
-  for (const key of normalizeTabMru(snapshot.mru, new Set(byKey.keys()), byKey.keys()).reverse()) remember(key, byKey.get(key))
+  const order = normalizeTabMru([snapshot.rightLockKey, ...snapshot.mru], new Set(byKey.keys()), byKey.keys())
+  for (const key of order.reverse()) remember(key, byKey.get(key))
   return memory
 }
 
@@ -369,12 +371,12 @@ export function resolveBootSceneFromUrl(
     if (matched) activeTabKey = matched.key
   }
   const tabRightMemory = hydrateTabRightMemoryFromScene(snapshot)
-  const lock = snapshot?.tabs.find(tab => tab.key === snapshot.rightLockKey)
-  const hydratedLocked = hydrateTabRightStage(lock?.right)
-  const rightLockKey = hydratedLocked && lock ? lock.key : null
-  const saved = hydratedLocked ?? tabRightMemory.get(activeTabKey)
+  const lock = snapshot?.rightLockKey
+  const rightLockKey = lock && tabRightMemory.has(lock) ? lock : null
+  const saved = tabRightMemory.get(rightLockKey ?? activeTabKey)
   tabRightMemory.delete(rightLockKey ?? activeTabKey)
-  const stage = hydratedLocked?.stage ?? excludePrimaryTargetFrame(saved?.stage ?? EMPTY_RIGHT_STAGE, primaryTarget)
+  const base = saved?.stage ?? EMPTY_RIGHT_STAGE
+  const stage = rightLockKey ? base : excludePrimaryTargetFrame(base, primaryTarget)
   const selected = selectLocationFrame(stage, primaryTarget, bootLocation.rightFrame, options.inlineDesktop && !!saved?.maximized)
   return { primaryTarget, tabRightMemory, ...rightLayout(selected, rightLockKey) }
 }
