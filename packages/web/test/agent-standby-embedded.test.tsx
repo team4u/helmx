@@ -5,7 +5,7 @@ import { act } from 'react'
 import { afterEach, test } from 'vitest'
 import { CORE_CONVERSATION_GROUPS } from '@helmx/protocol/browser'
 import { ScreenHostContext, UiScope, UiStateScope, UiStateStore } from '@helmx/ui'
-import { getStandbyDraft, standbyDraftKey, updateStandbyDraft } from '../src/conversation/agent-standby/standby-drafts.js'
+import { getStandbyDraft, resolveTopicDraft, standbyDraftKey, updateStandbyDraft } from '../src/conversation/agent-standby/standby-drafts.js'
 import { getStandbyFocusRequest, requestStandbyFocus } from '../src/conversation/standby-focus.js'
 import { actClick, actType, mockMatchMedia, mountDomRoot, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
 import { openMenuAndClick } from './helpers/dom-interactions.js'
@@ -24,7 +24,6 @@ const { GroupComposerHost } = await import('../src/conversation/GroupComposerHos
 const { startNewTopic } = await import('../src/shell/contextual-new-topic.js')
 const project = { kind: 'screen' as const, pluginId: 'team', screenId: 'list', params: { team: 'alpha' } }
 const draft = { profileId: 'assistant', nodeId: 'remote-1', cwd: '/project', draftScope: { pluginId: 'team', id: 'alpha' } }
-const key = standbyDraftKey({ panel: 'primary', ...draft })
 const q = <T extends HTMLElement = HTMLElement>(selector: string) => document.querySelector<T>(selector)!
 let mounted: MountedDomRoot | undefined
 
@@ -49,38 +48,42 @@ async function mountProject(split = false, uiState?: UiStateStore) {
     primaryTarget: split ? { kind: 'conversation', conversationId: 1 } : project,
     rightTarget: split ? project : null, focusedPanel: split ? 'split' : 'primary', uiState,
   })
-  const view = (active = true, duplicate = false, cwd = draft.cwd) => (
+  const topic = resolveTopicDraft({ kind: 'agent', ...draft })
+  const key = topic.draftId
+  const view = (active = true, duplicate = false, target = topic) => (
     <HostStoreProviders value={store}>
       <ScreenHostContext.Provider value={{ hosted: true, active }}>
         <UiStateScope owner="plugin:team" lockOwner>
-          <UiScope scopeId="team"><AgentStandbyPane {...draft} cwd={cwd} embedded isSplit={split} /></UiScope>
+          <UiScope scopeId="team"><AgentStandbyPane {...target} embedded isSplit={split} /></UiScope>
         </UiStateScope>
       </ScreenHostContext.Provider>
-      {duplicate && <AgentStandbyPane {...draft} isSplit={!split} />}
+      {duplicate && <AgentStandbyPane {...target} isSplit={!split} />}
     </HostStoreProviders>
   )
   mounted = await mountDomRoot(view())
   if (!getStandbyDraft(key).templateSession) await waitForComposerEditor(mounted.host)
-  return { store, root: mounted, view }
+  return { store, root: mounted, view, key }
 }
 
-function assertDraftMoved(store: ReturnType<typeof makeTestStore>, source: string, next: AgentTarget, text: string) {
+function assertDraftMoved(store: ReturnType<typeof makeTestStore>, source: string, next: AgentTarget & { draftId: string }, text: string) {
   assert.deepEqual(store.getPrimaryTarget(), next)
   assert.ok(store.getWorkspaceTabs().strip.tabs.some(tab => tab.key === source))
-  assert.equal(getStandbyDraft(standbyDraftKey({ panel: 'primary', ...next })).text, text)
-  assert.equal(getStandbyDraft(key).text, '')
+  assert.equal(store.getWorkspaceTabs().strip.activeKey, `agent:draft:${next.draftId}`)
+  assert.equal(getStandbyDraft(next.draftId).text, text)
+  assert.equal(getStandbyFocusRequest()?.draftId, next.draftId)
 }
 
 test('personal retry checks server membership before reupload, retains the draft and submits with an independent guard after detach', async () => {
   installStandbyFetch()
+  const target = resolveTopicDraft({ kind: 'agent', profileId: 'assistant' })
   const store = makeTestStore({
-    profiles: DEFAULT_STANDBY_PROFILES, conversations: state.conversations, primaryTarget: { kind: 'agent', profileId: 'assistant' },
+    profiles: DEFAULT_STANDBY_PROFILES, conversations: state.conversations, primaryTarget: target,
     models: [{ id: 'test/model', provider: 'test', modelId: 'model', available: true, thinkingLevels: ['off'] }],
     modelDefaults: { defaultModel: 'test/model' },
   })
-  mounted = await mountDomRoot(<HostStoreProviders value={store}><AgentStandbyPane profileId="assistant" /></HostStoreProviders>)
+  mounted = await mountDomRoot(<HostStoreProviders value={store}><AgentStandbyPane {...target} /></HostStoreProviders>)
   const editor = await waitForComposerEditor(mounted.host)
-  const personal = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
+  const personal = target.draftId
   const file = new File(['private'], 'private.txt', { type: 'text/plain' })
   await actType(editor, 'private draft')
   act(() => updateStandbyDraft(personal, { localFiles: [{ key: 'local', file, name: file.name, size: file.size, mimeType: file.type }] }))
@@ -114,12 +117,13 @@ test('personal retry checks server membership before reupload, retains the draft
 
 test('assistant standby uses the full editor, keeps a private draft across panels and replaces only the split on first send', async () => {
   installStandbyFetch()
-  const store = makeTestStore({ profiles: DEFAULT_STANDBY_PROFILES, conversations: state.conversations, primaryTarget: { kind: 'agent', profileId: 'assistant' },
+  const target = resolveTopicDraft({ kind: 'agent', profileId: 'assistant' })
+  const store = makeTestStore({ profiles: DEFAULT_STANDBY_PROFILES, conversations: state.conversations, primaryTarget: target,
     models: [{ id: 'test/model', provider: 'test', modelId: 'model', available: true, thinkingLevels: ['off'] }],
     modelDefaults: { defaultModel: 'test/model' } })
   const regular = standbyDraftKey({ panel: 'primary', profileId: 'coder' })
   updateStandbyDraft(regular, { text: 'another topic' })
-  const view = (split: boolean) => <HostStoreProviders value={store}><AgentStandbyPane profileId="assistant" key={String(split)} isSplit={split} /></HostStoreProviders>
+  const view = (split: boolean) => <HostStoreProviders value={store}><AgentStandbyPane {...target} key={String(split)} isSplit={split} /></HostStoreProviders>
   mounted = await mountDomRoot(view(false))
   assert.ok(mounted.host.querySelector('.agent-standby-pane .agent-standby-hero'))
   assert.ok(mounted.host.querySelector('.agent-standby-profile-trigger'))
@@ -130,8 +134,10 @@ test('assistant standby uses the full editor, keeps a private draft across panel
   assert.equal(state.createCalls.length, 0)
   act(() => {
     store.actions.openTarget('conversation:1')
-    store.actions.moveWorkspaceTabToRightStage('agent:assistant')
+    store.actions.moveWorkspaceTabToRightStage(`agent:draft:${target.draftId}`)
   })
+  assert.deepEqual(store.getRightTarget(), target)
+  assert.equal(store.getRightStage().activeKey, `a:draft:${target.draftId}`)
   await mounted.rerender(view(true))
   assert.equal((await waitForComposerEditor(mounted.host)).value, 'my first task')
   await actClick(q('.btn-send'))
@@ -143,7 +149,7 @@ test('assistant standby uses the full editor, keeps a private draft across panel
 })
 
 test('group host follows changed defaults only after the current draft is clear', async () => {
-  const { store, root } = await mountProject()
+  const { store, root, key } = await mountProject()
   const setDefault = (profileId: string, cwd: string) => act(async () => store.updateLive(s => ({ ...s,
     pluginDocs: { 'team/groups': { revision: 2, byConversation: {}, groups: [{ id: 'alpha', label: 'Alpha', profileId, nodeId: 'remote-1', cwd }] } },
   })))
@@ -152,16 +158,21 @@ test('group host follows changed defaults only after the current draft is clear'
   await actType(await waitForComposerEditor(root.host), 'scoped draft')
   await setDefault('coder', '/new')
   await root.rerender(<HostStoreProviders value={store}><div>Resources</div></HostStoreProviders>)
+  const other = resolveTopicDraft({ kind: 'agent', ...draft }, true)
+  assert.notEqual(other.draftId, key)
+  updateStandbyDraft(other.draftId, { text: 'more recent draft at the same path' })
   await root.rerender(<HostStoreProviders value={store}><GroupComposerHost draftScope={draft.draftScope} isSplit={false} /></HostStoreProviders>)
+  assert.equal((await waitForComposerEditor(root.host)).value, 'scoped draft')
   assert.equal(getStandbyDraft(key).text, 'scoped draft')
   assert.ok(root.host.querySelector('[data-agent="assistant"]'))
   await act(async () => { updateStandbyDraft(key, { text: '' }) })
   assert.ok(root.host.querySelector('[data-agent="coder"]'))
   assert.match(root.host.textContent ?? '', /\/new/)
+  assert.equal(getStandbyDraft(other.draftId).text, 'more recent draft at the same path')
 })
 
 test('a profile directory overrides the explicit project environment only on selection and keeps the project on first send', async () => {
-  const { store } = await mountProject()
+  const { store, key } = await mountProject()
   await act(async () => {
     store.patchCatalog({ profiles: [{ id: 'assistant', nodeId: 'local', cwd: '/default', restrictToCwd: true, resources: [
       { kind: 'file', id: 'plan', name: 'Plan', nodeId: 'local', path: '/plan.md' },
@@ -202,7 +213,7 @@ test('embedded first send leaves focus alone, retains the anchored draft on fail
   const prior = document.body.appendChild(document.createElement('input'))
   prior.focus()
   const seq = requestStandbyFocus({ panel: 'primary', ...draft, explicit: true })
-  const { store } = await mountProject()
+  const { store, key } = await mountProject()
   await act(async () => { await new Promise(requestAnimationFrame) })
   assert.ok(document.activeElement === prior)
   assert.equal(getStandbyFocusRequest()?.seq, seq)
@@ -248,22 +259,29 @@ test('new topic restores the last created project across reloads and clears it w
     store.actions.openTarget(source)
     await startNewTopic(store)
   })
-  assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', draftScope: draft.draftScope })
+  const scoped = store.getPrimaryTarget()
+  assert.ok(scoped.kind === 'agent' && scoped.draftId)
+  assert.deepEqual(scoped, { kind: 'agent', profileId: 'assistant', draftScope: draft.draftScope, draftId: scoped.draftId })
 
   await act(async () => startNewTopic(store, { source, scope: null }))
-  const standalone = { kind: 'agent', profileId: 'assistant' } as const
-  assert.deepEqual(store.getPrimaryTarget(), standalone)
-  await root.rerender(<HostStoreProviders value={store}><AgentStandbyPane profileId="assistant" /></HostStoreProviders>)
+  const standalone = store.getPrimaryTarget()
+  assert.ok(standalone.kind === 'agent' && standalone.draftId)
+  assert.deepEqual(standalone, { kind: 'agent', profileId: 'assistant', draftId: standalone.draftId })
+  assert.notEqual(standalone.draftId, scoped.draftId)
+  await root.rerender(<HostStoreProviders value={store}><AgentStandbyPane {...standalone} /></HostStoreProviders>)
   await actType(await waitForComposerEditor(root.host), 'independent topic')
   await actClick(q('.btn-send'))
   await waitForCondition(() => store.getPrimaryTarget().kind === 'conversation')
   await act(async () => startNewTopic(store, { source }))
-  assert.deepEqual(store.getPrimaryTarget(), standalone)
+  const next = store.getPrimaryTarget()
+  assert.ok(next.kind === 'agent' && next.draftId)
+  assert.deepEqual(next, { kind: 'agent', profileId: 'assistant', draftId: next.draftId })
 })
 
 test('restoring a template inside a screen leaves the existing input focused and makes slots editable', async () => {
   const prior = document.body.appendChild(document.createElement('input'))
   prior.focus()
+  const key = standbyDraftKey({ panel: 'primary', ...draft })
   updateStandbyDraft(key, { templateSession: { template: 'review {{module}}', values: {} } })
   await mountProject()
   const field = q<HTMLInputElement>('.template-slot-composer input')
@@ -289,7 +307,7 @@ test('embedded split sends in the same panel, retains its screen and shares a si
 
 for (const change of ['inactive', 'reactivated', 'unmounted', 'navigated', 'collapsed', 'other draft'] as const) {
   test(`embedded send finishes in the background after ${change}`, async () => {
-    const { store, root, view } = await mountProject(change === 'collapsed')
+    const { store, root, view, key } = await mountProject(change === 'collapsed')
     const gate = state.createGate = makeGate()
     act(() => { updateStandbyDraft(key, { text: 'background' }) })
     await actClick(q('.btn-send'))
@@ -299,7 +317,7 @@ for (const change of ['inactive', 'reactivated', 'unmounted', 'navigated', 'coll
     if (change === 'unmounted') await root.rerender(<div />)
     if (change === 'navigated') act(() => store.actions.openTarget({ kind: 'overview' }))
     if (change === 'collapsed') act(() => store.actions.collapseRightStage())
-    if (change === 'other draft') await root.rerender(view(true, false, '/other'))
+    if (change === 'other draft') await root.rerender(view(true, false, resolveTopicDraft({ kind: 'agent', ...draft, cwd: '/other' })))
     const before = store.getPrimaryTarget()
     await act(async () => { gate.resolve() })
     await waitForCondition(() => hasNotice(store, 'Sent and conversation created'))
@@ -316,10 +334,10 @@ async function switchToCoder() {
 }
 
 test('explicit profile selection from an embed transfers the scoped draft and keeps the project tab', async () => {
-  const { store } = await mountProject()
+  const { store, key } = await mountProject()
   const source = store.getWorkspaceTabs().strip.activeKey
   await switchToCoder()
-  const next = { kind: 'agent' as const, ...draft, profileId: 'coder' }
+  const next = { kind: 'agent' as const, ...draft, profileId: 'coder', draftId: key }
   assertDraftMoved(store, source, next, 'follow me')
   assert.equal(store.pendingHistoryMode, 'push')
 
@@ -329,7 +347,7 @@ test('explicit profile selection from an embed transfers the scoped draft and ke
 test('an overlay project sends into the visible workbench after a deep link', async () => {
   const viewport = mockMatchMedia(query => /max-width/.test(query), { innerWidth: 375 })
   try {
-    const { store, root } = await mountProject(true)
+    const { store, root, key } = await mountProject(true)
     await actType(await waitForComposerEditor(root.host), 'overlay')
     act(() => store.actions.setFocusedPanel('primary'))
     await actClick(q('.btn-send'))
@@ -339,30 +357,31 @@ test('an overlay project sends into the visible workbench after a deep link', as
   } finally { viewport.restore() }
 })
 
-test('switching the embedded role preserves access to the displaced environment draft', async () => {
-  const { store } = await mountProject()
-  const other = { kind: 'agent' as const, ...draft, profileId: 'coder', cwd: '/other' }
-  const otherKey = standbyDraftKey({ panel: 'primary', ...other })
+test('switching the embedded role leaves the other environment draft open in its own tab', async () => {
+  const { store, key } = await mountProject()
+  const other = resolveTopicDraft({ kind: 'agent', ...draft, profileId: 'coder', cwd: '/other' })
+  const otherKey = other.draftId
   act(() => {
     store.actions.openTarget(other, { tabMode: 'pinned' })
     updateStandbyDraft(otherKey, { text: 'other draft' })
     store.actions.openTarget(project)
   })
   await switchToCoder()
-  const notice = store.getNotices().at(-1)
-  assert.ok(notice?.action && notice.body?.includes('/other'))
-  await act(async () => { await notice.action!.onAction() })
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', ...draft, profileId: 'coder', draftId: key })
+  assert.equal(store.getNotices().length, 0)
+  act(() => store.actions.activateWorkspaceTab(`agent:draft:${otherKey}`))
+  assert.equal(getStandbyDraft(key).text, 'follow me')
   assert.deepEqual(store.getPrimaryTarget(), other)
   assert.equal(getStandbyDraft(otherKey).text, 'other draft')
 })
 
 test('resetting the embedded project environment moves the draft to the regular scoped page', async () => {
-  const { store } = await mountProject()
+  const { store, key } = await mountProject()
   const source = store.getWorkspaceTabs().strip.activeKey
   await actType(q<HTMLTextAreaElement>('textarea.composer-textarea'), 'keep this')
   await actClick(q('.agent-standby-env-bar'))
   await actClick(q('.agent-standby-env-actions button'))
-  const next = { kind: 'agent' as const, profileId: draft.profileId, draftScope: draft.draftScope }
+  const next = { kind: 'agent' as const, profileId: draft.profileId, draftScope: draft.draftScope, draftId: key }
   assertDraftMoved(store, source, next, 'keep this')
 
   assert.deepEqual(getStandbyFocusRequest()?.draftScope, draft.draftScope)
