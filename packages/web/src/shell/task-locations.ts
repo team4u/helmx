@@ -34,8 +34,14 @@ export function openActivityConversation(store: HelmxExternalStore, item: Omnibo
   openWithAsk(store, () => {
     if (highlightEntryId === undefined && inWorkbench === preferSplit && split === undefined) return locateActivity(store, item.intent)
     if (highlightEntryId === undefined && item.intent.type === 'activate-tab' && !inWorkbench) return activateTaskTab(store, item.intent.tabKey, 'primary')
-    store.actions.openTarget(target, {
-      split: inWorkbench, highlightEntryId, tabMode: split === undefined && !inWorkbench && !location.primary ? 'pinned' : undefined,
+    const preview = inWorkbench && location.split && store.getRightStage().previewKey === location.split
+    store.runInBatch(() => {
+      store.actions.openTarget(target, { split: inWorkbench, highlightEntryId,
+        tabMode: preview ? 'preview' : split === undefined && !inWorkbench && !location.primary ? 'pinned' : undefined })
+      if (!inWorkbench && store.getNavSlice().rightMaximized) {
+        store.actions.setRightMaximized(false)
+        store.actions.setFocusedPanel('primary')
+      }
     })
   }, conv.id, activity.askId)
   return true

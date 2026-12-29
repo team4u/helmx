@@ -217,6 +217,7 @@ export function createConversationSummaryCache(store: HelmxExternalStore) {
     publish(id, entry)
   }
 
-  return { getConversationSummaryState, subscribeConversationSummaryState, reloadConversationSummary, readConversationSummaries,
+  const getColdWatermark = (id: number) => subscriptions.get(id)?.cold?.watermark
+  return { getConversationSummaryState, getColdWatermark, subscribeConversationSummaryState, reloadConversationSummary, readConversationSummaries,
     observeFrame, verifySnapshot, cancelSnapshotVerification }
 }

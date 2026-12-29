@@ -477,6 +477,9 @@ test('an open overview recovers after a failed refresh and moves the last backgr
     assert.ok(cardById(container, 1) && !container.querySelector('.overview-running-activity'))
     assert.ok(container.querySelector('.overview-unread-mark-btn'))
     fail = true
+    await act(async () => store.updateLive(s => ({ ...s, pendingAsks: [makeAsk({ conversationId: done.id })] })))
+    assert.ok(!container.querySelector('.overview-unread-mark-btn, .overview-mark-all-read-btn'))
+    await act(async () => store.updateLive(s => ({ ...s, pendingAsks: [] })))
     await update([done, { ...child, status: 'working', quiet: true, stateChangeSeq: 3 }])
     assert.ok(!container.querySelector('.overview-unread-mark-btn, .overview-mark-all-read-btn'))
     assert.match(container.textContent!, /Syncing conversations/)
@@ -596,7 +599,8 @@ test('running overview shows one active call with its original name independentl
     locale: 'zh-CN',
     primaryTarget: { kind: 'overview' },
     conversations: [conv({ id: 1, status: 'working', runStartedAt: now - 60_000 }),
-      conv({ id: 2, status: 'working', quiet: true, runStartedAt: now - 10_000, doing: 'Private review' })],
+      conv({ id: 2, status: 'working', quiet: true, runStartedAt: now - 10_000, doing: 'Private review' }),
+      ...[21, 22].map(id => conv({ id, parentConversationId: 2, status: 'working', quiet: true }))],
     conversationLives: { 1: { conversationId: 1, text: '', updatedAt: now, tools: [
       { callId: 'verify', toolName: 'bash', input: { command: 'cd /work/helm && pnpm verify' }, status: 'running', startedAt: now - 6000, result: 'Running 15/30 tests' },
       { callId: 'read', toolName: 'read', input: { path: '/work/helm/AGENTS.md' }, status: 'done' },
@@ -612,6 +616,7 @@ test('running overview shows one active call with its original name independentl
     const review = cardById(container, 2)!
     assert.equal(review.querySelector('.overview-card-progress-slot')?.textContent, 'Checklist #2')
     assert.doesNotMatch(review.textContent!, /Private review/)
+    assert.match(review.textContent!, /2 个子会话运行中/)
     assert.match(review.textContent!, /已运行/)
     const toolNames = () => Array.from(activity.querySelectorAll('.conv-activity-label'), label => label.textContent)
     assert.deepEqual(toolNames(), ['bash'])

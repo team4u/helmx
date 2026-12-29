@@ -65,11 +65,18 @@ export function selectAttentionTrees(state: HelmxZustandState, sources?: { conve
 
 const NO_CONVERSATION_IDS: ReadonlySet<number> = new Set()
 
+// Readers subscribe independently. Reuse the merged index without retaining cold rows after the last reader closes.
+const mergedCatalogs = new WeakMap<readonly ConversationSummary[], WeakRef<readonly ConversationSummary[]>>()
 export function mergeActivityConversations(live: readonly ConversationSummary[], retained: readonly ConversationSummary[]) {
   if (!retained.length) return live
   const byId = conversationIndex(live)
   const extra = retained.filter(c => !byId.has(c.id))
-  return extra.length ? [...live, ...extra].sort(compareSummaries) : live
+  if (!extra.length) return live
+  const cached = mergedCatalogs.get(live)?.deref()
+  if (cached?.length === live.length + extra.length && extra.every(c => conversationIndex(cached).get(c.id) === c)) return cached
+  const merged = [...live, ...extra].sort(compareSummaries)
+  mergedCatalogs.set(live, new WeakRef(merged))
+  return merged
 }
 
 /** Unscoped live summaries plus retained activity references, with badge state for the same set. */
