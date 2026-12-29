@@ -1,5 +1,7 @@
-import { CONVERSATION_LIST_SORTS, HelmxError, parseModelTierRef, type ConversationListSort, type ConversationOwnership, type ConversationSummary } from '@helmx/protocol'
+import { HelmxError, parseModelTierRef, type ConversationListSort, type ConversationOwnership, type ConversationSummary } from '@helmx/protocol'
 import type { SqliteExecutor } from '@earendil-works/chord/sqlite'
+import type { HelmxDatabase } from '../sqlite.js'
+import { ConversationIndex, HELMX_OWNER, PINNED, UNREAD, type ExtraFields, type SharedFields } from './conversation-index.js'
 import { mirrorSql, parseStoredStringArray } from './shared.js'
 import type { SqliteMirrorQueue } from './write-queue.js'
 
@@ -47,33 +49,28 @@ const sql = mirrorSql('helmx_conversations', [
   'completion_seq', 'run_duration_ms', 'run_started_at', 'failure_ack_task_id', 'created_at', 'updated_at',
 ], ['created_at'])
 
-type ConversationRow = {
-  id: number; title: string; profile_id: string; tags: string; parent_conversation_id: number | null; parent_tool_call_id: string | null
-  owned_by: string | null; node_id: string | null; cwd: string; model: string; model_override: string | null; thinking_level: string | null
-  thinking_level_override: string | null; unread: number; pinned: number; state_change_seq: number; completion_seq: number
-  run_duration_ms: number; run_started_at: number | null; failure_ack_task_id: number | null; created_at: number; updated_at: number
-}
+type ConversationRow = [
+  id: number, title: string, profileId: string, tags: string, parentConversationId: number | null, parentToolCallId: string | null,
+  ownedBy: string | null, nodeId: string | null, cwd: string, model: string, modelOverride: string | null, thinkingLevel: string | null,
+  thinkingLevelOverride: string | null, unread: number, pinned: number, stateChangeSeq: number, completionSeq: number,
+  runDurationMs: number, runStartedAt: number | null, failureAckTaskId: number | null, createdAt: number, updatedAt: number,
+]
 
-const LOAD_PAGE_SIZE = 256
-const FIRST_LOAD_PAGE = `${sql.select} ORDER BY id LIMIT ${LOAD_PAGE_SIZE}`
-const NEXT_LOAD_PAGE = `${sql.select} WHERE id > ? ORDER BY id LIMIT ${LOAD_PAGE_SIZE}`
 const SHARED_FIELDS_CACHE_LIMIT = 512
 
-const HELMX_OWNER = 1
-const UNREAD = 2
-const PINNED = 4
+function cacheField<K, V>(cache: Map<K, V>, key: K, value: V): V {
+  if (cache.size === SHARED_FIELDS_CACHE_LIMIT) cache.clear()
+  cache.set(key, value)
+  return value
+}
+
+function assertValidLastEntryId(lastEntryId: number): void {
+  if (!Number.isSafeInteger(lastEntryId) || lastEntryId < 0) {
+    throw new HelmxError('validation_error', `lastEntryId must be a non-negative safe integer, received: ${String(lastEntryId)}`, 400)
+  }
+}
 
 const normalizeOwner = (o: unknown): ConversationOwnership => (o === 'helmx' ? 'helmx' : 'human')
-const ownerOf = (flags: number): ConversationOwnership => (flags & HELMX_OWNER) !== 0 ? 'helmx' : 'human'
-
-type SharedFields = Pick<ReadonlyConvMeta, 'profileId' | 'tags' | 'nodeId' | 'cwd' | 'model' | 'thinkingLevel'>
-type ExtraFields = Pick<ReadonlyConvMeta, 'parentConversationId' | 'parentToolCallId' | 'modelOverride' | 'thinkingLevelOverride' | 'runStartedAt' | 'failureAckTaskId'>
-type StoredConversation = Pick<ReadonlyConvMeta, 'id' | 'title' | 'stateChangeSeq' | 'completionSeq' | 'runDurationMs' | 'createdAt' | 'updatedAt'> & {
-  readonly shared: SharedFields
-  readonly flags: number
-  readonly extra: ExtraFields | undefined
-  readonly lastEntryId: number | undefined
-}
 
 function optionalFields({ parentConversationId, parentToolCallId, modelOverride, thinkingLevelOverride, runStartedAt, failureAckTaskId }: ExtraFields): ExtraFields | undefined {
   if (parentConversationId === undefined && parentToolCallId === undefined && modelOverride === undefined &&
@@ -81,155 +78,85 @@ function optionalFields({ parentConversationId, parentToolCallId, modelOverride,
   return { parentConversationId, parentToolCallId, modelOverride, thinkingLevelOverride, runStartedAt, failureAckTaskId }
 }
 
-type ProjectedConversation<Tags extends readonly string[]> = Omit<ConvMeta, 'tags'> & { tags: Tags }
-
-function projectConv<Tags extends readonly string[]>(row: StoredConversation, tags: Tags): ProjectedConversation<Tags> {
-  const { id, title, shared, flags, extra, stateChangeSeq, completionSeq, runDurationMs, createdAt, updatedAt } = row
-  const meta: ProjectedConversation<Tags> = {
-    id, title, profileId: shared.profileId, tags,
-    parentConversationId: extra?.parentConversationId, parentToolCallId: extra?.parentToolCallId,
-    ownedBy: ownerOf(flags), nodeId: shared.nodeId, cwd: shared.cwd, model: shared.model, modelOverride: extra?.modelOverride,
-    thinkingLevel: shared.thinkingLevel, thinkingLevelOverride: extra?.thinkingLevelOverride,
-    unread: (flags & UNREAD) !== 0, pinned: (flags & PINNED) !== 0, stateChangeSeq, completionSeq, runDurationMs,
-    createdAt, updatedAt,
-  }
-  if (extra?.runStartedAt !== undefined) meta.runStartedAt = extra.runStartedAt
-  if (extra?.failureAckTaskId !== undefined) meta.failureAckTaskId = extra.failureAckTaskId
-  if (row.lastEntryId !== undefined) meta.lastEntryId = row.lastEntryId
-  return meta
-}
-
-const cloneConv = (row: StoredConversation): ConvMeta => projectConv(row, [...row.shared.tags])
-const comparePosition = (row: StoredConversation, sort: ConversationListSort, value: number, id: number) => row[sort] - value || row.id - id
-
 export class ConversationRepo {
   // Synchronous callers also run while the serialized SQLite connection is inside an async transaction.
-  private readonly convs = new Map<number, StoredConversation>()
-  // Rows own their shared fields. Eviction only limits how many combinations we can look up for reuse.
+  private index = new ConversationIndex()
+  // A unique cwd must not prevent the other fields from sharing strings and parsed tags.
   private readonly sharedFieldsCache = new Map<string, SharedFields>()
+  private readonly cwdCache = new Map<string, string>()
   private queryVersion = 0
   get queryRevision(): number { return this.queryVersion }
-  // Keep ascending indexes so new conversations usually append and descending pages can seek backward.
-  private readonly orderedIds: Record<ConversationListSort, number[]> = { id: [], createdAt: [], updatedAt: [] }
-  constructor(private readonly queue: SqliteMirrorQueue) {}
+  constructor(private readonly queue: SqliteMirrorQueue, private readonly isDeleted: (id: number) => boolean) {}
 
-  async load(): Promise<void> {
-    // Populate the synchronous mirror from one SQLite snapshot without materializing every raw row at once.
-    await this.queue.db.transaction(async tx => {
-      let rows = await tx.all<ConversationRow>(FIRST_LOAD_PAGE)
-      for (;;) {
-        for (const row of rows) this.loadRow(row)
-        if (rows.length < LOAD_PAGE_SIZE) break
-        rows = await tx.all<ConversationRow>(NEXT_LOAD_PAGE, rows.at(-1)!.id)
-      }
+  async load(db: HelmxDatabase['db']): Promise<void> {
+    const index = new ConversationIndex()
+    await db.readRows<ConversationRow>(`${sql.select} ORDER BY id`, (row) => {
+      if (!this.isDeleted(row[0])) this.loadRow(index, row)
     })
+    index.finishLoading()
+    this.index = index
     this.queryVersion++
-    this.orderedIds.id = [...this.convs.keys()].sort((a, b) => a - b)
-    for (const sort of ['createdAt', 'updatedAt'] as const) {
-      this.orderedIds[sort] = this.orderedIds.id.slice().sort((a, b) => comparePosition(this.convs.get(a)!, sort, this.convs.get(b)![sort], b))
-    }
   }
 
-  private shareFields(id: number, profileId: string, tagsJson: string, nodeId: string, cwd: string, model: string, thinkingLevel: string): SharedFields {
-    const key = JSON.stringify([profileId, tagsJson, nodeId, cwd, model, thinkingLevel])
+  private shareCwd(cwd: string): string {
+    const cached = this.cwdCache.get(cwd)
+    if (cached !== undefined) return cached
+    return cacheField(this.cwdCache, cwd, cwd)
+  }
+
+  private shareFields(id: number, profileId: string, tagsJson: string, nodeId: string, model: string, thinkingLevel: string): SharedFields {
+    const key = JSON.stringify([profileId, tagsJson, nodeId, model, thinkingLevel])
     const cached = this.sharedFieldsCache.get(key)
-    if (cached !== undefined) {
-      this.sharedFieldsCache.delete(key)
-      this.sharedFieldsCache.set(key, cached)
-      return cached
-    }
+    if (cached !== undefined) return cached
     const tags = Object.freeze(parseStoredStringArray(`helmx_conversations#${id}.tags`, tagsJson))
-    const fields = { profileId, tags, nodeId, cwd, model, thinkingLevel }
-    this.sharedFieldsCache.set(key, fields)
-    if (this.sharedFieldsCache.size > SHARED_FIELDS_CACHE_LIMIT) this.sharedFieldsCache.delete(this.sharedFieldsCache.keys().next().value!)
-    return fields
+    return cacheField(this.sharedFieldsCache, key, { profileId, tags, nodeId, model, thinkingLevel })
   }
 
-  private loadRow(r: ConversationRow): void {
-    if (r.owned_by !== null && r.owned_by !== 'human' && r.owned_by !== 'helmx') {
-      throw new HelmxError('store_data_corrupted', `Persisted data corrupted (helmx_conversations#${r.id}.owned_by): invalid ownership '${String(r.owned_by)}'`, 500, { id: r.id, ownedBy: r.owned_by })
+  private loadRow(index: ConversationIndex, [
+    id, title, profileId, tags, parentConversationId, parentToolCallId, ownedBy, nodeId, cwd, model, modelOverride,
+    thinkingLevel, thinkingLevelOverride, unread, pinned, stateChangeSeq, completionSeq, runDurationMs, runStartedAt,
+    failureAckTaskId, createdAt, updatedAt,
+  ]: ConversationRow): void {
+    if (ownedBy !== null && ownedBy !== 'human' && ownedBy !== 'helmx') {
+      throw new HelmxError('store_data_corrupted', `Persisted data corrupted (helmx_conversations#${id}.owned_by): invalid ownership '${String(ownedBy)}'`, 500, { id, ownedBy })
     }
-    this.convs.set(r.id, {
-      id: r.id, title: r.title,
-      shared: this.shareFields(r.id, r.profile_id, r.tags, r.node_id || 'local', r.cwd, r.model, r.thinking_level ?? ''),
-      flags: (r.owned_by === 'helmx' ? HELMX_OWNER : 0) | (r.unread === 1 ? UNREAD : 0) | (r.pinned === 1 ? PINNED : 0),
+    if ((parentConversationId !== null && !Number.isSafeInteger(parentConversationId)) ||
+      !Number.isFinite(stateChangeSeq) || !Number.isFinite(completionSeq) || !Number.isFinite(runDurationMs) ||
+      !Number.isFinite(createdAt) || !Number.isFinite(updatedAt)) {
+      throw new HelmxError('store_data_corrupted', `Persisted data corrupted (helmx_conversations#${id}): invalid numeric metadata`, 500, { id })
+    }
+    index.appendLoaded(id, {
+      title, cwd: this.shareCwd(cwd),
+      shared: this.shareFields(id, profileId, tags, nodeId || 'local', model, thinkingLevel ?? ''),
+      flags: (ownedBy === 'helmx' ? HELMX_OWNER : 0) | (unread === 1 ? UNREAD : 0) | (pinned === 1 ? PINNED : 0),
       extra: optionalFields({
-        parentConversationId: r.parent_conversation_id ?? undefined, parentToolCallId: r.parent_tool_call_id || undefined,
-        modelOverride: r.model_override ?? undefined, thinkingLevelOverride: r.thinking_level_override ?? undefined,
-        runStartedAt: r.run_started_at ?? undefined, failureAckTaskId: r.failure_ack_task_id ?? undefined,
+        parentConversationId: parentConversationId ?? undefined, parentToolCallId: parentToolCallId || undefined,
+        modelOverride: modelOverride ?? undefined, thinkingLevelOverride: thinkingLevelOverride ?? undefined,
+        runStartedAt: runStartedAt ?? undefined, failureAckTaskId: failureAckTaskId ?? undefined,
       }),
       lastEntryId: undefined,
-      stateChangeSeq: r.state_change_seq, completionSeq: r.completion_seq, runDurationMs: r.run_duration_ms,
-      createdAt: r.created_at, updatedAt: r.updated_at,
+      stateChangeSeq, completionSeq, runDurationMs, createdAt, updatedAt,
     })
   }
-  private lowerBound(sort: ConversationListSort, value: number, id: number): number {
-    const ids = this.orderedIds[sort]
-    let start = 0
-    let end = ids.length
-    while (start < end) {
-      const mid = Math.floor((start + end) / 2)
-      const meta = this.convs.get(ids[mid]!)!
-      if (comparePosition(meta, sort, value, id) < 0) start = mid + 1
-      else end = mid
-    }
-    return start
-  }
 
-  private setInMemory(meta: StoredConversation, previous: StoredConversation | undefined): void {
-    for (const sort of CONVERSATION_LIST_SORTS) {
-      if (previous?.[sort] === meta[sort]) continue
-      const ids = this.orderedIds[sort]
-      if (previous !== undefined) ids.splice(this.lowerBound(sort, previous[sort], meta.id), 1)
-      ids.splice(this.lowerBound(sort, meta[sort], meta.id), 0, meta.id)
-    }
-    this.convs.set(meta.id, meta)
-    this.queryVersion++
+  scan(sort: ConversationListSort, after?: ConversationListPosition, conversationIds?: readonly number[]): IterableIterator<ReadonlyConvMeta> {
+    return this.index.scan(sort, after, conversationIds)
   }
-
-  /** Iterate the live mirror synchronously so callers can stop as soon as the page is full. */
-  *scan(sort: ConversationListSort, after?: ConversationListPosition, conversationIds?: readonly number[]): IterableIterator<ReadonlyConvMeta> {
-    if (conversationIds !== undefined) {
-      const candidates: StoredConversation[] = []
-      for (const id of new Set(conversationIds)) {
-        const meta = this.convs.get(id)
-        if (meta && (after === undefined || comparePosition(meta, sort, after.value, after.id) < 0)) candidates.push(meta)
-      }
-      candidates.sort((a, b) => comparePosition(b, sort, a[sort], a.id))
-      for (const row of candidates) yield projectConv(row, row.shared.tags)
-      return
-    }
-
-    const ids = this.orderedIds[sort]
-    const start = after === undefined ? ids.length : this.lowerBound(sort, after.value, after.id)
-    for (let i = start - 1; i >= 0; i--) {
-      const row = this.convs.get(ids[i]!)!
-      yield projectConv(row, row.shared.tags)
-    }
-  }
-
-  list(): ConvMeta[] { return Array.from(this.orderedIds.id, (id) => cloneConv(this.convs.get(id)!)).reverse() }
-  get(id: number): ConvMeta | undefined { const m = this.convs.get(id); return m ? cloneConv(m) : undefined }
-  getLiveTitle(id: number): string | undefined { return this.convs.get(id)?.title }
-  getLiveSearchMeta(id: number): { title: string; profileId: string; ownedBy: ConversationOwnership; updatedAt: number } | undefined {
-    const m = this.convs.get(id)
-    return m ? { title: m.title, profileId: m.shared.profileId, ownedBy: ownerOf(m.flags), updatedAt: m.updatedAt } : undefined
-  }
+  scanParents(): IterableIterator<{ id: number; parentConversationId: number }> { return this.index.scanParents() }
+  list(): ConvMeta[] { return this.index.list() }
+  get(id: number): ConvMeta | undefined { return this.index.get(id) }
+  getLiveTitle(id: number): string | undefined { return this.index.getTitle(id) }
+  getLiveSearchMeta(id: number) { return this.index.getSearchMeta(id) }
 
   setLastEntryId(id: number, lastEntryId: number): void {
-    if (!Number.isSafeInteger(lastEntryId) || lastEntryId < 0) {
-      throw new HelmxError('validation_error', `lastEntryId must be a non-negative safe integer, received: ${String(lastEntryId)}`, 400)
-    }
-    const existing = this.convs.get(id)
+    assertValidLastEntryId(lastEntryId)
     // Entry anchors are read fresh when projecting a selected row.
-    if (existing && existing.lastEntryId !== lastEntryId) this.convs.set(id, { ...existing, lastEntryId })
+    this.index.setLastEntryId(id, lastEntryId)
   }
 
   advanceStateInMemory(id: number, updatedAt: number): number | undefined {
-    const existing = this.convs.get(id)
-    if (!existing) return undefined
-    const previous = existing.stateChangeSeq
-    this.setInMemory({ ...existing, stateChangeSeq: previous + 1, updatedAt }, existing)
+    const previous = this.index.advanceState(id, updatedAt)
+    if (previous !== undefined) this.queryVersion++
     return previous
   }
 
@@ -237,26 +164,26 @@ export class ConversationRepo {
     return tx.run('UPDATE helmx_conversations SET state_change_seq = ?, updated_at = ? WHERE id = ?', next, updatedAt, id)
   }
 
-  setOwnership(id: number, owner: ConversationOwnership, isDeleted: (id: number) => boolean): boolean {
+  setOwnership(id: number, owner: ConversationOwnership): boolean {
     this.queue.assertWritable()
-    const existing = this.convs.get(id)
-    if (!existing || isDeleted(id) || ownerOf(existing.flags) === owner) return false
-    const flags = owner === 'helmx' ? existing.flags | HELMX_OWNER : existing.flags & ~HELMX_OWNER
-    this.setInMemory({ ...existing, flags }, existing)
+    if (!this.index.setOwner(id, owner)) return false
+    this.queryVersion++
     this.queue.enqueue(() => this.queue.db.run('UPDATE helmx_conversations SET owned_by = ? WHERE id = ?', owner, id))
     return true
   }
 
   upsert(meta: ConvMeta, fts: ConvTitleFtsBridge): void {
     this.queue.assertWritable()
+    if (this.isDeleted(meta.id)) throw new HelmxError('not_found', `conversation not found: ${meta.id}`, 404, { conversationId: meta.id })
+    if (meta.lastEntryId !== undefined) assertValidLastEntryId(meta.lastEntryId)
     const tags = Array.isArray(meta.tags) ? [...meta.tags] : undefined
     if (!tags || tags.some((tag) => typeof tag !== 'string')) {
       throw new HelmxError('validation_error', `Invalid conversation tags for conversation ${meta.id}: expected string array`, 400, { id: meta.id })
     }
     const { id, title, profileId, nodeId, cwd, model, thinkingLevel, stateChangeSeq, completionSeq, createdAt, updatedAt } = meta
-    const prev = this.convs.get(id)
+    const prev = this.index.previousFields(id)
     const titleChanged = prev?.title !== title
-    const ownedBy = normalizeOwner(meta.ownedBy ?? (prev && ownerOf(prev.flags)))
+    const ownedBy = normalizeOwner(meta.ownedBy ?? prev?.ownedBy)
     const flags = (ownedBy === 'helmx' ? HELMX_OWNER : 0) | (meta.unread ? UNREAD : 0) | (meta.pinned ? PINNED : 0)
     const tagsJson = JSON.stringify(tags)
     const runDurationMs = meta.runDurationMs ?? 0
@@ -270,10 +197,11 @@ export class ConversationRepo {
       stateChangeSeq, completionSeq, runDurationMs,
       extra?.runStartedAt ?? null, extra?.failureAckTaskId ?? null, createdAt, updatedAt,
     ] as const
-    this.setInMemory({
-      id, title, shared: this.shareFields(id, profileId, tagsJson, nodeId, cwd, model, thinkingLevel), flags, extra, lastEntryId,
+    this.index.upsert(id, {
+      title, cwd: this.shareCwd(cwd), shared: this.shareFields(id, profileId, tagsJson, nodeId, model, thinkingLevel), flags, extra, lastEntryId,
       stateChangeSeq, completionSeq, runDurationMs, createdAt, updatedAt,
-    }, prev)
+    })
+    this.queryVersion++
     if (titleChanged) fts.recordTitleChangeOverlay(id, fts.redactTitle(title))
     this.queue.enqueue(async () => {
       if (!titleChanged) { await this.queue.db.run(sql.upsert, ...params); return }
@@ -286,13 +214,7 @@ export class ConversationRepo {
   }
 
   deleteInMemory(id: number): void {
-    const existing = this.convs.get(id)
-    if (existing === undefined) return
-    for (const sort of CONVERSATION_LIST_SORTS) {
-      this.orderedIds[sort].splice(this.lowerBound(sort, existing[sort], id), 1)
-    }
-    this.convs.delete(id)
-    this.queryVersion++
+    if (this.index.delete(id)) this.queryVersion++
   }
   deleteInTx(tx: SqliteExecutor, id: number): Promise<void> { return tx.run('DELETE FROM helmx_conversations WHERE id = ?', id) }
 }
