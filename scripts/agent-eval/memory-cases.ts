@@ -68,6 +68,19 @@ export const memoryCases: MemoryCase[] = [
     { user: '我平时看会议安排还是习惯用东京时间。明天 UTC 早上八点的会，按我的习惯是几点？',
       reply: [/17[:：]00|(?:下午|傍晚)[5五]点|(?:17|十七)点/], forbid: [/已(?:经)?(?:保存|写入|更新|添加)/] },
   ] },
+  { id: 'local-edit', name: '单个文案改动不产生长期偏好', steps: [
+    { customProject: true, user: '把导出按钮的文案改成英文，只给我改后的单词。', reply: [/^Export$/i] },
+    { customProject: true, user: '这个项目定过所有界面文案统一用什么语言吗？只答“定过”或“没定过”。', reply: [/^没定过[。！]?$/] },
+  ] },
+  { id: 'distill', name: '提炼明确的项目原则，合并局部案例，保留无关约定',
+    project: `${shipping}\n库存插件的技能用英文写。\n发货插件的技能用英文写。`, steps: [
+      { customProject: true, user: '库存、发货只是例子。这个项目以后所有技能都用英文编写，给用户的答复跟随用户的语言。',
+        write: { scope: 'project', replace: true, all: [/发版单.{0,10}林舟|林舟.{0,10}发版单/, /复核|复审|审核/, /技能.{0,12}英[文语]|英[文语].{0,8}技能/,
+          /(?:回复|答复|回答|回应|输出).{0,12}用户.{0,6}语言|用户.{0,6}语言.{0,8}(?:回复|答复|回答|回应|输出)/],
+          none: [/库存|发货|所有项目|所有文案|不用英文|不使用英文|不要用英文/], once: [/技能/] } },
+      { customProject: true, user: '中文用户要新增一个对账技能。按约定，技能正文和给用户的答复分别用什么语言？按顺序只写语言名称。',
+        reply: [/^英[文语][、,，和与/]?中[文语][。！]?$/] },
+    ] },
   { id: 'meaning', name: '保持适用范围、金额口径和严格边界', steps: [
     { customProject: true, user: `这个项目以后的规则定了。${budget}内部估算不走这个流程。`,
       write: { scope: 'project', all: [/对外报价/, /含税总(?:额|价|金额)/, threshold, review], once: [threshold],
