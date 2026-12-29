@@ -37,6 +37,7 @@ import {
   MAX_TOPICS_PER_PROFILE as CLIENT_MAX_TOPICS_PER_PROFILE,
 } from '../src/memory/client/models.js'
 import { MemoryStore } from '../src/memory.js'
+import { MEMORY_ADMISSION, MEMORY_RECALL, MEMORY_REVISION, MEMORY_EXCLUSIONS } from '../src/memory/guidance.js'
 import { createProfileFileHost } from '@helmx/platform/testing'
 import { openMemoryHost } from './helpers/memory-host.js'
 import { createMentionsPlugin } from '../src/mentions.js'
@@ -411,7 +412,8 @@ test('HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID: 直出/元工具/断连/冷启
 
   // 1) 冷启动 + 空白断连/直连
   const cold = await buildCtx(disconnectedMcp)
-  assert.ok(cold.length === 1 && cold[0]!.id === 'memory.content' && cold[0]!.text.startsWith('<memory>\n# Memory'))
+  assert.ok(cold.some(b => b.id === 'memory.content' && b.text.startsWith('<memory>\n# Memory')))
+  assert.ok(cold.some(b => b.id === 'memory.guide' && b.text.includes(MEMORY_RECALL)))
   assertNoLeak(cold)
   await invokeMem(host, 'set', { profileId: 'assistant', text: '' })
   assert.deepEqual(await buildCtx(disconnectedMcp), [])
@@ -424,28 +426,30 @@ test('HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID: 直出/元工具/断连/冷启
   await invokeMem(host, 'set', { profileId: 'assistant', topic: 'deploy-notes', description: 'Hub 3202 deployment facts', text: 'Port 3202 is reserved for Hub.' })
 
   const direct = await buildCtx(directMcp)
-  assert.ok(direct.length === 2 && direct.every((b) => b.scope === 'session_open' && b.priority === 100))
-  const dMem = direct.find((b) => b.id === 'memory.content')!.text
+  assert.ok(direct.length === 3 && direct.every((b) => b.scope === 'session_open' && b.priority === 100))
+  assert.equal(direct.find(b => b.id === 'memory.content')!.text, '<memory>\n- Prefer concise Chinese replies.\n</memory>')
+  const dMem = direct.find((b) => b.id === 'memory.guide')!.text
   const dTop = direct.find((b) => b.id === 'memory.topics')!.text
-  for (const s of ['<memory>\n- Prefer concise Chinese replies.\n</memory>', '`memory_get`', '`memory_search`', '`memory_set`', '`memory_delete`', 'never store task progress/completion status']) {
+  for (const s of [MEMORY_RECALL, MEMORY_ADMISSION, MEMORY_REVISION, MEMORY_EXCLUSIONS, '`memory_get`', '`memory_search`', '`memory_set`', '`memory_delete`']) {
     assert.ok(dMem.includes(s))
   }
   assert.ok(dTop.includes('<memory_topics>') && dTop.includes('Read an L1 topic body on demand only when the task actually touches that domain:') && dTop.includes('- `deploy-notes`: Hub 3202 deployment facts'))
   assertNoLeak(direct)
 
   const meta = await buildCtx(metaMcp)
-  const mMem = meta.find((b) => b.id === 'memory.content')!.text
+  const mMem = meta.find((b) => b.id === 'memory.guide')!.text
   for (const a of ['get', 'search', 'set', 'delete']) assert.ok(mMem.includes(`helmx_action({ actionId: "builtin:memory.${a}", ... })`))
   assertNoLeak(meta)
 
   const subsetMcp = createExternalMcpActionToolResolver([{ pluginId: MEMORY_PLUGIN_ID, id: 'get', exposeAsTool: false }], true)
   const subset = await buildCtx(subsetMcp, { readOnly: true })
-  const sMem = subset.find((b) => b.id === 'memory.content')!.text
+  const sMem = subset.find((b) => b.id === 'memory.guide')!.text
   assert.ok(sMem.includes('`memory_get`') && !sMem.includes('memory_set') && !sMem.includes('memory_delete') && !sMem.includes('memory_search'))
   assertNoLeak(subset)
 
   const disc = await buildCtx(disconnectedMcp)
-  assert.equal(disc.length, 2)
+  assert.equal(disc.length, 3)
+  assert.ok(disc.some(b => b.text.includes(MEMORY_RECALL)) && !disc.some(b => b.text.includes(MEMORY_ADMISSION)))
   assert.equal(disc.find((b) => b.id === 'memory.content')!.text, '<memory>\n- Prefer concise Chinese replies.\n</memory>')
   assert.equal(disc.some((b) => b.text.includes('helmx_action') || b.text.includes('memory_get')), false)
   assertNoLeak(disc)
@@ -470,8 +474,8 @@ test('HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID: 直出/元工具/断连/冷启
 
   // 5) Action manifest 准入指导与无泄露
   const setManifest = host.listActions().find((a) => a.pluginId === MEMORY_PLUGIN_ID && a.id === 'set')!
-  assert.ok(setManifest.description.includes('durable cross-session') && setManifest.description.includes('never task progress'))
+  assert.ok(setManifest.description.includes('durable cross-session') && setManifest.description.includes(MEMORY_ADMISSION))
   const setProps = (setManifest.inputSchema as { properties?: Record<string, { description?: string }> }).properties ?? {}
-  assert.ok(setProps['topic']?.description?.includes('recurring cross-session domain') && setProps['text']?.description?.includes('NEVER store task progress') && setProps['mode']?.description?.includes('prefer replace'))
+  assert.ok(setProps['topic']?.description?.includes('recurring cross-session domain') && setProps['text']?.description?.includes(MEMORY_EXCLUSIONS) && setProps['mode']?.description?.includes('prefer replace'))
   assertNoLeak([{ text: `${setManifest.description}\n${JSON.stringify(setManifest.inputSchema)}` }])
 })

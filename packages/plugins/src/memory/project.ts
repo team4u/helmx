@@ -67,13 +67,15 @@ const NAMED_PROJECT = /(?:项目|項目|专案|專案|\b[Pp]roject\b)[ \t]*(?:[�
 // Standalone revisions with no subject lose their referent when a prior project turn is excluded.
 const CONTEXTUAL_EDIT = /^(?:那就?|还是|请)?(?:改成|改为|换成|改回|按刚才|把刚才|把上面|把之前|沿用上面)|^(?:please )?(?:change|switch|revert|update) (?:it|that|this|the above)\b/
 
+export const isContextualEdit = (raw: string) => CONTEXTUAL_EDIT.test(raw.normalize('NFKC').toLowerCase().trimStart())
+
 export function outsideScope(raw: string, projectId?: string, projects?: ProjectMemory, source: 'input' | 'memory' = 'memory'): boolean {
   const normalized = raw.normalize('NFKC')
   if (!projectId) {
     if (PROJECT_POINTER.test(normalized) || NAMED_PROJECT.test(normalized.replace(GENERIC_PROJECT, ' '))) return true
   }
   const text = normalized.toLowerCase()
-  if (!projectId && source === 'input' && CONTEXTUAL_EDIT.test(text.trimStart())) return true
+  if (!projectId && source === 'input' && isContextualEdit(text)) return true
   return projects?.mentionsOtherProject(text, projectId) ?? false
 }
 
@@ -87,8 +89,10 @@ export class ProjectMemory {
   private rows?: PluginKvHandle<ProjectState>
   private names?: Array<{ id: string; name: RegExp }>
   private readonly projectInputs: PluginSessionDocHandle<Array<{ id: string; scoped: boolean; foreign: boolean }>>
+  readonly priorProfileCandidate: PluginSessionDocHandle<string | null>
   constructor(private readonly ctx: HelmxPluginContext) {
     this.projectInputs = ctx.sessionDoc('project-inputs', [], { durable: false })
+    this.priorProfileCandidate = ctx.sessionDoc<string | null>('prior-profile-candidate', null, { durable: false })
     ctx.host.onEvent('plugin.doc.updated', ({ doc }) => {
       if (doc.pluginId === PROJECTS_PLUGIN_ID && doc.name === PROJECT_DIRECTORY_DOC) this.names = undefined
     })

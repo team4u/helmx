@@ -26,6 +26,13 @@ Projects 提供 `helmx.project-context`。Memory 在 `turn_settled` 采集前确
 
 项目文件与候选位于 Memory 插件数据目录 `projects/<projectId>/`，开关和最近一次结果按项目 ID 存在 `projects` KV 命名空间。收到 `project.deleted` 后，在该项目的写锁内再次检查项目是否存在，再清理文件与状态。插件服务对账及 Projects 能力恢复时也会检查遗留记录，覆盖 Memory 停用期间发生的删除。能力不可用时保留项目数据。
 
+## 记忆如何影响行为
+
+- 助手在遵守上层指令的前提下，依次采用当前明确请求、现行项目规范、项目记忆和角色偏好。同一范围采用最新明确纠正，L0 和 L1 只区分加载方式。当前事实要核查，过去的一次授权不能沿用。
+- 明确的长期偏好、纠正、定案和无法从现有资料得知的经验可以即时保存。一次性例外只影响当前操作。讨论、赞许、转述和助手建议都不能单独形成长期约定。
+- 更正或忘记时先在同一范围读取完整目标，保留无关条款，核对另一层是否存在重复。忘掉一条时只移除该条，整个专题失效时才删除文件。无需把遗忘请求另存成新规则。
+- [中文记忆评测](../guides/agent-eval.md#中文记忆评测)在隔离环境中验证原生助手的 L0 读写和新会话召回。
+
 ## 为什么好用 / 适用场景
 
 - **热冷分层、保住 Prompt Cache**：L0 `MEMORY.md`（上限 `4,000` 字符）只保留全局偏好、行为纠偏与跨项目硬约定，顶层会话每回合稳定注入；成块的非代码仓隐性背景或跨会话高频踩坑下沉到 L1 `memory/<topic>.md`（单篇 `8,000` 字符，每个作用域最多 `32` 篇），每回合仅注入稳定的一行目录索引（不含动态字数），需要时再通过 `builtin:memory.get` / `search` 按需读取，在普通模式与只读 `/plan` 模式下均可使用。
@@ -82,14 +89,14 @@ helmx memory dream_configure --enabled true --hour 4 --timezone Asia/Shanghai
 
 | 段落 ID | 触发条件 | 注入内容与行为 |
 | :--- | :--- | :--- |
-| `memory.content` | `MEMORY.md` 非空白 | `<memory>` 包裹正文（超 `4,000` 字符时截断前 `4,000` 字符并附超限提醒）+ 分层使用指引 |
-| `memory.guide` | `MEMORY.md` 为空白 | 仅注入分层使用指引，不报异常 |
+| `memory.guide` | 至少一个范围已开启 | 单独注入一次 `<memory_guide>`，涵盖冲突优先级、使用边界、即时写入和目标选择。只开启项目时使用 `memory.project.guide` |
+| `memory.content` | `MEMORY.md` 非空白 | `<memory>` 包裹正文，超出 `4,000` 字符时仅展示前 `4,000` 字符并附超限提醒 |
 | `memory.assets-missing` | `MEMORY.md` 曾初始化但被外部删除 | 发出按 `profileId` 去重的 warning 通知并注入 `<memory_assets_missing>` 警告，绝不静默重建空文件 |
 | `memory.topics` | 存在任意 `memory/<topic>.md` | 注入 `<memory_topics>` 静态目录（`- \`<topic>\`: <description>`，独立于 `MEMORY.md` 状态，缺失或空白主记忆时照常注入） |
 
 插件停用后，所有注入段落、`update_memory` 工具、`helmx memory` 动态命令与受管技能 `memory` 即时消失，不留幻影提示词。
 
-针对外部 ACP 代理，本插件同步实现 `HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID`（`session_open`，`priority: 100`）：在顶层且启用记忆的会话首次开启时注入 `<memory>`、`<memory_topics>`（及缺失时的 `<memory_assets_missing>`），并基于当前会话真实 MCP 投影结果动态生成 `builtin:memory.{get,search,set,delete}` 调用指引（支持直接工具与 `helmx_action` 元工具，MCP 未挂载时零幻影提示，绝不泄漏 `update_memory` / `run_action`）。
+针对外部 ACP 代理，本插件同步实现 `HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID`（`session_open`，`priority: 100`）：在顶层且启用记忆的会话首次开启时注入 `<memory>`、`<memory_topics>`（及缺失时的 `<memory_assets_missing>`），并基于当前会话真实 MCP 投影结果动态生成 `builtin:memory.{get,search,set,delete}` 调用指引（支持直接工具与 `helmx_action` 元工具，MCP 未挂载且有记忆时仅提供使用原则，空白时不注入，绝不泄漏 `update_memory` / `run_action`）。
 
 ### 2. 存储安全、配额与单锁多文件原子 CAS
 
@@ -101,8 +108,12 @@ helmx memory dream_configure --enabled true --hour 4 --timezone Asia/Shanghai
 
 1. **纯 `turn_settled` 单源有界采集**：
    - 仅监听标准 `turn_settled` 钩子（`outcome === 'completed'`、顶层 `ownedBy === 'human'`）：抽取并去噪脱敏人类输入（`<= 1,500` 字符，保留 Markdown 标题/列表/加粗要点与中文短纠偏，过滤纯寒暄确认词），并附带头尾有界的 `assistantText`（`<= 800` 字符）**仅作只读指代消歧上下文**（严禁单凭助手总结或任务产出生成记忆）。
+   - 过滤纯确认、纯标点和命令，不按字数丢弃「撤回」「仅这次」「不要记」等短输入。先脱敏再取首尾，保留长输入末尾的限定。「改成周六」这类省略主语的角色偏好修订只在同轮有前文或上一轮候选仍可核实时采集。跨项目讨论、跳过的回合和重启会断开指代。超出每批 `20,000` 字符预算时按时间顺序连续分批，边界处尽量将短修订与同一会话的上一条一起送出。
    - 不采集 `pi.compaction` 短期工作态交接摘要，避免将半截任务进度灌入长期记忆或在中途写回记忆击穿活跃会话的 Prompt Cache。
    - 角色候选池落盘 `<dataDir>/plugins/builtin%3Amemory/dream/<profileId>/candidates.json`（上限 `64` 条、`14` 天 TTL，满池按新近优先裁剪）；文件损坏时显式报 `500 dream_candidates_corrupt` 且不清空原文件。
+   - **主动编辑与候选失效**。清空主记忆、删除专题、替换后旧正文不再完整保留，或改变已有专题摘要时，在同一把 `MEMORY.md` 锁内先清空该范围的待整理摘录，记录输入截止时间 `discardThrough`。编辑失败时恢复候选。截止时间及以前提交的输入即使稍后结算也不再采集。混合新旧输入时只保留符合条件的新输入，省略共用的标题和回复。系统无法将整轮摘录精确对应到一条规则，因此也可能丢弃同一范围内尚未整理的其他偏好。新建、纯追加以及其他角色和项目不受影响。该机制适用于插件写入，直接编辑磁盘文件不产生这一记录。
+   - **专题摘要**。替换时未指定摘要，如果旧摘要与旧正文自动派生的值一致，则根据新正文重新生成。其他自定义摘要继续保留。
+   - **在途修订**。Dream 提交前在锁内复查本批来源会话的候选标识。出现后续输入或原候选已失效时丢弃旧稿，不会把已清除的候选放回队列。返回值 `sentCount` 是发给模型的条数，`consumed` 是成功从队列移除的条数。清理失败会单独报错。
 2. **定时与积满自动触发**：
    - 每日本地 `03:00`（`createDurableScheduler` claim-before-sweep）扫掠清理过期候选并整理。
    - 全局调度、目标记忆和对应自动整理开关都开启时，若待整理候选达 `>= 32` 条或总字符 `>= 20,000` 字符，异步拉起单飞 `dreamFor`；在途期间新到触发通过尾随标记在 `applied: true` 收敛后补跑一轮；自动运行失败或 CAS 冲突后施加 `1` 小时冷却防空转（不阻塞手动与每日定时）。
@@ -110,7 +121,7 @@ helmx memory dream_configure --enabled true --hour 4 --timezone Asia/Shanghai
    - **严准入、常态 No-op 与主动清退**：系统与用户提示词明示当次目标线与硬拒绝上限 `min(4000, max(3000, 当前长度))`、严格准入门槛（30 天行为改变测试 + SSOT 非可现查原则，常规干活回合原样返回 `topics: []` 为常态）、L1 高门槛（不为单次偶发任务建主题）、唯有人类意图/纠偏/确认可产出规则（助手摘录仅消歧）、主动清退存量中混入的任务进度/重复仓库规范/自指元规则（清退后无实质价值的主题直接 `delete`），以及反空洞化与语言一致性；现有主题按候选关键词重叠度在 `40,000` 字符读取预算内全文展示，超预算未展示主题标记只读索引并由代码硬拦截盲改/盲删（`unseen_topic_mutation`）。
    - **Dream 对比快照与脱敏后的草稿**，按文件和字段检查受限内容。正文按标题路径和完整 Markdown 段落或列表项比较，同一章节可重排。范围外条目必须原样保留，不能新增、复制、改写、移动或删除。受限标题下的内容一同保留。主题名与描述分别检查，删除主题也要校验。用户仍可主动管理历史记忆。
    - **首轮出现容量超限（`over_cap` / `over_budget` / `over_topic_cap` / `too_many_topics`）或范围冲突（`project_scope`）时**，Dream 在同一 `300s` 时限内请模型修复一次。修复提供拒绝原因、原始 `MEMORY.md`、可写和只读主题清单、涉及的可写主题原文与脱敏草稿，不重发候选。修复稿重新执行全部校验，仍失败则放弃写回并保留候选。范围冲突通知只指出涉及的字段，不展示受限原文。
-   - **单飞统一分级通知与 ACP 模型门禁**：Dream 依赖无状态补全；若未在 `builtin:memory` 插件设置中配置 `dreamModel` 且角色生效模型为外部 ACP（`executionMode === 'agent_turn'`），单次整理会优雅跳过并记录 `reason: 'agent_turn_model_unsupported'`（Web 界面 Dream 状态区据此展示明确配置引导，不触发报错告警）。模型输出被拒或 CAS 冲突仅发单条 `warning` 通知（附可操作建议与脱敏诊断，候选全部保留）；受控停机 `stop()` 产生的中止静默收敛，真实模型/IO 故障报 `error`。
+   - **单飞统一分级通知与 ACP 模型门禁**：Dream 依赖无状态补全；若未在 `builtin:memory` 插件设置中配置 `dreamModel` 且角色生效模型为外部 ACP（`executionMode === 'agent_turn'`），单次整理会优雅跳过并记录 `reason: 'agent_turn_model_unsupported'`（Web 界面 Dream 状态区据此展示明确配置引导，不触发报错告警）。模型输出被拒或 CAS 冲突仅发单条 `warning` 通知（附脱敏诊断，保留仍有效的候选）；受控停机 `stop()` 产生的中止静默收敛，真实模型/IO 故障报 `error`。
 
 ## 动作、工具与 CLI 速查
 
@@ -140,6 +151,8 @@ helmx memory dream_configure --enabled true --hour 4 --timezone Asia/Shanghai
 | 模块 | 路径 |
 | :--- | :--- |
 | 插件入口（动作/工具/钩子/插槽/服务接线） | `packages/plugins/src/memory.ts` |
+| 共享记忆使用和准入规则 | `packages/plugins/src/memory/guidance.ts` |
+| 候选持久化与编辑失效 | `packages/plugins/src/memory/candidates.ts` |
 | 记忆文件存储（L0/L1、文件锁、多文件原子 CAS） | `packages/plugins/src/memory/store.ts` |
 | 项目作用域、存储和对账 | `packages/plugins/src/memory/project.ts` |
 | Dream 引擎（单源采集、积满与定时触发、修复轮、CAS 写回） | `packages/plugins/src/memory/dream.ts` |
