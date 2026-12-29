@@ -36,7 +36,7 @@ import {
 const SETTLED_RUNS_PER_CONVERSATION = 64
 const MAX_IDLE_OBSERVATIONS = 128
 
-type IdleProjection = Pick<ConversationMirror, 'runFirstEntry' | 'readingTurnId' | 'standaloneReply' | 'lastSettlementQuiet'> &
+type IdleProjection = Pick<ConversationMirror, 'runFirstEntry' | 'readingTurnId' | 'standaloneReply' | 'lastSettlementFlag'> &
   { emptyLiveAt?: number }
 
 export interface TurnSettledListener {
@@ -173,11 +173,11 @@ export class ConversationTracker {
         this.idleObservations.delete(oldest)
         const candidate = this.mirrors.get(oldest)
         if (!candidate || !this.canReclaimObservation(oldest, candidate)) continue
-        const { lastEmittedLive, lastSettlementQuiet, readingTurnId, standaloneReply, runFirstEntry } = candidate
+        const { lastEmittedLive, lastSettlementFlag, readingTurnId, standaloneReply, runFirstEntry } = candidate
         // A continue without queued input or failure can lack run.first. Keep the previous settlement's lower bound.
-        if (runFirstEntry !== undefined || readingTurnId !== undefined || lastSettlementQuiet || lastEmittedLive !== undefined) {
+        if (runFirstEntry !== undefined || readingTurnId !== undefined || lastSettlementFlag || lastEmittedLive !== undefined) {
           this.idleProjection.set(oldest, {
-            runFirstEntry, readingTurnId, standaloneReply, lastSettlementQuiet, emptyLiveAt: lastEmittedLive?.updatedAt,
+            runFirstEntry, readingTurnId, standaloneReply, lastSettlementFlag, emptyLiveAt: lastEmittedLive?.updatedAt,
           })
         }
         this.mirrors.delete(oldest)
@@ -749,10 +749,13 @@ export class ConversationTracker {
     this.syncAndNotifyActivity(m)
     let completion: Promise<void> | void
     try {
-      const quiet = outcome === 'completed' && !m.replyRequested && isQuietTurn(inputs)
+      // Only consumed inputs decide the audience. A published reply always belongs to the user.
+      const internal = !m.replyRequested && inputs.length > 0 && inputs.every(input =>
+        input.origin === 'agent' && (input.quiet || input.quietCompletion))
+      const quietCompletion = outcome === 'completed' && internal
       m.replyGuard = undefined
       m.replyRequested = false
-      m.lastSettlementQuiet = quiet
+      m.lastSettlementFlag = quietCompletion ? (isQuietTurn(inputs) ? 'quiet' : 'quietCompletion') : undefined
       flushLiveNow(this.liveHost, conversationId)
       const settledAt = Date.now()
       const meta = this.o.store.getConv(conversationId)
@@ -761,19 +764,18 @@ export class ConversationTracker {
         if (meta.parentConversationId !== undefined && this.o.ownershipOf !== undefined) {
           try { isBackground = this.o.ownershipOf(conversationId) !== 'human' } catch { isBackground = false }
         }
-        const unread = quiet ? meta.unread : outcome === 'completed' && !isBackground
+        const unread = internal ? meta.unread : outcome === 'completed' && !isBackground
         const elapsedMs = meta.runStartedAt !== undefined && settledAt >= meta.runStartedAt ? settledAt - meta.runStartedAt : 0
         const updated: ConvMeta = {
           ...meta, unread, completionSeq: meta.completionSeq + 1, stateChangeSeq: meta.stateChangeSeq + 1,
           runDurationMs: meta.runDurationMs + elapsedMs, runStartedAt: undefined, updatedAt: settledAt,
         }
         this.o.store.upsertConv(updated)
-        const settledStatus = unread ? 'done' : statusNow(updated, outcome)
-        const settledSummary = this.buildSummary(conversationId, updated, settledStatus, 0, undefined, quiet)
+        const settledSummary = this.buildSummary(conversationId, updated, statusNow(updated, outcome), 0, undefined)
         this.publishSummary(conversationId, settledSummary)
         this.usage.schedule(conversationId, { publishWhenReady: settledSummary.contextUsage === undefined })
       }
-      const payload: TurnSettledPayload = { conversation: this.summaryOf(conversationId, outcome), inputs, outcome, error, settledAt, ...(quiet ? { quiet: true } : {}) }
+      const payload: TurnSettledPayload = { conversation: this.summaryOf(conversationId, outcome), inputs, outcome, error, settledAt, ...(quietCompletion ? { quiet: true } : {}) }
       const dispatch = (text: string | undefined) => this.o.events.onTurnSettled(
         text !== undefined && text.trim() !== '' ? { ...payload, assistantText: text } : payload, inputs,
       )
@@ -885,7 +887,7 @@ export class ConversationTracker {
 
   private buildSummary(
     conversationId: number, meta: ConvMeta, status: ConversationStatus,
-    pendingAskCount: number, doing: string | undefined, quiet?: boolean,
+    pendingAskCount: number, doing: string | undefined,
   ): ConversationSummary {
     const mirror = this.mirrors.get(conversationId)
     const summary = summaryOf({
@@ -900,14 +902,16 @@ export class ConversationTracker {
     })
     // The active run, unlike the request's busy policy or paged history, includes promoted steers.
     const inputs = mirror?.live?.run?.inputs
-    const lastSettlementQuiet = mirror?.lastSettlementQuiet ?? this.idleProjection.get(conversationId)?.lastSettlementQuiet
-    if (quiet ?? (inputs ? isQuietTurn(mirror.currentInputs()) : lastSettlementQuiet)) summary.quiet = true
     if (doing !== undefined && inputs && mirror) {
+      if (isQuietTurn(mirror.currentInputs())) summary.quiet = true
       const submissions = new Set(inputs)
       for (const [submission, request] of mirror.submissionIndex) {
         if (mirror.consumedInputs?.has(request)) submissions.add(submission)
       }
       if (submissions.size) summary.runSubmissionIds = [...submissions]
+    } else {
+      const flag = mirror?.lastSettlementFlag ?? this.idleProjection.get(conversationId)?.lastSettlementFlag
+      if (flag) summary[flag] = true
     }
     const usage = this.usage.peek(conversationId)
     return usage === undefined ? summary : { ...summary, contextUsage: usage }

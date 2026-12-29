@@ -74,7 +74,8 @@ export function createDelivery(ctx: HelmxPluginContext, store: MessageStore, dir
     try {
       await deliverToPeer(host, target, text, {
         ...omitUndefined({ attachments: row.attachments, references: row.references, model: row.options?.nextTurnModel, thinkingLevel: row.options?.nextTurnThinkingLevel }),
-        requestId, meta, ...(quiet && { quiet: true }), whenBusy: quiet ? 'reject' : row.options?.whenBusy ?? 'followUp',
+        requestId, meta, ...(quiet ? { quiet: true } : { quietCompletion: true }),
+        whenBusy: quiet ? 'reject' : row.options?.whenBusy ?? 'followUp',
         ...(!row.creation && { preserveTitle: true }), assertBeforeCommit: checkCommit,
       })
     } catch (error) {

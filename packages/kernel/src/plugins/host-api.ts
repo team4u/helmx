@@ -176,6 +176,7 @@ const inputFields = REQUEST_SCHEMAS.conversationInput.properties
 const AGENT_REPORT_OPTIONS_VALIDATOR = compileValidator(
   s.object({
     quiet: s.optional(s.boolean()),
+    quietCompletion: s.optional(s.boolean()),
     preserveTitle: s.optional(s.boolean()),
     attachments: inputFields.attachments,
     references: inputFields.references,
@@ -209,7 +210,7 @@ export function normalizeAgentReportOptions(
     throw new HelmxError('validation_error', `deliverAgentReport ${detail}`, 400);
   }
   return {
-    ...pickDefinedFields(opts, 'attachments', 'references', 'model', 'thinkingLevel', 'quiet', 'preserveTitle', 'assertBeforeCommit'),
+    ...pickDefinedFields(opts, 'attachments', 'references', 'model', 'thinkingLevel', 'quiet', 'quietCompletion', 'preserveTitle', 'assertBeforeCommit'),
     requestId: opts.requestId,
     whenBusy: opts.whenBusy ?? 'followUp',
     ...(opts.whenPendingAsk !== undefined ? { whenPendingAsk: opts.whenPendingAsk } : {}),

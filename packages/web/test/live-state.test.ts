@@ -621,12 +621,14 @@ test('normalizeModelCatalogInfo、assetsApi.setModelFilter、submitInput 单轮�
   }
 })
 
-test('publishing a quiet turn clears the transient hint from the cached detail across live updates and reconnect', () => {
-  const quiet = { ...conv, status: 'working' as const, quiet: true as const }
-  const seed = applySnapshot(emptyLiveState(), { ...snapshot, conversations: [quiet] })
-  const state = mergeConversationDetail(seed, { ...quiet, entries: [] })
-  assert.ok(Object.hasOwn(state.conversationDetails[1]!, 'quiet'))
-  const published = applyEventFrame(state, { seq: 11, event: { type: 'conversation.upsert', conversation: conv } })
-  assert.ok(!Object.hasOwn(published.conversationDetails[1]!, 'quiet'))
-  assert.ok(!Object.hasOwn(applySnapshot(state, snapshot).conversationDetails[1]!, 'quiet'))
+test('ordinary turns clear transient hints from the cached detail across live updates and reconnect', () => {
+  for (const flag of ['quiet', 'quietCompletion'] as const) {
+    const quiet = { ...conv, [flag]: true as const }
+    const seed = applySnapshot(emptyLiveState(), { ...snapshot, conversations: [quiet] })
+    const state = mergeConversationDetail(seed, { ...quiet, entries: [] })
+    assert.ok(state.conversationDetails[1]![flag])
+    const published = applyEventFrame(state, { seq: 11, event: { type: 'conversation.upsert', conversation: conv } })
+    assert.ok(!Object.hasOwn(published.conversationDetails[1]!, flag))
+    assert.ok(!Object.hasOwn(applySnapshot(state, snapshot).conversationDetails[1]!, flag))
+  }
 })
