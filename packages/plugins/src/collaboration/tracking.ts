@@ -26,13 +26,9 @@ export function registerTracking(ctx: HelmxPluginContext, changed: () => void) {
   let completions: ConversationTrackingDoc['completions']
   let unsubscribe: () => void
 
-  function publish(exclude?: number) {
+  function publish() {
     const byConversation: ConversationTrackingDoc['byConversation'] = {}
     for (const id of open) byConversation[id] = 'open'
-    // A resolved target still suppresses attention from its live work.
-    for (const id of new Set(work?.map(row => row.targetConversationId))) {
-      if (id !== exclude && !open.has(id) && get(id) === 'resolved') byConversation[id] = 'resolved'
-    }
     projection.set({ byConversation, history, ...(work?.length && { work }), ...(completions && { completions }) })
   }
 
@@ -41,9 +37,9 @@ export function registerTracking(ctx: HelmxPluginContext, changed: () => void) {
     start() {
       unsubscribe = ctx.host.onEvent('conversation.deleted', payload => {
         const id = asDeletedConversationId(payload)
-        if (id !== undefined && (open.delete(id) || work?.some(row => row.targetConversationId === id))) {
+        if (id !== undefined && open.delete(id)) {
           history.revision++
-          publish(id)
+          publish()
         }
       })
     },
@@ -113,7 +109,7 @@ export function registerTracking(ctx: HelmxPluginContext, changed: () => void) {
     },
   })
   return {
-    get, set,
+    get,
     publishWork(nextWork: typeof work, nextCompletions: typeof completions) {
       const active = nextWork?.length ? nextWork : undefined
       if (sameJsonValue(work, active) && sameJsonValue(completions, nextCompletions)) return

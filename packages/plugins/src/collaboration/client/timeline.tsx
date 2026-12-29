@@ -314,8 +314,8 @@ function RequestProgress({ task, worker, targetFact, open }: {
   }
   if (!ask) {
     if (worker.pendingAskCount) return <ToolDetailText text={t('Waiting for input', '等待答复')} />
-    if (worker.status !== 'working' || worker.quiet || (task.phase && task.phase !== 'active')) return null
-    const doing = worker.doing?.trim()
+    if (worker.status !== 'working' || (task.phase && task.phase !== 'active')) return null
+    const doing = !worker.quiet && worker.doing?.trim()
     return <ToolDetailText text={[t('Working', '进行中'), doing && doing !== 'thinking...' && truncateText(doing, 100)].filter(Boolean).join(' · ')} />
   }
   return <ToolDetailSection title={t('Question', '提问')} actions={

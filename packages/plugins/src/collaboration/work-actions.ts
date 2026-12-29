@@ -64,7 +64,6 @@ export function registerWorkActions(
     allowed(task: Dispatch): boolean
     ownerBinding(id: number): Omit<NonNullable<Dispatch['takeover']>, 'version'> | undefined
     handoffEffects(id: string, worker: number, commit: () => Promise<void>): Promise<void>
-    track(task: Dispatch): Promise<void>
     drain(task: Dispatch): Promise<void>
     verifyReports(task: Dispatch): Promise<void>
     uncertain(id: string): boolean
@@ -72,7 +71,7 @@ export function registerWorkActions(
   },
 ) {
   const { host } = ctx
-  const { exclusive, changed, allowed, track, drain } = ports
+  const { exclusive, changed, allowed, drain } = ports
   ctx.provide<WorkBindingCapability>(WORK_BINDING_CAPABILITY_ID, {
     resolve: index.binding,
     settlement(actor, id, revision) {
@@ -284,7 +283,6 @@ export function registerWorkActions(
         if (!cancel) next.pausedBy = t.dispatchId
         next.revision++
         await save(next)
-        await track(child)
         await drain(child)
       }
       await ports.cancelEffect(t.dispatchId)
@@ -470,7 +468,6 @@ export function registerWorkActions(
       await ports.handoffEffects(t.dispatchId, t.targetConversationId, () => save(t))
     } else await save(t)
     const committed = index.resolve(t.dispatchId)
-    await track(committed)
     if (t.decision || t.state === 'closed') changed(t.dispatchId)
     await drain(committed)
     return index.view(committed)

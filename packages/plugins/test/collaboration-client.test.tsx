@@ -284,7 +284,10 @@ test('only a unique current submission gets progress, even if another owner has 
     assert.equal(h.actions.childElementCount, 0)
     assert.equal(h.row('Live').getAttribute('data-signal'), 'working')
     assert.doesNotMatch(h.outlet.textContent!, /Queue|Testing layouts/)
-    for (const change of [{ runSubmissionId: undefined }, { quiet: true as const }, { runSubmissionId: 99 }]) {
+    await h.update({ ...worker, quiet: true, unread: true })
+    assert.equal(h.row('Live').getAttribute('data-signal'), 'working')
+    assert.doesNotMatch(h.outlet.innerHTML, /Testing layouts/)
+    for (const change of [{ runSubmissionId: undefined }, { runSubmissionId: 99 }]) {
       await h.update({ ...worker, ...change })
       assert.doesNotMatch(h.outlet.textContent!, /Testing layouts/)
       assert.ok(!h.outlet.querySelector('[data-signal]'))
@@ -335,7 +338,7 @@ test('only the exact host approval replaces the action for a matching title', as
 })
 
 test('duplicate submissions do not get the worker’s reminders, explicit runs and work facts remain distinct', async () => {
-  const h = fixture([item('A'), item('B'), item('Background', { runIds: ['run'] }), item('Owner', { requiresUser: true }),
+  const h = fixture([item('A'), item('B'), item('Background', { runIds: ['run'], hasRunningExecution: true }), item('Owner', { requiresUser: true }),
     item('Failure', { phase: 'blocked', executionFailed: true }), item('Notice', { notification: { id: 'retry', reason: 'amend', error: 'offline' } })])
   await dom.withMountedRoot(h.view(), async () => {
     await h.update({ ...worker, status: 'blocked', pendingAskCount: 1 })
@@ -414,6 +417,9 @@ test('inline discussion reflects host facts and changes keeps the conclusion wit
     await React.act(async () => { h.facts.set(new Map([[2, { ...quiet, hasRunning: true }]])) })
     assert.match(container.textContent!, /Testing layouts/)
     assert.ok(container.querySelector('[data-tone=working]'))
+    await h.update({ ...worker, quiet: true })
+    assert.ok(container.querySelector('[data-tone=working]'))
+    assert.doesNotMatch(container.innerHTML, /Testing layouts/)
     await rerender(h.view())
     assert.deepEqual(h.relations(), [{ conversationId: 2, updatedAt: 10 }])
     assert.match(h.outlet.textContent!, /Decision/)

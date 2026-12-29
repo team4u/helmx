@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { test, type TestContext } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import type { ConversationInput, ConversationSummary, HelmxPluginContext } from '@helmx/protocol'
-import { COLLABORATION_PLUGIN_ID, COLLABORATION_SCOPE_CAPABILITY_ID, type CollaborationScope, type ScopeProvider, type Tracking } from '../src/collaboration/contracts.js'
+import { COLLABORATION_PLUGIN_ID, COLLABORATION_SCOPE_CAPABILITY_ID, type CollaborationScope, type ScopeProvider } from '../src/collaboration/contracts.js'
 import { createCollaborationPlugin } from '../src/collaboration.js'
 import type { WorkView } from '../src/collaboration/work-contracts.js'
 import { createLedger } from '../src/collaboration/dispatch-ledger.js'
@@ -239,7 +239,6 @@ test.for(['角色变更', '节点变更', '插件停用'])('受管树内%s时拒
 test('真实内核在范围插件复启后唤醒发件箱，只向发起会话投递一次', async t => {
   const providerId = 'test:scope'
   const group: CollaborationScope = { id: 'team', workspaces: [] }
-  const tracking = new Map<number, Tracking>()
   const { kernel: { plugins, conversations }, faux } = await openMinimalRuntime([{
     id: providerId, definePlugin(ctx) {
       ctx.provide<ScopeProvider>(COLLABORATION_SCOPE_CAPABILITY_ID, {
@@ -249,10 +248,7 @@ test('真实内核在范围插件复启后唤醒发件箱，只向发起会话�
     },
   }, {
     id: COLLABORATION_PLUGIN_ID, definePlugin(ctx) {
-      registerCoordination(ctx, {
-        get: id => tracking.get(id),
-        async set(id, value) { if (value) tracking.set(id, value); else tracking.delete(id) },
-      }, createLedger(ctx), () => {})
+      registerCoordination(ctx, createLedger(ctx), () => {})
     },
   }], { t })
   const source = await conversations.createConversation({})
@@ -278,5 +274,4 @@ test('真实内核在范围插件复启后唤醒发件箱，只向发起会话�
   await plugins.invokeAction(COLLABORATION_PLUGIN_ID, 'work_update', { workId:dispatchId,reportId:receipt.reportId,operation:'accept',requestId:'accept',expectedRevision:1 }, {conversationId:source.id})
   assert.equal((await inputs(next.id)).length, 0)
   assert.equal((await inputs(source.id)).length, 1)
-  assert.equal(tracking.get(peer.id), 'resolved')
 })

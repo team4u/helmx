@@ -44,7 +44,6 @@ export type Dispatch = Omit<DispatchList['dispatches'][number], 'next' | 'execut
   state: 'preparing' | 'sending' | 'failed' | 'pending' | 'closed'
   environment: { profileId: string; nodeId: string; cwd: string; worktreeOrigin?: WorktreeOrigin; model?: string; thinkingLevel?: string }
   attachmentIds?: string[]
-  autoTracked?: boolean
   reports: Report[]
 }
 type Row = Omit<Dispatch, 'reports'>

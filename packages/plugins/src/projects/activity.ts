@@ -33,8 +33,8 @@ export function registerProjectQueries(ctx: HelmxPluginContext, store: ActivityS
   registerProjectAttachCandidates(ctx, store)
   for (const id of ['activity', 'conversations']) {
     ctx.action<Infer<typeof activityInput>, ProjectActivity>({
-      id, description: id === 'activity' ? 'Review project work, approvals, active executions, follow-ups and latest reports. Idle does not mean resolved.'
-        : 'List project conversations with tracking, progress and the original conversation to open.',
+      id, description: id === 'activity' ? 'Review project trees in order of needs_attention, running, unread_done and idle. Manual follow-up marks are independent of activity.'
+        : 'List project trees in activity order, including idle conversations, manual marks, reports and the conversation to open.',
       idempotent: true, readOnly: true, exposeToPrompt: false, inputSchema: activityInput, outputSchema: activityOutput,
       handler(input) {
         const { projectId } = input

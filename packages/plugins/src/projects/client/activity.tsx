@@ -32,8 +32,8 @@ export function ProjectResults({ projectId, dialog, jump }: {
 
 const previewLimit = 3
 const bucketLabels = (t: Text) => ({
-  attention: t('Needs attention', '需处理'), running: t('Running', '进行中'), tracking: t('Following', '跟进中'),
-  recent: t('Recent', '最近'), resolved: t('Resolved', '已解决'),
+  needs_attention: t('Needs attention', '需处理'), running: t('Running', '进行中'),
+  unread_done: t('Unread completion', '未读完成'), idle: t('Idle', '空闲'),
 })
 const target = (id: number, entry?: number) => `conversation:${id}${entry ? `?entry=${entry}` : ''}`
 
@@ -134,7 +134,7 @@ function ConversationDialog({ project, item, close, saved, revision }: {
       ]} />
       {canEdit && <PluginSlot name="builtin:collaboration/tracking" conversationId={c.id} inline slotProps={{ conversationId: c.id, tracking, saved }} />}
       {c.lastError && <Callout tone="err">{c.lastError}</Callout>}
-      {(item.bucket === 'attention' || targetConversationId !== c.id) && <Button size="sm" onClick={() => jump(target(targetConversationId))}>
+      {(item.bucket === 'needs_attention' || targetConversationId !== c.id) && <Button size="sm" onClick={() => jump(target(targetConversationId))}>
         {t(`Review #${targetConversationId}`, `前往处理 #${targetConversationId}`)}</Button>}
       {report && <Callout tone={report.kind === 'blocked' ? 'warn' : 'info'}>{report.summary} {report.entryId &&
         <Button variant="inline" size="xs" onClick={() => jump(target(c.id, report.entryId))}>{t('View source', '查看原文')}</Button>}</Callout>}
@@ -177,7 +177,7 @@ function AttentionRow({ root, targetId, askId, multipleProfiles, report, executi
     title={root.title || `#${root.id}`} description={info && <span className="project-attention-reason line-clamp-2" title={info}>{info}</span>}
     onSelect={reviewTarget}
     trailing={<Button size="xs" variant="inline" onClick={reviewTarget}>{review}</Button>}
-    status={<StatusLight status={!ask && !pending && subject?.status === 'error' ? 'error' : 'blocked'} label={bucketLabels(t).attention} />} />
+    status={<StatusLight status={!ask && !pending && subject?.status === 'error' ? 'error' : 'blocked'} label={bucketLabels(t).needs_attention} />} />
 }
 
 type ProgressProps = { project: Project; jump: (address: string, options?: OpenScreenOptions) => void }
@@ -204,7 +204,7 @@ function BlockerRow({ projectId, ...row }: { projectId: string; root: Conversati
   const query = usePluginQuery<ProjectActivity>('activity', { projectId, rootId }, {
     revision: changes.data?.revision, enabled: changes.status === 'ready',
   })
-  const item = query.ready && query.data?.items.find(i => i.conversation.id === rootId && i.bucket === 'attention')
+  const item = query.ready && query.data?.items.find(i => i.conversation.id === rootId && i.bucket === 'needs_attention')
   const report = item && item.report?.kind === 'blocked' ? item.report : undefined
   return <>
     {changes.error && <PluginQueryState query={changes} />}
@@ -282,9 +282,9 @@ export function ProjectReferenceActivity({ project, revision, navigation }: Acti
   const { byId, latest } = useLatestActivity(data)
   const count = data?.conversationCount
   const labels = bucketLabels(t)
-  const attention = labels.attention
+  const attention = labels.needs_attention
   const recentTitle = t('Recent topics', '最近话题')
-  const recent = data?.items.filter(i => i.bucket !== 'attention' && i.bucket !== 'resolved' && !byId.get(i.conversation.id)?.missing).map(latest) ?? []
+  const recent = data?.items.filter(i => i.bucket !== 'needs_attention' && !byId.get(i.conversation.id)?.missing).map(latest) ?? []
   return <GroupActivity groupId={projectId} directoryDoc="directory" attentionLimit={previewLimit}>{counts => {
     const rows = counts?.attention.filter(visibleRequest) ?? []
     const topics = recent.filter(({ conversation: c }) => !isConsultation(c) && !rows.some(r => r.root.id === c.id))
@@ -308,7 +308,7 @@ export function ProjectReferenceActivity({ project, revision, navigation }: Acti
       </ScreenSection>}
       {!!topics.length && <ScreenSection rule title={recentTitle}>
         <List density="compact" label={recentTitle}>{topics.map(({ conversation: c, bucket, report, executions }) =>
-          <ListRow key={c.id} data-conversation-id={c.id} title={c.title || `#${c.id}`} meta={bucket !== 'recent' && labels[bucket]}
+          <ListRow key={c.id} data-conversation-id={c.id} title={c.title || `#${c.id}`} meta={labels[bucket]}
             description={(!c.quiet && c.doing) || executions[0]?.title || report?.summary} trailing={<span className="text-muted tabular-nums">{formatTime(c.updatedAt)}</span>}
             onSelect={() => jump(target(c.id))} />)}
         </List>

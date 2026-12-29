@@ -31,7 +31,7 @@ test('queries with explicit roots require a bounded set of existing roots, inclu
   }
 })
 
-test('全局活动发现未登记的执行、待处理和未读结果，跳过静默与已归档会话', async t => {
+test('全局活动按需处理、运行、未读完成排序，包含静默执行并排除已归档和空闲会话', async t => {
   const { host } = await openPluginHostHarness(t, {
     seedConversations: [
       makeConversationSummary({ id: 1, status: 'done', unread: true }),
@@ -49,9 +49,9 @@ test('全局活动发现未登记的执行、待处理和未读结果，跳过�
   const query = (opts = {}) => host.invokeAction(pluginId, 'activity', { range: 'global', ...opts }) as Promise<ConversationActivity>
   const { items, unavailable } = await query()
   assert.deepEqual(items.map(i => [i.conversation.id, i.bucket, i.targetConversationId]), [
-    [8, 'attention', 9], [3, 'recent', 3], [1, 'running', 1],
+    [8, 'needs_attention', 9], [5, 'running', 5], [1, 'running', 1], [3, 'unread_done', 3],
   ])
-  assert.ok(items[1]?.conversation.unread && items[2]?.conversation.unread)
+  assert.ok(items[2]?.conversation.unread && items[3]?.conversation.unread)
   assert.ok(unavailable.includes(WORKFLOW_PLUGIN_ID))
   assert.deepEqual((await query({ limit: 1, offset: 2 })).items, items.slice(2))
   await assertRejectsCode(() => query({ conversationIds: [1] }), 'validation_error')
@@ -82,13 +82,13 @@ test('quiet turns keep requests, existing unread results and real executions acr
     assert.ok(items.every(i => !i.conversation.doing))
     return Object.fromEntries(items.map(i => [i.conversation.id, i.bucket]))
   }
-  const visible = { 2: 'recent', 3: 'attention', 4: 'attention', 5: 'running', 7: 'running' }
+  const visible = { 1: 'running', 2: 'running', 3: 'needs_attention', 4: 'needs_attention', 5: 'running', 7: 'running' }
   assert.deepEqual(await read({ range: 'global' }), visible)
-  assert.deepEqual(await read({ conversationIds: [1, 2, 3, 4, 5, 7] }), { 1: 'recent', ...visible })
+  assert.deepEqual(await read({ conversationIds: [1, 2, 3, 4, 5, 7] }), visible)
   assert.equal(conversations.get(1)?.doing, 'Internal review')
 })
 
-test('activity aggregates execution descendants once, excludes forks and orders attention before running and tracking', async t => {
+test('activity aggregates execution descendants once, excludes forks and keeps follow-ups independent of activity order', async t => {
   const calls: number[][] = []
   const { host, conversations } = await openPluginHostHarness(t, {
     seedConversations: [
@@ -110,7 +110,7 @@ test('activity aggregates execution descendants once, excludes forks and orders 
       } },
       { id: pluginId, definePlugin(ctx) {
         ctx.provide<Collaboration>(COLLABORATION_CAPABILITY_ID, {
-          requiresUser: () => false,
+          needsAttention: () => false,
           pending: () => false, instruction: () => undefined,
           tracking: id => id === 1 || id === 6 ? 'resolved' : id === 5 ? undefined : 'open',
           latest: id => id === 2 || id === 3 ? { kind: 'blocked', summary: 'SECRET', createdAt: 1 } : undefined,
@@ -125,18 +125,21 @@ test('activity aggregates execution descendants once, excludes forks and orders 
   assert.deepEqual(page.unavailable, ['builtin:swarm'])
   assert.equal(page.total, 6)
   assert.deepEqual(page.items.map(i => [i.conversation.id, i.bucket, i.targetConversationId]), [
-    [1, 'attention', 8], [2, 'running', 2], [4, 'tracking', 4], [3, 'tracking', 3], [5, 'recent', 5], [6, 'resolved', 6],
+    [1, 'needs_attention', 8], [2, 'running', 2], [6, 'idle', 6], [5, 'idle', 5], [4, 'idle', 4], [3, 'idle', 3],
   ])
-  assert.equal(page.items[3]!.report?.summary, '***')
-  assert.equal(page.items[3]!.tracking, 'open')
+  assert.equal(page.items[5]!.report?.summary, '***')
+  assert.equal(page.items[5]!.tracking, 'open')
+  assert.equal(page.items[2]!.tracking, 'resolved')
   assert.ok(page.items.every(i => !Object.hasOwn(i, 'membership')))
   assert.deepEqual(page.items.flatMap(i => i.executions.map(e => [e.id, e.title])), [['9', '***']])
   assert.deepEqual((await query({ offset: 2, limit: 2 })).items, page.items.slice(2, 4))
   const preview = await query({ previewLimit: 1, offset: 1 })
   assert.equal(preview.total, 2)
-  assert.deepEqual(preview.items.map(i => i.conversation.id), [5])
+  assert.deepEqual(preview.items.map(i => i.conversation.id), [2])
   conversations.get(8)!.pendingAskCount = 0
   assert.equal((await query({ rootId: 1 })).items[0]!.targetConversationId, 7)
+  Object.assign(conversations.get(8)!, { status: 'error', updatedAt: 20 })
+  assert.equal((await query({ rootId: 1 })).items[0]!.targetConversationId, 8)
   assert.deepEqual(calls.at(-1), [1, 7, 8])
   assert.equal((await query({ rootId: 10 })).total, 0)
   assert.equal((await query({ conversationIds: [10] })).items[0]!.targetConversationId, 10)
@@ -145,11 +148,11 @@ test('activity aggregates execution descendants once, excludes forks and orders 
 test('projects request only their own reports and keep serving activity after collaboration is disabled', async t => {
   const project = { id: 'alpha', name: 'Alpha', resources: [], createdAt: 1, updatedAt: 1 }
   const { host } = await openPluginHostHarness(t, {
-    seedConversations: [makeConversationSummary({ status: 'working', quiet: true, doing: 'Private' })],
+    seedConversations: [makeConversationSummary({ status: 'working', quiet: true, unread: true, doing: 'Private' })],
     plugins: [
       { id: pluginId, definePlugin(ctx) {
         ctx.provide<Collaboration>(COLLABORATION_CAPABILITY_ID, {
-          requiresUser: () => false,
+          needsAttention: () => false,
           pending: () => false, instruction: () => undefined, tracking: () => 'open',
           latest: (_, scope) => scope?.pluginId === PROJECTS_PLUGIN_ID && scope.id === project.id
             ? { kind: 'blocked', summary: 'alpha', createdAt: 1 } : { kind: 'result', summary: 'other', createdAt: 2 },
@@ -172,11 +175,15 @@ test('projects request only their own reports and keep serving activity after co
   const item = page.items[0]!
   assert.deepEqual(item.membership, { projectId: project.id, joinedAt: 1 })
   assert.equal(item.report?.summary, 'alpha')
-  assert.equal(item.bucket, 'tracking')
+  assert.equal(item.bucket, 'running')
+  assert.equal(item.conversation.doing, undefined)
+  assert.equal(general.items[0]?.bucket, 'running')
+  const global = await host.invokeAction(pluginId, 'activity', { range: 'global' }) as ConversationActivity
+  assert.deepEqual(global, general)
   assert.ok('tracking' in item && item.tracking === 'open')
   await host.disable(pluginId)
   const plain = (await query('activity')).items[0]!
-  assert.equal(plain.bucket, 'recent')
+  assert.equal(plain.bucket, 'running')
   assert.ok(!('tracking' in plain) && !('report' in plain))
   assert.deepEqual(plain.membership, item.membership)
 })

@@ -7,7 +7,7 @@ import {
 import { CONVERSATION_ACTIVITY_CAPABILITY_ID, CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, WORK_BINDING_CAPABILITY_ID, WORKTREE_PLUGIN_ID, type WorkBindingCapability } from '../src/contracts.js'
 import { createSerialQueue } from '../src/shared-helpers.js'
 import {
-  COLLABORATION_PLUGIN_ID, COLLABORATION_SCOPE_CAPABILITY_ID, type CollaborationScope, type ScopeProvider, type Tracking,
+  COLLABORATION_PLUGIN_ID, COLLABORATION_SCOPE_CAPABILITY_ID, type CollaborationScope, type ScopeProvider,
 } from '../src/collaboration/contracts.js'
 import { createLedger } from '../src/collaboration/dispatch-ledger.js'
 import { registerCoordination, type DispatchIdentity, type DispatchList, type ReportOutput } from '../src/collaboration/dispatch.js'
@@ -27,7 +27,6 @@ function fixture(t: Pick<TestContext, 'onTestFinished'>) {
   }
   const members = new Map([1, 2, 3, 4].map(id => [id, group]))
   const groups = new Map([[group.id, group]])
-  const tracking = new Map<number, Tracking>()
   const kv = new MemoryKvStore({ defaultListLimit: 1 })
   const sessionDocs = new MemorySessionDocStore()
   const submissions = new Map<string, ConversationSubmissionInfo>()
@@ -111,10 +110,7 @@ function fixture(t: Pick<TestContext, 'onTestFinished'>) {
               submissions.set(key, { id: sent.length, requestId: opts.requestId, status: 'placed' })
               await options.after(delivery)
             },
-          } }, {
-            get: id => tracking.get(id),
-            async set(id, value) { if (value) tracking.set(id, value); else tracking.delete(id) },
-          }, ledger, ids => { revisions.push(...(Array.isArray(ids) ? ids : [ids])) })
+          } }, ledger, ids => { revisions.push(...(Array.isArray(ids) ? ids : [ids])) })
         },
       }],
     })
@@ -157,7 +153,7 @@ function fixture(t: Pick<TestContext, 'onTestFinished'>) {
     await previous.host.dispose()
     return boot(withScope)
   }
-  return { boot, restart, group, groups, members, tracking, store, submissions, sent, options, kv, worktrees, drain: queue.drain }
+  return { boot, restart, group, groups, members, store, submissions, sent, options, kv, worktrees, drain: queue.drain }
 }
 
 type DispatchFixture = ReturnType<typeof fixture>
@@ -217,14 +213,13 @@ dispatchTest('dispatch links a verified source entry and cannot be replayed at a
   assert.equal(f.sent.length, 1)
 })
 
-dispatchTest('dispatch creates one foreground peer using the scope defaults, tracks, isolates and resumes the same target', async ({ f, h }) => {
+dispatchTest('dispatch creates one foreground peer using the scope defaults, isolates and resumes the same target', async ({ f, h }) => {
   const input = { text: 'implement', title: 'Worker', isolation: 'worktree', requestId: 'create' }
   const [first, second] = await Promise.all([h.dispatch(input), h.dispatch(input)])
   assert.deepEqual(second, first)
   const id = first.targetConversationId
   assert.deepEqual(h.createdConversations.map(({ init: { tags: _, ...init } }) => init), [{ title: 'Worker', ownedBy: 'human', profileId: 'reviewer', nodeId: 'remote', cwd: '/repo/app' }])
   assert.equal(first.worktreeId, `remote:/trees/${id}`)
-  assert.equal(f.tracking.get(id), 'open')
   assert.ok(h.coordination.instruction(id)?.includes(first.dispatchId))
   assert.equal(f.sent.length, 1)
   assert.deepEqual(f.sent[0]?.opts.meta, { renderer: 'collaboration:dispatch', scope, dispatchId: first.dispatchId, sourceConversationId: 1, targetConversationId: id })
@@ -236,11 +231,8 @@ dispatchTest('dispatch creates one foreground peer using the scope defaults, tra
   assert.equal(f.worktrees.size, 1)
   const one = await h.report(first.dispatchId, 'one', {}, id)
   await h.accept(first.dispatchId,one.reportId)
-  assert.equal(f.tracking.get(id), 'open')
   const two = await h.report(next.dispatchId, 'two', {}, id)
-  assert.equal(f.tracking.get(id), 'open')
   await h.accept(next.dispatchId,two.reportId)
-  assert.equal(f.tracking.get(id), 'resolved')
   assert.equal(h.coordination.instruction(id), undefined)
   assert.equal((await h.list()).total, 2)
 })
@@ -517,7 +509,7 @@ dispatchTest('direct requests return to their source. Ordinary turns, queued wor
   assert.equal(f.sent[1]?.id, 3)
   assert.equal(h.coordination.latest(2, scope)?.kind, 'blocked')
   await h.upsert(2, { pendingAskCount: 0 })
-  assert.equal(h.coordination.requiresUser(2), false)
+  assert.equal(h.coordination.needsAttention(2), false)
   const fixed = await h.report(dispatchId, 'fixed')
   await h.accept(dispatchId,fixed.reportId,3)
   assert.equal(f.sent.length, 3)
@@ -729,34 +721,32 @@ dispatchTest('保留未投递成果直至负责人空闲，跳过已失效阻塞
   assert.equal(resumed.coordination.pending(2), false)
 })
 
-dispatchTest('重试时拒绝更换过角色或目录的目标，首次投递失败不会创建跟进', async ({ f, h }) => {
+dispatchTest('首次投递失败需要处理，重试时拒绝更换过角色或目录的目标', async ({ f, h }) => {
   f.options.before = async () => { throw new HelmxError('node_offline', 'Node went offline', 409) }
   const input = { text: 'New', requestId: 'never-accepted' }
   await assertRejectsCode(() => h.dispatch(input), 'node_offline')
   const target = (await h.list()).dispatches[0]!.targetConversationId
-  assert.equal(f.tracking.get(target), undefined)
+  assert.equal(h.coordination.needsAttention(target), true)
   f.options.before = async () => {}
   await h.upsert(target, { cwd: '/other' })
   await assertRejectsCode(() => h.dispatch(input), 'dispatch_target_changed')
   assert.equal(f.sent.length, 0)
 })
 
-dispatchTest('一条委托完成不隐藏其他阻塞，用户可以关闭未完成请求并保留手动跟进', async ({ f, h }) => {
-  f.tracking.set(2, 'open')
+dispatchTest('一条委托完成不隐藏其他阻塞，用户可以关闭未完成请求', async ({ h }) => {
   const first = await h.dispatch(), second = await h.dispatch({ ...request, requestId: 'also', text: 'two' })
   await h.report(first.dispatchId, 'Need help', { kind: 'blocked' })
   const done = await h.report(second.dispatchId, 'Done')
   await h.accept(second.dispatchId,done.reportId)
   assert.equal(h.coordination.latest(2, scope)?.summary, 'Need help')
-  assert.equal(h.coordination.requiresUser(2, scope), false)
+  assert.equal(h.coordination.needsAttention(2, scope), false)
   assert.equal(h.coordination.projection()?.find(w => w.workId === first.dispatchId)?.summary, 'Need help')
   const close = (conversationId: number, expectedRevision = 1) => h.host.invokeAction(COLLABORATION_PLUGIN_ID, 'close_dispatch', { dispatchId:first.dispatchId, expectedRevision },{conversationId})
   await assertRejectsCode(() => close(3),'work_conflict')
   await assertRejectsCode(() => close(1,2),'work_revision_conflict')
   await close(1)
   assert.equal(h.coordination.pending(2), false)
-  assert.equal(f.tracking.get(2), 'open')
-  assert.equal(h.coordination.requiresUser(2), false)
+  assert.equal(h.coordination.needsAttention(2), false)
   await assertRejectsCode(() => h.dispatch(), 'dispatch_closed')
 })
 
@@ -786,7 +776,6 @@ dispatchTest('用户撤回排队输入后解除占用；忙碌负责会话的回
   await h.upsert(2, { status: 'idle' })
   assert.equal((await h.list()).dispatches[0]!.status, 'closed')
   assert.equal(h.coordination.pending(2), false)
-  assert.equal(f.tracking.get(2), undefined)
   f.options.after = async () => {}
   const next = await h.dispatch({ ...request, requestId: 'second' })
   await h.upsert(1, { status: 'working' })
@@ -835,7 +824,6 @@ dispatchTest('显式跨范围委托仅投递文本和必要身份，回原会话
   const again = await f.restart(h)
   assert.equal((await again.list({ scope })).total, 2)
   assert.equal((await again.list()).total, 2)
-  assert.equal(f.tracking.get(2), 'resolved')
   assert.equal(again.coordination.latest(2)?.summary, 'verified')
 })
 
@@ -915,7 +903,6 @@ dispatchTest('无范围提供者时可以新建和复用会话，拒绝无效工
   assert.equal(h.createdConversations[0]?.init.profileId, 'assistant')
   assert.equal(h.createdConversations[0]?.init.cwd, '/repo')
   assert.equal((await h.list({ scope })).total, 0)
-  assert.equal(f.tracking.get(task.targetConversationId), 'open')
 })
 
 dispatchTest('提供者停用期间项目回报等待，直接委托独立运行，复启与重复通知仅送达一次', async ({ f, h }) => {
@@ -967,6 +954,8 @@ dispatchTest('跨范围自动阻塞回报不转发目标的错误内容或无关
   assert.equal(report.kind, 'blocked')
   assert.equal(report.entryId, undefined)
   assert.equal(h.coordination.projection()?.[0]?.executionFailed, true)
+  assert.equal(h.coordination.needsAttention(5), true)
+  assert.equal(h.coordination.needsAttention(5, scope), false)
   assert.equal((await h.query()).items[0]?.executionFailed, true)
   assert.doesNotMatch(report.summary, /private context/)
   assert.doesNotMatch(f.sent.at(-1)!.text, /private context/)
@@ -1028,16 +1017,12 @@ dispatchTest('an unrelated input cannot settle a request by copying its metadata
   assert.equal(h.coordination.latest(2)?.kind, 'blocked')
 })
 
-dispatchTest('reactivation respects manual follow-up edits and revokes stale capability references', async ({ f, h }) => {
+dispatchTest('reactivation restores work and revokes stale capability references', async ({ h }) => {
   await h.dispatch()
   const second = await h.dispatch({ ...request, requestId: 'another', targetConversationId: 3 })
-  f.tracking.delete(2)
-  f.tracking.set(3, 'resolved')
   const prior = h.coordination
   await h.host.disable(COLLABORATION_PLUGIN_ID)
   await h.host.enable(COLLABORATION_PLUGIN_ID)
-  assert.equal(f.tracking.get(2), undefined)
-  assert.equal(f.tracking.get(3), 'resolved')
   assert.throws(() => prior.instruction(3), { code: 'plugin_context_expired' })
   assert.equal((await h.list({ dispatchId: second.dispatchId })).total, 1)
 })
@@ -1334,7 +1319,6 @@ dispatchTest('同一会话多件事分别认领、退回补证与验收，禁止
   const accepted = await h.work('update',{workId,expectedRevision:2,operation:'accept',reportId:verified.reportId,requestId:'checked'})
   assert.equal(accepted.phase,'completed')
   assert.deepEqual((await h.query()).items.map(i => i.workId),[other.dispatchId])
-  assert.equal(f.tracking.get(2),'open')
 })
 
 dispatchTest('等待依赖按验收唤醒一次，暂停、取消与重启不能再次触发，拒绝循环等待', async ({ h, f }) => {
@@ -1950,7 +1934,6 @@ dispatchTest('停用期间迁出的暂停和待验收子工作在目录恢复后
   const resumed = await f.restart(unavailable)
   assert.deepEqual(await states(resumed), ['closed', 'closed'])
   assert.equal((await resumed.accept(workId, result.reportId)).phase, 'completed')
-  assert.equal(f.tracking.size, 0)
   assert.deepEqual(f.sent.map(d => d.id), [2, 3, 1])
 })
 
@@ -2322,12 +2305,12 @@ dispatchTest('待负责人排障、暂停与无人可处理的工作只有最后
   await h.report(workId, '构建失败', { kind: 'blocked' })
   assert.equal((await h.query()).items[0]?.requiresUser, undefined)
   await h.upsert(1, { tags: ['helmx:archived'] })
-  assert.equal(h.coordination.requiresUser(2, scope), true)
+  assert.equal(h.coordination.needsAttention(2, scope), true)
   assert.equal(h.coordination.projection()?.[0]?.executionFailed, undefined)
   assert.equal(h.coordination.projection()?.[0]?.requiresUser, true)
   await h.upsert(1, { tags: [] })
   await h.work('update', { workId, operation: 'pause', expectedRevision: 1, requestId: 'pause' })
-  assert.equal(h.coordination.requiresUser(2, scope), false)
+  assert.equal(h.coordination.needsAttention(2, scope), false)
   assert.equal(h.coordination.projection()?.[0]?.requiresUser, undefined)
 })
 

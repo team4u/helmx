@@ -45,7 +45,7 @@ async function fixture(t: TestContext) {
     plugins: [
       { id: COLLABORATION_PLUGIN_ID, definePlugin(ctx) {
         ctx.provide<Collaboration>(COLLABORATION_CAPABILITY_ID, {
-          requiresUser: () => false,
+          needsAttention: () => false,
           tracking: id => id === 1 ? 'resolved' : undefined, latest: () => undefined, instruction: () => undefined,
           pending: () => false,
         })
@@ -80,7 +80,7 @@ test('项目活动按执行血缘去重、真实审批优先、未安装的执�
   assert.ok('parent' in scan.mock.calls[0]![0])
   assert.ok(!read.mock.calls.some(([id]) => id === 6))
   assert.equal(first.total, 3)
-  assert.deepEqual(first.items.map((i) => [i.bucket, i.targetConversationId]), [['attention', 5], ['running', 2]])
+  assert.deepEqual(first.items.map((i) => [i.bucket, i.targetConversationId]), [['needs_attention', 5], ['running', 2]])
   assert.deepEqual(first.unavailable, ['builtin:swarm'])
   assert.equal(first.items[1]?.executions[0]?.id, 'r')
   const busy = (id: number) => hasExecutions(f.projects, collectTrees(f.projects, [id]).ids)
@@ -88,7 +88,8 @@ test('项目活动按执行血缘去重、真实审批优先、未安装的执�
   f.conversations.get(5)!.pendingAskCount = 0
   assert.ok(!busy(1))
   const last = await f.invoke('conversations', { offset: 2 }) as ProjectActivity
-  assert.equal(last.items[0]!.bucket, 'resolved')
+  assert.equal(last.items[0]!.bucket, 'idle')
+  assert.equal(last.items[0]!.tracking, 'resolved')
   await f.host.disable(WORKFLOW_PLUGIN_ID)
   assert.equal(busy(2), false)
 })
@@ -104,10 +105,10 @@ test('项目引用预览在状态分页前分别选择最新待处理和最近�
   assert.equal(first.items.length, 100)
   assert.ok(!first.items.some(i => i.conversation.id === 3))
   const preview = await f.invoke('activity', { previewLimit: 3 }) as ProjectActivity
-  assert.deepEqual(preview.items.map(i => i.conversation.id), [119, 118, 117, 3, 2])
+  assert.deepEqual(preview.items.map(i => i.conversation.id), [119, 118, 117, 2, 3])
   f.conversations.get(119)!.tags = ['helmx:archived']
   const active = await f.invoke('activity', { previewLimit: 3 }) as ProjectActivity
-  assert.deepEqual(active.items.map(i => i.conversation.id), [118, 117, 116, 3, 2])
+  assert.deepEqual(active.items.map(i => i.conversation.id), [118, 117, 116, 2, 3])
   assert.equal(active.conversationCount, f.memberIds.length)
   assert.equal((await f.invoke('activity', { rootId: 119 }) as ProjectActivity).total, 1)
   const selected = await f.invoke('activity', { rootId: 3 }) as ProjectActivity
@@ -195,7 +196,7 @@ test('临时咨询及其子会话不参与项目检索和近期活动，待答�
   for (const id of [2, 7]) {
     f.conversations.get(id)!.pendingAskCount = 1
     const pending = (await preview()).items.find(i => i.conversation.id === 2)
-    assert.deepEqual([pending?.bucket, pending?.targetConversationId], ['attention', id])
+    assert.deepEqual([pending?.bucket, pending?.targetConversationId], ['needs_attention', id])
     f.conversations.get(id)!.pendingAskCount = 0
   }
   await f.invoke('search', { q: 'original' })

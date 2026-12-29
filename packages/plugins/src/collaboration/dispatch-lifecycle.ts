@@ -1,5 +1,5 @@
 import { HelmxError, type HelmxPluginContext, type PluginActionContext } from '@helmx/protocol'
-import { scopeProvider, type FollowUps } from './contracts.js'
+import { scopeProvider } from './contracts.js'
 import { dispatchDiagnostic, type CloseDispatchInput } from './dispatch-actions.js'
 import { active, clearWaitAndPause, clearWake, latestReport, unfinished, type Dispatch, type DispatchLedger } from './dispatch-ledger.js'
 import type { createReportOutbox } from './dispatch-outbox.js'
@@ -14,7 +14,6 @@ import type { registerWorkEffects } from './work-effect.js'
 export type DispatchLifecycle = ReturnType<typeof createDispatchLifecycle>
 
 export function createDispatchLifecycle(ctx: HelmxPluginContext, ledger: DispatchLedger, deps: {
-  followUps: FollowUps
   directory: DispatchScope
   work: ReturnType<typeof registerWorkActions>
   effects: ReturnType<typeof registerWorkEffects>
@@ -24,18 +23,8 @@ export function createDispatchLifecycle(ctx: HelmxPluginContext, ledger: Dispatc
   clearProgress(id: string): void
   changed(id: string | string[]): void
 }) {
-  const { followUps, directory, work, effects, outbox, background, clearProgress, changed } = deps
+  const { directory, work, effects, outbox, background, clearProgress, changed } = deps
   const { exists, placement } = directory
-
-  async function track(task: Dispatch, admitted = false) {
-    const id = task.targetConversationId
-    if (!exists(id) || task.local) return
-    const previous = followUps.get(id)
-    const state = [...ledger.byTarget.get(id) ?? []].some(t => !t.local && unfinished(t)) ? 'open' : task.state === 'closed' ? null : 'resolved'
-    // Opening is an admission event. Replaying it would undo manual untracking or resolution.
-    const automatic = state === 'open' ? admitted : task.autoTracked && previous === 'open'
-    if (automatic && previous !== state) await followUps.set(id, state)
-  }
 
   function orphaned(task: Dispatch) {
     if (effects.uncertain(task.dispatchId) || effects.pending(task.dispatchId)) return false
@@ -73,7 +62,6 @@ export function createDispatchLifecycle(ctx: HelmxPluginContext, ledger: Dispatc
     task.state = 'closed'
     clearProgress(task.dispatchId)
     await endExecution(task)
-    await track(task)
     await drain(task)
     changed(task.dispatchId)
   }
@@ -95,8 +83,6 @@ export function createDispatchLifecycle(ctx: HelmxPluginContext, ledger: Dispatc
     const submission = await ledger.submissionFor(task)
     if (!submission) return false
     if (submission.unplaced) { await closeTask(task); return true }
-    const others = ledger.outstanding(task.targetConversationId)
-    task.autoTracked ??= followUps.get(task.targetConversationId) !== 'open' || others.some(t => t.autoTracked)
     task.state = 'pending'
     delete task.attachmentIds
     delete task.creation
@@ -105,7 +91,6 @@ export function createDispatchLifecycle(ctx: HelmxPluginContext, ledger: Dispatc
     await ledger.save(task)
     deps.onSubmission(task, submission)
     changed(task.dispatchId)
-    await track(task, true)
     return true
   }
 
@@ -197,7 +182,6 @@ export function createDispatchLifecycle(ctx: HelmxPluginContext, ledger: Dispatc
           if (!failed) changed(task.dispatchId)
           continue
         }
-        if (ledger.outbox.has(task)) await track(task)
         if (task.wake) await work.flush(task)
         if (active(task)) await progress.checkBlocker(task, true)
         progress.schedule(task)
@@ -209,5 +193,5 @@ export function createDispatchLifecycle(ctx: HelmxPluginContext, ledger: Dispatc
     if (ledger.open.size) changed('')
   }
 
-  return { track, drain, confirm, close, closeTask, removeConversation, afterEffect, reconcile }
+  return { drain, confirm, close, closeTask, removeConversation, afterEffect, reconcile }
 }

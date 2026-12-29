@@ -67,8 +67,8 @@ export function workRowStatus(work: WorkView, worker: ConversationSummary | unde
   if (work.requiresUser) return { label: phaseStatus(work, t).label, signal: 'blocked' }
   if (worker?.status === 'error') return { label: t('Error', '出错'), signal: 'failed' }
   if (worker?.status === 'blocked' || worker?.pendingAskCount) return { label: t('Waiting for input', '等待答复'), signal: 'blocked' }
-  if (worker?.status === 'working' && !worker.quiet) return { label: t('Working', '进行中'), signal: 'working' }
-  if (work.phase === 'active' && work.runIds?.length) return { label: phaseStatus(work, t).label, signal: 'working' }
+  if (worker?.status === 'working') return { label: t('Working', '进行中'), signal: 'working' }
+  if (work.phase === 'active' && work.hasRunningExecution) return { label: phaseStatus(work, t).label, signal: 'working' }
   if (completionSeq) return { label: t('Unread completion', '未读完成'), signal: 'done' }
   return { label: phaseStatus(work, t).label }
 }
@@ -85,8 +85,8 @@ type AssignmentRow = ReturnType<typeof relatedRows>['assignments'][number]
 function priority({ change, live, branch: { work } }: AssignmentRow) {
   if (change.work.ask) return 0
   if (change.work.executionFailed || change.work.requiresUser || live?.status === 'error' || live?.status === 'blocked' || live?.pendingAskCount) return 1
-  if (change.completionSeq) return 2
-  if (live?.status === 'working' && !live.quiet || work.phase === 'active' && work.runIds?.length) return 3
+  if (live?.status === 'working' || work.phase === 'active' && work.hasRunningExecution) return 2
+  if (change.completionSeq) return 3
   if (['review', 'completed', 'blocked', 'uncertain'].includes(work.phase)) return 4
   return work.phase === 'cancelled' ? 6 : 5
 }

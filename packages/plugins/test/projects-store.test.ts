@@ -27,7 +27,7 @@ async function setup(t: Parameters<typeof openPluginHostHarness>[0], options: Op
   const collaboration: PluginDefinition = {
     id: 'test:collaboration', definePlugin(ctx) {
       ctx.provide<Collaboration>(COLLABORATION_CAPABILITY_ID, {
-          requiresUser: () => false,
+        needsAttention: () => false,
         latest: () => undefined, instruction: () => undefined, tracking: () => undefined,
         pending: id => pending.has(id),
       })
@@ -164,11 +164,14 @@ test('project list aggregates full member trees and attachment search returns bo
   const scope = { projectId: project.id }
   for (const conversationId of [1, 2, 3]) await invoke('attach', { ...scope, conversationId })
   h.conversations.get(4)!.pendingAskCount = 1
+  Object.assign(h.conversations.get(1)!, { status: 'working', quiet: true })
   h.conversations.get(5)!.status = 'working'
   const { summaries } = await invoke<ProjectListResult>('list', { includeActivity: true })
   assert.deepEqual(summaries, [{ projectId: project.id, count: 2, running: 1,
     recent: { id: 1, updatedAt: 50, title: 'Recent topic' }, waiting: { id: 4, title: 'Review consultation' },
   }])
+  h.conversations.get(5)!.status = 'error'
+  assert.equal((await invoke<ProjectListResult>('list', { includeActivity: true })).summaries?.[0]?.running, 0)
   const first = await invoke<ProjectAttachCandidates>('attach_candidates', { ...scope, q: 'workspace/release' })
   assert.equal(first.items.length, 50)
   assert.deepEqual(first.items.map(c => c.id), Array.from({ length: 50 }, (_, i) => i + 10))

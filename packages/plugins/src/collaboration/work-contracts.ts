@@ -81,6 +81,7 @@ export const workView = s.object({
   submissionId: s.optional(cid),
   completionSeq: s.optional(cid),
   runIds: s.optional(s.array(s.string())),
+  hasRunningExecution: s.optional(s.literal(true)),
   reportId: s.optional(workId),
   delivery: s.optional(s.enum(['pending', 'delivered', 'stored'])),
 })

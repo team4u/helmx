@@ -197,6 +197,8 @@ export function createWorkIndex(
       ...(task.completion?.revision === revision && { completionSeq: task.completion.seq }),
       ...(active(task) && !task.turnEnded && (!task.wake || task.wake.reason === 'amend') && !task.waiting && task.submissionId && { submissionId: task.submissionId }),
       ...(executions.length && { runIds: executions.map(e => e.id) }),
+      // An idle swarm still holds resources and prevents acceptance.
+      ...(executions.some(e => e.status === 'running') && { hasRunningExecution: true as const }),
     }
   }
   // Look up a remembered participant once per query. Never search an unrelated conversation's messages.
