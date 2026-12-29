@@ -151,12 +151,17 @@ export class PluginSessionDocRepo {
     return this.docs.get(pluginId)?.get(name)?.get(conversationId)
   }
 
-  put(pluginId: string, name: string, conversationId: number, valueJson: string, options?: { prevalidated?: boolean }): void {
+  stage(pluginId: string, name: string, conversationId: number, valueJson: string) {
     this.queue.assertWritable()
-    if (!options?.prevalidated) parseStoredJson(sessionLabel(pluginId, name, conversationId), valueJson)
     const now = Date.now()
     this.index(pluginId, name, conversationId, valueJson)
-    this.queue.enqueue(() => this.queue.db.run(sessionSql.upsert, pluginId, name, conversationId, valueJson, now))
+    return (tx: SqliteExecutor) => tx.run(sessionSql.upsert, pluginId, name, conversationId, valueJson, now)
+  }
+
+  put(pluginId: string, name: string, conversationId: number, valueJson: string, options?: { prevalidated?: boolean }): void {
+    if (!options?.prevalidated) parseStoredJson(sessionLabel(pluginId, name, conversationId), valueJson)
+    const write = this.stage(pluginId, name, conversationId, valueJson)
+    this.queue.enqueue(() => write(this.queue.db))
   }
 
   private remove(pluginId: string, name: string, id: number) {

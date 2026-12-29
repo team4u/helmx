@@ -117,7 +117,7 @@ export async function postConversationArtifact(
   const scopes = ctx.url.searchParams.getAll('expectedScope')
   const expectedScope = scopes[0]
   if (expectedScope !== undefined && (scopes.length !== 1 || !ARTIFACT_SCOPE_VALIDATOR.check(expectedScope))) {
-    throw new ValidationError('expectedScope must be a single independent or groups:<plugin>/<doc>/<group> scope')
+    throw new ValidationError('expectedScope must be a single groups:<plugin>/<doc>/<group> scope')
   }
   await kernel.conversations.getConversationDetail(id, { limit: 1 })
 

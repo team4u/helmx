@@ -278,20 +278,19 @@ export class ConversationService {
   }
 
   conversationTreeSource(): ConversationTreeSource {
-    const { store, tracker, runtimeModelOverrides, summaryWithOwnership, hasGroupMembership } = this.ctx
+    const { store, tracker, runtimeModelOverrides, summaryWithOwnership } = this.ctx
     return {
       get ordered() { return store.scanConvs('createdAt') },
       parents: store.scanConversationParents(),
       meta: id => store.getConv(id),
       read: summaryWithOwnership,
-      hasGroupMembership,
       hasActivity: meta => tracker.hasSnapshotActivity(meta) || runtimeModelOverrides.has(meta.id),
     }
   }
 
   snapshotConversations(required: Iterable<number>, background: (candidate: BackgroundBadgeCandidate) => boolean,
     targets: ReturnType<typeof conversationWorkingSetTargets>): ConversationSummary[] {
-    const { store, tracker, runtimeModelOverrides, hasGroupMembership } = this.ctx
+    const { store, tracker, runtimeModelOverrides, inDefaultGroup } = this.ctx
     const ids = selectConversationWorkingSet({
       ordered: store.scanConvs('updatedAt'), read: id => store.getConv(id), required, targets,
       isActive: meta => {
@@ -299,7 +298,7 @@ export class ConversationService {
         const override = runtimeModelOverrides.get(meta.id)
         return background(override ? { ...meta, model: override.model } : meta)
       },
-      hasGroupMembership: meta => hasGroupMembership(meta.id),
+      inDefaultGroup: meta => inDefaultGroup(meta.id),
     })
     return Array.from(ids, id => this.ctx.summaryWithOwnership(id))
   }

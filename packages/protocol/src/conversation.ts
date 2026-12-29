@@ -17,9 +17,6 @@ export function isConversationStatus(value: unknown): value is ConversationStatu
   return typeof value === 'string' && CONVERSATION_STATUS_SET.has(value)
 }
 
-/** Input metadata key. { scopeId: null } requires independence from every group provider. */
-export const CORE_CONVERSATION_GROUPS = 'core:conversationGroups'
-
 export type InputOrigin = ConversationInput['origin']
 
 export function parseInputOrigin(value: unknown): InputOrigin | undefined {

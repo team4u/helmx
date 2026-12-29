@@ -108,6 +108,7 @@ test('conversations create/send/abort/update/delete paths, bodies, validation, a
 
   for (const [args, body] of [
     [['--title', 'task', '--tags', 'a,b', '--model', 'openai/gpt'], { title: 'task', tags: ['a', 'b'], model: 'openai/gpt' }],
+    [['--project', 'site', '--workspace', 'docs'], { scope: { pluginId: 'builtin:projects', id: 'site' }, workspaceId: 'docs' }],
     [['--title', 'child', '--parent-conversation-id', '7'], { title: 'child', parentConversationId: 7 }],
     [['--request-id', 'be5dc684-9661-4e14-8b86-a2298f4764c8'], { requestId: 'be5dc684-9661-4e14-8b86-a2298f4764c8' }],
   ] as const) {
@@ -136,8 +137,8 @@ test('conversations create/send/abort/update/delete paths, bodies, validation, a
   await jsonRequest(['abort', '--current'], { method: 'POST', path: '/api/conversations/7/abort' }, cur7)
   await writes(['conversations', 'update', '7'], 'PATCH', '/api/conversations/7', [
     [['--pinned', '--unread=false'], { pinned: true, unread: false }],
-    [['--model', 'tier/deep', '--thinking', 'high', '--expected-scope', 'independent'], {
-      model: 'tier/deep', thinkingLevel: 'high', expectedScope: 'independent',
+    [['--model', 'tier/deep', '--thinking', 'high', '--expected-scope', 'groups:p:test/roster/b'], {
+      model: 'tier/deep', thinkingLevel: 'high', expectedScope: 'groups:p:test/roster/b',
     }],
     [['--unread=false', '--expected-scope', 'groups:p:test/roster/a'], { unread: false, expectedScope: 'groups:p:test/roster/a' }],
     [['--unread=false', '--expected-scope', '["groups:p:test/roster/a","groups:p:other/roster/b"]'], {

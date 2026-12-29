@@ -313,7 +313,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const idle = await query({ bucket: 'idle', scope: request.scope })
     assert.equal(idle.counts.idle, 5)
     assert.deepEqual(idle.page?.rows.map(row => row.root.id), [pinned.id, latest.id, newerTie.id, olderTie.id, olderCreation.id])
-    assert.equal((await query({ ...request, scope: 'independent' })).page?.rows[0]?.root.id, independent.id)
+    assert.equal((await query({ ...request, scope: `groups:${pluginId}/directory/` })).page?.rows[0]?.root.id, independent.id)
     await apiErr(k, 'POST', '/api/conversations/query', 400, 'validation_error', { ...request, q: 'latest' })
   })
 
@@ -389,7 +389,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const read = vi.fn((id: number) => ({ ...sample, id }))
     const source = vi.spyOn(k.conversations, 'conversationTreeSource').mockImplementation(() => ({
       ordered: (function* () { for (let id = count; id > 0; id--) yield { ...sample, id } })(),
-      parents: [], meta: read, read, hasActivity: () => false, hasGroupMembership: () => false,
+      parents: [], meta: read, read, hasActivity: () => false,
     }))
     const pageRead = vi.spyOn(k.conversations, 'getConversation').mockImplementation(read)
     t.onTestFinished(() => { source.mockRestore(); pageRead.mockRestore() })
@@ -415,7 +415,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const source = vi.spyOn(k.conversations, 'conversationTreeSource').mockImplementation(() => ({
       ordered: (function* () { for (let id = count; id > 0; id--) yield meta(id) })(),
       parents: (function* () { for (let id = count; id > 1; id--) yield { id, parentConversationId: 1 } })(),
-      meta, read, hasActivity: () => false, hasGroupMembership: () => false,
+      meta, read, hasActivity: () => false,
     }))
     const pageRead = vi.spyOn(k.conversations, 'getConversation').mockImplementation(read)
     t.onTestFinished(() => { source.mockRestore(); pageRead.mockRestore() })
@@ -633,7 +633,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const unlinked = await query({ scope: `${directoryKey}/`, q: 'query-scope', source: 'all' })
     assert.deepEqual(unlinked.page?.rows.map(row => row.rowId), [automated.id])
     assert.equal(unlinked.groups[0]?.key, 'partition:automated')
-    assert.equal((await query({ scope: 'independent', q: `#${child.id}` })).counts.all, 0)
+    assert.equal((await query({ scope: `${directoryKey}/`, q: `#${child.id}` })).counts.all, 0)
     const archived = await query({ q: 'query-scope', bucket: 'archived', source: 'automated', limit: 1 })
     assert.equal(archived.counts.archived, 2)
     assert.equal(archived.counts.all, 1)
@@ -674,7 +674,6 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       })
     }))
     assert.deepEqual((await query({})).coverage.unavailableDirectories, [`groups:${unreadable}/private`])
-    await postErr(k, 'conversations', 'query', { scope: 'independent' }, 409, 'conversation_directory_unavailable')
     await postErr(k, 'conversations', 'query', { scope: `groups:${unreadable}/private/` }, 409, 'conversation_directory_unavailable')
   })
 
@@ -701,10 +700,10 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
   it('rechecks root scope before applying or clearing model and thinking overrides', async t => {
     const { k, root, child, scope, move } = await openScopedConversations(t)
     const path = `/api/conversations/${child.id}`
-    const selected = await expectApi(k, 'PATCH', path, { model: 'faux/faux-2', thinkingLevel: 'high', expectedScope: 'independent' })
+    move(root.id, 'a')
+    const selected = await expectApi(k, 'PATCH', path, { model: 'faux/faux-2', thinkingLevel: 'high', expectedScope: scope })
     assert.equal(selected.modelOverride, 'faux/faux-2')
     await assertThinking(k, child.id, 'high', 'high')
-    move(root.id, 'a')
     await apiErr(k, 'PATCH', path, 400, 'validation_error', { thinkingLevel: 'low', title: 'extra', expectedScope: scope })
     const barrier = pauseLookup(t, k, 'conversation', child.id)
     const changing = apiErr(k, 'PATCH', path, 409, 'conversation_scope_changed', { model: 'faux/faux-1', thinkingLevel: 'low', expectedScope: scope })
@@ -726,7 +725,9 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const { k, root, child, scope, move } = await openScopedConversations(t)
     const path = `/api/conversations/${child.id}/artifacts?expectedScope=`
     const body = { name: 'report.txt', contentBase64: 'YWJj' }
-    const kept = await expectApi(k, 'POST', `${path}independent`, body, 201)
+    move(root.id, 'b')
+    const previous = path + encodeURIComponent(scope.slice(0, -1) + 'b')
+    const kept = await expectApi(k, 'POST', previous, body, 201)
     const files = await k.artifacts.listFiles(child.id)
     move(root.id, 'a')
     const rename = fsp.rename
@@ -739,7 +740,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       }
     })
     try {
-      await apiErr(k, 'POST', `${path}independent`, 409, 'conversation_scope_changed', body)
+      await apiErr(k, 'POST', previous, 409, 'conversation_scope_changed', body)
       assert.equal(written, 0)
       await apiErr(k, 'POST', path + encodeURIComponent(scope), 409, 'conversation_scope_changed', body)
       assert.equal(written, 1)
@@ -826,7 +827,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.deepEqual(await read([root.id]), { items: [{ conversationId: root.id, status: 'known', groupId: null }] })
     move(root.id, 'a')
     await k.plugins.disable(pluginId)
-    assert.equal((await k.queryConversationTrees({ scope: 'independent', q: `#${root.id}` })).page, null)
+    assert.throws(() => k.plugins.assertConversationGroupScope(root.id, scope), isHelmxError('conversation_scope_changed', 409))
     await apiErr(k, 'POST', '/api/plugins/group-memberships', 409, 'conversation_directory_unavailable', { pluginId, name, conversationIds: [root.id] })
   })
 

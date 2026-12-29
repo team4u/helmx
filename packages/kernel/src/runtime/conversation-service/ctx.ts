@@ -13,10 +13,10 @@ import {
   type ConversationOwnership,
   type ConversationSummary,
   type GuardedMutationExpectation,
-  type ForkInitializerCapability,
   type PluginContextResolver,
   type PluginUiContribution, type QuietReplyInputs, type QuietReplySource,
 } from '@helmx/protocol'
+import type { PluginHost } from '../../plugins/plugin-host.js'
 import type { ProfileReader } from '../../platform-ports.js'
 import type { ArtifactService as SvcArtifactService, SecretStash } from '../../services/index.js'
 import type { AskService } from '../asks.js'
@@ -48,7 +48,8 @@ export interface ConversationServiceOptions {
   readonly toolDeps: Pick<HelmxToolDeps, 'defaultCwd' | 'loadSkillForConversation'>
   readonly evictConversationBase: (conversationId: number) => void
   readonly onConversationDeleted?: (conversationId: number) => void
-  readonly initializeFork: ForkInitializerCapability['initializeFork']
+  readonly initializeConversation: PluginHost['initializeConversation']
+  readonly inDefaultGroup: PluginHost['inDefaultGroup']
   readonly onForkPromptPrefix?: (targetConversationId: number, sourceConversationId: number) => void
   readonly onConversationContextCleared?: (conversationId: number) => void
   readonly management: Pick<RuntimeOwnershipManager, 'assertNotExclusive' | 'assertDeletable'>
@@ -195,6 +196,7 @@ export function createConversationCtx(o: ConversationServiceOptions) {
         ownedBy,
         // A false value clears membership in clients merging summaries into retained details.
         hasGroupMembership: o.hasGroupMembership(summary.id),
+        inDefaultGroup: o.inDefaultGroup(summary.id),
         requiresHostTools: o.requiresHostTools(summary.id),
         ...(runtimeModel !== undefined ? { model: runtimeModel.model, thinkingLevel: runtimeModel.thinkingLevel, runtimeModelOverride: true as const } : {}),
         ...(effectiveModelRef !== undefined ? { effectiveModelRef } : {}),

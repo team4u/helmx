@@ -89,7 +89,7 @@ const OMNIBOX_ALIASES = { conversationId: 'conversation', pluginId: 'plugin', sc
 const PROFILE_EXEMPT = { managedByPlugin: 'Plugin-managed ownership marker set by plugin registration (also accepted via --input JSON).' } as const
 
 const SCHEMA_CLI_MAPPINGS: Readonly<Record<string, SchemaCliMapping>> = {
-  conversationInit: { command: ['conversations', 'create'], aliases: { nodeId: 'node' } },
+  conversationInit: { command: ['conversations', 'create'], aliases: { nodeId: 'node', workspaceId: 'workspace' } },
   conversationPatch: { command: ['conversations', 'update'], aliases: { nodeId: 'node', thinkingLevel: 'thinking' } },
   conversationRuntimeModel: { command: ['conversations', 'runtime-model'], aliases: { thinkingLevel: 'thinking' } },
   conversationGrep: { command: ['conversations', 'grep'], positionals: { conversationIds: '[id...]' } },

@@ -121,10 +121,10 @@ export const CONVERSATION_CORE_OPERATIONS = [
     action: { idempotent: true, readOnly: true },
   }),
   defineCoreOp('conversations.create', {
-    description: 'Create a new conversation (defaults to ownedBy="human" unless explicitly specified)',
+    description: 'Create a conversation. Set scope and optionally workspaceId for a specific group. Omit both for the default group. Children inherit their parent’s group. Defaults to ownedBy="human".',
     inputSchema: REQUEST_SCHEMAS.conversationInit,
     http: { status: 201, methodNotAllowed: true },
-    cli: { flagAliases: { nodeId: 'node' } },
+    cli: { flagAliases: { nodeId: 'node', workspaceId: 'workspace' } },
     outputSchema: SUMMARY_OUTPUT,
   }),
   defineCoreOp('conversations.update', {

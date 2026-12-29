@@ -313,10 +313,20 @@ export interface ConversationActionGuardCapability {
   }): void
 }
 
-/** Synchronously seed session documents before a new independent fork becomes observable. Throw to reject the fork. */
-export const FORK_INITIALIZER_CAPABILITY_ID = 'helmx.fork-initializer' as const
-export interface ForkInitializerCapability {
-  initializeFork(input: { sourceConversationId: number; targetConversationId: number }): undefined
+/** Root creation and root forks share one owner. Children inherit their execution root's scope. */
+export const CONVERSATION_INITIALIZER_CAPABILITY_ID = 'helmx.conversation-initializer' as const
+export interface ConversationInitializerCapability {
+  readonly defaultGroupId: string
+  resolve(input: { init: ConversationInit; sourceConversationId?: number }): {
+    profileId?: string
+    nodeId?: string
+    cwd?: string
+    membership: { name: string; value: Record<string, unknown> }
+    /** Recheck the selection synchronously after SDK allocation, before registering the root. */
+    validate(): void
+    /** Invalidate projections after the initial membership is durable. */
+    committed(): void
+  }
 }
 
 export const FORK_CWD_RESOLVER_CAPABILITY_ID = 'helmx.fork-cwd-resolver' as const

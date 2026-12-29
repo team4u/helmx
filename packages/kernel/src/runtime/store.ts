@@ -92,12 +92,16 @@ export class HelmxStore {
   setConvOwnership(id: number, owner: ConversationOwnership): boolean {
     return this.convRepo.setOwnership(id, owner)
   }
-  upsertConv(meta: ConvMeta, creationKey?: string): void {
+  upsertConv(meta: ConvMeta, creationKey?: string, membership?: { pluginId: string; name: string; json: string }): void {
+    const writeDoc = membership && this.sessionDocRepo.stage(membership.pluginId, membership.name, meta.id, membership.json)
     this.convRepo.upsert(meta, {
       redactTitle: (t) => this.ftsRedact(t),
       recordTitleChangeOverlay: (id, t) => this.ftsRepo.recordTitleChangeOverlay(id, t),
       updateTitleInTx: (tx, id, t) => this.ftsRepo.updateTitleInTx(tx, id, t),
-    }, creationKey === undefined ? undefined : tx => this.conversationRequests.bindCreationInTx(tx, creationKey, meta.id))
+    }, creationKey === undefined ? writeDoc : async tx => {
+      await writeDoc?.(tx)
+      await this.conversationRequests.bindCreationInTx(tx, creationKey, meta.id)
+    })
   }
   deleteConv(id: number, opts?: { preserveArtifacts?: boolean }): void {
     this.queue.assertWritable()

@@ -122,7 +122,7 @@ export class KernelRuntime {
   readonly kvStore: ReturnType<typeof createPluginKvStore>
   readonly sessionDocStore: ReturnType<typeof createPluginSessionDocStore>
 
-  static async open(options: KernelRuntimeOptions): Promise<KernelRuntime> {
+  static async open(options: KernelRuntimeOptions, registerPlugins?: (plugins: PluginHost) => Promise<void>): Promise<KernelRuntime> {
     if (options.models !== undefined && options.providers !== undefined) {
       throw new HelmxError('validation_error', 'KernelRuntimeOptions.models and KernelRuntimeOptions.providers are mutually exclusive', 400)
     }
@@ -145,7 +145,7 @@ export class KernelRuntime {
         pluginManagementProvider: options.pluginManagementProvider,
         nodeUpgradeTimeoutMs: options.nodeUpgradeTimeoutMs ?? 120_000,
       })
-      await runtime.initialize()
+      await runtime.initialize(registerPlugins)
       return runtime
     } catch (error) {
       if (runtime !== undefined) await runtime.close().catch(() => {})
@@ -240,7 +240,7 @@ export class KernelRuntime {
     this.init.setFatalStorageHandler((source, error) => this.handleFatalStorageError(source, error), () => this.closed)
   }
 
-  private async initialize(): Promise<void> {
+  private async initialize(registerPlugins?: (plugins: PluginHost) => Promise<void>): Promise<void> {
     await this.nodes.initialize()
     await this.svc.profilesSvc.ensureDefault()
     await bootstrapCoreSkills(this.svc.skillsSvc)
@@ -289,12 +289,15 @@ export class KernelRuntime {
       await management.load()
     }
 
+    // The first durable root needs the same initializer as later roots. Services still start together.
+    await registerPlugins?.(this.pluginHost)
     const modelEpochBefore = this.models.alignmentEpoch
     const profileEpochBefore = this.svc.profilesSvc.mutationEpoch
     for (const id of new Set(this.store.listAsks('pending').map((ask) => ask.conversationId))) {
       this.svc.tracker.restorePendingAskCount(id, this.svc.asks.pendingCount(id))
     }
     const initialDeferred = await ensureInitialConversation({
+      initialize: () => this.plugins.initializeConversation({}),
       harness: this.harness,
       store: this.store,
       tracker: this.svc.tracker,

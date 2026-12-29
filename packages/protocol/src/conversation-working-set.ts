@@ -25,13 +25,13 @@ const newest = (a: Candidate, b: Candidate) => a.updatedAt - b.updatedAt || a.id
 const priority = (a: Candidate, b: Candidate) => Number(!!a.pinned) - Number(!!b.pinned) || newest(a, b)
 
 /** The input is ordered by recency, optionally partitioned by pinned status. */
-export function selectConversationWorkingSet<T extends Candidate>({ ordered, read, required, isActive, hasGroupMembership, targets }: {
+export function selectConversationWorkingSet<T extends Candidate>({ ordered, read, required, isActive, inDefaultGroup, targets }: {
   ordered: Iterable<T>
   read: (id: number) => T | undefined
   required: Iterable<number>
   targets: ReturnType<typeof conversationWorkingSetTargets>
   isActive: (conversation: T) => boolean
-  hasGroupMembership: (conversation: T) => boolean
+  inDefaultGroup: (conversation: T) => boolean
 }): Set<number> {
   const ids = new Set<number>()
   const retain = (conversation: T) => {
@@ -71,7 +71,7 @@ export function selectConversationWorkingSet<T extends Candidate>({ ordered, rea
       recent++
     }
     // The assistant shortcut resolves independently of the global recent list and pin order.
-    if (profileId === DEFAULT_PROFILE_ID && (!assistant || newest(conversation, assistant) > 0) && !hasGroupMembership(conversation)) {
+    if (profileId === DEFAULT_PROFILE_ID && (!assistant || newest(conversation, assistant) > 0) && inDefaultGroup(conversation)) {
       assistant = conversation
     }
   }
