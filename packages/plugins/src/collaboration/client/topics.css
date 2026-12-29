@@ -1,5 +1,5 @@
 .collab-change { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; padding-block: 5px; border-top: 1px solid var(--border); }
-.collab-change-summary { flex-basis: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-muted); font-size: var(--control-font-sm); line-height: 1.5; }
+.collab-change-summary { flex-basis: 100%; color: var(--fg-muted); font-size: var(--control-font-sm); line-height: 1.5; }
 .collab-inline { display: grid; gap: 8px; margin-block: 10px; min-width: 0; }
 .collab-node { position: relative; min-width: 0; }
 .collab-node .helmx-action-card[data-compact] { padding: 5px 8px 5px 12px; gap: 7px; }

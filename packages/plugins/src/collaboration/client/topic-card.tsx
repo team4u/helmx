@@ -39,7 +39,7 @@ export function BranchCard({ project, relation, peer, incoming, conversation, ou
         actions={<>{links}<Button size="sm" variant="ghost" onClick={view}>{target?.label ?? t('Preview', '预览')}</Button></>}
         trailing={status && <StatusLight tone={status.light} size="sm" decorative title={status.label} />} />
     </article> : outlet && createPortal(<PluginScope><div className="collab-change">{links}
-      {conclusion && <span className="collab-change-summary">{conclusion.text}</span>}
+      {conclusion && <span className="collab-change-summary truncate">{conclusion.text}</span>}
     </div></PluginScope>, outlet)}
     {editing && <Editor conversation={peer} active={editable} inbound={[editable]} mobile={mobile} ready={ready} refresh={refresh} choose={() => {}} close={() => setEditing(false)} />}
   </>
