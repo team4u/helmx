@@ -188,7 +188,7 @@ export function ModelCenter({ isSplit = false, inlineDialog = false, providers: 
       overlays={
         <ModelDetailDialog provider={nav.selectedItem} isNewCustom={nav.isCreating} existingProviderIds={providers.map((p) => p.id)} open={nav.isDialogOpen} initialSuccess={createdGateway?.id === nav.selectedId ? createdGateway?.message : undefined} onClose={() => { setCreatedGateway(null); nav.close() }} inline={inlineDialog} onSave={handleSave} onCreateCustomGateway={handleCreateCustomGateway} onDeleteCustomGateway={handleDeleteCustomGateway} onTestConnection={onTestConnection} navigate={nav.navigate} />
       }
-      customBody={!isProvidersTab ? <GlobalDefaultsPanel defaultModelInfo={defaultModelInfo} onSaved={setSavedDefaultOverride} searchQuery={defaultsSearch.searchValue} onResetSearch={() => defaultsSearch.onSearchChange('')} /> : undefined}
+      customBody={!isProvidersTab ? <GlobalDefaultsPanel isSplit={isSplit} defaultModelInfo={defaultModelInfo} onSaved={setSavedDefaultOverride} searchQuery={defaultsSearch.searchValue} onResetSearch={() => defaultsSearch.onSearchChange('')} /> : undefined}
       items={filteredProviders} getItemKey={(p) => p.id}
       renderItem={(p) => <ModelCard provider={p} {...nav.card(p)} />}
     />

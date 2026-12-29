@@ -175,7 +175,7 @@ test('GlobalDefaultsPanel: per-model rows, validation block, precedence, tier cl
   })
 })
 
-test('GlobalDefaultsPanel: mid-save refresh recovery, external sync race, 500 retry, unmount suppression & Direction 9', async () => {
+test('GlobalDefaultsPanel: mid-save refresh recovery, external sync race, 500 retry and unmount suppression', async () => {
   const profilesGate = deferred<Response>()
   let profilesCalls = 0
   try {
@@ -187,10 +187,10 @@ test('GlobalDefaultsPanel: mid-save refresh recovery, external sync race, 500 re
       assert.deepEqual([panel.putBodies[0]?.model, saveBtn.disabled, saveBtn.getAttribute('aria-busy')], ['openai/gpt-4o-mini', true, 'true'])
       await act(async () => { profilesGate.resolve(jsonOk([])) })
       const recovered = findSaveBtn(panel.container)
-      assert.ok(!recovered.disabled && recovered.getAttribute('aria-busy') !== 'true' && panel.container.querySelector('[role="status"]') === null && !panel.container.textContent?.includes('Configuration saved') && panel.store.getSnapshot().notices.some((n) => n.level === 'success' && n.title === 'Saved global model defaults' && n.body === undefined))
+      assert.ok(recovered.disabled && recovered.getAttribute('aria-busy') !== 'true' && panel.container.querySelector('[role="status"]') === null && !panel.container.textContent?.includes('Configuration saved') && panel.store.getSnapshot().notices.some((n) => n.level === 'success' && n.title === 'Saved global model defaults' && n.body === undefined))
       await pickModelOption(defBtn, 'claude-3-7-sonnet')
       await actClick(recovered)
-      assert.deepEqual([panel.putBodies.length, panel.putBodies[1]?.model, findSaveBtn(panel.container).disabled], [2, 'anthropic/claude-3-7-sonnet', false])
+      assert.deepEqual([panel.putBodies.length, panel.putBodies[1]?.model, findSaveBtn(panel.container).disabled], [2, 'anthropic/claude-3-7-sonnet', true])
     })
   } finally { profilesGate.resolve(jsonOk([])) }
 
@@ -206,6 +206,7 @@ test('GlobalDefaultsPanel: mid-save refresh recovery, external sync race, 500 re
         return undefined
       },
     }, async (panel) => {
+      await pickModelOption(panel.container.querySelector<HTMLButtonElement>('#model-defaults-model')!, 'gpt-4o-mini')
       await actClick(findSaveBtn(panel.container))
       assert.equal(findSaveBtn(panel.container).disabled, true)
       externalModel = 'openai/gpt-4o-mini'
@@ -213,24 +214,26 @@ test('GlobalDefaultsPanel: mid-save refresh recovery, external sync race, 500 re
       assert.ok(findSaveBtn(panel.container).disabled && panel.container.querySelector('.model-defaults-status')?.textContent?.includes('openai/gpt-4o-mini'))
       const before = panel.requestedPaths.length
       await act(async () => { putGate.resolve(jsonOk(defaultSavePayload())) })
-      assert.ok(panel.requestedPaths.length === before && panel.store.getSnapshot().notices.length === 0 && !findSaveBtn(panel.container).disabled && panel.container.querySelector('[role="status"]') === null)
+      assert.ok(panel.requestedPaths.length === before && panel.store.getSnapshot().notices.length === 0 && !findSaveBtn(panel.container).disabled && panel.container.querySelector('[role="alert"]')?.textContent?.includes('Defaults changed'))
       await actClick(findSaveBtn(panel.container))
-      assert.deepEqual([putCalls, findSaveBtn(panel.container).disabled, panel.store.getSnapshot().notices[0]?.title], [2, false, 'Saved global model defaults'])
+      assert.deepEqual([putCalls, findSaveBtn(panel.container).disabled, panel.store.getSnapshot().notices[0]?.title], [2, true, 'Saved global model defaults'])
     })
   } finally { putGate.resolve(jsonOk(defaultSavePayload())) }
 
   let shouldFail = true
   await withDefaultsPanel({}, { modelDefaults: { defaultModel: 'anthropic/claude-3-7-sonnet', defaultThinkingLevel: 'high' }, onRequest: (p, i) => (p === '/api/models/default' && i?.method === 'PUT' && shouldFail ? jsonOk({ error: 'Save failed on server' }, 500) : undefined) }, async (panel) => {
+    await pickModelOption(panel.container.querySelector<HTMLButtonElement>('#model-defaults-model')!, 'gpt-4o-mini')
     await actClick(findSaveBtn(panel.container))
     assert.ok(!findSaveBtn(panel.container).disabled && panel.container.querySelector('[role="alert"]') !== null)
     shouldFail = false
     await actClick(findSaveBtn(panel.container))
-    assert.ok(panel.putBodies.length === 1 && !findSaveBtn(panel.container).disabled && panel.container.querySelector('[role="alert"]') === null && panel.container.querySelector('[role="status"]') === null && panel.store.getSnapshot().notices.some((n) => n.level === 'success' && n.title === 'Saved global model defaults' && n.body === undefined))
+    assert.ok(panel.putBodies.length === 1 && findSaveBtn(panel.container).disabled && panel.container.querySelector('[role="alert"]') === null && panel.container.querySelector('[role="status"]') === null && panel.store.getSnapshot().notices.some((n) => n.level === 'success' && n.title === 'Saved global model defaults' && n.body === undefined))
   })
 
   const unmountGate = deferred<Response>()
   const uPanel = await mountDefaultsPanel({}, { modelDefaults: { defaultModel: 'anthropic/claude-3-7-sonnet', defaultThinkingLevel: 'high' }, onRequest: (p, i) => (p === '/api/models/default' && i?.method === 'PUT' ? unmountGate.promise : undefined) })
   const mockedFetch = globalThis.fetch
+  await pickModelOption(uPanel.container.querySelector<HTMLButtonElement>('#model-defaults-model')!, 'gpt-4o-mini')
   await actClick(findSaveBtn(uPanel.container))
   assert.equal(findSaveBtn(uPanel.container).disabled, true)
   const pathsBefore = uPanel.requestedPaths.length
@@ -241,8 +244,9 @@ test('GlobalDefaultsPanel: mid-save refresh recovery, external sync race, 500 re
     assert.equal(uPanel.requestedPaths.length, pathsBefore)
   } finally { restoreAgain() }
 
-  // Direction 9 (#154): override chain, dirty draft survival across SSE reload, collapsible advanced group & search
-  localStorage.clear()
+})
+
+test('GlobalDefaultsPanel: sticky actions survive filtering, drafts survive navigation and cancel uses the latest defaults', async () => {
   const store = makeTestStore({
     locale: 'en', models: CATALOG_MODELS,
     modelDefaults: { defaultModel: 'openai/gpt-4o-mini', defaultThinkingLevel: 'medium', defaultCompactionModel: '', modelThinkingLevels: {} },
@@ -258,25 +262,39 @@ test('GlobalDefaultsPanel: mid-save refresh recovery, external sync race, 500 re
     for (const label of ['Global', 'Profile', 'Session', 'Temporary', 'openai/gpt-4o-mini (medium)', '1 of 2 profiles pinned', '1 conversations']) {
       assert.ok((container.textContent ?? '').includes(label), label)
     }
+    const body = container.querySelector('.screen-host-body > .screen-container')!
+    assert.ok(body.lastElementChild?.matches('.helmx-editor-actions[data-sticky]'))
+    assert.equal(body.querySelectorAll('.model-defaults-panel > .helmx-card-subtle').length, 3)
+    assert.ok(findSaveBtn(container).disabled)
+    await actClick(buttonByText(container, 'Add model default')!)
+    assert.ok(findSaveBtn(container).disabled)
+    await actClick(buttonByText(container, 'Cancel')!)
+    assert.ok(!container.querySelector('.model-defaults-row'))
     await pickModelOption(container.querySelector<HTMLButtonElement>('#model-defaults-model')!, 'claude-3-7-sonnet')
+    assert.ok(!findSaveBtn(container).disabled)
+    await actClick(buttonByText(container, /^Providers$/)!)
+    assert.ok(container.querySelector('#model-defaults-model') === null)
+    await actClick(buttonByText(container, /^Global default$/)!)
     await act(async () => {
       ;(store as unknown as { patchCatalog(p: unknown): void }).patchCatalog({ modelDefaults: { defaultModel: 'openai/gpt-4o-mini', defaultThinkingLevel: 'medium', defaultCompactionModel: 'openai/gpt-4o-mini', modelThinkingLevels: {} } })
     })
     assert.ok((container.querySelector('#model-defaults-model')?.textContent ?? '').includes('claude-3-7-sonnet'))
 
-    const collapseBtn = container.querySelector<HTMLButtonElement>('.center-collapsible-toggle')!
-    assert.equal(collapseBtn.getAttribute('aria-expanded'), 'false')
-    await actClick(collapseBtn)
-    assert.equal(collapseBtn.getAttribute('aria-expanded'), 'true')
+    assert.match(container.querySelector('#model-defaults-compaction-model')?.textContent ?? '', /gpt-4o-mini/)
 
     const searchInput = container.querySelector<HTMLInputElement>('input[aria-label="Search global defaults"]')!
     await actType(searchInput, 'compaction')
-    assert.ok(container.querySelector('[data-search-anchor="models:defaults.compaction"]') !== null && container.querySelector('[data-search-anchor="models:defaults.defaultModel"]') === null)
+    assert.ok(container.querySelector('[data-search-anchor="models:defaults.compaction"]') !== null && container.querySelector('[data-search-anchor="models:defaults.model"]') === null)
     await actType(searchInput, 'nonexistent-setting-xyz')
     assert.ok((container.textContent ?? '').includes('No matching settings'))
+    assert.ok(!findSaveBtn(container).disabled)
+    await actClick(buttonByText(container, 'Cancel')!)
+    assert.ok(findSaveBtn(container).disabled)
+    await actType(searchInput, '')
+    assert.match(container.querySelector('#model-defaults-model')?.textContent ?? '', /gpt-4o-mini/)
+    assert.match(container.querySelector('#model-defaults-compaction-model')?.textContent ?? '', /gpt-4o-mini/)
   } finally {
     restoreCounts()
-    localStorage.clear()
     mounted.unmount()
   }
 })
