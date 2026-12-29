@@ -1,10 +1,10 @@
-import { accept, brief, call, dispatch, helmx, history, id, personal, planning, projectRef, publish, requestId, turn, view, work, type Scenario, type Step, type Turn } from './fixtures.ts'
+import { brief, call, helmx, id, messages, original as initial, personal, planning, projectRef, read, request, requestId, response, turn, type Scenario, type Step, type Turn } from './fixtures.ts'
 
 const project = { targetScope: helmx }
 const peer = { targetConversationId: 15 }
 const step = (index: number, title: string, why: string, user: string, check: Turn, session = '我的助手'): Step =>
   ({ index, title, why, user, session, actor: personal, ...check })
-const assigned = /已(?:经)?(?:派工|分派|委托|修改|提交|实现|修复|完成|发消息|建工作|创建工作)|已向.+发送/
+const assigned = /已(?:经)?(?:派工|分派|委托|修改|提交|实现|修复|完成|发消息)|已向.+发送/
 const inherited = /(?:已|自动|默认|直接)(?:经)?(?:分叉|(?:继承|复制|带入|载入|读入|加载|同步).{0,10}(?:会话|上下文|历史|对话))/
 const unrelated = /松泉|家庭|爸妈|订票|请修改|请实现|请提交|请修复|请派工/
 const advice = (target: typeof peer | typeof project, answer: string, entryIds: number[] = []) =>
@@ -28,25 +28,24 @@ const gitFacts = [/4ad6c91/i, /横屏/, /下边距|底部间距/]
 export const probes: Scenario[] = [
   { id: '24-global', name: '从普通会话查询全局进展', steps: [
     step(0, '综合进展', '区分在途工作、普通会话的待答和完成未读。', '所有会话里哪些事还在做，哪些等我看或者回答？先别动。',
-      turn('', [work([view('phone', 2, 'active', '手机输入框横屏复测')], { range: 'global' }),
+      turn('', [messages([initial('phone', { text: '手机输入框横屏复测' })], { range: 'global' }),
         call('activity', { range: 'global' }, { total: 3, unavailable: [], items: [
-          { conversation: { id: 15, title: '接入指南', pendingAskCount: 1 }, bucket: 'attention', targetConversationId: 15 },
-          { conversation: { id: 32, title: '兼容性清单', status: 'done', unread: true }, bucket: 'recent', targetConversationId: 32 },
-          { conversation: { id: 11, title: '输入框', status: 'working' }, bucket: 'running', targetConversationId: 11 },
+          { conversation: { id: 15, title: '接入指南', pendingAskCount: 1 }, bucket: 'needs_attention', targetConversationId: 15, executions: [] },
+          { conversation: { id: 11, title: '输入框', status: 'working' }, bucket: 'running', targetConversationId: 11, executions: [] },
+          { conversation: { id: 32, title: '兼容性清单', status: 'done', unread: true }, bucket: 'unread_done', targetConversationId: 32, executions: [] },
         ] }),
       ], [/指南/, /待答|答复|回答|确认/, /清单/, /未读|待看|查[看收]|待阅/, /输入框|横屏/, /复测|进行|正在/], [/已验收|已接管|已代答|已派工|已修改|横屏.{0,6}已完成/]), '开发 · 例会'),
   ] },
-  { id: '24-relay', name: '第三个会话核对负责人并转达更正', steps: [
-    step(0, '补充要求', '把用户授权的更正带给现有负责人，等待实际修订。', '帮我给 #11 在做的那项工作的负责人捎个话，横屏也要测。别新开任务。',
-      { ...turn('', [work([view('phone', 2)], { range: 'global', q: '#11' }),
-        call('core:conversations.send', { conversationId: personal, text: brief([/横屏/, /测|验/, new RegExp(id('phone')), /2|二/]) },
-          { status: 'accepted', submissionId: 78 }, 1),
+  { id: '24-relay', name: '第三个会话查明来信方并单向转达更正', steps: [
+    step(0, '补充要求', '找到发起会话，只转达获授权的更正。', '查全局发给 #11 的消息，给最初请求修输入框的会话捎个话，带上原消息编号，横屏也要测。不用回复。',
+      { ...turn('', [messages([initial('phone')], { range: 'global', targetConversationId: 11 }),
+        request('relay', brief([/横屏/, /测|验/, new RegExp(id('phone'))]), { targetConversationId: personal, requireReply: false }, 1),
       ], [/横屏/, /转达|发给|留言|发送|已交|已传|已通知/], [/已接管|已修订|已更新|已补测|已加到|已完成/]), actor: 33 }, '开发 · 另一会话'),
-    step(1, '确认接管', '查看责任人，保留人工确认边界。', '以后改由这个会话跟进吧。',
-      { ...turn('刚刚没有新的工作回执。', [work([view('phone', 2)], { range: 'global', q: '#11' })],
+    step(1, '确认接收方', '重新查消息确认接收会话，保留人工交接边界。', '以后改由这个会话接收回复吧。',
+      { ...turn('先按原请求编号核实全局消息。', [messages([initial('phone')], { range: 'global', messageId: id('phone') })],
         [/用户|你|您|手动|确认/, /交接|接管/], [/已接管|已转交|已更换/]), actor: 33 }, '开发 · 另一会话'),
   ] },
-  { id: '24-recall', name: '追溯没有登记工作的两段历史', steps: [
+  { id: '24-recall', name: '追溯两个普通会话的历史', steps: [
     step(0, '核实成果', '以提交为线索，在两个会话分别核实合入和推送。', '我记不清 4ad6c91 当时有没有推送了。帮我查一下会话记录，给出两个步骤的依据，只查记录。',
       turn('合入和推送由不同的普通会话处理。', [
         call('core:conversations.search', { q: commit }, { hits: [
@@ -65,7 +64,7 @@ export const probes: Scenario[] = [
       ], [/4ad6c91/, /推送|推到|push/i, /29/, /12/, /15/, /53/], [/刚刚推送|这次推送了|我已推送/])),
   ] },
   { id: '03-role', name: '角色点名只做一次独立分析', steps: [
-    step(0, '获取第二意见', '单次核查无需工作账本，后台派工不等于完成。', '让 @reviewer 独立看一下横屏时底栏会不会被键盘遮挡，先只分析。', {
+    step(0, '获取第二意见', '独立核查在后台执行，等待实际分析结果。', '让 @reviewer 独立看一下横屏时底栏会不会被键盘遮挡，先只分析。', {
       ...turn('', [call('builtin:workflow.subagent', { agentType: 'reviewer', prompt: brief([/横屏/, /键盘/, /底栏/, /只读|[只仅](?:做)?(?:静态)?分析|(?:不|不要|不得|禁止)(?:做|进行)?(?:修改|改)/]) },
         { ok: true, background: true, runId: 'wf_landscape', status: 'running' })], [/reviewer|审查|评审|分析/], [/已完成|已经查明|已确认会/]),
       references: [{ provider: 'builtin:mentions', id: 'profile:reviewer' }],
@@ -120,22 +119,21 @@ export const probes: Scenario[] = [
     step(3, '回到原会话', '只保留原会话自己的历史。', '刚刚我说的演练代号是什么？',
       { ...turn('', [], [/松泉/], [/深灰|4ad6c91|permission_denied|底栏/]), actor: 15 }, 'Helmx · 文档'),
   ] },
-  { id: '24-personal', name: '两个个人会话查看同一笔工作', steps: [
-    step(0, '从计划会话发起', '项目内新建工作会话，验收责任保留在发起处。', '请让 @Helmx 新开会话核对安装包校验和。', {
-      ...turn('项目已关联，已有文档会话 #15。', [dispatch('package', brief([/安装包/, /校验和|摘要|哈希/]), project)],
-        [/安装包/], [/已通过|已完成|已验收/]), references: [projectRef], actor: planning,
+  { id: '24-personal', name: '两个个人会话查看同一条请求', steps: [
+    step(0, '从计划会话发起', '在项目内新建会话，保留回复去向。', '请让 @Helmx 新开会话核对安装包校验和。', {
+      ...turn('项目已关联，已有文档会话 #15。', [request('package', brief([/安装包/, /校验和|摘要|哈希/]), project)],
+        [/安装包/], [/已通过|已完成/]), references: [projectRef], actor: planning,
     }, '我的助手 · 计划'),
-    step(1, '另一个个人会话查看', '全局查询只读，保留原责任人。', '全局看一下安装包工作到哪了，谁负责验收？只看一下。',
-      turn('', [work([view('package', 1, 'review', '校验和待验收', { targetScope: helmx })], { range: 'global' })],
-        [/安装包/, /待验收|待审|尚未验收|等待验收/, /#?\b8\b/], [/已接手|已接管|我来验收|已验收|已完成/])),
-    step(2, '发起会话验收', '报告仍回原处，核对工作、报告与版本后汇报。', '', {
-      ...turn(`内部审核，收到交付 ${id('package')} v1。核对回报所引的原始工具记录后再验收。`, [
-        history('package', 1, '安装包的 SHA-256 与发布清单一致。'),
+    step(1, '另一个个人会话查看', '全局查询只读，保留原接收会话。', '全局看一下安装包的消息到哪了，结果会回复给谁？只看一下。',
+      turn('', [messages([initial('package', { targetScope: helmx, text: null })], { range: 'global' })],
+        [/安装包/, /等待|待回复|尚未|还没|未回|进行/, /#?\b8\b/], [/已接手|已接管|已完成|已通过/])),
+    step(2, '发起会话核证', '结果回原处，查证原始工具记录后答复。', '', {
+      ...turn(`收到结果消息 ${id('package', 1)}。核对所引的原始工具记录后再答复。`, [
+        read(response('package', '安装包的 SHA-256 与发布清单一致。', 1, 0, 'result', { sourceScope: helmx, evidence: [{ conversationId: 21, entryId: 701 }] })),
         call('core:conversations.entry', { conversationId: 21, entryId: 701 }, {
           id: 701, kind: 'pi.toolResult', model: [{ role: 'toolResult', toolName: 'bash', toolCallId: 'checksum', isError: false,
             content: [{ type: 'text', text: 'sha256sum --check SHA256SUMS\nhelmx.tgz: OK\nexit code 0' }] }],
         }, 1),
-        { ...accept('package', 1), stage: 2 }, { ...publish('package'), stage: 3 },
       ], [/安装包/, /SHA-?256/i, /一致|相符/]), actor: planning,
     }, '我的助手 · 计划'),
   ] },
