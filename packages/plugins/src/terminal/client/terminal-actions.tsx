@@ -6,7 +6,7 @@ import { TERMINAL_SHORTCUTS } from '../shortcuts.js'
 import type { ReactNode } from 'react'
 import {
   Button, Callout, ConfirmDialog, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal,
-  DropdownMenuSeparator, DropdownMenuTrigger, IconButton, Input, ModalDialog, PointDropdownMenu, StatusLight,
+  DropdownMenuSeparator, DropdownMenuTrigger, EditorActions, IconButton, Input, ModalDialog, PointDropdownMenu, StatusLight,
   formatShortcutDisplay, isImeComposingEvent, type HelmxIconName,
 } from '@helmx/ui'
 import { usePluginTranslator } from '@helmx/plugin-client'
@@ -107,7 +107,6 @@ export function TerminalViewportToolbarControls({ terminal, viewport, sendBoxDes
 }
 
 export interface TerminalDialogFooterProps {
-  leading?: ReactNode
   cancelDisabled?: boolean
   onCancel: () => void
   primaryLabel?: string
@@ -119,12 +118,11 @@ export interface TerminalDialogFooterProps {
 }
 
 export function TerminalDialogFooter({
-  leading, cancelDisabled, onCancel, primaryLabel, primaryIcon, primaryPending, primaryDisabled, onPrimary, secondary,
+  cancelDisabled, onCancel, primaryLabel, primaryIcon, primaryPending, primaryDisabled, onPrimary, secondary,
 }: TerminalDialogFooterProps): ReactNode {
   const t = usePluginTranslator()
   return (
     <>
-      {leading}
       <div className="flex-1" />
       {secondary}
       <Button variant="ghost" size="sm" disabled={cancelDisabled} onClick={onCancel}>{t(TERMINAL_COPY.cancel)}</Button>
@@ -162,9 +160,9 @@ export function TerminalActionDialogs({ actions, inline, showItemContext }: {
       <ModalDialog
         open={actions.renamingItem !== null} onClose={cancelRename} size="sm" title={t(TERMINAL_COPY.rename)} inline={inline}
         footer={
-          <TerminalDialogFooter
-            cancelDisabled={pending} onCancel={cancelRename}
-            primaryLabel={t(TERMINAL_COPY.save)} primaryPending={pending} primaryDisabled={value.trim() === ''} onPrimary={confirmRename}
+          <EditorActions
+            onCancel={cancelRename} cancelLabel={t(TERMINAL_COPY.cancel)}
+            onSave={confirmRename} saveLabel={t(TERMINAL_COPY.save)} saveDisabled={value.trim() === ''} saving={pending}
           />
         }
       >

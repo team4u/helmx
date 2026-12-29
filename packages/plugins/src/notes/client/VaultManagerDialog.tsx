@@ -5,7 +5,7 @@
  */
 import { useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  Badge, Button, Callout, ConfirmDialog, ModalDialog, Field, IconButton, Input, List, ListRow,
+  Badge, Button, Callout, ConfirmDialog, EditorActions, ModalDialog, Field, IconButton, Input, List, ListRow,
   Select, Stack, isImeComposingEvent, useIsomorphicLayoutEffect, type SelectOption,
 } from '@helmx/ui'
 import { DirectoryInput, useHostNodes, usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
@@ -169,17 +169,11 @@ function VaultManagerWindow({
         open onClose={onClose} inline={inline} title={t(NOTES_COPY.linkVaultDrawerTitle)} initialFocus="first-field"
         onSubmit={() => void submitLink()}
         footer={
-          <>
-            <div className="flex-1" />
-            <Button variant="ghost" size="sm" onClick={onClose} disabled={linkForm.submitting}>{t(NOTES_COPY.cancel)}</Button>
-            <Button
-              variant="primary" size="sm" icon="plus" pending={linkForm.submitting}
-              disabled={linkForm.submitting || linkForm.path.trim() === ''}
-              onClick={() => void submitLink()}
-            >
-              {t(NOTES_COPY.linkVaultSubmit)}
-            </Button>
-          </>
+          <EditorActions
+            onCancel={onClose} cancelLabel={t(NOTES_COPY.cancel)}
+            onSave={() => void submitLink()} saveLabel={t(NOTES_COPY.linkVaultSubmit)}
+            saveDisabled={linkForm.path.trim() === ''} saving={linkForm.submitting}
+          />
         }
       >
         <Stack gap="md">
@@ -241,23 +235,26 @@ function VaultManagerWindow({
                   key={vault.id}
                   title={
                     isRenaming ? (
-                      <div className="notes-vault-rename-row flex-row w-full min-w-0">
-                        <Input
-                          size="sm" value={renaming.draft}
-                          onChange={(ev) => setRenaming((prev) => (prev !== null ? { ...prev, draft: ev.target.value } : null))}
-                          placeholder={t(NOTES_COPY.vaultRenamePlaceholder)} aria-label={t(NOTES_COPY.vaultRenamePlaceholder)}
-                          disabled={renaming.busy} maxLength={80}
-                          onKeyDown={(ev) => {
-                            if (isImeComposingEvent(ev)) return
-                            if (ev.key === 'Enter') { ev.preventDefault(); void submitRename(vault) }
-                            else if (ev.key === 'Escape') { ev.preventDefault(); setRenaming(null) }
-                          }}
-                        />
-                        <Button variant="primary" size="xs" pending={renaming.busy} disabled={renaming.busy || renaming.draft.trim() === ''} onClick={() => void submitRename(vault)}>
-                          {t(NOTES_COPY.save)}
-                        </Button>
-                        <Button variant="ghost" size="xs" disabled={renaming.busy} onClick={() => setRenaming(null)}>{t(NOTES_COPY.cancel)}</Button>
-                      </div>
+                      <EditorActions
+                        leading={
+                          <div className="notes-vault-rename-row">
+                            <Input
+                              size="sm" value={renaming.draft}
+                              onChange={(ev) => setRenaming((prev) => (prev !== null ? { ...prev, draft: ev.target.value } : null))}
+                              placeholder={t(NOTES_COPY.vaultRenamePlaceholder)} aria-label={t(NOTES_COPY.vaultRenamePlaceholder)}
+                              disabled={renaming.busy} maxLength={80}
+                              onKeyDown={(ev) => {
+                                if (isImeComposingEvent(ev)) return
+                                if (ev.key === 'Enter') { ev.preventDefault(); void submitRename(vault) }
+                                else if (ev.key === 'Escape') { ev.preventDefault(); setRenaming(null) }
+                              }}
+                            />
+                          </div>
+                        }
+                        onCancel={() => setRenaming(null)} cancelLabel={t(NOTES_COPY.cancel)}
+                        onSave={() => void submitRename(vault)} saveLabel={t(NOTES_COPY.save)}
+                        saveDisabled={renaming.draft.trim() === ''} saving={renaming.busy}
+                      />
                     ) : (
                       <span className="notes-vault-row-title flex-wrap">
                         <span>{displayLabel}</span>

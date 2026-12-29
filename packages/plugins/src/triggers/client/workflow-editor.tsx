@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react'
-import { Button, Callout, Card, Checkbox, EmptyState, Field, Input, LoadingState, ModalDialog, SegmentedControl, Select, Stack } from '@helmx/ui'
+import { Button, Callout, Card, Checkbox, EditorActions, EmptyState, Field, Input, LoadingState, ModalDialog, SegmentedControl, Select, Stack } from '@helmx/ui'
 import { usePluginTranslator } from '@helmx/plugin-client'
 import { TRIGGERS_COPY as C } from './copy.ts'
 import { TRIGGER_NOTIFY_COPY, type TriggerNotify } from './models.ts'
@@ -93,15 +93,13 @@ export function WorkflowTriggerEditorDialog({ editor, inline, actions, presets, 
       open size="md" inline={inline} closeWatcher={false} closeDisabled={actions.pending} onClose={onClose}
       title={title} aria-label={title} description={creating ? undefined : t(C.edit)}
       closeLabel={t(C.close)} initialFocus="first-field" onSubmit={submit}
-      footer={(
-        <>
-          <div className="flex-1" />
-          <Button variant="ghost" size="sm" disabled={actions.pending} onClick={onClose}>{t(C.cancel)}</Button>
-          <Button variant="primary" size="sm" disabled={!ready} pending={actions.pendingKey === action} onClick={submit}>
-            {t(creating ? C.create : authorize ? C.authorizeAndSave : C.save)}
-          </Button>
-        </>
-      )}
+      footer={
+        <EditorActions
+          onCancel={onClose} cancelLabel={t(C.cancel)}
+          onSave={submit} saveLabel={t(creating ? C.create : authorize ? C.authorizeAndSave : C.save)}
+          saveDisabled={!ready} busy={actions.pending} saving={actions.pendingKey === action}
+        />
+      }
     >
       <Stack gap="md">
         {stale && <Callout tone="warn"><span role="alert">{t(C.editConflict)}</span></Callout>}

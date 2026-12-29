@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { HostNodesSlice } from '@helmx/protocol/browser'
 import {
-  Badge, Button, Callout, Card, ConfirmDialog, ModalDialog, Field, HelperText, HelmxIcon, IconButton, Input,
+  Badge, Button, Callout, Card, ConfirmDialog, EditorActions, ModalDialog, Field, HelperText, HelmxIcon, IconButton, Input,
   List, ListRow, LoadingState, MonoId, SearchBox, Select, Stack, Textarea, ToggleChip, ToggleChipGroup,
   usePersistedState, type SelectOption,
 } from '@helmx/ui'
@@ -411,7 +411,7 @@ export function PresetManagerDialog({ open, inline, presets, onClose }: PresetMa
     } })
   }
 
-  const canSave = draft !== null && !saving && draft.id.trim() !== '' && draft.name.trim() !== ''
+  const canSave = draft !== null && !write.pending && draft.id.trim() !== '' && draft.name.trim() !== ''
   const textField = (key: 'id' | 'name' | 'command' | 'probeBinary' | 'modelFlag' | 'defaultModel', label: string, placeholder: string, opts?: { mono?: boolean; required?: boolean; disabled?: boolean }): ReactNode =>
     draft && (
       <Field label={label} required={opts?.required}>
@@ -435,12 +435,12 @@ export function PresetManagerDialog({ open, inline, presets, onClose }: PresetMa
         meta={draft !== null && !draft.isNew ? <MonoId value={draft.id} /> : undefined}
         footer={
           draft !== null ? (
-            <TerminalDialogFooter
-              leading={!draft.isNew && !draft.builtin ? (
-                <Button variant="danger" size="sm" icon="trash-2" disabled={saving || deleting} onClick={() => setConfirmDeleteId(draft.id)}>{t(TERMINAL_COPY.delete)}</Button>
-              ) : null}
-              cancelDisabled={saving} onCancel={() => { setDraft(null); setError(null) }}
-              primaryLabel={t(TERMINAL_COPY.save)} primaryIcon="check" primaryPending={saving} primaryDisabled={!canSave} onPrimary={() => void handleSave()}
+            <EditorActions
+              remove={!draft.isNew && !draft.builtin ? {
+                label: t(TERMINAL_COPY.delete), onClick: () => setConfirmDeleteId(draft.id), pending: deleting,
+              } : undefined}
+              onCancel={() => { setDraft(null); setError(null) }} cancelLabel={t(TERMINAL_COPY.cancel)}
+              onSave={() => void handleSave()} saveLabel={t(TERMINAL_COPY.save)} saveDisabled={!canSave} saving={saving}
             />
           ) : (
             <TerminalDialogFooter onCancel={onClose} primaryLabel={t(TERMINAL_COPY.newPreset)} primaryIcon="plus" onPrimary={() => { setError(null); setDraft(emptyPresetDraft()) }} />

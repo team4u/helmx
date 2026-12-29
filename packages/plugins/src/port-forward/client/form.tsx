@@ -5,7 +5,7 @@
 import type { ChangeEvent, ReactNode } from 'react'
 import type { HostNodesSlice } from '@helmx/protocol/browser'
 import {
-  Badge, Button, Callout, Card, ModalDialog, Field, Input, KvGrid, MonoId, Select, Stack, StatusLight, Switch,
+  Badge, Button, Callout, Card, EditorActions, ModalDialog, Field, Input, KvGrid, MonoId, Select, Stack, StatusLight, Switch,
   type BadgeTone,
 } from '@helmx/ui'
 import { usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
@@ -62,16 +62,11 @@ export function PortForwardRuleDialog({
       meta={!creating && editingRule ? <MonoId value={editingRule.id} /> : undefined}
       footer={
         creating || editingRule ? (
-          <>
-            {editingRule && (
-              <Button variant="danger" size="sm" icon="trash-2" disabled={busy} onClick={onRequestDelete}>{t(C.delete)}</Button>
-            )}
-            <div className="flex-1" />
-            <Button variant="ghost" size="sm" disabled={busy} onClick={onClose}>{t(C.cancel)}</Button>
-            <Button variant="primary" size="sm" icon="check" pending={saving} disabled={!canSave} onClick={onSubmit}>
-              {t(creating ? C.create : C.save)}
-            </Button>
-          </>
+          <EditorActions
+            remove={editingRule ? { label: t(C.delete), onClick: onRequestDelete } : undefined}
+            onCancel={onClose} cancelLabel={t(C.cancel)}
+            onSave={onSubmit} saveLabel={t(creating ? C.create : C.save)} saveDisabled={!canSave} busy={busy} saving={saving}
+          />
         ) : (
           <Button variant="ghost" size="sm" onClick={onClose}>{t(C.cancel)}</Button>
         )

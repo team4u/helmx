@@ -14,7 +14,7 @@ ensureHappyDom()
 const { NoteInternalLinkPreview } = await import('../src/notes/client/NoteInternalLinkPreview.tsx')
 const { NoteReferencePreview } = await import('../src/notes/client/NoteReferencePreview.tsx')
 const { VaultManagerDialog } = await import('../src/notes/client/VaultManagerDialog.tsx')
-const { MoveNoteDialog } = await import('../src/notes/client/NoteOrganizeDialogs.tsx')
+const { FolderNameDialog, MoveNoteDialog, RenameNoteDialog } = await import('../src/notes/client/NoteOrganizeDialogs.tsx')
 const dom = createReactDomHarness({ react: React, act: (fn) => React.act(fn), loadCreateRoot: async () => (await import('react-dom/client')).createRoot })
 afterEach(() => resetHappyDom())
 
@@ -208,6 +208,48 @@ test('A completed rename keeps the draft belonging to another vault', async () =
     assert.match(container.querySelector('.callout-ok [role="status"]')?.textContent ?? '', /Renamed vault to "New Work"/)
     assert.deepEqual(host.notices, [])
   })
+})
+
+test('Note rename validates the title and locks the localized actions while saving', async () => {
+  const rename = deferred()
+  const calls: string[][] = []
+  let closed = 0
+  await dom.withMountedRoot(
+    <RenameNoteDialog inline locale="zh-CN" target={{ path: 'work/Old.md', title: 'Old' }}
+      onClose={() => { closed++ }} onRenameNote={(path, title) => { calls.push([path, title]); return rename.promise }} />,
+    async ({ container }) => {
+      const input = mustQuery<HTMLInputElement>(container, 'input')
+      await dom.actType(input, '  ')
+      assert.ok(button(container, '保存').disabled)
+      assert.ok(!button(container, '取消').disabled)
+      await dom.actType(input, 'bad/name')
+      await dom.actClick(button(container, '保存'))
+      assert.equal(input.getAttribute('aria-invalid'), 'true')
+      assert.deepEqual(calls, [])
+      await dom.actType(input, '  New  ')
+      await dom.actClick(button(container, '保存'))
+      assert.deepEqual(calls, [['work/Old.md', 'New']])
+      assert.equal(button(container, '保存').getAttribute('aria-busy'), 'true')
+      assert.ok(button(container, '取消').disabled)
+      assert.equal(closed, 0)
+      await React.act(async () => { rename.resolve() })
+      assert.equal(closed, 1)
+    },
+  )
+})
+
+test('Creating a folder uses its parent path and only enables Create for a nonblank name', async () => {
+  const created: string[] = []
+  await dom.withMountedRoot(
+    <FolderNameDialog inline locale="en" mode={{ kind: 'create', parentFolder: 'work' }} onClose={noop}
+      onCreateFolder={async path => { created.push(path) }} onRenameFolder={async () => assert.fail('unexpected rename')} />,
+    async ({ container }) => {
+      assert.ok(button(container, 'Create').disabled)
+      await dom.actType(mustQuery<HTMLInputElement>(container, 'input'), 'Review')
+      await dom.actClick(button(container, 'Create'))
+      assert.deepEqual(created, ['work/Review'])
+    },
+  )
 })
 
 test('Move shows the folder kept after a failed move and retries without creating it again', async () => {

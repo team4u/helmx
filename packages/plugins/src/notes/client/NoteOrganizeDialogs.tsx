@@ -4,7 +4,7 @@
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  Button, Callout, Checkbox, ConfirmDialog, Field, HelmxIcon, Input, ModalDialog, SearchBox, Stack, resolveLocalizedText, useIsomorphicLayoutEffect,
+  Button, Callout, Checkbox, ConfirmDialog, EditorActions, Field, HelmxIcon, Input, ModalDialog, SearchBox, Stack, resolveLocalizedText, useIsomorphicLayoutEffect,
 } from '@helmx/ui'
 import type { HelmxLocale, LocalizedText } from '@helmx/protocol/browser'
 import { NOTES_COPY, NOTES_EDITOR_COPY, TITLE_ERR_COPY, notesActionFailed, notesConfirmDeleteFolderBody, notesFolderKeptAfterMoveFailed } from './copy.ts'
@@ -140,12 +140,11 @@ function NameDialog(props: FolderNameDialogProps | RenameNoteDialogProps) {
       title={t(note ? NOTES_COPY.renameNoteTitle : props.mode?.kind === 'rename' ? NOTES_COPY.renameFolderTitle : NOTES_COPY.createFolderTitle)}
       description={note ? props.target?.path : undefined}
       footer={
-        <>
-          <Button variant="ghost" size="md" disabled={submitting} onClick={onClose}>{t(NOTES_COPY.cancel)}</Button>
-          <Button variant="primary" size="md" pending={submitting} disabled={submitting || draft.trim() === ''} onClick={() => void submit()}>
-            {t(note || props.mode?.kind === 'rename' ? NOTES_COPY.confirmRename : NOTES_COPY.create)}
-          </Button>
-        </>
+        <EditorActions
+          onCancel={onClose} cancelLabel={t(NOTES_COPY.cancel)}
+          onSave={() => void submit()} saveLabel={t(note || props.mode?.kind === 'rename' ? NOTES_COPY.confirmRename : NOTES_COPY.create)}
+          saveDisabled={draft.trim() === ''} saving={submitting}
+        />
       }
     >
       <form onSubmit={(ev) => { ev.preventDefault(); void submit() }}>
@@ -256,9 +255,9 @@ export function MoveNoteDialog({
       title={t(NOTES_COPY.moveNoteTitle)} description={target?.title}
       footer={
         <>
-          <Button variant="ghost" size="md" disabled={submitting} onClick={onClose}>{t(NOTES_COPY.cancel)}</Button>
+          <Button variant="ghost" size="sm" disabled={submitting} onClick={onClose}>{t(NOTES_COPY.cancel)}</Button>
           <Button
-            variant="primary" size="md" pending={submitting}
+            variant="primary" size="sm" pending={submitting}
             disabled={submitting || (creatingFolder ? newFolderDraft.trim() === '' : selectedFolder === currentFolder)}
             onClick={() => void handleConfirmMove()}
           >
