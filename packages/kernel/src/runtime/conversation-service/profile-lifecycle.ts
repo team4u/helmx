@@ -254,11 +254,8 @@ export async function createConversation(ctx: ConversationCtx, init: Conversatio
   })
   await ctx.commitChildRegistration(parentConversationId, id, () => {
     ctx.assertProfileActive(profile)
-    plan?.validate()
-    ctx.store.upsertConv(convMeta, creationKey, plan?.membership)
+    return ctx.store.registerConv(convMeta, creationKey, plan)
   })
-  await ctx.store.flushPublic()
-  plan?.committed()
   ctx.setEffectiveModelRef(id, effectiveDetails?.rawRef)
   return ctx.tracker.withObservation(id, () => publishUpsert(ctx, id), { finishRegistration: true })
 }
@@ -740,16 +737,13 @@ export async function forkConversation(
   const baseTitle = sourceMeta.title !== '' ? sourceMeta.title : `conversation ${id}`
   const title = opts?.title !== undefined && opts.title.trim() !== '' ? ctx.stash.redact(opts.title.trim()) : `${baseTitle} (fork)`
   await ctx.commitChildRegistration(explicitParentId, newId, () => {
-    plan?.validate()
     ctx.recordForkSource(newId, id, entryId)
-    ctx.store.upsertConv(buildFreshConvMeta({
+    return ctx.store.registerConv(buildFreshConvMeta({
       id: newId, title: ctx.capture(undefined, title), profileId: sourceMeta.profileId, tags: [], parentConversationId: explicitParentId,
       ownedBy: effectiveOwnedBy, nodeId: sourceNodeId, cwd: effectiveCwd, model: sourceMeta.model,
       thinkingLevel: sourceMeta.thinkingLevel, modelOverride: forkedModelOverride, thinkingLevelOverride: sourceMeta.thinkingLevelOverride,
-    }), undefined, plan?.membership)
+    }), undefined, plan)
   }, id)
-  await ctx.store.flushPublic()
-  plan?.committed()
   await alignConversationModel(ctx, newId)
   if (opts?.inheritPromptPrefix === true) ctx.onForkPromptPrefix?.(newId, id)
   return ctx.tracker.withObservation(newId, () => publishUpsert(ctx, newId), { finishRegistration: true })

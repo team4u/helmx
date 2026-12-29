@@ -126,6 +126,19 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
     directory.set({ ...current, revision: current.revision + 1 })
   }
 
+  // An uncommitted root is not in the membership index yet. Its fork source can be any descendant.
+  const registrations = new Map<number, { projectId: string; sourceId?: number }>()
+  function reserve(projectId: string, id: number, sourceId?: number) {
+    registrations.set(id, { projectId, sourceId })
+    return (committed: boolean) => {
+      registrations.delete(id)
+      if (committed) reviseMemberships()
+    }
+  }
+  function assertNoRegistrations(projectId: string) {
+    for (const [id, registration] of registrations) if (registration.projectId === projectId) busy(id)
+  }
+
   async function save(project: Project, initial = false): Promise<Project> {
     if (!initial) project.updatedAt = Math.max(Date.now(), project.updatedAt + 1)
     projects.set(project.id, projectRecord(project.id, project))
@@ -162,8 +175,10 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
     assertNotDeleting(projectId)
     const project = requireProject(projectId)
     if (archived === (project.archivedAt !== undefined)) return project
-    if (archived) project.archivedAt = Date.now()
-    else delete project.archivedAt
+    if (archived) {
+      assertNoRegistrations(projectId)
+      project.archivedAt = Date.now()
+    } else delete project.archivedAt
     return save(project)
   }
 
@@ -179,6 +194,10 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
   function assertMovable(roots: number[]): void {
     if (!roots.length) return
     const { ids } = collectTrees(ctx, roots)
+    for (const [id, { sourceId }] of registrations) {
+      if (ids.has(id)) busy(id)
+      if (sourceId !== undefined && ids.has(sourceId)) busy(sourceId)
+    }
     const work = collaboration(ctx)
     for (const id of ids) {
       const c = ctx.host.getConversation(id)
@@ -229,6 +248,7 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
     assertCustomProject(projectId)
     if (!deletions.get(projectId)) {
       requireProject(projectId)
+      assertNoRegistrations(projectId)
       assertMovable(members(projectId))
       deletions.set(projectId, true)
     }
@@ -258,7 +278,7 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
   })
   ctx.provide(PROJECT_CONTEXT_CAPABILITY_ID, capability)
   const sourceProjectId = (id: number) => resolveMembership(ctx.host.getConversation(id)).projectId
-  ctx.provide(CONVERSATION_INITIALIZER_CAPABILITY_ID, projectInitializer(joinable, sourceProjectId, reviseMemberships))
+  ctx.provide(CONVERSATION_INITIALIZER_CAPABILITY_ID, projectInitializer(joinable, sourceProjectId, reserve))
   registerProjectActions(ctx, store, { create, update, archive, remove, move })
 
   ctx.hook.onInput(({ conversationId }) => {
@@ -312,7 +332,7 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
 
   ctx.service({
     id: 'project-store', stop: writes.drain,
-    liveTasks: () => pendingWrites ? [`project-store:${pendingWrites}`] : [],
+    liveTasks: () => pendingWrites || registrations.size ? [`project-store:${pendingWrites + registrations.size}`] : [],
     start: () => enqueue(async () => {
       await projects.flush()
       joinable(DEFAULT_PROJECT_ID)

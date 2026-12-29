@@ -161,7 +161,7 @@ export function createConversationCtx(o: ConversationServiceOptions) {
       ctx.management.assertNotExclusive(parentId)
       return parent
     },
-    commitChildRegistration(parentId: number | undefined, childId: number, onAdmitted: () => void, forkSourceId?: number): Promise<void> {
+    commitChildRegistration(parentId: number | undefined, childId: number, onAdmitted: () => void | Promise<void>, forkSourceId?: number): Promise<void> {
       const ids = [parentId, forkSourceId].filter(id => id !== undefined)
       return ctx.withMutationGates(ids, async () => {
         try {
@@ -169,11 +169,12 @@ export function createConversationCtx(o: ConversationServiceOptions) {
             throw new HelmxError('not_found', `conversation not found: ${forkSourceId}`, 404, { conversationId: forkSourceId })
           }
           if (parentId !== undefined) ctx.requireAttachableParent(parentId)
-          onAdmitted()
+          await onAdmitted()
         } catch (error) {
           // The SDK has already allocated the child. Recovery must not recreate its mirror after a refusal.
           const registered = ctx.store.getConv(childId) !== undefined
           ctx.forkSources.delete(childId)
+          if (ctx.store.error !== undefined) throw error
           ctx.store.deleteConv(childId)
           await ctx.store.flushPublic()
           if (registered) ctx.events.publish('conversation.deleted', { conversationId: childId })

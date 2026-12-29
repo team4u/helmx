@@ -368,9 +368,8 @@ export async function ensureInitialConversation(deps: {
   if (deps.store.isDeleted(id)) return false
   if (!deps.store.getConv(id)) {
     const plan = deps.initialize()
-    plan?.validate()
     const now = Date.now()
-    deps.store.upsertConv({
+    await deps.store.registerConv({
       id,
       title: '',
       profileId: DEFAULT_PROFILE_ID,
@@ -380,9 +379,7 @@ export async function ensureInitialConversation(deps: {
       model: resolved?.canonicalRef ?? '',
       thinkingLevel: thinking ?? '',
       ...initialConversationState(now),
-    }, undefined, plan?.membership)
-    await deps.store.flushPublic()
-    plan?.committed()
+    }, undefined, plan)
     await deps.tracker.observe(id)
   }
   return deferredTierAlignment

@@ -603,7 +603,7 @@ export class PluginHost {
     const field = state?.identity.conversationGroups?.find(group => group.membershipDoc === name)?.membershipField;
     const invalid = () => new HelmxError('invalid_conversation_initializer', `Invalid root membership from ${pluginId}`, 500);
     if (!state?.enabled || !name || !field || !isPlainObject(plan.membership.value) ||
-      typeof plan.validate !== 'function' || typeof plan.committed !== 'function') throw invalid();
+      typeof plan.reserve !== 'function') throw invalid();
     const json = this.docRegistry.encodeMembership(pluginId, name, plan.membership.value);
     const id = JSON.parse(json)[field];
     if (typeof id !== 'string' || !id.trim() || id !== plan.membership.value[field] ||
@@ -611,24 +611,24 @@ export class PluginHost {
     return {
       profileId: plan.profileId, nodeId: plan.nodeId, cwd: plan.cwd,
       membership: { pluginId, name, json },
-      validate: () => {
+      reserve: (conversationId: number) => {
         const current = this.getPluginLifecycle(pluginId);
         if (!current?.enabled || current.identity !== state.identity || current.epoch !== state.epoch || owner !== this.conversationInitializer()) {
           throw new HelmxError('conversation_directory_unavailable', `Conversation initializer ${pluginId} changed during creation`, 409);
         }
-        const checked: unknown = plan.validate();
-        if (checked !== undefined) {
-          if (checked instanceof Promise) void checked.catch(() => {});
+        const settle = plan.reserve(conversationId);
+        if (typeof settle !== 'function') {
+          void Promise.resolve(settle).catch(() => {});
           throw invalid();
         }
-      },
-      committed: () => {
-        const emit = this.options.emitDiagnostic ?? this.fallbackEmitDiagnostic;
-        const failed = (error: unknown) => emit({ level: 'error', source: 'plugins.conversation_initializer', message: `Could not refresh ${pluginId} after root registration`, error });
-        try {
-          const result: unknown = plan.committed();
-          if (result instanceof Promise) void result.catch(failed);
-        } catch (error) { failed(error); }
+        return (committed: boolean) => {
+          const emit = this.options.emitDiagnostic ?? this.fallbackEmitDiagnostic;
+          const failed = (error: unknown) => emit({ level: 'error', source: 'plugins.conversation_initializer', message: `Failed to settle ${pluginId} registration for #${conversationId}`, error });
+          try {
+            const result: unknown = settle(committed);
+            if (result instanceof Promise) void result.catch(failed);
+          } catch (error) { failed(error); }
+        };
       },
     };
   }

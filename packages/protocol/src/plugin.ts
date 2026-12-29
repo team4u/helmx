@@ -322,10 +322,8 @@ export interface ConversationInitializerCapability {
     nodeId?: string
     cwd?: string
     membership: { name: string; value: Record<string, unknown> }
-    /** Recheck the selection synchronously after SDK allocation, before registering the root. */
-    validate(): void
-    /** Invalidate projections after the initial membership is durable. */
-    committed(): void
+    /** Recheck and reserve synchronously after SDK allocation. The host calls the returned function once, even on failure. */
+    reserve(conversationId: number): (committed: boolean) => void
   }
 }
 

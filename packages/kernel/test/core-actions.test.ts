@@ -861,6 +861,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     try {
       await waitFor(() => k.asks.pendingCount(child.id) === 1)
       assert.equal(k.conversations.getConversation(child.id).pendingAskCount, 0)
+      assert.equal(k.conversations.isConversationBusy(child.id), true)
       const pending = await query()
       assert.equal(pending.counts.needs_attention, 1)
       assert.equal(pending.counts.unread_done, 0)
@@ -878,6 +879,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       await k.asks.cancelAsk('pending-review')
       await approval
     }
+    assert.equal(k.conversations.isConversationBusy(child.id), false)
     assert.equal((await query()).counts.unread_done, 1)
     await expectApi(k, 'PATCH', '/api/conversations/1', { unread: false })
   })

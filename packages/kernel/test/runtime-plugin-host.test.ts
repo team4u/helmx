@@ -440,7 +440,7 @@ describe('real PluginHost integration', () => {
         defaultGroupId: 'a',
         resolve({ init, sourceConversationId }) {
           const group = sourceConversationId ? members.get(sourceConversationId)!.group : init.scope?.id ?? 'a'
-          return { membership: { name: 'member', value: { group } }, validate() {}, committed() { committed++ } }
+          return { membership: { name: 'member', value: { group } }, reserve: () => ok => { if (ok) committed++ } }
         },
       })
       ctx.hook.onInput(payload => {
@@ -485,7 +485,7 @@ describe('real PluginHost integration', () => {
       defaultGroupId: 'home',
       resolve: () => ({
         membership: { name: 'member', value: { group: 'home' } },
-        validate() {}, committed() { throw new Error('index refresh failed') },
+        reserve: () => () => { throw new Error('index refresh failed') },
       }),
     }
     await kernel.plugins.register(makeTestPlugin(id, ctx => {
@@ -501,7 +501,7 @@ describe('real PluginHost integration', () => {
     })), /already has an owner/)
     const plan = kernel.plugins.initializeConversation({})!
     rebind()
-    assert.throws(() => plan.validate(), { code: 'conversation_directory_unavailable' })
+    assert.throws(() => plan.reserve(42), { code: 'conversation_directory_unavailable' })
     const created = await kernel.conversations.createConversation({})
     assert.equal(created.inDefaultGroup, true)
     assert.ok(diagnostics.includes('plugins.conversation_initializer'))

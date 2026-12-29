@@ -22,7 +22,8 @@ function placement(project: Project, init: ConversationInit) {
 }
 
 export function projectInitializer(
-  joinable: (id: string) => Project, sourceProjectId: (conversationId: number) => string, committed: () => void,
+  joinable: (id: string) => Project, sourceProjectId: (conversationId: number) => string,
+  reserve: (projectId: string, id: number, sourceId?: number) => (committed: boolean) => void,
 ): ConversationInitializerCapability {
   return {
     defaultGroupId: DEFAULT_PROJECT_ID,
@@ -38,15 +39,15 @@ export function projectInitializer(
       return {
         ...(sourceConversationId === undefined ? placement(project, init) : {}),
         membership: { name: PROJECT_MEMBERSHIP_DOC, value: { projectId, joinedAt: Date.now() } },
-        validate() {
+        reserve(id) {
           if (sourceConversationId !== undefined && sourceProjectId(sourceConversationId) !== projectId) {
             throw new HelmxError('project_membership_conflict', `Source conversation #${sourceConversationId} changed projects`, 409)
           }
           if (joinable(projectId).updatedAt !== project.updatedAt) {
             throw new HelmxError('project_conflict', `Project '${projectId}' changed during conversation creation`, 409)
           }
+          return reserve(projectId, id, sourceConversationId)
         },
-        committed,
       }
     },
   }

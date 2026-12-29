@@ -332,11 +332,17 @@ describe('HelmxStore durability layer (real SQLite)', () => {
       return result
     })
     const root = conv(8)
-    store.upsertConv(root, undefined, member)
+    const settlements: boolean[] = []
+    const flushed = store.registerConv(root, undefined, {
+      membership: member, reserve: id => {
+        assert.equal(id, 8)
+        return ok => { settlements.push(ok) }
+      },
+    })
     root.tags.push('mutated')
-    const flushed = store.flushPublic()
     try {
       await Promise.race([beforeCommit.entered, flushed])
+      assert.deepEqual(settlements, [])
       withRawDb(join(dir, 'state.sqlite'), db => {
         assert.equal(db.prepare('SELECT title FROM helmx_conversation_fts WHERE conversation_id = 8').get()?.title, 'original')
       }, true)
@@ -350,6 +356,7 @@ describe('HelmxStore durability layer (real SQLite)', () => {
       beforeCommit.release()
       await flushed
     }
+    assert.deepEqual(settlements, [true])
     assert.deepEqual(store.getConv(8)?.tags, ['a'])
     assert.deepEqual([...store.scanConvs('updatedAt')].map(row => row.id), [8])
     assert.equal(store.conversationQueryRevision, revision + 1)
@@ -365,8 +372,12 @@ describe('HelmxStore durability layer (real SQLite)', () => {
     await store.flushPublic()
     const revision = store.conversationQueryRevision
     failNextWrite(database, 'UPDATE helmx_conversation_requests SET conversation_id')
-    store.upsertConv(conv(8), 'r', { pluginId: 'test:teams', name: 'member', json: '{"group":"a"}' })
-    await assertRejectsCode(() => store.flushPublic(), 'store_flush_failed', 500)
+    const settlements: boolean[] = []
+    await assertRejectsCode(() => store.registerConv(conv(8), 'r', {
+      membership: { pluginId: 'test:teams', name: 'member', json: '{"group":"a"}' },
+      reserve: () => ok => { settlements.push(ok) },
+    }), 'store_flush_failed', 500)
+    assert.deepEqual(settlements, [false])
     assert.equal(store.getConv(8), undefined)
     assert.deepEqual([...store.scanConvs('id')], [])
     assert.equal(store.conversationQueryRevision, revision)

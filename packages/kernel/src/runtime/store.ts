@@ -104,6 +104,18 @@ export class HelmxStore {
   setConvOwnership(id: number, owner: ConversationOwnership): boolean {
     return this.convRepo.setOwnership(id, owner)
   }
+  async registerConv(meta: ConvMeta, creationKey: string | undefined, plan?: {
+    membership: { pluginId: string; name: string; json: string }
+    reserve(id: number): (committed: boolean) => void
+  }): Promise<void> {
+    const settle = plan?.reserve(meta.id)
+    let committed = false
+    try {
+      this.upsertConv(meta, creationKey, plan?.membership)
+      await this.flushPublic()
+      committed = true
+    } finally { settle?.(committed) }
+  }
   upsertConv(meta: ConvMeta, creationKey?: string, membership?: { pluginId: string; name: string; json: string }): void {
     const id = meta.id
     const doc = membership && this.sessionDocRepo.stage(membership.pluginId, membership.name, id, membership.json)
