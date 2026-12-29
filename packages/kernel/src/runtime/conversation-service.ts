@@ -263,7 +263,7 @@ export class ConversationService {
   conversationTreeSource(): ConversationTreeSource {
     const { store, tracker, runtimeModelOverrides, summaryWithOwnership, hasGroupMembership } = this.ctx
     return {
-      ordered: store.scanConvs('createdAt'),
+      get ordered() { return store.scanConvs('createdAt') },
       parents: (function* () {
         for (const { id, parentConversationId } of store.scanConvs('id')) {
           if (parentConversationId !== undefined) yield { id, parentConversationId }

@@ -260,6 +260,7 @@ interface ConversationTreeIndex {
   sections: ReadonlyMap<string, Section>
   profileNames: ReadonlyMap<string, string>
   estimatedRowBytes: number
+  hasOptions: boolean
   rowsRevision: string
   metadata: Pick<ConversationTreeQueryResult, 'groups' | 'coverage' | 'counts'> & { options: Options }
   catalogs: Map<boolean, MetadataCatalog>
@@ -388,7 +389,9 @@ export function prepareConversationTreeQuery(input: ConversationTreeQuery, bootI
     bootId, needle, bucket, source, groupBy, scope, profileId, nodeId, project, locale, rootsOnly, includeDirectoryMatches, recentQuiet,
     groupBy === 'date' ? [timeZone, date!.today] : null, [...viewed].sort((a, b) => a - b),
   ])).digest('base64url')
-  return { bucket, source, groupBy, scope, profileId, nodeId, project, viewed, needle, date, digest, rootsOnly, includeDirectoryMatches, recentQuiet }
+  // A card-only query can skip catalog construction without changing cursor identity.
+  const options = recentQuiet === undefined && input.includeOptions !== false && input.groupKey === undefined
+  return { bucket, source, groupBy, scope, profileId, nodeId, project, viewed, needle, date, digest, options, rootsOnly, includeDirectoryMatches, recentQuiet }
 }
 
 interface QuerySnapshot {
@@ -465,8 +468,11 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
   const recent: Array<Candidate & { stateChangeSeq: number }> = []
   let automatedNeedsAttention = 0
   const branches = branchesOf(conversations)
+  // An exact root search has at most one hit. Global choices and path disambiguation still need the whole scope.
+  const direct = rootsOnly && exactId && !query.options && groupBy !== 'project'
+  const ordered = direct ? (searchId && conversations.has(searchId) ? [conversations.read(searchId)] : []) : conversations.ordered
   let previousCwd: string | undefined, projectPath = ''
-  for (const root of conversations.ordered) {
+  for (const root of ordered) {
     const branch = branches.get(root.id)
     if (root.parentConversationId !== undefined && (!branch || rootsOnly)) continue
     const profile = profileCatalog.get(root.profileId)
@@ -475,11 +481,15 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
     const archived = root.tags.includes(ARCHIVED_TAG), automated = root.ownedBy === 'helmx'
     if (archived && (automated || root.parentConversationId !== undefined)) continue
     const rootProfile = redact(root.profileId), profileLabel = redact(profile?.name || root.profileId)
-    if (previousCwd !== root.cwd) { previousCwd = root.cwd; projectPath = normalizeProjectPathKey(redact(root.cwd)) }
+    if ((query.options || groupBy === 'project' || project || needle && !exactId) && previousCwd !== root.cwd) {
+      previousCwd = root.cwd
+      projectPath = normalizeProjectPathKey(redact(root.cwd))
+    }
     const rootNode = redact(root.nodeId || 'local'), rootProject = projectPath
-    profileLabels.set(rootProfile, profileLabel)
-    profileNames.set(root.profileId, profileLabel)
-    sources[archived ? 'archived' : automated ? 'automated' : 'human']++
+    if (query.options) {
+      profileLabels.set(rootProfile, profileLabel)
+      sources[archived ? 'archived' : automated ? 'automated' : 'human']++
+    }
     const matchesFilters = (!profileId || profileId === rootProfile) && (!nodeId || nodeId === rootNode) && (!project || project === rootProject)
     const matchesSource = archived || source === 'all' || (source === 'automated') === automated
     const detailed = !!branch || conversations.hasActivity(root) || !!snapshot.pluginBackground?.(root) ||
@@ -514,12 +524,14 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
       }
     }
     const position = rootPosition(tree.bucket, root)
-    recordOption(profileOrder, rootProfile, position)
-    recordOption(nodes, rootNode, position)
-    recordOption(projects, rootProject, position)
-    if (automated && tree.bucket === 'needs_attention') automatedNeedsAttention++
+    if (query.options) {
+      recordOption(profileOrder, rootProfile, position)
+      recordOption(nodes, rootNode, position)
+      if (automated && tree.bucket === 'needs_attention') automatedNeedsAttention++
+    }
+    if (query.options || groupBy === 'project') recordOption(projects, rootProject, position)
     if (!matchesFilters || !matchesSource || (rootsOnly && !rootMatches)) continue
-    if (!rootsOnly && rootMatches && root.parentConversationId === undefined) {
+    if (detailed && !rootsOnly && rootMatches && root.parentConversationId === undefined) {
       tree.subtreeRevision = conversationSubtreeRevision(root.id, branch ?? [])
     }
     let trackingRead = archived || root.parentConversationId !== undefined || tree.tracking !== undefined
@@ -557,6 +569,7 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
         group = { key: `bucket:${status}`, kind: 'bucket' }
       }
       const candidate = detailed ? candidateOf(tree, child) : undefined
+      if (!candidate && profile?.name) profileNames.set(root.profileId, profileLabel)
       append(group, candidate?.position ?? position, root.stateChangeSeq, tree.tracking, candidate, child?.stateChangeSeq)
     }
     if (rootMatches) count()
@@ -604,7 +617,7 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
   const rowsRevision = rowHash.digest('base64url')
   const duplicateLabels = new Map<string, number>()
   for (const label of profileLabels.values()) duplicateLabels.set(label, (duplicateLabels.get(label) ?? 0) + 1)
-  return { sections, profileNames, estimatedRowBytes, rowsRevision, catalogs: new Map(), metadata: {
+  return { sections, profileNames, estimatedRowBytes, hasOptions: query.options, rowsRevision, catalogs: new Map(), metadata: {
     counts, groups,
     coverage: { activity: 'native', tracking: tracking?.complete && snapshot.trackingHistory?.complete !== false && !unavailableDirectories.size ? 'public' : 'unavailable', unavailableDirectories: [...unavailableDirectories] },
     options: {
@@ -613,7 +626,7 @@ export function indexConversationTreeQuery(query: ReturnType<typeof prepareConve
         return { id, label: duplicateLabels.get(label)! > 1 ? `${label} · @${id}` : label }
       }),
       nodes: orderedOptions(nodes), projects: Array.from(projectLabels, ([id, label]) => ({ id, label })), hasUnspecifiedProject: projects.has(''), sources, automatedNeedsAttention,
-      directories: Array.from(directories.values(), ({ key, label, groups }) => ({
+      directories: !query.options ? [] : Array.from(directories.values(), ({ key, label, groups }) => ({
         key, label, groups: Array.from(groups, ([id, { label, archived }]) => ({ id, label, archived })),
       })),
     },
@@ -755,13 +768,13 @@ export class ConversationTreeQueryCache {
   private rowBytes = 0
   private bytes = 0
 
-  get(key: string, revision: string): ConversationTreeIndex | undefined {
+  get({ digest: key, options }: ReturnType<typeof prepareConversationTreeQuery>, revision: string): ConversationTreeIndex | undefined {
     if (this.revision !== revision) {
       this.clear()
       this.revision = revision
     }
     const hit = this.views.get(key)
-    if (!hit) return
+    if (!hit || options && !hit.index.hasOptions) return
     this.views.delete(key)
     this.views.set(key, hit)
     return hit.index

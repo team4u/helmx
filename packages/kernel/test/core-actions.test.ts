@@ -355,6 +355,25 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.equal((await query({ ...filters, groupsOnly: true })).counts.archived, 0)
   })
 
+  it('uses point reads for exact sidebar roots without poisoning overview filter options', async t => {
+    const k = await useCoreRuntime(t)
+    const root = await k.conversations.createConversation({ title: 'Root' })
+    const child = await k.conversations.createConversation({ parentConversationId: root.id })
+    const filters = { q: `#${root.id}`, rootsOnly: true }
+    const scan = vi.spyOn(k['store'], 'scanConvs')
+    t.onTestFinished(() => scan.mockRestore())
+    const sidebar = await k.queryConversationTrees({ ...filters, includeOptions: false })
+    assert.equal(sidebar.page?.rows[0]?.descendantCount, 1)
+    assert.equal(sidebar.options, undefined)
+    assert.equal((await k.queryConversationTrees({ ...filters, q: `#${child.id}`, includeOptions: false })).page, null)
+    assert.equal(scan.mock.calls.some(([sort]) => sort === 'createdAt'), false)
+    const overview = await k.queryConversationTrees(filters)
+    assert.equal(scan.mock.calls.filter(([sort]) => sort === 'createdAt').length, 1)
+    assert.equal(overview.rowsRevision, sidebar.rowsRevision)
+    assert.ok(overview.options?.profiles.some(profile => profile.id === root.profileId))
+    assert.deepEqual(overview.page, sidebar.page)
+  })
+
   it('indexes more than 100k cold roots once and projects only rows on the requested pages', async t => {
     const k = await useCoreRuntime(t)
     const count = 100_101

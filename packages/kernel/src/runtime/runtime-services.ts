@@ -550,7 +550,7 @@ export function assembleRuntimeServices(
       }
       return readConversationTreeQuery(input, prepared, index, { bootId: events.bootId, seq: events.seq, read, redact })
     }
-    const cached = cache.get(prepared.digest, revision())
+    const cached = cache.get(prepared, revision())
     if (cached) return project(cached)
 
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -558,7 +558,7 @@ export function assembleRuntimeServices(
       const profiles = await profilesSvc.list()
       // File watchers also invalidate profile reads without a profile.changed event.
       if (epoch !== profilesSvc.mutationEpoch) continue
-      const current = cache.get(prepared.digest, revision())
+      const current = cache.get(prepared, revision())
       if (current) return project(current)
       const activePlugins = new Set(plugins.activePluginIds())
       const directories = conversationTreeDirectories(plugins, input.locale ?? 'en', redact)
