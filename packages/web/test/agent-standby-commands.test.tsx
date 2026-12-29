@@ -11,8 +11,8 @@ import { conversationNewTopicTarget } from '../src/conversation/agent-standby/co
 import { patchCompletionQueryDebounceMs } from '../src/conversation/composer-completion-model.js'
 import { UiStateStore } from '@helmx/ui'
 import { makeTestStore } from './helpers/store.js'
-import { COMPOSER_DRAFT_KEY, standbyDraftScopeKey } from '../src/conversation/composer-persistence.js'
-import { getStandbyDraft, standbyDraftKey, updateStandbyDraft } from '../src/conversation/agent-standby/standby-drafts.js'
+import { getStandbyDraft, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/agent-standby/standby-drafts.js'
+import type { ResolvedTarget } from '../src/lib/types.js'
 import { nodesApi } from '../src/lib/api.js'
 import { seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { actClick, actKey, buttonByText, flushMacrotask, flushMicrotasks, waitForCondition } from './helpers/dom-harness.js'
@@ -26,7 +26,11 @@ import {
 
 const { useComposerCommand } = await import('@helmx/plugin-client')
 
-const PRIMARY_KEY = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
+function draftIdOf(target: ResolvedTarget | null) {
+  assert.ok(target?.kind === 'agent' && target.draftId)
+  assert.match(target.draftId, /^[a-f0-9]{32}$/)
+  return target.draftId
+}
 const q = <T extends Element = HTMLElement>(s: string) => document.querySelector<T>(s)
 
 async function openTarget(store: Awaited<ReturnType<typeof mountStandbyPane>>, target: Parameters<typeof store.actions.openTarget>[0], sel = MAIN_SEL) {
@@ -41,16 +45,15 @@ async function dispatchFileInput(files: unknown[]) {
 }
 
 const alphaTarget = { kind: 'agent' as const, profileId: 'assistant', draftScope: { pluginId: 'team', id: 'alpha' } }
-const alphaKey = standbyDraftKey({ panel: 'primary', ...alphaTarget })
 
-async function interruptCreation(input: HTMLTextAreaElement, interrupt: () => void | Promise<void>) {
+async function interruptCreation(input: HTMLTextAreaElement, draftId: string, interrupt: () => void | Promise<void>) {
   const gate = state.createGate = makeGate()
   await actKey(input, 'Enter')
   await waitForCondition(() => state.createCalls.length === 1)
   const pending = interrupt()
   if (pending) await pending
   await act(async () => gate.resolve())
-  await waitForCondition(() => !getStandbyDraft(alphaKey).sending)
+  await waitForCondition(() => !getStandbyDraft(draftId).sending)
   assert.equal(state.submitCalls.length, 0)
 }
 
@@ -82,7 +85,7 @@ describe('agent-standby-commands', () => {
     await typeAndSend(convIn, '/new'); await flushMacrotask(0); await actKey(convIn, 'Enter')
     await waitForCondition(() => window.location.hash.startsWith('#/a/assistant'))
     // `/new` lends the conversation's agent only: the topic opens on the agent's default environment, not on /tmp.
-    assert.equal(window.location.hash, '#/a/assistant')
+    assert.match(window.location.hash, /^#\/a\/assistant\?draft=[a-f0-9]{32}$/)
     assert.equal(state.resetCalls.length + state.createCalls.length, 0)
     resetStandbyHarness(true)
 
@@ -94,27 +97,30 @@ describe('agent-standby-commands', () => {
     assert.ok(readComposerText(input) === '/clear' && hasNotice(store, 'requires an existing conversation') && state.createCalls.length + state.submitCalls.length === 0)
   })
 
-  test('/new uses the active group environment and links back to a saved draft under its previous directory', async () => {
+  test('/new uses the active group environment and leaves the restored draft in its original tab', async () => {
     seedTeams()
     const previous = { ...alphaTarget, nodeId: 'remote-1', cwd: '/before' }
-    const key = standbyDraftKey({ panel: 'primary', ...previous })
     const before = makeTestStore({ uiState: new UiStateStore(), profiles: [{ id: 'assistant' }], conversations: state.conversations })
     before.actions.openTarget(previous)
-    before.uiState.set({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey: standbyDraftScopeKey(key) },
-      { text: 'saved before reload', references: [], updatedAt: 1 }, { tier: 'session' })
+    const key = draftIdOf(before.getPrimaryTarget())
+    updateStandbyDraft(key, { text: 'saved before reload' })
     before.actions.openTarget({ kind: 'conversation', conversationId: 1 })
     before.dispose()
-    await mountStandbyApp('#/c/1')
+    resetStandbyDrafts()
     assert.equal(getStandbyDraft(key).text, '')
+    await mountStandbyApp('#/c/1')
+    assert.equal(getStandbyDraft(key).text, 'saved before reload')
     const input = await waitForComposerEditor(document, 'textarea.composer-textarea[aria-label="Type a message"]')
     await typeAndSend(input, '/new', 2)
     await waitForCondition(() => window.location.hash.startsWith('#/a/'))
-    assert.equal(window.location.hash, '#/a/assistant/scope/team/alpha?node=remote-1&cwd=%2Fbase')
+    assert.match(window.location.hash, /^#\/a\/assistant\/scope\/team\/alpha\?draft=[a-f0-9]{32}&node=remote-1&cwd=%2Fbase$/)
     assert.equal(state.createCalls.length, 0)
     assert.equal((await waitForComposerEditor(document, MAIN_SEL)).value, '')
-    await actClick(buttonByText(document, 'Open that draft'))
+    assert.ok(!document.body.textContent?.includes('Open that draft'))
+    assert.ok(q(`[role="tab"][data-tab-key="agent:draft:${key}"][aria-selected="false"]`))
+    await actClick(q(`[role="tab"][data-tab-key="agent:draft:${key}"]`)!)
     assert.equal((await waitForComposerEditor(document, MAIN_SEL)).value, 'saved before reload')
-    assert.equal(window.location.hash, '#/a/assistant/scope/team/alpha?node=remote-1&cwd=%2Fbefore')
+    assert.equal(window.location.hash, `#/a/assistant/scope/team/alpha?draft=${key}&node=remote-1&cwd=%2Fbefore`)
   })
 
   test('/new from a grandchild retains its role and uses the root project even after clearing the standby draft', async () => {
@@ -124,7 +130,7 @@ describe('agent-standby-commands', () => {
     const input = await waitForComposerEditor(document, 'textarea.composer-textarea[aria-label="Type a message"]')
     await typeAndSend(input, '/new', 2)
     const first = await waitForComposerEditor(document, MAIN_SEL)
-    assert.equal(window.location.hash, '#/a/assistant/scope/team/alpha?node=remote-1&cwd=%2Fbase')
+    assert.match(window.location.hash, /^#\/a\/assistant\/scope\/team\/alpha\?draft=[a-f0-9]{32}&node=remote-1&cwd=%2Fbase$/)
     await actClick(q('.agent-standby-env-bar')!)
     const cwd = q<HTMLInputElement>('input.composer-env-cwd-input')!
     assert.match(q('.agent-standby-heading')!.textContent!, /Alpha/)
@@ -159,6 +165,7 @@ describe('agent-standby-commands', () => {
     const provider = 'ext:discussion'
     state.plugins.push(makePlugin({ id: provider, enabled: true }))
     const store = await mountStandbyPane(alphaTarget)
+    const alphaKey = draftIdOf(store.getPrimaryTarget())
     const input = textarea()
     const references = [{ provider: 'core:conversation', id: '1', label: 'Context' }, { provider, id: '1/team/alpha', label: 'Source', target: 'conversation:1' }]
     typeText(input, 'Discuss')
@@ -172,7 +179,7 @@ describe('agent-standby-commands', () => {
     assert.deepEqual(getStandbyDraft(alphaKey).references, references)
     assert.equal(getStandbyDraft(alphaKey).text, 'Discuss')
     enable(true)
-    await interruptCreation(input, async () => {
+    await interruptCreation(input, alphaKey, async () => {
       await act(async () => { store.actions.openTarget({ kind: 'conversation', conversationId: 1 }) })
       enable(false)
     })
@@ -188,6 +195,7 @@ describe('agent-standby-commands', () => {
   test('missing, malformed, unknown and archived groups fail closed, including a group removed during create', async () => {
     seedTeams()
     const store = await mountStandbyPane(alphaTarget)
+    const alphaKey = draftIdOf(store.getPrimaryTarget())
     const input = textarea()
     const putDoc = (doc: unknown) => act(() => store.updateLive((s) => ({ ...s, pluginDocs: { 'team/groups': doc } })))
     typeText(input, 'keep this')
@@ -200,7 +208,7 @@ describe('agent-standby-commands', () => {
       assert.equal(state.createCalls.length, 0)
     }
     putDoc(state.docs['team/groups'])
-    await interruptCreation(input, () => putDoc({ ...doc, groups: [] }))
+    await interruptCreation(input, alphaKey, () => putDoc({ ...doc, groups: [] }))
     assert.equal(getStandbyDraft(alphaKey).text, 'keep this')
   })
 
@@ -222,17 +230,26 @@ describe('agent-standby-commands', () => {
   test('opening the same scoped target in a locked split never mounts a second composer', async () => {
     seedTeams()
     const store = await mountStandbyPane({ kind: 'conversation', conversationId: 1 }, { rightTarget: alphaTarget, rightLocked: true })
+    const target = { ...alphaTarget, draftId: draftIdOf(store.getRightTarget()) }
     typeText(textarea(), 'one editor')
-    await openTarget(store, alphaTarget)
+    await openTarget(store, target)
+    assert.deepEqual(store.getPrimaryTarget(), target)
     assert.ok(!store.getRightOpen())
     await act(async () => { store.actions.expandRightStage() })
-    assert.deepEqual(store.getRightTarget(), alphaTarget)
+    assert.ok(!store.getRightOpen())
+    assert.deepEqual(store.getRightStage().tabs, [target])
     assert.equal(document.querySelectorAll(MAIN_SEL).length, 1)
     assert.equal(textarea().value, 'one editor')
-    await actClick(buttonByText(document, /^Open in main view$/))
+    await act(async () => { store.actions.openTarget(target, { split: true }) })
+    assert.equal(store.getFocusedPanel(), 'primary')
     assert.ok(!store.getRightOpen())
-    await act(async () => { store.actions.openTarget(alphaTarget, { split: true }) })
     assert.equal(document.querySelectorAll(MAIN_SEL).length, 1)
+    await act(async () => {
+      store.actions.openTarget('conversation:1')
+      store.actions.expandRightStage()
+    })
+    assert.deepEqual(store.getRightTarget(), target)
+    assert.equal((await waitForComposerEditor(document, MAIN_SEL)).value, 'one editor')
   })
 
   test('background split send keeps its initial scope when another scope opens at the same path', async () => {
@@ -245,12 +262,16 @@ describe('agent-standby-commands', () => {
     await typeAndSend(input, 'alpha')
     await waitForCondition(() => state.createCalls.length === 1)
     await act(async () => { store.actions.openTarget(b, { split: true }) })
+    const draftId = draftIdOf(store.getRightTarget())
     const next = await waitForComposerEditor(document, MAIN_SEL)
     typeText(next, 'beta')
     await act(async () => { state.createGate!.resolve() })
     await waitForCondition(() => state.submitCalls.length === 1 && hasNotice(store, 'Sent and conversation created'))
     assert.deepEqual(state.submitCalls[0]?.body, { text: 'alpha', meta: { team: { scopeId: 'alpha' } } })
-    assert.deepEqual(store.getRightTarget(), b)
+    const active = { ...b, draftId }
+    assert.deepEqual(store.getRightTarget(), active)
+    assert.equal(store.getRightStage().activeKey, `a:draft:${draftId}`)
+    assert.deepEqual(store.getRightStage().tabs, [{ kind: 'conversation', conversationId: 9 }, active])
     assert.equal(next.value, 'beta')
   })
 
@@ -258,7 +279,6 @@ describe('agent-standby-commands', () => {
     const env = { nodeId: 'remote-1', cwd: '/base' }
     const a = { pluginId: 'team', id: 'alpha' }
     const b = { pluginId: 'team', id: 'beta' }
-    const key = (draftScope: typeof a) => standbyDraftKey({ panel: 'primary', profileId: 'assistant', ...env, draftScope })
     function ScopeProbe(props: ComposerToolbarSlotProps) {
       return e('div', { 'data-active-scope': props.draftScope?.id ?? 'none' },
         ...[a, b, undefined].map((scope) => e('button', {
@@ -272,6 +292,8 @@ describe('agent-standby-commands', () => {
       id: 'scope', target: COMPOSER_TOOLBAR_SLOT, client: { module: 'index.tsx', export: 'ScopeProbe' },
     } })
     const store = await mountStandbyPane()
+    const primaryKey = draftIdOf(store.getPrimaryTarget())
+    const betaKey = standbyDraftKey({ panel: 'primary', profileId: 'assistant', ...env, draftScope: b })
     const select = async (id: string) => {
       await waitForCondition(() => !!q('[data-active-scope]'))
       await actClick(buttonByText(document, new RegExp(`^${id}$`)))
@@ -279,24 +301,25 @@ describe('agent-standby-commands', () => {
       return waitForComposerEditor(document, MAIN_SEL)
     }
     typeText(textarea(), 'plain')
-    updateStandbyDraft(key(b), { text: 'beta draft' })
+    updateStandbyDraft(betaKey, { text: 'beta draft' })
     const alpha = await select('alpha')
+    const alphaKey = draftIdOf(store.getPrimaryTarget())
     assert.equal(alpha.value, '')
     typeText(alpha, 'alpha draft')
-    act(() => { updateStandbyDraft(key(a), { inputMeta: { other: { keep: true }, team: { scopeId: 'wrong' } } }) })
+    act(() => { updateStandbyDraft(alphaKey, { inputMeta: { other: { keep: true }, team: { scopeId: 'wrong' } } }) })
     assert.equal((await select('beta')).value, 'beta draft')
     assert.equal((await select('none')).value, 'plain')
     const restored = await select('alpha')
     assert.equal(restored.value, 'alpha draft')
     await actKey(restored, 'Enter')
     assert.equal(state.createCalls.length, 0)
-    assert.match(getStandbyDraft(key(a)).error ?? '', /inputMeta conflict.*team/)
-    assert.deepEqual(getStandbyDraft(key(a)).inputMeta?.team, { scopeId: 'wrong' })
-    act(() => { updateStandbyDraft(key(a), { inputMeta: { other: { keep: true } } }) })
+    assert.match(getStandbyDraft(alphaKey).error ?? '', /inputMeta conflict.*team/)
+    assert.deepEqual(getStandbyDraft(alphaKey).inputMeta?.team, { scopeId: 'wrong' })
+    act(() => { updateStandbyDraft(alphaKey, { inputMeta: { other: { keep: true } } }) })
     await actClick(q('.agent-standby-env-bar')!)
     const cwd = q<HTMLInputElement>('input.composer-env-cwd-input')!
     typeText(cwd, '/edited')
-    assert.equal(getStandbyDraft(key(a)).envCwd, '/edited')
+    assert.equal(getStandbyDraft(alphaKey).envCwd, '/edited')
     await select('alpha')
     assert.equal(cwd.value, env.cwd)
     const gate = makeGate()
@@ -315,15 +338,49 @@ describe('agent-standby-commands', () => {
     await waitForCondition(() => store.getPrimaryTarget().kind === 'conversation')
     assert.deepEqual(state.createCalls, [{ profileId: 'assistant', ...env }])
     assert.deepEqual(state.submitCalls[0]?.body, { text: 'alpha draft', meta: { team: { scopeId: 'alpha' }, other: { keep: true } } })
-    assert.equal(getStandbyDraft(key(a)).text, '')
-    assert.equal(getStandbyDraft(key(b)).text, 'beta draft')
-    assert.equal(getStandbyDraft(PRIMARY_KEY).text, 'plain')
+    assert.equal(getStandbyDraft(alphaKey).text, '')
+    assert.equal(getStandbyDraft(betaKey).text, 'beta draft')
+    assert.equal(getStandbyDraft(primaryKey).text, 'plain')
     // This pane harness has no SSE stream. Deliver the late directory update after the HTTP response.
     act(() => store.updateLive((live) => ({ ...live, conversations: state.conversations })))
     const tabs = store.getWorkspaceTabs().strip.tabs.map((tab) => tab.key)
     assert.ok(tabs.includes('c/9'))
-    assert.ok(tabs.includes('agent:assistant') && tabs.includes('agent:assistant/scope/team/beta'))
-    assert.ok(!tabs.includes('agent:assistant/scope/team/alpha'))
+    assert.ok(tabs.includes(`agent:draft:${primaryKey}`) && tabs.includes(`agent:draft:${betaKey}`))
+    assert.ok(!tabs.includes(`agent:draft:${alphaKey}`))
+  })
+
+  test('confirmed project move keeps the draft ID and local files, rejects stale review and never overwrites another draft', async () => {
+    seedTeams()
+    const env = { nodeId: 'remote-1', cwd: '/base' }
+    const beta = { pluginId: 'team', id: 'beta' }
+    let action: ComposerToolbarSlotProps['carryDraft']
+    function MoveProbe(props: ComposerToolbarSlotProps) {
+      action = props.carryDraft
+      return null
+    }
+    seedPluginClientModule('team', 'index.tsx', { MoveProbe })
+    state.plugins = [makePlugin({ id: 'team', enabled: true, clientHashes: { 'index.tsx': 'seeded' } })]
+    state.ui.push({ pluginId: 'team', surface: 'plugin.slot', spec: {
+      id: 'move', target: COMPOSER_TOOLBAR_SLOT, client: { module: 'index.tsx', export: 'MoveProbe' },
+    } })
+    const store = await mountStandbyPane({ ...alphaTarget, ...env })
+    const id = draftIdOf(store.getPrimaryTarget())
+    const other = standbyDraftKey({ panel: 'primary', profileId: 'assistant', ...env, draftScope: beta })
+    typeText(textarea(), 'moving')
+    await waitForCondition(() => !!action)
+    const previous = action!
+    const file = new File(['data'], 'document.txt')
+    await dispatchFileInput([file])
+    act(() => previous.move(beta, env))
+    assert.deepEqual(store.getPrimaryTarget(), { ...alphaTarget, ...env, draftId: id })
+    act(() => { updateStandbyDraft(other, { text: 'existing' }) })
+    assert.equal(action?.files, 1)
+    act(() => action!.move(beta, env))
+    assert.deepEqual(store.getPrimaryTarget(), { ...alphaTarget, ...env, draftId: id, draftScope: beta })
+    assert.ok(getStandbyDraft(id).localFiles[0]?.file === file)
+    assert.equal(textarea().value, 'moving')
+    assert.equal(getStandbyDraft(other).text, 'existing')
+    assert.deepEqual(state.createCalls, [])
   })
 
   test('scoped profile switch, occupied target and environment reset keep the scope and preserve other drafts', async () => {
@@ -339,30 +396,33 @@ describe('agent-standby-commands', () => {
       return waitForComposerEditor(document)
     }
     typeText(textarea(), 'follow role')
-    const coder = { ...target, profileId: 'coder' }
-    const key = standbyDraftKey({ panel: 'primary', ...coder })
+    const draftId = draftIdOf(store.getPrimaryTarget())
     assert.equal((await switchProfile('coder')).value, 'follow role')
-    assert.deepEqual(store.getPrimaryTarget(), coder)
-    act(() => { updateStandbyDraft(standbyDraftKey({ panel: 'primary', ...target }), { text: 'occupied' }) })
-    assert.equal((await switchProfile('assistant')).value, 'occupied')
-    assert.equal(getStandbyDraft(key).text, 'follow role')
+    assert.deepEqual(store.getPrimaryTarget(), { ...target, profileId: 'coder', draftId })
+    const other = standbyDraftKey({ panel: 'primary', ...target })
+    assert.notEqual(other, draftId)
+    act(() => { updateStandbyDraft(other, { text: 'occupied' }) })
+    assert.equal((await switchProfile('assistant')).value, 'follow role')
+    assert.deepEqual(store.getPrimaryTarget(), { ...target, draftId })
     await actClick(q('.agent-standby-env-bar')!)
     await actClick(buttonByText(document, /^Restore defaults$/)); await settle()
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', draftScope })
-    assert.equal((await waitForComposerEditor(document, MAIN_SEL)).value, 'occupied')
-    assert.equal(getStandbyDraft(PRIMARY_KEY).text, '')
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', draftScope, draftId })
+    assert.equal((await waitForComposerEditor(document, MAIN_SEL)).value, 'follow role')
+    assert.equal(getStandbyDraft(other).text, 'occupied')
+    assert.equal(store.getNotices().length, 0)
   })
 
   test('missing scope plugin blocks creation and deactivation during create blocks submit until retry', async () => {
     seedTeams()
     const store = await mountStandbyPane(alphaTarget, { plugins: [] })
+    const alphaKey = draftIdOf(store.getPrimaryTarget())
     const input = textarea()
     await typeAndSend(input, 'keep this draft'); await settle()
     assert.equal(state.createCalls.length, 0)
     assert.match(getStandbyDraft(alphaKey).error ?? '', /team/)
     const enable = (enabled: boolean) => act(() => store.updateLive((s) => ({ ...s, plugins: [makePlugin({ id: 'team', name: 'Team', enabled })] })))
     enable(true)
-    await interruptCreation(input, () => enable(false))
+    await interruptCreation(input, alphaKey, () => enable(false))
     assert.equal(getStandbyDraft(alphaKey).text, 'keep this draft')
     enable(true)
     await actKey(input, 'Enter')
@@ -389,29 +449,36 @@ describe('agent-standby-commands', () => {
     const s2 = await mountStandbyPane(r1T)
     await typeAndSend(textarea(), 'r1 在途')
     assert.equal((await openTarget(s2, r2T)).value, '')
+    const nextId = draftIdOf(s2.getPrimaryTarget())
     await act(async () => { state.createGate!.resolve() })
     await waitForCondition(() => state.submitCalls.length === 1 && hasNotice(s2, 'Sent and conversation created'))
     assert.equal((state.createCalls[0] as { nodeId?: string }).nodeId, 'remote-1')
-    assert.deepEqual(s2.getPrimaryTarget(), r2T)
+    assert.deepEqual(s2.getPrimaryTarget(), { ...r2T, draftId: nextId })
     resetStandbyHarness(true)
 
     const s3 = await mountStandbyPane(r1T)
+    const customId = draftIdOf(s3.getPrimaryTarget())
     typeText(textarea(), '跟随正文')
     await actClick(q('.agent-standby-env-bar')!)
     await actClick(buttonByText(document, /^Restore defaults$/)); await settle(); await waitForComposerEditor(document, MAIN_SEL)
-    assert.deepEqual(s3.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant' })
+    assert.deepEqual(s3.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', draftId: customId })
     assert.ok(textarea().value === '跟随正文' && q('.agent-standby-directory')?.textContent === 'Default directory')
     resetStandbyHarness(true)
 
     const s4 = await mountStandbyPane()
+    const defaultId = draftIdOf(s4.getPrimaryTarget())
     typeText(textarea(), '默认坐标已有草稿')
     await openTarget(s4, r1T); assert.equal(textarea().value, '')
+    const draftId = draftIdOf(s4.getPrimaryTarget())
     typeText(textarea(), 'r1 正文')
     await actClick(q('.agent-standby-env-bar')!)
     await actClick(buttonByText(document, /^Restore defaults$/)); await settle(); await waitForComposerEditor(document, MAIN_SEL)
-    assert.deepEqual(s4.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant' })
-    assert.ok(hasNotice(s4, 'The default environment already has another draft') && textarea().value === '默认坐标已有草稿')
-    await openTarget(s4, r1T); assert.equal(textarea().value, 'r1 正文')
+    const restored = { kind: 'agent' as const, profileId: 'assistant', draftId }
+    assert.deepEqual(s4.getPrimaryTarget(), restored)
+    assert.equal(textarea().value, 'r1 正文')
+    assert.equal(s4.getNotices().length, 0)
+    assert.equal((await openTarget(s4, { ...restored, draftId: defaultId })).value, '默认坐标已有草稿')
+    assert.equal((await openTarget(s4, restored)).value, 'r1 正文')
   })
 
   test('anchored config: env locked, model patchable, empty retry disabled, and escape hatches detach anchor', async () => {
@@ -433,7 +500,7 @@ describe('agent-standby-commands', () => {
     await actClick(q<HTMLButtonElement>('button.composer-model-button')!); await settle()
     await actClick([...document.body.querySelectorAll<HTMLButtonElement>('.composer-model-row-main')].find((b) => b.textContent?.includes('claude-opus-4-6'))!)
     await waitForCondition(() => state.patchCalls.length === 1)
-    assert.deepEqual(state.patchCalls[0], { id: 9, body: { model: 'anthropic/claude-opus-4-6' } })
+    assert.deepEqual(state.patchCalls[0], { id: 9, body: { model: 'anthropic/claude-opus-4-6', expectedScope: 'independent' } })
     assert.ok(q('.agent-standby-error') === null)
 
     await typeAndSend(input, '（已修正）')
@@ -444,45 +511,48 @@ describe('agent-standby-commands', () => {
     // Escape hatches: Start over, /new, and SSE progress
     state.submitFailures = 2
     await mountStandbyApp('#/a/assistant')
+    const primaryKey = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
     const in2 = textarea()
     await typeAndSend(in2, '锚定后重新开始')
     await waitForCondition(() => q('.agent-standby-anchored') !== null)
-    assert.equal(getStandbyDraft(PRIMARY_KEY).conversationId, 9)
+    assert.equal(getStandbyDraft(primaryKey).conversationId, 9)
 
     await actClick(buttonByText(document, /^Start over$/)); await settle()
-    assert.ok(getStandbyDraft(PRIMARY_KEY).conversationId === undefined && q('.agent-standby-anchored') === null && readComposerText(in2) === '锚定后重新开始')
+    assert.ok(getStandbyDraft(primaryKey).conversationId === undefined && q('.agent-standby-anchored') === null && readComposerText(in2) === '锚定后重新开始')
 
-    await actKey(in2, 'Enter'); await waitForCondition(() => getStandbyDraft(PRIMARY_KEY).conversationId === 10)
+    await actKey(in2, 'Enter'); await waitForCondition(() => getStandbyDraft(primaryKey).conversationId === 10)
     await typeAndSend(in2, '/new', 2); await settle()
-    assert.ok(getStandbyDraft(PRIMARY_KEY).conversationId === undefined && getStandbyDraft(PRIMARY_KEY).text === '' && q('.agent-standby-anchored') === null)
+    assert.ok(getStandbyDraft(primaryKey).conversationId === undefined && getStandbyDraft(primaryKey).text === '' && q('.agent-standby-anchored') === null)
 
     state.submitFailures = 1
     await typeAndSend(in2, '别处已回复')
-    await waitForCondition(() => getStandbyDraft(PRIMARY_KEY).conversationId === 11)
+    await waitForCondition(() => getStandbyDraft(primaryKey).conversationId === 11)
     typeText(in2, ''); await settle()
     await act(async () => { sendStandbySseEvent({ type: 'conversation.upsert', conversation: { ...state.conversations.find((c) => c.id === 11)!, completionSeq: 1, title: '认识Helmx个人助理' } }) })
     await waitForCondition(() => q('.agent-standby-anchored') === null)
-    assert.ok(getStandbyDraft(PRIMARY_KEY).conversationId === undefined && q('.agent-standby-error') === null)
+    assert.ok(getStandbyDraft(primaryKey).conversationId === undefined && q('.agent-standby-error') === null)
   })
 
   test('logout voids in-flight create/upload; fake-File rejected vs real File uploaded', async () => {
     state.createGate = makeGate()
     await mountStandbyApp('#/a/assistant')
+    const primaryKey = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
     await typeAndSend(textarea(), '将被释放')
     await act(async () => { window.dispatchEvent(new Event('helmx:unauthorized')) }); await settle()
-    assert.equal(getStandbyDraft(PRIMARY_KEY).text, '')
+    assert.equal(getStandbyDraft(primaryKey).text, '')
     await act(async () => { state.createGate!.resolve() }); await flushMicrotasks(); await flushMacrotask(0)
-    assert.ok(state.createCalls.length === 1 && state.submitCalls.length === 0 && getStandbyDraft(PRIMARY_KEY).conversationId === undefined && !document.body.textContent?.includes('Sent and conversation created'))
+    assert.ok(state.createCalls.length === 1 && state.submitCalls.length === 0 && getStandbyDraft(primaryKey).conversationId === undefined && !document.body.textContent?.includes('Sent and conversation created'))
     resetStandbyHarness(true)
 
     state.uploadGate = makeGate()
     await mountStandbyApp('#/a/assistant')
+    const uploadKey = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
     await act(async () => { dropFiles(q('.agent-standby-pane .composer-box')!, [new File(['hi'], 'wait.txt', { type: 'text/plain' })]) }); await settle()
     await typeAndSend(textarea(), '上传中释放')
     await waitForCondition(() => state.uploadStarted)
     await act(async () => { window.dispatchEvent(new Event('helmx:unauthorized')) }); await settle()
     await act(async () => { state.uploadGate!.resolve() }); await flushMicrotasks(); await flushMacrotask(0)
-    assert.ok(state.submitCalls.length === 0 && getStandbyDraft(PRIMARY_KEY).uploaded.length === 0 && getStandbyDraft(PRIMARY_KEY).text === '')
+    assert.ok(state.submitCalls.length === 0 && getStandbyDraft(uploadKey).uploaded.length === 0 && getStandbyDraft(uploadKey).text === '')
     resetStandbyHarness(true)
 
     const s1 = await mountStandbyPane()
@@ -604,6 +674,7 @@ describe('agent-standby-commands', () => {
     }
 
     const store = await mountStandbyPane()
+    const primaryKey = draftIdOf(store.getPrimaryTarget())
     const input = textarea()
 
     // # doc & : sessionDoc guard
@@ -620,11 +691,11 @@ describe('agent-standby-commands', () => {
     await actKey(input, 'Escape')
 
     typeText(input, '草稿前缀 /pl'); await settle(); await actKey(input, 'Enter'); await settle()
-    assert.deepEqual([readComposerText(input), getStandbyDraft(PRIMARY_KEY).inputMeta], ['草稿前缀 ', { 'builtin:plan': { mode: 'planning' } }])
+    assert.deepEqual([readComposerText(input), getStandbyDraft(primaryKey).inputMeta], ['草稿前缀 ', { 'builtin:plan': { mode: 'planning' } }])
     assert.ok(q('.plan-standby-armed-probe') !== null && state.actionCalls.length === 0 && !hasNotice(store, 'Command executed'))
 
     typeText(input, '/plan'); await settle(); await actKey(input, 'Escape'); await actKey(input, 'Enter'); await settle()
-    assert.ok(readComposerText(input) === '' && getStandbyDraft(PRIMARY_KEY).inputMeta === undefined && q('.plan-standby-armed-probe') === null)
+    assert.ok(readComposerText(input) === '' && getStandbyDraft(primaryKey).inputMeta === undefined && q('.plan-standby-armed-probe') === null)
 
     // @ action completer ignores email & stages reference capsule
     typeText(input, 'user@example.com'); await flushMacrotask(0)

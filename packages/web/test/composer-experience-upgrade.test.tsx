@@ -27,6 +27,7 @@ import { resetStandbyDrafts, standbyDraftKey } from '../src/conversation/agent-s
 import { actClick, actKey, actType, buttonByText, flushAct, mockMatchMedia, resetHappyDom, settle, waitForCondition } from './helpers/dom-harness.js'
 import { actPointerDown, findByRole, getByRole, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
 import { findVisibleComposerEditor, readComposerText, setComposerSelection, setComposerText, typeComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
+import { jsonOk, stubFetch } from './helpers/fetch-stub.js'
 import { withComposerEditor } from './helpers/composer-app.js'
 import { deferred, makeConversation, makePlugin, makeSnapshot, makeTestStore, makeUserEntry } from './helpers/fixtures.js'
 import { createMemoryUiStateStorage } from './helpers/store.js'
@@ -460,7 +461,7 @@ describe('composer experience upgrades', () => {
     })
   })
 
-  test('telemetry, queue recall (ArrowUp), upload retry, silent model Session/Temp switch, Temp badge, and standby commit-only draft/history', async () => {
+  test('telemetry, queue recall (ArrowUp), upload retry, silent model Session/Temp switch, Temp badge, and standby commit-only draft/history', async t => {
     const [origWithdraw, origUpload, origPatch, origCreate, origSubmit] = [
       conversationsApi.withdraw, conversationsApi.uploadArtifact, conversationsApi.patch, conversationsApi.create, conversationsApi.submitInput,
     ]
@@ -536,13 +537,22 @@ describe('composer experience upgrades', () => {
       })
 
       // Standby draft clearing & history recording only after real submit succeeds
+      t.onTestFinished(stubFetch(async url => {
+        assert.match(String(url), new RegExp(`^/api/conversations/${nextId}\\?view=summary`))
+        return jsonOk(makeConv(nextId))
+      }))
       const profile: Profile = { id: 'coder', name: 'Coder', model: 'anthropic/claude-sonnet-4-6', starters: [{ label: 'Quick Auto', prompt: 'run quick auto check', autoSend: true }] }
       const sbStore = makeTestStore({ profiles: [profile], assetsLoaded: true, models, primaryTarget: { kind: 'agent', profileId: 'coder' } })
-      const scope = standbyDraftScopeKey(standbyDraftKey({ panel: 'primary', profileId: 'coder' }))
+      let scope = standbyDraftScopeKey(standbyDraftKey({ panel: 'primary', profileId: 'coder' }))
       const readSbDraft = () => sbStore.uiState.get<{ text: string } | null>({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey: scope }, null, { tier: 'session' })
-      const readSbHist = () => sbStore.uiState.get<InputHistoryItem[]>({ owner: 'host', key: COMPOSER_INPUT_HISTORY_KEY, scopeKey: scope }, [], { tier: 'session' })
+      const readSbHist = (scopeKey = conversationDraftScopeKey(nextId)) => sbStore.uiState.get<InputHistoryItem[]>({ owner: 'host', key: COMPOSER_INPUT_HISTORY_KEY, scopeKey }, [], { tier: 'session' })
 
-      await withStoreRoot(sbStore, e(AgentStandbyPane, { profileId: 'coder' }), async ({ host }) => {
+      const newEditor = () => {
+        const draftId = standbyDraftKey({ panel: 'primary', profileId: 'coder' })
+        scope = standbyDraftScopeKey(draftId)
+        return e(AgentStandbyPane, { key: draftId, draftId, profileId: 'coder' })
+      }
+      await withStoreRoot(sbStore, newEditor(), async ({ host, rerender }) => {
         const ta = await waitForComposerEditor(host)
         await typeComposerText(ta, '/clear'); await flushAct(); await actKey(ta, 'Enter'); await flushAct()
         assert.deepEqual(readSbHist(), [])
@@ -557,20 +567,26 @@ describe('composer experience upgrades', () => {
         await waitForCondition(() => submittedTexts.includes('first standby prompt'))
         assert.deepEqual([readSbDraft(), readSbHist().map((x) => x.text)], [null, ['first standby prompt']])
 
+        assert.deepEqual(readSbHist(scope), [])
+        await rerender(newEditor())
         sbStore.uiState.set({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey: scope }, { text: 'stale', references: [], updatedAt: 1 }, { tier: 'session' })
         await actClick(buttonByText(host, 'Quick Auto'))
         await waitForCondition(() => submittedTexts.includes('run quick auto check'))
-        assert.deepEqual([readSbDraft(), readSbHist().map((x) => x.text)], [null, ['run quick auto check', 'first standby prompt']])
+        assert.deepEqual([readSbDraft(), readSbHist().map((x) => x.text)], [null, ['run quick auto check']])
+        assert.deepEqual(readSbHist(scope), [])
+        assert.deepEqual(readSbHist(conversationDraftScopeKey(201)).map(x => x.text), ['first standby prompt'])
 
         const protector = { ...makePlugin({ id: 'demo:standby-protector', status: 'active' }), protectsContent: true as const }
         await act(async () => sbStore.updateLive(state => ({ ...state, plugins: [protector] })))
         const original = 'private standby text with no recognizable credential pattern'
-        await typeComposerText(ta, original)
-        assert.equal(readComposerText(ta), original)
+        await rerender(newEditor())
+        const privateEditor = await waitForComposerEditor(host)
+        await typeComposerText(privateEditor, original)
+        assert.equal(readComposerText(privateEditor), original)
         assert.equal(readSbDraft(), null)
-        await actKey(ta, 'Enter')
+        await actKey(privateEditor, 'Enter')
         await waitForCondition(() => submittedTexts.includes(original))
-        assert.deepEqual(readSbHist().map(x => x.text), ['run quick auto check', 'first standby prompt'])
+        assert.deepEqual(readSbHist(), [])
       })
     } finally {
       conversationsApi.withdraw = origWithdraw; conversationsApi.uploadArtifact = origUpload

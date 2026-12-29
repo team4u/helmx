@@ -4,7 +4,7 @@ import {
   normalizeRightStageFrame, normalizeWorkbenchTab, shouldPushRightStageFrameHistory,
   type RightStageFrame,
 } from './right-stage-model.js'
-import { decodeSegment, formatTargetValue, overviewTabKey, parseTargetValue } from './target-path-model.js'
+import { decodeSegment, draftSlot, isDraftId, formatTargetValue, overviewTabKey, parseTargetValue } from './target-path-model.js'
 import { isPrototypeParamKey, isSameResolvedTarget, SCREEN_PARAM_KEY_PATTERN, type ActiveModal, type ResolvedTarget } from './types.js'
 
 export const SYMMETRIC_BACK_FALLBACK_MS = 120
@@ -65,7 +65,7 @@ const formatLineRange = (start: number, end?: number): string =>
 function formatTargetEnvParams(t: ResolvedTarget): Array<[string, string]> {
   if (t.kind === 'skills') return t.nodeId ? [['node', t.nodeId]] : []
   if (t.kind !== 'agent') return []
-  return [...(t.nodeId ? [['node', t.nodeId] as [string, string]] : []), ...(t.cwd ? [['cwd', t.cwd] as [string, string]] : [])]
+  return [...(t.draftId ? [['draft', t.draftId] as [string, string]] : []), ...(t.nodeId ? [['node', t.nodeId] as [string, string]] : []), ...(t.cwd ? [['cwd', t.cwd] as [string, string]] : [])]
 }
 
 function extractScreenParams(params: URLSearchParams, prefix: string): Record<string, string> | undefined {
@@ -109,7 +109,8 @@ function applyQuery(target: ResolvedTarget, params: URLSearchParams, prefix: str
   if (target.kind === 'agent' || target.kind === 'skills') {
     const nodeId = params.get('node')
     const cwd = target.kind === 'agent' && params.get('cwd')
-    return { ...target, ...(nodeId && { nodeId }), ...(cwd && { cwd }) }
+    const ids = params.getAll('draft')
+    return { ...target, ...(target.kind === 'agent' && ids.length === 1 && isDraftId(ids[0]) && { draftId: ids[0] }), ...(nodeId && { nodeId }), ...(cwd && { cwd }) }
   }
   if (target.kind === 'screen' || target.kind === 'overview') {
     const values = extractScreenParams(params, prefix)
@@ -280,7 +281,8 @@ export function isSameLocationState(a: WorkspaceLocationState, b: WorkspaceLocat
 
 function primarySlotKey(target: ResolvedTarget): string {
   switch (target.kind) {
-    case 'conversation': case 'agent': case 'screen': case 'assistant': return formatTargetValue(target)
+    case 'agent': return `a/${draftSlot(target)}`
+    case 'conversation': case 'screen': case 'assistant': return formatTargetValue(target)
     case 'overview': return overviewTabKey(target)
     default: return `settings/${target.kind}`
   }

@@ -3,6 +3,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
+import { standbyDraftKey } from '../src/conversation/agent-standby/standby-drafts.js'
 import { afterEach, beforeEach, describe, test } from 'vitest'
 import React, { act } from 'react'
 import { ARCHIVED_TAG } from '@helmx/protocol/browser'
@@ -281,7 +282,7 @@ describe('omnibox-modal', () => {
     await actClick(document.querySelector('[data-omnibox-id="profile:coder"] .omnibox-secondary-btn'))
     assert.deepEqual([closedCount, opened[1]?.target], [2, { kind: 'profiles', profileId: 'coder' }])
     await actKey(await openCoder(), 'Enter', { ctrlKey: true })
-    assert.deepEqual([closedCount, opened[2]?.target, opened[2]?.opts], [3, { kind: 'agent', profileId: 'coder' }, { split: true }])
+    assert.deepEqual([closedCount, opened[2]?.target, opened[2]?.opts], [3, { kind: 'agent', profileId: 'coder', draftId: standbyDraftKey({ panel: 'primary', profileId: 'coder' }) }, { split: true }])
   })
 
   const topicOptions = {
@@ -347,7 +348,7 @@ describe('omnibox-modal', () => {
     await actPointerDown(topicRow()?.querySelector('.omnibox-row-more-btn'))
     const split = [...document.querySelectorAll('[role="menuitem"]')].find(el => el.textContent?.includes('Open in workbench'))
     await actClick(split)
-    assert.deepEqual(store.getRightTarget(), { kind: 'agent', profileId: 'assistant' })
+    assert.deepEqual(store.getRightTarget(), { kind: 'agent', profileId: 'assistant', draftId: standbyDraftKey({ panel: 'primary', profileId: 'assistant' }) })
     assert.deepEqual(store.getPrimaryTarget(), topicOptions.primaryTarget)
   })
 
@@ -363,7 +364,7 @@ describe('omnibox-modal', () => {
     await waitForCondition(() => requests.some(url => url.includes('/api/omnibox/search')))
     assert.ok(requests.some(url => url.includes('conversationId=1') && url.includes('profileId=coder')))
     await actClick(topicRow())
-    assert.deepEqual(store.getRightTarget(), { kind: 'agent', profileId: 'coder' })
+    assert.deepEqual(store.getRightTarget(), { kind: 'agent', profileId: 'coder', draftId: standbyDraftKey({ panel: 'primary', profileId: 'coder' }) })
     assert.deepEqual(store.getPrimaryTarget(), topicOptions.primaryTarget)
   })
 
@@ -397,7 +398,7 @@ describe('omnibox-modal', () => {
       await mountEl(<HostStoreProviders value={store}><Palette /></HostStoreProviders>)
       dispatchWindowKey(modInit('k'))
       await actClick(topicRow())
-      assert.equal(decodeURIComponent(formatLocationHash(store.getLocationState())), '#/c/2?right=a/coder/scope/builtin:projects/beta')
+      assert.match(decodeURIComponent(formatLocationHash(store.getLocationState())), /^#\/c\/2\?right=a\/coder\/scope\/builtin:projects\/beta\?draft=[a-f0-9]{32}$/)
     } finally { happyDOM.setViewport(viewport) }
   })
 

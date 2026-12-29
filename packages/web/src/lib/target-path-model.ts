@@ -31,7 +31,10 @@ export function agentStandbyTarget(
   }
 }
 
-/** Environment edits reuse the tab. A different scope owns a distinct tab and history entry. */
+export const isDraftId = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value)
+export const draftSlot = (target: Omit<AgentTarget, 'kind'>) => target.draftId ? `draft:${target.draftId}` : agentSlot(target)
+
+/** Deep links describe a destination even before a local draft has been selected. */
 export function agentSlot({ profileId, draftScope }: Pick<AgentTarget, 'profileId' | 'draftScope'>): string {
   const profile = encodeSegment(profileId)
   return draftScope ? `${profile}/scope/${encodeSegment(draftScope.pluginId)}/${encodeSegment(draftScope.id)}` : profile

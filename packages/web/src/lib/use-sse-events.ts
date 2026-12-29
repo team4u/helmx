@@ -350,7 +350,7 @@ function cleanUpDeletedConversation(id: number, seq: number, summary: Conversati
   const dropKeys = store.requests.abortConversation(id)
   store.requests.forgetConversation(id)
   store.navActions.applyConversationDeletion(id, summary)
-  detachAnchoredStandbyDraft(id)
+  detachAnchoredStandbyDraft(id, true)
   store.setLoadErrors(prev => withoutKeys(prev, dropKeys))
   store.setConversationArtifacts(prev => withoutKeys(prev, [id]))
   evictSessionDocsOfConversation(id)

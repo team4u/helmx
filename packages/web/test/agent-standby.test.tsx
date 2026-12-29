@@ -47,11 +47,11 @@ describe('agent-standby', () => {
     assert.ok(activeRow?.textContent?.includes('会话 1') && activeRow?.querySelector('.sidebar-overview-open')?.getAttribute('aria-current') === 'page' && !q('.sidebar-new-topic-btn')?.className.includes('is-active'))
 
     await openNewTopicAndPick('个人助理')
-    assert.equal(window.location.hash, '#/a/assistant')
+    assert.match(window.location.hash, /^#\/a\/assistant\?draft=[a-f0-9]{32}$/)
     assert.ok(q('.agent-standby-pane') && q('.sidebar-new-topic-btn')?.className.includes('is-active'))
     assert.equal(state.createCalls.length, 0)
     await openNewTopicAndPick('编码专员')
-    assert.equal(window.location.hash, '#/a/coder')
+    assert.match(window.location.hash, /^#\/a\/coder\?draft=[a-f0-9]{32}$/)
     assert.ok(q('.sidebar-new-topic-btn')?.getAttribute('aria-current') === 'page' && q('.sidebar-overview-item.nav-item-active') === null)
     await act(async () => { sendStandbySseEvent({ type: 'conversation.upsert', conversation: { ...summary(1), updatedAt: 99 } }) })
     await settle()
@@ -79,7 +79,10 @@ describe('agent-standby', () => {
       assert.deepEqual(state.createCalls, [{ profileId: 'coder', nodeId: 'local' }])
       await act(async () => { state.createGate!.resolve() })
       await waitForCondition(() => window.location.hash === '#/c/9' && document.body.textContent?.includes('会话 9') === true)
-      assert.deepEqual(state.submitCalls, [{ id: 9, body: { text: '你好，Start new topic' } }])
+      assert.deepEqual(state.submitCalls, [{ id: 9, body: { text: '你好，Start new topic', meta: { [CORE_CONVERSATION_GROUPS]: { scopeId: null } } } }])
+      assert.deepEqual(state.requests.map(request => request.operation), ['create', 'submit'])
+      assert.equal(new Set(state.requests.map(request => request.requestId)).size, 2)
+      for (const request of state.requests) assert.match(String(request.requestId), /^[a-f0-9-]{36}$/)
       assert.ok(replaces.at(-1) === '#/c/9' && findVisibleComposerEditor(document, MAIN_SEL) === null)
 
       await actClick(q('[data-conversation-id="1"] .sidebar-overview-open'))
@@ -89,7 +92,7 @@ describe('agent-standby', () => {
       await actKey(existingInput, 'Enter')
       assert.deepEqual(state.submitCalls.map((call) => call.id), [9, 1])
       await actClick(q('.workspace-tab-add-btn'))
-      await waitForCondition(() => window.location.hash === '#/a/assistant')
+      await waitForCondition(() => /^#\/a\/assistant\?draft=[a-f0-9]{32}$/.test(window.location.hash))
     } finally { history.replaceState = origReplace }
     resetStandbyHarness(false)
 
@@ -100,6 +103,33 @@ describe('agent-standby', () => {
     assert.equal(state.createCalls.length, 1)
     assert.equal(state.submitCalls.length, 1)
     assert.ok(document.body.textContent?.includes('会话 1') && q('.helmx-right-pane')?.textContent?.includes('会话 9'))
+  })
+
+  test('after a lost response and reload, explicit retry checks the original message and leaves the new edit alone', async () => {
+    const sessionStorage = createMemoryUiStateStorage()
+    const uiState = () => new UiStateStore({ sessionStorage, localStorage: null })
+    const store = await mountStandbyPane(undefined, { uiState: uiState() })
+    const original = store.getPrimaryTarget()
+    state.lostSubmission = true
+    await typeAndSend(textarea(), 'first message')
+    await waitForCondition(() => !!q('.agent-standby-error'))
+    const requestId = state.requests.at(-1)?.requestId
+    assert.ok(requestId)
+    const created = state.conversations.find(c => c.id === 9)!
+    resetStandbyHarness()
+    state.conversations.push(created)
+    const restored = await mountStandbyPane(original, { uiState: uiState() })
+    assert.equal(textarea().value, 'first message')
+    assert.match(q('.agent-standby-anchored')!.textContent!, /original message/)
+    await typeAndSend(textarea(), '/new')
+    assert.equal(state.requests.length, 0)
+    await actClick(buttonByText(document, /^Retry$/))
+    await waitForCondition(() => state.submitCalls.length === 1 && !q('.agent-standby-anchored'))
+    assert.deepEqual(state.requests, [{ operation: 'submit', requestId }])
+    assert.equal(state.submitCalls[0]?.body.text, 'first message')
+    assert.equal(state.submitCalls[0]?.body.verifyOnly, true)
+    assert.equal(textarea().value, '/new')
+    assert.deepEqual(restored.getPrimaryTarget(), original)
   })
 
   test('onlyIfEmpty keeps failed content and retry until the empty editor accepts a suggestion', async () => {
@@ -138,10 +168,12 @@ describe('agent-standby', () => {
       ...target, onlyIfEmpty: true, appendText: 'suggestion', references: [{ provider: 'docs', id: '1', label: 'Guide' }],
     }))
     suggest()
+    assert.deepEqual(store.getPrimaryTarget(), { ...target, draftId: key })
     assert.equal(getStandbyDraft(key), prior)
     assert.equal(cwd.value, '/manual')
     assert.ok(hasNotice(store, 'custom environment'))
     await actClick(buttonByText(document, /^Restore defaults$/))
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', draftId: key })
     suggest()
     assert.equal(textarea().value, 'suggestion')
     assert.equal(q('.agent-standby-directory')?.textContent, '/base')
@@ -150,16 +182,18 @@ describe('agent-standby', () => {
   test('a references-only suggestion follows a profile switch and persists when a reference is removed', async () => {
     const store = await mountStandbyPane()
     const port = createPluginClientHostPort(store)
-    const scope = (profileId: string) => standbyDraftScopeKey(standbyDraftKey({ panel: 'primary', profileId }))
+    const draftId = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
+    const scope = standbyDraftScopeKey(draftId)
     const references = [{ provider: 'docs', id: '1', label: 'Guide' }, { provider: 'docs', id: '2', label: 'Notes' }]
     act(() => port.openAgentStandby('assistant', { onlyIfEmpty: true, references }))
-    assert.equal(readSavedComposerDraft(store.uiState, scope('assistant')), null)
+    assert.equal(readSavedComposerDraft(store.uiState, scope), null)
     await actClick(q('button.agent-standby-profile-trigger'))
     await actClick(q('.agent-standby-profile-item[data-profile-id="coder"]'))
-    assert.equal(readSavedComposerDraft(store.uiState, scope('coder')), null)
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'coder', draftId })
+    assert.equal(readSavedComposerDraft(store.uiState, scope), null)
     await actClick(getByLabel(document, 'Remove reference Guide'))
-    assert.deepEqual(readSavedComposerDraft(store.uiState, scope('coder'))?.references, references.slice(1))
-    assert.equal(readSavedComposerDraft(store.uiState, scope('assistant')), null)
+    assert.deepEqual(readSavedComposerDraft(store.uiState, scope)?.references, references.slice(1))
+    assert.deepEqual(store.uiState.scopes({ owner: 'host', key: COMPOSER_DRAFT_KEY }, 'session'), [scope])
   })
 
   test('unmodified suggestions leave all session drafts intact across remounts until the first edit', async () => {
@@ -211,10 +245,11 @@ describe('agent-standby', () => {
     state.submitFailures = 1
     const uiState = new UiStateStore({ autoBindUnload: false })
     const s2 = await mountStandbyPane(undefined, { uiState })
+    const draftId = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
     const in2 = textarea()
     await typeAndSend(in2, '会创建但发送失败')
     await waitForCondition(() => q('.agent-standby-error') !== null)
-    assert.deepEqual([state.createCalls.length, state.submitCalls.length, readComposerText(in2), s2.getPrimaryTarget()], [1, 1, '会创建但发送失败', { kind: 'agent', profileId: 'assistant' }])
+    assert.deepEqual([state.createCalls.length, state.submitCalls.length, readComposerText(in2), s2.getPrimaryTarget()], [1, 1, '会创建但发送失败', { kind: 'agent', profileId: 'assistant', draftId }])
     const reopenedUiState = new UiStateStore({ autoBindUnload: false })
     assert.equal(getLastCreatedProfileId(reopenedUiState), 'assistant')
     reopenedUiState.dispose()
@@ -244,7 +279,24 @@ describe('agent-standby', () => {
     assert.deepEqual((state.submitCalls[0]!.body as { attachments?: string[] }).attachments, ['art-1'])
   })
 
-  test('URL env inheritance, primary/split isolation, mid-wait navigation, new-topic button, and profile unavailable/loading/error states', async () => {
+  test('a background first send replaces its draft tab without activating the new conversation', async () => {
+    const gate = state.createGate = makeGate()
+    const store = await mountStandbyPane()
+    const sourceKey = store.getWorkspaceTabs().strip.activeKey
+    await typeAndSend(textarea(), '等待期切走')
+    await waitForCondition(() => state.createCalls.length === 1)
+    await act(async () => { store.actions.openTarget({ kind: 'conversation', conversationId: 1 }) })
+    await act(async () => gate.resolve())
+    await waitForCondition(() => state.submitCalls.length === 1 && hasNotice(store, 'Sent and conversation created'))
+    act(() => store.updateLive(live => ({ ...live, conversations: state.conversations })))
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
+    const { tabs, activeKey } = store.getWorkspaceTabs().strip
+    assert.equal(activeKey, 'c/1')
+    assert.ok(tabs.some(tab => tab.key === 'c/9' && !tab.preview))
+    assert.ok(!tabs.some(tab => tab.key === sourceKey))
+  })
+
+  test('URL env inheritance, primary/split isolation, new-topic button, and profile unavailable/loading/error states', async () => {
     await mountStandbyPane({ kind: 'agent', profileId: 'assistant', nodeId: 'remote-1', cwd: '/remote/work' })
     assert.ok(!q('input.composer-env-cwd-input'))
     assert.equal(q('.agent-standby-env-bar')?.getAttribute('title'), 'remote-1 · /remote/work')
@@ -258,29 +310,22 @@ describe('agent-standby', () => {
     assert.deepEqual([textarea().value, textarea('Type the first message to 编码专员').value], ['主屏草稿', ''])
     resetStandbyHarness(false)
 
-    state.createGate = makeGate()
-    const s3 = await mountStandbyPane()
-    await typeAndSend(textarea(), '等待期切走')
-    await act(async () => { s3.actions.openTarget({ kind: 'conversation', conversationId: 1 }) }); await settle()
-    await act(async () => { state.createGate!.resolve() })
-    await waitForCondition(() => state.submitCalls.length === 1 && hasNotice(s3, 'Sent and conversation created'))
-    assert.deepEqual(s3.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
-    resetStandbyHarness(false)
-
     await mountStandbyApp('#/c/3')
     // The conversation top bar never repeats "New topic" as a button: the tab bar `+` shares the
     // Mod+Shift+O resolver, which lends the human conversation's agent only — its node and working
     // directory stay with that conversation, so the topic opens on the agent's default environment.
     assert.ok(q('.conversation-topbar .conv-new-topic-btn') === null && q('.conversation-topbar button[aria-label="New topic"]') === null)
     clickButton('.workspace-tab-add-btn'); await settle()
-    assert.ok(window.location.hash === '#/a/assistant' && state.createCalls.length === 0 && q('input[aria-label="New conversation working directory"]') === null)
+    assert.match(window.location.hash, /^#\/a\/assistant\?draft=[a-f0-9]{32}$/)
+    assert.ok(state.createCalls.length === 0 && q('input[aria-label="New conversation working directory"]') === null)
     resetStandbyHarness(false)
 
     // The top bar `···` menu keeps "New topic" as an entry with the same commit as `/new`: role only, default environment.
     await mountStandbyApp('#/c/3')
     await openMenuAndClick(getByLabel(document, 'More conversation actions'), 'New topic (/new)')
     await settle()
-    assert.ok(window.location.hash === '#/a/assistant' && state.resetCalls.length + state.createCalls.length === 0 && q('.agent-standby-pane') !== null)
+    assert.match(window.location.hash, /^#\/a\/assistant\?draft=[a-f0-9]{32}$/)
+    assert.ok(state.resetCalls.length + state.createCalls.length === 0 && q('.agent-standby-pane') !== null)
     // The standby composer takes the focus ticket; the closed menu does not pull focus back.
     assert.ok(document.activeElement === q(MAIN_SEL))
     resetStandbyHarness(false)
@@ -314,7 +359,7 @@ describe('agent-standby', () => {
     await typeAndSend(textarea(), '带模型偏好')
     await waitForCondition(() => state.submitCalls.length === 1 && state.patchCalls.length === 1)
     assert.equal((state.createCalls[0] as { model?: string }).model, 'faux/glm-4.6')
-    assert.deepEqual(state.patchCalls, [{ id: 9, body: { thinkingLevel: 'high' } }])
+    assert.deepEqual(state.patchCalls, [{ id: 9, body: { thinkingLevel: 'high', expectedScope: 'independent' } }])
     resetStandbyHarness(false)
 
     state.modelsOverride = { ...TWO_MODELS, defaultModel: 'faux/glm-4.6' }
@@ -333,10 +378,11 @@ describe('agent-standby', () => {
 
     state.modelsOverride = { models: [], thinkingLevels: {} }
     const emptyStore = await mountStandbyPane()
+    const emptyId = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
     const ctaBtn = q<HTMLButtonElement>('.agent-standby-pane .callout-warn button')!
     assert.ok(q('.agent-standby-pane .callout-warn')?.textContent?.includes('No available models configured yet'))
     await actClick(ctaBtn); await waitForCondition(() => emptyStore.getRightTarget()?.kind === 'models')
-    assert.deepEqual(emptyStore.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant' })
+    assert.deepEqual(emptyStore.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', draftId: emptyId })
     resetStandbyHarness(false)
 
     state.modelsOverride = { models: [{ provider: 'faux', modelId: 'glm-4.6', available: true }], thinkingLevels: { 'faux/glm-4.6': ['off', 'low', 'high'] } }
@@ -352,7 +398,7 @@ describe('agent-standby', () => {
     assert.ok(q('.agent-standby-pane .callout-warn') === null)
     await actKey(noDefIn, 'Enter')
     await waitForCondition(() => noDefStore.getPrimaryTarget().kind === 'conversation')
-    assert.deepEqual([state.createCalls[0], state.patchCalls], [{ profileId: 'assistant', model: 'faux/glm-4.6', nodeId: 'local' }, [{ id: 9, body: { thinkingLevel: 'high' } }]])
+    assert.deepEqual([state.createCalls[0], state.patchCalls], [{ profileId: 'assistant', model: 'faux/glm-4.6', nodeId: 'local' }, [{ id: 9, body: { thinkingLevel: 'high', expectedScope: 'independent' } }]])
     resetStandbyHarness(false)
 
     state.modelsOverride = TWO_MODELS
@@ -367,7 +413,7 @@ describe('agent-standby', () => {
     await waitForCondition(() => state.submitCalls.length === 1 && state.patchCalls.length === 1)
     assert.deepEqual([state.createCalls[0], state.patchCalls, state.submitCalls[0]?.body], [
       { profileId: 'assistant', model: 'faux/glm-4.6', nodeId: 'local' },
-      [{ id: 9, body: { thinkingLevel: 'low' } }],
+      [{ id: 9, body: { thinkingLevel: 'low', expectedScope: 'independent' } }],
       { text: '单轮模型首发', meta: { [CORE_CONVERSATION_GROUPS]: { scopeId: null } }, model: 'anthropic/claude-opus-4-6', thinkingLevel: 'max' },
     ])
   })

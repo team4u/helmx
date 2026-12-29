@@ -165,7 +165,7 @@ test('CSS stacking (z-index 80/120/1002), status single-line layout/empty-collap
   resetServerClock()
 })
 
-test('COMPOSER_STATUS_SLOT & COMPOSER_TOOLBAR_SLOT on Composer & AgentStandbyPane (non-dirty setDraftMeta)', async () => {
+test('COMPOSER_STATUS_SLOT & COMPOSER_TOOLBAR_SLOT on Composer & AgentStandbyPane (preserve setDraftMeta)', async () => {
   let receivedStatus: ComposerStatusSlotProps | undefined
   let receivedPersisted: ComposerToolbarSlotProps | undefined
   let receivedStandby: ComposerToolbarSlotProps | undefined
@@ -190,7 +190,7 @@ test('COMPOSER_STATUS_SLOT & COMPOSER_TOOLBAR_SLOT on Composer & AgentStandbyPan
     const btn = q<HTMLButtonElement>('.composer-toolbar-left .standby-toolbar-probe', host)!
     assert.ok(btn !== null && q('.composer-status-row .standby-toolbar-probe', host) === null && receivedStandby?.conversation === undefined && receivedStandby?.profileId === 'assistant' && typeof receivedStandby?.setDraftMeta === 'function')
     await actClick(btn)
-    assert.deepEqual([getStandbyDraft(standbyDraftKey({ panel: 'primary', profileId: 'assistant' })).inputMeta, standbyDirtyDraftKeys(), btn.textContent], [{ 'builtin:plan': { mode: 'planning' } }, [], 'Armed'])
+    assert.deepEqual([getStandbyDraft(standbyDraftKey({ panel: 'primary', profileId: 'assistant' })).inputMeta, standbyDirtyDraftKeys(), btn.textContent], [{ 'builtin:plan': { mode: 'planning' } }, [standbyDraftKey({ panel: 'primary', profileId: 'assistant' })], 'Armed'])
   })
 })
 
@@ -294,7 +294,7 @@ test('Unified + menu (dedupe, shortcuts, upload, Composer & Standby), /plan useC
         const sTxt = items().map((el) => el.textContent ?? '')
         assert.ok(sTxt.some((t) => t.includes('Upload attachment')) && sTxt.some((t) => t.includes('Slot Standby Action')) && !sTxt.some((t) => t.includes('Duplicate Menu Cmd')) && !sTxt.some(t => t.includes('Refresh Summary')))
         await actClick(q('.menu-slot-probe-item', document.body))
-        assert.deepEqual([getStandbyDraft(standbyDraftKey({ panel: 'primary', profileId: 'assistant' })).inputMeta, standbyDirtyDraftKeys()], [{ 'builtin:menu-probe': { armed: true } }, []])
+        assert.deepEqual([getStandbyDraft(standbyDraftKey({ panel: 'primary', profileId: 'assistant' })).inputMeta, standbyDirtyDraftKeys()], [{ 'builtin:menu-probe': { armed: true } }, [standbyDraftKey({ panel: 'primary', profileId: 'assistant' })]])
 
         const sTa = await waitForComposerEditor(host)
         await typeComposerText(sTa, 'standby @helper')

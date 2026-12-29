@@ -99,6 +99,20 @@ test('sanitizeUploadFilename & writeUploaded service layer: binary fidelity, red
   await assert.rejects(artifacts.writeUploaded(-1, { name: 'ok.txt', bytes: new Uint8Array(1) }), /invalid conversationId/)
 })
 
+test('a stale upload cannot capture a filename or content in the conversation privacy dictionary', async t => {
+  const dir = await useTempDir(t, 'helmx-artifact-scope-')
+  const captured: string[] = []
+  const service = new ArtifactService(dir, new InMemoryArtifactRepository(), undefined, {
+    capture: (_, text) => { captured.push(text); return text },
+  })
+  await assert.rejects(service.writeUploaded(1, { name: 'private.txt', bytes: enc.encode('private content') }, {
+    conversationExists: () => true,
+    assertScope: () => { throw new HelmxError('conversation_scope_changed', 'moved', 409) },
+  }), isHelmxErr('conversation_scope_changed', 409))
+  assert.deepEqual(captured, [])
+  assert.deepEqual(await service.listFiles(1), [])
+})
+
 test('writeUploaded vs deleteConversation serialization leaves zero orphan dir or metadata', async (t) => {
   const dir = await useTempDir(t, 'helmx-artifact-chain-')
   const service = new ArtifactService(dir, new InMemoryArtifactRepository())
@@ -172,6 +186,9 @@ test('HTTP POST/GET artifacts: octet-stream, query params, base64 JSON, redactio
 })
 
 it.each([
+  ['empty scope', '/api/conversations/1/artifacts?name=x.bin&expectedScope=', {}, new Uint8Array([1]), 400, 'validation_error'],
+  ['invalid scope', '/api/conversations/1/artifacts?name=x.bin&expectedScope=groups:missing', {}, new Uint8Array([1]), 400, 'validation_error'],
+  ['repeated scope', '/api/conversations/1/artifacts?name=x.bin&expectedScope=independent&expectedScope=independent', {}, new Uint8Array([1]), 400, 'validation_error'],
   ['invalid base64', '/api/conversations/1/artifacts', { 'content-type': 'application/json' }, JSON.stringify({ name: 'x.bin', contentBase64: '!!!not-base64!!!' }) as BodyInit, 400, 'validation_error'],
   ['missing filename', '/api/conversations/1/artifacts', { 'content-type': 'application/octet-stream' }, new Uint8Array([1]), 400, 'validation_error'],
   ['over limit preflight', '/api/conversations/1/artifacts?name=big.bin', { 'content-type': 'application/octet-stream', 'content-length': String(MAX_ARTIFACT_BYTES + 1) }, new Uint8Array(1024), 413, 'artifact_too_large'],

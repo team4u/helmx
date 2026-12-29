@@ -44,11 +44,12 @@ export interface InputHistoryItem {
 export const conversationDraftScopeKey = (conversationId: number): string => `conv:${conversationId}`
 export const standbyDraftScopeKey = (draftKey: string): string => `standby:${draftKey}`
 
-function parsePersistedSessionDraft(raw: unknown): PersistedSessionDraft | null {
+export function parsePersistedSessionDraft(raw: unknown, allowEmpty = false): PersistedSessionDraft | null {
   if (!isRecord(raw)) return null
   const rawText = typeof raw.text === 'string' ? raw.text : ''
   if (containsSensitiveCredentialPattern(rawText)) return null
-  const text = rawText.slice(0, MAX_PERSISTED_DRAFT_CHARS)
+  if (rawText.length > MAX_PERSISTED_DRAFT_CHARS) return null
+  const text = rawText
   const references = mergeContextReferences([], Array.isArray(raw.references) ? raw.references : []).references
   if (hasSensitiveQuote(references)) return null
   const fields = raw.modelOverride
@@ -66,7 +67,7 @@ function parsePersistedSessionDraft(raw: unknown): PersistedSessionDraft | null 
     const attachment = normalizeDroppedArtifact(item)
     return attachment ? [attachment] : []
   }) : []
-  if (text.trim() === '' && references.length === 0 && attachments.length === 0 && modelOverride === undefined) return null
+  if (!allowEmpty && text.trim() === '' && references.length === 0 && attachments.length === 0 && modelOverride === undefined) return null
   const updatedAt = typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) && raw.updatedAt > 0 ? raw.updatedAt : Date.now()
   return { text, references, updatedAt, ...(attachments.length > 0 && { attachments }), ...(modelOverride === undefined ? {} : { modelOverride }) }
 }
@@ -190,22 +191,10 @@ const CONVERSATION_DRAFT_OPTIONS = {
 } as const
 const draftOptions = (key: string) => key.startsWith('conv:') ? CONVERSATION_DRAFT_OPTIONS : SESSION_DRAFT_OPTIONS
 const SESSION_HISTORY_OPTIONS = { tier: 'session', parse: parsePersistedInputHistory } as const
-const draftAddress = (scopeKey: string) => ({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey })
+export const draftAddress = (scopeKey: string) => ({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey })
 
 export const readSavedComposerDraft = (store: UiStateStore | null, scopeKey: string): PersistedSessionDraft | null =>
   scopeKey ? store?.get(draftAddress(scopeKey), null, draftOptions(scopeKey)) ?? null : null
-
-// A storage-blocked move hands the saved content back to the in-memory editor.
-export function moveSavedStandbyDraft(store: UiStateStore, from: string, to: string, canPersist: boolean): PersistedSessionDraft | null | false {
-  const source = standbyDraftScopeKey(from)
-  const destination = standbyDraftScopeKey(to)
-  if (readSavedComposerDraft(store, destination)) return false
-  const saved = readSavedComposerDraft(store, source)
-  if (!saved) return null
-  if (canPersist) store.set(draftAddress(destination), saved, SESSION_DRAFT_OPTIONS)
-  store.clear(draftAddress(source), SESSION_DRAFT_OPTIONS)
-  return canPersist ? null : saved
-}
 
 export function useComposerDraftPersistence() {
   const store = useUiStateStore()

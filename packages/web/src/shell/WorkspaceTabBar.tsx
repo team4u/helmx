@@ -29,6 +29,7 @@ import { startNewTopic } from './contextual-new-topic.js'
 import { collectEnabledPluginIds, isHumanSelectableProfile } from './conversation-status-model.js'
 import { formatModShiftShortcut, formatModShortcut } from './shortcuts-model.js'
 import { useWorkspaceTabHistory } from './use-group-tab-items.js'
+import { useStandbyTabLabels } from './use-standby-tab-labels.js'
 import { SplitOpenMenu } from './SplitOpenMenu.js'
 import { WorkspaceActivityButton } from './WorkspaceActivityButton.js'
 import {
@@ -173,16 +174,17 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
     [t],
   )
 
-  if (!shouldShowWorkspaceTabBar(workspaceTabs, { isMobileViewport, homeLandingPending, rightMaximized: rightOpen && rightMaximized && isInlineRightStage })) {
-    return null
-  }
+  const visible = shouldShowWorkspaceTabBar(workspaceTabs, { isMobileViewport, homeLandingPending, rightMaximized: rightOpen && rightMaximized && isInlineRightStage })
+  const displayTab = useStandbyTabLabels(workspaceTabs, visible)
+  const items = useMemo(() => tabs.map(displayTab), [tabs, displayTab])
+  if (!visible) return null
 
   return (
     <TabStrip
       variant="workspace"
       className={className ? `workspace-tab-bar ${className}` : 'workspace-tab-bar'}
       ariaLabel={t('shell.tabs.ariaLabel')}
-      items={tabs}
+      items={items}
       activeKey={activeKey}
       overflowGroups={overflowGroups}
       onActivate={actions.activateWorkspaceTab}
