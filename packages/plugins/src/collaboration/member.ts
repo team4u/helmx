@@ -1,9 +1,9 @@
 import { HelmxError, type HelmxPluginContext, type PluginActionContext } from '@helmx/protocol'
-import { resolveConversationTarget, resolveTargetConversationId } from '../shared-helpers.js'
+import { resolveConversationTarget, resolveCallerConversationId } from '../shared-helpers.js'
 
 export function caller(id: number | undefined, context: PluginActionContext) {
   if (context.callerPrincipal && context.conversationId === undefined) throw new HelmxError('conversation_scope_violation', 'A scoped caller requires a bound conversation', 403)
-  return resolveTargetConversationId(id, context)
+  return resolveCallerConversationId(id, context)
 }
 
 // A scoped token stays bound even when an action accepts an explicit business target.

@@ -334,6 +334,7 @@ export function createTerminalPlugin(): PluginDefinition {
           manager.trackUnsubscribe(() => workspaceFileCache.clear())
           await ctx.host.skills.ensureSkill(loadManagedSkillAsset({
             pluginId: C.TERMINAL_PLUGIN_ID, skillId: C.TERMINAL_SKILL_ID, relativeDir: 'terminal/skill', missingErrorCode: 'terminal_skill_missing',
+            references: ['windows.md'],
           }))
         },
         async reconcile() {

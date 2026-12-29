@@ -60,7 +60,7 @@ export function isConversationNotFoundError(err: unknown): err is HelmxError {
 /**
  * An action claiming to act as a conversation must match the host-stamped caller.
  */
-export function resolveTargetConversationId(
+export function resolveCallerConversationId(
   inputConversationId: number | undefined,
   context: Pick<PluginActionContext, 'conversationId'>,
 ): number {

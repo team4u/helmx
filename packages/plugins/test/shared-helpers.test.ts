@@ -21,7 +21,7 @@ import {
   reportPluginError,
   resolveCatalogExecutionMode,
   resolveConversationTarget,
-  resolveTargetConversationId,
+  resolveCallerConversationId,
 } from '../src/shared-helpers.js'
 
 const sampleConv = (overrides: Partial<ConversationSummary> = {}): ConversationSummary =>
@@ -36,16 +36,16 @@ test('normalizeThinkingLevel trims levels and omits blank or disabled effort', (
 test('explicit targets override the default conversation but cannot redefine the caller', () => {
   assert.equal(resolveConversationTarget(5, { conversationId: 9 }), 5)
   assert.equal(resolveConversationTarget(undefined, { conversationId: 9 }), 9)
-  assert.equal(resolveTargetConversationId(5, {}), 5)
-  assert.equal(resolveTargetConversationId(undefined, { conversationId: 9 }), 9)
-  assert.equal(resolveTargetConversationId(9, { conversationId: 9 }), 9)
+  assert.equal(resolveCallerConversationId(5, {}), 5)
+  assert.equal(resolveCallerConversationId(undefined, { conversationId: 9 }), 9)
+  assert.equal(resolveCallerConversationId(9, { conversationId: 9 }), 9)
 
   assert.throws(
-    () => resolveTargetConversationId(5, { conversationId: 9 }),
+    () => resolveCallerConversationId(5, { conversationId: 9 }),
     (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
   )
   assert.throws(
-    () => resolveTargetConversationId(undefined, {}),
+    () => resolveCallerConversationId(undefined, {}),
     (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
   )
 })
