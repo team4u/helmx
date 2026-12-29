@@ -219,7 +219,7 @@ test('cold overview cards show both tracking badges and offer retry after a hist
   }, () => withStoreRoot(store, <ConversationOverview />, async ({ host }) => {
     const badge = (id: number) => host.querySelector(`[data-conversation-id="${id}"] .overview-card-meta-slot`)?.textContent
     await waitForCondition(() => badge(1) === 'Following' && badge(2) === 'Resolved')
-    assert.equal(store.getConversations().length, 0)
+    assert.equal(store.getConversationWorkingSet().length, 0)
     await act(async () => store.updateLive(live => ({ ...live, pluginDocs: { ...live.pluginDocs, [key]: index(2) } })))
     await waitForCondition(() => host.textContent!.includes('Some follow-up statuses are unavailable.'))
     assert.equal(badge(1), 'Following')

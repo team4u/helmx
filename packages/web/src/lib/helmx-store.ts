@@ -155,6 +155,7 @@ export class HelmxExternalStore {
   private conversationQueryEvidenceVersion = 0
 
   getConversationQueryEvidenceVersion = (): number => this.conversationQueryEvidenceVersion
+  getConversationSnapshotCursor = (): SseCursor | undefined => this.conversationSnapshot?.cursor
   hasSparseConversationSnapshot = (): boolean => this.conversationSnapshot !== undefined && this.conversationSnapshot.completeIds === undefined
 
   observeConversationSnapshot(
@@ -172,6 +173,7 @@ export class HelmxExternalStore {
   }
 
   observeConversationDeletion(id: number, seq: number): void {
+    this.requestActions.conversationSummaries.observeFrame(id, seq, true)
     this.archiveUndoHistory.forget(id)
     const deletedAt = Math.max(seq, this.conversationDeletions.get(id) ?? -1)
     this.conversationDeletions.delete(id)
@@ -186,6 +188,8 @@ export class HelmxExternalStore {
   }
 
   observeConversationUpsert(id: number, seq: number): void {
+    this.requestActions.conversationSummaries.observeFrame(id, seq, false)
+    this.navActions.observeConversationUpsert(id)
     const deletedAt = this.conversationDeletions.get(id)
     if (deletedAt !== undefined && seq > deletedAt) {
       this.conversationDeletions.delete(id)
@@ -290,7 +294,7 @@ export class HelmxExternalStore {
   }
 
   /** @internal */ isDisposed = (): boolean => this.disposed
-  collectConversationSnapshotTargets(): Set<number> {
+  collectConversationSnapshotTargets(live = this.getLiveState()): Set<number> {
     const ids = this.workspaceTabs.collectRetainedConversationIds()
     for (const id of this.detailListenerCounts.keys()) ids.add(id)
     for (const id of this.artifactListenerCounts.keys()) ids.add(id)
@@ -299,7 +303,7 @@ export class HelmxExternalStore {
       const draft = getStandbyDraft(key)
       if (!draft.sending && draft.conversationId !== undefined) ids.add(draft.conversationId)
     }
-    const { live, conversationArtifacts, loadErrors } = this.getStateInternal()
+    const { conversationArtifacts, loadErrors } = this.getStateInternal()
     for (const ask of live.pendingAsks) ids.add(ask.conversationId)
     for (const id of Object.keys(live.conversationLives)) ids.add(Number(id))
     for (const id of Object.keys(live.conversationDetails)) ids.add(Number(id))
@@ -427,7 +431,7 @@ export class HelmxExternalStore {
   getProfilesSlice = (): ProfilesSlice => this.getStateInternal().profilesSlice
   getHostModelsSlice = (): HostModelsSlice | undefined => this.getStateInternal().hostModelsSlice
   getLiveState = (): LiveState => this.getStateInternal().live
-  getConversations = (): ConversationSummary[] => this.getStateInternal().live.conversations
+  getConversationWorkingSet = (): ConversationSummary[] => this.getStateInternal().live.conversations
   getConversationArtifactsMap = (): Record<number, PublicArtifactMetadata[]> => this.getStateInternal().conversationArtifacts
   getPlugins = (): PluginSummary[] => this.getStateInternal().live.plugins
   getGroupedUi = (): GroupedUiSpecs => this.getStateInternal().groupedUi
@@ -504,7 +508,7 @@ export class HelmxExternalStore {
     const prev = this.getStateInternal()
     const next = update(prev.live)
     const nextLive = this.hasSparseConversationSnapshot() && next.conversations !== prev.live.conversations
-      ? retainConversationWorkingSet(next, this.collectConversationSnapshotTargets()) : next
+      ? retainConversationWorkingSet(next, this.collectConversationSnapshotTargets(next)) : next
     const derived = deriveNextLivePatch(prev, nextLive)
     if (!derived) return
     const prevDetails = prev.live.conversationDetails
@@ -747,7 +751,7 @@ export class HelmxExternalStore {
     this.cancelInFlightAuthCheck()
     this.runInBatch(() => {
       this.sseWakeupCallback = null
-      this.patchAuth({ authenticated: false, sseConnected: false, ssePhase: 'disconnected', sseReconnectAttempt: 0, connectionError: null })
+      this.patchAuth({ authenticated: false, sseConnected: false, ssePhase: 'disconnected', sseReconnectAttempt: 0, connectionError: null, kernelBootId: null })
       this.patchPrefs({ uiPreferences: createDefaultUiPreferences() })
       this.patchNav({
         activeModal: null, rightStage: EMPTY_RIGHT_STAGE, rightCollapsed: false, rightMaximized: false, rightLockKey: null,

@@ -58,8 +58,8 @@ export function DiscussionDialog({ retained, mobile, conversationId, expectedSco
   const projects = data?.groups.filter(g => !g.archived) ?? []
   const project = projects.find(g => g.id === choice.scope?.id)
   const discoverIndependent = ready && scope !== undefined && !choice.scope && !targetConversationId
-  const read = discoverIndependent ? host.getConversations : noConversations
-  const independent = useSyncExternalStore(discoverIndependent ? host.subscribeConversations : noSubscription, read, read)
+  const read = discoverIndependent ? host.getConversationWorkingSet : noConversations
+  const independent = useSyncExternalStore(discoverIndependent ? host.subscribeConversationWorkingSet : noSubscription, read, read)
   const projectMatches = project && choice.scope?.pluginId === binding?.pluginId
   const page = useGroupMemberPage(binding?.pluginId, binding?.doc,
     ready && !targetConversationId && projectMatches && data?.membership === 'session' ? project.id : undefined, data?.revision)

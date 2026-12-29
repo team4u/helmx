@@ -204,7 +204,7 @@ describe('triggers-client-interactions', () => {
       assert.deepEqual(spy.actionCalls.map(call => call.actionId), ['run_summaries'])
       const light = () => mustQuery(host, '[data-trigger-id="daily-report"] .helmx-status-light').getAttribute('data-tone')
       assert.equal(light(), 'working')
-      assert.ok(store!.getConversations().length === 0)
+      assert.ok(store!.getConversationWorkingSet().length === 0)
 
       await actClick(mustQuery(host, '[data-trigger-id="daily-report"] .helmx-list-row-trigger'))
       const dialog = currentDialog(host)

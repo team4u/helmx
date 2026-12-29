@@ -934,7 +934,7 @@ export class StoreWorkspaceTabsController {
   reorderTab = (fromKey: string, toIndex: number): void => this.setWorkspaceTabs(reorderWorkspaceTab(this.workspace, fromKey, toIndex))
   closeTab = (key: string, opts?: { force?: boolean }): void => this.close('primary', [key], opts)
   closeTarget = (target: string | ResolvedTarget, opts?: { force?: boolean }): void => {
-    const resolved = typeof target === 'string' ? resolveTargetString(target, [...this.store.getConversations()]) : target
+    const resolved = typeof target === 'string' ? resolveTargetString(target, [...this.store.getConversationWorkingSet()]) : target
     if (!resolved) return
     this.store.runInBatch(() => {
       this.closeTab(this.tabKeyOf(resolved), opts)

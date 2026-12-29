@@ -5,7 +5,7 @@ import { isImeComposing } from '../lib/ime.js'
 import { isBriefNotice, isTransientNotice, selectVisibleNotices } from '../lib/toast-notice-model.js'
 import { useIsMobileViewport } from '../lib/use-media-query.js'
 import {
-  useConversations,
+  useConversationWorkingSet,
   useGroupedUi,
   useHelmxExternalStore,
   useNotices,
@@ -72,7 +72,7 @@ const subscribeToVisibility = (listener: () => void) => {
 }
 
 function ToastOverlayList({ notices, container = null, onView }: ToastOverlayProps & { notices: ReadonlyArray<ToastNotice> }) {
-  const liveConversations = useConversations()
+  const liveConversations = useConversationWorkingSet()
   const store = useHelmxExternalStore()
   const plugins = usePlugins()
   const groupedUi = useGroupedUi()

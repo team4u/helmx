@@ -30,7 +30,7 @@ interface TopicOptions {
 
 export function defaultTopicProfile(store: HelmxExternalStore) {
   const fallback = resolveNewTopicTarget({
-    profiles: store.getProfilesSlice().profiles, conversations: store.getConversations(), plugins: store.getPlugins(),
+    profiles: store.getProfilesSlice().profiles, conversations: store.getConversationWorkingSet(), plugins: store.getPlugins(),
     sidebarItems: store.getGroupedUi().sidebarItems, locale: store.getLocale(),
   }, getLastCreatedProfileId(store.uiState))
   return fallback.kind === 'agent' ? fallback.profileId : undefined

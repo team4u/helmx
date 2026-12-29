@@ -16,7 +16,7 @@ import { commandsForConversation, executePluginSlashAction, type QualifiedComman
 import { openConversationLink } from '../lib/workbench-navigation.js'
 import { useCommandFocus } from '../lib/command-focus.js'
 import {
-  useAuthConnection, useCatalogActions, useConversationBackgroundSlice, useConversations, useConversationSummaryState,
+  useAuthConnection, useCatalogActions, useConversationBackgroundSlice, useConversationWorkingSet, useConversationSummaryState,
   useCredentials, useGroupedUi, useHelmxExternalStore, useHelmxSelector, useLocationTargets, useModels,
   useNodes, usePluginConfigCatalog, usePlugins, useProfilesSlice, useProviders,
   useRightStage, useSidebarCollapsed, useSkills, useStoreActions, useTemplates,
@@ -79,7 +79,7 @@ export function useOmniboxCatalog({
   inputEl, searchDebounceMs, suggestNow, onClose, scope, contextOnly, expanded = false, locateConversation,
 }: UseOmniboxCatalogOptions) {
   const { activeTarget, activePanel, activeConversation, activeConversationId, activeSurface } = useOmniboxContext()
-  const workingSet = useConversations()
+  const workingSet = useConversationWorkingSet()
   const { authenticated, kernelBootId } = useAuthConnection()
   const { primaryTarget, rightOpen, rightLocked } = useLocationTargets()
   const rightStage = useRightStage()

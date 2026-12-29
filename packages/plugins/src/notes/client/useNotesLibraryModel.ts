@@ -69,7 +69,7 @@ function useWorkspaceHost(props: NotesLibraryScreenProps) {
   const locale = usePluginLocale()
   const screenScope = useScreenParams()
   const { active: hostTabActive, pinTab: pinHostTab, closeTab: closeHostTab } = useScreenTabHost()
-  const { getConversations } = usePluginClientHost()
+  const { getConversationWorkingSet } = usePluginClientHost()
   const previewConversation = useConversationPreview()
   const hostNodes = useHostNodes()
   const metaRev = readMetaRev(usePluginDoc(NOTES_META_DOC))
@@ -154,7 +154,7 @@ function useWorkspaceHost(props: NotesLibraryScreenProps) {
   )
   const allNotes = useMemo(() => index?.notes ?? [], [index])
   return {
-    ctx, locale, isSplit, hostTabActive, pinHostTab, closeHostTab, getConversations, previewConversation,
+    ctx, locale, isSplit, hostTabActive, pinHostTab, closeHostTab, getConversationWorkingSet, previewConversation,
     activeVaultId, folder, selectedPath, anchor, revision, metaRev, sourcesKey, vaults, index, allNotes,
     activeVaultOffline, persistedExpandedDirs, writeExpandedDirs, setPersistedVaultId,
     clearPersistedVaultId, setQueryPersisted, clearQueryPersisted, updateParams,

@@ -133,7 +133,7 @@ function createReactiveHostPort(init: PortStateInit = {}) {
     getLocale: init.locale === null ? undefined : () => prefs.get().locale ?? 'en',
     getTranslate: init.translate === null ? undefined : () => (t: Parameters<SDK.LocaleTranslator>[0]) => resolveLocalizedText(t, prefs.get().locale ?? 'en'),
     getNodes: undefined, subscribeNodes: undefined,
-    getConversations: convs.get, subscribeConversations: convs.subscribe,
+    getConversationWorkingSet: convs.get, subscribeConversationWorkingSet: convs.subscribe,
     getConversationSummary: summaries.get, subscribeConversationSummary: summaries.subscribe,
     getConversationSummaryState: summaryStates.get, subscribeConversationSummaryState: summaryStates.subscribe,
     getConversationDetail: details.get, subscribeConversationDetail: details.subscribe,
@@ -186,7 +186,7 @@ function createReactiveHostPort(init: PortStateInit = {}) {
 }
 
 test('hooks fetch through port, auto-ensure missing docs, inherit session conv, useScreenParams, and throw without host', async () => {
-  for (const hook of [SDK.useConversations, SDK.useHostModels, SDK.useHostNodes, SDK.useHostProfiles]) {
+  for (const hook of [SDK.useConversationWorkingSet, SDK.useHostModels, SDK.useHostNodes, SDK.useHostProfiles]) {
     assert.throws(() => renderToString(e(() => { void hook(); return null })), /usePluginClientHost must be called inside <PluginClientHostContext\.Provider>/)
   }
 
@@ -194,7 +194,7 @@ test('hooks fetch through port, auto-ensure missing docs, inherit session conv, 
   let docValue: unknown, missingDoc: unknown, conversations: unknown[] | undefined, screens: unknown[] | undefined
   await withMountedRoot(withPlugin(port, 'p1', 7, e(() => {
     docValue = SDK.usePluginDoc('state', 'p1'); missingDoc = SDK.usePluginDoc('missing')
-    conversations = SDK.useConversations(); screens = SDK.usePlugins().screens
+    conversations = SDK.useConversationWorkingSet(); screens = SDK.usePlugins().screens
     return e('div', null, String(missingDoc))
   })), () => {
     assert.deepEqual([docValue, conversations?.length, screens], [{ ok: 1 }, 1, []])
@@ -704,7 +704,7 @@ test('usePluginConfig & fine-grained subscription isolation', async () => {
   const probes = [
     probe('conv1', () => { observedConv1Text = SDK.useConversation(1).live?.text; return null }),
     probe('conv2', () => { void SDK.useConversation(2); return null }),
-    probe('convsList', () => { void SDK.useConversations(); return null }),
+    probe('convsList', () => { void SDK.useConversationWorkingSet(); return null }),
     probe('plugins', () => { void SDK.usePlugins(); return null }),
     probe('docP1', () => { void SDK.usePluginDoc('state'); return null }),
     probe('docMissing', () => { void SDK.usePluginDoc('lazy'); return null }),

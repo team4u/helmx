@@ -69,8 +69,8 @@ export interface ConversationSummaryState {
 }
 
 export interface PluginClientConversationPort extends PluginClientLoadErrorPort {
-  getConversations(): ConversationSummary[]
-  subscribeConversations(listener: () => void): () => void
+  getConversationWorkingSet(): ConversationSummary[]
+  subscribeConversationWorkingSet(listener: () => void): () => void
   getConversationSummaryState(conversationId: number): ConversationSummaryState | undefined
   subscribeConversationSummaryState(conversationId: number, listener: () => void): () => void
   reloadConversationSummary(conversationId: number): void

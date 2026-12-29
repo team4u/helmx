@@ -30,7 +30,7 @@ test('10k summaries share the ID index, isolate streaming frames and only replac
     store.updateLive(s => ({ ...s, seq: 0 }))
     const before = store.getState()
     const trees = selectAttentionTrees(before)
-    const cards = () => buildOverviewCards({ conversations: store.getConversations(), background: store.getConversationBackgroundSlice().snapshot.byConversation,
+    const cards = () => buildOverviewCards({ conversations: store.getConversationWorkingSet(), background: store.getConversationBackgroundSlice().snapshot.byConversation,
       profiles: store.getProfilesSlice().profiles, plugins: store.getPlugins(), t })
     const initial = cards()
     assert.equal(initial.length, 10_000)

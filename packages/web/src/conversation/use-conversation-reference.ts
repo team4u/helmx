@@ -11,7 +11,7 @@ export function useConversationReference() {
     dismiss: preview.dismiss,
     inspect(route: string, origin: HTMLElement) {
       if (!store || !route.startsWith('conversation:')) return false
-      const target = resolveTargetString(route, store.getConversations())
+      const target = resolveTargetString(route, store.getConversationWorkingSet())
       if (target?.kind !== 'conversation') return false
       origin.dispatchEvent(new Event('helmx:hand-off-preview', { bubbles: true }))
       preview.open(target.conversationId, target.entryId, origin)

@@ -238,7 +238,7 @@ test('侧栏通过服务端搜索快照外的根会话，保留 tracking、工�
     assert.deepEqual(store.getSidebarWorkingSet(), [42])
     assert.ok(container.querySelector('[data-conversation-id="42"] .status-dot-blocked'))
     assert.ok(container.querySelector('[data-conversation-id="42"] .sidebar-tracking'))
-    assert.deepEqual(store.getConversations().map(c => c.id).sort(), [1, 2])
+    assert.deepEqual(store.getConversationWorkingSet().map(c => c.id).sort(), [1, 2])
     const request = stub.calls.find(call => (call.json as ConversationTreeQuery | undefined)?.q === '#42')?.json as ConversationTreeQuery
     assert.deepEqual([request.rootsOnly, request.source, request.bucket, request.includeDirectoryMatches], [true, 'human', 'all', false])
 
@@ -535,7 +535,7 @@ test('稀疏快照按项目读取最近八个安静根，并保留快照外的�
     await waitForCondition(() => !!container.querySelector('[data-conversation-id="29"][data-located="true"]'))
     assert.deepEqual(rootIds(container), [40, 41, 20, 21, 22, 23, 24, 25, 26, 27, 29])
     assert.ok(document.activeElement === container.querySelector('[data-conversation-id="29"] .nav-open'))
-    assert.deepEqual(store.getConversations().map(c => c.id).sort((a, b) => a - b), [1, 2, 3, 4, 5, 6, 7, 8, 40])
+    assert.deepEqual(store.getConversationWorkingSet().map(c => c.id).sort((a, b) => a - b), [1, 2, 3, 4, 5, 6, 7, 8, 40])
     const retainedIds = retained.calls.flatMap(call => JSON.parse(new URLSearchParams(call.search).get('conversationIds') ?? '[]') as number[])
     assert.deepEqual(retainedIds, [41, 42, 29])
 

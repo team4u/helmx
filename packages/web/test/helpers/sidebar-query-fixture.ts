@@ -2,7 +2,7 @@ import type { ConversationTreeQuery } from '@helmx/protocol'
 import type { HelmxExternalStore } from '../../src/lib/helmx-store.js'
 import { archiveQueryFixture } from './overview-harness.js'
 
-export function sidebarQueryFixture(store: HelmxExternalStore, input: ConversationTreeQuery, conversations = store.getConversations()) {
+export function sidebarQueryFixture(store: HelmxExternalStore, input: ConversationTreeQuery, conversations = store.getConversationWorkingSet()) {
   if (!input.recentQuiet) return archiveQueryFixture(store, input, conversations)
   const { recentQuiet: _, ...filters } = input
   const query = { ...filters, bucket: 'quiet', rootsOnly: true, includeOptions: false, limit: 100 } as const

@@ -1363,9 +1363,9 @@ export class NotesWorkspaceStore {
 
   openAssistant = async (): Promise<void> => {
     const seq = ++this.linkOpenSeq
-    const { ctx, getConversations, isSplit } = this.host
+    const { ctx, getConversationWorkingSet, isSplit } = this.host
     const open = isSplit ? ctx.openScreen : ctx.openSplitScreen
-    const hasTopLevel = () => getConversations().some(c => c.profileId === NOTES_PROFILE_ID
+    const hasTopLevel = () => getConversationWorkingSet().some(c => c.profileId === NOTES_PROFILE_ID
       && c.parentConversationId === undefined && (c.ownedBy ?? 'human') === 'human')
     const profileTarget = `conversation:profile:${NOTES_PROFILE_ID}`
     // The host's profile navigation preserves the order of its live catalog, including pins.

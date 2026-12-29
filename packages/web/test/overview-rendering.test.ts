@@ -625,7 +625,7 @@ test('ConversationOverview：归档分组无状态灯、数据就绪门控、空
   const emptyStore = overviewStore({ conversations: [], primaryTarget: { kind: 'overview' } })
   await withOverview(emptyStore, async ({ container }) => {
     assert.ok(container.textContent?.includes('No conversations yet') && !container.textContent?.includes('Loading conversations'))
-    await runAct(() => emptyStore.updateLive(live => ({ ...live, conversations: overviewScenarioStore().getConversations() })))
+    await runAct(() => emptyStore.updateLive(live => ({ ...live, conversations: overviewScenarioStore().getConversationWorkingSet() })))
     assert.ok(cardsCount(container) > 0)
   })
 

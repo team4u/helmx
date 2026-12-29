@@ -137,7 +137,7 @@ describe('SkillPreviewModal & right-split navigation helpers', () => {
       assert.deepEqual(calls.map(call => new URLSearchParams(call.search).get('conversationIds')), ['[14]'])
       await React.act(async () => reply.resolve(jsonOk({ conversations: [conversation], watermark: { bootId: 'test', seq: 1 } })))
       await waitForCondition(() => Boolean(scoped.host.querySelector('.skill-reader-doc')?.textContent?.includes('Conversation Skill')))
-      assert.deepEqual(scoped.store.getConversations().map(item => item.id), [1])
+      assert.deepEqual(scoped.store.getConversationWorkingSet().map(item => item.id), [1])
     })
   })
 
