@@ -229,6 +229,7 @@ export class RunCoordinatorCore {
   readonly runtimeReady = deferredTask()
   private readonly autoRecoverOption: WorkflowServiceOptions['autoRecoverOnRestart']
   private readonly writeStderr: WorkflowServiceOptions['writeStderr']
+  private readonly onActivityChanged: WorkflowServiceOptions['onActivityChanged']
   closed = false
 
   constructor(options: WorkflowServiceOptions) {
@@ -239,6 +240,7 @@ export class RunCoordinatorCore {
     })
     this.redact = options.redact ?? ((text) => text)
     this.writeStderr = options.writeStderr
+    this.onActivityChanged = options.onActivityChanged
     this.autoRecoverOption = options.autoRecoverOnRestart
     this.deferReconcile = options.deferReconcile === true
     if (!this.deferReconcile) this.runtimeReady.resolve()
@@ -375,12 +377,33 @@ export class RunCoordinatorCore {
     }
   }
 
+  // Notify from the same live registry as activeExecutions, independent of throttled progress and compact node lists.
+  private activityChanged(run: ActiveRun): void {
+    if (run.conversationId === undefined) return
+    try {
+      this.onActivityChanged?.()
+    } catch (error) {
+      writeRedactedStderr(this.redact, `workflow ${run.runId}: activity signal failed`, error)
+    }
+  }
+
   registerActiveRun(run: ActiveRun): void {
     this.runs.set(run.runId, run)
+    this.activityChanged(run)
+  }
+
+  recordChildConversation(run: ActiveRun, id: number): void {
+    if (run.childConversations.has(id)) return
+    run.childConversations.add(id)
+    if (this.activeRun(run.runId) === run && run.header.status === 'running') this.activityChanged(run)
   }
 
   private resolveActiveDone(run: ActiveRun): void {
-    if (this.live.get(run.runId) === run) this.runs.delete(run.runId)
+    if (this.live.get(run.runId) === run) {
+      this.runs.delete(run.runId)
+      // A failed initial checkpoint rolls back without entering the notifying phase.
+      if (run.phase === 'active') this.activityChanged(run)
+    }
     run.resolveDone()
   }
 
@@ -567,6 +590,7 @@ export class RunCoordinatorCore {
       run.abort.abort()
       if (run.pendingExecs.size > 0) await run.pendingExecs.drain()
       run.phase = 'notifying'
+      this.activityChanged(run)
       try {
         if (run.pendingAborts.size > 0) await run.pendingAborts.drain()
         const getSummary = () => this.settledSummaryOf(run, compactOnly)
@@ -674,6 +698,7 @@ export interface WorkflowServiceOptions extends Partial<RunRuntimeCaps> {
   resolveWork?: WorkBindingCapability['resolve']
   confirmLaunch?: (launch: WorkflowLaunchConfirmation) => Promise<unknown>
   onTakeoverUpdated?: (priorSummary: WorkflowRunSummary) => void
+  onActivityChanged?: () => void
   writeStderr?: (chunk: string) => void
 }
 

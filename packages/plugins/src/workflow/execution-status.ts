@@ -77,9 +77,10 @@ export function statusFromConversation(summary: Pick<ConversationSummary, 'statu
   if (summary !== undefined) {
     if (summary.status === 'blocked' || summary.pendingAskCount > 0) return 'blocked'
     if (summary.status === 'working' || run?.status === 'running') return 'working'
+    // Later turns lose runStartedAt on settlement. Their result cannot override a recorded step.
+    if (toolStatus === 'done' || toolStatus === 'error') return toolStatus
     if (summary.status === 'error') return 'error'
     if (toolStatus === 'running') return 'working'
-    if (toolStatus === 'error') return 'error'
     if (summary.status === 'done' || summary.status === 'idle') return 'done'
   }
   if (run !== undefined) return statusFromRun(run)

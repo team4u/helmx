@@ -10,7 +10,9 @@ import type { PluginHost } from '@helmx/kernel'
 import { workflowPluginFixture } from './helpers/workflow-plugin-fixture.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import {
+  CONVERSATION_ACTIVITY_CAPABILITY_ID,
   CONVERSATION_DEPTH_CAPABILITY_ID,
+  type ConversationActivityCapability,
   type ConversationDepthCapability,
   type WorkflowRunSessionDocState,
   type WorkflowRunSummary,
@@ -40,7 +42,7 @@ import {
 import { runWorkflow } from '../src/workflow/dsl/index.js'
 import type { WorkflowChildLink, WorkflowTaskScope } from '../src/workflow/task-scope.js'
 import { createHelmx } from '../../hub/src/app.js'
-import { makeConversationSummary } from './helpers/plugin-test-env.js'
+import { makeConversationSummary, waitFor } from './helpers/plugin-test-env.js'
 import { openTestService, makeWorkflowServiceHost, readRunDetail, writeRunDetail } from './helpers/workflow-plugin-host-harness.js'
 
 const makeConv = (id: number, parent?: number): ConversationSummary =>
@@ -107,6 +109,60 @@ function makeProjectionHandles() {
   }
   return { runsDoc, badgesDoc, taskScopeDoc, getShard: () => shard, getBadges: () => badges }
 }
+
+test('activityDoc 在运行开始、子会话集合改变和结算时各通知一次，复用成员和普通进度不触发刷新', async () => {
+  const backend = fixture.backend
+  const children = [11, 11, 12]
+  backend.spawnAgent = async request => {
+    const id = children.shift()!
+    backend.conversations.set(id, makeConv(id, 1))
+    request!.onResolved?.({ conversationId: id })
+    return 'ok'
+  }
+  await fixture.withHost(async host => {
+    const activity = host.consumeCapability<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID)[0]!.impl
+    const snapshots: Array<number[] | undefined> = []
+    const unsubscribe = backend.onEvent('plugin.doc.updated', payload => {
+      const { doc } = payload as { doc: { pluginId: string; name: string } }
+      if (doc.pluginId === 'builtin:workflow' && doc.name === activity.activityDoc) {
+        snapshots.push(activity.active(new Set([1]))[0]?.execution.childConversationIds)
+      }
+    })
+    try {
+      const before = badgeDocEvents().length
+      const { run } = await runWf(host, 'membership', 'await agent("first"); await agent("again"); return await agent("last")', { conversationId: 1, wait: true })
+      assert.equal(run.status, 'completed')
+      assert.deepEqual(snapshots, [[], [11], [11, 12], undefined])
+      assert.equal(badgeDocEvents().length - before, 2)
+    } finally {
+      unsubscribe()
+    }
+  })
+})
+
+test('工作流独立启停时活动信号跟随子代理，独立运行不影响会话活动', async () => {
+  const host = await fixture.open()
+  const providers = () => host.consumeCapability<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID)
+  await host.disable('builtin:workflow')
+  assert.deepEqual(providers(), [])
+  await host.enable('builtin:workflow')
+  const { activityDoc } = providers()[0]!.impl
+  assert.ok(activityDoc)
+  const readActivity = () => host.getPublicDoc('builtin:workflow', activityDoc).value
+  assert.deepEqual(readActivity(), { rev: 0 })
+  const { run } = await runWf(host, 'standalone', 'return 1', { wait: true })
+  assert.equal(run.conversationId, undefined)
+  assert.deepEqual(readActivity(), { rev: 0 })
+  fixture.backend.spawnAgent = async request => {
+    fixture.backend.conversations.set(21, makeConv(21, 1))
+    request!.onResolved?.({ conversationId: 21 })
+    return 'ok'
+  }
+  await host.invokeAction('builtin:workflow', 'subagent', { conversationId: 1, prompt: 'inspect' })
+  await waitFor(() => readShard(host, 1).runs[0]?.status === 'completed')
+  assert.deepEqual(readActivity(), { rev: 3 })
+  assert.equal(fixture.docs.writes.includes(`builtin:workflow:${activityDoc}`), false)
+})
 
 test('任务分片只失效受影响的祖先，精确关联区分同名调用、重绑和删除', async () => {
   const backend = fixture.backend
