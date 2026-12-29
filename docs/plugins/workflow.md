@@ -139,7 +139,7 @@ Cron 与 Webhook 可以绑定已保存的快捷预设，按原生流程校验参
     - 汇报从 `meta.report` 读取结算快照。单子代理显示结算时记录的模型、有效思考强度和执行耗时。工作流显示节点总数和从创建到结算的耗时。缺失的事实留空，续跑和后续切模都不会改写已送达的汇报。模型收到的消息正文保持原样。
   - `subagent` 和 `SubagentWorkflow` 各占一条普通执行记录。异步派工获接纳后即显示成功，耗时只计算本次调用。后台执行的状态和耗时可在活动托盘、工作台和按需打开的详情中查看。详情保留子会话、工作台和工作树检视入口。`workflow_switch_model` 同样使用可折叠的普通工具行，展示模型、目标会话和生效方式。详情提供子会话和运行记录入口。
   - `slot` `active-tray`（`COMPOSER_DOCK_SLOT`）：仅在有在途或受阻任务时挂载，空闲返回 `null`；
-  - 工作台的子代理与工作流节点和 Swarm 成员共用 `ExecutionTaskCard`。会话预览与展开详情各有独立入口。已结算节点保留记录的模型。复用会话时，晚于节点或运行结束时间的新回合和新审批不计入历史节点，仍在执行的后代继续提供自己的状态和审批入口。
+  - 工作台的子代理与工作流节点和 Swarm 成员共用 `ExecutionTaskCard`。会话预览与展开详情各有独立入口。同一运行内多个步骤复用会话时，执行树优先将会话和后代挂在在途步骤下。已结算步骤保留记录的模型与结果，后续回合的审批和失败不改变历史结果。即使父步骤已结束，仍在执行的后代也会继续提供自己的状态和审批入口。
   - 详情里的 `worktree-actions` 和 `external-execution-inspect` 插槽提供 `onNavigate`。插槽按钮在自己的点击处理函数中先调用 `onNavigate?.()` 关闭详情，再打开目标。
   - `workbenchPanel` `tasks`：订阅按会话分片的 `runs`（单卡折叠仅渲染 `resultPreview`，展开结果才调 `inspect` 按需拉取并缓存完整 `result`），并通过 `WorktreeAction` 的 `worktree-actions` 插槽对接 [`builtin:changes`](changes.md)；面板头用 `<PaneToolbar>` 只承载真实数字与动作，面板名由右侧舞台标签承载；
   - `sidebarItem` + `screen` `library` + `command` + `helmx.search`：一级侧边栏「工作流库」独立快捷入口（`quickEntry: true`，`order: 21`，位于终端下方、不重复进入视图列表）附 `standaloneRunningCount` 与 `tone` 语义色状态指示灯（运行中 `accent` / 等待审批 `warn`）；全屏视图支持顶置「快捷预设」卡片面板（一键运行与 `confirmBeforeRun` 二次确认）、无必填参定义行尾一键运行、工作流定义/运行记录双视图、`meta.inputSchema` 表单、独立运行启动、单一互斥三弹窗（定义 / 预设 / `WorkflowRunDrawer` 实时观察、参数展示、全新重跑、断点重放与存为预设）；配套 `screenIds: ['library']` 上下文命令（`view-definitions`、`view-runs`）以及支持空态 `suggest`（快捷预设优先于定义）的 `helmx.search` 提供方。
@@ -218,6 +218,7 @@ helmx workflows run --preset weekly-report --wait
 ### 存储、投影与能力提供
 
 - **私有 KV 与详情文件**：`ctx.kv('runs')` 按 `runId` 存储紧凑 `RunHeader`（含可选 `presetId`/`presetName`；接管关系 `resumedByRunId` 由单键 `replayedFrom` 内存派生），`ctx.kv('presets')` 存储跨端同步的快捷预设 `WorkflowPreset`，完整详情原子写至 `<ctx.dataDir>/runs/<runId>.detail.json`（`128` 项 LRU 缓存，含已脱敏 `args` 与 `argsRedacted` 标记），JSONL 账本平铺位于 `<ctx.dataDir>/runs/<runId>.jsonl`；`ctx.kv('depth')` 按会话 ID 持久化子代理深度事实；工作流定义文件保存在 `<ctx.dataDir>/workflows/<name>.js`。
+- `ConversationActivityCapability.activityDoc` 指向公开的瞬态文档 `run-activity`。绑定会话的运行进入或离开在途集合、首次关联某个子会话时，`rev` 递增。订阅方收到变化后用 `active()` 读取运行与子会话。重复关联、进度更新和独立运行不触发这个信号。工作流可独立于协作插件启停。
 - **公共瞬态投影（`durable: false`）**：`runs`（`ctx.sessionDoc`，单会话分片保留全部 `running` + 最新终态最多 `100` 条，`MAX_PROJECTED_RUNS_PER_CONVERSATION = 100`，绝不含独立运行）、`run-badges`（`ctx.doc`，仅计会话绑定的一级 run）与 `runs-signal`（`ctx.doc`，含 `{ rev, runningCount, standaloneRunningCount, tone, updatedAt, activityItems }`：`tone` 驱动入口语义色；`activityItems` 通过 `library` 屏 `ScreenSpec.activity` 仅投影在途与未读终态独立运行至桌面命令面板与移动端切换器的「活动」列表，`quietNotify: false` 避免与 `standalone-notify` 重复弹系统通知）；启动时从 `ctx.kv('runs')` 重建（历史已终态运行不标未读），停用不落盘。
 - **进程内事件与能力提供**：发布 `workflow.updated` 与 `workflow.settled`（`broadcast: false`）；向宿主提供 `helmx.dispatch-tools`（`['subagent', 'SubagentWorkflow']`）、`helmx.planning-orchestration-tools`（含 `workflow_steer`）与 `helmx.search`。
 

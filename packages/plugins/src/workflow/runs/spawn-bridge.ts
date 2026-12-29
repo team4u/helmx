@@ -547,7 +547,7 @@ export function buildEngineHost(
         executionInfo = info
         if (info.conversationId !== undefined) {
           conversationByAgent.set(request.agentId, info.conversationId)
-          run.childConversations.add(info.conversationId)
+          core.recordChildConversation(run, info.conversationId)
           refreshResolvedModel()
           if (run.abort.signal.aborted && !core.isRunSuspending(run)) abortChildConversation(host, run, info.conversationId)
           else if (timeout?.signal.aborted) owner.timeoutAbort ??= abortChildConversation(host, run, info.conversationId)

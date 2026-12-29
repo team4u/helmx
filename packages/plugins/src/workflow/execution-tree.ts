@@ -73,6 +73,15 @@ function isStrongerOwner(candidate: WorkflowRunSummary, current: WorkflowRunSumm
   return candidate.id > current.id
 }
 
+/** A resume can reuse one conversation across several steps of the same run. */
+function preferStep(candidate: WorkflowNodeState, current: WorkflowNodeState): boolean {
+  if (candidate.status !== current.status) {
+    if (candidate.status === 'running' || current.status === 'running') return candidate.status === 'running'
+    if (candidate.status === 'pending' || current.status === 'pending') return candidate.status === 'pending'
+  }
+  return (candidate.startedAt ?? candidate.settledAt ?? 0) >= (current.startedAt ?? current.settledAt ?? 0)
+}
+
 const runNodeLeaf = <T extends ExecutionConversation>(run: WorkflowRunSummary, node: WorkflowNodeState): ExecutionNode<T> =>
   finalizeNode<T>({
     key: `node:${run.id}:${node.id}`,
@@ -94,7 +103,7 @@ export interface BuildExecutionTreeInput<T extends ExecutionConversation = Conve
 interface TreeIndex<T extends ExecutionConversation> {
   convById: Map<number, T>
   runsByParent: Map<number, WorkflowRunSummary[]>
-  dslConvOwner: Map<number, WorkflowRunSummary>
+  dslConvOwner: Map<number, { run: WorkflowRunSummary; node: WorkflowNodeState }>
   dslClaimedByParent: Map<number, Set<number>>
   subagentClaimsByParent: Map<number, Map<number, WorkflowRunSummary[]>>
   subagentClaimedRunIds: Set<string>
@@ -144,7 +153,9 @@ function indexExecutionTree<T extends ExecutionConversation>({ conversations, ru
         if (node.conversationId === undefined) continue
         claimed.add(node.conversationId)
         const prev = idx.dslConvOwner.get(node.conversationId)
-        if (!prev || isStrongerOwner(run, prev)) idx.dslConvOwner.set(node.conversationId, run)
+        if (!prev || (prev.run === run ? preferStep(node, prev.node) : isStrongerOwner(run, prev.run))) {
+          idx.dslConvOwner.set(node.conversationId, { run, node })
+        }
       }
     }
   }
@@ -228,11 +239,11 @@ function childrenOf<T extends ExecutionConversation>(idx: TreeIndex<T>, conversa
       }
       continue
     }
-    const mounted = new Set<number>()
     const children = (run.nodes ?? []).map((node) => {
       const convId = node.conversationId
-      if (convId === undefined || ancestry.has(convId) || idx.dslConvOwner.get(convId) !== run || mounted.has(convId)) return runNodeLeaf<T>(run, node)
-      mounted.add(convId)
+      if (convId === undefined || ancestry.has(convId)) return runNodeLeaf<T>(run, node)
+      const owner = idx.dslConvOwner.get(convId)
+      if (owner?.run !== run || owner.node !== node) return runNodeLeaf<T>(run, node)
       const summary = executionTurn(idx.convById.get(convId), node, run)
       return conversationNode(idx, { convId, summary, run, runNode: node, label: node.label, status: node.status === 'aborted' ? 'aborted' : statusFromConversation(summary, undefined, NODE_TO_TOOL_STATUS[node.status]) }, ancestry)
     })

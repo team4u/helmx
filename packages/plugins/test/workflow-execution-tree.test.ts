@@ -35,6 +35,41 @@ test('同一会话的新回合不覆盖历史节点模型、运行状态或审�
   assert.deepEqual(m.collectPendingAskConversations(graph, byId, nested[0]?.children).map(c => c.id), [12])
 })
 
+test('同一工作流 resume 复用会话时，在途节点独占实时审批与后代，历史步骤仍按原顺序展示', () => {
+  const first = node({ id: 'first', conversationId: 11, startedAt: 1_000, settledAt: 2_000, model: 'original/model' })
+  const resumed = node({ id: 'resume', conversationId: 11, status: 'running', startedAt: 3_000 })
+  const current = summary(11, 'blocked', 1, { model: 'resumed/model', runStartedAt: 3_000, pendingAskCount: 1, pendingAskSince: 3_050 })
+  const descendant = summary(12, 'working', 11)
+  for (const nodes of [[first, resumed], [resumed, first]]) {
+    const graph = run({ nodes, updatedAt: 3_050 })
+    const input = { rootConversationId: 1, conversations: [current, descendant], runs: [graph, subRun('live', 11, 12, 'running')] }
+    const root = m.buildExecutionTree(input)[0]!
+    assert.deepEqual(root.children.map(c => c.runNode?.id), nodes.map(n => n.id))
+    assert.deepEqual(root.aggregated, { status: 'blocked', total: 3, done: 1, running: 1, blocked: 1, error: 0, aborted: 0 })
+    const historical = root.children.find(c => c.runNode === first)!, active = root.children.find(c => c.runNode === resumed)!
+    assert.deepEqual([historical.status, historical.summary, historical.children, historical.runNode?.model], ['done', undefined, [], 'original/model'])
+    assert.deepEqual([active.status, active.summary, active.children.map(c => c.conversationId)], ['blocked', current, [12]])
+    const tray = m.buildActiveTraySummary(input)
+    assert.deepEqual([tray.blockedCount, tray.items[0]?.activityConversationId, tray.earliestPendingAskSince], [1, 11, 3_050])
+  }
+  const settled = run({ status: 'completed', settledAt: 3_500, nodes: [first, { ...resumed, status: 'done', settledAt: 3_400 }] })
+  const [root] = m.buildExecutionTree({
+    rootConversationId: 1, conversations: [summary(11, 'done', 1), descendant], runs: [settled, subRun('live', 11, 12, 'running')],
+  })
+  assert.deepEqual(root?.children.map(c => [c.runNode?.id, c.children.map(child => child.conversationId)]), [['first', []], ['resume', [12]]])
+})
+
+test('复用会话的后续回合失败结算并清空 runStartedAt 后，历史成功步骤仍保留终态并聚合在途后代', () => {
+  const graph = run({ status: 'completed', settledAt: 2_100, nodes: [node({ id: 'first', conversationId: 11, settledAt: 2_000 })] })
+  const failed = summary(11, 'error', 1, { updatedAt: 4_000, lastError: 'later failure' })
+  const input = { rootConversationId: 1, conversations: [failed], runs: [graph] }
+  const root = m.buildExecutionTree(input)[0]!
+  assert.deepEqual([root.children[0]?.status, root.aggregated.status, root.aggregated.error], ['done', 'done', 0])
+  const live = summary(12, 'blocked', 11, { pendingAskCount: 1, pendingAskSince: 4_050 })
+  const nested = m.buildExecutionTree({ ...input, conversations: [failed, live], runs: [graph, subRun('live', 11, 12, 'running')] })[0]!
+  assert.deepEqual([nested.children[0]?.status, nested.aggregated.status, nested.aggregated.error], ['done', 'blocked', 0])
+})
+
 test('状态聚合、StatusLight 映射与各来源状态推导（诚实保留 aborted）', () => {
   for (const [input, exp] of [[[], 'pending'], [['done', 'done'], 'done'], [['pending', 'done'], 'pending'], [['done', 'aborted'], 'aborted'], [['aborted', 'error'], 'error'], [['error', 'working'], 'working'], [['working', 'blocked'], 'blocked']] as const) {
     assert.equal(m.aggregateStatuses([...input]), exp)

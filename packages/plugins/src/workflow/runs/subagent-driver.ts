@@ -291,7 +291,7 @@ export class SubagentRunDriver {
         node.conversationId = info.conversationId
         const resolvedSpec = readConversationModelSpec(host, info.conversationId)
         applyNodeModelSpec(node, resolvedSpec.model !== undefined ? redact(resolvedSpec.model) : undefined, resolvedSpec.thinkingLevel)
-        run.childConversations.add(info.conversationId)
+        this.core.recordChildConversation(run, info.conversationId)
         if (run.abort.signal.aborted && !this.core.isRunSuspending(run)) abortChildConversation(host, run, info.conversationId)
       }
       if (info.executionId !== undefined) node.executionId = info.executionId
