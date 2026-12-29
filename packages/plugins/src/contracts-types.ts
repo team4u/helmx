@@ -163,7 +163,7 @@ export type ExecutionSource = {
 export interface WorkflowRunSummary {
   source?: ExecutionSource
   /** Last parent correction placed in the child. Its proven input revision only routes review. */
-  guidance?: { inputId: string; revision?: number }
+  guidance?: { inputId: string }
   workId?: string
   revision?: number
   id: string

@@ -375,10 +375,8 @@ export class RunCoordinatorCore {
 
   /** Queued corrections allow reattaching the child, but cannot authorize a report until placed. */
   async reconcileGuidance(header: RunHeader, live?: ActiveRun, submitted?: PendingGuidance) {
-    if (header.kind !== 'subagent' || !header.pendingGuidance?.length) return { revision: header.guidance?.revision, admitted: false }
+    if (header.kind !== 'subagent' || !header.pendingGuidance?.length) return false
     if (!this.getConversationSubmission) throw new HelmxError('platform_unavailable', '无法核对纠偏投递回执', 503)
-    let latest = header.guidanceSubmissionId ?? 0
-    let revision = header.guidance?.revision
     let admitted = false
     for (const item of submitted ? [submitted] : header.pendingGuidance) {
       const { childId, requestId, inputId } = item
@@ -391,14 +389,10 @@ export class RunCoordinatorCore {
       }
       if (receipt && !receipt.unplaced) {
         admitted = true
-        if (receipt.id > latest) {
-          latest = receipt.id
-          revision = item.revision
-        }
         if (receipt.status === 'queued' && header.status === 'running') continue
         // Concurrent acknowledgements and replayed calls must respect child admission order.
         if (receipt.status !== 'queued' && receipt.id > (header.guidanceSubmissionId ?? 0)) {
-          header.guidance = compactObj({ inputId, revision: item.revision })
+          header.guidance = { inputId }
           header.guidanceSubmissionId = receipt.id
         }
       }
@@ -408,7 +402,7 @@ export class RunCoordinatorCore {
     if (live) this.saveLiveHeader(live)
     else this.repo.saveHeader(header)
     await this.repo.flush()
-    return { revision, admitted }
+    return admitted
   }
 
   isAutoRecoverOnRestart(): boolean {
@@ -1295,10 +1289,8 @@ export class WorkflowService {
     // The host request key includes the run, child, caller and input. One attempt owns receipt reconciliation.
     const inflight = this.guidanceDeliveries.get(requestId)
     if (inflight) return inflight
-    const binding = header.workId ? this.core.resolveWork(caller, header.workId, inputs, 'guidance') : undefined
-    const revision = binding?.inputRevision ?? binding?.reviewRevision
     const pending = header.pendingGuidance?.find(p => p.childId === childId && p.requestId === requestId)
-    const item = pending ?? compactObj({ childId, requestId, inputId, revision })
+    const item = pending ?? { childId, requestId, inputId }
     // Persist before crossing into the child. Never replay an uncertain submission on restart.
     const delivery = run.pendingExecs.track((async () => {
       if (!pending) header.pendingGuidance = [...(header.pendingGuidance ?? []), item]
@@ -1310,7 +1302,7 @@ export class WorkflowService {
         if (header.status !== 'running' || run.abort.signal.aborted) throw new HelmxError('steer_run_not_running', `运行 ${runId} 不在执行中`, 409)
         await submit()
       } catch (error) { failure = error }
-      const { admitted } = await this.core.reconcileGuidance(header, run, item)
+      const admitted = await this.core.reconcileGuidance(header, run, item)
       if (!admitted) throw failure ?? new HelmxError('steer_not_admitted', '子会话没有有效的纠偏投递回执', 409)
     })())
     return trackLatest(this.guidanceDeliveries, requestId, delivery)

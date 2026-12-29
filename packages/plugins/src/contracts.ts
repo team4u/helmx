@@ -640,16 +640,12 @@ export const WORK_ID_INPUT = s.optional(s.string({
 export interface WorkBinding {
   workId: string
   revision: number
-  /** Revision evidenced by the last matching input. Assignment alone proves no revision. */
-  inputRevision?: number
-  /** Only a confirmed correction to an existing run may use this notification route. */
-  reviewRevision?: number
   references?: readonly ContextReference[]
 }
 
 export interface WorkBindingCapability {
   settlement(conversationId: number, workId: string, revision: number): 'internal' | 'direct' | 'retain'
-  resolve(conversationId: number, requestedWorkId?: string, inputIds?: readonly string[], purpose?: 'guidance'): WorkBinding | undefined
+  resolve(conversationId: number, requestedWorkId?: string, inputIds?: readonly string[]): WorkBinding | undefined
 }
 
 /** An unbound report goes directly to its parent. Only a live assignment can authorize a bound wake. */
@@ -714,10 +710,10 @@ export function turnInputIds(context: { conversationId?: number; turnInputs?: re
 }
 
 /** Only the provider can stamp a work revision. References stay in the launch path. */
-export function resolveWorkBinding(ctx: Pick<HelmxPluginContext, 'consume'>, conversationId: number, requestedWorkId?: string, inputIds?: readonly string[], purpose?: 'guidance'): WorkBinding | undefined {
+export function resolveWorkBinding(ctx: Pick<HelmxPluginContext, 'consume'>, conversationId: number, requestedWorkId?: string, inputIds?: readonly string[]): WorkBinding | undefined {
   const providers = ctx.consume<WorkBindingCapability>(WORK_BINDING_CAPABILITY_ID)
   if (providers.length > 1) throw new HelmxError('work_binding_ambiguous', '无法确定唯一的工作归属服务', 409)
-  const binding = providers[0]?.impl.resolve(conversationId, requestedWorkId, inputIds, purpose)
+  const binding = providers[0]?.impl.resolve(conversationId, requestedWorkId, inputIds)
   if (binding === undefined) {
     if (requestedWorkId !== undefined) throw new HelmxError('work_binding_unavailable', `会话 #${conversationId} 无法关联指定工作`, 409)
     return undefined
@@ -726,15 +722,7 @@ export function resolveWorkBinding(ctx: Pick<HelmxPluginContext, 'consume'>, con
       (requestedWorkId !== undefined && requestedWorkId !== binding.workId) || !Number.isSafeInteger(binding.revision) || binding.revision < 1) {
     throw new HelmxError('work_binding_invalid', `会话 #${conversationId} 的工作归属无效`, 409)
   }
-  const { inputRevision } = binding
-  if (inputRevision !== undefined && (!inputIds?.length || !Number.isSafeInteger(inputRevision) || inputRevision < 1 || inputRevision > binding.revision)) {
-    throw new HelmxError('work_binding_invalid', `会话 #${conversationId} 的输入版本无效`, 409)
-  }
-  if (!purpose && inputRevision !== undefined && inputRevision !== binding.revision) {
-    throw new HelmxError('work_revision_conflict', '当前输入对应旧要求，请核对最新要求后重新执行', 409)
-  }
-  const reviewRevision = purpose && !inputRevision && inputIds?.length && binding.reviewRevision === binding.revision ? binding.revision : undefined
-  return { workId: binding.workId, revision: binding.revision, references: binding.references, ...(inputRevision && { inputRevision }), ...(reviewRevision && { reviewRevision }) }
+  return { workId: binding.workId, revision: binding.revision, references: binding.references }
 }
 
 export function workIdentity(binding?: { workId?: string; revision?: number }) {

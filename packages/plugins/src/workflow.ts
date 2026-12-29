@@ -28,7 +28,7 @@ import {
   WORKFLOW_RUNS_SIGNAL_DOC,
   WORKFLOW_RUN_BADGES_DOC,
   WORKFLOW_SKILL_ID,
-  assertIndependentBrief, sameSource, resolveWorkBinding, workIdentity, workReportOptions,
+  assertIndependentBrief, sameSource, resolveWorkBinding, workIdentity,
   type ConversationDepthCapability,
   type ConversationSpawnGuardCapability,
   type PlanningOrchestrationToolsCapability,
@@ -261,19 +261,7 @@ export function createWorkflowPlugin(): PluginDefinition {
       const backgroundReporter = createBackgroundReporter({
         getConversation: (id) => ctx.host.getConversation(id),
         emitEvent: (type, payload) => ctx.host.emitEvent(type, payload),
-        async deliverAgentReport(conversationId, text, opts) {
-          // A parent that corrected a running child needs the outcome for review. Keep the launch revision in the report.
-          const { workId, revision, guidance } = opts.meta
-          const binding = { workId, revision: guidance?.revision ?? revision }
-          const route = workReportOptions(ctx, conversationId, binding)
-          if (!route) return
-          await ctx.host.deliverAgentReport(conversationId, text, { ...opts, ...route, ...(workId && {
-            assertBeforeCommit() {
-              const current = workReportOptions(ctx, conversationId, binding)
-              if (!current || current.quiet !== route.quiet) throw new HelmxError('work_revision_conflict', '执行通知归属已改变', 409)
-            },
-          }) })
-        },
+        deliverAgentReport: (id, text, opts) => ctx.host.deliverAgentReport(id, text, opts),
         isConversationCancelling: (id) => workflows.isConversationCancelling(id),
         listActiveRuns: () => workflows.listActiveRuns(),
       })
@@ -301,7 +289,7 @@ export function createWorkflowPlugin(): PluginDefinition {
         concurrency: initialConcurrency,
         autoRecoverOnRestart: isEffectiveAutoRecover,
         deferReconcile: true,
-        resolveWork: (id, requested, inputs, purpose) => resolveWorkBinding(ctx, id, requested, inputs, purpose),
+        resolveWork: (id, requested, inputs) => resolveWorkBinding(ctx, id, requested, inputs),
         getConversationSubmission: (id, requestId) => ctx.host.getConversationSubmission(id, requestId),
         assertIndependentBrief: (id, source, prompt, binding) => assertIndependentBrief(ctx, id, source, prompt, binding),
         async confirmLaunch(launch) {

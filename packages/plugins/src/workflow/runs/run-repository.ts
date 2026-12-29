@@ -345,8 +345,7 @@ function validateHeader(key: string, value: unknown): RunHeader {
   }
   if (r['dispatchKey'] !== undefined && (r['kind'] !== 'workflow' || typeof r['dispatchKey'] !== 'string' || !/^[a-f0-9]{64}$/.test(r['dispatchKey']))) fail('dispatch key invalid')
   if (r['source'] !== undefined) validateOrThrow(EXECUTION_SOURCE_SCHEMA, r['source'], `workflow run ${key} source invalid`, 'workflow_record_corrupt', 500, { runId: key })
-  const validGuidance = (g: unknown) => r['kind'] === 'subagent' && isPlainObject(g) && isNonEmptyStr(g['inputId']) &&
-    (g['revision'] === undefined || (isPosInt(g['revision']) && !!r['workId']))
+  const validGuidance = (g: unknown) => r['kind'] === 'subagent' && isPlainObject(g) && isNonEmptyStr(g['inputId'])
   if (r['guidance'] !== undefined || r['guidanceSubmissionId'] !== undefined) {
     if (!validGuidance(r['guidance']) || !isPosInt(r['guidanceSubmissionId'])) fail('guidance invalid')
   }
