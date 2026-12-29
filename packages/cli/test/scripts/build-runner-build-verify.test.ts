@@ -43,8 +43,8 @@ test('scripts/build.mjs: parseBuildArgs & planBuildStages cover full, --skip-pay
   assert.deepEqual([tcPlan.webCommand, tcPlan.postTscCommands.length, tcPlan.payloadCommand], [null, 2, null])
 
   const unitPlan = plan('unit-deps')
-  assert.deepEqual(unitPlan.cleanPackages, ['protocol', 'env-io', 'envfabric', 'platform', 'plugin-build', 'kernel', 'hub-http'])
-  assert.deepEqual(unitPlan.tscCommand.args, ['/tsc.js', '-b', 'packages/platform', 'packages/plugin-build', 'packages/hub-http'])
+  assert.deepEqual(unitPlan.cleanPackages, ['protocol', 'env-io', 'envfabric', 'platform', 'plugin-build', 'kernel', 'hub-http', 'cli'])
+  assert.deepEqual(unitPlan.tscCommand.args, ['/tsc.js', '-b', 'packages/platform', 'packages/plugin-build', 'packages/hub-http', 'packages/cli'])
   assert.deepEqual([unitPlan.webCommand, unitPlan.postTscCommands.map((c) => c.label), unitPlan.payloadCommand], [null, ['copy-core-skill-assets', 'generate-sdk-types'], null])
 
   const cliErr = runScriptSync('build.mjs', ['--unknown-flag'])
