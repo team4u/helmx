@@ -19,6 +19,7 @@ export interface ContextUsageHost {
   generationOf(conversationId: number): symbol | undefined
   liveOf(conversationId: number): LiveStateShape | undefined
   summaryOf(conversationId: number): ConversationSummary
+  onRefreshIdle(conversationId: number): void
   isClosing?(): boolean
   emitDiagnostic?: KernelDiagnosticEmitter
 }
@@ -32,6 +33,7 @@ export class ContextUsageRefresh {
   private readonly pending = new Set<number>()
   private readonly dirty = new Set<number>()
   private readonly notifyInitial = new Set<number>()
+  private closed = false
   private activeSlots = 0
   private readonly slotWaiters: Array<() => void> = []
 
@@ -57,6 +59,8 @@ export class ContextUsageRefresh {
 
   peek(conversationId: number): ConversationContextUsage | undefined { return this.cache.get(conversationId) }
   cachedConversationIds(): number[] { return [...this.cache.keys()] }
+  isRefreshing(conversationId: number): boolean { return this.pending.has(conversationId) || this.waiters.has(conversationId) }
+  forgetWatermark(conversationId: number): void { this.entryWatermark.delete(conversationId) }
 
   schedule(conversationId: number, options?: { publishWhenReady?: boolean }): void {
     if (this.host.isClosing?.() || !this.host.store.getConv(conversationId)) return
@@ -74,6 +78,7 @@ export class ContextUsageRefresh {
         this.pending.delete(conversationId)
         if (this.dirty.delete(conversationId)) this.schedule(conversationId)
         this.wakeWaiters(conversationId)
+        this.host.onRefreshIdle(conversationId)
       })
   }
 
@@ -121,6 +126,16 @@ export class ContextUsageRefresh {
     this.wakeWaiters(conversationId)
   }
 
+  close(): void {
+    this.closed = true
+    this.cache.clear()
+    this.keys.clear()
+    this.dirty.clear()
+    this.notifyInitial.clear()
+    this.entryWatermark.clear()
+    for (const id of this.waiters.keys()) this.wakeWaiters(id)
+  }
+
   private async refreshOnce(conversationId: number): Promise<void> {
     if (this.host.isClosing?.()) return
     const meta = this.host.store.getConv(conversationId)
@@ -129,7 +144,7 @@ export class ContextUsageRefresh {
     const conversation = await getSdkConversation(this.host.harness, conversationId, BACKGROUND_CONTEXT)
     if (!conversation) return
     const view = await conversation.context(BACKGROUND_CONTEXT)
-    if (this.host.generationOf(conversationId) !== generation || !this.host.store.getConv(conversationId)) return
+    if (this.closed || this.host.generationOf(conversationId) !== generation || !this.host.store.getConv(conversationId)) return
     this.apply(conversationId, meta, view)
   }
 

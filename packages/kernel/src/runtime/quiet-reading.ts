@@ -16,6 +16,7 @@ export class QuietReading {
   private tools = false
 
   get active() { return this.input !== undefined }
+  get hasPendingVisibility() { return this.active || this.tools }
 
   reset() {
     this.input = undefined

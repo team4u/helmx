@@ -61,7 +61,7 @@ export interface SubmitInputOptions {
   readonly onAbort?: 'withdraw' | 'keep'
 }
 
-export type DurableInputTracker = Pick<ConversationCtx['tracker'], 'observe' | 'registerInput' | 'bindSubmission' | 'dropInput'>
+export type DurableInputTracker = Pick<ConversationCtx['tracker'], 'withObservation' | 'registerInput' | 'bindSubmission' | 'dropInput'>
 
 type PreparedInput = ConversationInput & { whenBusy: WhenBusy }
 
@@ -143,13 +143,17 @@ function assertQueueCapacity(conversationId: number, items: ReadonlyArray<{ mode
   }
 }
 
-export async function submitDurableInput(options: DurableInputSubmitOptions): Promise<DurableInputSubmitResult> {
+export function submitDurableInput(options: DurableInputSubmitOptions): Promise<DurableInputSubmitResult> {
+  const { tracker, conversationId } = options
+  return tracker ? tracker.withObservation(conversationId, () => admitDurableInput(options)) : admitDurableInput(options)
+}
+
+async function admitDurableInput(options: DurableInputSubmitOptions): Promise<DurableInputSubmitResult> {
   const { harness, conversation, conversationId, input, content, whenIdle, onAbort, tracker, assertMutationGuard, requireEmptyInbox, oneTurnModel } = options
   const { id: requestId } = input
   const convId = asConversationId(conversationId)
   let registered = false
   let admission: { submissionId: SubmissionId; fresh: boolean; isolated?: boolean }
-  await tracker?.observe(conversationId)
   try {
     admission = await conversation.commit(async (tx) => {
       const existing = await tx.submissionByRequest(convId, requestId)
@@ -272,88 +276,89 @@ async function rewriteConversationFrom(
 ): Promise<ConversationSubmissionAccepted> {
   const { queued } = prepareAdmission(id, newInput.finalInput, newInput.content)
   assertBeforeRewrite()
-  await ctx.tracker.observe(id)
-  assertBeforeRewrite()
-  const hadLiveRun = ctx.tracker.hasLiveWork(id)
-  if (hadLiveRun || ctx.tracker.isCompacting(id)) {
-    if (insideGate) throw new HelmxError('conversation_busy', `conversation ${id} must be idle before rewriting history`, 409, { conversationId: id })
-    await abortConversation(ctx, id)
-    await conversation.waitForIdle(BACKGROUND_CONTEXT)
-    if (hadLiveRun) await ctx.tracker.waitTurnSettled(id)
-  }
-  assertBeforeRewrite()
-  if (insideGate) assertNoPendingAsks(ctx, id, 'rewrite')
-  else await ctx.asks.cancelByConversation(id, 'superseded')
-  const createdAt = Date.now()
-  const commit = async (): Promise<ConversationSubmissionAccepted> => {
-    ctx.assertNotDeleting(id)
+  return ctx.tracker.withObservation(id, async () => {
     assertBeforeRewrite()
-    const { submissionId, ftsKeys } = await conversation.commit(async (tx: Tx) => {
-      const convId = asConversationId(id)
-      const live = await tx.doc(LiveDoc, convId)
-      const busyDetail = { conversationId: id, replaceFromEntryId }
-      if (live.run !== undefined) throw new HelmxError('conversation_busy', `conversation ${id} has an active turn; refusing in-place overwrite & resend (no queuing)`, 409, busyDetail)
-      if ((live.compactions?.length ?? 0) > 0) throw new HelmxError('conversation_busy', `conversation ${id} has a compaction in progress; refusing in-place overwrite & resend`, 409, busyDetail)
-      const inbox = await tx.doc(InboxDoc, convId)
-      if (inbox.items.length > 0) throw new HelmxError('conversation_busy', `conversation ${id} has ${inbox.items.length} queued submission(s); refusing in-place overwrite & resend (no queuing)`, 409, busyDetail)
-      const headMarker = await tx.latestHeadMarker(convId)
-      const latestIdRaw = await tx.latestEntryId(convId)
-      if (latestIdRaw === undefined || replaceFromEntryId > Number(latestIdRaw)) {
-        throw new HelmxError('not_found', `entry ${replaceFromEntryId} does not exist in conversation ${id}`, 404, { conversationId: id, entryId: replaceFromEntryId })
-      }
-      const tailId = Number(latestIdRaw)
-      const headLowerBound = headMarker !== undefined ? Number(headMarker.head) : 0
-      if (replaceFromEntryId < headLowerBound) {
-        throw new HelmxError('entry_before_context_head', `entry ${replaceFromEntryId} precedes the latest reset or compaction and cannot be overwritten in place; use fork instead`, 409, { conversationId: id, entryId: replaceFromEntryId })
-      }
-      const tailEntries: EntryRecord[] = []
-      const scan = (from: number) => historyPages(cursor => tx.scanEntries({
-        conversationId: convId, minEntryId: asEntryId(from), order: 'ascending',
-      }, 200, cursor))
-      for await (const entries of scan(replaceFromEntryId)) tailEntries.push(...entries)
-      assertEditableHumanInput(tailEntries.find(e => e.id === replaceFromEntryId), id, replaceFromEntryId)
-      assertNotAlreadyRewound(tailEntries, replaceFromEntryId, id)
-      let baselineSystemId: number | undefined
-      for await (const entries of scan(headLowerBound + 1)) {
-        baselineSystemId = entries.find(e => e.kind === 'pi.system')?.id
-        if (baselineSystemId !== undefined) break
-      }
-      const omittedEntryIds: number[] = []
-      const omittedInputIds: string[] = []
-      const ftsKeys: number[] = []
-      for (const e of tailEntries) {
-        const numId = Number(e.id)
-        if (Number.isSafeInteger(numId) && numId > 0) ftsKeys.push(numId)
-        if (e.kind === 'helmx.input') {
-          const inputId = (e.data as { id?: unknown } | undefined)?.id
-          if (typeof inputId === 'string' && inputId !== '') omittedInputIds.push(inputId)
-        }
-        if (e.kind !== 'helmx.rewind' && numId !== baselineSystemId) omittedEntryIds.push(numId)
-      }
-      assertBeforeRewrite()
-      const submissionId: SubmissionId = await conversation.admit(tx, {
-        type: 'input', content: queued.content, whenBusy: 'reject', requestId: newInput.finalInput.id, entry: queued.entry,
-      })
-      const edits = omittedEntryIds.map((t) => ({ target: asEntryId(t), action: 'omit' as const }))
-      await tx.appendEntry(convId, {
-        kind: 'helmx.rewind',
-        data: copyJson({ fromEntryId: replaceFromEntryId, throughEntryId: tailId, omittedEntryIds, omittedInputIds, createdAt }, { omitUndefinedProperties: true }),
-        ...(edits.length > 0 ? { edits } : {}),
-      })
-      return { submissionId, ftsKeys }
-    }, BACKGROUND_CONTEXT)
-
-    ctx.tracker.registerInput(id, newInput.finalInput)
-    try { ctx.tracker.bindSubmission(id, newInput.finalInput.id, submissionId) } catch (error) {
-      ctx.tracker.dropInput(id, newInput.finalInput.id)
-      throw error
+    const hadLiveRun = ctx.tracker.hasLiveWork(id)
+    if (hadLiveRun || ctx.tracker.isCompacting(id)) {
+      if (insideGate) throw new HelmxError('conversation_busy', `conversation ${id} must be idle before rewriting history`, 409, { conversationId: id })
+      await abortConversation(ctx, id)
+      await conversation.waitForIdle(BACKGROUND_CONTEXT)
+      if (hadLiveRun) await ctx.tracker.waitTurnSettled(id)
     }
-    ctx.store.removeFtsEntries(id, ftsKeys)
-    const meta = ctx.store.getConv(id)
-    if (meta) ctx.store.upsertConv({ ...meta, stateChangeSeq: meta.stateChangeSeq + 1, updatedAt: Date.now() })
-    return { status: 'accepted', submissionId }
-  }
-  return insideGate ? commit() : ctx.withMutationGate(id, commit)
+    assertBeforeRewrite()
+    if (insideGate) assertNoPendingAsks(ctx, id, 'rewrite')
+    else await ctx.asks.cancelByConversation(id, 'superseded')
+    const createdAt = Date.now()
+    const commit = async (): Promise<ConversationSubmissionAccepted> => {
+      ctx.assertNotDeleting(id)
+      assertBeforeRewrite()
+      const { submissionId, ftsKeys } = await conversation.commit(async (tx: Tx) => {
+        const convId = asConversationId(id)
+        const live = await tx.doc(LiveDoc, convId)
+        const busyDetail = { conversationId: id, replaceFromEntryId }
+        if (live.run !== undefined) throw new HelmxError('conversation_busy', `conversation ${id} has an active turn; refusing in-place overwrite & resend (no queuing)`, 409, busyDetail)
+        if ((live.compactions?.length ?? 0) > 0) throw new HelmxError('conversation_busy', `conversation ${id} has a compaction in progress; refusing in-place overwrite & resend`, 409, busyDetail)
+        const inbox = await tx.doc(InboxDoc, convId)
+        if (inbox.items.length > 0) throw new HelmxError('conversation_busy', `conversation ${id} has ${inbox.items.length} queued submission(s); refusing in-place overwrite & resend (no queuing)`, 409, busyDetail)
+        const headMarker = await tx.latestHeadMarker(convId)
+        const latestIdRaw = await tx.latestEntryId(convId)
+        if (latestIdRaw === undefined || replaceFromEntryId > Number(latestIdRaw)) {
+          throw new HelmxError('not_found', `entry ${replaceFromEntryId} does not exist in conversation ${id}`, 404, { conversationId: id, entryId: replaceFromEntryId })
+        }
+        const tailId = Number(latestIdRaw)
+        const headLowerBound = headMarker !== undefined ? Number(headMarker.head) : 0
+        if (replaceFromEntryId < headLowerBound) {
+          throw new HelmxError('entry_before_context_head', `entry ${replaceFromEntryId} precedes the latest reset or compaction and cannot be overwritten in place; use fork instead`, 409, { conversationId: id, entryId: replaceFromEntryId })
+        }
+        const tailEntries: EntryRecord[] = []
+        const scan = (from: number) => historyPages(cursor => tx.scanEntries({
+          conversationId: convId, minEntryId: asEntryId(from), order: 'ascending',
+        }, 200, cursor))
+        for await (const entries of scan(replaceFromEntryId)) tailEntries.push(...entries)
+        assertEditableHumanInput(tailEntries.find(e => e.id === replaceFromEntryId), id, replaceFromEntryId)
+        assertNotAlreadyRewound(tailEntries, replaceFromEntryId, id)
+        let baselineSystemId: number | undefined
+        for await (const entries of scan(headLowerBound + 1)) {
+          baselineSystemId = entries.find(e => e.kind === 'pi.system')?.id
+          if (baselineSystemId !== undefined) break
+        }
+        const omittedEntryIds: number[] = []
+        const omittedInputIds: string[] = []
+        const ftsKeys: number[] = []
+        for (const e of tailEntries) {
+          const numId = Number(e.id)
+          if (Number.isSafeInteger(numId) && numId > 0) ftsKeys.push(numId)
+          if (e.kind === 'helmx.input') {
+            const inputId = (e.data as { id?: unknown } | undefined)?.id
+            if (typeof inputId === 'string' && inputId !== '') omittedInputIds.push(inputId)
+          }
+          if (e.kind !== 'helmx.rewind' && numId !== baselineSystemId) omittedEntryIds.push(numId)
+        }
+        assertBeforeRewrite()
+        const submissionId: SubmissionId = await conversation.admit(tx, {
+          type: 'input', content: queued.content, whenBusy: 'reject', requestId: newInput.finalInput.id, entry: queued.entry,
+        })
+        const edits = omittedEntryIds.map((t) => ({ target: asEntryId(t), action: 'omit' as const }))
+        await tx.appendEntry(convId, {
+          kind: 'helmx.rewind',
+          data: copyJson({ fromEntryId: replaceFromEntryId, throughEntryId: tailId, omittedEntryIds, omittedInputIds, createdAt }, { omitUndefinedProperties: true }),
+          ...(edits.length > 0 ? { edits } : {}),
+        })
+        return { submissionId, ftsKeys }
+      }, BACKGROUND_CONTEXT)
+
+      ctx.tracker.registerInput(id, newInput.finalInput)
+      try { ctx.tracker.bindSubmission(id, newInput.finalInput.id, submissionId) } catch (error) {
+        ctx.tracker.dropInput(id, newInput.finalInput.id)
+        throw error
+      }
+      ctx.store.removeFtsEntries(id, ftsKeys)
+      const meta = ctx.store.getConv(id)
+      if (meta) ctx.store.upsertConv({ ...meta, stateChangeSeq: meta.stateChangeSeq + 1, updatedAt: Date.now() })
+      return { status: 'accepted', submissionId }
+    }
+    return insideGate ? commit() : ctx.withMutationGate(id, commit)
+  })
 }
 
 // ------------------------------------------------------------------
@@ -804,56 +809,57 @@ export async function continueConversation(
   return ctx.withMutationGate(id, async () => {
     ctx.assertNotDeleting(id)
     requireConv(ctx.store, id)
-    await ctx.tracker.observe(id)
-    const convId = asConversationId(id)
-    let overrideFailureFirst: number | undefined
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      ctx.assertWritable(); ctx.assertOpen(); ctx.assertNotDeleting(id)
-      const preContext = await conversation.context(BACKGROUND_CONTEXT)
-      const preLastNonSystem = preContext.messages.findLast((m) => m.role !== 'system')
-      const preContinuable = preLastNonSystem?.role === 'user' || preLastNonSystem?.role === 'toolResult'
-      let preLatestEntryId: EntryId | undefined = preContext.head?.id
-      for (const e of preContext.entries) if (preLatestEntryId === undefined || e.id > preLatestEntryId) preLatestEntryId = e.id
-      const preFailureFirst = overrideFailureFirst ?? ctx.tracker.lastRunFailureFirst(id)
-      const carriedInputs = preFailureFirst !== undefined ? await loadTurnInputsSince(conversation, preFailureFirst) : undefined
-      let outcome: { retry: true; failureFirst?: number } | { retry: false; submissionId: number }
-      try {
-        outcome = await conversation.commit(async (tx) => {
-          ctx.assertNotDeleting(id)
-          const live = await tx.doc(LiveDoc, convId)
-          const inbox = await tx.doc(InboxDoc, convId)
-          if (live.run !== undefined) throw new HelmxError('conversation_busy', `Conversation ${id} is currently running; cannot continue while busy`, 409, { conversationId: id })
-          if ((live.compactions?.length ?? 0) > 0) throw new HelmxError('conversation_busy', `Conversation ${id} is currently compacting context; cannot continue until compaction finishes`, 409, { conversationId: id })
-          assertContinueGuards()
-          const hasQueued = inbox.items.some((item) => item.mode === 'steer' || item.mode === 'followUp')
-          const latestEntryId = await tx.latestEntryId(convId)
-          const actualFailureFirst = live.runFailure?.first !== undefined ? Number(live.runFailure.first) : undefined
-          const retryQuiet = actualFailureFirst !== undefined && !!carriedInputs && isQuietTurn(carriedInputs)
-          if (!hasQueued || retryQuiet) {
-            if (latestEntryId !== preLatestEntryId) return { retry: true as const, ...(actualFailureFirst !== undefined ? { failureFirst: actualFailureFirst } : {}) }
-            if (!preContinuable) throw new HelmxError('nothing_to_continue', `Conversation ${id} has no pending user message or tool result to continue`, 409, { conversationId: id })
+    return ctx.tracker.withObservation(id, async () => {
+      const convId = asConversationId(id)
+      let overrideFailureFirst: number | undefined
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        ctx.assertWritable(); ctx.assertOpen(); ctx.assertNotDeleting(id)
+        const preContext = await conversation.context(BACKGROUND_CONTEXT)
+        const preLastNonSystem = preContext.messages.findLast((m) => m.role !== 'system')
+        const preContinuable = preLastNonSystem?.role === 'user' || preLastNonSystem?.role === 'toolResult'
+        let preLatestEntryId: EntryId | undefined = preContext.head?.id
+        for (const e of preContext.entries) if (preLatestEntryId === undefined || e.id > preLatestEntryId) preLatestEntryId = e.id
+        const preFailureFirst = overrideFailureFirst ?? ctx.tracker.lastRunFailureFirst(id)
+        const carriedInputs = preFailureFirst !== undefined ? await loadTurnInputsSince(conversation, preFailureFirst) : undefined
+        let outcome: { retry: true; failureFirst?: number } | { retry: false; submissionId: number }
+        try {
+          outcome = await conversation.commit(async (tx) => {
+            ctx.assertNotDeleting(id)
+            const live = await tx.doc(LiveDoc, convId)
+            const inbox = await tx.doc(InboxDoc, convId)
+            if (live.run !== undefined) throw new HelmxError('conversation_busy', `Conversation ${id} is currently running; cannot continue while busy`, 409, { conversationId: id })
+            if ((live.compactions?.length ?? 0) > 0) throw new HelmxError('conversation_busy', `Conversation ${id} is currently compacting context; cannot continue until compaction finishes`, 409, { conversationId: id })
+            assertContinueGuards()
+            const hasQueued = inbox.items.some((item) => item.mode === 'steer' || item.mode === 'followUp')
+            const latestEntryId = await tx.latestEntryId(convId)
+            const actualFailureFirst = live.runFailure?.first !== undefined ? Number(live.runFailure.first) : undefined
+            const retryQuiet = actualFailureFirst !== undefined && !!carriedInputs && isQuietTurn(carriedInputs)
+            if (!hasQueued || retryQuiet) {
+              if (latestEntryId !== preLatestEntryId) return { retry: true as const, ...(actualFailureFirst !== undefined ? { failureFirst: actualFailureFirst } : {}) }
+              if (!preContinuable) throw new HelmxError('nothing_to_continue', `Conversation ${id} has no pending user message or tool result to continue`, 409, { conversationId: id })
+            }
+            if (actualFailureFirst !== undefined && actualFailureFirst !== preFailureFirst) return { retry: true as const, failureFirst: actualFailureFirst }
+            if (carriedInputs?.length && actualFailureFirst !== undefined) ctx.tracker.stageContinueInputs(id, carriedInputs)
+            assertContinueGuards()
+            // SDK continue drains the inbox into the failed run. Keep the next audience
+            // queued across this boundary, atomically with the new generation.
+            const held = retryQuiet && hasQueued ? inbox.items.splice(0) : []
+            const submissionId = await conversation.admit(tx, { type: 'continue' })
+            if (held.length) inbox.items.push(...held)
+            return { retry: false as const, submissionId }
+          }, BACKGROUND_CONTEXT)
+        } catch (error) {
+          ctx.tracker.clearStagedContinueInputs(id)
+          if (error instanceof HelmxError) throw error
+          if ((error as { name?: string })?.name === 'ConversationBusy') {
+            throw new HelmxError('conversation_busy', `Conversation ${id} is currently busy; cannot continue`, 409, { conversationId: id })
           }
-          if (actualFailureFirst !== undefined && actualFailureFirst !== preFailureFirst) return { retry: true as const, failureFirst: actualFailureFirst }
-          if (carriedInputs?.length && actualFailureFirst !== undefined) ctx.tracker.stageContinueInputs(id, carriedInputs)
-          assertContinueGuards()
-          // SDK continue drains the inbox into the failed run. Keep the next audience
-          // queued across this boundary, atomically with the new generation.
-          const held = retryQuiet && hasQueued ? inbox.items.splice(0) : []
-          const submissionId = await conversation.admit(tx, { type: 'continue' })
-          if (held.length) inbox.items.push(...held)
-          return { retry: false as const, submissionId }
-        }, BACKGROUND_CONTEXT)
-      } catch (error) {
-        ctx.tracker.clearStagedContinueInputs(id)
-        if (error instanceof HelmxError) throw error
-        if ((error as { name?: string })?.name === 'ConversationBusy') {
-          throw new HelmxError('conversation_busy', `Conversation ${id} is currently busy; cannot continue`, 409, { conversationId: id })
+          throw error
         }
-        throw error
+        if (!outcome.retry) return { status: 'accepted', submissionId: outcome.submissionId }
+        overrideFailureFirst = outcome.failureFirst
       }
-      if (!outcome.retry) return { status: 'accepted', submissionId: outcome.submissionId }
-      overrideFailureFirst = outcome.failureFirst
-    }
-    throw new HelmxError('conversation_busy', `Conversation ${id} history changed concurrently while preparing continue`, 409, { conversationId: id })
+      throw new HelmxError('conversation_busy', `Conversation ${id} history changed concurrently while preparing continue`, 409, { conversationId: id })
+    })
   })
 }

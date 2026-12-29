@@ -15,9 +15,8 @@ export async function dispatchQuietInbox(ctx: ConversationCtx, id: number) {
   if (!ctx.quietPending.has(id) || ctx.isClosed() || !ctx.exists(id)) return
   const conversation = await requireSdkConversation(ctx.harness, id)
   if (!ctx.exists(id)) return
-  await ctx.tracker.observe(id)
   const cid = asConversationId(id)
-  await conversation.commit(async tx => {
+  await ctx.tracker.withObservation(id, () => conversation.commit(async tx => {
     const live = await tx.doc(LiveDoc, cid)
     if (live.run || live.runFailure || live.compactions?.length || !ctx.exists(id)) return
     const inbox = await tx.doc(InboxDoc, cid)
@@ -31,7 +30,7 @@ export async function dispatchQuietInbox(ctx: ConversationCtx, id: number) {
     }
     if (inbox.items.length) await conversation.admit(tx, { type: 'continue' })
     ctx.quietPending.delete(id)
-  }, BACKGROUND_CONTEXT)
+  }, BACKGROUND_CONTEXT))
 }
 
 /** Inspect the durable run in the admission transaction. The observer can still describe

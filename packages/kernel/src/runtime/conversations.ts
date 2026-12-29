@@ -34,6 +34,10 @@ import {
 } from './tracker-live.js'
 
 const SETTLED_RUNS_PER_CONVERSATION = 64
+const MAX_IDLE_OBSERVATIONS = 128
+
+type IdleProjection = Pick<ConversationMirror, 'readingTurnId' | 'standaloneReply' | 'lastSettlementQuiet'> &
+  { emptyLiveAt?: number }
 
 export interface TurnSettledListener {
   (payload: TurnSettledPayload, consumedInputs: ConversationInput[]): Promise<void> | void
@@ -92,6 +96,9 @@ export class ConversationTracker {
   private closed = false
 
   readonly mirrors = new Map<number, ConversationMirror>()
+  private readonly idleObservations = new Set<number>()
+  private readonly idleProjection = new Map<number, IdleProjection>()
+  private idleReclaimQueued = false
   private readonly notifiedCompactionFailures = new Map<number, number>()
 
   private readonly activityBusyListeners = new Set<() => void>()
@@ -121,6 +128,7 @@ export class ConversationTracker {
       generationOf: (id) => this.mirrors.get(id)?.observeGeneration,
       liveOf: (id) => this.mirrors.get(id)?.live,
       summaryOf: (id) => this.summaryOf(id),
+      onRefreshIdle: (id) => this.noteIdleObservation(id),
       isClosing: () => this.isClosing,
       emitDiagnostic: (input) => this.reportDiagnostic(input),
     })
@@ -130,8 +138,60 @@ export class ConversationTracker {
 
   private mirrorOf(id: number): ConversationMirror {
     let m = this.mirrors.get(id)
-    if (!m) { m = new ConversationMirror(); this.mirrors.set(id, m) }
+    if (!m) {
+      m = new ConversationMirror()
+      const projection = this.idleProjection.get(id)
+      if (projection) {
+        const { emptyLiveAt, ...reading } = projection
+        Object.assign(m, reading)
+        if (emptyLiveAt !== undefined) m.lastEmittedLive = { conversationId: id, text: '', tools: [], updatedAt: emptyLiveAt }
+        this.idleProjection.delete(id)
+      }
+      this.mirrors.set(id, m)
+    }
     return m
+  }
+
+  private canReclaimObservation(id: number, mirror: ConversationMirror): boolean {
+    return mirror.canReleaseObservation && (mirror.detach !== undefined || mirror.observeGeneration === undefined) &&
+      !this.usage.isRefreshing(id) && !this.o.activeGenerationOf?.(id)
+  }
+
+  private noteIdleObservation(id: number, mirror = this.mirrors.get(id)): void {
+    if (!mirror || this.mirrors.get(id) !== mirror || this.isClosing) return
+    this.idleObservations.delete(id)
+    if (!this.canReclaimObservation(id, mirror)) return
+    this.idleObservations.add(id)
+    if (this.idleObservations.size <= MAX_IDLE_OBSERVATIONS || this.idleReclaimQueued) return
+    this.idleReclaimQueued = true
+    // Recheck after synchronous SDK adoption and event dispatch have finished.
+    queueMicrotask(() => {
+      this.idleReclaimQueued = false
+      if (this.isClosing) return
+      for (const oldest of this.idleObservations) {
+        if (this.idleObservations.size <= MAX_IDLE_OBSERVATIONS) break
+        this.idleObservations.delete(oldest)
+        const candidate = this.mirrors.get(oldest)
+        if (!candidate || !this.canReclaimObservation(oldest, candidate)) continue
+        const { lastEmittedLive, lastSettlementQuiet, readingTurnId, standaloneReply } = candidate
+        // Preserve the event projection's reading anchor, quiet summary and empty-frame deduplication.
+        if (readingTurnId !== undefined || lastSettlementQuiet || lastEmittedLive !== undefined) {
+          this.idleProjection.set(oldest, { readingTurnId, standaloneReply, lastSettlementQuiet, emptyLiveAt: lastEmittedLive?.updatedAt })
+        }
+        this.mirrors.delete(oldest)
+        candidate.detach?.()
+        this.usage.forgetWatermark(oldest)
+      }
+    })
+  }
+
+  private retainObservationUntil(id: number, mirror: ConversationMirror, work: Promise<void>): void {
+    mirror.observationUsers += 1
+    const release = () => {
+      mirror.observationUsers -= 1
+      this.noteIdleObservation(id, mirror)
+    }
+    void work.then(release, release)
   }
 
   private reportDiagnostic(input: KernelDiagnosticInput): void { emitDiagnostic(this.diagnosticSink, this.redactError, input) }
@@ -171,7 +231,12 @@ export class ConversationTracker {
     if (current !== undefined) this.stopObserving(id)
   }
 
-  async observe(id: number, { finishRegistration = false } = {}): Promise<void> {
+  observe(id: number, options?: { finishRegistration?: boolean }): Promise<void> {
+    return this.withObservation(id, () => {}, options)
+  }
+
+  // Writes that can start work or append entries must hold the observation through commit and binding.
+  async withObservation<T>(id: number, work: () => T | Promise<T>, { finishRegistration = false } = {}): Promise<T> {
     if (this.closed || (!finishRegistration && this.isClosing)) {
       throw new HelmxError('runtime_closed', 'kernel is closing; rejecting observation', 503)
     }
@@ -179,18 +244,34 @@ export class ConversationTracker {
       throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
     }
     const mirror = this.mirrorOf(id)
-    if (mirror.attaching !== undefined) await mirror.attaching
-    else if (mirror.detach === undefined) {
-      const generation = Symbol('conversation observation')
-      mirror.observeGeneration = generation
-      const attaching = this.attach(id, mirror, generation)
-      mirror.attaching = attaching
-      try { await attaching }
-      finally { if (mirror.attaching === attaching) mirror.attaching = undefined }
+    this.idleObservations.delete(id)
+    mirror.observationUsers += 1
+    try {
+      await this.ensureObservation(id, mirror)
+      if (!finishRegistration && this.isClosing) {
+        throw new HelmxError('runtime_closed', 'kernel is closing; rejecting observation', 503)
+      }
+      if (this.mirrors.get(id) !== mirror || this.o.store.isDeleted(id)) {
+        throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
+      }
+      return await work()
+    } finally {
+      mirror.observationUsers -= 1
+      this.noteIdleObservation(id, mirror)
     }
-    if (!finishRegistration && this.isClosing) {
-      throw new HelmxError('runtime_closed', 'kernel is closing; rejecting observation', 503)
-    }
+  }
+
+  private async ensureObservation(id: number, mirror: ConversationMirror): Promise<void> {
+    if (mirror.attaching !== undefined) return mirror.attaching
+    if (mirror.detach !== undefined) return
+    const generation = Symbol('conversation observation')
+    mirror.observeGeneration = generation
+    // The new generation invalidates an on-demand read that started while cold.
+    if (this.usage.isRefreshing(id)) this.usage.schedule(id)
+    const attaching = this.attach(id, mirror, generation)
+    mirror.attaching = attaching
+    try { await attaching }
+    finally { if (mirror.attaching === attaching) mirror.attaching = undefined }
   }
 
   private async attach(id: number, mirror: ConversationMirror, generation: symbol): Promise<void> {
@@ -206,7 +287,10 @@ export class ConversationTracker {
           if (entry.kind === 'pi.reset') this.o.store.applyEncryptedSessionReset(id, Number(entry.id), entry.model)
         }
         if (pending !== undefined) pending.push({ view: call.value, appended, observedAt: Date.now() })
-        else this.adopt(id, call.value, appended)
+        else {
+          this.adopt(id, call.value, appended)
+          this.noteIdleObservation(id, mirror)
+        }
       },
       end: () => {
         ended = true
@@ -250,10 +334,15 @@ export class ConversationTracker {
 
   close(): void {
     this.closed = true
-    for (const id of [...this.mirrors.keys()]) this.stopObserving(id)
+    for (const id of this.mirrors.keys()) this.stopObserving(id)
+    this.idleProjection.clear()
+    this.notifiedCompactionFailures.clear()
+    this.usage.close()
   }
 
   stopObserving(id: number): void {
+    this.idleObservations.delete(id)
+    this.idleProjection.delete(id)
     const mirror = this.mirrors.get(id)
     mirror?.detach?.()
     clearLiveTimer(this.liveHost, id)
@@ -381,10 +470,13 @@ export class ConversationTracker {
 
     // Only the transition to an idle, empty compaction set without a new entry needs reconciliation.
     if (prev?.compactions?.length && !live?.compactions?.length && !live?.run) {
-      if (!newCompaction) void reconcileFinishedCompactions(this.liveHost, id, mirror.observeGeneration, prev.compactions)
-      if (!inboxItems.length && !live?.compactionFailure) void this.o.onCompactionIdle?.(id).catch(error => {
-        this.reportDiagnostic({ level: 'error', source: 'tracker.compaction', message: 'Could not resume internal inputs', error, conversationId: id })
-      })
+      if (!newCompaction) this.retainObservationUntil(id, mirror, reconcileFinishedCompactions(this.liveHost, id, mirror.observeGeneration, prev.compactions))
+      if (!inboxItems.length && !live?.compactionFailure && this.o.onCompactionIdle) {
+        const dispatch = this.o.onCompactionIdle(id).catch(error => {
+          this.reportDiagnostic({ level: 'error', source: 'tracker.compaction', message: 'Could not resume internal inputs', error, conversationId: id })
+        })
+        this.retainObservationUntil(id, mirror, dispatch)
+      }
     }
 
     const prevLast = mirror.lastEntryId ?? this.o.store.getConv(id)?.lastEntryId ?? 0
@@ -392,7 +484,10 @@ export class ConversationTracker {
 
     if (live?.runFailure?.taskId !== prev?.runFailure?.taskId) {
       const persisted = this.recordTurnFailure(id, live?.runFailure, appended)
-      if (persisted !== undefined) this.o.onSettleInflight?.(persisted)
+      if (persisted !== undefined) {
+        this.retainObservationUntil(id, mirror, persisted)
+        this.o.onSettleInflight?.(persisted)
+      }
     }
     const prevRun = prev?.run
     const runContinued = prevRun !== undefined && isContinuedRun(prevRun, live?.run)
@@ -725,6 +820,7 @@ export class ConversationTracker {
     const waiters = mirror.settledWaiters
     mirror.settledWaiters = []
     for (const resolve of waiters) resolve()
+    this.noteIdleObservation(conversationId, mirror)
   }
 
   hasQueuedInputs(conversationId: number): boolean {
@@ -771,7 +867,13 @@ export class ConversationTracker {
   listLiveViews(): ConversationLive[] { return listLiveViews(this.liveHost) }
   notifyGenerationModelStarted(conversationId: number): void { notifyGenerationModelStarted(this.liveHost, conversationId) }
   peekQueuedSteers(conversationId: number): readonly QueuedTurnSteer[] { return peekQueuedSteers(this.liveHost, conversationId) }
-  onSteerAvailable(conversationId: number, listener: () => void): () => void { return onSteerAvailable(this.liveHost, conversationId, listener) }
+  onSteerAvailable(conversationId: number, listener: () => void): () => void {
+    const release = onSteerAvailable(this.liveHost, conversationId, listener)
+    return () => {
+      release()
+      this.noteIdleObservation(conversationId)
+    }
+  }
 
   hasSnapshotActivity(meta: Pick<ConvMeta, 'id' | 'failureAckTaskId'>): boolean {
     const mirror = this.mirrors.get(meta.id)
@@ -796,7 +898,8 @@ export class ConversationTracker {
     })
     // The active run, unlike the request's busy policy or paged history, includes promoted steers.
     const inputs = mirror?.live?.run?.inputs
-    if (quiet ?? (inputs ? isQuietTurn(mirror.currentInputs()) : mirror?.lastSettlementQuiet)) summary.quiet = true
+    const lastSettlementQuiet = mirror?.lastSettlementQuiet ?? this.idleProjection.get(conversationId)?.lastSettlementQuiet
+    if (quiet ?? (inputs ? isQuietTurn(mirror.currentInputs()) : lastSettlementQuiet)) summary.quiet = true
     if (doing !== undefined && inputs?.length === 1 && (mirror?.consumedInputs?.size ?? 0) <= 1) summary.runSubmissionId = inputs[0]
     const usage = this.usage.peek(conversationId)
     return usage === undefined ? summary : { ...summary, contextUsage: usage }
@@ -862,6 +965,7 @@ export class ConversationTracker {
   }
 
   setPendingAskCount(conversationId: number, count: number): void {
+    if (count === 0 && !this.mirrors.has(conversationId)) return
     const mirror = this.mirrorOf(conversationId)
     const meta = this.o.store.getConv(conversationId)
     if (mirror.pendingAskCount === count && (count === 0 || !meta || mirror.lastSummaryKey === summaryKeyOf(this.summaryOf(conversationId, count)))) {
@@ -870,6 +974,7 @@ export class ConversationTracker {
     mirror.pendingAskCount = count
     if (meta) this.o.store.advancePendingAskState(conversationId)
     this.publishSummary(conversationId, this.summaryOf(conversationId, count))
+    this.noteIdleObservation(conversationId, mirror)
   }
 
   private readSettledAssistant(id: number, entryId: number | undefined, bounds: { minEntryId: number; maxEntryId: number }): Promise<string | undefined> {

@@ -243,8 +243,7 @@ export async function createConversation(ctx: ConversationCtx, init: Conversatio
   else await ctx.commitChildRegistration(parentConversationId, id, () => ctx.store.upsertConv(convMeta))
   await ctx.store.flushPublic()
   ctx.setEffectiveModelRef(id, effectiveDetails?.rawRef)
-  await ctx.tracker.observe(id, { finishRegistration: true })
-  return publishUpsert(ctx, id)
+  return ctx.tracker.withObservation(id, () => publishUpsert(ctx, id), { finishRegistration: true })
 }
 
 export function updateConversationConfiguration(
@@ -604,7 +603,6 @@ async function prepareContextOp(
   const conversation = await requireSdkConversation(ctx.harness, id)
   ctx.assertNotDeleting(id)
   requireConv(ctx.store, id)
-  await ctx.tracker.observe(id)
   return { conversation, safeText: raw !== undefined && raw !== '' ? ctx.stash.redact(raw) : undefined }
 }
 
@@ -624,17 +622,19 @@ export async function resetConversation(
   guard?: GuardedMutationExpectation, assertBeforeCommit?: () => void,
 ): Promise<ConversationSummary> {
   const { conversation, safeText } = await prepareContextOp(ctx, id, opts, 'handoff')
-  ctx.checkGuards(id, guard, assertBeforeCommit)
-  requireConv(ctx.store, id)
-  const protection = ctx.contentProtection?.()
-  const handoff = safeText && (protection?.prepareReset?.(id, safeText) ?? ctx.capture(id, safeText))
-  await conversation.reset(handoff, BACKGROUND_CONTEXT)
-  ctx.onConversationContextCleared?.(id)
-  if (ctx.runtimeModelOverrides.has(id)) {
-    ctx.runtimeModelOverrides.delete(id)
-    await alignConversationModel(ctx, id)
-  }
-  return settleContextOp(ctx, id)
+  return ctx.tracker.withObservation(id, async () => {
+    ctx.checkGuards(id, guard, assertBeforeCommit)
+    requireConv(ctx.store, id)
+    const protection = ctx.contentProtection?.()
+    const handoff = safeText && (protection?.prepareReset?.(id, safeText) ?? ctx.capture(id, safeText))
+    await conversation.reset(handoff, BACKGROUND_CONTEXT)
+    ctx.onConversationContextCleared?.(id)
+    if (ctx.runtimeModelOverrides.has(id)) {
+      ctx.runtimeModelOverrides.delete(id)
+      await alignConversationModel(ctx, id)
+    }
+    return settleContextOp(ctx, id)
+  })
 }
 
 export async function compactConversation(
@@ -642,20 +642,22 @@ export async function compactConversation(
   guard?: GuardedMutationExpectation, assertBeforeCommit?: () => void,
 ): Promise<{ taskId: number; conversation: ConversationSummary }> {
   const { conversation, safeText: instructions } = await prepareContextOp(ctx, id, opts, 'instructions')
-  const safeText = instructions && ctx.capture(id, instructions)
-  ctx.checkGuards(id, guard, assertBeforeCommit)
-  // A manual summary is an SDK write and drains the inbox when idle, bypassing retry.
-  await conversation.commit(async tx => {
-    const live = await tx.doc(LiveDoc, conversation.id)
-    const failure = live.runFailure
-    const pending = failure && failure.taskId !== ctx.store.getConv(id)?.failureAckTaskId && failure.reason !== 'aborted' && failure.reason !== 'reset'
-    if (await isQuietRun(tx, live.run ?? (pending ? failure : undefined))) {
-      throw new HelmxError('conversation_busy', 'Finish or retry the internal turn before compacting.', 409, { conversationId: id })
-    }
-  }, BACKGROUND_CONTEXT)
-  ctx.checkGuards(id, guard, assertBeforeCommit)
-  const taskId = await conversation.compact(safeText, BACKGROUND_CONTEXT)
-  return { taskId: Number(taskId), conversation: settleContextOp(ctx, id) }
+  return ctx.tracker.withObservation(id, async () => {
+    const safeText = instructions && ctx.capture(id, instructions)
+    ctx.checkGuards(id, guard, assertBeforeCommit)
+    // A manual summary is an SDK write and drains the inbox when idle, bypassing retry.
+    await conversation.commit(async tx => {
+      const live = await tx.doc(LiveDoc, conversation.id)
+      const failure = live.runFailure
+      const pending = failure && failure.taskId !== ctx.store.getConv(id)?.failureAckTaskId && failure.reason !== 'aborted' && failure.reason !== 'reset'
+      if (await isQuietRun(tx, live.run ?? (pending ? failure : undefined))) {
+        throw new HelmxError('conversation_busy', 'Finish or retry the internal turn before compacting.', 409, { conversationId: id })
+      }
+    }, BACKGROUND_CONTEXT)
+    ctx.checkGuards(id, guard, assertBeforeCommit)
+    const taskId = await conversation.compact(safeText, BACKGROUND_CONTEXT)
+    return { taskId: Number(taskId), conversation: settleContextOp(ctx, id) }
+  })
 }
 
 export async function forkConversation(
@@ -721,8 +723,7 @@ export async function forkConversation(
   await ctx.store.flushPublic()
   await alignConversationModel(ctx, newId)
   if (opts?.inheritPromptPrefix === true) ctx.onForkPromptPrefix?.(newId, id)
-  await ctx.tracker.observe(newId, { finishRegistration: true })
-  return publishUpsert(ctx, newId)
+  return ctx.tracker.withObservation(newId, () => publishUpsert(ctx, newId), { finishRegistration: true })
 }
 
 // ------------------------------------------------------------------

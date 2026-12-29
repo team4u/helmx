@@ -4,15 +4,15 @@
  * and native spawn resume during manual compaction.
  */
 import assert from 'node:assert/strict'
-import { describe, it } from 'vitest'
+import { describe, it, vi } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { CompactionTask, defineExtension, hook } from '@earendil-works/pi-durable'
 import type { HelmxEventFrame } from '@helmx/protocol'
 import type { KernelRuntime } from '../src/runtime/index.js'
 import { systemSectionsOf } from '../src/runtime/hook-projection.js'
 import { MAX_QUEUED_INPUTS } from '../src/runtime/conversation-service/input-rewind.js'
-import { withResource, assertRejectsCode, deferred, sleep, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
-import { extractContentText, findLive, trackerOf } from './helpers/conv-fixture.js'
+import { withResource, assertRejectsCode, createBarrier, deferred, sleep, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
+import { extractContentText, findLive, harnessOf, trackerOf } from './helpers/conv-fixture.js'
 import { submitAndWait, openRuntime, openTestRuntime, type FauxHandle } from './helpers/runtime-fixture.js'
 import { spawnChild } from './helpers/spawn-fixture.js'
 
@@ -161,8 +161,26 @@ describe('Compaction queueing, empty-skip reconciliation & rewind guard', () => 
     const nShort = recordNotices(t, kShort)
     kShort.__faux.setResponses([fauxAssistantMessage('short answer')])
     await submitAndWait(kShort.conversations, 1, 'short issue')
+    const harness = harnessOf(kShort)
+    const getTask = harness.getTask.bind(harness)
+    const reconcile = createBarrier(t)
+    const intercepted = vi.spyOn(harness, 'getTask').mockImplementation(async (id, ctx) => {
+      const task = await getTask(id, ctx)
+      await reconcile.wait()
+      return task
+    })
+    t.onTestFinished(() => intercepted.mockRestore())
     await kShort.conversations.compactConversation(1)
+    await reconcile.entered
+    const tracker = trackerOf(kShort)
+    const generation = tracker.mirrors.get(1)?.observeGeneration
+    assert.ok(generation && !tracker.isCompacting(1))
+    await tracker.ensureContextUsage(1)
+    for (let i = 0; i < 144; i += 1) await kShort.conversations.createConversation()
+    assert.equal(tracker.mirrors.get(1)?.observeGeneration, generation)
+    reconcile.release()
     await waitFor(() => nShort.some((n) => n.title === 'Current context does not need compaction'), 10_000)
+    await waitFor(() => tracker.mirrors.size === 128)
     const info = nShort.find((n) => n.title === 'Current context does not need compaction')!
     assert.ok(info.level === 'info' && info.conversationId === 1 && /no new summary was generated/.test(info.body ?? ''))
 
