@@ -199,14 +199,14 @@ test('角色点名与本轮可用的派工参数一致，正式委托使用 prof
   const resolver = env.host.consumeCapability<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID).find(p => p.pluginId === MENTIONS_PLUGIN_ID)!.impl
   const mention = async () => (await resolver.resolve({ purpose: 'input', conversation: env.conversations.get(1)!, maxBytes: 4096,
     reference: { provider: MENTIONS_PLUGIN_ID, id: 'profile:reviewer', label: '@reviewer' } })).content
-  const turn = makeTurn({ tools: [tool('collaboration_dispatch')] })
+  const turn = makeTurn({ tools: [tool('collaboration_send')] })
   const catalog = sectionsOf(await env.host.runHook('before_turn', turn as never), turn).find(s => s.id === MENTIONS_CATALOG_SECTION_ID)!.text
-  assert.match(catalog, /collaboration_dispatch \(profileId/)
+  assert.match(catalog, /collaboration_send \(profileId/)
   assert.doesNotMatch(catalog, /agentType|subagent/)
   assert.match(await mention(), /subagent \(agentType="reviewer"/)
-  assert.match(await mention(), /collaboration_dispatch \(profileId="reviewer"/)
+  assert.match(await mention(), /collaboration_send \(profileId="reviewer"/)
   await env.host.disable('builtin:collaboration')
-  assert.doesNotMatch(await mention(), /collaboration_dispatch/)
+  assert.doesNotMatch(await mention(), /collaboration_send/)
 })
 
 test('list_mentionable, composerCompleter lifecycle, and list_conversations redaction', async (t) => {
