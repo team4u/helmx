@@ -422,19 +422,13 @@ export async function resetRuntimeModelOnRunEnd(ctx: ConversationCtx, id: number
 // ------------------------------------------------------------------
 
 function collectConversationSubtree(ctx: ConversationCtx, id: number): number[] {
-  const childrenOf = new Map<number, number[]>()
-  for (const meta of ctx.store.scanConversationParents()) {
-    const list = childrenOf.get(meta.parentConversationId)
-    if (list) list.push(meta.id)
-    else childrenOf.set(meta.parentConversationId, [meta.id])
-  }
   requireConv(ctx.store, id)
   const ordered: number[] = []
   const visited = new Set([id])
   const stack = [{ id, nextChild: 0 }]
   while (stack.length) {
     const current = stack[stack.length - 1]!
-    const child = childrenOf.get(current.id)?.[current.nextChild++]
+    const child = ctx.store.conversationChildren(current.id)?.[current.nextChild++]
     if (child === undefined) {
       ordered.push(current.id)
       stack.pop()
