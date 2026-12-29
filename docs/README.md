@@ -101,7 +101,7 @@ Helmx 内置 27 个插件，隐私掩码默认关闭，其他插件默认启用�
 - [持久会话状态机与安全边界](architecture/pi-durable.md)：全平权协作边界（`human` / `helmx` 分类、`self_mutation_forbidden`）、分叉血缘（`forkedFrom`）、CAS 乐观锁、`SecretStash` 机密隔离与审批流程。
 - [生命周期 Hook 与全界面扩展点](architecture/extension-points.md)：后端 4 个 Hook 与前端 `ctx.ui` 10 种扩展点（含 8 个宿主插槽）。
 - [AskDoc 文本通道接入](architecture/ask-doc-channels.md)：文本通道如何通过结构化问答推进审批流。
-- [Web 前端组件与样式约定](conventions/web-frontend.md) · [Web 导航与分屏约定](conventions/web-navigation.md)：设计系统、外观密度/字号偏好、零 Emoji、Hash 唯一路由、工作台锁定与移动端单手底栏规则。
+- [Web 前端组件与样式约定](conventions/web-frontend.md) · [Web 导航与分屏约定](conventions/web-navigation.md)：设计系统、外观密度/字号偏好、零 Emoji、Hash 唯一路由、多草稿与首发恢复、工作台锁定与移动端单手底栏规则。
 
 ### 仓库协作、发布与归档
 

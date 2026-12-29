@@ -20,7 +20,7 @@ const harness = createShortcutsAppHarness(undefined, App)
 describe('helmx-store-shortcuts-e2e', () => {
   afterEach(() => harness.cleanup())
 
-  test('Mod+Shift+O on multi-profile standby toggles picker, navigates with arrows/Enter, migrates draft, replaces history', async () => {
+  test('Mod+Shift+O on multi-profile standby toggles picker, navigates with arrows/Enter, retains draft identity, replaces history', async () => {
     const selFor = (agent: string) => `.agent-standby-pane[data-agent="${agent}"] textarea.composer-textarea[data-composer-draft-managed="true"]`
     await harness.mountApp(
       '#/a/assistant',
@@ -32,6 +32,8 @@ describe('helmx-store-shortcuts-e2e', () => {
     const editor = await waitForComposerEditor(primaryPane)
     await typeComposerText(editor, 'keep draft across picker')
     assert.equal(readComposerText(editor), 'keep draft across picker')
+    const destination = window.location.hash.replace('/assistant?', '/coder?')
+    assert.match(destination, /^#\/a\/coder\?draft=[a-f0-9]{32}$/)
     const historyLenBefore = window.history.length
 
     assert.equal(dispatchWindowKey({ ...modInit('O'), shiftKey: true }, editor).defaultPrevented, true)
@@ -46,9 +48,9 @@ describe('helmx-store-shortcuts-e2e', () => {
     await actKey(document.activeElement ?? popover, 'Enter')
     await waitForCondition(() => {
       const ta = findVisibleComposerEditor(primaryPane, selFor('coder'))
-      return document.querySelector('.agent-standby-profile-popover') === null && window.location.hash === '#/a/coder' && ta !== null && document.activeElement === ta
+      return document.querySelector('.agent-standby-profile-popover') === null && window.location.hash === destination && ta !== null && document.activeElement === ta
     })
-    assert.ok(window.location.hash === '#/a/coder' && window.history.length === historyLenBefore)
+    assert.ok(window.location.hash === destination && window.history.length === historyLenBefore)
     const coderEditor = findVisibleComposerEditor(primaryPane, selFor('coder'))!
     assert.ok(readComposerText(coderEditor) === 'keep draft across picker' && document.activeElement === coderEditor)
   })

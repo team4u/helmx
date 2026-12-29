@@ -35,7 +35,7 @@ import {
   useComposerInputHistory,
 } from '../composer-persistence.js'
 import {
-  canRestoreStandbyDraft, clearStandbyDraft, getStandbyDraft, releaseStandbyAnchor,
+  canRestoreStandbyDraft, clearStandbyDraft, getStandbyDraft, releaseStandbyAnchor, topicById,
   setStandbyDraftInputMeta, updateStandbyDraft, type StandbyDraftState,
 } from './standby-drafts.js'
 import { useComposerEdits } from '../use-composer-edits.js'
@@ -45,7 +45,7 @@ import { TemplateSlotComposer, type TemplateSlotComposerHandle } from '../Templa
 import { useLocalFilePreviewUrls } from '../preview-blob-hooks.js'
 import { buildStandbyAttachmentItems, type StandbyDraftActions, type StandbyPluginCommands } from './standby-hooks.js'
 
-interface StandbyComposerProps extends Pick<ComposerToolbarSlotProps, 'draftScope' | 'setDraftScope'> {
+interface StandbyComposerProps extends Pick<ComposerToolbarSlotProps, 'draftScope' | 'setDraftScope' | 'carryDraft'> {
   action?: ConversationDraftAction
   draftKey: string
   draft: StandbyDraftState
@@ -69,6 +69,7 @@ export function StandbyComposer({
   action,
   draftScope,
   setDraftScope,
+  carryDraft,
   draftKey,
   draft,
   profile,
@@ -118,22 +119,22 @@ export function StandbyComposer({
     if (restoredScopeRef.current === persistenceScopeKey) return
     restoredScopeRef.current = persistenceScopeKey
     const current = getStandbyDraft(draftKey)
-    const saved = canRestoreStandbyDraft(current) ? draftPersistence.readSavedDraft(persistenceScopeKey) : null
+    const saved = !topicById(draftKey) && canRestoreStandbyDraft(current) ? draftPersistence.readSavedDraft(persistenceScopeKey) : null
     if (saved !== null) updateStandbyDraft(draftKey, { text: saved.text, references: saved.references })
-    setRestoredSessionDraft(saved !== null)
+    setRestoredSessionDraft(saved !== null || !!current.restored)
   }, [draftKey, draftPersistence, persistenceScopeKey])
 
   useEffect(() => {
     // Hydration above may already have put the restored text in the store during this commit.
     const current = getStandbyDraft(draftKey)
     if (current.sending || current.conversationId !== undefined) setRestoredSessionDraft(false)
-    else if (!current.uneditedPrefill && current.templateSession === undefined) draftPersistence.writeSavedDraft(persistenceScopeKey, current)
+    else if (!topicById(draftKey) && !current.uneditedPrefill && current.templateSession === undefined) draftPersistence.writeSavedDraft(persistenceScopeKey, current)
   }, [draftKey, draft.conversationId, draft.references, draft.sending, draft.templateSession, draft.text, draft.uneditedPrefill, draftPersistence, persistenceScopeKey])
 
   const handleClearRestoredDraft = useCallback(() => {
     setRestoredSessionDraft(false)
-    updateStandbyDraft(draftKey, { text: '', references: [], templateSession: undefined })
-    draftPersistence.clearSavedDraft(persistenceScopeKey)
+    updateStandbyDraft(draftKey, { text: '', references: [], templateSession: undefined, restored: undefined })
+    if (!topicById(draftKey)) draftPersistence.clearSavedDraft(persistenceScopeKey)
   }, [draftKey, draftPersistence, persistenceScopeKey])
 
   const fallbackTemplateHandleRef = useRef<TemplateSlotComposerHandle | null>(null)
@@ -157,7 +158,7 @@ export function StandbyComposer({
   const browseNodeId = draft.envCustomized ? (draft.envNodeId || 'local') : (modelDefaultEnv?.nodeId || profile.nodeId || 'local')
   const standbyScope = useMemo(() => standbySkillScope(draft, profile), [draft.envCustomized, draft.envNodeId, draft.envCwd, profile])
   const slotBase = { ownerPluginId: 'builtin:composer', conversationId: anchoredConversation?.id, scopeTarget }
-  const draftSlotProps = { effectiveModel, profileId: profile.id, draftMeta: draft.inputMeta, setDraftMeta: action ? undefined : setDraftMeta, draftScope, setDraftScope, disabled: inFlight || anchored }
+  const draftSlotProps = { effectiveModel, profileId: profile.id, draftMeta: draft.inputMeta, setDraftMeta: action ? undefined : setDraftMeta, draftScope, setDraftScope, carryDraft, disabled: inFlight || anchored }
 
   const wiring = useComposerShellWiring({
     textareaRef,

@@ -1,3 +1,5 @@
+import { useSyncExternalStore } from 'react'
+import { matchingTopic, subscribeStandbyDrafts, getStandbyDraft } from '../conversation/agent-standby/standby-drafts.js'
 import { flushSync } from 'react-dom'
 import { isPluginSummaryActive, type ConversationSummary } from '@helmx/protocol/browser'
 import { conversationDraftProviders, conversationNewTopicTarget, draftGroupCatalog } from '../conversation/agent-standby/conversation-draft-scope.js'
@@ -26,6 +28,7 @@ interface TopicOptions {
   panel?: FocusedPanel
   onNavigate?: () => void
   flush?: boolean
+  blank?: boolean
 }
 
 export function defaultTopicProfile(store: HelmxExternalStore) {
@@ -66,6 +69,13 @@ export function contextualTopicTarget(store: HelmxExternalStore, options: TopicO
     return conversationNewTopicTarget({ id: root, profileId: profile ?? c.profileId }, providers, store.getPluginDoc, lookup?.memberships)
   }
   if (source.kind === 'agent') {
+    if (source.draftId && (!profile || profile === source.profileId)) {
+      const draft = getStandbyDraft(source.draftId)
+      const env = draft.envCustomized ? { nodeId: draft.envNodeId, cwd: draft.envCwd } : source
+      if (!source.draftScope) return agentStandbyTarget(source.profileId, undefined, env)
+      const group = draftGroup(source.draftScope, items, store.getPluginDoc)
+      return group && !group.archived ? agentStandbyTarget(source.profileId, source.draftScope, env) : undefined
+    }
     if (!source.draftScope) return standalone(source.profileId)
     const group = draftGroup(source.draftScope, items, store.getPluginDoc)
     return group && !group.archived ? agentStandbyTarget(profile ?? source.profileId, source.draftScope, group) : undefined
@@ -156,6 +166,11 @@ async function pointTopicMembership(store: HelmxExternalStore, sourceId: number)
   } catch { return }
 }
 
+export function useCanOpenBlankTopic(store: HelmxExternalStore | null, options: TopicOptions = {}) {
+  const target = store && contextualTopicTarget(store, options)
+  return useSyncExternalStore(subscribeStandbyDrafts, () => target?.kind === 'agent' &&
+    !!matchingTopic(target) && !matchingTopic(target, true), () => false)
+}
 export async function startNewTopic(store: HelmxExternalStore | null, options: TopicOptions = {}) {
   if (!store) return
   const t = createWebTranslator(store.getLocale())
@@ -179,7 +194,7 @@ export async function startNewTopic(store: HelmxExternalStore | null, options: T
   }
   const panel = options.panel ?? focus.panel
   let onNavigate = options.onNavigate
-  if (target.kind === 'agent' && target.draftScope) {
+  if (!options.blank && target.kind === 'agent' && target.draftScope) {
     const screen = (side: FocusedPanel) => side === 'split' ? store.getRightTarget() : store.getPrimaryTarget()
     const slot = agentSlot(target)
     const other = panel === 'primary' ? 'split' : 'primary'
@@ -199,5 +214,5 @@ export async function startNewTopic(store: HelmxExternalStore | null, options: T
       }
     }
   }
-  openNewTopic({ target, panel, openTarget, t, pushNotice, store }, { flush: options.flush, onNavigate })
+  openNewTopic({ target, panel, openTarget, store }, { flush: options.flush, blank: options.blank, onNavigate })
 }

@@ -38,7 +38,12 @@ const ask = (id: string, conversationId: number) =>
 type RecordedOpenCall = { target: Parameters<HelmxStoreActions['openTarget']>[0]; split?: boolean }
 function spyOpenTarget(store: HelmxExternalStore): RecordedOpenCall[] {
   const calls: RecordedOpenCall[] = []
-  stubStoreActions(store, { openTarget: (target, opts) => { calls.push({ target, ...(opts?.split !== undefined ? { split: opts.split } : {}) }) } })
+  stubStoreActions(store, { openTarget: (target, opts) => { if (typeof target === 'object' && target.kind === 'agent') {
+    const { draftId, ...destination } = target
+    assert.match(draftId ?? '', /^[a-f0-9]{32}$/)
+    target = destination
+  }
+  calls.push({ target, ...(opts?.split !== undefined ? { split: opts.split } : {}) }) } })
   return calls
 }
 
@@ -180,21 +185,21 @@ test('openAgentStandby scopes plugin prefill, resolves duplicate split to primar
     ctx.openAgentStandby('coder', { ...target, split: true, appendText: 'alpha' })
     ctx.openAgentStandby('coder', { ...b, split: true, appendText: 'beta' })
   })
-  assert.deepEqual(store.getRightTarget(), b)
+  assert.deepEqual(store.getRightTarget(), { ...b, draftId: standbyDraftKey({ panel: 'primary', ...b }) })
   assert.equal(getStandbyDraft(primaryKey).text, 'saved\nalpha')
   assert.deepEqual(getStandbyDraft(primaryKey).references, [reference])
   assert.equal(standbyDraftKey({ panel: 'split', ...target }), primaryKey)
   assert.equal(getStandbyDraft(standbyDraftKey({ panel: 'split', ...b })).text, 'beta')
   const narrow = makeTestStore({ rightTarget: null })
   withMatchMedia(true, () => createPluginClientHostPort(narrow).openAgentStandby('coder', { ...b, split: true, appendText: 'mobile' }))
-  assert.deepEqual(narrow.getPrimaryTarget(), b)
+  assert.deepEqual(narrow.getPrimaryTarget(), { ...b, draftId: standbyDraftKey({ panel: 'primary', ...b }) })
   assert.equal(getStandbyDraft(standbyDraftKey({ panel: 'primary', ...b })).text, 'beta\nmobile')
   assert.equal(getStandbyFocusRequest()?.panel, 'primary')
   assert.deepEqual(getStandbyFocusRequest()?.draftScope, b.draftScope)
   assert.throws(() => ctx.openAgentStandby('coder', { draftScope: { pluginId: '__proto__', id: 'x' } }), /draftScope/)
 })
 
-test('a reloaded project tab and the tab displaced on recovery both retain their saved draft links', () => {
+test('a reload restores multiple project drafts without mounting their editors', () => {
   const sessionStorage = createMemoryUiStateStorage()
   const createStore = () => makeTestStore({
     uiState: new UiStateStore({ sessionStorage, localStorage: null, autoBindUnload: false }),
@@ -204,33 +209,33 @@ test('a reloaded project tab and the tab displaced on recovery both retain their
   const next = { ...old, cwd: '/next' }
   const other = { ...old, cwd: '/other' }
   const key = (target: typeof old) => standbyDraftKey({ panel: 'primary', ...target })
-  const address = (target: typeof old) => ({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey: standbyDraftScopeKey(key(target)) })
   const before = createStore()
   const saved = { text: 'work in progress', references: [], updatedAt: 1 }
   const refs = { text: '', references: [{ provider: 'docs', id: '1', label: 'Guide' }], updatedAt: 2 }
-  before.uiState.set(address(old), saved, { tier: 'session' })
-  before.uiState.set(address(other), refs, { tier: 'session' })
   before.actions.openTarget(old)
+  const first = key(old)
+  updateStandbyDraft(first, saved)
+  before.actions.openTarget(other)
+  const second = key(other)
+  updateStandbyDraft(second, refs)
   before.actions.openTarget({ kind: 'conversation', conversationId: 1 })
   before.uiState.flushAll()
+  assert.deepEqual(before.uiState.scopes({ owner: 'host', key: COMPOSER_DRAFT_KEY }, 'session'), [standbyDraftScopeKey(first), standbyDraftScopeKey(second)])
   before.dispose()
+  resetStandbyDrafts()
 
   const store = createStore()
-  assert.ok(store.getWorkspaceTabs().strip.tabs.some(tab => tab.key === 'agent:coder/scope/team/alpha'))
+  assert.equal(key(old), first)
+  assert.equal(key(other), second)
+  assert.ok(store.getWorkspaceTabs().targetByKey[`agent:draft:${first}`])
   createPluginClientHostPort(store).openAgentStandby('coder', { ...next, onlyIfEmpty: true, appendText: 'suggestion' })
-  assert.deepEqual(store.getPrimaryTarget(), next)
-  const first = store.getNotices().at(-1)
-  assert.ok(first?.action && first.body?.includes('remote-1 · /old'))
-  assert.equal(getStandbyDraft(key(old)).text, '')
-  store.actions.openTarget(other)
-  first.action.onAction()
-  assert.deepEqual(store.getPrimaryTarget(), old)
-  const second = store.getNotices().at(-1)
-  assert.ok(second?.action && second.body?.includes('remote-1 · /other'))
-  second.action.onAction()
-  assert.deepEqual(store.getPrimaryTarget(), other)
-  assert.deepEqual(store.uiState.get(address(old), null, { tier: 'session' }), saved)
-  assert.deepEqual(store.uiState.get(address(other), null, { tier: 'session' }), refs)
+  assert.deepEqual(store.getPrimaryTarget(), { ...next, draftId: standbyDraftKey({ panel: 'primary', ...next }) })
+  store.actions.activateWorkspaceTab(`agent:draft:${first}`)
+  assert.deepEqual(store.getPrimaryTarget(), { ...old, draftId: first })
+  assert.equal(getStandbyDraft(first).text, saved.text)
+  store.actions.activateWorkspaceTab(`agent:draft:${second}`)
+  assert.deepEqual(store.getPrimaryTarget(), { ...other, draftId: second })
+  assert.deepEqual(getStandbyDraft(second).references, refs.references)
   assert.equal(getStandbyDraft(key(next)).text, 'suggestion')
 })
 
@@ -244,18 +249,16 @@ test('插件跨目录预填只写入目标项目目录，左右栏共享同一�
   updateStandbyDraft(oldKey, { uploaded })
   const port = createPluginClientHostPort(store)
   withMatchMedia(false, () => port.openAgentStandby('coder', { ...next, split: true, appendText: 'only next' }))
-  assert.deepEqual(store.getRightTarget(), next)
+  assert.deepEqual(store.getRightTarget(), { ...next, draftId: standbyDraftKey({ panel: 'primary', ...next }) })
   assert.equal(getStandbyDraft(standbyDraftKey({ ...next, panel: 'split' })).text, 'only next')
   assert.equal(getStandbyDraft(standbyDraftKey({ ...next, panel: 'primary' })).text, 'only next')
-  const recovery = store.getNotices().at(-1)?.action
-  assert.ok(recovery)
-  recovery.onAction()
-  assert.deepEqual(store.getRightTarget(), old)
+  store.actions.activateRightTab(`a:draft:${oldKey}`)
+  assert.deepEqual(store.getRightTarget(), { ...old, draftId: oldKey })
   assert.deepEqual(getStandbyDraft(oldKey).uploaded, uploaded)
   assert.equal(getStandbyDraft(oldKey).text, '')
   assert.equal(getStandbyFocusRequest()?.panel, 'split')
   assert.deepEqual(getStandbyFocusRequest()?.draftScope, old.draftScope)
-  assert.ok(store.getNotices().at(-1)?.body?.includes('/next'))
+  assert.equal(store.getRightStage().tabs.length, 2)
 })
 
 test('openAgentStandby：分屏/窄屏退化、幂等草稿与引用、replaceTarget、在途保护与 nodeId/cwd 环境坐标绑定', () => {
@@ -291,8 +294,8 @@ test('openAgentStandby：分屏/窄屏退化、幂等草稿与引用、replaceTa
   // 3) replaceTarget 原位替换右舞台待命页
   const splitNav = makeTestStore({ conversations: [summary(99, 'idle')], rightTarget: null })
   splitNav.actions.openTarget({ kind: 'agent', profileId: 'notes' }, { split: true })
-  assert.deepEqual(splitNav.getRightStage().tabs.map(rightStageFrameKey), ['a:notes'])
-  splitNav.actions.openTarget({ kind: 'conversation', conversationId: 99 }, { split: true, history: 'replace', tabMode: 'pinned', replaceTarget: { kind: 'agent', profileId: 'notes' } })
+  assert.deepEqual(splitNav.getRightStage().tabs.map(rightStageFrameKey), [`a:draft:${standbyDraftKey({ panel: 'split', profileId: 'notes' })}`])
+  splitNav.actions.openTarget({ kind: 'conversation', conversationId: 99 }, { split: true, history: 'replace', tabMode: 'pinned', replaceTarget: splitNav.getRightTarget()! })
   assert.deepEqual(splitNav.getRightStage().tabs.map(rightStageFrameKey), ['c:99'])
   assert.equal(splitNav.getRightStage().activeKey, 'c:99')
 
@@ -305,7 +308,7 @@ test('openAgentStandby：分屏/窄屏退化、幂等草稿与引用、replaceTa
     assert.equal(getStandbyDraft(standbyDraftKey({ panel: 'primary', profileId: 'notes' })).text, '[A](a.md)\n')
     assert.equal(getStandbyFocusRequest()?.panel, 'primary')
     createPluginClientHostPort(mobActive).openAgentStandby('notes', { split: true, appendText: '[B](b.md)\n', dedupeToken: '(b.md)' })
-    assert.equal(getStandbyDraft(standbyDraftKey({ panel: 'split', profileId: 'notes' })).text, '[B](b.md)\n')
+    assert.equal(getStandbyDraft(standbyDraftKey({ panel: 'split', profileId: 'notes' })).text, '[A](a.md)\n[B](b.md)\n')
     assert.equal(getStandbyFocusRequest()?.panel, 'split')
   })
   assert.deepEqual(mobIdleCalls, [{ target: { kind: 'agent', profileId: 'notes' } }])

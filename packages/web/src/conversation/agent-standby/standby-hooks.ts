@@ -31,8 +31,8 @@ import type { AgentStandbyPaneProps } from '../AgentStandbyPane.js'
 import type { ComposerAttachmentItem } from '../ComposerInputShell.js'
 import { useComposerPrompts } from '../composer-shell-props.js'
 import {
-  admitStandbyFiles, clearStandbyDraft, currentStandbyDraftEpoch, getStandbyDraft, resetEnvStandbyDraft,
-  standbyDraftKey, transferStandbyDraftOnProfileSwitch, updateStandbyDraft, type StandbyDraftState,
+  admitStandbyFiles, clearStandbyDraft, currentStandbyDraftEpoch, getStandbyDraft, configureTopic,
+  isStandbyDraftDirty, topicById, updateStandbyDraft, type StandbyDraftState,
 } from './standby-drafts.js'
 import {
   clearStandbyFocusRequest, getStandbyFocusRequest, shouldAutoFocusStandbyTextarea,
@@ -84,6 +84,7 @@ export interface StandbyFocusInput {
   profileId: string
   draftScope?: DraftScope
   embedded?: boolean
+  draftId?: string
   standbyIdentity: string
   standbyReady: boolean
   assetsLoaded: boolean
@@ -104,10 +105,26 @@ export function useStandbyFocus(input: StandbyFocusInput): void {
   const { active } = useScreenTabHost()
   useFocusComposerShortcut({ textareaRef, templateComposerRef, panel, staged: !embedded || (active && standbyReady && !sending) })
 
+  useIsomorphicLayoutEffect(() => {
+    const el = textareaRef.current
+    const id = input.draftId
+    if (!id || !el || !standbyReady) return
+    const { selection } = getStandbyDraft(id)
+    if (selection) {
+      el.setSelectionRange(selection.start, selection.end, selection.direction)
+      el.scrollTop = selection.scrollTop
+    }
+    return () => {
+      const draft = getStandbyDraft(id)
+      if (!draft.text || el.value !== draft.text || !topicById(id)) return
+      updateStandbyDraft(id, { selection: { start: el.selectionStart, end: el.selectionEnd, direction: el.selectionDirection, scrollTop: el.scrollTop } })
+    }
+  }, [input.draftId, standbyReady, textareaRef])
+
   const autoFocusedKeyRef = useRef<string | null>(null)
   const focusRequest = useStandbyFocusRequest()
-  const slot = agentSlot(input)
-  const matchingReq = focusRequest && focusRequest.panel === panel && agentSlot(focusRequest) === slot ? focusRequest : null
+  const slot = input.draftId ?? agentSlot(input)
+  const matchingReq = focusRequest && focusRequest.panel === panel && (focusRequest.draftId ?? agentSlot(focusRequest)) === slot ? focusRequest : null
   const matchingSeq = matchingReq?.seq ?? null
   const consumedSeqRef = useRef<number | null>(null)
   const tryFocus = useStableCallback((req: StandbyFocusRequest | null): boolean => {
@@ -140,7 +157,7 @@ export function useStandbyFocus(input: StandbyFocusInput): void {
     if ((!matchingReq || matchingReq.seq === consumedSeqRef.current) && autoFocusedKeyRef.current === standbyIdentity) return
     const run = (): void => {
       const raw = getStandbyFocusRequest()
-      const live = raw && raw.panel === panel && agentSlot(raw) === slot && raw.seq !== consumedSeqRef.current ? raw : null
+      const live = raw && raw.panel === panel && (raw.draftId ?? agentSlot(raw)) === slot && raw.seq !== consumedSeqRef.current ? raw : null
       if (!live && autoFocusedKeyRef.current === standbyIdentity) return
       tryFocus(live)
     }
@@ -382,6 +399,7 @@ export interface StandbyProfileNavigation {
   readonly resetEnvToDefault: () => void
   readonly switchProfile: (nextProfileId: string, closePicker?: () => void) => void
   readonly setDraftScope: NonNullable<ComposerToolbarSlotProps['setDraftScope']>
+  readonly carryDraft?: ComposerToolbarSlotProps['carryDraft']
 }
 
 export function useStandbyProfileNavigation(input: {
@@ -397,60 +415,49 @@ export function useStandbyProfileNavigation(input: {
   const { profileId, draftScope } = target
   const { openTarget } = useStoreActions()
   const store = useHelmxExternalStore()
-  const persistence = useComposerDraftPersistence()
-  const isSplit = panel === 'split'
-  const targetPanel = (next: AgentTarget) => isSplit && isSameResolvedTarget(next, store?.getPrimaryTarget() ?? null) ? 'primary' : panel
+  const draft = getStandbyDraft(draftKey)
   const locked = () => {
-    const draft = getStandbyDraft(draftKey)
-    return draft.sending || draft.conversationId !== undefined
+    const current = getStandbyDraft(draftKey)
+    return current.sending || current.conversationId !== undefined
   }
-
+  const change = (next: AgentTarget, closePicker?: () => void) => {
+    if (locked()) return
+    if (purpose) {
+      updateStandbyDraft(draftKey, { envCustomized: false, envNodeId: undefined, envCwd: undefined })
+      closePicker?.()
+      purpose.select(next)
+      return
+    }
+    const updated = configureTopic(draftKey, next)
+    openNewTopic({ target: updated, panel, openTarget, store }, {
+      onNavigate: () => { store?.updateTopicTargets(updated); closePicker?.() },
+      navigation: embedded ? { history: 'push', tabMode: 'pinned' } : { history: 'replace', replaceTarget: target },
+    })
+  }
   const setDraftScope: StandbyProfileNavigation['setDraftScope'] = (scope, environment) => {
     if (locked()) return
-    // Select the destination draft without carrying text, attachments or metadata across scopes.
     const next = agentStandbyTarget(profileId, scope, environment)
-    if (scope && environment && agentSlot(target) === agentSlot(next)) {
-      // Choosing a project directory again supersedes a manual edit at that coordinate.
-      const key = standbyDraftKey({ panel, ...next })
-      const draft = getStandbyDraft(key)
-      if (draft.envCustomized && !draft.sending && draft.conversationId === undefined) resetEnvStandbyDraft(key, key)
+    if (agentSlot(next) === agentSlot(target)) change(next)
+    else openNewTopic({ target: next, panel, openTarget, store })
+  }
+  const switchProfile: StandbyProfileNavigation['switchProfile'] = (id, close) => {
+    if (id === profileId) { close?.(); return }
+    const env = draftScope ? draft.envCustomized ? { nodeId: draft.envNodeId, cwd: draft.envCwd } : target : undefined
+    change(agentStandbyTarget(id, draftScope, env), close)
+  }
+  const blocked = !!(draft.inputMeta || draft.uploaded.length || draft.references.length)
+  const move: StandbyProfileNavigation['setDraftScope'] = (scope, environment) => {
+    const current = getStandbyDraft(draftKey)
+    const group = store && scope && draftGroup(scope, store.getGroupedUi().sidebarItems, store.getPluginDoc)
+    if (!group || group.archived || locked() || blocked || current !== draft || topicById(draftKey)?.draftScope?.id !== draftScope?.id ||
+      group.nodeId !== environment?.nodeId || group.cwd !== environment?.cwd) {
+      pushNotice({ type: 'notification', level: 'warning', title: t('shell.scope.loadFailed') })
+      return
     }
-    openNewTopic({
-      target: next, panel, openTarget, t, pushNotice, store,
-    })
+    change(agentStandbyTarget(profileId, scope, group))
   }
-
-  const resetEnvToDefault = () => {
-    if (locked()) return
-    const next: AgentTarget = { kind: 'agent', profileId, ...(draftScope && { draftScope }) }
-    const toKey = standbyDraftKey({ panel: targetPanel(next), ...next, purpose: purpose?.key })
-    if (toKey === draftKey) { resetEnvStandbyDraft(draftKey, toKey); return }
-    if (persistence.readSavedDraft(standbyDraftScopeKey(toKey)) || !resetEnvStandbyDraft(draftKey, toKey)) {
-      pushNotice({ type: 'notification', level: 'warning', title: t('composer.standby.defaultEnvHasDraftTitle'), body: t('composer.standby.defaultEnvHasDraftBody') })
-    } else persistence.clearSavedDraft(standbyDraftScopeKey(draftKey))
-    if (purpose) { purpose.select(next); return }
-    if (embedded) openNewTopic({ target: next, panel, openTarget, t, pushNotice, store })
-    else openTarget(next, isSplit ? { split: true } : undefined)
+  return {
+    resetEnvToDefault: () => change(agentStandbyTarget(profileId, draftScope)), switchProfile, setDraftScope,
+    carryDraft: !purpose && isStandbyDraftDirty(draftKey) ? { blocked, move, files: draft.localFiles.length, references: draft.references.length } : undefined,
   }
-
-  const switchProfile = (nextProfileId: string, closePicker?: () => void) => {
-    if (nextProfileId === profileId) { closePicker?.(); return }
-    if (locked()) return
-    const next: AgentTarget = draftScope ? { ...target, profileId: nextProfileId } : { kind: 'agent', profileId: nextProfileId }
-    const destination = { panel: targetPanel(next), ...next }
-    const toKey = standbyDraftKey({ ...destination, purpose: purpose?.key })
-    const result = persistence.readSavedDraft(standbyDraftScopeKey(toKey)) ? 'target-occupied'
-      : transferStandbyDraftOnProfileSwitch(draftKey, toKey, !!draftScope)
-    if (result === 'target-occupied') {
-      pushNotice({ type: 'notification', level: 'warning', title: t('composer.standby.switchProfileTargetOccupiedTitle'), body: t('composer.standby.switchProfileTargetOccupiedBody') })
-    } else if (result === 'moved') persistence.clearSavedDraft(standbyDraftScopeKey(draftKey))
-    if (purpose) { closePicker?.(); purpose.select(next); return }
-    openNewTopic({ target: next, panel, openTarget, t, pushNotice, store }, {
-      onNavigate: closePicker,
-      navigation: embedded ? { history: 'push', tabMode: 'pinned' }
-        : { history: 'replace', ...(result !== 'target-occupied' && { replaceTarget: target }) },
-    })
-  }
-
-  return { resetEnvToDefault, switchProfile, setDraftScope }
 }

@@ -1,13 +1,11 @@
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
 import { useSyncExternalStore } from 'react'
-import { isPrototypeParamKey, type ConversationSummary } from '@helmx/protocol/browser'
-import type { UiStateStore } from '@helmx/ui'
+import { CORE_WORKSPACE_REF_PROVIDER, isPrototypeParamKey, type ConversationSummary } from '@helmx/protocol/browser'
 import { subscribeWithSelector } from 'zustand/middleware'
 import { createStore } from 'zustand/vanilla'
-import type { AgentTarget } from '../../lib/target-path-model.js'
+import { agentStandbyTarget, isDraftId, type AgentTarget } from '../../lib/target-path-model.js'
 import { HELMX_MAX_ATTACHMENT_BYTES } from '../composer-drag-drop.js'
 import { patchComposerContent, type ComposerContent, type PendingAttachment } from '../composer-model.js'
-import { moveSavedStandbyDraft } from '../composer-persistence.js'
 import { clearStandbyFocusRequest } from '../standby-focus.js'
 
 interface StandbyLocalFile {
@@ -23,6 +21,9 @@ export interface StandbyDraftState extends ComposerContent {
   [attempt]?: symbol
   /** An untouched suggestion must not evict a user draft from the session quota. */
   uneditedPrefill?: true
+  restored?: true
+  referenceEnvironment?: string
+  selection?: { start: number; end: number; direction: 'forward' | 'backward' | 'none'; scrollTop: number }
   localFiles: StandbyLocalFile[]
   uploaded: StandbyUploadedAttachment[]
   model: string | undefined
@@ -80,7 +81,8 @@ const hasStandbyUserContent = (d: StandbyDraftState): boolean =>
   d.text.trim() !== '' || d.templateSession !== undefined || d.references.length > 0 || d.localFiles.length > 0
 
 const isStandbyRecordDirty = (d: StandbyDraftState): boolean =>
-  hasStandbyUserContent(d) || d.uploaded.length > 0 || d.sending || d.conversationId !== undefined
+  hasStandbyUserContent(d) || d.uploaded.length > 0 || d.sending || d.conversationId !== undefined || !!d.inputMeta || d.envCustomized ||
+  !!(d.model || d.nextTurnModel || d.thinkingLevel || d.nextTurnThinkingLevel)
 
 export const canRestoreStandbyDraft = (draft: StandbyDraftState): boolean =>
   draft.text === '' && !isStandbyRecordDirty(draft)
@@ -111,14 +113,52 @@ export interface StandbyCoordinate extends Omit<AgentTarget, 'kind'> {
   panel: 'primary' | 'split'
 }
 
+type Topic = AgentTarget & { draftId: string }
+// Insertion order is edit recency. A tab or an embedded editor only holds a reference.
+const topics = new Map<string, Topic>()
+export const topicById = (id: string) => topics.get(id)
+export const forgetTopic = (id: string) => topics.delete(id)
+export function registerTopic(target: AgentTarget) {
+  if (target.draftId && !topics.has(target.draftId)) resolveTopicDraft(target)
+}
+export const subscribeStandbyDrafts = standbyStore.subscribe
+
+export function matchingTopic(target: AgentTarget, blank = false): Topic | undefined {
+  let recent: Topic | undefined
+  let empty: Topic | undefined
+  for (const [id, topic] of topics) {
+    if (target.profileId !== topic.profileId || target.draftScope?.pluginId !== topic.draftScope?.pluginId ||
+        target.draftScope?.id !== topic.draftScope?.id) continue
+    const draft = getStandbyDraft(id)
+    const node = draft.envCustomized ? draft.envNodeId : topic.nodeId
+    const cwd = draft.envCustomized ? draft.envCwd : topic.cwd
+    if ((node || undefined) !== target.nodeId || (cwd || undefined) !== target.cwd) continue
+    if (isStandbyRecordDirty(draft) || draft.text) recent = topic
+    else empty = topic
+  }
+  return empty ?? (blank ? undefined : recent)
+}
+
+export function resolveTopicDraft(target: AgentTarget, blank = false): Topic {
+  const explicit = isDraftId(target.draftId) ? target.draftId : undefined
+  const existing = explicit ? topics.get(explicit) : matchingTopic(target, blank)
+  if (existing) return existing
+  const draftId = explicit ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')
+  const topic = { ...agentStandbyTarget(target.profileId, target.draftScope, target), draftId }
+  topics.set(draftId, topic)
+  return topic
+}
+
+export function configureTopic(draftId: string, target: AgentTarget): Topic {
+  const topic = { ...target, draftId }
+  topics.set(draftId, topic)
+  updateStandbyDraft(draftId, { envCustomized: false, envNodeId: undefined, envCwd: undefined, error: null })
+  return topic
+}
+
 export function standbyDraftKey(c: StandbyCoordinate): string {
-  // A scoped target owns a single editor even when moved between panels.
-  const normalized: StandbyCoordinate = { panel: c.draftScope ? 'primary' : c.panel, profileId: c.profileId }
-  if (c.draftScope) normalized.draftScope = { pluginId: c.draftScope.pluginId, id: c.draftScope.id }
-  if (c.purpose !== undefined) normalized.purpose = c.purpose
-  if (c.nodeId) normalized.nodeId = c.nodeId
-  if (c.cwd) normalized.cwd = c.cwd
-  return JSON.stringify(normalized)
+  if (c.purpose !== undefined) return JSON.stringify([c.draftScope?.pluginId, c.draftScope?.id, c.purpose])
+  return c.draftId ?? resolveTopicDraft(agentStandbyTarget(c.profileId, c.draftScope, c)).draftId
 }
 
 export const getStandbyDraft = (key: string): StandbyDraftState => standbyStore.getState().drafts.get(key) ?? EMPTY_STANDBY_DRAFT
@@ -126,11 +166,18 @@ export const getStandbyDraft = (key: string): StandbyDraftState => standbyStore.
 export function updateStandbyDraft(key: string, patch: Partial<StandbyDraftState>): StandbyDraftState {
   const previous = getStandbyDraft(key)
   const next = patchComposerContent(previous, patch)
+  if (next.text !== previous.text) {
+    if (!patch.restored) delete next.restored
+    delete next.selection
+  }
+  if (patch.references && !next.references.some(ref => ref.provider === CORE_WORKSPACE_REF_PROVIDER)) delete next.referenceEnvironment
   if (!next.sending) delete next[attempt]
   if (previous.uneditedPrefill && (next.text !== previous.text || next.references !== previous.references)) {
     delete next.uneditedPrefill
   }
   const drafts = new Map(standbyStore.getState().drafts)
+  const topic = topics.get(key)
+  if (topic && !patch.selection && !patch.referenceEnvironment) { topics.delete(key); topics.set(key, topic) }
   drafts.set(key, next)
   setStandbyDrafts(drafts, key)
   return next
@@ -212,6 +259,7 @@ export function reconcileAnchoredStandbyDrafts(
 }
 
 export function resetStandbyDrafts(): void {
+  topics.clear()
   clearStandbyFocusRequest()
   const state = standbyStore.getState()
   standbyStore.setState({
@@ -222,68 +270,6 @@ export function resetStandbyDrafts(): void {
 }
 
 export const currentStandbyDraftEpoch = (): number => standbyStore.getState().epoch
-
-export function resetEnvStandbyDraft(from: string, to: string): boolean {
-  const state = standbyStore.getState()
-  const record = state.drafts.get(from)
-  if (record?.sending || record?.conversationId !== undefined || (from !== to && state.drafts.has(to))) return false
-  if (record === undefined) return true
-  const drafts = new Map(state.drafts)
-  drafts.set(to, patchComposerContent(record, { envCustomized: false, envNodeId: undefined, envCwd: undefined }))
-  if (from !== to) drafts.delete(from)
-  setStandbyDrafts(drafts)
-  return true
-}
-
-/** A panel move keeps attachments, environment and model together. An in-flight send owns its original address. */
-export function moveStandbyDraft(store: UiStateStore, target: AgentTarget, destination: 'primary' | 'split', canPersist: boolean): boolean {
-  const from = standbyDraftKey({ ...target, panel: destination === 'primary' ? 'split' : 'primary' })
-  const to = standbyDraftKey({ ...target, panel: destination })
-  if (from === to) return true
-  const state = standbyStore.getState()
-  const draft = state.drafts.get(from)
-  if (draft?.sending || isStandbyDraftDirty(to)) return false
-  const saved = moveSavedStandbyDraft(store, from, to, canPersist)
-  if (saved === false) return false
-  const base = draft ?? EMPTY_STANDBY_DRAFT
-  const next = saved && canRestoreStandbyDraft(base)
-    ? patchComposerContent(base, { text: saved.text, references: saved.references })
-    : draft
-  if (next) {
-    const drafts = new Map(state.drafts)
-    drafts.delete(from)
-    drafts.set(to, next)
-    setStandbyDrafts(drafts)
-  }
-  return true
-}
-
-type StandbyDraftTransferResult = 'none' | 'moved' | 'target-occupied'
-
-export function transferStandbyDraftOnProfileSwitch(fromKey: string, toKey: string, preserveEnvironment = false): StandbyDraftTransferResult {
-  if (fromKey === toKey) return 'none'
-  const state = standbyStore.getState()
-  const from = state.drafts.get(fromKey)
-  if (from === undefined || from.sending || from.conversationId !== undefined) return 'none'
-  const hasMeta = from.inputMeta !== undefined && Object.keys(from.inputMeta).length > 0
-  if (!hasStandbyUserContent(from) && !hasMeta) return 'none'
-  const target = state.drafts.get(toKey)
-  if (target !== undefined && (isStandbyRecordDirty(target) || target.inputMeta !== undefined)) return 'target-occupied'
-  const drafts = new Map(state.drafts)
-  drafts.set(toKey, {
-    ...EMPTY_STANDBY_DRAFT,
-    ...(preserveEnvironment && { envCustomized: from.envCustomized, envNodeId: from.envNodeId, envCwd: from.envCwd }),
-    text: from.text,
-    ...(from.uneditedPrefill && { uneditedPrefill: true }),
-    ...(from.templateSession !== undefined ? { templateSession: from.templateSession } : {}),
-    references: from.references,
-    localFiles: from.localFiles,
-    inputMeta: hasMeta ? from.inputMeta : undefined,
-  })
-  drafts.delete(fromKey)
-  setStandbyDrafts(drafts)
-  return 'moved'
-}
 
 export const useStandbyDraft = (key: string): StandbyDraftState =>
   useSyncExternalStore(standbyStore.subscribe, () => getStandbyDraft(key), () => EMPTY_STANDBY_DRAFT)

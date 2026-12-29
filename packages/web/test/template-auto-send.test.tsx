@@ -167,7 +167,7 @@ describe('prompt template autoSend', () => {
             }])
           } else {
             await Promise.resolve()
-            assert.equal(getStandbyDraft(draftKey).text, 'Say hello right now.')
+            assert.equal(getStandbyDraft(standbyDraftKey({ panel: 'primary', profileId: 'assistant' })).text, 'Say hello right now.')
           }
           assert.equal(create.mock.calls.length, 1)
         })

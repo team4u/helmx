@@ -1,0 +1,94 @@
+import { isPlainObject, MODEL_REF_PATTERN, MODEL_THINKING_LEVELS } from '@helmx/protocol/browser'
+import type { UiStateStore } from '@helmx/ui'
+import { isDraftId } from '../../lib/target-path-model.js'
+import { formatResolvedTargetToken, parseResolvedTargetToken, type WorkspaceLocationState } from '../../lib/url-hash-model.js'
+import { COMPOSER_DRAFT_KEY, draftAddress, parsePersistedSessionDraft, standbyDraftScopeKey } from '../composer-persistence.js'
+import { containsSensitiveCredentialPattern } from '../credential-patterns.js'
+import {
+  getStandbyDraft, isStandbyDraftDirty, resolveTopicDraft, standbyDirtyDraftKeys, subscribeStandbyDrafts,
+  topicById, updateStandbyDraft, type StandbyDraftState,
+} from './standby-drafts.js'
+
+const address = (id: string) => draftAddress(standbyDraftScopeKey(id))
+const session = { tier: 'session' } as const
+
+function savedTopic(raw: unknown) {
+  if (!isPlainObject(raw) || typeof raw.target !== 'string' || typeof raw.text !== 'string') return
+  const target = parseResolvedTargetToken(raw.target)
+  if (target?.kind !== 'agent' || !isDraftId(target.draftId) || !Array.isArray(raw.references) || !Array.isArray(raw.attachments)) return
+  const content = parsePersistedSessionDraft(raw, true)
+  if (!content || content.references.length !== raw.references.length || (content.attachments?.length ?? 0) !== raw.attachments.length) return
+  const { conversationId, model, nextTurnModel, thinkingLevel, nextTurnThinkingLevel, envNodeId, envCwd } = raw
+  for (const ref of [model, nextTurnModel]) if (ref !== undefined && (typeof ref !== 'string' || !MODEL_REF_PATTERN.test(ref))) return
+  for (const level of [thinkingLevel, nextTurnThinkingLevel]) if (level !== undefined && !MODEL_THINKING_LEVELS.some(v => v === level)) return
+  if (conversationId !== undefined && (typeof conversationId !== 'number' || !Number.isSafeInteger(conversationId) || conversationId <= 0)) return
+  if (raw.attachments.length && !conversationId) return
+  if (envNodeId !== undefined && typeof envNodeId !== 'string' || envCwd !== undefined && typeof envCwd !== 'string') return
+  if (raw.referenceEnvironment !== undefined && typeof raw.referenceEnvironment !== 'string') return
+  const result = {
+    referenceEnvironment: raw.referenceEnvironment,
+    ...content, attachments: content.attachments ?? [], target: raw.target, conversationId, model: model as string | undefined, nextTurnModel: nextTurnModel as string | undefined,
+    thinkingLevel: thinkingLevel as string | undefined, nextTurnThinkingLevel: nextTurnThinkingLevel as string | undefined,
+    envCustomized: raw.envCustomized === true, envNodeId, envCwd, thinkingLevelSynced: raw.thinkingLevelSynced === true,
+  }
+  return containsSensitiveCredentialPattern(JSON.stringify(result)) ? undefined : result
+}
+
+export function restoreTopicSession(store: UiStateStore, location: WorkspaceLocationState): WorkspaceLocationState {
+  for (const scopeKey of store.scopes({ owner: 'host', key: COMPOSER_DRAFT_KEY }, 'session')) {
+    if (!scopeKey.startsWith('standby:')) continue
+    const id = scopeKey.slice(8)
+    if (!isDraftId(id) || isStandbyDraftDirty(id)) continue
+    const saved = store.get(address(id), undefined, { ...session, parse: savedTopic })
+    if (!saved) continue
+    const { target: token, updatedAt: _, attachments, modelOverride: _preset, ...fields } = saved
+    const target = parseResolvedTargetToken(token)
+    if (target?.kind !== 'agent' || target.draftId !== id) continue
+    resolveTopicDraft(target)
+    updateStandbyDraft(id, { ...fields, uploaded: attachments ?? [], restored: true })
+  }
+  const { primaryTarget, rightFrame } = location
+  return {
+    ...location,
+    primaryTarget: primaryTarget.kind === 'agent' ? resolveTopicDraft(primaryTarget) : primaryTarget,
+    rightFrame: rightFrame?.kind === 'agent' ? resolveTopicDraft(rightFrame) : rightFrame,
+  }
+}
+
+/** A submit may keep advancing after the tab that started it has unmounted. */
+export function watchTopicSession(store: UiStateStore, allowed: () => boolean) {
+  function persist(id: string, draft?: StandbyDraftState) {
+    const target = topicById(id)
+    if (!target) return
+    const key = address(id)
+    if (!draft || !allowed() || !isStandbyDraftDirty(id) || draft.templateSession || draft.uneditedPrefill || draft.inputMeta) {
+      store.clear(key, session)
+      return
+    }
+    const { text, references, uploaded, conversationId, model, thinkingLevel, nextTurnModel, nextTurnThinkingLevel,
+      envCustomized, envNodeId, envCwd, thinkingLevelSynced } = draft
+    const saved = savedTopic({ text, references, referenceEnvironment: draft.referenceEnvironment, target: formatResolvedTargetToken(target), attachments: uploaded, conversationId,
+      model, thinkingLevel, nextTurnModel, nextTurnThinkingLevel, envCustomized, envNodeId, envCwd, thinkingLevelSynced })
+    if (saved) store.set(key, saved, session)
+    else store.clear(key, session)
+  }
+  const unsubscribe = subscribeStandbyDrafts(({ drafts }, previous) => {
+    for (const [id, draft] of drafts) {
+      const before = previous.drafts.get(id)
+      if (before !== draft && (!draft.selection || draft.selection === before?.selection)) persist(id, draft)
+    }
+    if (drafts.size < previous.drafts.size) for (const id of previous.drafts.keys()) if (!drafts.has(id)) persist(id)
+  })
+  const guard = (event: BeforeUnloadEvent) => {
+    const unsafe = standbyDirtyDraftKeys().some(id => {
+      const d = getStandbyDraft(id)
+      return d.sending || d.localFiles.length || d.templateSession || d.inputMeta || !store.isSaved(address(id), 'session')
+    })
+    if (unsafe) { event.preventDefault(); event.returnValue = true }
+  }
+  if (typeof window !== 'undefined') window.addEventListener('beforeunload', guard)
+  return () => {
+    unsubscribe()
+    if (typeof window !== 'undefined') window.removeEventListener('beforeunload', guard)
+  }
+}

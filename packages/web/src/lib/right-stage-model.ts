@@ -6,7 +6,7 @@ import {
 } from '@helmx/ui'
 import { openWorkspaceItem, retainWorkspaceItems } from './workspace-strip.js'
 import { screenDocumentQuery } from './screen-document-key.js'
-import { agentSlot, overviewTabKey } from './target-path-model.js'
+import { draftSlot, overviewTabKey } from './target-path-model.js'
 import { normalizeTabMru } from './tab-mru.js'
 import {
   isPrototypeParamKey,
@@ -165,7 +165,7 @@ export function rightStageFrameKey(frame: RightStageFrame): string {
     case 'workbench': return `wb:${frame.conversationId ?? 'primary'}:${normalizeWorkbenchTab(frame.tab)}`
     case 'file': return `file:${frame.conversationId}:${frame.path.trim()}`
     case 'artifact': return `artifact:${frame.artifactId.trim()}`
-    case 'agent': return `a:${agentSlot(frame)}`
+    case 'agent': return `a:${draftSlot(frame)}`
     case 'screen': return frame.rightStageKey ?? `views:${frame.pluginId}/${frame.screenId}`
     case 'assistant': return 'assistant'
     case 'overview': return overviewTabKey(frame)
@@ -419,6 +419,7 @@ const isConvBound = (f: RightStageFrame, id: number): boolean => 'conversationId
 
 export function isDuplicateOfPrimaryTarget(frame: RightStageFrame, primary: ResolvedTarget, screens?: RightStageScreenCatalog): boolean {
   if (isCompanion(frame)) return false
+  if (frame.kind === 'agent' && primary.kind === 'agent' && frame.draftId) return frame.draftId === primary.draftId
   if (frame.kind === 'screen' && primary.kind === 'screen') {
     const key = screenRightStageDocKey(primary, screens)
     if (key !== undefined) return screenRightStageDocKey(frame, screens) === key

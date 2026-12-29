@@ -26,7 +26,7 @@ import { useConversationPage } from './store/use-conversation-query.js'
 import { selectHostNodes, selectHostProfiles } from './store/zustand-state.js'
 import { serverNow } from './server-clock.js'
 import { agentStandbyTarget } from './target-path-model.js'
-import { isNarrowViewportForSplit, matchesUiScope } from './types.js'
+import { isNarrowViewportForSplit, isSameResolvedTarget, matchesUiScope } from './types.js'
 import { createWorkbenchNavigation, resolveConversationSplit } from './workbench-navigation.js'
 import { selectAskDockPendingAsks } from '../conversation/ask-dock-model.js'
 
@@ -186,9 +186,14 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
       const hasRefs = Array.isArray(options?.references) && options.references.length > 0
       const hasAppend = typeof options?.appendText === 'string' && options.appendText.trim() !== ''
       const t = createWebTranslator(store.getLocale())
+      const active = split ? store.getRightTarget() : store.getPrimaryTarget()
+      if (options?.onlyIfEmpty && active?.kind === 'agent' && active.draftId && getStandbyDraft(active.draftId).envCustomized &&
+          isSameResolvedTarget({ ...active, draftId: undefined }, target)) {
+        store.actions.pushNotice({ type: 'notification', level: 'info', title: t('composer.standby.prefillCustomEnv') })
+        return false
+      }
       return openNewTopic({
         target, panel: split ? 'split' : 'primary', openTarget: store.actions.openTarget,
-        t, pushNotice: store.actions.pushNotice,
         store,
       }, {
         flush: false, caret: 'end',

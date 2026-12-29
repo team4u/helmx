@@ -1,0 +1,112 @@
+import './helpers/register-happy-dom.js'
+import assert from 'node:assert/strict'
+import { afterEach, test } from 'vitest'
+import { UiStateStore } from '@helmx/ui'
+import { makeTestStore, createMemoryUiStateStorage } from './helpers/store.js'
+import { ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
+import { makeConversation } from './helpers/fixtures.js'
+import { configureTopic, getStandbyDraft, resetStandbyDrafts, updateStandbyDraft, clearStandbyDraft } from '../src/conversation/agent-standby/standby-drafts.js'
+import { formatLocationHash, parseLocationHash } from '../src/lib/url-hash-model.js'
+import { startNewTopic } from '../src/shell/contextual-new-topic.js'
+import { draftAddress, standbyDraftScopeKey } from '../src/conversation/composer-persistence.js'
+
+ensureHappyDom()
+afterEach(() => { resetHappyDom(); resetStandbyDrafts() })
+const options = { profiles: [{ id: 'coder' }], conversations: [makeConversation(1, { profileId: 'coder' })] }
+const address = (id: string) => draftAddress(standbyDraftScopeKey(id))
+const topic = (store: ReturnType<typeof makeTestStore>, right = false) => {
+  const target = right ? store.getRightTarget() : store.getPrimaryTarget()
+  assert.ok(target?.kind === 'agent' && target.draftId)
+  return { ...target, draftId: target.draftId }
+}
+
+test('同目标多份草稿复用空稿，区分主从窗格，关闭后按原 ID 与独立工作台恢复', async () => {
+  const store = makeTestStore(options)
+  await startNewTopic(store)
+  const a = topic(store)
+  updateStandbyDraft(a.draftId, { text: 'Alpha' })
+  store.actions.openTarget({ kind: 'overview' }, { split: true, focus: false })
+  await startNewTopic(store, { blank: true, panel: 'primary', source: a })
+  const b = topic(store)
+  assert.notEqual(b.draftId, a.draftId)
+  assert.equal(store.getRightStage().tabs.length, 0)
+  await startNewTopic(store, { blank: true })
+  assert.deepEqual(topic(store), b)
+  updateStandbyDraft(b.draftId, { text: 'Beta' })
+  store.actions.openTarget(a)
+  assert.equal(store.getRightStage().tabs[0]?.kind, 'overview')
+  store.actions.closeWorkspaceTab(`agent:draft:${a.draftId}`)
+  store.actions.reopenLastClosedWorkspaceTab()
+  assert.deepEqual(topic(store), a)
+  assert.equal(store.getRightStage().tabs[0]?.kind, 'overview')
+  store.actions.openTarget(b, { split: true })
+  assert.deepEqual(topic(store, true), b)
+  assert.deepEqual(parseLocationHash(formatLocationHash(store.getLocationState())), store.getLocationState())
+  store.actions.openTarget({ kind: 'conversation', conversationId: 1 })
+  await startNewTopic(store, { panel: 'primary', source: a })
+  assert.deepEqual(topic(store), b)
+  assert.equal(getStandbyDraft(a.draftId).text, 'Alpha')
+})
+
+test('后台首发精确替换标签，保留锁定、MRU 与前台焦点，关闭后成功仅替换最近关闭记录', async () => {
+  const store = makeTestStore(options)
+  await startNewTopic(store)
+  const a = topic(store)
+  updateStandbyDraft(a.draftId, { text: 'Alpha', sending: true })
+  store.actions.openTarget({ kind: 'overview' }, { split: true })
+  store.actions.setRightLocked(true)
+  store.actions.openTarget({ kind: 'conversation', conversationId: 1 })
+  const focused = store.getNavSlice().focusedPanel
+  clearStandbyDraft(a.draftId)
+  assert.equal(store.settleTopicTab(a, 91), false)
+  assert.equal(store.getNavSlice().rightLockKey, 'c/91')
+  assert.equal(store.getNavSlice().focusedPanel, focused)
+  assert.equal(store.getWorkspaceTabs().strip.activeKey, 'c/1')
+  assert.deepEqual(store.getWorkspaceTabs().strip.mru.slice(0, 2), ['c/1', 'c/91'])
+  await startNewTopic(store, { source: a, panel: 'primary' })
+  const b = topic(store)
+  updateStandbyDraft(b.draftId, { text: 'Beta', sending: true })
+  store.actions.closeWorkspaceTab(`agent:draft:${b.draftId}`)
+  clearStandbyDraft(b.draftId)
+  assert.equal(store.settleTopicTab(b, 92), false)
+  assert.equal(store.getWorkspaceTabs().recentlyClosed[0]?.key, 'c/92')
+  assert.ok(!store.getWorkspaceTabs().targetByKey['c/92'])
+  store.actions.reopenLastClosedWorkspaceTab()
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 92 })
+})
+
+test('草稿刷新只恢复本窗口完整内容、模型、环境及会话内上传记录，旧地址不能更换归属', async () => {
+  const sessionStorage = createMemoryUiStateStorage()
+  const localStorage = createMemoryUiStateStorage()
+  const create = () => makeTestStore({ ...options, uiState: new UiStateStore({ sessionStorage, localStorage }) })
+  const store = create()
+  await startNewTopic(store)
+  const a = topic(store)
+  const upload = { artifactId: 'art-1', name: 'report.md', size: 5, mimeType: 'text/markdown' }
+  const current = configureTopic(a.draftId, { ...a, draftScope: { pluginId: 'team', id: 'beta' } })
+  store.actions.openTarget(current)
+  updateStandbyDraft(a.draftId, { text: 'only in session', conversationId: 19, uploaded: [upload], model: 'vendor/model',
+    envCustomized: true, envNodeId: 'gpu', envCwd: '/work', thinkingLevel: 'high' })
+  const warn = () => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+  assert.ok(store.uiState.isSaved(address(a.draftId), 'session'))
+  assert.equal(warn(), false)
+  assert.ok(![...localStorage.data.values()].some(value => value.includes(a.draftId) || value.includes('only in session')))
+  store.dispose()
+  resetStandbyDrafts()
+  const restored = create()
+  restored.actions.openTarget(a)
+  assert.deepEqual(topic(restored), current)
+  const draft = getStandbyDraft(a.draftId)
+  assert.deepEqual([draft.text, draft.conversationId, draft.uploaded, draft.model, draft.envCwd, draft.thinkingLevel], ['only in session', 19, [upload], 'vendor/model', '/work', 'high'])
+  for (const text of ['a'.repeat(16001), '中'.repeat(15000), 'api_key=secret-value']) {
+    updateStandbyDraft(a.draftId, { text })
+    assert.equal(restored.uiState.isSaved(address(a.draftId), 'session'), false)
+    assert.equal(getStandbyDraft(a.draftId).text, text)
+    assert.ok(warn())
+  }
+  updateStandbyDraft(a.draftId, { text: 'safe', localFiles: [{ key: 'file', name: 'x', size: 1, mimeType: 'text/plain', file: new File(['x'], 'x') }] })
+  assert.ok(warn())
+  restored.prepareLogoutHistoryReset()
+  assert.equal(warn(), false)
+  assert.equal(sessionStorage.length, 0)
+})

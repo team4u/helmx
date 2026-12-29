@@ -9,7 +9,7 @@ import { resetRecoverableDrafts } from '../../conversation/composer-recovery.js'
 import { clearPendingComposerInserts } from '../../conversation/composer-inserts.js'
 import { getComposerDirtySummary, subscribeComposerDirty } from '../../conversation/composer-dirty.js'
 import {
-  isStandbyDraftDirty, moveStandbyDraft, standbyDraftKey, subscribeDirtyStandbyDrafts,
+  forgetTopic, isStandbyDraftDirty, resolveTopicDraft, standbyDirtyDraftKeys, standbyDraftKey, subscribeDirtyStandbyDrafts,
 } from '../../conversation/agent-standby/standby-drafts.js'
 import { createWebTranslator } from '../../i18n/catalog.js'
 import { tabAttention, trackingSources } from '../../overview/use-conversation-tracking.js'
@@ -208,6 +208,7 @@ export class StoreWorkspaceTabsController {
   private getRightStageDirtyKeys(): string[] {
     const keys = getComposerDirtySummary().conversationIds.map(id => `c:${id}`)
     for (const [key, meta] of this.state.rightTabMeta) if (meta.dirty === true) keys.push(key)
+    for (const id of standbyDirtyDraftKeys()) keys.push(`a:draft:${id}`)
     return keys
   }
 
@@ -304,7 +305,7 @@ export class StoreWorkspaceTabsController {
       this.setWorkbenchLock(false)
     }
     const resolved = this.state.nav
-    if (resolved.rightOpen && (resolved.primaryTarget.kind === 'screen' || resolved.primaryTarget.kind === 'conversation') &&
+    if (resolved.rightOpen && (resolved.primaryTarget.kind === 'screen' || resolved.primaryTarget.kind === 'conversation' || resolved.primaryTarget.kind === 'agent') &&
         (resolved.rightStage !== previous.nav.rightStage || !previous.nav.rightOpen ||
         resolved.primaryTarget !== previous.nav.primaryTarget || this.screens !== previous.groupedUi.screens)) {
       const collision = resolveLockedRightStageForTarget(resolved.rightStage, resolved.primaryTarget, this.screens)
@@ -374,7 +375,7 @@ export class StoreWorkspaceTabsController {
 
   openPrimary = (target: ResolvedTarget, intent: PrimaryOpenIntent): void => {
     const catalog = this.buildCatalog()
-    this.applyPrimaryOpen(target, intent, catalog, { fresh: true })
+    this.applyPrimaryOpen(target.kind === 'agent' ? resolveTopicDraft(target) : target, intent, catalog, { fresh: true })
   }
 
   private applyPrimaryOpen(target: ResolvedTarget, intent: PrimaryOpenIntent, catalog: WorkspaceTabsCatalog, opts: { fresh: boolean }): void {
@@ -388,7 +389,6 @@ export class StoreWorkspaceTabsController {
     }
     if (changed || opts.fresh) this.tabs.catalog.protectNavigation(key)
 
-    // A first send names its source explicitly. A new ID alone may come from another window.
     const replaceTabKey = replaceTarget && this.tabKeyOf(replaceTarget)
     if (isWorkspaceTabKeyPruned(key, catalog)) {
       if (changed && (replaceTarget || mode)) this.pendingOpen = { target, intent: { mode, replaceTarget } }
@@ -537,8 +537,6 @@ export class StoreWorkspaceTabsController {
     for (const { key } of state.strip.tabs) {
       if (key.startsWith('agent:') && isDirty(resolveWorkspaceTabTarget(state, key))) open.add(key)
     }
-    // A different environment can share the same slot. Protect the incoming draft
-    // during navigation and pruning, but auto-pin only the draft actually open.
     const includingTarget = target && isDirty(target) ? new Set(open).add(this.tabKeyOf(target)) : open
     return { open, includingTarget }
   }
@@ -586,7 +584,8 @@ export class StoreWorkspaceTabsController {
     const pending = (stage: RightStageState) => stage.tabs.some(frame => frame.kind === 'assistant')
     if (!primary && !tabs.targetByKey.assistant && !pending(rightStage) &&
         !Array.from(this.tabs.owner.memory.values()).some(entry => pending(entry.stage))) return
-    const destination = assistantTarget(current)
+    const assistant = assistantTarget(current)
+    const destination = assistant.kind === 'agent' ? resolveTopicDraft(assistant) : assistant
     if (destination.kind === 'assistant') return
 
     if (primary || rightTarget?.kind === 'assistant') this.store.pendingHistoryMode = 'replace'
@@ -717,7 +716,7 @@ export class StoreWorkspaceTabsController {
       for (const frame of this.state.nav.rightStage.tabs) {
         if (frame.kind === 'screen') extraDocKeys.push(this.tabKeyOf(frame))
       }
-      missingStatusDocs = collectMissingWorkspaceTabStatusDocs(next.strip.tabs, catalog.groupedUi.screens, catalog.pluginDocs, catalog.groupedUi.sidebarItems, extraDocKeys)
+      missingStatusDocs = collectMissingWorkspaceTabStatusDocs(next.strip.tabs, catalog.groupedUi.screens, catalog.pluginDocs, catalog.groupedUi.sidebarItems, extraDocKeys, next.targetByKey)
 
       // Use the actual result of pruning. An otherwise valid tab can disappear
       // only when its directory reports the item missing.
@@ -967,13 +966,67 @@ export class StoreWorkspaceTabsController {
     })
   }
 
+  updateTopicTargets(target: Extract<ResolvedTarget, { kind: 'agent' }>) {
+    const id = target.draftId
+    if (!this.live || !id) return
+    const key = this.tabKeyOf(target)
+    const replace = (stage: RightStageState) => {
+      const index = stage.tabs.findIndex(frame => frame.kind === 'agent' && frame.draftId === id)
+      if (index < 0) return stage
+      const tabs = [...stage.tabs]
+      tabs[index] = target
+      return { ...stage, tabs }
+    }
+    this.store.runInBatch(() => {
+      const state = this.workspace
+      if (state.targetByKey[key]) this.setWorkspaceTabs({ ...state, targetByKey: { ...state.targetByKey, [key]: target } })
+      this.mapStages(replace)
+    })
+  }
+
+  /** Rekey a completed draft in place, including parked workbenches. Never activate a background tab. */
+  settleTopicTab(target: Extract<ResolvedTarget, { kind: 'agent' }>, conversationId: number): boolean {
+    if (!this.live || !target.draftId || this.store.isConversationKnownDeleted(conversationId)) return false
+    forgetTopic(target.draftId)
+    const source = this.tabKeyOf(target)
+    const conversation = { kind: 'conversation' as const, conversationId }
+    const destination = this.tabKeyOf(conversation)
+    const { nav } = this.state
+    const primary = this.tabKeyOf(nav.primaryTarget) === source
+    const right = nav.rightOpen && nav.rightStage.activeKey === rightStageFrameKey(target)
+    const visible = right || (primary && (!nav.rightOpen || (isInlineRightStageViewport() && !nav.rightMaximized)))
+    this.store.runInBatch(() => {
+      this.store.requestActions.conversationSummaries.cancelSnapshotVerification(conversationId)
+      this.tabs.catalog.observeConversationUpsert(conversationId)
+      const replace = (stage: RightStageState) => remapFrames(stage, frame =>
+        frame.kind === 'agent' && frame.draftId === target.draftId ? conversation : frame).stage
+      const { state, rekeyed } = reconcileWorkspaceTabKeys(this.workspace, [], conversation, source)
+      if (rekeyed.size) {
+        this.tabs.rekey(rekeyed)
+        this.rightMemoryChanged = true
+      }
+      const recentlyClosed = state.recentlyClosed.map(entry => {
+        const stage = entry.right && replace(entry.right.stage)
+        const right = stage && entry.right ? { ...entry.right, stage } : undefined
+        if (entry.key === source) return { ...entry, key: destination, target: conversation, label: this.store.ttInternal('conv.labelWithId', { id: conversationId }), right }
+        return stage !== entry.right?.stage ? { ...entry, right } : entry
+      })
+      this.setWorkspaceTabs(reconcileWorkspaceTabsCatalog({ ...state, recentlyClosed }, this.buildCatalog(), this.tabs.dynamicMeta))
+      if (primary || right) this.store.pendingHistoryMode = 'replace'
+      if (primary || nav.rightLockKey === source) this.store.patchNav({
+        ...(primary && { primaryTarget: conversation }), ...(nav.rightLockKey === source && { rightLockKey: destination }),
+      })
+      this.mapStages(replace)
+    })
+    return visible
+  }
+
   promoteRightTab(target: ResolvedTarget, frameKey: string): void {
     const key = this.tabKeyOf(target)
     if (!this.live || this.tabs.inFlight.split.has(frameKey) || this.tabs.inFlight.primary.has(key)) return
     if (isWorkspaceTargetPruned(target, this.buildCatalog())) return
     if (this.tabs.dynamicMeta.get(key)?.dirty) return this.notifyDirtyRightFrameBlocked()
     this.store.runInBatch(() => {
-      if (target.kind === 'agent' && !moveStandbyDraft(this.store.uiState, target, 'primary', this.store.getComposerPersistenceEpoch() !== undefined)) return this.notifyDirtyRightFrameBlocked()
       this.openPrimary(target, { promotedRightFrameKey: frameKey, mode: 'pinned' })
     })
   }
@@ -992,7 +1045,6 @@ export class StoreWorkspaceTabsController {
     const plan = transferToRight(nav, this.workspace, this.tabs.owner, key, this.buildCatalog(), this.tabs.dynamicMeta, this.getRightStageDirtyKeys())
     if (!plan) return
     this.store.runInBatch(() => {
-      if (moved.kind === 'agent' && !moveStandbyDraft(this.store.uiState, moved, 'split', this.store.getComposerPersistenceEpoch() !== undefined)) return this.notifyDirtyRightFrameBlocked()
       this.commitLayout(plan)
     })
   }

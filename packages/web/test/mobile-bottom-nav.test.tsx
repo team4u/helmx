@@ -217,10 +217,11 @@ describe('mobile-bottom-nav', () => {
     const hash = '#/a/assistant?node=gpu&cwd=%2Fwork'
     const selector = '.agent-standby-pane textarea.composer-textarea'
     await navigateHash(hash, () => !!host.querySelector('.agent-standby-pane'))
+    const exactHash = window.location.hash
     await typeComposerText(await waitForComposerEditor(host, selector), 'keep this draft')
     await openGlobalOverview(host)
     await act(async () => window.history.back())
-    await waitForCondition(() => window.location.hash === hash)
+    await waitForCondition(() => window.location.hash === exactHash)
     assert.equal((await waitForComposerEditor(host, selector)).value, 'keep this draft')
   })
 
@@ -334,7 +335,7 @@ describe('mobile-bottom-nav', () => {
     await checkFocus()
     await openListboxAndClick((await openDrawer(host)).querySelector('.new-topic-profile-trigger'), 'Assistant')
     await waitForCondition(() => !!host.querySelector('.agent-standby-pane[data-agent="assistant"]'))
-    assert.equal(window.location.hash, '#/a/assistant/scope/demo:teams/a?node=remote&cwd=%2Fwork%2Ftools')
+    assert.match(window.location.hash, /^#\/a\/assistant\/scope\/demo:teams\/a\?draft=[a-f0-9]{32}&node=remote&cwd=%2Fwork%2Ftools$/)
   })
 
   test('New offers plugin creation from a chat, preserves its draft, and returns to one tap when the plugin is disabled', async () => {
@@ -379,7 +380,7 @@ describe('mobile-bottom-nav', () => {
     assert.equal((await waitForComposerEditor(host)).value, draft)
 
     await openSheet()
-    await clickAndWait(actions()[0]!, () => window.location.hash === '#/a/assistant')
+    await clickAndWait(actions()[0]!, () => window.location.hash.startsWith('#/a/assistant?draft='))
     const standby = await waitForComposerEditor(host, '.agent-standby-pane textarea.composer-textarea')
     await waitForCondition(() => document.activeElement === standby && sheet() === null)
 
@@ -404,7 +405,7 @@ describe('mobile-bottom-nav', () => {
     })
     await waitForCondition(() => sheet() === null && !newTrigger().hasAttribute('aria-haspopup'))
     await returnToChat(host)
-    await clickAndWait(newTrigger(), () => window.location.hash === '#/a/assistant')
+    await clickAndWait(newTrigger(), () => window.location.hash.startsWith('#/a/assistant?draft='))
   })
 
   test('short landscape viewport keeps the task view trigger in the top bar', async () => {
@@ -702,7 +703,7 @@ describe('mobile-bottom-nav', () => {
     await checkDrawerTools(host, await openDrawer(host))
   })
 
-  test('mobile New inherits the active role in its default environment, and each notice leads back to the environment draft just displaced (three directories)', async () => {
+  test('mobile New inherits the active role in its default environment, and keeps independent drafts in each environment (three directories)', async () => {
     setMobileViewport()
     const review = (id: number): ReturnType<typeof makeConversation> =>
       makeConversation({ id, title: `Review ${id}`, profileId: id === 1 ? 'assistant' : 'coder', nodeId: 'gpu', cwd: `/srv/review-${id}`, createdAt: id * 1000, updatedAt: id * 1000 })
@@ -716,32 +717,28 @@ describe('mobile-bottom-nav', () => {
     const draftKey = (id: number) => standbyDraftKey({ panel: 'primary', profileId: 'coder', nodeId: 'gpu', cwd: `/srv/review-${id}` })
     const defaultKey = standbyDraftKey({ panel: 'primary', profileId: 'coder' })
     const envHash = (id: number) => `#/a/coder?node=gpu&cwd=${encodeURIComponent(`/srv/review-${id}`)}`
-    const onDefault = () => window.location.hash === '#/a/coder'
+    const onDefault = () => window.location.hash === `#/a/coder?draft=${defaultKey}`
     const standbyHash = (id: number) => window.location.hash.startsWith('#/a/coder') && window.location.hash.includes(encodeURIComponent(`/srv/review-${id}`))
-    const toastMentioning = (cwd: string): HTMLElement | null =>
-      [...host.querySelectorAll<HTMLElement>('.toast-item')].find((el) => el.textContent?.includes(cwd)) ?? null
     const openConversation = async (id: number) => {
       await actHashChange(`#/c/${id}`)
       await waitForCondition(() => window.location.hash.startsWith(`#/c/${id}`) && host.querySelector('[data-testid="mobile-nav-new"]') !== null)
     }
 
-    await clickAndWait(newBtn(), () => window.location.hash === '#/a/assistant')
+    await clickAndWait(newBtn(), () => window.location.hash.startsWith('#/a/assistant?draft='))
     await openConversation(2)
     await clickAndWait(newBtn(), onDefault)
     assert.ok(host.querySelector('input[aria-label="New conversation working directory"]') === null)
     act(() => { updateStandbyDraft(defaultKey, { text: 'draft D' }) })
-    // 每次新建都应回到默认环境，提示指向刚被换出的草稿，且能回到它的坐标。
+    // 新建沿用会话角色和默认环境，深链仍能精确选择原稿。
     for (const [id, text, next] of [[1, 'draft A', 2], [2, 'draft B', 3]] as const) {
       await navigateHash(envHash(id), () => standbyHash(id))
       act(() => { updateStandbyDraft(draftKey(id), { text }) })
       await openConversation(next)
-      await clickAndWait(newBtn(), () => onDefault() && toastMentioning(`/srv/review-${id}`) !== null)
+      await clickAndWait(newBtn(), onDefault)
       assert.equal(getStandbyDraft(draftKey(id)).text, text)
     }
-    const latest = toastMentioning('/srv/review-2')!
-    assert.ok(latest.textContent?.includes('Unsent draft on the previous standby page') && latest.textContent.includes('coder still has an unsent draft on the standby page for gpu · /srv/review-2'))
     assert.deepEqual([getStandbyDraft(draftKey(1)).text, getStandbyDraft(draftKey(2)).text, getStandbyDraft(draftKey(3)).text, getStandbyDraft(defaultKey).text], ['draft A', 'draft B', '', 'draft D'])
-    await clickAndWait(latest.querySelector<HTMLElement>('.toast-custom-action-btn')!, () => standbyHash(2))
+    await navigateHash(envHash(2), () => standbyHash(2))
     assert.equal(getStandbyDraft(draftKey(2)).text, 'draft B')
   })
 })

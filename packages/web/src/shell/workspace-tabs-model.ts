@@ -40,7 +40,7 @@ import {
 import { conversationIndex } from '../lib/conversation-index.js'
 import { findScopedOverviewGroup } from '../overview/conversation-groups.js'
 import { draftGroup } from '../lib/conversation-directory.js'
-import { agentSlot, overviewTabKey, parseAgentSlot } from '../lib/target-path-model.js'
+import { draftSlot, isDraftId, overviewTabKey, parseAgentSlot } from '../lib/target-path-model.js'
 import { normalizeTabMru } from '../lib/tab-mru.js'
 import { screenDocumentQuery } from '../lib/screen-document-key.js'
 import {
@@ -333,7 +333,7 @@ export function screenEditorKey(target: Extract<ResolvedTarget, { kind: 'screen'
 export function targetToWorkspaceTabKey(target: ResolvedTarget, screens?: ScreenEntries): string {
   switch (target.kind) {
     case 'conversation': return `c/${target.conversationId}`
-    case 'agent': return `agent:${agentSlot(target)}`
+    case 'agent': return `agent:${draftSlot(target)}`
     case 'assistant': return 'assistant'
     case 'overview': return overviewTabKey(target)
     case 'screen': {
@@ -345,7 +345,8 @@ export function targetToWorkspaceTabKey(target: ResolvedTarget, screens?: Screen
   }
 }
 
-export const isPersistableWorkspaceTabKey = (key: string): boolean => !key.startsWith('agent:') && parseWorkspaceTabKeyToTarget(key) !== null
+export const isTopicTabKey = (key: string): boolean => key.startsWith('agent:draft:') && isDraftId(key.slice(12))
+export const isPersistableWorkspaceTabKey = (key: string): boolean => isTopicTabKey(key) || (!key.startsWith('agent:') && parseWorkspaceTabKeyToTarget(key) !== null)
 
 export function parseWorkspaceTabKeyToTarget(key: string): ResolvedTarget | null {
   if (isPrototypeParamKey(key)) return null
@@ -478,6 +479,7 @@ export function collectMissingWorkspaceTabStatusDocs(
   pluginDocs: Readonly<Record<string, unknown>> | undefined,
   sidebarItems: SidebarEntries = [],
   extraKeys?: Iterable<string>,
+  targets?: Readonly<Record<string, ResolvedTarget>>,
 ): Array<{ pluginId: string; doc: string }> {
   const sourceByCoord = new Map<string, { pluginId: string; doc: string }>()
   for (const e of screens) {
@@ -494,7 +496,8 @@ export function collectMissingWorkspaceTabStatusDocs(
   }
   const considerKey = (key: string, includeBadge: boolean): void => {
     if (key.startsWith('agent:')) {
-      const scope = parseAgentSlot(key.slice(6))?.draftScope
+      const target = targets?.[key]
+      const scope = target?.kind === 'agent' ? target.draftScope : parseAgentSlot(key.slice(6))?.draftScope
       if (scope) for (const { pluginId, spec } of sidebarItems) {
         if (pluginId === scope.pluginId && spec.conversationGroups) considerDoc(pluginId, spec.conversationGroups.doc)
       }
@@ -549,6 +552,7 @@ export function buildWorkspaceTabItem(
   persistedLabel?: string,
   dynamicMeta?: ScreenTabMetaUpdate,
   activeKey?: string,
+  target?: ResolvedTarget | null,
 ): TabStripItem {
   if (key.startsWith('c/')) {
     const id = parseCanonicalId(key.slice(2)) ?? 0
@@ -559,7 +563,7 @@ export function buildWorkspaceTabItem(
     return { key, label, icon: 'message-square', title: label, ...status }
   }
   if (key.startsWith('agent:')) {
-    const agent = parseAgentSlot(key.slice(6))
+    const agent = target?.kind === 'agent' ? target : parseAgentSlot(key.slice(6))
     const topic = catalog.t('shell.tabs.newTopicWithProfile', { profile: resolveAgentProfileLabel(agent?.profileId ?? key, catalog) })
     const scope = agent?.draftScope
     const group = scope && draftGroup(scope, catalog.groupedUi.sidebarItems, key => catalog.pluginDocs?.[key])
@@ -647,6 +651,7 @@ export function isWorkspaceTabKeyPruned(key: string, catalog: WorkspaceTabsCatal
     const parsed = parseScreenTabKey(key)
     return !parsed || isPluginContributionPruned(parsed.pluginId, parsed.screenId, catalog.groupedUi.screens, catalog)
   }
+  if (isTopicTabKey(key)) return false
   if (key.startsWith('agent:')) {
     const profileId = parseAgentSlot(key.slice(6))?.profileId
     if (!profileId) return true
@@ -676,7 +681,7 @@ export function isWorkspaceTabKeySoftPruned(
   key: string,
   catalog: WorkspaceTabsCatalog,
   softPrune: WorkspaceTabSoftPruneContext | undefined,
-  options?: { isClosedEntry?: boolean; isTabDirty?: boolean },
+  options?: { isClosedEntry?: boolean; isTabDirty?: boolean; target?: ResolvedTarget },
 ): boolean {
   if (!softPrune) return false
   const isClosed = options?.isClosedEntry === true
@@ -692,7 +697,7 @@ export function isWorkspaceTabKeySoftPruned(
     return isClosed || softPrune.removedScreenItemIds?.get(coord)?.has(itemId) === true || (softPrune.hydratedScreenCoords?.has(coord) === true && !isProtected)
   }
   if (key.startsWith('agent:')) {
-    const profileId = parseAgentSlot(key.slice(6))?.profileId
+    const profileId = options?.target?.kind === 'agent' ? options.target.profileId : parseAgentSlot(key.slice(6))?.profileId
     if (!profileId || catalog.profilesReady !== true || catalog.profiles.some((p) => p.id === profileId)) return false
     return isClosed || softPrune.deletedProfileIds?.has(profileId) === true || (softPrune.hydratedProfiles === true && !isProtected)
   }
@@ -707,7 +712,7 @@ export function isRightStageFrameSoftPruned(
 ): boolean {
   if (!softPrune) return false
   if (frame.kind === 'screen') return isWorkspaceTabKeySoftPruned(targetToWorkspaceTabKey(frame, catalog.groupedUi.screens), catalog, softPrune, options)
-  return frame.kind === 'agent' ? isWorkspaceTabKeySoftPruned(targetToWorkspaceTabKey(frame), catalog, softPrune, options) : false
+  return frame.kind === 'agent' ? isWorkspaceTabKeySoftPruned(targetToWorkspaceTabKey(frame), catalog, softPrune, { ...options, target: frame }) : false
 }
 
 export function isRightStageFramePruned(frame: RightStageFrame, catalog: WorkspaceTabsCatalog): boolean {
@@ -731,8 +736,8 @@ export function reopenableWorkspaceTabs(
   entries: readonly ClosedWorkspaceTabEntry[], openKeys: ReadonlySet<string> | undefined, catalog: WorkspaceTabsCatalog,
   softPrune?: WorkspaceTabSoftPruneContext,
 ): ClosedWorkspaceTabEntry[] {
-  return entries.filter(({ key }) => !openKeys?.has(key) && !isWorkspaceTabKeyPruned(key, catalog) &&
-    !isWorkspaceTabKeySoftPruned(key, catalog, softPrune, { isClosedEntry: true }))
+  return entries.filter(({ key, target }) => !openKeys?.has(key) && !isWorkspaceTabKeyPruned(key, catalog) &&
+    !isWorkspaceTabKeySoftPruned(key, catalog, softPrune, { isClosedEntry: true, target }))
 }
 
 function pruneClosedTabEntries(
@@ -826,7 +831,7 @@ function settleTabs(
       if (opened && prev.strip.activeKey && prev.strip.activeKey !== key) suppressed.delete(key)
     }
     const refresh = change.edited === undefined || editing
-    const item = refresh ? buildWorkspaceTabItem(key, catalog, key === activeKey, labels[key], dynamic, activeKey) : tab
+    const item = refresh ? buildWorkspaceTabItem(key, catalog, key === activeKey, labels[key], dynamic, activeKey, target) : tab
     const dirty = editing || (refresh && key.startsWith('screen:')) ? dynamic?.dirty === true || undefined : tab.dirty
     const subtitle = tab.subtitle
     if (fixed || dirty) preview = false
@@ -854,13 +859,14 @@ function settleTabs(
 export function reconcileWorkspaceTabKeys(
   state: WorkspaceTabsControllerState,
   screens: ScreenEntries,
-  assistant?: Extract<ResolvedTarget, { kind: 'conversation' | 'agent' }>,
+  replacement?: Extract<ResolvedTarget, { kind: 'conversation' | 'agent' }>,
+  source = 'assistant',
 ): { state: WorkspaceTabsControllerState; rekeyed: Map<string, string> } {
   const rekeyed = new Map<string, string>()
-  if ((!screens.length && !assistant) || !state.strip.tabs.length) return { state, rekeyed }
+  if ((!screens.length && !replacement) || !state.strip.tabs.length) return { state, rekeyed }
   const byKey = new Map<string, TabStripItem>()
   for (const tab of state.strip.tabs) {
-    const target = tab.key === 'assistant' ? assistant : screens.length && tab.key.startsWith('screen:') ? state.targetByKey[tab.key] : undefined
+    const target = tab.key === source ? replacement : screens.length && tab.key.startsWith('screen:') ? state.targetByKey[tab.key] : undefined
     const mapped = target ? targetToWorkspaceTabKey(target, screens) : tab.key
     if (mapped !== tab.key) rekeyed.set(tab.key, mapped)
     const existing = byKey.get(mapped)
@@ -874,8 +880,8 @@ export function reconcileWorkspaceTabKeys(
   const mru = normalizeTabMru(state.strip.mru.map(remap), keys)
   const remappedActive = remap(state.strip.activeKey)
   const targetByKey = remapRecordKeys(state.targetByKey, rekeyed)
-  const destination = rekeyed.get('assistant')
-  if (destination && assistant) targetByKey[destination] = assistant
+  const destination = rekeyed.get(source)
+  if (destination && replacement) targetByKey[destination] = replacement
   const activeKey = keys.has(remappedActive) ? remappedActive : (mru[0] ?? nextTabs[0]?.key ?? '')
   return {
     state: {
@@ -969,7 +975,7 @@ export function reconcileWorkspaceTabsCatalog(
   }
   const validKeys = new Set<string>()
   for (const { key, dirty } of state.strip.tabs) {
-    if (!isWorkspaceTabKeyPruned(key, catalog) && !isWorkspaceTabKeySoftPruned(key, catalog, softPrune, { isTabDirty: dirty })) validKeys.add(key)
+    if (!isWorkspaceTabKeyPruned(key, catalog) && !isWorkspaceTabKeySoftPruned(key, catalog, softPrune, { isTabDirty: dirty, target: state.targetByKey[key] })) validKeys.add(key)
   }
   const recentlyClosed = pruneClosedTabEntries(state.recentlyClosed, catalog, validKeys, softPrune)
   const soleFixedPruned = state.strip.tabs.length === 1 && state.strip.tabs[0]!.fixed === true && !validKeys.has(state.strip.tabs[0]!.key)
@@ -1070,7 +1076,7 @@ export function seedSinglePreviewWorkspaceTab(
 ): WorkspaceTabsControllerState {
   const key = targetToWorkspaceTabKey(target, catalog.groupedUi.screens)
   const isFixed = key.startsWith('agent:') || options?.fixed === true
-  const item: TabStripItem = { ...buildWorkspaceTabItem(key, catalog, true, undefined, options?.dynamicMetaByKey?.get(key)), preview: !isFixed, fixed: isFixed }
+  const item: TabStripItem = { ...buildWorkspaceTabItem(key, catalog, true, undefined, options?.dynamicMetaByKey?.get(key), key, target), preview: !isFixed, fixed: isFixed }
   const conversationBaselines: Record<number, ConversationActivityBaseline> = {}
   if (target.kind === 'conversation') {
     const conv = conversationIndex(catalog.conversations).get(target.conversationId)

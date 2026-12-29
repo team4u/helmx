@@ -1,13 +1,14 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Button, Callout, LoadingState, usePersistedState } from '@helmx/ui'
 import type { GroupComposerPurpose } from '@helmx/plugin-client'
 import { isPlainObject, type DraftScope } from '@helmx/protocol/browser'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { isDraftId } from '../lib/target-path-model.js'
 import { draftGroup } from '../lib/conversation-directory.js'
 import { useGroupedUi, useHelmxExternalStore, usePluginDocsSubset, useProfilesSlice, useStoreActions } from '../lib/store-context.js'
 import { defaultTopicProfile } from '../shell/contextual-new-topic.js'
 import {
-  canRestoreStandbyDraft, isStandbyDraftDirty, standbyDraftKey, useStandbyDraft,
+  canRestoreStandbyDraft, isStandbyDraftDirty, resolveTopicDraft, standbyDraftKey, topicById, useStandbyDraft,
 } from './agent-standby/standby-drafts.js'
 import { AgentStandbyPane } from './AgentStandbyPane.js'
 
@@ -41,24 +42,33 @@ function StandbyDraftPane({ isSplit, purpose, onPendingDraftChange, ...defaults 
   const { draftScope } = defaults
   // Keep only the address. The editor and the full standby page share the actual draft.
   const panel = isSplit ? 'split' : 'primary'
-  const [saved, save, clear] = usePersistedState<Pick<typeof defaults, 'profileId' | 'cwd' | 'nodeId'> | null>('group-draft-target', null, {
+  const [saved, save, clear] = usePersistedState<(Pick<typeof defaults, 'profileId' | 'cwd' | 'nodeId'> & { draftId?: string }) | null>('group-draft-target', null, {
     scopeKey: purpose ? JSON.stringify([draftScope.pluginId, draftScope.id, purpose.key]) : `${draftScope.pluginId}/${draftScope.id}`, tier: 'session',
     parse: value => isPlainObject(value) && typeof value.profileId === 'string' && value.profileId
       && (value.cwd === undefined || typeof value.cwd === 'string') && (value.nodeId === undefined || typeof value.nodeId === 'string')
-      ? { profileId: value.profileId, nodeId: value.nodeId, cwd: value.cwd } : undefined,
+      && (purpose ? value.draftId === undefined : isDraftId(value.draftId))
+      ? { profileId: value.profileId, nodeId: value.nodeId, cwd: value.cwd, draftId: value.draftId as string | undefined } : undefined,
   })
   // An explicit profile/environment change is local to this editing session until a draft exists.
   const [selection, select] = useState<typeof saved>(null)
   const address = selection ?? saved
-  const target = address ? { ...address, draftScope } : defaults
+  const { profileId, nodeId, cwd } = defaults
+  const held = address?.draftId ? topicById(address.draftId) : undefined
+  const target = useMemo(() => {
+    const destination = { kind: 'agent' as const, profileId, nodeId, cwd, draftScope }
+    if (purpose) return { ...destination, ...address }
+    if (held && held.draftScope?.pluginId === draftScope.pluginId && held.draftScope.id === draftScope.id) return held
+    return resolveTopicDraft(destination)
+  }, [purpose?.key, profileId, nodeId, cwd, draftScope.pluginId, draftScope.id, address, held])
   const key = standbyDraftKey({ panel, ...target, purpose: purpose?.key })
   const draft = useStandbyDraft(key)
-  const empty = canRestoreStandbyDraft(draft) && !draft.envCustomized && !draft.inputMeta && !draft.model && !draft.thinkingLevel
-    && !draft.nextTurnModel && !draft.nextTurnThinkingLevel
+  const empty = canRestoreStandbyDraft(draft)
   useEffect(() => {
     // The child may have hydrated its saved text in the same commit.
     if (empty && saved && !isStandbyDraftDirty(key)) clear()
-    if (!empty && (!saved || (selection && saved !== selection))) save(selection ?? { profileId: target.profileId, nodeId: target.nodeId, cwd: target.cwd })
+    if (!empty && (!saved || saved.draftId !== target.draftId || (selection && saved !== selection))) {
+      save(selection ?? { draftId: target.draftId, profileId: target.profileId, nodeId: target.nodeId, cwd: target.cwd })
+    }
   }, [empty, target, key, saved, save, clear, selection])
   // Membership can arrive before the submit response. Keep the retryable draft visible.
   const pending = draft.sending || (draft.conversationId !== undefined && draft.error !== null)

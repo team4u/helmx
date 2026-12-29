@@ -1,14 +1,14 @@
 import { useCallback, useContext, useEffect } from 'react'
 import type { ContextReference, HelmxLocale } from '@helmx/protocol/browser'
 import { ConversationPreviewContext } from '@helmx/plugin-client'
-import { useKeepAliveCleanup } from '@helmx/ui'
+import { useKeepAliveCleanup, useUiStateStore } from '@helmx/ui'
 import { useStoreActions } from '../lib/store-context.js'
 import {
   EMPTY_DRAFT, hasDraft, mergeSavedDraft, recoveredDraft, sameComposerDraft, uploadsInFlight,
   type ComposerDraft, type ComposerEditor, type EditorState,
 } from './composer-editor.js'
 import { sameComposerGroups } from './composer-groups.js'
-import { conversationDraftScopeKey, useComposerDraftPersistence } from './composer-persistence.js'
+import { conversationDraftScopeKey, draftAddress, useComposerDraftPersistence } from './composer-persistence.js'
 import { consumeRecoverableDraft, getRecoverableDraft, useRecoverableDraft } from './composer-recovery.js'
 import { mergeContextReferences, quoteMergeIssue } from './context-references.js'
 
@@ -30,6 +30,18 @@ export function useComposerSession(
   const recoverableDraft = useRecoverableDraft(conversationId)
   const draftPersistence = useComposerDraftPersistence()
   const sessionScopeKey = conversationDraftScopeKey(conversationId)
+  const uiState = useUiStateStore()
+  useEffect(() => {
+    const guard = (event: BeforeUnloadEvent) => {
+      const { draft, uploadTasks } = read()
+      if (!uploadTasks.length && (!hasDraft(draft) || (editor.persisted.draft === draft && editor.persisted.saved &&
+          uiState?.isSaved(draftAddress(sessionScopeKey), 'session')))) return
+      event.preventDefault()
+      event.returnValue = true
+    }
+    window.addEventListener('beforeunload', guard)
+    return () => window.removeEventListener('beforeunload', guard)
+  }, [editor, read, sessionScopeKey, uiState])
 
   useEffect(() => {
     const live = read().draft
