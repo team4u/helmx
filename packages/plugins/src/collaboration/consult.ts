@@ -10,9 +10,8 @@ import {
   adviceSchema, assertExecutable, consultInput, createPeer, environment, prepareQuestion, receiptFields, route, selectedMessages, unavailable,
   type Advice, type ConsultInput, type Target,
 } from './consult-target.js'
-import { assertSameRequest } from './dispatch-actions.js'
-import { keyOf } from './work-ledger.js'
-import { assertOnline, deliverWithReceipt } from './dispatch-target.js'
+import { assertSameRequest, keyOf } from './message-store.js'
+import { assertOnline, deliverWithReceipt } from './message-target.js'
 import { memberId } from './member.js'
 
 const lookup = s.object(receiptFields)
@@ -222,7 +221,7 @@ export function registerConsult(ctx: HelmxPluginContext) {
   }
   ctx.action<ConsultInput, Advice>({
     id: 'consult', scope: { topLevelOnly: true }, exposeToPrompt: false, exposeAsTool: { name: 'collaboration_consult' },
-    description: 'Wait for an answer in a fresh temporary session with normal tools. Use project defaults (targetScope) or a conversation’s role and environment (targetConversationId). No inherited history, Work or authority. Reuse requestId to retrieve the answer, never repeat an uncertain operation.',
+    description: 'Wait for an answer in a fresh temporary session with normal tools. Use project defaults (targetScope) or a conversation’s role and environment (targetConversationId). No inherited history or authority. Reuse requestId to retrieve the answer, never repeat an uncertain operation.',
     inputSchema: consultInput, outputSchema: adviceSchema,
     presentationMetaSchema: s.object({ text: s.string(), model: s.string() }),
     projectPresentationMeta: (input, out) => ({ text: truncate(host.redact(input.text), 160), model: out.model }),
@@ -271,7 +270,7 @@ export function registerConsult(ctx: HelmxPluginContext) {
   })
   ctx.provide<ConversationActionGuardCapability>(CONVERSATION_ACTION_GUARD_CAPABILITY_ID, {
     assertActionAllowed({ conversationId, pluginId, actionId }) {
-      if (workers.has(conversationId) && pluginId === ctx.pluginId && ['consult', 'dispatch', 'work_create'].includes(actionId)) {
+      if (workers.has(conversationId) && pluginId === ctx.pluginId && ['consult', 'send'].includes(actionId)) {
         throw new HelmxError('consult_transient', 'Return the proposed work to the caller. This temporary session cannot own it.', 409)
       }
     },

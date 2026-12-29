@@ -3,7 +3,7 @@ import { HelmxError, s, type ConversationListPage, type ConversationListQuery, t
 import type { ProjectDirectory } from '../projects/contracts.js'
 import { getConversationOrUndefined } from '../shared-helpers.js'
 import { cid, COLLABORATION_SCOPE_CAPABILITY_ID, scopeProvider, scopeSchema } from './contracts.js'
-import type { DispatchScope } from './dispatch-scope.js'
+import type { MessageDirectory } from './message-scope.js'
 
 const continuation = s.object({
   pinned: s.boolean(), cursor: s.optional(s.string({ minLength: 1, maxLength: 256 })), revision: s.string({ minLength: 1, maxLength: 128 }),
@@ -17,9 +17,9 @@ const input = s.object({
   limit: s.optional(s.integer({ minimum: 1, maximum: 50 })),
 }, { not: { required: ['candidateId'], anyOf: [{ required: ['q'] }, { required: ['after'] }, { required: ['limit'] }] } })
 const output = s.object({ items: s.array(candidate, { maxItems: 50 }), next: s.optional(continuation), restarted: s.optional(s.literal(true)) })
-export type WorkOwnerCandidatePage = Infer<typeof output>
+export type HandoffCandidatePage = Infer<typeof output>
 
-export function registerWorkOwnerCandidates(ctx: HelmxPluginContext, resolveOwnerBinding: DispatchScope['resolveOwnerBinding']) {
+export function registerHandoffCandidates(ctx: HelmxPluginContext, resolveOwnerBinding: MessageDirectory['resolveOwnerBinding']) {
   // A replacement provider can start its directory revision counter over.
   let generation = randomUUID()
   ctx.onCapabilityChanged(COLLABORATION_SCOPE_CAPABILITY_ID, () => { generation = randomUUID() })
@@ -47,12 +47,12 @@ export function registerWorkOwnerCandidates(ctx: HelmxPluginContext, resolveOwne
     return { id, title, profileId, scope, projectLabel: group.label }
   }
 
-  async function readPage({ currentOwnerId, candidateId, q, after, limit = 30 }: Infer<typeof input>, signal?: AbortSignal): Promise<WorkOwnerCandidatePage | undefined> {
+  async function readPage({ currentOwnerId, candidateId, q, after, limit = 30 }: Infer<typeof input>, signal?: AbortSignal): Promise<HandoffCandidatePage | undefined> {
     signal?.throwIfAborted()
     const directory = await readDirectory()
     const groups = new Map(directory.directory?.groups.map(group => [group.id, group]))
     const term = q?.trim().toLowerCase()
-    const items: WorkOwnerCandidatePage['items'] = []
+    const items: HandoffCandidatePage['items'] = []
     if (candidateId !== undefined) {
       const conversation = getConversationOrUndefined(ctx.host, candidateId)
       const row = conversation && project(conversation, directory, groups, currentOwnerId)
@@ -89,15 +89,15 @@ export function registerWorkOwnerCandidates(ctx: HelmxPluginContext, resolveOwne
     }
   }
 
-  ctx.action<Infer<typeof input>, WorkOwnerCandidatePage>({
-    id: 'work_owner_candidates', readOnly: true, idempotent: true, exposeToPrompt: false,
-    description: 'List eligible top-level conversations for a work handoff, excluding currentOwnerId. Search with q or verify one candidateId. Pass next as after with the same query. If the list changed, restarted marks a fresh first page.',
+  ctx.action<Infer<typeof input>, HandoffCandidatePage>({
+    id: 'handoff_candidates', readOnly: true, idempotent: true, exposeToPrompt: false,
+    description: 'List eligible top-level conversations for a handoff, excluding currentOwnerId. Search with q or verify one candidateId. Pass next as after with the same query. If the list changed, restarted marks a fresh first page.',
     inputSchema: input, outputSchema: output,
     async handler(input, { signal }) {
       const page = await readPage(input, signal)
       if (page) return page
       const fresh = await readPage({ ...input, after: undefined }, signal)
-      if (!fresh) throw new HelmxError('work_owner_candidates_changed', 'The candidate list changed while it was loading. Retry to refresh it.', 409)
+      if (!fresh) throw new HelmxError('handoff_candidates_changed', 'The candidate list changed while it was loading. Retry to refresh it.', 409)
       return input.after ? { ...fresh, restarted: true } : fresh
     },
   })
