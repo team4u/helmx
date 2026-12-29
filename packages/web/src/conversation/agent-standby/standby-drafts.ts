@@ -134,7 +134,10 @@ export function matchingTopic(target: AgentTarget): Topic | undefined {
     const draft = getStandbyDraft(id)
     const cwd = (draft.envCustomized ? draft.envCwd : topic.cwd)?.trim() || undefined
     const node = draft.envCustomized ? draft.envNodeId : topic.nodeId
-    if (cwd !== target.cwd || (node ?? (cwd && 'local')) !== (target.nodeId ?? (cwd && 'local'))) continue
+    if (cwd !== target.cwd) continue
+    // An explicit directory without a node is local. No route environment follows profile defaults.
+    const defaultNode = cwd ? 'local' : undefined
+    if ((node ?? defaultNode) !== (target.nodeId ?? defaultNode)) continue
     if (!canRestoreStandbyDraft(draft)) return topic
     empty = topic
   }
@@ -151,13 +154,13 @@ export function resolveTopicDraft(target: AgentTarget): Topic {
   return topic
 }
 
-export function topicOccupied(draftId: string, target: AgentTarget): boolean {
+export function conflictingTopic(draftId: string, target: AgentTarget): Topic | undefined {
   const other = matchingTopic(target)
-  return !!other && other.draftId !== draftId && !canRestoreStandbyDraft(getStandbyDraft(other.draftId))
+  if (other && other.draftId !== draftId && !canRestoreStandbyDraft(getStandbyDraft(other.draftId))) return other
 }
 
 export function configureTopic(draftId: string, target: AgentTarget): Topic | undefined {
-  if (topicOccupied(draftId, target)) return
+  if (conflictingTopic(draftId, target)) return
   const topic = { ...target, draftId }
   topics.set(draftId, topic)
   updateStandbyDraft(draftId, { envCustomized: false, envNodeId: undefined, envCwd: undefined, error: null })

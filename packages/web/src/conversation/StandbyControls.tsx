@@ -17,7 +17,7 @@ import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import { ComposerEnvFields } from './ComposerEnvFields.js'
 import type { EnvDraft } from './composer-model.js'
-import { getStandbyDraft, topicById, topicOccupied, updateStandbyDraft, type StandbyDraftState } from './agent-standby/standby-drafts.js'
+import { getStandbyDraft, topicById, conflictingTopic, updateStandbyDraft, type StandbyDraftState } from './agent-standby/standby-drafts.js'
 import {
   resolveStandbyEffectiveModel, resolveStandbyThinkingLevel, standbyEnvError, type StandbyDefaultEnv,
 } from './agent-standby/standby-model.js'
@@ -152,7 +152,7 @@ export function StandbyEnvBar({ draftKey, draft, resources, defaultEnv, disabled
   const cwd = conflict?.cwd ?? (draft.envCustomized ? draft.envCwd ?? '' : defaultEnv.cwd ?? home ?? '')
   const editEnv = useCallback(({ nodeId, cwd }: EnvDraft) => {
     const topic = topicById(draftKey)
-    if (topic && topicOccupied(draftKey, { ...topic, nodeId, cwd: cwd.trim() || undefined })) {
+    if (topic && conflictingTopic(draftKey, { ...topic, nodeId, cwd: cwd.trim() || undefined })) {
       setConflict({ nodeId, cwd })
       return
     }
