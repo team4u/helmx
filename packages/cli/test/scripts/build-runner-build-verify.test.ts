@@ -7,7 +7,7 @@ import { test, vi } from 'vitest'
 import { BuildArgError, buildUsageText, computeBackendTscFingerprint, parseBuildArgs, planBuildStages, prepareBuildDist, runBuildPlan } from '../../../../scripts/build.mjs'
 import { EARLY_TYPECHECK_TARGETS, POST_TSC_TYPECHECK_TARGETS, parseTypecheckArgs, runParallelTypecheck, TYPECHECK_TARGETS, TypecheckArgError, type TypecheckTargetResult } from '../../../../scripts/typecheck.mjs'
 import { VerifyArgError, parseVerifyArgs, planVerifyStages, verifyUsageText } from '../../../../scripts/verify.mjs'
-import { forwardTestDependencyClosure, planTestCasRun, recordTestCasPass, REPO_GUARDS_UNIT_ID, REPO_WIDE_GUARD_FILES } from '../../../../scripts/lib/test-cas.mjs'
+import { forwardTestDependencyClosure, pendingTestFiles, planTestCasRun, recordTestCasPass, REPO_GUARDS_UNIT_ID, REPO_WIDE_GUARD_FILES } from '../../../../scripts/lib/test-cas.mjs'
 import { classifyChange, computeAffectedPackages, FULL_TIER_TRIGGERS, loadWorkspacePackages } from '../../../../scripts/lib/workspace-meta.mjs'
 import { localTestFilter } from '../../../../scripts/lib/verify-scope.mjs'
 import { repoRoot, runScriptSync, writeTree } from './helpers.js'
@@ -453,7 +453,9 @@ test('scripts/lib/test-cas.mjs: deterministic package CAS hits, transitive inval
     'packages/payload/test/payload.test.ts': 'export {}',
   })
   assert.equal(recordTestCasPass(plan()), 5)
-  assert.deepEqual(ids(plan({ env: { PAYLOAD_NPM_SMOKE: '1' } }).missedUnits), ['payload'])
+  const smoke = plan({ env: { PAYLOAD_NPM_SMOKE: '1' } })
+  assert.deepEqual(ids(smoke.missedUnits), ['payload'])
+  assert.deepEqual(pendingTestFiles(smoke, smoke.filesToRun), smoke.filesToRun)
   assert.deepEqual(plan().filesToRun, [])
 
   for (const rel of ['Dockerfile', '.github/workflows/isolation.yml']) {
@@ -464,10 +466,103 @@ test('scripts/lib/test-cas.mjs: deterministic package CAS hits, transitive inval
 
   const forced = plan({ force: true })
   assert.deepEqual([forced.enabled, forced.allowWrite, forced.missedUnits.length], [false, true, 5])
+  assert.deepEqual(pendingTestFiles(forced, forced.filesToRun), forced.filesToRun)
   for (const env of [{ HELMX_TEST_CAS: '0' }, { CI: 'true' }] as NodeJS.ProcessEnv[]) {
     const disabled = plan({ env })
     assert.deepEqual([disabled.enabled, disabled.allowWrite, recordTestCasPass(disabled)], [false, false, 0])
   }
+})
+
+test('test CAS preserves exact passes across interleaved worktree subsets and rechecks the original snapshot', (t) => {
+  const a = useTempDir(t, 'helmx-pass-a-')
+  const b = useTempDir(t, 'helmx-pass-b-')
+  const casRoot = useTempDir(t, 'helmx-pass-cache-')
+  const left = 'packages/web/test/left.test.tsx'
+  const right = 'packages/web/test/right.test.ts'
+  const common = 'packages/web/test/common.test.ts'
+  const leaf = 'packages/web/src/leaf.tsx'
+  const entry = 'packages/web/src/right.ts'
+  const helper = 'packages/web/test/helpers/fixture.ts'
+  const external = 'packages/core/src/index.ts'
+  const files = {
+    'packages/web/package.json': JSON.stringify({ name: '@helmx/web', dependencies: { '@helmx/core': '*' } }),
+    'packages/core/package.json': JSON.stringify({ name: '@helmx/core' }),
+    [external]: 'export {}',
+    [left]: `import './helpers/fixture.js'`, [helper]: `export * from '../../src/barrel.js'`,
+    'packages/web/src/barrel.ts': `export * from './leaf.js'`,
+    [leaf]: `import './barrel.js'; export const value = <span>A</span>`,
+    [right]: `import '../src/right.js'`, [entry]: `export const value = 'A'`,
+    [common]: `/* ${'x'.repeat(5000)} */ await import('../src/common.js')`, 'packages/web/src/common.ts': 'export {}',
+  }
+  writeTree(a, files)
+  writeTree(b, { ...files, [leaf]: `export const value = <span>B</span>`, [entry]: `export const value = 'B'` })
+  const plan = (repoRoot: string) => planTestCasRun({ repoRoot, casRoot, env: {} })
+  const first = plan(a)
+  const second = plan(b)
+  assert.equal(recordTestCasPass(first, [left, common]), 1)
+  assert.deepEqual(pendingTestFiles(second, [right, common, left]), [right, left])
+  assert.equal(recordTestCasPass(second, [right]), 1)
+  assert.deepEqual(plan(a).filesToRun, [right])
+  assert.deepEqual(plan(b).filesToRun, [left])
+  assert.equal(recordTestCasPass(second, [left]), 1)
+  assert.deepEqual(plan(a).filesToRun, [right])
+  assert.deepEqual(plan(b).filesToRun, [])
+
+  writeTree(a, { [entry]: `export const value = 'B'` })
+  assert.deepEqual(plan(a).filesToRun, [])
+  assert.deepEqual(pendingTestFiles(first, [right, left, 'unknown']), [right, 'unknown'])
+  assert.deepEqual(first.filesToRun, [common, left, right])
+  writeTree(a, { [leaf]: `export const value = <span>C</span>` })
+  assert.deepEqual(plan(a).filesToRun, [left])
+  writeTree(a, { [leaf]: files[leaf] })
+  for (const file of [helper, external, 'packages/web/src/lib/server-clock.ts', 'packages/web/tsconfig.json']) {
+    const original = file === helper || file === external ? files[file] : undefined
+    writeTree(a, { [file]: 'changed' })
+    assert.deepEqual(plan(a).filesToRun, first.filesToRun, file)
+    if (original === undefined) rmSync(path.join(a, file))
+    else writeTree(a, { [file]: original })
+    assert.deepEqual(plan(a).filesToRun, [])
+  }
+})
+
+test('test CAS keeps opaque dependency paths, integration suites and ambiguous resolutions package-wide', (t) => {
+  const repoRoot = useTempDir(t, 'helmx-pass-opaque-')
+  const casRoot = useTempDir(t, 'helmx-pass-store-')
+  const safe = 'packages/cli/test/safe.test.ts'
+  const source = 'packages/cli/src/safe.tsx'
+  const local = `import '../src/safe.js'\n`
+  const opaque = [
+    `import /* expression */ ('../src/' + name)`, `import.meta.glob('../src/*')`, `require(name)`,
+    `import { readFileSync as read } from 'node:fs'`, `import 'node:child_process'`,
+    `import 'unknown-loader'`, `import './missing.js'`, `import './helpers/loader.js'`,
+    `import '../src/opaque.js'`, `import '../src/broken.js'`,
+    `/* ${'x'.repeat(5000)} */ await import(name)`, `/* ${'x'.repeat(5000)} */ import './helpers/loader.js'`,
+  ]
+  writeTree(repoRoot, {
+    'packages/cli/package.json': JSON.stringify({ name: '@helmx/cli' }),
+    'packages/kernel/package.json': JSON.stringify({ name: '@helmx/kernel' }),
+    'packages/kernel/src/safe.ts': 'export {}', 'packages/kernel/test/unit.test.ts': local,
+    [source]: 'export {}', [safe]: local,
+    'packages/cli/test/helpers/loader.ts': `export * from 'node:fs/promises'`,
+    'packages/cli/src/opaque.ts': `export const load = () => import(name)`,
+    'packages/cli/src/broken.ts': `export const x = `,
+    'packages/cli/test/launcher/start.test.ts': local.replace('../', '../../'),
+    'packages/cli/test/feature.integration.test.ts': local,
+    ...Object.fromEntries(opaque.map((body, i) => [`packages/cli/test/case-${i}.test.ts`, local + body])),
+  })
+  const plan = () => planTestCasRun({ repoRoot, casRoot, env: {}, extraDeps: {} })
+  const cold = plan()
+  assert.equal(recordTestCasPass(cold), 2)
+  const index = path.join(casRoot, 'test-imports')
+  const record = path.join(index, readdirSync(index)[0]!)
+  const cache = JSON.parse(readFileSync(record, 'utf8'))
+  for (const key of Object.keys(cache.entries)) cache.entries[key] = []
+  writeFileSync(record, JSON.stringify(cache))
+  assert.deepEqual(plan().filesToRun, [])
+  writeTree(repoRoot, { 'packages/cli/src/other.ts': 'export {}', 'packages/kernel/src/other.ts': 'export {}' })
+  assert.deepEqual(plan().filesToRun, cold.filesToRun.filter(f => f !== safe))
+  writeTree(repoRoot, { 'packages/cli/src/safe.ts': 'export {}' })
+  assert.deepEqual(plan().filesToRun, cold.filesToRun)
 })
 
 test('local verify follows shared fixtures, runtime consumers and test-only imports', (t) => {
@@ -493,6 +588,9 @@ test('local verify follows shared fixtures, runtime consumers and test-only impo
   assert.deepEqual(select('packages/app/test/helpers/unresolved.ts'), [first, second])
   assert.equal(localTestFilter(dir, ['pnpm-lock.yaml']), undefined)
   assert.equal(localTestFilter(dir, ['scripts/run-tests.mjs']), undefined)
+  const scripts = localTestFilter(dir, ['scripts/lib/test-dependencies.mjs'])!
+  assert.ok(scripts('packages/cli/test/scripts/build-runner-build-verify.test.ts'))
+  assert.ok(!scripts(first))
 
   const cli = localTestFilter(repoRoot, ['packages/cli/src/index.ts'])!
   assert.ok(cli('packages/plugins/test/workflow-list-integrity.test.ts'))

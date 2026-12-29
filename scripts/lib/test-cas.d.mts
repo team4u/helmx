@@ -42,4 +42,5 @@ export declare function forwardTestDependencyClosure(
 ): string[]
 
 export declare function planTestCasRun(opts: PlanTestCasRunOptions): TestCasPlan
+export declare function pendingTestFiles(plan: TestCasPlan, files: string[]): string[]
 export declare function recordTestCasPass(plan: TestCasPlan, executed?: string[]): number

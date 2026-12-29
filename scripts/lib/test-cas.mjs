@@ -1,34 +1,25 @@
 /**
  * Deterministic package-level test result CAS (`<git-common-dir>/helmx-cache/cas-v1/test-pkg-pass/`).
  *
- * Why content-addressed package test caching:
- * - Even with warm Vitest workers and externalized `dist/`, most suite time is spent running tests.
- * - During daily edits or cross-worktree merges, most packages' full input closure (source, test
- *   files, transitive workspace dependencies, scripts, configs, lockfile, Node version, runner mode)
- *   is byte-for-byte identical to a verified passing run.
- * - A package key covers its production dependency closure, test helpers and file list. Each
- *   independent test entry is hashed separately within that key, so changing one test need not
- *   run its siblings. Repo guards depend on all package sources, helpers and the test file list.
- *   The architecture check also reads test bodies.
+ * Each entry combines its test body and reachable local sources. The unit key covers
+ * external workspace dependencies, shared inputs and test inventory. Repo guards still
+ * cover all package sources, fixtures and test paths, plus bodies for the boundary check.
  * - Bypassed unconditionally on `--force` / `HELMX_CLEAN_DIST=1` / `HELMX_TEST_CAS=0` /
  *   `HELMX_SHARED_CAS=0` / `CI=true|1`. Never writes cache entries on non-zero Vitest exit.
  */
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import {
-  collectFilesSorted,
-  compareAscii,
-  hashDirectoryInto,
-  hashFileInto,
-  isRealDirectory,
-} from './fs-hash.mjs';
+import { compareAscii, hashDirectoryInto, hashFileInto } from './fs-hash.mjs';
+import { indexTestInputs, testImportCache } from './test-dependencies.mjs';
 import { readCasJson, resolveSharedCasRoot, writeCasJson } from './shared-cas.mjs';
 import { loadWorkspacePackages, testFilesOfPackage } from './workspace-meta.mjs';
 
-export const TEST_CAS_SCHEMA_VERSION = 2;
+export const TEST_CAS_SCHEMA_VERSION = 3;
 export const TEST_CAS_NAMESPACE = 'test-pkg-pass';
 export const REPO_GUARDS_UNIT_ID = '__repo-guards';
 const MAX_TEST_CAS_ENTRIES = 128;
+const MAX_PASSES_PER_FILE = 8;
 
 /**
  * Repo-wide invariants and individual tests that reach beyond their package closure.
@@ -44,7 +35,6 @@ export const REPO_WIDE_GUARD_FILES = Object.freeze([
 ]);
 
 const IGNORED_TREE_DIRS = new Set(['node_modules', '.git', 'dist', 'dist-cli', 'dist-node', 'dist-client']);
-const SOURCE_SKIP_TOP_LEVEL_DIRS = new Set(['test']);
 
 const ROOT_GLOBAL_FILES = [
   'package.json',
@@ -97,29 +87,6 @@ export function forwardTestDependencyClosure(pkgDir, pkgs) {
   }
 
   return [...visited].sort(compareAscii);
-}
-
-/**
- * Hash a directory while excluding specific repo-relative POSIX paths (used to exclude
- * `REPO_WIDE_GUARD_FILES` from their home package's test-dir digest).
- * @param {import('node:crypto').Hash} hash
- * @param {string} label
- * @param {string} dirAbs
- * @param {string} relPrefix
- * @param {ReadonlySet<string>} excludedRepoRelPaths
- */
-function hashTestDirExcluding(hash, label, dirAbs, relPrefix, excludedRepoRelPaths) {
-  if (!isRealDirectory(dirAbs)) {
-    hash.update(`missing-dir:${label}\0`);
-    return;
-  }
-  const files = collectFilesSorted(dirAbs, { ignoredDirNames: IGNORED_TREE_DIRS }).filter(
-    (rel) => !excludedRepoRelPaths.has(`${relPrefix}/${rel}`),
-  );
-  hash.update(`dir:${label}:${files.length}\0`);
-  for (const rel of files) {
-    hashFileInto(hash, `${label}/${rel}`, path.join(dirAbs, rel));
-  }
 }
 
 /**
@@ -212,18 +179,13 @@ export function planTestCasRun(opts) {
   const pkgs = loadWorkspacePackages(repoRoot, opts.extraDeps);
   const globalHash = computeGlobalTestHash({ repoRoot, pkgs, useDist, forceIsolate });
 
-  /** @type {Map<string, string>} */
-  const sourceHashByPkg = new Map();
-  for (const pkg of pkgs) {
-    const h = createHash('sha256');
-    hashDirectoryInto(h, `packages/${pkg.dir}`, path.join(repoRoot, 'packages', pkg.dir), {
-      ignoredDirNames: IGNORED_TREE_DIRS,
-      skipTopLevelDirs: SOURCE_SKIP_TOP_LEVEL_DIRS,
-    });
-    sourceHashByPkg.set(pkg.dir, h.digest('hex'));
-  }
+  const cache = allowWrite ? testImportCache(casRoot, globalHash, bypassRead) : null;
+  const inputs = new Map(pkgs.map(({ dir }) => {
+    const closure = forwardTestDependencyClosure(dir, pkgs);
+    return [dir, { closure, ...indexTestInputs(repoRoot, dir, IGNORED_TREE_DIRS, cache, closure) }];
+  }));
 
-  /** @type {Array<{ id: string, kind: 'package' | 'repo-guards', fingerprint: string, files: string[], entries: Record<string, string> }>} */
+  /** @type {Array<import('./test-cas.d.mts').TestCasUnit & { bypassRead?: boolean }>} */
   const units = [];
   /** @type {string[]} */
   const allTestFiles = [];
@@ -243,26 +205,22 @@ export function planTestCasRun(opts) {
     }
     if (pkgTests.length === 0) continue;
 
-    const closure = forwardTestDependencyClosure(pkg.dir, pkgs);
+    const local = inputs.get(pkg.dir);
     const h = createHash('sha256');
     h.update(`pkg-test-unit:${pkg.dir}\0global:${globalHash}\0`);
-    for (const dep of closure) {
-      h.update(`src:${dep}=${sourceHashByPkg.get(dep) ?? 'missing'}\0`);
+    for (const dep of local.closure) {
+      h.update(`src:${dep}=${dep === pkg.dir ? local.common : inputs.get(dep).full}\0`);
     }
-    hashTestDirExcluding(
-      h,
-      `packages/${pkg.dir}/test`,
-      path.join(repoRoot, 'packages', pkg.dir, 'test'),
-      `packages/${pkg.dir}/test`,
-      new Set(pkgAllTests),
-    );
-    h.update(`tests:${pkgTests.join('\0')}\0`);
+    if (['web', 'plugin-client', 'ui', 'plugins'].includes(pkg.dir)) {
+      h.update(`dom-setup:${inputs.get('web')?.domSetup ?? 'missing'}\0`);
+    }
+    h.update(`fixtures:${local.fixtures}\0tests:${pkgTests.join('\0')}\0`);
     const entries = Object.fromEntries(pkgTests.map((file) => {
-      const digest = createHash('sha256');
-      hashFileInto(digest, file, path.join(repoRoot, file));
-      const key = digest.digest('hex');
-      testBodies.update(key);
-      return [file, key];
+      const bytes = readFileSync(path.join(repoRoot, file));
+      const body = createHash('sha256').update(file).update('\0').update(bytes).digest('hex');
+      testBodies.update(body);
+      const sources = local.testSources(file, bytes, body);
+      return [file, createHash('sha256').update(body).update(sources).digest('hex')];
     }));
     units.push({
       entries,
@@ -270,9 +228,12 @@ export function planTestCasRun(opts) {
       kind: 'package',
       fingerprint: h.digest('hex'),
       files: pkgTests,
+      // Network acceptance must exercise the current registry even after waiting for a peer.
+      bypassRead: pkg.dir === 'payload' && env.PAYLOAD_NPM_SMOKE === '1',
     });
   }
 
+  cache?.save();
   allTestFiles.sort(compareAscii);
   presentGuardFiles.sort(compareAscii);
 
@@ -280,11 +241,8 @@ export function planTestCasRun(opts) {
     const h = createHash('sha256');
     h.update(`repo-guards-unit\0global:${globalHash}\0`);
     for (const rel of ['Dockerfile', '.github/workflows/isolation.yml']) hashFileInto(h, rel, path.join(repoRoot, rel));
-    const tests = new Set(allTestFiles);
-    for (const pkg of pkgs) {
-      h.update(`src:${pkg.dir}=${sourceHashByPkg.get(pkg.dir) ?? 'missing'}\0`);
-      const rel = `packages/${pkg.dir}/test`;
-      hashTestDirExcluding(h, rel, path.join(repoRoot, rel), rel, tests);
+    for (const [dir, input] of inputs) {
+      h.update(`src:${dir}=${input.full}\0fixtures:${input.fixtures}\0`);
     }
     h.update(`all-tests:${allTestFiles.length}\0${allTestFiles.join('\0')}\0`);
     const testDigest = testBodies.digest('hex');
@@ -307,48 +265,50 @@ export function planTestCasRun(opts) {
     });
   }
 
-  /** @type {typeof units} */
-  const cachedUnits = [];
-  /** @type {typeof units} */
-  const missedUnits = [];
-
-  const filesToRun = [];
-  for (const unit of units) {
-    let pending = unit.files;
-    // Network acceptance must exercise the current registry even after a local pass.
-    const networkSmoke = unit.id === 'payload' && env.PAYLOAD_NPM_SMOKE === '1';
-    if (!bypassRead && !networkSmoke && casRoot) {
-      const rec = readPass(casRoot, unit);
-      if (rec) pending = unit.files.filter((file) => rec.entries?.[file] !== unit.entries[file]);
-    }
-    if (pending.length === 0) cachedUnits.push(unit);
-    else {
-      missedUnits.push(unit);
-      filesToRun.push(...pending);
-    }
-  }
-
-  filesToRun.sort(compareAscii);
-
-  return {
+  const plan = {
     casRoot,
     enabled: !bypassRead && casRoot !== null,
     allowWrite,
     totalFiles: allTestFiles.length,
     units,
-    cachedUnits,
-    missedUnits,
-    filesToRun,
-    computeMs: Math.round(performance.now() - startMs),
+    cachedUnits: [],
+    missedUnits: [],
+    filesToRun: [],
+    computeMs: 0,
   };
+  plan.filesToRun = pendingTestFiles(plan, allTestFiles);
+  const pending = new Set(plan.filesToRun);
+  for (const unit of units) {
+    (unit.files.some(file => pending.has(file)) ? plan.missedUnits : plan.cachedUnits).push(unit);
+  }
+  plan.computeMs = Math.round(performance.now() - startMs);
+  return plan;
+}
+
+/** Recheck only CAS records against the original immutable fingerprints, in caller order.
+ * @param {ReturnType<typeof planTestCasRun>} plan @param {string[]} files
+ */
+export function pendingTestFiles(plan, files) {
+  if (!plan.enabled || !plan.casRoot || !files.length) return files.slice();
+  const pending = new Set(files);
+  for (const unit of plan.units) {
+    if (unit.bypassRead || !unit.files.some(file => pending.has(file))) continue;
+    const passes = readPass(plan.casRoot, unit);
+    for (const file of unit.files) {
+      if (passes[file]?.includes(unit.entries[file])) pending.delete(file);
+    }
+  }
+  return files.filter(file => pending.has(file));
 }
 
 function readPass(casRoot, unit) {
-  const rec = /** @type {{ schemaVersion?: number, pkg?: string, fingerprint?: string, fileCount?: number, entries?: Record<string, string> } | null} */ (
+  const rec = /** @type {{ schemaVersion?: number, pkg?: string, fingerprint?: string, fileCount?: number, entries?: Record<string, string[]> } | null} */ (
     readCasJson({ casRoot, namespace: TEST_CAS_NAMESPACE, key: `${unit.id}-${unit.fingerprint}` })
   );
-  return rec?.schemaVersion === TEST_CAS_SCHEMA_VERSION && rec.pkg === unit.id &&
-    rec.fingerprint === unit.fingerprint && rec.fileCount === unit.files.length ? rec : null;
+  if (rec?.schemaVersion !== TEST_CAS_SCHEMA_VERSION || rec.pkg !== unit.id ||
+      rec.fingerprint !== unit.fingerprint || rec.fileCount !== unit.files.length || !rec.entries ||
+      !Object.values(rec.entries).every(Array.isArray)) return {};
+  return rec.entries;
 }
 
 /**
@@ -366,10 +326,15 @@ export function recordTestCasPass(plan, executed) {
   for (const unit of plan.missedUnits) {
     if (ran && !unit.files.some(file => ran.has(file))) continue;
     const address = { casRoot: plan.casRoot, namespace: TEST_CAS_NAMESPACE, key: `${unit.id}-${unit.fingerprint}` };
-    // A peer may have published other files since planning. Preserve those exact passes only.
-    const prior = ran && readPass(plan.casRoot, unit);
-    const entries = ran ? Object.fromEntries(Object.entries(unit.entries).filter(([file, hash]) =>
-      ran.has(file) || prior?.entries?.[file] === hash)) : unit.entries;
+    // Reread under the caller's write lock. Different worktrees can pass different
+    // snapshots of the same file, even when their shared package key is identical.
+    const entries = readPass(plan.casRoot, unit);
+    for (const file of unit.files) {
+      if (ran && !ran.has(file)) continue;
+      const hash = unit.entries[file];
+      const prior = entries[file] ?? [];
+      entries[file] = [hash, ...prior.filter(key => key !== hash)].slice(0, MAX_PASSES_PER_FILE);
+    }
     const ok = writeCasJson({
       ...address,
       value: {
