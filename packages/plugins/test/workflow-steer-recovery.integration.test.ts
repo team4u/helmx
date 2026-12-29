@@ -149,7 +149,7 @@ process.kill(process.pid, 'SIGKILL')`, /^SEED=/m, { t, cwd: pluginsDir, env: { H
   assert.equal(inputs.length, 1 + Number(admitted))
 })
 
-test.for(['callback', 'report'])('续接后旧执行的迟到事件不能夺回归属或唤醒父会话（%s）', async (mode, t) => {
+test.for(['callback', 'report', 'node'])('续接后旧执行的迟到事件不能夺回归属或唤醒父会话（%s）', async (mode, t) => {
   const entered = deferred<void>(), release = deferred<void>()
   let old: AgentSpawnRequest['onResolved']
   const { kernel, faux } = await openWorkflowRuntime({ t, autoStart: true, extraPlugins: [{
@@ -167,16 +167,31 @@ test.for(['callback', 'report'])('续接后旧执行的迟到事件不能夺回�
   faux.setResponses([fauxAssistantMessage('first'), fauxAssistantMessage('second'), fauxAssistantMessage('parent')])
   const start = (input: object) => kernel.plugins.invokeAction('builtin:workflow', 'subagent', input, { conversationId: 1 }) as
     Promise<{ runId: string; execution: { conversationId: number } }>
-  const first = await start({ prompt: 'first', background: mode === 'report' })
-  if (mode === 'report') await entered.promise
-  const child = first.execution.conversationId
-  const second = await start({ prompt: 'second', resume: String(child), background: mode === 'callback' })
-  if (mode === 'callback') old!({ conversationId: child })
+  let child = 0, firstId: string
+  if (mode === 'node') {
+    const { summary } = await kernel.plugins.invokeAction('builtin:workflow', 'run_graph', {
+      script: 'export const meta = { name: "late-node", description: "test" }\nawait agent("first"); await sleep(60000)', background: true,
+    }, { conversationId: 1 }) as { summary: { id: string } }
+    firstId = summary.id
+    await waitFor(async () => {
+      const node = (await inspectRun(kernel, firstId)).nodes?.[0]
+      if (node?.status === 'done') child = node.conversationId ?? 0
+      return child > 0
+    })
+  } else {
+    const first = await start({ prompt: 'first', background: mode === 'report' })
+    firstId = first.runId
+    if (mode === 'report') await entered.promise
+    child = first.execution.conversationId
+  }
+  const second = await start({ prompt: 'second', resume: String(child), background: mode !== 'report' })
+  if (mode !== 'report') old!({ conversationId: child })
   release.resolve()
-  const expected = mode === 'callback' ? second.runId : first.runId
+  const expected = mode === 'report' ? firstId : second.runId
   await waitFor(() => !!readPersistedHeader(kernel, expected).notifiedAt)
   await kernel.conversations.waitForIdle(1)
-  assert.equal(kernel.conversations.getConversation(1).completionSeq, mode === 'callback' ? 1 : 0)
+  if (mode === 'node') await kernel.plugins.invokeAction('builtin:workflow', 'abort', { runId: firstId })
+  assert.equal(kernel.conversations.getConversation(1).completionSeq, mode === 'report' ? 0 : 1)
 })
 
 test('旧结算投递失败后子会话已被续接，重启只确认旧记录，不唤醒父会话', async t => {

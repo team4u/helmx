@@ -255,13 +255,13 @@ export function registerWorkflowHooks(
         )
       }
       const original = request.onResolved
+      // A graph can outlive this spawn and another run can take over its child.
+      let finished = false
       await next({
         ...request,
         onResolved: (info) => {
+          if (finished) return
           if (info.conversationId !== undefined) {
-            const owner = registry.ownerOf(info.conversationId)
-            if (owner && spawnMeta.runId && owner !== spawnMeta.runId &&
-              (request.signal?.aborted || workflows.findRunHeader(spawnMeta.runId)?.status !== 'running')) return
             registry.registerManagedSubagent(
               info.conversationId,
               compactObj({
@@ -278,7 +278,7 @@ export function registerWorkflowHooks(
           }
           original?.(info)
         },
-      })
+      }).finally(() => { finished = true })
     },
     { priority: 300 },
   )
