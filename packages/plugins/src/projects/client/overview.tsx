@@ -5,43 +5,16 @@ import {
 } from '@helmx/plugin-client'
 import {
   Badge, Button, Callout, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
-  EmptyState, HelmxIcon, IconButton, List, ListRow, PaneToolbar, SearchBox, Stack, isImeComposingEvent,
+  IconButton, PaneToolbar, SearchBox, Stack, isImeComposingEvent,
 } from '@helmx/ui'
 import type { CurrentProject } from '../actions.js'
 import type { Project, ProjectDirectory, ProjectMembership } from '../contracts.ts'
-import { ProjectAssignment } from './assignment.tsx'
 import { ProjectHistory, ProjectProgress } from './activity.tsx'
 import { ProjectDetailState } from './detail-state.tsx'
-import { projectResourcesTarget, projectNavigation, projectsTarget, useProjectStandby, useText } from './project-model.ts'
+import { projectResourcesTarget, projectNavigation, useProjectStandby, useText } from './project-model.ts'
 import { ProjectQuickResources } from './resources.tsx'
 
 type OverviewProps = { conversation: ConversationSummary; openProject?: (target: string) => void; onNavigate?: () => void }
-
-function Unassigned({ conversation, refresh, open }: {
-  conversation: ConversationSummary; refresh: () => void; open: (target: string) => void
-}) {
-  const t = useText()
-  const label = t('Link this conversation to a project', '将当前会话关联到项目')
-  const create = t('New project', '新建项目')
-  return <Stack gap="sm">
-    <PaneToolbar label={t('Projects', '项目')} meta={<span className="helmx-pane-toolbar-title">{label}</span>} actions={<>
-      <IconButton size="sm" icon="folder" label={t('All projects', '全部项目')} onClick={() => open(projectsTarget)} />
-      <Button size="sm" variant="primary" icon="plus" aria-label={create} title={create} onClick={() => open(`${projectsTarget}?dialog=create`)}>
-        <span className="pane-action-label">{create}</span>
-      </Button>
-    </>} />
-    <ProjectAssignment saved={refresh}>{({ directory, selected, pending, notice, choose }) => {
-      const groups = directory?.groups.filter(g => !g.archived) ?? []
-      return <>
-        {notice}
-        {directory && (!groups.length ? <EmptyState compact title={t('No active projects', '没有活跃项目')} />
-          : <List density="compact" label={label}>{groups.map(g => <ListRow key={g.id} title={g.label} description={g.cwd}
-            leading={<HelmxIcon name="folder" size={14} />} trailing={<HelmxIcon name="link" size={13} />} disabled={pending}
-            selected={selected?.target.id === g.id} onSelect={() => choose({ ...conversation, projectId: null }, g)} />)}</List>)}
-      </>
-    }}</ProjectAssignment>
-  </Stack>
-}
 
 function OverviewBody({ conversation, project, revision, open, openProject = open, onNavigate }: OverviewProps & {
   project: Project; revision: string; open: (target: string) => void
@@ -78,7 +51,7 @@ function OverviewBody({ conversation, project, revision, open, openProject = ope
           <DropdownMenuContent portalled align="end">
             <DropdownMenuItem icon={details.icon} onSelect={details.onSelect}>{details.label}</DropdownMenuItem>
             <DropdownMenuItem icon="settings" onSelect={() => open(projectResourcesTarget(project.id, 'settings'))}>{t('Project settings', '项目设置')}</DropdownMenuItem>
-            {!archived && <DropdownMenuItem icon="link" onSelect={() => open(projectResourcesTarget(project.id, 'attach'))}>{t('Link conversation', '关联已有会话')}</DropdownMenuItem>}
+            {!archived && <DropdownMenuItem icon="link" onSelect={() => open(projectResourcesTarget(project.id, 'move'))}>{t('Move conversation here', '移入会话')}</DropdownMenuItem>}
           </DropdownMenuContent>
         </DropdownMenu>
       </>} />
@@ -107,20 +80,18 @@ export function ProjectOverview(props: OverviewProps) {
   const revision = `${directory.data?.revision}/${membership.data?.projectId}`
   const current = usePluginQuery<CurrentProject>('current', { conversationId: conversation.id }, { revision })
   const candidate = current.data?.project
-  const root = membership.status === 'ready' ? membership.data?.projectId ?? null : undefined
+  const root = membership.status === 'ready' ? membership.data?.projectId : undefined
   const matches = candidate && candidate.id === root && candidate.id === current.data?.membership?.projectId
     && directory.status === 'ready' && directory.data?.groups.some(group => group.id === root)
   const project = matches ? candidate : undefined
-  const independent = candidate === null && root === null
   const open = (target: string) => { onNavigate?.(); ctx.openScreen(target) }
   return <Stack gap="sm">
-    {directory.error && !independent && <PluginQueryState query={directory} />}
+    {directory.error && <PluginQueryState query={directory} />}
     {membership.error && <PluginQueryState query={membership} />}
     <ProjectDetailState query={current} />
-    {current.ready && root !== undefined && !matches && !independent && <Callout tone="warn">{t('Project membership changed', '项目归属已变更')}
+    {current.ready && membership.status === 'ready' && !matches && <Callout tone="warn">{t('Project membership changed', '项目归属已变更')}
       <Button variant="inline" size="xs" onClick={current.retry}>{t('Retry', '重试')}</Button>
     </Callout>}
-    {independent && !membership.error && <Unassigned key={conversation.id} conversation={conversation} refresh={current.retry} open={open} />}
     {project && <OverviewBody key={project.id} {...props} project={project} revision={revision} open={open} />}
   </Stack>
 }

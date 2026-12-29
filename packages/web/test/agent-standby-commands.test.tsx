@@ -6,7 +6,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test, vi } from 'vitest'
 import { act, createElement as e } from 'react'
-import { CORE_CONVERSATION_GROUPS, COMPOSER_TOOLBAR_SLOT, type ComposerToolbarSlotProps } from '@helmx/protocol'
+import { COMPOSER_TOOLBAR_SLOT, type ComposerToolbarSlotProps } from '@helmx/protocol'
 import { conversationNewTopicTarget } from '../src/conversation/agent-standby/conversation-draft-scope.js'
 import { patchCompletionQueryDebounceMs } from '../src/conversation/composer-completion-model.js'
 import { UiStateStore } from '@helmx/ui'
@@ -113,7 +113,7 @@ describe('agent-standby-commands', () => {
     const input = await waitForComposerEditor(document, 'textarea.composer-textarea[aria-label="Type a message"]')
     await typeAndSend(input, '/new', 2)
     await waitForCondition(() => window.location.hash.startsWith('#/a/'))
-    assert.match(window.location.hash, /^#\/a\/assistant\/scope\/team\/alpha\?draft=[a-f0-9]{32}&node=remote-1&cwd=%2Fbase$/)
+    assert.match(window.location.hash, /^#\/a\/assistant\/scope\/team\/alpha\?draft=[a-f0-9]{32}$/)
     assert.equal(state.createCalls.length, 0)
     assert.equal((await waitForComposerEditor(document, MAIN_SEL)).value, '')
     assert.ok(!document.body.textContent?.includes('Open that draft'))
@@ -130,7 +130,7 @@ describe('agent-standby-commands', () => {
     const input = await waitForComposerEditor(document, 'textarea.composer-textarea[aria-label="Type a message"]')
     await typeAndSend(input, '/new', 2)
     const first = await waitForComposerEditor(document, MAIN_SEL)
-    assert.match(window.location.hash, /^#\/a\/assistant\/scope\/team\/alpha\?draft=[a-f0-9]{32}&node=remote-1&cwd=%2Fbase$/)
+    assert.match(window.location.hash, /^#\/a\/assistant\/scope\/team\/alpha\?draft=[a-f0-9]{32}$/)
     await actClick(q('.agent-standby-env-bar')!)
     const cwd = q<HTMLInputElement>('input.composer-env-cwd-input')!
     assert.match(q('.agent-standby-heading')!.textContent!, /Alpha/)
@@ -141,7 +141,7 @@ describe('agent-standby-commands', () => {
     assert.equal(q('.agent-standby-directory')?.textContent, '/base')
     await typeAndSend(first, 'new project topic')
     await waitForCondition(() => state.submitCalls.length === 1)
-    assert.deepEqual(state.createCalls, [{ profileId: 'assistant', nodeId: 'remote-1', cwd: '/base' }])
+    assert.deepEqual(state.createCalls, [{ profileId: 'assistant', scope: alphaTarget.draftScope }])
     assert.deepEqual(state.submitCalls[0]?.body.meta, { team: { scopeId: 'alpha' } })
   })
 
@@ -220,7 +220,7 @@ describe('agent-standby-commands', () => {
     const doc = { revision: 1, groups: [group], byConversation: { '1': 'a' } }
     for (const bad of [null, { ...doc, byConversation: {} }, { ...doc, groups: [null, 12] },
       { ...doc, groups: [{ ...group, archived: true }] }, { ...doc, groups: [{ ...group, nodeId: 14 }] }]) {
-      assert.deepEqual(conversationNewTopicTarget(conversation, providers, () => bad), target)
+      assert.deepEqual(conversationNewTopicTarget(conversation, providers, () => bad), undefined)
     }
     assert.deepEqual(conversationNewTopicTarget(conversation, providers, () => doc), {
       ...target, draftScope: { pluginId: 'team', id: 'a' },
@@ -275,15 +275,15 @@ describe('agent-standby-commands', () => {
     assert.equal(next.value, 'beta')
   })
 
-  test('toolbar scope changes and clear select independent drafts, then send replaces only the scoped tab', async () => {
-    const env = { nodeId: 'remote-1', cwd: '/base' }
+  test('toolbar scope changes select separate drafts, then send replaces only the scoped tab', async () => {
+    const env = { workspaceId: 'repo', nodeId: 'remote-1', cwd: '/base' }
     const a = { pluginId: 'team', id: 'alpha' }
     const b = { pluginId: 'team', id: 'beta' }
     function ScopeProbe(props: ComposerToolbarSlotProps) {
       return e('div', { 'data-active-scope': props.draftScope?.id ?? 'none' },
-        ...[a, b, undefined].map((scope) => e('button', {
-          type: 'button', key: scope?.id ?? 'none', onClick: () => props.setDraftScope?.(scope, scope && env),
-        }, scope?.id ?? 'none')))
+        ...[a, b].map((scope) => e('button', {
+          type: 'button', key: scope.id, onClick: () => props.setDraftScope?.(scope, env),
+        }, scope.id)))
     }
     seedTeams()
     seedPluginClientModule('team', 'index.tsx', { ScopeProbe })
@@ -308,7 +308,7 @@ describe('agent-standby-commands', () => {
     typeText(alpha, 'alpha draft')
     act(() => { updateStandbyDraft(alphaKey, { inputMeta: { other: { keep: true }, team: { scopeId: 'wrong' } } }) })
     assert.equal((await select('beta')).value, 'beta draft')
-    assert.equal((await select('none')).value, 'plain')
+    assert.equal(getStandbyDraft(primaryKey).text, 'plain')
     const restored = await select('alpha')
     assert.equal(restored.value, 'alpha draft')
     await actKey(restored, 'Enter')
@@ -336,7 +336,7 @@ describe('agent-standby-commands', () => {
     } finally { lookup.mockRestore() }
     await actKey(restored, 'Enter')
     await waitForCondition(() => store.getPrimaryTarget().kind === 'conversation')
-    assert.deepEqual(state.createCalls, [{ profileId: 'assistant', ...env }])
+    assert.deepEqual(state.createCalls, [{ profileId: 'assistant', scope: a, workspaceId: 'repo' }])
     assert.deepEqual(state.submitCalls[0]?.body, { text: 'alpha draft', meta: { team: { scopeId: 'alpha' }, other: { keep: true } } })
     assert.equal(getStandbyDraft(alphaKey).text, '')
     assert.equal(getStandbyDraft(betaKey).text, 'beta draft')
@@ -365,7 +365,7 @@ describe('agent-standby-commands', () => {
     } })
     const store = await mountStandbyPane({ ...alphaTarget, ...env })
     const id = draftIdOf(store.getPrimaryTarget())
-    const other = standbyDraftKey({ panel: 'primary', profileId: 'assistant', ...env, draftScope: beta })
+    const other = standbyDraftKey({ panel: 'primary', profileId: 'assistant', draftScope: beta })
     typeText(textarea(), 'moving')
     await waitForCondition(() => !!action)
     const previous = action!
@@ -381,8 +381,8 @@ describe('agent-standby-commands', () => {
     assert.equal(getStandbyDraft(other).text, 'existing')
     act(() => { updateStandbyDraft(other, { text: '' }) })
     act(() => action!.move(beta, env))
-    assert.deepEqual(store.getPrimaryTarget(), { ...alphaTarget, ...env, draftId: id, draftScope: beta })
-    assert.equal(standbyDraftKey({ panel: 'split', profileId: 'assistant', ...env, draftScope: beta }), id)
+    assert.deepEqual(store.getPrimaryTarget(), { ...alphaTarget, draftId: id, draftScope: beta })
+    assert.equal(standbyDraftKey({ panel: 'split', profileId: 'assistant', draftScope: beta }), id)
     assert.ok(getStandbyDraft(id).localFiles[0]?.file === file)
     assert.equal(textarea().value, 'moving')
     assert.deepEqual(state.createCalls, [])
@@ -464,16 +464,15 @@ describe('agent-standby-commands', () => {
     assert.deepEqual(state.createCalls[0], { profileId: 'assistant', nodeId: 'local', cwd: '/app/src' })
   })
 
-  test('explicit and inherited profile environments share input, and /new never takes over another draft', async () => {
+  test('explicit coordinates stay distinct from project defaults, and /new never takes over another draft', async () => {
     const base = { kind: 'agent' as const, profileId: 'assistant' }
-    const store = await mountStandbyPane(base, { profiles: [{ id: 'assistant', name: '个人助理', cwd: '/work' }] })
+    const store = await mountStandbyPane(base, { profiles: [{ id: 'assistant', name: '个人助理' }] })
     const id = draftIdOf(store.getPrimaryTarget())
     typeText(textarea(), 'first')
     await openTarget(store, { ...base, cwd: '/work', nodeId: 'local' })
-    assert.equal(draftIdOf(store.getPrimaryTarget()), id)
-    act(() => { updateStandbyDraft(id, { envCustomized: true, envNodeId: 'local', envCwd: '/work' }) })
+    assert.notEqual(draftIdOf(store.getPrimaryTarget()), id)
     assert.equal((await openTarget(store, base)).value, 'first')
-    act(() => { updateStandbyDraft(id, { envCwd: '/other' }) })
+    act(() => { updateStandbyDraft(id, { envCustomized: true, envNodeId: 'local', envCwd: '/other' }) })
     const second = await openTarget(store, base)
     typeText(second, 'default draft')
     const other = draftIdOf(store.getPrimaryTarget())
@@ -517,7 +516,7 @@ describe('agent-standby-commands', () => {
     await actClick(q('.agent-standby-env-bar')!)
     await actClick(buttonByText(document, /^Restore defaults$/)); await settle(); await waitForComposerEditor(document, MAIN_SEL)
     assert.deepEqual(s3.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', draftId: customId })
-    assert.ok(textarea().value === '跟随正文' && q('.agent-standby-directory')?.textContent === 'Default directory')
+    assert.ok(textarea().value === '跟随正文' && q<HTMLElement>('.agent-standby-env-bar')?.title === 'Local · Default directory')
     resetStandbyHarness(true)
 
     const s4 = await mountStandbyPane()
@@ -555,7 +554,7 @@ describe('agent-standby-commands', () => {
     await actClick(q<HTMLButtonElement>('button.composer-model-button')!); await settle()
     await actClick([...document.body.querySelectorAll<HTMLButtonElement>('.composer-model-row-main')].find((b) => b.textContent?.includes('claude-opus-4-6'))!)
     await waitForCondition(() => state.patchCalls.length === 1)
-    assert.deepEqual(state.patchCalls[0], { id: 9, body: { model: 'anthropic/claude-opus-4-6', expectedScope: 'independent' } })
+    assert.deepEqual(state.patchCalls[0], { id: 9, body: { model: 'anthropic/claude-opus-4-6' } })
     assert.ok(q('.agent-standby-error') === null)
 
     await typeAndSend(input, '（已修正）')
@@ -762,6 +761,6 @@ describe('agent-standby-commands', () => {
     await actKey(input, 'Enter'); await settle()
     assert.ok(readComposerText(input) === '/plan 帮我设计方案 ' && /@coder · 编码专员/.test(q('.composer-file-ref-chip')?.textContent ?? '') && state.createCalls.length === 0)
     await actKey(input, 'Enter'); await waitForCondition(() => state.submitCalls.length === 1)
-    assert.deepEqual(state.submitCalls[0]!.body, { text: '/plan 帮我设计方案', meta: { [CORE_CONVERSATION_GROUPS]: { scopeId: null } }, references: [coderRef] })
+    assert.deepEqual(state.submitCalls[0]!.body, { text: '/plan 帮我设计方案', references: [coderRef] })
   })
 })

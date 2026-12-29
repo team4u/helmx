@@ -38,19 +38,21 @@ const expectPreview = (id: number) => assert.equal(previewDialog()?.querySelecto
 
 test('contributed overview groups, URL scope and bucket totals track directory changes independently of cwd', async () => {
   const fixture = groupDirectoryFixture()
+  const roster = fixture.pluginDocs['demo:teams/roster']
+  Object.assign(roster, { defaultGroupId: 'home', groups: [...roster.groups, { id: 'home', label: 'Home' }], byConversation: { ...roster.byConversation, 3: 'home', 5: 'home' } })
   const store = overviewStore({
     ...fixture, primaryTarget: { kind: 'overview' },
     conversations: [conv({ id: 1, status: 'working' }), conv({ id: 2 }), conv({ id: 3 }), conv({ id: 4, tags: [ARCHIVED_TAG] }), conv({ id: 5, tags: [ARCHIVED_TAG] })],
   })
   await withArchiveOverview(store, async ({ container }) => {
     await clickOverviewViewMenuItem(container, '[data-group-by-option="groups:demo:teams/roster"]')
-    assert.deepEqual(sectionGroupKeys(container).sort(), ['groups:demo:teams/roster/', 'groups:demo:teams/roster/a', 'groups:demo:teams/roster/b'])
-    assert.ok(container.textContent?.includes('Alpha') && container.textContent.includes('Unlinked'))
+    assert.deepEqual(sectionGroupKeys(container).sort(), ['groups:demo:teams/roster/a', 'groups:demo:teams/roster/b', 'groups:demo:teams/roster/home'])
+    assert.ok(container.textContent?.includes('Alpha') && container.textContent.includes('Home'))
     const filters = await openOverviewFilters(container)
     await actClick(filters.querySelector<HTMLButtonElement>('button[aria-label="Team"]')!)
-    const unlinked = [...filters.querySelectorAll<HTMLElement>('[role="option"]')].find((o) => o.textContent === 'Unlinked')!
-    await actClick(unlinked)
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { group: 'groups:demo:teams/roster', scope: 'groups:demo:teams/roster/' } })
+    const home = [...filters.querySelectorAll<HTMLElement>('[role="option"]')].find((o) => o.textContent === 'Home')!
+    await actClick(home)
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { group: 'groups:demo:teams/roster', scope: 'groups:demo:teams/roster/home' } })
     assert.ok(cardsCount(container) === 1 && cardById(container, 3))
     await actClick(container.querySelector<HTMLButtonElement>('.overview-filter-trigger')!)
     await applyHash(store, '#/overview?sp.scope=groups%3Ademo%3Ateams%2Froster%2Fa&sp.group=groups%3Ademo%3Ateams%2Froster')
@@ -60,13 +62,13 @@ test('contributed overview groups, URL scope and bucket totals track directory c
     assert.equal(container.querySelector('.overview-filter-chip')?.textContent, 'Team Alpha')
     assert.ok(container.querySelector('.overview-scoped-newtopic-btn'))
     const doc = fixture.pluginDocs['demo:teams/roster']
-    await runAct(() => store.updateLive((prev) => ({ ...prev, pluginDocs: { 'demo:teams/roster': { ...doc, revision: 3, byConversation: { 2: 'a', 4: 'a' } } } })))
+    await runAct(() => store.updateLive((prev) => ({ ...prev, pluginDocs: { 'demo:teams/roster': { ...doc, revision: 3, byConversation: { 1: 'home', 2: 'a', 3: 'home', 4: 'a', 5: 'home' } } } })))
     assert.ok(cardById(container, 2) && !cardById(container, 1))
     await actClick(statusTab(container, 'Archived')!)
     assert.ok(cardById(container, 4) && !cardById(container, 5))
     assert.deepEqual(sectionGroupKeys(container), [])
     await actClick(container.querySelector<HTMLButtonElement>('.overview-filter-chip')!)
-    assert.deepEqual(sectionGroupKeys(container), ['groups:demo:teams/roster/', 'groups:demo:teams/roster/a'])
+    assert.deepEqual(sectionGroupKeys(container).sort(), ['groups:demo:teams/roster/a', 'groups:demo:teams/roster/home'])
     assert.ok(!container.querySelector('.overview-sections .screen-section-head .helmx-status-light'))
     await actClick(buttonByText(container, /^Load more archived/))
     assert.equal(cardsCount(container), 2)
@@ -132,7 +134,7 @@ test('总览角色筛选直达根会话，错误入口和归档编号搜索仍�
   })
 })
 
-test('切换固定项目、独立与全局总览时重置选择和待提交的搜索，失效范围只允许显式退出', async () => {
+test('切换固定项目与全局总览时重置选择和待提交的搜索，失效范围只允许显式退出', async () => {
   const fixture = groupDirectoryFixture()
   const store = overviewStore({
     ...fixture, primaryTarget: { kind: 'overview', params: { fixed: '1', scope: 'groups:demo:teams/roster/a' } },
@@ -151,12 +153,6 @@ test('切换固定项目、独立与全局总览时重置选择和待提交的�
       assert.equal(search().value, '')
       assert.ok(!container.querySelector('.overview-batch-bar'))
     } finally { vi.useRealTimers() }
-    await applyHash(store, '#/overview?sp.scope=independent&sp.fixed=1&sp.group=groups%3Ademo%3Ateams%2Froster')
-    assert.match(container.querySelector('.pane-title')!.textContent!, /Independent conversations/)
-    assert.ok(cardsCount(container) === 1 && cardById(container, 3))
-    assert.ok(!container.querySelector('.overview-filter-trigger, .overview-filter-chip'))
-    await setOverviewBatchMode(container, true)
-    await actClick(cardById(container, 3))
     for (const suffix of ['', '&sp.scope=a&sp.scope=b']) {
       await applyHash(store, `#/overview?sp.fixed=1${suffix}`)
       assert.ok(cardsCount(container) === 0 && !container.querySelector('.overview-view-menu-btn'))
@@ -165,10 +161,10 @@ test('切换固定项目、独立与全局总览时重置选择和待提交的�
     await actClick(buttonByText(container, 'All conversations'))
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview' })
     assert.ok(cardsCount(container) === 3 && !container.querySelector('.overview-batch-bar'))
-    await applyHash(store, '#/overview?sp.scope=independent&sp.fixed=1')
+    await applyHash(store, '#/overview?sp.scope=groups:demo:teams/roster/a&sp.fixed=1')
     await runAct(() => store.updateLive(prev => ({ ...prev, uiContributions: [] })))
     assert.equal(cardsCount(container), 0)
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { scope: 'independent', fixed: '1' } })
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { scope: 'groups:demo:teams/roster/a', fixed: '1' } })
     await actClick(buttonByText(container, 'All conversations'))
     assert.ok(cardsCount(container) === 3)
   })
@@ -189,7 +185,7 @@ test('项目总览独立保留标签与历史，空项目复用带项目范围�
   await withOverview(store, async ({ container }) => {
     const editor = () => container.querySelector<HTMLTextAreaElement>('.agent-standby-embedded textarea.composer-textarea')
     assert.ok(editor())
-    const draft = standbyDraftKey({ panel: 'primary', profileId: 'coder', nodeId: 'remote', cwd: '/work/tools', draftScope: { pluginId: 'demo:teams', id: 'a' } })
+    const draft = standbyDraftKey({ panel: 'primary', profileId: 'coder', draftScope: { pluginId: 'demo:teams', id: 'a' } })
     await runAct(() => { updateStandbyDraft(draft, { text: 'First topic draft' }) })
     assert.equal(editor()?.value, 'First topic draft')
     await openMenuAndClick(container.querySelector('[aria-label="More actions for Alpha"]'), 'Team resources')
@@ -313,7 +309,8 @@ test('手机总览从分屏新建项目会话，聚焦该范围并保留前一�
     store.actions.openTarget({ kind: 'overview', params: { scope: 'groups:demo:teams/roster/a' } }, { split: true })
     await withOverview(store, async ({ container }) => {
       await actClick(container.querySelector<HTMLButtonElement>('.overview-scoped-newtopic-btn')!)
-      assert.deepEqual(store.getRightTarget(), { ...old, nodeId: 'remote', cwd: '/work/tools', draftId: standbyDraftKey({ panel: 'split', ...{ ...old, nodeId: 'remote', cwd: '/work/tools' } }) })
+      const current = { kind: old.kind, profileId: old.profileId, draftScope: old.draftScope }
+      assert.deepEqual(store.getRightTarget(), { ...current, draftId: standbyDraftKey({ panel: 'split', ...current }) })
       assert.equal(getStandbyFocusRequest()?.panel, 'split')
       assert.deepEqual(getStandbyFocusRequest()?.draftScope, old.draftScope)
       const draftId = standbyDraftKey({ panel: 'split', ...old })

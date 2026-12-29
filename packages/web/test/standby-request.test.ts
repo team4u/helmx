@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { afterEach, test, vi } from 'vitest'
 import { deferred } from '@helmx/test-kit'
-import { CORE_CONVERSATION_GROUPS, CoreRpcError, selectionReference } from '@helmx/protocol/browser'
+import { CoreRpcError, selectionReference } from '@helmx/protocol/browser'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { conversationsApi } from '../src/lib/api.js'
 import {
@@ -23,7 +23,7 @@ function scenario(coord: StandbyCoordinate = { panel: 'primary', profileId: 'ass
   const patch = (change: Parameters<typeof updateStandbyDraft>[1]) => updateStandbyDraft(key, change)
   const files = (...names: string[]) => admitStandbyFiles(draft(), names.map(name => new File(['x'], name)), t).draft
   const deps = {
-    assertIndependent: vi.fn<StandbySendDeps['assertIndependent']>(async () => {}),
+    defaultScope: { pluginId: 'team', id: 'personal' },
     assertTarget: vi.fn<NonNullable<StandbySendDeps['assertTarget']>>(),
     isProviderActive: vi.fn(() => true), isScopeAvailable: vi.fn(() => true),
     create: vi.fn<StandbySendDeps['create']>(async init => makeConversation(7, { profileId: init.profileId })),
@@ -83,7 +83,7 @@ test('lost create and submit responses survive reload and retry with exactly the
     assert.equal(requests.length, 4)
     assert.deepEqual(requests[3]!.body, {
       text: 'original', references: [ref], attachments: ['art-one'], requestId: requests[2]!.body.requestId,
-      meta: { [CORE_CONVERSATION_GROUPS]: { scopeId: null } },
+      meta: { team: { scopeId: 'personal' } },
     })
     assert.deepEqual(deps.onSubmitted.mock.calls, [[{ conversationId: 7, text: 'original', references: [ref] }]])
     assert.equal(deps.upload.mock.calls.length, 1)
@@ -112,6 +112,34 @@ test('receipt lookup precedes provider checks and only an absent reservation can
   assert.equal(deps.submit.mock.calls.length, 1)
   assert.equal(deps.verify.mock.calls.length, 2)
   assert.equal(draft().pendingRequest, undefined)
+})
+
+test('workspace selection survives a lost create response and excludes preview coordinates', async () => {
+  const scope = { pluginId: 'team', id: 'docs' }
+  const { patch, send, draft, deps } = scenario({ panel: 'primary', profileId: 'coder', draftScope: scope, workspaceId: 'repo', nodeId: 'build', cwd: '/code' })
+  patch({ text: 'review' })
+  deps.create.mockRejectedValueOnce(new TypeError('offline'))
+  assert.equal(await send(), 'failed')
+  const pending = draft().pendingRequest
+  assert.ok(pending?.kind === 'create')
+  assert.deepEqual(pending.init, { profileId: 'coder', scope, workspaceId: 'repo' })
+  assert.deepEqual(parseStandbyPendingRequest(pending), pending)
+  for (const extra of [{ nodeId: 'build' }, { cwd: '/code' }, { scope: undefined }, { workspaceId: '' }, { workspaceId: 'bad/id' }]) {
+    assert.equal(parseStandbyPendingRequest({ ...pending, init: { ...pending.init, ...extra } }), undefined)
+  }
+  assert.equal(await send(), 'sent')
+  assert.deepEqual(deps.create.mock.calls[0], deps.create.mock.calls[1])
+  assert.deepEqual(deps.submit.mock.calls[0]?.[1].meta, { team: { scopeId: 'docs' } })
+})
+
+test.each(['project_not_found', 'project_archived', 'project_deleting', 'project_conflict'])('%s releases the create request and preserves the draft for reselection', async code => {
+  const { patch, send, draft, deps } = scenario()
+  patch({ text: 'keep me' })
+  deps.create.mockRejectedValueOnce(new CoreRpcError(code, 'project changed', code === 'project_not_found' ? 404 : 409))
+  assert.equal(await send(), 'failed')
+  assert.equal(draft().pendingRequest, undefined)
+  assert.equal(draft().text, 'keep me')
+  assert.equal(deps.submit.mock.calls.length, 0)
 })
 
 test('two copies of an interrupted creation share the subsequent submission key', async () => {
@@ -293,7 +321,7 @@ test('invalid references, byte limits, reserved metadata and disabled plugins fa
     assert.equal(await send(), 'failed')
   }
   deps.isProviderActive.mockReturnValue(false)
-  for (const provider of [CORE_CONVERSATION_GROUPS, 'builtin:plan']) {
+  for (const provider of ['builtin:plan']) {
     patch({ references: [], inputMeta: { [provider]: {} } })
     assert.equal(await send(), 'failed')
   }

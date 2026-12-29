@@ -28,7 +28,7 @@ function useWideIdle(viewer: ConversationActivity, wide: boolean) {
   const sparse = useHelmxSelector(() => store?.hasSparseConversationSnapshot())
   const { locale } = useWebLocale()
   const project = viewer.scope?.project
-  const scope = project && conversationScopeKey(project.directory, project.group?.id)
+  const scope = !viewer.global && project ? conversationScopeKey(project.directory, project.group.id) : undefined
   const enabled = sparse && wide && !!viewer.scope?.conversation && !viewer.directoryIssue && (viewer.global || !!scope)
   const query = useMemo<ConversationQuery | undefined>(() => enabled ? {
     scope, locale, bucket: 'idle', source: 'human', rootsOnly: true, includeOptions: false, limit: CONVERSATION_TREE_DEFAULT_LIMIT,
@@ -104,14 +104,14 @@ function ChangesDialog({ viewer, close }: { viewer: ConversationActivity; close:
   const copy = useActivityCopy()
   const { items, directoryIssue } = activity
   const project = wide ? activity.scope?.project : scope?.project
-  const scopeKey = project ? conversationScopeKey(project.directory, project.group?.id) : !wide && sources.directories.length ? 'independent' : undefined
+  const scopeKey = project ? conversationScopeKey(project.directory, project.group?.id) : undefined
   const visibleRelations = useMemo(() => {
     if (!wide) return relations
     // Attach relations to the wide list without adding peers outside that list or pinning its source.
     const ids = new Set(include?.map(c => c.id))
     return relations.filter(row => !row.restricted && ids.has(row.conversationId)).map(row => ({ ...row, source: undefined }))
   }, [relations, wide, include])
-  const title = wide && scope?.project?.group ? `${copy.changes} · ${scope.project.group.label}` : copy.changes
+  const title = wide && !sources.global && scope?.project?.group ? `${copy.changes} · ${scope.project.group.label}` : copy.changes
   const tabs = selectable && <SegmentedControl<'related' | 'wide'> size="sm" aria-label={copy.changes} value={wide ? 'wide' : 'related'} onValueChange={setRange}
     items={[{ value: 'related', label: `${copy.here} ${local.count}` }, { value: 'wide', label: `${sources.global ? copy.all : copy.projectScope} ${broad.count}` }]} />
   const pending = useMemo(() => items.filter(isPending), [items])

@@ -47,7 +47,8 @@ test('conversation grouping validates public documents and keeps same-named grou
   assert.equal(resolveConversationScope([other], key), undefined)
   assert.ok(resolveConversationScope([directory], conversationScopeKey(directory, 'old'))?.group?.archived)
   const scope = resolveConversationScope([other, directory], key)
-  const unlinked = resolveConversationScope([directory], conversationScopeKey(directory))
+  assert.ok(scope)
+  assert.equal(resolveConversationScope([directory], conversationScopeKey(directory)), undefined)
   const conversations = [conv({ id: 1 }), conv({ id: 2 }), conv({ id: 3 }), conv({ id: 4, parentConversationId: 1 })]
   const fixture = { conversations, activePlugins: new Set(['demo']), pluginDocs: { 'demo/index': doc },
     uiContributions: [{ ...item, surface: 'sidebar.item' as const }] }
@@ -59,9 +60,7 @@ test('conversation grouping validates public documents and keeps same-named grou
   assert.equal(archiveQueryResponse({ q: 'Space A', rootsOnly: true, includeDirectoryMatches: false }, fixture).counts.all, 0)
   const roots = localCards(conversations).map(card => card.root)
   assert.deepEqual(roots.filter(conversationRootFilter(scope)!).map(c => c.id), [1])
-  assert.deepEqual(roots.filter(conversationRootFilter(unlinked)!).map(c => c.id), [3])
   assert.deepEqual(scopedAgentTarget('coder', scope), { kind: 'agent', profileId: 'coder', draftScope: { pluginId: 'demo', id: 'one/two' } })
-  assert.deepEqual(scopedAgentTarget('coder', unlinked), { kind: 'agent', profileId: 'coder' })
   assert.deepEqual(overviewFilterParamsRepair({ group: directory.key, scope: key }), null)
 })
 
@@ -188,7 +187,7 @@ test('parseOverviewFilterParams / Repair / URL hash 往返', () => {
   ] as const) assert.equal(parseOverviewFilterParams(p)[k], v)
 
   for (const [p, exp] of [
-    [{ fixed: '1', scope: 'independent', group: 'date' }, null], [{ fixed: '1' }, null], [{ fixed: 'no' }, { fixed: undefined }],
+    [{ fixed: '1', scope: 'invalid', group: 'date' }, null], [{ fixed: '1' }, null], [{ fixed: 'no' }, { fixed: undefined }],
     [undefined, null], [{ bucket: 'archived' }, null], [{ bucket: 'running', profile: 'coder', project: '/code/helm', source: 'automated', q: 'x', group: 'project' }, null],
     [{ bucket: 'bogus', q: 'x' }, { bucket: undefined }], [{ bucket: 'all', source: 'human', group: 'status' }, { bucket: undefined, source: undefined, group: undefined }],
     [{ source: 'weird' }, { source: undefined }], [{ group: 'invalid' }, { group: undefined }], [{ tab: 'runs' }, { tab: undefined }],

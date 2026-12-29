@@ -45,7 +45,6 @@ export function useConversationScopeCheck(scopeKey?: string, resolved?: readonly
     return (ids: readonly number[], knownRootId?: number, ancestorPath?: ConversationTreeRow['ancestorPath']) => {
       if (!store || !store.getAuthSlice().sseConnected) return t('shell.connection.cannotConnect')
       const sources = directorySources(store.getGroupedUi().sidebarItems, store.getPlugins())
-      const independent = scopeKey === 'independent'
       const directories = sources.flatMap(({ item, key }) => {
         const current = readConversationDirectory(item, store.getPluginDoc(key), store.getLocale())
         if (!current?.membership || !resolved) return current ?? []
@@ -53,10 +52,10 @@ export function useConversationScopeCheck(scopeKey?: string, resolved?: readonly
         return resolved.find(d => d.key === current.key && d.membership?.snapshot === current.membership?.snapshot) ?? []
       })
       const scope = resolveConversationScope(directories, scopeKey)
-      if (independent ? !sources.length || directories.length !== sources.length : !scope) return error
+      if (!scope) return error
       // The server rechecks point-backed membership under its write reservation.
-      const point = scope ? !!scope.directory.membership : directories.some(directory => directory.membership)
-      const matches = point && !resolved ? () => true : conversationRootFilter(scope, directories)
+      const point = !!scope.directory.membership
+      const matches = point && !resolved ? () => true : conversationRootFilter(scope)
       const { summaryById } = store.getState()
       if (!matches || ids.some(id => {
         if (store.isConversationKnownDeleted(id)) return true
@@ -96,8 +95,7 @@ export function useConversationGrouping<T extends string>(requested: T, scopeKey
   const settled = useHelmxSelector(({ live, loadErrors }) => source !== undefined && (
     Object.hasOwn(live.pluginDocs, source.key) || loadErrors[`doc:${source.key}`] !== undefined
   ))
-  const independent = scopeKey === 'independent'
-  const unresolved = Boolean(scopeKey && !scope && !independent)
+  const unresolved = Boolean(scopeKey && !scope)
   let scopeIssue: ScopeIssue | undefined
   if (unresolved) {
     // Only an authoritative catalog or a readable directory can invalidate a saved selection.
@@ -112,10 +110,8 @@ export function useConversationGrouping<T extends string>(requested: T, scopeKey
   const directoryIssue: ScopeIssue | undefined = !missing ? undefined : failed
     ? { status: 'error', retry: () => { void retryPluginDoc(missing.item.pluginId, missing.doc) } }
     : { status: 'loading' }
-  if (independent) scopeIssue = directoryIssue
-  const includeRoot = useMemo(() => unresolved || (independent && missing)
-    ? () => false : conversationRootFilter(scope, independent ? all : undefined), [unresolved, independent, missing, all, scope])
-  return { directories, groupingDirectory, groupingDirectoryRegistered, groupBy, scope, scopeIssue, independent, includeRoot, all, directoryIssue }
+  const includeRoot = useMemo(() => unresolved ? () => false : conversationRootFilter(scope), [unresolved, scope])
+  return { directories, groupingDirectory, groupingDirectoryRegistered, groupBy, scope, scopeIssue, includeRoot, all, directoryIssue }
 }
 
 export function useDirectoryMembers(directories: readonly ConversationDirectory[], ids: readonly number[]) {

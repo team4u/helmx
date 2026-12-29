@@ -239,7 +239,7 @@ export function ConversationPane({ conversationId, initialEntryId, initialAskId,
           {...(live !== undefined ? { live } : {})} starters={pinnedStarters.length > 0 ? pinnedStarters : undefined}
           onRequestEdit={requestEdit} onRequestStarter={requestStarter}
         />
-        <Composer key={`composer-${conversation.id}`} conversation={conversation} independent={assistant} prefill={prefill}
+        <Composer key={`composer-${conversation.id}`} conversation={conversation} personalAssistant={assistant} prefill={prefill}
           onEditingEntryIdChange={setEditingEntryId} onSendingChange={setSendingInFlight} onDraftTargetChange={setDraftTarget}
           onNewThread={startNewThread} initialAskId={initialAskId} onAskSelect={onAskSelect}
           isSplit={isSplit} staged={staged} />

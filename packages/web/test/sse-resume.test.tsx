@@ -1363,7 +1363,7 @@ describe('sse-resume', () => {
         await flushMacrotask(25)
         const fallback = h.store().primaryTarget
         assert.ok(fallback.kind === 'agent' && fallback.draftId)
-        assert.deepEqual(fallback, { kind: 'agent', draftId: fallback.draftId, profileId: 'assistant', nodeId: 'gpu-1', cwd: '/remote/p1' })
+        assert.deepEqual(fallback, { kind: 'agent', draftId: fallback.draftId, profileId: 'assistant' })
         assert.deepEqual(h.store().rightTarget, { kind: 'conversation', conversationId: 4 })
         assert.deepEqual(h.store().rightStage.tabs, [{ kind: 'conversation', conversationId: 4 }])
         assert.equal(h.store().activeModal, null)

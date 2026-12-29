@@ -21,7 +21,7 @@ export interface HelmxInputData {
 }
 export interface EditRequestTarget {
   text: string
-  withdrawn?: { groups: DraftScope[]; independent?: true }
+  withdrawn?: { groups: DraftScope[]; personalAssistant?: true }
   entryId?: number
   expectedStateSeq?: number
   truncated?: true

@@ -7,12 +7,11 @@ import { directoryAttentionIndex } from './directory-attention-index.js'
 import type { AttentionTreeAggregate } from './attention-model.js'
 import type { ConversationBackgroundIndex } from './conversation-status-model.js'
 
-export function SidebarProjectFilter({ directories, scope, value, onChange, incomplete, trees, background, viewed, open, onOpenChange }: {
+export function SidebarProjectFilter({ directories, scope, value, onChange, trees, background, viewed, open, onOpenChange }: {
   directories: readonly ConversationDirectory[]
   scope?: ConversationScope
   value: string
   onChange: (value: string) => void
-  incomplete: boolean
   trees: readonly AttentionTreeAggregate[]
   background: ConversationBackgroundIndex
   viewed: ReadonlySet<number>
@@ -42,10 +41,9 @@ export function SidebarProjectFilter({ directories, scope, value, onChange, inco
     }).sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.recent - a.recent || a.label.localeCompare(b.label))
     return [
       { value: '', label: t('shell.sidebar.allProjects') },
-      { value: 'independent', label: t('shell.sidebar.unlinkedProject'), disabled: incomplete },
       ...projects,
     ]
-  }, [directories, scope, trees, background, viewed, pins, incomplete, t])
+  }, [directories, scope, trees, background, viewed, pins, t])
   const pinned = pins.includes(value)
   const group = scope?.group
   return <div className="sidebar-project-filter">

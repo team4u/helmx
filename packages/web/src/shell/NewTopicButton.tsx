@@ -3,7 +3,6 @@ import { subscribeStandbyDrafts } from '../conversation/agent-standby/standby-dr
 import type { Profile } from '@helmx/protocol/browser'
 import { Button, SplitButton, useModelDisplay } from '@helmx/ui'
 import { buildStandbyProfileOptions } from '../conversation/agent-standby/standby-model.js'
-import { useLastCreatedDraftScope } from '../conversation/last-created-draft-scope.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { draftGroup } from '../lib/conversation-directory.js'
 import { useHelmxExternalStore } from '../lib/store-context.js'
@@ -20,7 +19,7 @@ export interface NewTopicButtonProps {
   variant: 'toolbar' | 'sidebar'
   className?: string
   active?: boolean
-  scope?: ConversationScope | null
+  scope?: ConversationScope
   profileId?: string
   panel?: FocusedPanel
   onNavigate?: () => void
@@ -31,7 +30,6 @@ export function NewTopicButton({ candidates, profiles, variant, className, activ
   const displayModel = useModelDisplay()
   const store = useHelmxExternalStore()
   const [open, setOpen] = useState(false)
-  useLastCreatedDraftScope()
   const source: ResolvedTarget = { kind: 'overview' }
   const origin = { source, scope, profileId, panel, onNavigate }
   const unavailable = !!profileId && !candidates.some(c => c.profileId === profileId)
@@ -39,9 +37,9 @@ export function NewTopicButton({ candidates, profiles, variant, className, activ
   const target = store && contextualTopicTarget(store, origin)
   const matchesWorkspace = useSyncExternalStore(subscribeStandbyDrafts,
     () => sidebar && !!store && !unavailable && matchesWorkspaceNewTopic(store, target), () => false)
-  const group = target?.kind === 'agent' && target.draftScope && store
+  const group = scope && target?.kind === 'agent' && target.draftScope && store
     ? draftGroup(target.draftScope, store.getGroupedUi().sidebarItems, store.getPluginDoc) : undefined
-  const showPicker = candidates.length > 0 && (candidates.length > 1 || !!group || unavailable)
+  const showPicker = candidates.length > 0 && (candidates.length > 1 || unavailable)
   if (!showPicker && open) setOpen(false)
   if (!candidates.length && !profileId) return null
   const text = t('conv.pane.newTopic')
@@ -66,10 +64,8 @@ export function NewTopicButton({ candidates, profiles, variant, className, activ
   if (!showPicker) return (
     <Button variant={style} size="sm" className={mainClass} icon="plus" aria-label={label} aria-current={current} title={title} onClick={main}>{content}</Button>
   )
-  const options = buildStandbyProfileOptions(candidates, group ? profiles.map(p => ({
-    ...p, nodeId: group.nodeId ?? p.nodeId, cwd: group.cwd ?? p.cwd,
-  })) : profiles, displayModel)
-  const pick = (selection: { profileId?: string; scope?: null }) => {
+  const options = buildStandbyProfileOptions(candidates, profiles, displayModel)
+  const pick = (selection: { profileId: string }) => {
     setOpen(false)
     void startNewTopic(store, { ...origin, ...selection, flush: false })
   }
@@ -77,7 +73,6 @@ export function NewTopicButton({ candidates, profiles, variant, className, activ
     mainClassName={mainClass} mainCurrent={current} onAction={main} triggerClassName="new-topic-profile-trigger"
     triggerLabel={t('conv.pane.chooseNewProfile')} renderPicker={trigger => (
       <ProfilePickerRoot trigger={trigger} open={open} onOpenChange={setOpen} label={label} options={options} profileId={target?.kind === 'agent' ? target.profileId : undefined}
-        align="end" sideOffset={4} onSelectProfile={profileId => pick({ profileId })} onReturnFocus={picked => picked}
-        footer={group && <Button size="sm" variant="ghost" icon="plus" onClick={() => pick({ scope: null, profileId: undefined })}>{t('conv.pane.newStandalone')}</Button>} />
+        align="end" sideOffset={4} onSelectProfile={profileId => pick({ profileId })} onReturnFocus={picked => picked} />
     )} />
 }

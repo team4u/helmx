@@ -6,21 +6,20 @@ import { previewIntent, type PreviewModifiers } from '../../lib/preview-model.js
  * Pure .ts module (Fast Refresh safe).
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
-import { isPluginSummaryActive, type ComposerToolbarSlotProps, type DraftScope, type HelmxLocale, type Profile } from '@helmx/protocol/browser'
+import { isPluginSummaryActive, type ComposerToolbarSlotProps, type DraftScope, type HelmxLocale } from '@helmx/protocol/browser'
 import { useStore } from 'zustand'
 import { createStore } from 'zustand/vanilla'
 import { useStableCallback } from '../../lib/use-stable-callback.js'
 import { isElementVisibleInDocument, useIsomorphicLayoutEffect, useScreenTabHost } from '@helmx/ui'
 import { createComposerCommandRegistry, nodeIssue, type ComposerCommandInvokeMeta } from '@helmx/plugin-client'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
-import { assertIndependentTarget } from '../../assistant/personal.js'
 import { conversationsApi } from '../../lib/api.js'
 import { selectHostNodes } from '../../lib/store/zustand-state.js'
 import { collectEnabledPluginIds, isHumanSelectableProfile } from '../../shell/conversation-status-model.js'
 import { matchPluginSlash, type QualifiedCommand } from '../../lib/commands-model.js'
 import { resolveVisiblePanel } from '../../lib/panel-focus.js'
 import { errorText } from '../../lib/error-text.js'
-import { draftGroup } from '../../lib/conversation-directory.js'
+import { defaultDraftScope, draftGroup } from '../../lib/conversation-directory.js'
 import { useActiveModal, useHelmxExternalStore, useLocationTargets, useStoreActions } from '../../lib/store-context.js'
 import type { HelmxStoreActions } from '../../lib/store/types.js'
 import { agentSlot, agentStandbyTarget, type AgentTarget } from '../../lib/target-path-model.js'
@@ -28,12 +27,11 @@ import { isInlineRightStageViewport, isSameResolvedTarget } from '../../lib/type
 import { useIsMobileViewport } from '../../lib/use-media-query.js'
 import { openNewTopic, settleTopicTab } from '../../shell/new-topic-navigation.js'
 import { recordLastCreatedProfile } from '../../profiles/last-created-profile.js'
-import { recordLastCreatedDraftScope } from '../last-created-draft-scope.js'
 import type { AgentStandbyPaneProps } from '../AgentStandbyPane.js'
 import type { ComposerAttachmentItem } from '../ComposerInputShell.js'
 import { useComposerPrompts } from '../composer-shell-props.js'
 import {
-  admitStandbyFiles, applyStandbyModelPatch, clearStandbyDraft, currentStandbyDraftEpoch, getStandbyDraft, configureTopic,
+  admitStandbyFiles, clearStandbyDraft, currentStandbyDraftEpoch, getStandbyDraft, configureTopic,
   isStandbyDraftDirty, topicById, updateStandbyDraft, type StandbyDraftState,
 } from './standby-drafts.js'
 import {
@@ -43,7 +41,7 @@ import {
 import { conversationDraftScopeKey, standbyDraftScopeKey, useComposerDraftPersistence } from '../composer-persistence.js'
 import { standbyWriteScope } from './conversation-draft-scope.js'
 import { executeStandbySend, standbyRequestOptions, type StandbySendModelPreflight, type StandbySendResult } from './standby-send.js'
-import { resolveStandbyModelDefaultEnv, standbyManageAction } from './standby-model.js'
+import { standbyManageAction } from './standby-model.js'
 import { useFocusComposerShortcut, type FocusComposerShortcutTarget } from '../composer-focus.js'
 import { commandEdit, dispatchPluginSlashCommand, useCommandMenu } from '../plugin-command-exec.js'
 import type { PromptTemplateModelPreset } from '../prompt-templates-model.js'
@@ -182,8 +180,6 @@ export function useStandbyDraftActions(input: {
   onAutoSend?: () => void
 }) {
   const { draftKey, textareaRef, pushNotice, t, canAutoSend, onAutoSend } = input
-  const store = useHelmxExternalStore()
-
   const addFiles = useCallback((files: ReadonlyArray<File>) => {
     if (files.length === 0 || getStandbyDraft(draftKey).sending) return
     const { draft: patch, rejected } = admitStandbyFiles(getStandbyDraft(draftKey), files, t)
@@ -208,7 +204,8 @@ export function useStandbyDraftActions(input: {
       const override = preset.modelScope === 'session'
         ? { model: preset.model, thinkingLevel: preset.thinkingLevel, nextTurnModel: undefined, nextTurnThinkingLevel: undefined }
         : { nextTurnModel: preset.model, nextTurnThinkingLevel: preset.thinkingLevel }
-      return applyStandbyModelPatch(store, draftKey, { ...change, ...override, templateModelRollback })
+      updateStandbyDraft(draftKey, { ...change, ...override, templateModelRollback })
+      return true
     },
     autoSend() {
       if (!onAutoSend || canAutoSend?.() === false) return false
@@ -286,7 +283,6 @@ export function useStandbySend(input: {
   draftKey: string
   target: AgentTarget
   modelPreflight?: StandbySendModelPreflight
-  profile?: Pick<Profile, 'nodeId' | 'cwd'>
   isSplit?: boolean
   embedded?: boolean
   paneRef?: RefObject<HTMLDivElement | null>
@@ -296,7 +292,7 @@ export function useStandbySend(input: {
   pushNotice: HelmxStoreActions['pushNotice']
   t: WebMessageTranslator
 }) {
-  const { draftKey, target, modelPreflight, profile, isSplit, embedded, paneRef, purpose, commandPendingRef, executeStandbyPluginCommand, slashPluginCommands, pushNotice, t } = input
+  const { draftKey, target, modelPreflight, isSplit, embedded, paneRef, purpose, commandPendingRef, executeStandbyPluginCommand, slashPluginCommands, pushNotice, t } = input
   const { openTarget } = useStoreActions()
   const draftPersistence = useComposerDraftPersistence()
   const store = useHelmxExternalStore()
@@ -332,13 +328,14 @@ export function useStandbySend(input: {
     }
     const recordInputHistory = draftPersistence.captureInputHistory()
     const source = purpose ? target : { ...target, draftId: draftKey }
-    // An auto-send preset updates the draft before React can render its new execution environment.
-    const modelDefaultEnv = resolveStandbyModelDefaultEnv(getStandbyDraft(draftKey).model ?? modelPreflight?.baselineModel, store?.getHostModelsSlice())
+    const scope = target.draftScope ?? (store ? defaultDraftScope(store.getGroupedUi().sidebarItems, store.getPluginDoc) : undefined)
+    const project = scope && store ? draftGroup(scope, store.getGroupedUi().sidebarItems, store.getPluginDoc) : undefined
     return executeStandbySend({ panel: isSplit ? 'split' : 'primary', ...source, purpose: purpose?.key }, {
       action: purpose?.action,
-      assertIndependent: id => assertIndependentTarget(store, id, t, target.profileId),
+      defaultScope: scope,
       assertTarget: nodeId => {
         const current = store?.getProfilesSlice().profiles.find(p => p.id === target.profileId)
+        if (!scope && store?.getGroupedUi().sidebarItems.some(item => item.spec.conversationGroups?.membershipField)) throw new Error(t('shell.scope.loadFailed'))
         if (!store || !current) throw new Error(t('composer.standby.profileMissing', { profileId: target.profileId }))
         if (!isHumanSelectableProfile(current, collectEnabledPluginIds(store.getPlugins()))) throw new Error(t('composer.standby.notHumanSelectable'))
         if (nodeId && nodeId !== 'local') {
@@ -356,9 +353,9 @@ export function useStandbySend(input: {
       },
       create: init => conversationsApi.create(init, standbyRequestOptions(draftKey, init)),
       patchThinkingLevel: (id, thinkingLevel) => conversationsApi.patch(id, {
-        thinkingLevel: thinkingLevel || null, expectedScope: standbyWriteScope(store, id, target.draftScope),
+        thinkingLevel: thinkingLevel || null, ...(scope && { expectedScope: standbyWriteScope(store, scope) }),
       }),
-      upload: (id, file) => conversationsApi.uploadArtifact(id, file, standbyWriteScope(store, id, target.draftScope)),
+      upload: (id, file) => conversationsApi.uploadArtifact(id, file, standbyWriteScope(store, scope)),
       verify: (id, payload) => conversationsApi.submitInput(id, payload, { ...standbyRequestOptions(draftKey, payload), verifyOnly: true }),
       submit: (id, payload) => conversationsApi.submitInput(id, payload, standbyRequestOptions(draftKey, payload)),
       notifyError: (title, err, conversationId) => pushNotice({ type: 'notification', level: 'error', title, body: errorText(err), ...(conversationId !== undefined ? { target: { kind: 'conversation', conversationId } } : {}) }),
@@ -371,7 +368,6 @@ export function useStandbySend(input: {
       isStillViewing: purpose?.isDialogOpen ?? (() => viewingPanel() !== null),
       onCreated: uiState && ((createdProfileId) => {
         recordLastCreatedProfile(uiState, createdProfileId)
-        recordLastCreatedDraftScope(uiState, target.draftScope)
       }),
       discardIfClosed: () => {
         if (!purpose?.isDialogOpen || purpose.isDialogOpen()) return
@@ -390,7 +386,7 @@ export function useStandbySend(input: {
         if (embedded && !purpose && mounted.current) setLastSent({ slot: agentSlot(target), id: conversationId })
         if (!purpose?.isDialogOpen) purpose?.onAccepted(conversationId)
       },
-    }, t, modelDefaultEnv, modelPreflight, profile)
+    }, t, project, modelPreflight)
   }
 
   const submitDraft = useStableCallback(() => {
@@ -463,14 +459,15 @@ export function useStandbyProfileNavigation(input: {
     })
   }
   const setDraftScope: StandbyProfileNavigation['setDraftScope'] = (scope, environment) => {
-    if (locked()) return
+    if (!scope || locked()) return
     const next = agentStandbyTarget(profileId, scope, environment)
-    if (agentSlot(next) === agentSlot(target)) change(next)
+    const currentScope = draftScope ?? (store && defaultDraftScope(store.getGroupedUi().sidebarItems, store.getPluginDoc))
+    if (scope.pluginId === currentScope?.pluginId && scope.id === currentScope.id) change(next)
     else openNewTopic({ target: next, panel, openTarget, store })
   }
   const switchProfile: StandbyProfileNavigation['switchProfile'] = (id, close) => {
     if (id === profileId) { close?.(); return }
-    const env = draftScope ? draft.envCustomized ? { nodeId: draft.envNodeId, cwd: draft.envCwd } : target : undefined
+    const env = draft.envCustomized ? { nodeId: draft.envNodeId, cwd: draft.envCwd } : target
     change(agentStandbyTarget(id, draftScope, env), close)
   }
   const blocked = !!(draft.inputMeta || draft.uploaded.length || draft.references.length)
@@ -482,7 +479,7 @@ export function useStandbyProfileNavigation(input: {
       pushNotice({ type: 'notification', level: 'warning', title: t('shell.scope.loadFailed') })
       return
     }
-    change(agentStandbyTarget(profileId, scope, group))
+    change(agentStandbyTarget(profileId, scope))
   }
   return {
     resetEnvToDefault: () => change(agentStandbyTarget(profileId, draftScope)), switchProfile, setDraftScope,

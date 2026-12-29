@@ -5,7 +5,7 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo } from 'react'
 import {
-  CORE_CONVERSATION_GROUPS, DEFAULT_HELMX_LOCALE,
+  DEFAULT_HELMX_LOCALE,
   type ComposerController,
   type ConversationSummary,
   type DraftScope,
@@ -15,6 +15,7 @@ import {
 import type { ComposerCommandInvokeMeta, ComposerCommandRegistry } from '@helmx/plugin-client'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { defaultDraftScope } from '../lib/conversation-directory.js'
 import { canUseAssistant } from '../assistant/personal.js'
 import { useComposerUploads } from './use-composer-uploads.js'
 import { conversationsApi } from '../lib/api.js'
@@ -63,7 +64,7 @@ export interface ComposerSendInput {
   prefill: ComposerPrefill | null
   onTimelineEditApplied?: () => void
   onSendingChange?: (sending: boolean) => void
-  independent?: boolean
+  personalAssistant?: boolean
   onNewThread?: () => void
   textareaRef: { current: HTMLTextAreaElement | null }
   slashPluginCommands: ReadonlyArray<QualifiedCommand>
@@ -88,7 +89,12 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   const locale = useOptionalLocale() ?? DEFAULT_HELMX_LOCALE
 
   const { editor, state, sendInFlight } = useComposerEditor(conversationId, input)
-  const validAssistant = () => externalStore && canUseAssistant(externalStore.zustand.getState(), conversationId, conversation)
+  const validAssistant = () => {
+    if (!externalStore || !canUseAssistant(externalStore.zustand.getState(), conversationId, conversation)) return false
+    const scope = defaultDraftScope(externalStore.getGroupedUi().sidebarItems, externalStore.getPluginDoc)
+    const current = readComposerGroups(externalStore, conversationId)
+    return current.ready && sameComposerGroups(current.groups, scope ? [scope] : [])
+  }
   const { read, update, patch: patchDraft, replace: replaceFullDraft, isBusy } = editor
   const { draft, command, envBlocker, uploadTasks } = state
   const sending = !!state.sending
@@ -161,7 +167,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     if (isBusy()) return
     const request = ++editor.historyRequest
     const apply = (full: EditRequestTarget) => {
-      replaceFullDraft({ ...editDraft(full), ...(input.independent && { independent: true }) })
+      replaceFullDraft({ ...editDraft(full), ...(input.personalAssistant && { personalAssistant: true }) })
       focusEndNextFrame()
       onApplied?.()
     }
@@ -173,7 +179,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     }).catch((error: unknown) => {
       if (current()) notifyError(t('conv.human.cannotEditTitle'), error)
     })
-  }, [conversationId, editor, focusEndNextFrame, input.independent, notifyError, replaceFullDraft, t])
+  }, [conversationId, editor, focusEndNextFrame, input.personalAssistant, notifyError, replaceFullDraft, t])
 
   useEffect(() => {
     if (!prefill || prefill === editor.prefill || prefill.tick === editor.prefill?.tick) return
@@ -226,7 +232,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     focusComposerInput(textareaRef)
   })
 
-  const uploads = useComposerUploads(editor, conversation, input.independent, t, notifyError, warnBlocked)
+  const uploads = useComposerUploads(editor, conversation, input.personalAssistant, t, notifyError, warnBlocked)
 
   // ---- Slash & Plugin Commands ----
   const submitCommandDraft = async (cmd: QualifiedCommand, args: string, source: 'menu' | 'slash', strict: boolean) => {
@@ -241,11 +247,11 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     try {
       if (read().uploadTasks.length) throw new Error(t('composer.command.checkUploads'))
       if (read().envBlocker.blocked) throw new Error(t('composer.env.saveOrCancelFirst'))
-      if (!membership.ready || original.length > 1 || !sameComposerGroups(original, current)) throw new Error(t('composer.command.checkGroup'))
-      if ((input.independent || before.independent) && !validAssistant()) throw new Error(t('shell.assistant.unavailable'))
+      if (!membership.ready || !original[0] || original.length > 1 || !sameComposerGroups(original, current)) throw new Error(t('composer.command.checkGroup'))
+      if ((input.personalAssistant || before.personalAssistant) && !validAssistant()) throw new Error(t('shell.assistant.unavailable'))
       const invoked = commandRegistry?.invoke(cmd.pluginId, cmd.spec.id, {
         args, source, draft: {
-          expectedScope: original[0] ?? null, profileId: conversation.profileId,
+          expectedScope: original[0], profileId: conversation.profileId,
           ...(attachments && { attachments }), ...(references && { references }),
           ...(model && (modelScope === 'session' ? { model } : { nextTurnModel: model })),
           ...(thinkingLevel && (modelScope === 'session' ? { thinkingLevel } : { nextTurnThinkingLevel: thinkingLevel })),
@@ -289,7 +295,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     const isCurrentGeneration = () => generation === editor.generation
     const edit = commandEdit(mode, textareaRef, () => read().draft,
       change => patchDraft({ ...change, templateSession: undefined }),
-      before => patchDraft({ text: before.text, templateSession: before.templateSession, groups: before.groups, independent: before.independent }),
+      before => patchDraft({ text: before.text, templateSession: before.templateSession, groups: before.groups, personalAssistant: before.personalAssistant }),
       () => editor.active() && isCurrentGeneration())
     if (command.kind === 'plugin') {
       try {
@@ -339,7 +345,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     if (editor.withdrawing || isBusy()) return
     editor.withdrawing = true
     try {
-      await withdrawForEdit({ store: externalStore, conversation, independent: input.independent, pushNotice, t }, queued.submissionId, queued, target => {
+      await withdrawForEdit({ store: externalStore, conversation, personalAssistant: input.personalAssistant, pushNotice, t }, queued.submissionId, queued, target => {
         if (!editor.idle() || read().savedSessionDraft || hasDraft(read().draft)) return false
         replaceFullDraft({ ...editDraft(target), ...target.withdrawn })
         focusEndNextFrame()
@@ -367,8 +373,8 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     }
     const pendingAsk = conversation.pendingAskCount > 0
     if (draft.editingEntryId !== null && (working || pendingAsk)) return reject(t('conv.composer.editingWorking'))
-    const independent = input.independent || draft.independent
-    if (independent && !validAssistant()) {
+    const personalAssistant = input.personalAssistant || draft.personalAssistant
+    if (personalAssistant && !validAssistant()) {
       const title = t('shell.assistant.unavailable')
       pushNotice({ type: 'notification', level: 'warning', title, target })
       return reject(title)
@@ -383,7 +389,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
         return
       }
     }
-    return { independent, working, conversation }
+    return { working, conversation }
   })
 
   const submit = useStableCallback(async (busyMode: WhenBusy | undefined, strict: boolean, explicit?: string) => {
@@ -416,7 +422,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
       return reject(title)
     }
     if (before.groups && !sameComposerGroups(before.groups, current.groups)) {
-      const label = (groups: DraftScope[]) => composerGroupLabels(externalStore, groups) || t('composer.send.ungrouped')
+      const label = (groups: DraftScope[]) => composerGroupLabels(externalStore, groups) || t('composer.send.unknownGroup')
       const question = t('composer.send.groupChanged', { from: label(before.groups), to: label(current.groups) })
       update({ sending: 'confirming' })
       let confirmed: boolean
@@ -435,8 +441,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     if (direct) update({ sending: 'explicit' })
     onSendingChange?.(true)
     try {
-      const scope = context.independent ? { meta: { [CORE_CONVERSATION_GROUPS]: { scopeId: null } } } : current.input
-      const payload = { ...message, ...scope }
+      const payload = { ...message, ...current.input }
       if (entryId !== null) {
         await conversationsApi.rewrite(conversationId, { ...payload, entryId, expectedStateSeq: before.expectedStateSeq ?? context.conversation.stateChangeSeq })
       } else {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { afterEach, describe, test, vi } from 'vitest'
-import { CORE_CONVERSATION_GROUPS, CoreRpcError, type Profile } from '@helmx/protocol'
+import { CoreRpcError, type Profile } from '@helmx/protocol'
 import { deferred } from '@helmx/test-kit'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import {
@@ -13,7 +13,7 @@ import {
 import {
   buildStandbyCreateInit, buildStandbyProfileOptions, filterStandbyProfileOptions,
   formatStandbyProfileMeta, inheritedEnvOf, initialStandbyProfileActiveIndex, resolveStandbyDefaultEnv,
-  resolveStandbyModelDefaultEnv, resolveStandbyModelReadiness, standbyEnvError, standbyManageAction,
+  resolveStandbyModelReadiness, standbyEnvError, standbyManageAction,
   stepStandbyProfileIndex,
 } from '../src/conversation/agent-standby/standby-model.js'
 import {
@@ -29,7 +29,8 @@ const makeFile = (name: string, text = 'x') => new File([text], name, { type: 't
 
 const assistant = { draftId: 'a'.repeat(32), panel: 'primary', profileId: 'assistant' } as const
 const key = standbyDraftKey(assistant)
-const meta = { [CORE_CONVERSATION_GROUPS]: { scopeId: null } }
+const personalScope = { pluginId: 'team', id: 'personal' }
+const meta = { team: { scopeId: 'personal' } }
 const files = (...names: string[]) => admitStandbyFiles(getStandbyDraft(key), names.map(name => makeFile(name)), enT).draft
 
 function scenario(coordinate: StandbyCoordinate = assistant) {
@@ -37,7 +38,7 @@ function scenario(coordinate: StandbyCoordinate = assistant) {
   let nextId = 9
   let artifact = 0
   const deps = {
-    assertIndependent: vi.fn<StandbySendDeps['assertIndependent']>(async () => {}),
+    defaultScope: personalScope,
     isProviderActive: vi.fn(() => true),
     isScopeAvailable: vi.fn(() => true),
     create: vi.fn<StandbySendDeps['create']>(async init => makeConversation(nextId++, { profileId: init.profileId })),
@@ -97,24 +98,20 @@ describe('standby-model', () => {
     const s = scenario(target)
     const { draft } = admitStandbyFiles(getStandbyDraft(id), [makeFile('a.txt'), makeFile('b.txt')], enT)
     updateStandbyDraft(id, { ...draft, text: 'private', inputMeta: { other: { enabled: true } } })
-    for (const expected of [1, 2]) {
-      s.assertIndependent.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('membership changed'))
-      await s.send('failed')
-      assert.equal(s.upload.mock.calls.length, expected)
-      assert.equal(s.submits.length, 0)
-      const retained = s.draft()
-      assert.equal(retained.error, 'membership changed')
-      assert.equal(retained.text, 'private')
-      assert.equal(retained.uploaded.length, expected)
-      assert.equal(retained.localFiles.length, 2 - expected)
-    }
+    const upload = s.upload.getMockImplementation()!
+    s.upload.mockImplementationOnce(upload).mockRejectedValueOnce(new Error('membership changed'))
+    await s.send('failed')
+    assert.equal(s.submits.length, 0)
+    assert.equal(s.draft().text, 'private')
+    assert.equal(s.draft().uploaded.length, 1)
+    assert.equal(s.draft().localFiles.length, 1)
     s.submit.mockRejectedValueOnce(new Error('joined during submit'))
     await s.send('failed')
     assert.equal(s.draft().uploaded.length, 2)
     await s.send('sent')
-    assert.deepEqual(s.submits.map(([, payload]) => payload.meta), Array(2).fill({ other: { enabled: true }, [CORE_CONVERSATION_GROUPS]: { scopeId: null } }))
+    assert.deepEqual(s.submits.map(([, payload]) => payload.meta), Array(2).fill({ other: { enabled: true }, ...meta }))
     assert.equal(s.creates.length, 1)
-    assert.equal(s.upload.mock.calls.length, 2)
+    assert.equal(s.upload.mock.calls.length, 3)
   })
 
   test('首发失败重试成功后，迟到的模型配置更新不会留下已发送的正文', async () => {
@@ -201,7 +198,7 @@ describe('standby-model', () => {
     s.isStillViewing.mockReturnValue(viewing)
     updateStandbyDraft(standbyDraftKey(coordinate), { text })
     await s.send('sent')
-    assert.deepEqual(s.creates, [[{ profileId: 'assistant', nodeId: 'local' }]])
+    assert.deepEqual(s.creates, [[{ profileId: 'assistant', scope: personalScope }]])
     assert.deepEqual(s.patchThinkingLevel.mock.calls, [])
     assert.deepEqual(s.submits, [[9, { meta, text }]])
     assert.deepEqual(s.navigateToConversation.mock.calls, viewing ? [[9]] : [])
@@ -212,12 +209,12 @@ describe('standby-model', () => {
     const s = scenario()
     updateStandbyDraft(key, { text: '单轮覆盖首发', model: 'faux/glm-4.6', thinkingLevel: 'low', nextTurnModel: 'anthropic/claude-opus-4-6', nextTurnThinkingLevel: 'max' })
     await s.send('sent')
-    assert.deepEqual(s.creates, [[{ profileId: 'assistant', model: 'faux/glm-4.6', nodeId: 'local' }]])
+    assert.deepEqual(s.creates, [[{ profileId: 'assistant', model: 'faux/glm-4.6', scope: personalScope }]])
     assert.deepEqual(s.patchThinkingLevel.mock.calls, [[9, 'low']])
     assert.deepEqual(s.submits, [[9, { meta, text: '单轮覆盖首发', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'max' }]])
   })
 
-  test('scoped send resolves manual edits before route and model defaults, then rechecks metadata after creation', async () => {
+  test('scoped send resolves manual edits before the route, then rechecks metadata after creation', async () => {
     const coord = { panel: 'primary' as const, profileId: 'assistant', nodeId: 'remote', cwd: '/project', draftScope: { pluginId: 'team', id: 'alpha' } }
     const key = standbyDraftKey(coord)
     assert.equal(standbyDraftKey({ ...coord, panel: 'split' }), key)
@@ -226,16 +223,16 @@ describe('standby-model', () => {
       assert.notEqual(standbyDraftKey({ ...coord, ...alternative }), key)
     }
     const deps = scenario(coord)
-    const send = () => executeStandbySend({ ...coord, draftId: key }, deps, enT, { nodeId: 'model', cwd: '/model' }, undefined, { nodeId: 'profile', cwd: '/profile' })
+    const send = () => executeStandbySend({ ...coord, draftId: key }, deps, enT)
     updateStandbyDraft(key, { text: 'manual', envCustomized: true, envNodeId: 'custom', envCwd: '/edited' })
     assert.equal(await send(), 'sent')
-    assert.deepEqual(deps.creates[0]?.[0], { profileId: 'assistant', nodeId: 'custom', cwd: '/edited' })
+    assert.deepEqual(deps.creates[0]?.[0], { profileId: 'assistant', scope: coord.draftScope, nodeId: 'custom', cwd: '/edited' })
     const plan = { mode: 'planning' }
     updateStandbyDraft(key, { text: 'route', inputMeta: { 'builtin:plan': plan } })
     const pending = send()
     setStandbyDraftInputMeta(key, 'team', { other: true })
     assert.equal(await pending, 'failed')
-    assert.deepEqual(deps.creates[1]?.[0], { profileId: 'assistant', nodeId: 'remote', cwd: '/project' })
+    assert.deepEqual(deps.creates[1]?.[0], { profileId: 'assistant', scope: coord.draftScope, nodeId: 'remote', cwd: '/project' })
     assert.equal(deps.submits.length, 1)
     assert.deepEqual(getStandbyDraft(key).inputMeta, { 'builtin:plan': plan, team: { other: true } })
     setStandbyDraftInputMeta(key, 'team', undefined)
@@ -319,7 +316,7 @@ describe('standby-model', () => {
   })
 
   test('pure helpers: createInit, envError, admitFiles (size & fake-File), inheritedEnv, manageAction, draftKey, resetEnv, appendText', () => {
-    assert.deepEqual(buildStandbyCreateInit('p', { envCustomized: false, envNodeId: undefined, envCwd: undefined, model: undefined }), { profileId: 'p', nodeId: 'local' })
+    assert.deepEqual(buildStandbyCreateInit('p', { envCustomized: false, envNodeId: undefined, envCwd: undefined, model: undefined }), { profileId: 'p' })
     assert.deepEqual(buildStandbyCreateInit('p', { envCustomized: true, envNodeId: 'remote', envCwd: ' /w ', model: '' }), { profileId: 'p', nodeId: 'remote', cwd: '/w' })
     assert.deepEqual(buildStandbyCreateInit('p', { envCustomized: true, envNodeId: undefined, envCwd: '/abs', model: 'faux/m' }), { profileId: 'p', nodeId: 'local', cwd: '/abs', model: 'faux/m' })
 
@@ -327,10 +324,8 @@ describe('standby-model', () => {
     const draftOff = { envCustomized: false, envNodeId: undefined, envCwd: undefined, model: undefined }
     assert.deepEqual(resolveStandbyDefaultEnv(draftOff, { nodeId: 'local' }), { nodeId: 'local' })
     assert.deepEqual(resolveStandbyDefaultEnv(draftOff, { nodeId: 'code', cwd: '/root/code' }), { nodeId: 'code', cwd: '/root/code' })
-    assert.deepEqual(resolveStandbyDefaultEnv(draftOff, { nodeId: 'code' }, { nodeId: 'gpu-1', cwd: '/srv/repo' }), { nodeId: 'gpu-1', cwd: '/srv/repo' })
-    assert.deepEqual(resolveStandbyDefaultEnv(draftOff, { nodeId: 'code', cwd: '/root/code' }, { cwd: '/srv/repo' }), { nodeId: 'code', cwd: '/srv/repo' })
-    assert.deepEqual(resolveStandbyDefaultEnv({ envCustomized: true, envNodeId: 'gpu-2', envCwd: ' /repo ' }, { nodeId: 'code' }, { nodeId: 'gpu-1' }), { nodeId: 'gpu-2', cwd: '/repo' })
-    assert.deepEqual(buildStandbyCreateInit('assistant', draftOff, undefined, { nodeId: 'code' }), { profileId: 'assistant', nodeId: 'code' })
+    assert.deepEqual(resolveStandbyDefaultEnv({ envCustomized: true, envNodeId: 'gpu-2', envCwd: ' /repo ' }, { nodeId: 'code' }), { nodeId: 'gpu-2', cwd: '/repo' })
+    assert.deepEqual(buildStandbyCreateInit('assistant', draftOff, personalScope), { profileId: 'assistant', scope: personalScope })
 
     assert.equal(standbyEnvError({ envCustomized: false, envNodeId: undefined, envCwd: undefined }, enT), null)
     assert.equal(standbyEnvError({ envCustomized: true, envNodeId: 'r', envCwd: '' }, enT), 'Enter the working directory on the target node (absolute path)')
@@ -501,28 +496,28 @@ describe('standby-model', () => {
     for (const [override, expected] of cases) assert.equal(shouldAutoFocusStandbyTextarea({ ...base, ...override }), expected)
   })
 
-  test('profile picker, focus tickets, model default env/readiness, and anchor lifecycle', () => {
+  test('profile picker, focus tickets, model readiness, and anchor lifecycle', () => {
     for (const [raw, short] of [[undefined, undefined], ['   ', undefined], ['tier/fast', 'tier/fast'], ['openai/gpt-5', 'gpt-5'], ['magpie/auto/deepseek', 'deepseek'], ['bare-model', 'bare-model']] as const) {
       assert.equal(buildStandbyProfileOptions([{ profileId: 'p', label: 'P' }], [{ id: 'p', model: raw }])[0]?.boundModelShort, short)
     }
 
     const profiles: Profile[] = [
       { id: 'assistant', name: 'Assistant' },
-      { id: 'coder', name: '代码助手', nodeId: 'remote-1', cwd: ' /repo/app ', model: 'openai/gpt-5', tags: ['code', 'rust'] },
-      { id: 'writer', name: 'Writer', nodeId: 'local', model: 'tier/quality' },
+      { id: 'coder', name: '代码助手', model: 'openai/gpt-5', tags: ['code', 'rust'] },
+      { id: 'writer', name: 'Writer', model: 'tier/quality' },
     ]
     const options = buildStandbyProfileOptions([
       { profileId: 'assistant', label: 'Assistant' },
       { profileId: 'coder', label: '代码助手' },
       { profileId: 'writer', label: 'Writer' },
     ], profiles)
-    assert.deepEqual(options[0], { profileId: 'assistant', label: 'Assistant', remoteNodeId: null, tags: [] })
-    assert.deepEqual(options[1], { profileId: 'coder', label: '代码助手', remoteNodeId: 'remote-1', cwd: '/repo/app', boundModel: 'openai/gpt-5', boundModelShort: 'gpt-5', tags: ['code', 'rust'] })
-    assert.deepEqual([options[2]?.remoteNodeId, options[2]?.boundModelShort], [null, 'tier/quality'])
-    assert.deepEqual(options.map((o) => formatStandbyProfileMeta(o)), ['', 'coder · /repo/app · gpt-5', 'tier/quality'])
+    assert.deepEqual(options[0], { profileId: 'assistant', label: 'Assistant', tags: [] })
+    assert.deepEqual(options[1], { profileId: 'coder', label: '代码助手', boundModel: 'openai/gpt-5', boundModelShort: 'gpt-5', tags: ['code', 'rust'] })
+    assert.deepEqual(options[2]?.boundModelShort, 'tier/quality')
+    assert.deepEqual(options.map((o) => formatStandbyProfileMeta(o)), ['', 'coder · gpt-5', 'tier/quality'])
 
     assert.equal(filterStandbyProfileOptions(options, '   ').length, 3)
-    for (const [q, id] of [['RUST', 'coder'], ['remote-1', 'coder'], ['/REPO/APP', 'coder'], ['tier/quality', 'writer']] as const) {
+    for (const [q, id] of [['RUST', 'coder'], ['tier/quality', 'writer']] as const) {
       assert.deepEqual(filterStandbyProfileOptions(options, q).map((o) => o.profileId), [id])
     }
     assert.deepEqual(filterStandbyProfileOptions(options, 'remote-fallback'), [])
@@ -543,21 +538,10 @@ describe('standby-model', () => {
     resetStandbyDrafts()
     assert.equal(getStandbyFocusRequest(), null)
 
-    // model default env & readiness
-    const catalog = {
-      models: [
-        { id: 'openai/gpt-5', provider: 'openai', modelId: 'gpt-5', available: true, thinkingLevels: ['off'] },
-        { id: 'acp/remote-codex/o3', provider: 'acp', modelId: 'remote-codex/o3', available: true, executionMode: 'agent_turn' as const, defaultNodeId: 'gpu-1', defaultCwd: '/srv/repo', thinkingLevels: ['off', 'high'] },
-      ],
-      modelTiers: [{ id: 'coding', model: 'acp/remote-codex/o3', available: true, executionMode: 'agent_turn' as const, defaultNodeId: 'gpu-1', defaultCwd: '/srv/repo' }],
+    for (const model of ['acp/remote-codex/o3', 'tier/coding']) {
+      const draft = { envCustomized: false, envNodeId: undefined, envCwd: undefined, model }
+      assert.deepEqual(buildStandbyCreateInit('assistant', draft, personalScope), { profileId: 'assistant', scope: personalScope, model })
     }
-    assert.equal(resolveStandbyModelDefaultEnv('openai/gpt-5', catalog), undefined)
-    assert.deepEqual(resolveStandbyModelDefaultEnv('acp/remote-codex/o3', catalog), { nodeId: 'gpu-1', cwd: '/srv/repo' })
-    assert.deepEqual(resolveStandbyModelDefaultEnv('tier/coding', catalog), { nodeId: 'gpu-1', cwd: '/srv/repo' })
-    assert.deepEqual(buildStandbyCreateInit('assistant', { envCustomized: false, envNodeId: undefined, envCwd: undefined, model: 'acp/remote-codex/o3' }, { nodeId: 'gpu-1', cwd: '/srv/repo' }),
-      { profileId: 'assistant', nodeId: 'gpu-1', cwd: '/srv/repo', model: 'acp/remote-codex/o3' })
-    assert.deepEqual(buildStandbyCreateInit('assistant', { envCustomized: true, envNodeId: 'local', envCwd: '/work/custom', model: 'acp/remote-codex/o3' }, { nodeId: 'gpu-1', cwd: '/srv/repo' }),
-      { profileId: 'assistant', nodeId: 'local', cwd: '/work/custom', model: 'acp/remote-codex/o3' })
 
     for (const [arg, expected] of [
       [{ catalogLoaded: false, hasUsableModel: false, effectiveModel: undefined, nextTurnModel: undefined }, 'ready'],

@@ -47,7 +47,7 @@ test('单条增量与整表替换均识别排序、分组、检索和子树活�
   const { store, send, version } = setup({ conversations: [child, root] })
   for (const patch of [
     { updatedAt: 20 }, { stateChangeSeq: 2 }, { title: 'Renamed' }, { profileId: 'reviewer' }, { cwd: '/workspace' },
-    { nodeId: 'remote' }, { hasGroupMembership: true }, { status: 'working' }, { doing: 'read: running' },
+    { nodeId: 'remote' }, { hasGroupMembership: true }, { inDefaultGroup: true }, { status: 'working' }, { doing: 'read: running' },
     { quiet: true }, { contextUsage: { tokens: 10, compacting: true } }, { status: 'blocked' }, { pendingAskCount: 1 },
     { pendingAskSince: 15 }, { pinned: true }, { unread: true }, { status: 'error' }, { lastError: 'new failure' },
     { parentConversationId: undefined }, { ownedBy: 'helmx' }, { tags: ['tag'] },

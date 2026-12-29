@@ -30,7 +30,7 @@ const { HostStoreProviders } = await import('./helpers/host-store.js')
 const q = <T extends Element = HTMLElement>(s: string, r: ParentNode = document) => r.querySelector<T>(s)
 const qa = <T extends Element = HTMLElement>(s: string, r: ParentNode = document) => [...r.querySelectorAll<T>(s)]
 const COMPOSER_CSS = readFileSync(new URL('../src/styles/composer.css', import.meta.url), 'utf8')
-const STANDBY_PROFILE = { id: 'assistant', name: 'Assistant', model: 'magpie/auto/gemini-4-carbon', thinkingLevel: 'high', cwd: '/tmp', nodeId: 'local' }
+const STANDBY_PROFILE = { id: 'assistant', name: 'Assistant', model: 'magpie/auto/gemini-4-carbon', thinkingLevel: 'high' }
 
 const withStyle = (css: string, fn: () => void | Promise<void>) => {
   const s = Object.assign(document.createElement('style'), { textContent: css })

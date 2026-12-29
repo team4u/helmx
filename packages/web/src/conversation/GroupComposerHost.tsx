@@ -5,7 +5,7 @@ import { isPlainObject, type DraftScope } from '@helmx/protocol/browser'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isDraftId } from '../lib/target-path-model.js'
 import { draftGroup } from '../lib/conversation-directory.js'
-import { useGroupedUi, useHelmxExternalStore, useHelmxSelector, usePluginDocsSubset, useProfilesSlice, useStoreActions } from '../lib/store-context.js'
+import { useGroupedUi, useHelmxExternalStore, usePluginDocsSubset, useProfilesSlice, useStoreActions } from '../lib/store-context.js'
 import { defaultTopicProfile } from '../shell/contextual-new-topic.js'
 import {
   canRestoreStandbyDraft, isStandbyDraftDirty, matchingTopic, resolveTopicDraft, standbyDraftKey, subscribeStandbyDrafts, topicById, useStandbyDraft,
@@ -32,7 +32,7 @@ export function GroupComposerHost({ draftScope, isSplit, purpose, onPendingDraft
   if (!store || !group || group.archived) return <Callout tone="warn">{t('shell.scope.loadFailed')}</Callout>
   const preferred = group.profileId ?? defaultTopicProfile(store)
   if (!preferred) return <Button size="sm" onClick={() => openTarget({ kind: 'profiles' })}>{t('composer.standby.goToProfiles')}</Button>
-  return <StandbyDraftPane key={group.id} purpose={purpose} onPendingDraftChange={onPendingDraftChange} draftScope={draftScope} profileId={preferred} nodeId={group.nodeId} cwd={group.cwd} isSplit={isSplit} />
+  return <StandbyDraftPane key={group.id} purpose={purpose} onPendingDraftChange={onPendingDraftChange} draftScope={draftScope} profileId={preferred} isSplit={isSplit} />
 }
 
 // Empty editors follow updated defaults. An in-progress draft keeps its original destination.
@@ -56,13 +56,12 @@ function StandbyDraftPane({ isSplit, purpose, onPendingDraftChange, ...defaults 
   const address = selection ?? saved
   const { profileId, nodeId, cwd } = defaults
   const held = address?.draftId ? topicById(address.draftId) : undefined
-  const catalog = useHelmxSelector(state => state.hostModelsSlice)
   const initial = useMemo(() => {
     const destination = { kind: 'agent' as const, profileId, nodeId, cwd, draftScope }
     if (purpose) return { ...destination, ...address }
     if (held && held.draftScope?.pluginId === draftScope.pluginId && held.draftScope.id === draftScope.id) return held
     return resolveTopicDraft(destination, store)
-  }, [purpose?.key, profileId, nodeId, cwd, draftScope.pluginId, draftScope.id, address, held, store, catalog])
+  }, [purpose?.key, profileId, nodeId, cwd, draftScope.pluginId, draftScope.id, address, held, store])
   const target = useSyncExternalStore(subscribeStandbyDrafts,
     () => initial ?? matchingTopic({ kind: 'agent', ...defaults }, store), () => initial)
   const key = target && standbyDraftKey({ panel, ...target, purpose: purpose?.key })

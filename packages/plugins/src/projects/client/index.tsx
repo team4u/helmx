@@ -9,7 +9,7 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, SearchBox, Stack, useScreenTabHost,
 } from '@helmx/ui'
 import type { ProjectDirectory } from '../contracts.ts'
-import { AttachConversation, ProjectConversationDetails, ProjectHistory } from './activity.tsx'
+import { MoveConversation, ProjectConversationDetails, ProjectHistory } from './activity.tsx'
 import { ProjectList } from './catalog.tsx'
 import { ProjectDetailState } from './detail-state.tsx'
 import { projectConversationsTarget, useProjectDetails, useProjectLink, useText } from './project-model.ts'
@@ -27,7 +27,7 @@ function ProjectResourcesPage({ scope, projectId, directory, dialog }: PageProps
   const { params, setParams } = scope
   const result = useProjectDetails(projectId, directory?.revision)
   const { data: project, retry } = result
-  const [linked, setLinked] = useState(0)
+  const [moves, setMoves] = useState(0)
   const openLink = useProjectLink()
   const { active, closeTab, mergedNavigation } = useScreenTabHost()
   const [memoryDirty, setMemoryDirty] = useState(false)
@@ -60,7 +60,7 @@ function ProjectResourcesPage({ scope, projectId, directory, dialog }: PageProps
   const selectedId = dialog.itemId?.startsWith('conversation-') ? Number(dialog.itemId.slice('conversation-'.length)) : undefined
   const closeDialog = () => dialog.close()
   const saved = () => { closeDialog(); retry() }
-  const revision = `${directory?.revision}/${linked}`
+  const revision = `${directory?.revision}/${moves}`
   const full = (project?.resources.length ?? 0) >= 64
   const title = project?.name ?? t('Projects', '项目')
   const addResource = t('Add resource', '添加资料')
@@ -82,7 +82,7 @@ function ProjectResourcesPage({ scope, projectId, directory, dialog }: PageProps
       <DropdownMenu>
         <DropdownMenuTrigger asChild><IconButton size="sm" icon="more-horizontal" label={t('Project actions', '项目操作')} /></DropdownMenuTrigger>
         <DropdownMenuContent portalled align="end">
-          {!archived && <DropdownMenuItem icon="link" onSelect={() => dialog.openItem('attach')}>{t('Link conversation', '关联已有会话')}</DropdownMenuItem>}
+          {!archived && <DropdownMenuItem icon="link" onSelect={() => dialog.openItem('move')}>{t('Move conversation here', '移入会话')}</DropdownMenuItem>}
           <DropdownMenuItem icon="settings" onSelect={() => dialog.openItem('settings')}>{t('Project settings', '项目设置')}</DropdownMenuItem>
           {!showDirectoryButton && <DropdownMenuItem icon="layout-grid" onSelect={leave}>{all}</DropdownMenuItem>}
         </DropdownMenuContent>
@@ -107,8 +107,8 @@ function ProjectResourcesPage({ scope, projectId, directory, dialog }: PageProps
       title={t('Discard project memory edits?', '放弃项目记忆的修改？')} confirmText={t('Discard', '放弃修改')} cancelText={t('Cancel', '取消')}
       description={t('Leaving this page will discard unsaved project memory edits.', '离开此页会丢弃未保存的项目记忆修改。')}
       onConfirm={() => { if (discard === 'close') closeTab?.({ force: true }); else back(true) }} />
-    {project && !archived && dialog.itemId === 'attach' && <AttachConversation project={project} close={closeDialog} saved={() => { setLinked(n => n + 1); saved() }} />}
-    {project && dialog.itemId === 'settings' && <ProjectSettings project={project} close={closeDialog} saved={saved} deleted={() => back(false)} />}
+    {project && !archived && dialog.itemId === 'move' && <MoveConversation project={project} close={closeDialog} saved={() => { setMoves(n => n + 1); saved() }} />}
+    {project && dialog.itemId === 'settings' && <ProjectSettings project={project} defaultGroupId={directory?.defaultGroupId} revision={directory?.revision} close={closeDialog} saved={saved} deleted={() => back(false)} />}
   </Screen>
 }
 

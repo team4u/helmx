@@ -4,7 +4,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
-import { CORE_CONVERSATION_GROUPS } from '@helmx/protocol/browser'
 import { DEFAULT_UI_STATE_MAX_SCOPES, UiStateStore } from '@helmx/ui'
 import { COMPOSER_DRAFT_KEY, readSavedComposerDraft, standbyDraftScopeKey } from '../src/conversation/composer-persistence.js'
 import { getStandbyDraft, standbyDraftKey } from '../src/conversation/agent-standby/standby-drafts.js'
@@ -40,7 +39,7 @@ async function pickModelLevel(modelSubstr: string, level: string, tempTab = fals
 
 const coder = { kind: 'agent' as const, profileId: 'coder' }
 const modelSetup = {
-  profiles: [{ id: 'coder', name: 'Coder', nodeId: 'local', cwd: '/work', model: 'faux/main' }],
+  profiles: [{ id: 'coder', name: 'Coder', model: 'faux/main' }],
   models: ['main', 'alternate'].map(modelId => ({ id: `faux/${modelId}`, provider: 'faux', modelId, available: true,
     thinkingLevels: ['off', 'high'], defaultCwd: modelId === 'alternate' ? '/other' : undefined })),
   modelDefaults: { modelTiers: [{ id: 'review', model: 'faux/main', defaultCwd: '/other', available: true, thinkingLevels: ['off', 'high'] }] },
@@ -87,10 +86,10 @@ describe('agent-standby', () => {
         // Both presses must land before React can commit a disabled editor.
         for (let i = 0; i < 2; i++) input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
       })
-      assert.deepEqual(state.createCalls, [{ profileId: 'coder', nodeId: 'local' }])
+      assert.deepEqual(state.createCalls, [{ profileId: 'coder' }])
       await act(async () => { state.createGate!.resolve() })
       await waitForCondition(() => window.location.hash === '#/c/9' && document.body.textContent?.includes('会话 9') === true)
-      assert.deepEqual(state.submitCalls, [{ id: 9, body: { text: '你好，Start new topic', meta: { [CORE_CONVERSATION_GROUPS]: { scopeId: null } } } }])
+      assert.deepEqual(state.submitCalls, [{ id: 9, body: { text: '你好，Start new topic' } }])
       assert.deepEqual(state.requests.map(request => request.operation), ['create', 'submit'])
       assert.equal(new Set(state.requests.map(request => request.requestId)).size, 2)
       for (const request of state.requests) assert.match(String(request.requestId), /^[a-f0-9-]{36}$/)
@@ -363,123 +362,34 @@ describe('agent-standby', () => {
     await waitForComposerEditor(document, MAIN_SEL)
   })
 
-  test('a session preset sends to the selected directory immediately and stops before editing an occupied one', async () => {
-    const preset = { model: 'faux/alternate', modelScope: 'session' as const }
-    const starters = [{ ...preset, label: 'Run task', prompt: 'run', autoSend: true }]
-    const store = await mountStandbyPane(coder, { ...modelSetup, profiles: [{ ...modelSetup.profiles[0]!, starters }] })
-    const original = store.getPrimaryTarget()
-    const remote = { ...coder, cwd: '/other' }
-    act(() => store.actions.openTarget(remote))
-    const other = activeId()
-    typeText(coderInput(), 'occupied')
-    act(() => store.actions.openTarget(original))
-    await actClick(buttonByText(document, 'Run task'))
-    assert.deepEqual(state.createCalls, [])
-    assert.equal(coderInput().value, '')
-    assert.ok(hasNotice(store, 'already has a draft'))
-    assert.equal(getStandbyDraft(other).text, 'occupied')
-    act(() => store.actions.openTarget(remote))
-    typeText(coderInput(), '')
-    act(() => {
-      store.updateLive(live => ({ ...live, nodes: live.nodes.map(node => node.id === 'remote-1' ? { ...node, online: false } : node) }))
-      store.patchCatalog({ models: modelSetup.models.map(m => m.modelId === 'main' ? { ...m, defaultNodeId: 'remote-1' } : m) })
-      store.actions.openTarget(original)
-    })
-    assert.ok(q('.agent-standby-env-error'))
+  test('a session preset keeps the system environment even when the selected model suggests a different directory', async () => {
+    const starters = [{ model: 'faux/alternate', modelScope: 'session' as const, label: 'Run task', prompt: 'run', autoSend: true }]
+    await mountStandbyPane(coder, { ...modelSetup, profiles: [{ ...modelSetup.profiles[0]!, starters }] })
     await actClick(buttonByText(document, 'Run task'))
     await waitForCondition(() => state.submitCalls.length === 1)
-    assert.deepEqual(state.createCalls, [{ profileId: 'coder', nodeId: 'local', model: 'faux/alternate', cwd: '/other' }])
+    assert.deepEqual(state.createCalls, [{ profileId: 'coder', model: 'faux/alternate' }])
   })
 
-  test('template rollback keeps slots and the model when the original environment is occupied', async () => {
+  test('switching models, tiers and templates keeps the same draft and explicit environment', async () => {
     const starters = [{ model: 'faux/alternate', modelScope: 'session' as const, label: 'Fill task', prompt: 'run {{task}}' }]
-    const store = await mountStandbyPane(coder, { ...modelSetup, profiles: [{ ...modelSetup.profiles[0]!, starters }] })
-    const original = store.getPrimaryTarget()
+    const store = await mountStandbyPane({ ...coder, cwd: '/work' }, { ...modelSetup, profiles: [{ ...modelSetup.profiles[0]!, starters }] })
     const id = activeId()
     await actClick(buttonByText(document, 'Fill task'))
     typeText(q<HTMLInputElement>('.template-slot-composer input')!, 'task details')
-    const before = getStandbyDraft(id)
-    await act(async () => startNewTopic(store, { source: original }))
-    assert.equal(activeId(), id)
-    act(() => store.actions.openTarget(coder))
-    typeText(coderInput(), 'BBB')
-    act(() => store.actions.openTarget(original))
     await actClick(q('.template-slot-clear-btn'))
-    assert.equal(getStandbyDraft(id).model, before.model)
-    assert.equal(getStandbyDraft(id).text, before.text)
-    assert.ok(getStandbyDraft(id).templateSession)
-    assert.ok(hasNotice(store, 'already has a draft'))
-  })
-
-  test('a late catalog change keeps explicit drafts reachable and refuses ambiguous plugin writes', async () => {
-    const store = await mountStandbyPane(coder, modelSetup)
-    const original = store.getPrimaryTarget()
+    assert.equal(getStandbyDraft(id).model, undefined)
     typeText(coderInput(), 'AAA')
     await pickModelLevel('alternate', 'high')
-    act(() => store.actions.openTarget({ ...coder, cwd: '/work' }))
-    const second = store.getPrimaryTarget()
-    const b = activeId()
-    typeText(coderInput(), 'BBB')
-    act(() => store.patchCatalog({ models: modelSetup.models.map(m => ({ ...m, defaultCwd: '/work' })) }))
-    await act(async () => startNewTopic(store, { source: second }))
-    assert.deepEqual(store.getPrimaryTarget(), second)
-    const port = createPluginClientHostPort(store)
-    act(() => { assert.equal(port.openAgentStandby('coder', { appendText: 'extra' }), false) })
-    assert.equal(coderInput().value, 'BBB')
-    await pickModelLevel('alternate', 'high')
-    assert.equal(getStandbyDraft(b).model, 'faux/alternate')
-    act(() => store.actions.openTarget(original))
-    assert.equal(coderInput().value, 'AAA')
-    const a = activeId()
-    await typeAndSend(coderInput(), '/new', 2)
-    assert.equal(getStandbyDraft(a).model, undefined)
-    act(() => { assert.equal(port.openAgentStandby('coder', { appendText: 'extra' }), true) })
-    assert.equal(activeId(), b)
-    assert.equal(coderInput().value, 'BBB\nextra')
-  })
-
-  test('session model reset and tier selection cannot collide with another draft, current topic follows its model directory', async () => {
-    const store = await mountStandbyPane(coder, modelSetup)
-    const a = store.getPrimaryTarget()
-    const first = activeId()
-    typeText(coderInput(), 'AAA')
-    await pickModelLevel('alternate', 'high')
-    assert.equal(q('.agent-standby-directory')?.textContent, '/other')
-    await act(async () => startNewTopic(store, { source: { kind: 'overview' }, profileId: 'coder' }))
-    const b = store.getPrimaryTarget()
-    const second = activeId()
-    assert.notEqual(first, second)
-    typeText(coderInput(), 'BBB')
-    act(() => store.actions.openTarget(a))
-    clickButton('button.composer-model-button')
-    await actClick(buttonByText(document.body, /Follow profile default/))
-    assert.equal(getStandbyDraft(first).model, 'faux/alternate')
-    assert.ok(hasNotice(store, 'already has a draft'))
-    await act(async () => startNewTopic(store, { source: a, profileId: 'coder' }))
-    assert.equal(activeId(), first)
-    assert.equal(coderInput().value, 'AAA')
-    act(() => store.actions.openTarget(b))
+    act(() => store.patchCatalog({ models: modelSetup.models.map(m => ({ ...m, defaultCwd: '/changed' })) }))
+    await act(async () => startNewTopic(store))
+    assert.equal(activeId(), id)
     clickButton('button.composer-model-button')
     await actClick(getByText(document, 'review', '.composer-model-row-main'))
-    assert.equal(getStandbyDraft(second).model, undefined)
-    await pickModelLevel('alternate', 'high', true)
-    assert.equal(getStandbyDraft(second).nextTurnModel, 'faux/alternate')
-    await act(async () => startNewTopic(store, { source: b, profileId: 'coder' }))
-    assert.equal(activeId(), second)
-    assert.equal(coderInput().value, 'BBB')
     assert.equal(q('.agent-standby-directory')?.textContent, '/work')
-    act(() => store.actions.openTarget(a))
+    assert.equal(coderInput().value, 'AAA')
     await actKey(coderInput(), 'Enter')
     await waitForCondition(() => state.submitCalls.length === 1)
-    assert.deepEqual(state.createCalls[0], { profileId: 'coder', model: 'faux/alternate', nodeId: 'local', cwd: '/other' })
-    assert.equal(state.submitCalls[0]!.body.text, 'AAA')
-    assert.equal(getStandbyDraft(second).text, 'BBB')
-    act(() => store.actions.openTarget(b))
-    clickButton('button.composer-model-button')
-    await actClick(getByText(q('.composer-model-popover')!, /^Session$/, '[role="radio"], button'))
-    await actClick(getByText(document, 'review', '.composer-model-row-main'))
-    assert.equal(getStandbyDraft(second).model, 'tier/review')
-    assert.equal(q('.agent-standby-directory')?.textContent, '/other')
+    assert.deepEqual(state.createCalls[0], { profileId: 'coder', model: 'tier/review', nodeId: 'local', cwd: '/work' })
   })
 
   test('model selection, default reset, zero/no-default onboarding CTAs, preflight block, and one-turn Temp override', async () => {
@@ -489,7 +399,7 @@ describe('agent-standby', () => {
     await typeAndSend(textarea(), '带模型偏好')
     await waitForCondition(() => state.submitCalls.length === 1 && state.patchCalls.length === 1)
     assert.equal((state.createCalls[0] as { model?: string }).model, 'faux/glm-4.6')
-    assert.deepEqual(state.patchCalls, [{ id: 9, body: { thinkingLevel: 'high', expectedScope: 'independent' } }])
+    assert.deepEqual(state.patchCalls, [{ id: 9, body: { thinkingLevel: 'high' } }])
     resetStandbyHarness(false)
 
     state.modelsOverride = { ...TWO_MODELS, defaultModel: 'faux/glm-4.6' }
@@ -503,7 +413,7 @@ describe('agent-standby', () => {
     assert.ok(q('button.composer-model-button')?.textContent?.includes('glm-4.6'))
     await typeAndSend(textarea(), 'Default model发送')
     await waitForCondition(() => state.createCalls.length === 1)
-    assert.deepEqual(state.createCalls[0], { profileId: 'assistant', nodeId: 'local' })
+    assert.deepEqual(state.createCalls[0], { profileId: 'assistant' })
     resetStandbyHarness(false)
 
     state.modelsOverride = { models: [], thinkingLevels: {} }
@@ -528,7 +438,7 @@ describe('agent-standby', () => {
     assert.ok(q('.agent-standby-pane .callout-warn') === null)
     await actKey(noDefIn, 'Enter')
     await waitForCondition(() => noDefStore.getPrimaryTarget().kind === 'conversation')
-    assert.deepEqual([state.createCalls[0], state.patchCalls], [{ profileId: 'assistant', model: 'faux/glm-4.6', nodeId: 'local' }, [{ id: 9, body: { thinkingLevel: 'high', expectedScope: 'independent' } }]])
+    assert.deepEqual([state.createCalls[0], state.patchCalls], [{ profileId: 'assistant', model: 'faux/glm-4.6' }, [{ id: 9, body: { thinkingLevel: 'high' } }]])
     resetStandbyHarness(false)
 
     state.modelsOverride = TWO_MODELS
@@ -542,9 +452,9 @@ describe('agent-standby', () => {
     await typeAndSend(textarea(), '单轮模型首发')
     await waitForCondition(() => state.submitCalls.length === 1 && state.patchCalls.length === 1)
     assert.deepEqual([state.createCalls[0], state.patchCalls, state.submitCalls[0]?.body], [
-      { profileId: 'assistant', model: 'faux/glm-4.6', nodeId: 'local' },
-      [{ id: 9, body: { thinkingLevel: 'low', expectedScope: 'independent' } }],
-      { text: '单轮模型首发', meta: { [CORE_CONVERSATION_GROUPS]: { scopeId: null } }, model: 'anthropic/claude-opus-4-6', thinkingLevel: 'max' },
+      { profileId: 'assistant', model: 'faux/glm-4.6' },
+      [{ id: 9, body: { thinkingLevel: 'low' } }],
+      { text: '单轮模型首发', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'max' },
     ])
   })
 })

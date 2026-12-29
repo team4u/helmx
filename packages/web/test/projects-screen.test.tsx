@@ -5,7 +5,7 @@ import { afterAll, beforeAll, beforeEach, onTestFinished, test } from 'vitest'
 import { PluginClientContext, ScreenParamsContext, useScreenParams } from '@helmx/plugin-client'
 import { ScreenHostContext, type ScreenBeforeTabCloseHandler } from '@helmx/ui'
 import type { ContextReference, ConversationHeaderSlotProps, ProfileResource, HostNodesSlice, HostProfilesSlice, ScreenProps, WorkbenchPanelProps } from '@helmx/protocol/browser'
-import type { ProjectAttachCandidates, ProjectSummary } from '../../plugins/src/projects/conversation-catalog.js'
+import type { ProjectMoveCandidates, ProjectSummary } from '../../plugins/src/projects/conversation-catalog.js'
 import type { Project, ProjectActivityItem, ProjectDirectory } from '../../plugins/src/projects/contracts.js'
 import { typePluginSearch } from './helpers/plugin-query-clock.js'
 import { createBuiltinHostHarness, importBuiltinClientModule } from './helpers/builtin-clients.js'
@@ -119,14 +119,14 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
     ProjectMemorySection: ({ projectId }: { projectId: string }) => <div>Memory for {projectId}</div>,
   })
   let directory: ProjectDirectory = {
-    revision: 1, groups: [{ id: 'alpha', label: 'Alpha' }, { id: 'other', label: 'Other' }],
+    revision: 1, defaultGroupId: 'personal', groups: [{ id: 'alpha', label: 'Alpha' }, { id: 'other', label: 'Other' }, { id: 'personal', label: 'Home' }],
     membership: 'session',
   }
-  let members: Record<string, string> = { 1: 'alpha', 2: 'alpha', 7: 'other' }
+  let members: Record<string, string> = { 1: 'alpha', 2: 'alpha', 7: 'other', 8: 'personal', 40: 'personal' }
   const membershipListeners = new Set<() => void>()
   const errors: Partial<Record<string, Error>> = {}
   const state = { project: initial, items: basicItems, assigned: true, failure: '', unavailable: [] as string[], workDetail: undefined as { workId: string } | undefined, cold: [] as typeof conversation[] }
-  const seed = [conversation, review, makeConversation(7, { title: 'Transferred' }), makeConversation(8, { title: 'Unassigned' })]
+  const seed = [conversation, review, makeConversation(7, { title: 'Transferred' }), makeConversation(8, { title: 'Personal topic' })]
   const candidates = new Map(seed.map(c => [c.id, c]))
   let summaries: ProjectSummary[] = [{ projectId: 'alpha', count: 2, running: 0, recent: conversation, waiting: review }]
   let revision = 0
@@ -157,17 +157,18 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
       if (action === 'messages') assert.equal(_id, collaborationId)
       switch (action) {
         case 'get': return args.projectId === 'old' ? archive : state.project
-        case 'list': return { projects: [archive, state.project], summaries }
-        case 'attach_candidates': {
+        case 'list': return { projects: [archive, state.project, { ...project, id: 'personal', name: 'Home', resources: [] }],
+          summaries: [...summaries, { projectId: 'old', count: 7, running: 0 }] }
+        case 'move_candidates': {
           const needle = String(args.q ?? '').toLowerCase()
           const rows = [...candidates.values()].filter(c => members[c.id] !== args.projectId &&
             `#${c.id} ${c.title} ${c.profileId} ${c.cwd}`.toLowerCase().includes(needle))
-          const result: ProjectAttachCandidates = { items: rows.map(row => ({ ...row, projectId: members[row.id] ?? null })) }
+          const result: ProjectMoveCandidates = { items: rows.map(row => ({ ...row, projectId: members[row.id]! })) }
           return result
         }
         case 'create': return { ...project, name: args.name }
         case 'current': return state.assigned ? { project: state.project, membership: member } : { project: null, membership: null }
-        case 'attach': state.assigned = true; return {}
+        case 'move': state.assigned = true; return {}
         case 'messages': {
           const rows = args.conversationId === 4 ? [
             { messageId: 'b'.repeat(32), title: 'Review code', text: 'Check the release', sourceConversationId: 1, targetConversationId: 4, createdAt: 40 },
@@ -189,7 +190,7 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
         }
         case 'search': return { hits: [{ title: 'Indexed result', snippet: 'matching words', conversationId: 2, entryId: 33 }], hasMore: false }
         case 'read_resource': return { content: `Page from ${args.offset}`, totalLines: 242, truncated: args.offset === 1, nextOffset: args.offset === 1 ? 77 : undefined }
-        case 'archive': case 'restore': case 'delete': case 'update': case 'detach': return {}
+        case 'archive': case 'restore': case 'delete': case 'update': return {}
         default: throw new Error(`Unexpected action ${action}`)
       }
     } })
@@ -290,8 +291,8 @@ test('new conversations and pending links stay in the project screen’s split p
   await actClick(labeled('New conversation in Documents'))
   const draftScope = { pluginId, id: 'alpha' }
   assert.deepEqual(h.standby, [
-    { profileId: 'design', opts: { nodeId: 'build', cwd: '/code', draftScope, split: true } },
-    { profileId: 'design', opts: { nodeId: 'local', cwd: '/docs', draftScope, split: true } },
+    { profileId: 'design', opts: { draftScope, split: true } },
+    { profileId: 'design', opts: { workspaceId: 'doc', nodeId: 'local', cwd: '/docs', draftScope, split: true } },
   ])
 })
 
@@ -329,7 +330,7 @@ test('directory changes do not navigate away from an open project or a split sea
 test('closing project dialogs and clearing history search stay in resources', async () => {
   const h = await mountPage(detail)
   const { container, setParams } = h
-  for (const id of ['settings', 'attach', 'conversation-2']) {
+  for (const id of ['settings', 'move', 'conversation-2']) {
     await setParams({ ...detail, dialog: id })
     await actKey(dialog(), 'Escape')
     assert.ok(!document.querySelector('[role="dialog"]'))
@@ -375,7 +376,7 @@ test('desktop project list filters and opens the selected project conversation o
   await actClick(labeled('Review Check tests'))
   assert.deepEqual(h.logs.screens, ['conversation:2'])
   await actClick(labeled('New conversation in Alpha'))
-  assert.deepEqual(h.standby, [{ profileId: 'design', opts: { nodeId: 'build', cwd: '/code', draftScope: { pluginId, id: 'alpha' } } }])
+  assert.deepEqual(h.standby, [{ profileId: 'design', opts: { draftScope: { pluginId, id: 'alpha' } } }])
   assert.ok(!h.last('get'))
   await click(/Alpha/)
   assert.deepEqual(h.logs.screens, ['conversation:2', allConversations])
@@ -407,7 +408,7 @@ test('settings preserve edit revision during external changes, clear optional fi
   await actType(description!, '')
   await actType(instructions!, 'Check changes')
   await select(0, 'editor')
-  await select(1, 'Use profile default')
+  await select(1, 'Use system default')
   h.state.project = { ...project, updatedAt: 45 }
   h.state.failure = 'update'
   await h.revise()
@@ -415,6 +416,15 @@ test('settings preserve edit revision during external changes, clear optional fi
   assert.deepEqual(h.last('update'), { projectId: 'alpha', expectedUpdatedAt: 12, name: 'Alpha', description: null, instructions: 'Check changes', defaultProfileId: 'editor', defaultWorkspaceId: null })
   assert.match(dialog().textContent!, /project_conflict/)
   assert.equal(instructions!.value, 'Check changes')
+})
+
+test('renaming the default project keeps its settings editable and protects it from archive and deletion', async () => {
+  const personal = { ...project, id: 'personal', name: 'My library' }
+  const h = await mountPage({ projectId: personal.id, dialog: 'settings' }, setup('en', personal))
+  assert.doesNotMatch(dialog().textContent!, /Delete project|Archive project/)
+  await actType(mustQuery<HTMLInputElement>(dialog(), 'input'), 'Home')
+  await click('Save', dialog())
+  assert.equal(h.last('update')?.projectId, personal.id)
 })
 
 test('archive, restore and confirmed deletion use the project identity and leave conversations intact', async () => {
@@ -429,6 +439,7 @@ test('archive, restore and confirmed deletion use the project identity and leave
   await projectAction('Project settings')
   await click('Delete project', dialog())
   assert.ok(!h.last('delete'))
+  assert.match(confirm().textContent!, /7 top-level conversations.*Home.*searchable.*memory.*deleted/)
   await click('Delete project', confirm())
   assert.deepEqual(h.last('delete'), { projectId: 'old' })
   assert.equal(h.logs.paramUpdates.at(-1)?.patch.projectId, undefined)
@@ -447,44 +458,44 @@ test('project conversation details open execution and source links', async () =>
   assert.deepEqual(h.logs.splitScreens, [])
 })
 
-test('link picker excludes members and requires explicit confirmation before moving from another project', async () => {
+test('move picker excludes members and requires explicit confirmation before moving from another project', async () => {
   const h = await mountPage(detail)
-  await projectAction('Link conversation')
+  await projectAction('Move conversation here')
   assert.doesNotMatch(dialog().textContent!, /Check tests/)
   await click(/Transferred/, dialog())
   assert.match(confirm().textContent!, /entire history.*instructions and memory.*profile, model, node and working directory.*#7 Transferred.*Other.*Alpha/)
-  assert.ok(!h.last('attach'))
+  assert.ok(!h.last('move'))
   await click('Cancel', confirm())
   const input = mustQuery<HTMLInputElement>(dialog(), 'input')
   await typePluginSearch(input, '#8')
-  await click(/Unassigned/, dialog())
-  assert.match(confirm().textContent!, /entire history.*instructions and memory.*profile, model, node and working directory.*#8 Unassigned.*Alpha/)
+  await click(/Personal topic/, dialog())
+  assert.match(confirm().textContent!, /entire history.*instructions and memory.*profile, model, node and working directory.*#8 Personal topic.*Alpha/)
   await click('Cancel', confirm())
   assert.equal(input.value, '#8')
-  assert.equal(buttonByText(dialog(), /Unassigned/).getAttribute('aria-pressed'), 'true')
-  assert.ok(!h.last('attach'))
-  await click(/Unassigned/, dialog())
-  h.state.failure = 'attach'
-  await click('Link', confirm())
+  assert.equal(buttonByText(dialog(), /Personal topic/).getAttribute('aria-pressed'), 'true')
+  assert.ok(!h.last('move'))
+  await click(/Personal topic/, dialog())
+  h.state.failure = 'move'
+  await click('Move', confirm())
   assert.match(confirm().textContent!, /project_conflict/)
   assert.equal(input.value, '#8')
   h.state.failure = ''
-  await click('Link', confirm())
-  assert.deepEqual(h.last('attach'), { ...detail, conversationId: 8 })
+  await click('Move', confirm())
+  assert.deepEqual(h.last('move'), { ...detail, conversationId: 8, fromProjectId: 'personal' })
   assert.ok(!document.querySelector('[role="alertdialog"], [role="dialog"]'))
 })
 
-test('link review survives unrelated events and invalidates changed names, ownership and unavailable targets', async () => {
-  const h = await mountPage({ ...detail, dialog: 'attach' })
-  const choose = () => click(/Unassigned/, dialog())
+test('move review survives unrelated events and invalidates changed names, ownership and unavailable targets', async () => {
+  const h = await mountPage({ ...detail, dialog: 'move' })
+  const choose = () => click(/Personal topic/, dialog())
   const stale = () => {
     assert.ok(!document.querySelector('[role="alertdialog"]'))
     assert.match(dialog().textContent!, /Select again/)
-    assert.ok(!h.last('attach'))
+    assert.ok(!h.last('move'))
   }
   await choose()
-  await h.revise({ byConversation: { 1: 'alpha', 7: 'alpha' } })
-  assert.ok(buttonByText(confirm(), 'Link'))
+  await h.revise({ byConversation: { 1: 'alpha', 7: 'alpha', 8: 'personal' } })
+  assert.ok(buttonByText(confirm(), 'Move'))
   await h.revise({ byConversation: { 8: 'other' } })
   stale()
   await choose()
@@ -493,30 +504,30 @@ test('link review survives unrelated events and invalidates changed names, owner
   stale()
   await choose()
   assert.match(confirm().textContent!, /Other.*Renamed/)
-  await h.updateConversation(makeConversation(8, { title: 'Unassigned again' }))
+  await h.updateConversation(makeConversation(8, { title: 'Personal topic again' }))
   stale()
   await choose()
   await h.revise({ groups: [{ id: 'other', label: 'Other' }, { id: 'alpha', label: 'Renamed', archived: true }] })
   stale()
-  assert.doesNotMatch(dialog().textContent!, /Unassigned again/)
+  assert.doesNotMatch(dialog().textContent!, /Personal topic again/)
 })
 
 test('confirm rechecks the live directory in the click batch and submits a move only once while pending', async () => {
-  const h = await mountPage({ ...detail, dialog: 'attach' })
-  await click(/Unassigned/, dialog())
-  const link = buttonByText(confirm(), 'Link')
+  const h = await mountPage({ ...detail, dialog: 'move' })
+  await click(/Personal topic/, dialog())
+  const link = buttonByText(confirm(), 'Move')
   await act(async () => {
     h.publishCatalog({ byConversation: { 8: 'other' } })
     link.click()
   })
-  assert.ok(!h.last('attach'))
+  assert.ok(!h.last('move'))
   assert.match(dialog().textContent!, /Select again/)
-  await click(/Unassigned/, dialog())
+  await click(/Personal topic/, dialog())
   const gate = deferred<void>()
   const invoke = h.port.invokePluginAction
   h.port.invokePluginAction = async (...args) => {
     const result = invoke(...args)
-    if (args[1] === 'attach') await gate.promise
+    if (args[1] === 'move') await gate.promise
     return result
   }
   const move = buttonByText(confirm(), 'Move')
@@ -524,18 +535,18 @@ test('confirm rechecks the live directory in the click batch and submits a move 
   assert.ok(move.disabled && buttonByText(confirm(), 'Cancel').disabled)
   await actKey(confirm(), 'Escape')
   assert.ok(move.isConnected)
-  assert.deepEqual(h.logs.actions.filter(a => a.actionId === 'attach').map(a => a.input), [{ ...detail, conversationId: 8, fromProjectId: 'other' }])
+  assert.deepEqual(h.logs.actions.filter(a => a.actionId === 'move').map(a => a.input), [{ ...detail, conversationId: 8, fromProjectId: 'other' }])
   await act(async () => gate.resolve())
   assert.ok(!document.querySelector('[role="alertdialog"], [role="dialog"]'))
 })
 
-test('link review waits for cold candidate verification and distinguishes a deleted candidate', async () => {
+test('move review waits for cold candidate verification and distinguishes a deleted candidate', async () => {
   const h = setup()
   const cold = makeConversation(40, { title: 'Cold candidate' })
   h.candidates.set(cold.id, cold)
   const reply = deferred<Response>()
   await withFetchJson([{ match: 'GET /api/conversations', respond: () => reply.promise }], async ({ calls }) => {
-    await mountPage({ ...detail, dialog: 'attach' }, h)
+    await mountPage({ ...detail, dialog: 'move' }, h)
     assert.equal(calls.length, 0)
     await click(/Cold candidate/, dialog())
     assert.deepEqual(calls.map(call => new URLSearchParams(call.search).get('conversationIds')), ['[40]'])
@@ -543,7 +554,7 @@ test('link review waits for cold candidate verification and distinguishes a dele
     assert.doesNotMatch(dialog().textContent!, /Select again/)
     await act(async () => reply.resolve(jsonOk({ conversations: [], watermark: { bootId: 'boot', seq: 0 } })))
     assert.match(dialog().textContent!, /Select again/)
-    assert.ok(!h.last('attach'))
+    assert.ok(!h.last('move'))
   })
 })
 
@@ -556,7 +567,7 @@ test('resource links use the right node, preserve note targets, expose memory, a
   await click(/Documents/)
   assert.match(dialog().textContent!, /Documents · local/)
   await click('New conversation here', dialog())
-  assert.deepEqual(h.standby.at(-1), { profileId: 'design', opts: { nodeId: 'local', cwd: '/docs', draftScope: { pluginId, id: 'alpha' } } })
+  assert.deepEqual(h.standby.at(-1), { profileId: 'design', opts: { workspaceId: 'doc', nodeId: 'local', cwd: '/docs', draftScope: { pluginId, id: 'alpha' } } })
   assert.ok(buttonByText(container, /Remote/).disabled)
   assert.match(container.textContent!, /Offline · away/)
   await click(/Readme/)
@@ -583,7 +594,7 @@ test('references without navigation targets use an explicit member and explain a
   assert.match(dialog().textContent!, /Page from 1/)
   await h.revise({ byConversation: {} })
   assert.doesNotMatch(dialog().textContent!, /Page from 1/)
-  assert.match(dialog().textContent!, /Link an active conversation/)
+  assert.match(dialog().textContent!, /Start an active conversation/)
   await actKey(dialog(), 'Escape')
   await h.enableNotes(false)
   assert.match(container.textContent!, /Provider unavailable · builtin:notes/)
@@ -1046,32 +1057,19 @@ test('workbench project navigation preserves the main pane when bound to a diffe
   })
 })
 
-test('workbench links an unassigned conversation and keeps settings, linking and management in the project menu', async () => {
+test('workbench keeps settings, move and management in the project menu', async () => {
   const h = setup('zh-CN')
-  h.state.assigned = false
-  await h.revise({ byConversation: {} })
   await h.withMount(<Panel conversation={conversation} primaryConversationId={conversation.id} />, async ({ container }) => {
     assert.deepEqual(h.last('current'), { conversationId: 1 })
-    await actClick(labeled('新建项目'))
-    await click(/Alpha/)
-    assert.match(confirm().textContent!, /全部历史.*指令和记忆.*角色、模型、节点和工作目录.*#1 Design.*Alpha/)
-    await click('取消', confirm())
-    assert.ok(!h.last('attach'))
-    assert.equal(buttonByText(container, /Alpha/).getAttribute('aria-pressed'), 'true')
-    await click(/Alpha/)
-    await click('确认关联', confirm())
-    assert.equal(h.logs.actions.filter(a => a.actionId === 'current').length, 2)
-    await h.revise({ byConversation: { 1: 'alpha' } })
-    assert.deepEqual(h.last('attach'), { projectId: project.id, conversationId: 1 })
     assert.match(container.textContent!, /管理资料/)
     const { flushMacrotask } = await import('./helpers/dom-harness.js')
-    for (const label of ['项目设置', '关联已有会话', '项目会话详情']) {
+    for (const label of ['项目设置', '移入会话', '项目会话详情']) {
       await projectAction(label, '项目操作')
       await waitForCondition(() => !dropdownMenuItems().length && labeled('项目操作').getAttribute('aria-expanded') === 'false')
       await flushMacrotask()
     }
-    assert.deepEqual(h.logs.screens, ['screen:builtin:projects/projects?dialog=create', `${resourceTarget}&dialog=settings`,
-      `${resourceTarget}&dialog=attach`, `${resourceTarget}&dialog=conversation-1`])
+    assert.deepEqual(h.logs.screens, [`${resourceTarget}&dialog=settings`,
+      `${resourceTarget}&dialog=move`, `${resourceTarget}&dialog=conversation-1`])
     assert.equal(h.logs.paramUpdates.length, 0)
     h.state.project = { ...project, defaultWorkspaceId: 'src', resources: [{ kind: 'workspace', id: 'src', name: 'Blocked', nodeId: 'away', cwd: '/work' }] }
     await h.revise()
@@ -1083,7 +1081,7 @@ test('workbench links an unassigned conversation and keeps settings, linking and
     assert.match(container.textContent!, /已归档/)
     assert.ok(!container.querySelector('[aria-label="新话题"]'))
     await openDropdownTrigger(labeled('项目操作'))
-    assert.ok(!dropdownMenuItems().some(item => item.textContent === '关联已有会话'))
+    assert.ok(!dropdownMenuItems().some(item => item.textContent === '移入会话'))
   })
 })
 
@@ -1126,7 +1124,7 @@ test('mobile overview dismisses its sheet on navigation and hands details off to
     h.ctx.openAgentStandby = open
     await actClick(labeled('New topic'))
     closed()
-    assert.deepEqual(h.standby, [{ profileId: 'design', opts: { nodeId: 'build', cwd: '/code', draftScope: { pluginId, id: 'alpha' } } }])
+    assert.deepEqual(h.standby, [{ profileId: 'design', opts: { draftScope: { pluginId, id: 'alpha' } } }])
   })
 })
 
@@ -1180,18 +1178,13 @@ test('project activity keeps quiet execution visible and hides internal content'
   assert.doesNotMatch(recent(), /Internal review/)
 })
 
-test('refreshing another member preserves an open confirmation in project conversation details', async () => {
-  const h = setup()
-  h.state.items = initialItems
-  await h.revise({ byConversation: { 1: 'alpha', 2: 'alpha', 5: 'alpha' } })
-  await mountPage({ ...detail, dialog: 'conversation-5' }, h)
-  await click('Remove from project', dialog())
-  const pending = confirm()
-  await h.revise({ byConversation: { 1: 'alpha', 5: 'alpha' } })
-  assert.ok(document.querySelector('[role="alertdialog"]') === pending)
-  assert.ok(!h.last('detach'))
-  await click('Remove', confirm())
-  assert.deepEqual(h.last('detach'), { ...detail, conversationId: 5 })
+test('conversation details move the reviewed root to the selected destination', async () => {
+  const h = await mountPage({ ...detail, dialog: 'conversation-2' })
+  await click('Move to another project', dialog())
+  await click('Other')
+  assert.match(confirm().textContent!, /Alpha.*Other/)
+  await click('Move', confirm())
+  assert.deepEqual(h.last('move'), { fromProjectId: 'alpha', projectId: 'other', conversationId: 2 })
 })
 
 test('a detail link reads only the selected member, overlays a newer cold summary and handles transfer', async () => {
@@ -1218,7 +1211,7 @@ test('a detail link reads only the selected member, overlays a newer cold summar
   })
 })
 
-test('project resources retry failures and allow linking an existing conversation', async () => {
+test('project resources retry failures and allow moving an existing conversation', async () => {
   const h = setup()
   h.state.project = { id: 'alpha', name: 'Empty', resources: [], createdAt: 1, updatedAt: 1 }
   h.state.items = []
@@ -1229,13 +1222,13 @@ test('project resources retry failures and allow linking an existing conversatio
   h.state.failure = ''
   await click('Retry')
   assert.ok(!container.querySelector('[data-conversation-id]'))
-  assert.ok(!h.last('create') && !h.last('attach'))
-  await projectAction('Link conversation')
+  assert.ok(!h.last('create') && !h.last('move'))
+  await projectAction('Move conversation here')
   h.state.items = [item(makeConversation(8, { title: 'Linked just now' }), 'idle')]
-  await click(/Unassigned/, dialog())
-  assert.ok(!h.last('attach'))
-  await click('Link', confirm())
-  assert.deepEqual(h.last('attach'), { projectId: 'alpha', conversationId: 8 })
+  await click(/Personal topic/, dialog())
+  assert.ok(!h.last('move'))
+  await click('Move', confirm())
+  assert.deepEqual(h.last('move'), { projectId: 'alpha', conversationId: 8, fromProjectId: 'personal' })
   assert.ok(!document.querySelector('[role="dialog"]'))
   await actClick(labeled('View all conversations'))
   assert.deepEqual(h.logs.screens, [allConversations])
@@ -1257,7 +1250,7 @@ test('workbench membership events hide project resources even before a directory
     h.state.assigned = false
     await act(async () => { for (const listener of listeners) listener() })
     assert.doesNotMatch(container.textContent!, /Manage resources/)
-    assert.match(container.textContent!, /Link this conversation to a project/)
+    assert.match(container.textContent!, /Project membership changed/)
   })
   assert.equal(listeners.size, 0)
 })
@@ -1443,7 +1436,7 @@ test('project reference preview reads the referenced project and closes before e
     assert.ok(container.textContent?.includes(content), content)
   }
   assert.ok(container.querySelector('[role="dialog"], input, textarea, [contenteditable], [data-group-composer]') === null)
-  assert.doesNotMatch(container.textContent!, /Earlier Alpha label|Project settings|Manage resources|Link conversation/)
+  assert.doesNotMatch(container.textContent!, /Earlier Alpha label|Project settings|Manage resources|Move conversation here/)
 
   await click(/Design/, mustQuery(container, '[aria-label="Recent topics"]'))
   assert.deepEqual(h.store.getRightTarget(), { kind: 'conversation', conversationId: 1 })

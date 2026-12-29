@@ -36,11 +36,11 @@ export function peerInScope(activity: ConversationActivity, directories: readonl
   const viewer = activity.scope?.conversation
   const project = activity.scope?.project
   const directory = project && directories.find(d => d.key === project.directory.key)
-  const include = conversationRootFilter(directory && { directory, group: project?.group }, directories)
-  return (peer: Pick<ConversationSummary, 'id' | 'parentConversationId' | 'hasGroupMembership'>) =>
+  const include = conversationRootFilter(directory && project && { directory, group: project.group })
+  return (peer: Pick<ConversationSummary, 'id' | 'parentConversationId'>) =>
     !!viewer && !activity.directoryIssue && !project?.group?.archived && !isConversationArchived(viewer) &&
     viewer.id !== peer.id && peer.parentConversationId === undefined &&
-    (project ? !!directory : !viewer.hasGroupMembership && !peer.hasGroupMembership) && (!include || include(peer))
+    !!include?.(peer)
 }
 
 export interface RelatedDetails {

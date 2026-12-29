@@ -9,7 +9,8 @@ import { patchComposerContent, type ComposerContent, type PendingAttachment } fr
 import { clearStandbyFocusRequest } from '../standby-focus.js'
 import type { StandbyPendingRequest } from './standby-request.js'
 import type { HelmxExternalStore } from '../../lib/helmx-store.js'
-import { resolveStandbyDefaultEnv, resolveStandbyDraft, resolveStandbyEffectiveModel, resolveStandbyModelDefaultEnv } from './standby-model.js'
+import { defaultDraftScope } from '../../lib/conversation-directory.js'
+import { resolveStandbyDefaultEnv, resolveStandbyDraft } from './standby-model.js'
 
 interface StandbyLocalFile {
   key: string
@@ -128,20 +129,18 @@ export function registerTopic(target: AgentTarget) {
 }
 export const subscribeStandbyDrafts = standbyStore.subscribe
 
-type TopicCatalog = Pick<HelmxExternalStore, 'getProfilesSlice' | 'getHostModelsSlice'> | null
+type TopicCatalog = Pick<HelmxExternalStore, 'getGroupedUi' | 'getPluginDoc'> | null
 
 function topicEnvironment(target: AgentTarget, draft: StandbyDraftState, store?: TopicCatalog) {
-  const profile = store?.getProfilesSlice().profiles.find(p => p.id === target.profileId)
-  const models = store?.getHostModelsSlice()
+  const scope = target.draftScope ?? (store && defaultDraftScope(store.getGroupedUi().sidebarItems, store.getPluginDoc))
   const record = resolveStandbyDraft(draft, target)
-  const effective = resolveStandbyEffectiveModel(record.model, profile?.model, models?.defaultModel)
-  const env = resolveStandbyDefaultEnv(record, profile, resolveStandbyModelDefaultEnv(effective, models))
-  // Do not associate a fixed path with an unresolved model or an incomplete node selection.
-  return { ...env, incomplete: record.envCustomized && !env.cwd, unresolved: !!store && !models && !record.envCustomized }
+  const env = resolveStandbyDefaultEnv(record)
+  return { ...env, scope, workspaceId: draft.envCustomized ? undefined : target.workspaceId, explicit: record.envCustomized }
 }
 
 function sameEnvironment(a: ReturnType<typeof topicEnvironment>, b: ReturnType<typeof topicEnvironment>) {
-  return a.nodeId === b.nodeId && a.cwd === b.cwd && a.incomplete === b.incomplete && a.unresolved === b.unresolved
+  return a.scope?.pluginId === b.scope?.pluginId && a.scope?.id === b.scope?.id && a.workspaceId === b.workspaceId &&
+    a.nodeId === b.nodeId && a.cwd === b.cwd && a.explicit === b.explicit
 }
 
 function findTopics(target: AgentTarget, store?: TopicCatalog, desiredDraft = EMPTY_STANDBY_DRAFT, exclude?: string) {
@@ -149,8 +148,7 @@ function findTopics(target: AgentTarget, store?: TopicCatalog, desiredDraft = EM
   let empty: Topic | undefined
   let occupied: Topic | undefined
   for (const [id, topic] of topics) {
-    if (id === exclude || target.profileId !== topic.profileId || target.draftScope?.pluginId !== topic.draftScope?.pluginId ||
-        target.draftScope?.id !== topic.draftScope?.id) continue
+    if (id === exclude || target.profileId !== topic.profileId) continue
     const draft = getStandbyDraft(id)
     if (!sameEnvironment(desired, topicEnvironment(topic, draft, store))) continue
     if (canRestoreStandbyDraft(draft)) empty = topic
@@ -196,21 +194,8 @@ function changesToOccupiedEnvironment(topic: Topic, current: StandbyDraftState, 
     !!conflictingTopic(topic.draftId, topic, store, next)
 }
 
-/** Apply a session preset and its content together, including when a template restores the previous model. */
-export function applyStandbyModelPatch(store: HelmxExternalStore | null, key: string, patch: Partial<StandbyDraftState>): boolean {
-  const topic = topicById(key)
-  const current = getStandbyDraft(key)
-  if (topic && current.conversationId === undefined && 'model' in patch && patch.model !== current.model &&
-      changesToOccupiedEnvironment(topic, current, { ...current, ...patch }, store)) {
-    store?.actions.pushNotice({ type: 'notification', level: 'warning', title: store.ttInternal('composer.standby.targetOccupied') })
-    return false
-  }
-  updateStandbyDraft(key, patch)
-  return true
-}
-
 export function configureTopic(draftId: string, target: AgentTarget, store?: TopicCatalog): Topic | undefined {
-  if (conflictingTopic(draftId, target, store, { ...EMPTY_STANDBY_DRAFT, model: getStandbyDraft(draftId).model })) return
+  if (conflictingTopic(draftId, target, store)) return
   const topic = { ...target, draftId }
   topics.set(draftId, topic)
   updateStandbyDraft(draftId, { envCustomized: false, envNodeId: undefined, envCwd: undefined, error: null })

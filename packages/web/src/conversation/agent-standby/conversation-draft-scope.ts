@@ -1,5 +1,5 @@
 import { isPluginSummaryActive, type ConversationSummary, type DraftScope } from '@helmx/protocol/browser'
-import { readGroupCatalog, readGroupDirectory } from '../../lib/conversation-directory.js'
+import { defaultDraftScope, readGroupCatalog, readGroupDirectory } from '../../lib/conversation-directory.js'
 import type { HelmxExternalStore } from '../../lib/helmx-store.js'
 import { agentStandbyTarget, isDraftScope, type AgentTarget } from '../../lib/target-path-model.js'
 
@@ -23,23 +23,14 @@ export function conversationDraftProviders(store: HelmxExternalStore): Provider[
   return providers
 }
 
-/** Before the first input, even a project draft normally owns an independent conversation.
- * The server checks the selected scope again before publishing each write. */
-export function standbyWriteScope(store: HelmxExternalStore | null, id: number, scope?: DraftScope): string {
-  if (store && scope) {
-    for (const provider of conversationDraftProviders(store)) {
-      if (provider.pluginId !== scope.pluginId) continue
-      const key = `${provider.pluginId}/${provider.doc}`
-      const value = store.getPluginDoc(key)
-      if (!draftGroupCatalog(provider, value)?.has(scope.id)) continue
-      const member = provider.pointMembership ? store.getConversationSummary(id)?.hasGroupMembership : readGroupDirectory(value)?.byConversation.has(id)
-      if (member) return `groups:${key}/${scope.id}`
-    }
-  }
-  return 'independent'
+/** Guard follow-up writes with the destination captured before create, even before SSE catches up. */
+export function standbyWriteScope(store: HelmxExternalStore | null, scope?: DraftScope): string | undefined {
+  if (!store) return
+  const expected = scope ?? defaultDraftScope(store.getGroupedUi().sidebarItems, store.getPluginDoc)
+  const provider = conversationDraftProviders(store).find(p => p.pluginId === expected?.pluginId)
+  if (expected && provider) return `groups:${provider.pluginId}/${provider.doc}/${expected.id}`
 }
 
-/** Only a group's declared environment is reusable. The conversation may be inside a temporary worktree. */
 export function conversationNewTopicTarget(
   conversation: Pick<ConversationSummary, 'id' | 'profileId'>,
   providers: readonly Provider[],
@@ -52,12 +43,11 @@ export function conversationNewTopicTarget(
     const membership = memberships?.get(key)
     if (pointMembership && membership === undefined) return
     const group = pointMembership ? readGroupCatalog(value)?.get(membership ?? '') : readGroupDirectory(value)?.byConversation.get(conversation.id)
-    if (pointMembership && membership && !group) return
-    if (!group || group.archived) continue
+    if (!group) continue
+    if (group.archived) return
     const draftScope = { pluginId, id: group.id }
-    if (!isDraftScope(draftScope)) continue
-    const { nodeId, cwd } = group
-    return agentStandbyTarget(conversation.profileId, draftScope, { nodeId, cwd })
+    if (!isDraftScope(draftScope)) return
+    return agentStandbyTarget(conversation.profileId, draftScope)
   }
-  return agentStandbyTarget(conversation.profileId)
+  if (!providers.length) return agentStandbyTarget(conversation.profileId)
 }

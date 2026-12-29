@@ -341,7 +341,7 @@ describe('WebUI conversation UX improvements', () => {
     const { host: cHost } = await mountWithStore(e('div', null,
       e(Shell),
       e(StandbyComposer, {
-        draftKey: 'primary:assistant', draft: emptyDraft, profile, modelDefaults: { defaultModel: 'openai/gpt-5', defaultThinkingLevel: 'off' },
+        draftKey: 'primary:assistant', draft: emptyDraft, profile, defaultEnv: { nodeId: 'local' }, modelDefaults: { defaultModel: 'openai/gpt-5', defaultThinkingLevel: 'off' },
         envError: null, anchoredConversation: undefined, slashPluginCommands: [],
         commands: { commandRegistry: createComposerCommandRegistry(), runningCommand: null, runPluginCommand: noop, runPluginCommandDirect: noop },
         draftActions: { addFiles: noop, applyStarter: noop, applySlashTemplate: noop },
