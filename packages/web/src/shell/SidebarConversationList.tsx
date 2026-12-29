@@ -18,7 +18,6 @@ import {
   IconButton,
   Input,
   isImeComposingEvent,
-  Kbd,
   LoadingState,
   SearchBox,
   Select,
@@ -40,7 +39,7 @@ import { useLastCreatedDraftScope } from '../conversation/last-created-draft-sco
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
 import { conversationIndex } from '../lib/conversation-index.js'
-import { useHelmxSelector, useAuthConnection, useHelmxExternalStore, usePluginCatalogReady, useProfilesSlice, useStoreActions } from '../lib/store-context.js'
+import { useAuthConnection, useHelmxExternalStore, usePluginCatalogReady, useProfilesSlice, useStoreActions } from '../lib/store-context.js'
 import {
   SIDEBAR_RECENT_LIMIT,
   buildConversationTreeItemModel,
@@ -51,24 +50,22 @@ import {
   type OverviewCard,
   type SidebarWorkingSetGroup,
 } from '../overview/overview-model.js'
-import { ConversationUpdatedTime } from '../ui/ConversationItemPrimitives.js'
+import { ConversationUpdatedTime, ConversationViewActionsMenu } from '../ui/ConversationItemPrimitives.js'
 import { ConversationRowMenuHost } from '../ui/ConversationRowMenuPlugins.js'
-import { ConversationRowActionsMenu, type RowMenuPrependItem } from '../ui/ConversationRowActionsMenu.js'
 import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
 import { archiveUndoContext, executeSingleArchiveWithUndo } from './archive-ops.js'
 import { useSidebarWindow } from './use-sidebar-window.js'
-import { collectEnabledPluginIds, isProfileVisible, type ConversationBackgroundIndex } from './conversation-status-model.js'
+import { collectEnabledPluginIds, isProfileVisible } from './conversation-status-model.js'
 import { ElapsedTimer } from './ElapsedTimer.js'
 import { hasActiveTextSelection, hasBlockingOverlay } from './mobile-drawer-gesture.js'
 import { conversationScopeKey, conversationRootFilter, resolveConversationScope, projectOf } from '../overview/conversation-groups.js'
 import { ConversationScopeStatus } from '../overview/ConversationScopeStatus.js'
-import { useConversationGrouping, useDirectoryMembers } from '../overview/use-conversation-grouping.js'
+import { useConversationGrouping, useConversationScopeCheck, useDirectoryMembers } from '../overview/use-conversation-grouping.js'
 import { SidebarFilterChips } from './SidebarFilterChips.js'
 import { useConversationFilters, useSidebarFilterPanel } from './use-conversation-filters.js'
 import { useSidebarPosition } from './use-sidebar-position.js'
 import { SidebarProjectFilter } from './SidebarProjectFilter.js'
 import { NewTopicButton } from './NewTopicButton.js'
-import { formatModShortcut } from './shortcuts-model.js'
 import {
   ROW_LONG_PRESS_DELAY_MS,
   ROW_TOUCH_CLICK_SUPPRESS_MS,
@@ -100,8 +97,8 @@ import {
   shouldSkipNavRowClick,
   type SidebarStoreView,
 } from './sidebar-model.js'
-import { buildSidebarLiveCards, mergeSidebarSearchCards, mergeSidebarTrees } from './sidebar-search-model.js'
-import { selectAttentionTrees } from './use-attention-indicator.js'
+import { buildSidebarLiveCards, mergeSidebarSearchCards } from './sidebar-search-model.js'
+import { useActivityTrees } from './use-attention-indicator.js'
 import { useCollapsibleGroups } from './use-collapsible-groups.js'
 import { useRetainedConversationSummaries } from '../lib/store/use-retained-conversation-summaries.js'
 import { useSidebarConversationSearch } from './use-sidebar-conversation-search.js'
@@ -114,7 +111,6 @@ export interface SidebarLocateRequest {
 export interface SidebarConversationListProps {
   locateRequest?: SidebarLocateRequest
   store: SidebarStoreView
-  background: ConversationBackgroundIndex
   viewedConversationIds: ReadonlySet<number>
   onNavigate?: () => void
 }
@@ -139,7 +135,8 @@ interface SidebarRowContext {
   onSwipeTogglePin: (conv: ConversationSummary) => Promise<void>
   onOpenConversation: (conversationId: number, opts?: { pinned?: boolean }) => void
   onOpenPinnedNoClose: (conversationId: number) => void
-  splitLabel: string
+  expectedScope?: string
+  checkScope: ReturnType<typeof useConversationScopeCheck>
   onOpenSplit: (conversationId: number) => void
 }
 
@@ -147,15 +144,11 @@ const EMPTY_VIEWED_IDS: ReadonlySet<number> = new Set()
 
 function useConversationRow(
   ctx: SidebarRowContext, conversation: ConversationSummary, renaming: boolean, pending: boolean,
-  shouldSuppressClick: () => boolean,
+  showMarkRead: boolean, shouldSuppressClick: () => boolean,
 ) {
   const { t } = useWebLocale()
   const renamable = isConversationRenamable(conversation)
   const onStartRename = () => ctx.onStartRename(conversation)
-  const prependItems: RowMenuPrependItem[] = [{
-    key: 'open-split', icon: 'panel-right', label: ctx.splitLabel,
-    shortcut: <Kbd size="sm" desktopOnly>{formatModShortcut('Enter')}</Kbd>, onSelect: () => ctx.onOpenSplit(conversation.id),
-  }]
   const contextMenu = useContextMenuTrigger({ returnFocusSelector: '.nav-open', disabled: renaming })
   const { rowHandlers, buttonHandlers } = createNavigableItemHandlers({
     disabled: renaming,
@@ -185,10 +178,9 @@ function useConversationRow(
       />
     ) : undefined,
     actions: renaming ? undefined : (
-      <ConversationRowActionsMenu
-        conversation={conversation}
-        enableDelete
-        prependItems={prependItems}
+      <ConversationViewActionsMenu
+        conversation={conversation} onOpenSplit={() => ctx.onOpenSplit(conversation.id)}
+        expectedScope={ctx.expectedScope} checkScope={ctx.checkScope} showMarkRead={showMarkRead}
         onRequestRename={renamable ? onStartRename : undefined}
         triggerTabIndex={-1}
         contextMenu={contextMenu.menuProps}
@@ -320,7 +312,7 @@ const SidebarWorkingSetRootRow = memo(function SidebarWorkingSetRootRow({
   useEffect(() => () => clearLongPress(), [clearLongPress])
 
   const { rowHandlers, buttonHandlers, contextMenu, titleSlot, actions } = useConversationRow(
-    ctx, card.root, isRenamingRoot, renamePending, () => Date.now() < suppressClickUntilRef.current,
+    ctx, card.root, isRenamingRoot, renamePending, status.showDone && !active && !split, () => Date.now() < suppressClickUntilRef.current,
   )
 
   const handleTouchCancel = useCallback(() => {
@@ -522,7 +514,7 @@ interface ConversationRow {
   card?: OverviewCard
 }
 
-export function SidebarConversationList({ store, background, viewedConversationIds, onNavigate, locateRequest }: SidebarConversationListProps): ReactNode {
+export function SidebarConversationList({ store, viewedConversationIds, onNavigate, locateRequest }: SidebarConversationListProps): ReactNode {
   const { t } = useWebLocale()
   const { sseConnected } = useAuthConnection()
   const { assetsLoaded } = useProfilesSlice()
@@ -540,6 +532,8 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const activeScope = invalidScope ? '' : selectedScope
   const scopeIssue = activeScope ? grouping.scopeIssue ?? (activeScope === 'independent' && !catalogReady ? { status: 'loading' as const } : undefined) : undefined
   const scopeKey = activeScope || 'all'
+  const expectedScope = activeScope || undefined
+  const checkScope = useConversationScopeCheck(expectedScope)
   const catalogFilter = activeScope ? grouping.includeRoot : undefined
   useEffect(() => { if (invalidScope) setSelectedScope('') }, [invalidScope, setSelectedScope])
   const { filterOpen, setFilterOpen, searchInputRef, filterToggleRef, focusToggle, toggleFilters } = useSidebarFilterPanel()
@@ -550,9 +544,6 @@ export function SidebarConversationList({ store, background, viewedConversationI
     setSelectedScope(key)
     focusToggle()
   }, [setSelectedScope, focusToggle])
-  const asks = useHelmxSelector(s => s.pendingAsksByConv)
-  const liveById = useHelmxSelector(s => s.summaryById)
-  const liveTrees = useHelmxSelector(selectAttentionTrees)
   const query = limitOverviewSearch(search.trim())
   const searchActive = !!(query || profileId)
   const remoteSearch = useSidebarConversationSearch({
@@ -608,9 +599,8 @@ export function SidebarConversationList({ store, background, viewedConversationI
     return ids
   }, [primary, store.rightTarget, requestedId, renamingId])
   const retainedSummaries = useRetainedConversationSummaries(retainedIds, 'parents')
-  const retainedById = useMemo(() => conversationIndex(retainedSummaries.summaries), [retainedSummaries.summaries])
-  const coldRetained = useMemo(() => retainedSummaries.summaries.filter(c => !liveById.has(c.id)), [retainedSummaries.summaries, liveById])
-  const trees = useMemo(() => mergeSidebarTrees(liveTrees, coldRetained, retainedById, background), [liveTrees, coldRetained, retainedById, background])
+  const { trees, conversations, background } = useActivityTrees(retainedSummaries.summaries)
+  const retainedById = conversationIndex(conversations)
   const queryIds = useMemo(() => new Set(remoteSearch.result?.rows.map(({ row }) => row.root.id)), [remoteSearch.result])
   const membershipIds = useMemo(() => [...trees.map(tree => tree.root.id), ...queryIds], [trees, queryIds])
   const membership = useDirectoryMembers(catalog, membershipIds)
@@ -643,22 +633,22 @@ export function SidebarConversationList({ store, background, viewedConversationI
   }
   const baseCards = useMemo(() => buildSidebarLiveCards({
     trees, background, profileLabels, hiddenProfileIds, viewed: effectiveViewedIds,
-    heldUnreadIds, retainedIds, queryIds, includeRoot, asks, t,
+    heldUnreadIds, retainedIds, queryIds, includeRoot, t,
   }), [trees, background, profileLabels, hiddenProfileIds, effectiveViewedIds, heldUnreadIds,
-    retainedIds, queryIds, includeRoot, asks, t])
+    retainedIds, queryIds, includeRoot, t])
   const allCards = useMemo(() => includeRoot ? baseCards.filter(card => includeRoot(card.root)) : baseCards, [baseCards, includeRoot])
   const searchCards = useMemo(() => {
     if (!remoteSearch.result) return searchActive ? [] : allCards
     const cards = projectViewedOverviewCards(mergeSidebarSearchCards({
       liveCards: allCards, retained: retainedById,
-      result: remoteSearch.result, includeRoot, background, asks, t,
+      result: remoteSearch.result, includeRoot, background, t,
     }), effectiveViewedIds)
     if (!remoteSearch.recent) return cards
     const byRoot = new Map(allCards.map(card => [card.root.id, card]))
     for (const card of cards) byRoot.set(card.root.id, card)
     return [...byRoot.values()].sort(compareOverviewCards)
   }, [remoteSearch.result, remoteSearch.recent, searchActive, allCards, retainedById,
-    includeRoot, background, asks, t, effectiveViewedIds])
+    includeRoot, background, t, effectiveViewedIds])
   const rowProject = (id: number) => {
     if (activeScope) return
     const owner = projectOf(directories, id)
@@ -782,16 +772,16 @@ export function SidebarConversationList({ store, background, viewedConversationI
 
   const handleSwipeArchive = useCallback(async (conv: ConversationSummary) => {
     try {
-      await executeSingleArchiveWithUndo({ conversation: conv, targetArchived: true, ...archiveUndoContext(externalStore), pushNotice, t })
+      await executeSingleArchiveWithUndo({ conversation: conv, targetArchived: true, expectedScope, ...archiveUndoContext(externalStore), pushNotice, t })
     } catch (err) {
       pushNotice({ type: 'notification', level: 'error', title: t('conv.row.archiveFailed'), body: t('conv.row.errorBody', { id: conv.id, error: err instanceof Error ? err.message : String(err) }) })
     }
-  }, [externalStore, pushNotice, t])
+  }, [externalStore, pushNotice, t, expectedScope])
 
   const handleSwipeTogglePin = useCallback(async (conv: ConversationSummary) => {
     const nextPinned = !conv.pinned
     try {
-      await conversationsApi.patch(conv.id, { pinned: nextPinned })
+      await conversationsApi.patch(conv.id, { pinned: nextPinned, expectedScope })
       pushNotice({
         type: 'notification', level: 'success', tag: `conversation-pin:${conv.id}`,
         title: t(nextPinned ? 'shell.sidebar.pinnedTitle' : 'shell.sidebar.unpinnedTitle', { title: conv.title || t('conv.labelWithId', { id: conv.id }) }),
@@ -799,7 +789,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
     } catch (err) {
       pushNotice({ type: 'notification', level: 'error', title: t('shell.sidebar.pinFailed'), body: t('conv.row.errorBody', { id: conv.id, error: err instanceof Error ? err.message : String(err) }) })
     }
-  }, [pushNotice, t])
+  }, [pushNotice, t, expectedScope])
 
   useEffect(() => {
     if (!located) return
@@ -834,7 +824,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const primaryId = primary.kind === 'conversation' ? primary.conversationId : undefined
   const primaryRoot = primaryId === undefined ? undefined : allCards.find(card => card.tree.members.some(member => member.id === primaryId))?.root.id
   const currentProfile = primary.kind === 'agent' && primary.draftScope?.id === topicDraftScope?.id && primary.draftScope?.pluginId === topicDraftScope?.pluginId
-    ? primary.profileId : primaryId !== undefined && primaryRoot !== undefined ? (liveById.get(primaryId) ?? retainedById.get(primaryId))?.profileId : undefined
+    ? primary.profileId : primaryId !== undefined && primaryRoot !== undefined ? retainedById.get(primaryId)?.profileId : undefined
   const topicProfile = profileId || scope?.group?.profileId || currentProfile
   const lastPrimary = useRef(primaryId)
   useEffect(() => {
@@ -880,16 +870,15 @@ export function SidebarConversationList({ store, background, viewedConversationI
     workingSet.searchActive, store, t, clearFilters, setFilterOpen, focusToggle,
     retainedSummaries.summaries, retainedSummaries.pending, remoteSearch.loading])
 
-  const splitLabel = t('common.openInWorkbench')
   const rowCtx = useMemo<SidebarRowContext>(() => ({
     readConversationCache,
     titleDraft, onStartRename: handleStartRename, onCommitRename: handleCommitRename,
     onCancelRename: handleCancelRename, onSwipeArchive: handleSwipeArchive, onSwipeTogglePin: handleSwipeTogglePin,
-    onOpenConversation: openConversation, onOpenPinnedNoClose: openPinnedNoClose, onOpenSplit: openSplit, splitLabel,
+    onOpenConversation: openConversation, onOpenPinnedNoClose: openPinnedNoClose, onOpenSplit: openSplit, expectedScope, checkScope,
     onSelectProject,
-  }), [readConversationCache, handleStartRename, handleCommitRename, handleCancelRename, handleSwipeArchive, handleSwipeTogglePin, openConversation, openPinnedNoClose, openSplit, splitLabel, onSelectProject])
+  }), [readConversationCache, handleStartRename, handleCommitRename, handleCancelRename, handleSwipeArchive, handleSwipeTogglePin, openConversation, openPinnedNoClose, openSplit, expectedScope, checkScope, onSelectProject])
 
-  const dataReady = remoteSearch.result !== undefined || liveTrees.length > 0 || (assetsLoaded && sseConnected)
+  const dataReady = remoteSearch.result !== undefined || trees.length > 0 || (assetsLoaded && sseConnected)
   useSidebarPosition(scopeKey, rovingContainerRef, dataReady && !scopeIssue && !remoteSearch.loading)
   const filtersActive = !!activeScope || workingSet.searchActive
   const canFilterProject = populatedDirectories.length > 0 || !!activeScope
@@ -992,7 +981,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
         query={{ value: query, clear: () => setSearch('') }}
         profile={{ value: profiles.find(p => p.id === profileId)?.label ?? profileId, clear: () => setProfileId(''), edit: () => openPicker('profile') }} />}
       {filterOpen && (canFilterProject || directoryIssue) && <SidebarProjectFilter directories={directories} scope={scope} value={activeScope}
-        onChange={setSelectedScope} incomplete={!!directoryIssue} background={background} viewed={viewedConversationIds}
+        onChange={setSelectedScope} incomplete={!!directoryIssue} trees={trees} background={background} viewed={viewedConversationIds}
         open={picker === 'project'} onOpenChange={open => setPicker(current => open ? 'project' : current === 'project' ? undefined : current)} />}
       {filterOpen && (profiles.length > 1 || profileId) && (
         <Select size="sm" searchable prefixIcon="bot" aria-label={t('shell.overview.profileFilterLabel')}

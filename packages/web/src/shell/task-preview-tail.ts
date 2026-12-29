@@ -22,9 +22,9 @@ async function fetchTail(id: number, signal: AbortSignal, quiet: boolean, lastEn
   if (!quiet) {
     const page = await coreRpc.call('conversations.get', { conversationId: id, limit: ENTRY_LIMIT, view: 'compact' }, { signal })
     if (!('entries' in page)) throw new Error('Expected a conversation timeline')
+    if ((page.lastEntryId ?? page.entries.at(-1)?.id) !== lastEntryId || page.newerCursor) return EMPTY
     if (!page.entries.length || !page.entries.every(isQuiet)) return page.entries
     // After a restart only entries may retain the quiet stamp. Keep the last ID for result validation.
-    if (page.lastEntryId !== lastEntryId || page.newerCursor) return EMPTY
     hidden = page.entries
   }
   const detail = await coreRpc.call('conversations.get', { conversationId: id, view: 'dialogue', turns: 1 }, { signal })
@@ -35,7 +35,8 @@ async function fetchTail(id: number, signal: AbortSignal, quiet: boolean, lastEn
 
 export function useTaskPreviewTail(id: number | undefined, card?: ConversationSummary) {
   const store = useHelmxExternalStore()
-  const summary = useConversationSummary(id) ?? card
+  const live = useConversationSummary(id)
+  const summary = card && (!live || card.stateChangeSeq >= live.stateChangeSeq) ? card : live
   const quiet = summary?.quiet === true
   const cached = useHelmxSelector((state) => id === undefined ? undefined : state.live.conversationDetails[id])
   const current = !quiet && cached && !isConversationTailTrimmed(cached) && cached.lastEntryId === summary?.lastEntryId && cached.completionSeq === summary?.completionSeq

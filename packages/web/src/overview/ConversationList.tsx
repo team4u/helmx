@@ -1,4 +1,6 @@
 import type { PendingRequests } from '../shell/conversation-status-model.js'
+import { openWithAsk } from '../conversation/ask-dock-model.js'
+import { firstPendingRequest } from '../shell/attention-model.js'
 import { useTaskPreviewTail } from '../shell/task-preview-tail.js'
 import { resultPreview } from '../assistant/result-preview.js'
 import { stripInlineMarkdown } from '../conversation/outline-model.js'
@@ -126,7 +128,7 @@ interface CardContext {
   viewedConversationIds: ReadonlySet<number>
   getDetail?: (id: number) => ConversationDetail | undefined
   onOpenTarget: (req: ConversationOpenRequest, origin?: HTMLElement) => void
-  onOpenSplit: (id: number) => void
+  onOpenSplit: (request: ConversationOpenRequest) => void
   onSelectProject?: (projectKey: string) => void
   checkScope: NonNullable<ReturnType<typeof useConversationScopeCheck>>
   expectedScope?: string
@@ -212,12 +214,15 @@ function OverviewChildMatch({ hit, rootId, asks, tabIndex, ctx, project }: {
   const menu = useContextMenuTrigger({ returnFocusSelector: TRIAGE_CARD_TRIGGER_SELECTOR, disabled: batchMode })
   const { conv, titleText, status } = buildConversationDescendantModel(hit, ctx.viewedConversationIds, t)
   const failed = conv.status === 'error'
-  const attention = failed || asks.length > 0
+  const first = firstPendingRequest(asks)
+  const attention = failed || !!first
+  const request = first ? { conversationId: conv.id, askId: first.id }
+    : failed ? resolveErrorJumpTarget(conv, ctx.getDetail?.(conv.id)) : { conversationId: conv.id }
   const checkScope = (ids: readonly number[]) => ctx.checkScope(ids, rootId, hit.ancestorPath)
   const openSplit = () => {
     const error = checkScope([conv.id])
     if (error) ctx.notifyScopeError(error)
-    else ctx.onOpenSplit(conv.id)
+    else ctx.onOpenSplit(request)
   }
   return (
     <TriageCard
@@ -226,7 +231,7 @@ function OverviewChildMatch({ hit, rootId, asks, tabIndex, ctx, project }: {
       attentionClassName="overview-card-attention"
       attention={failed ? conv.lastError?.trim() : undefined}
       disabled={batchMode}
-      onActivate={event => ctx.onOpenTarget({ conversationId: conv.id }, cardTrigger(event.currentTarget))}
+      onActivate={event => ctx.onOpenTarget(request, cardTrigger(event.currentTarget))}
       onSplitOpen={batchMode ? undefined : openSplit}
       headClassName="overview-card-head"
       triggerClassName="overview-card-open"
@@ -237,9 +242,9 @@ function OverviewChildMatch({ hit, rootId, asks, tabIndex, ctx, project }: {
       titleClassName="overview-card-title"
       headMetaClassName="overview-card-head-meta"
       statusSlotClassName="overview-card-status-slot"
-      status={status.hasLight ? <ConversationStatusLight conv={conv} background={status.background} showDone={status.showDone} /> : undefined}
+      status={status.hasLight || first ? <ConversationStatusLight conv={conv} background={status.background} aggregate={first ? { waitingCount: 1 } : undefined} showDone={status.showDone} /> : undefined}
       actionsClassName="overview-card-actions"
-      actions={batchMode ? undefined : <ConversationViewActionsMenu conversation={conv} targetConversationId={conv.id} onOpenSplit={ctx.onOpenSplit} checkScope={checkScope} expectedScope={ctx.expectedScope} triggerTabIndex={-1} contextMenu={menu.menuProps} />}
+      actions={batchMode ? undefined : <ConversationViewActionsMenu conversation={conv} onOpenSplit={openSplit} checkScope={checkScope} expectedScope={ctx.expectedScope} triggerTabIndex={-1} contextMenu={menu.menuProps} />}
       subtitleClassName="overview-card-sub"
       subtitle={<ConversationAncestorPath id={pathId} conversation={conv} serverPath={hit.ancestorPath} />}
       {...menu.triggerProps}
@@ -283,8 +288,7 @@ const OverviewCardView = memo(function OverviewCardView({
     resolveUnreadFinalResultTarget(conv, extra?.restricted ? undefined : tail.length ? { entries: tail } : conv.quiet ? undefined : getDetail?.(conv.id))
   const { titleText, errorText, remoteNodeId, waitingSince, runningSince, selectable, status } = buildConversationTreeItemModel(card, viewedConversationIds, t)
   const requests = extra?.requests ?? cardPendingAsks.map(ask => ({ ask }))
-  const firstRequest = !ctx.embedded && cardPendingAsks.reduce<AskSpec | undefined>((first, ask) =>
-    first === undefined || ask.createdAt < first.createdAt ? ask : first, undefined)
+  const firstRequest = !ctx.embedded && firstPendingRequest(cardPendingAsks)
   const reason = needsAttention && (errorText ||
     (card.hasWaiting && !requests.length && (!ctx.embedded || !status.hasLight) && t('shell.overview.waitingForYou')))
   const backgroundRun = running && !isConversationRunning(card.root)
@@ -310,17 +314,17 @@ const OverviewCardView = memo(function OverviewCardView({
   ) : null
 
   const toggleCardSelect = (shiftKey: boolean) => { if (selectable) ctx.onToggleSelect?.(card.root.id, shiftKey) }
-  const openPrimary = (origin?: HTMLElement) => {
-    if (ctx.embedded) return ctx.embedded.preview(card.root.id)
-    if (firstRequest) return ctx.onOpenTarget({ conversationId: firstRequest.conversationId, askId: firstRequest.id }, origin)
-    if (card.directOpen) return ctx.onOpenTarget({ conversationId: card.targetConversationId }, origin)
-    if (result) return ctx.onOpenTarget(resultTarget(result), origin)
-    if (card.hasError && !card.hasWaiting && card.errorMembers.length > 0) {
-      const err = card.errorMembers[0]!
-      return ctx.onOpenTarget(resolveErrorJumpTarget(err, getDetail?.(err.id)), origin)
+  const destination = (): ConversationOpenRequest => {
+    if (firstRequest) return { conversationId: firstRequest.conversationId, askId: firstRequest.id }
+    if (!ctx.embedded && !card.directOpen) {
+      if (result) return resultTarget(result)
+      const err = card.errorMembers[0]
+      if (err && !card.hasWaiting) return resolveErrorJumpTarget(err, getDetail?.(err.id))
     }
-    ctx.onOpenTarget({ conversationId: card.targetConversationId }, origin)
+    return { conversationId: card.targetConversationId }
   }
+  const openPrimary = (origin?: HTMLElement) => ctx.embedded ? ctx.embedded.preview(card.root.id) : ctx.onOpenTarget(destination(), origin)
+  const openSplit = () => ctx.onOpenSplit(destination())
   const buttonLabel = batchMode ? batchToggleLabel(titleText, t) : `${ctx.embedded?.previewLabel ?? t('shell.overview.previewConversation')} · ${titleText}`
   const branches = ctx.embedded ? overviewDescendantRows(card) : undefined
   const runningDescendants = running ? branches?.all : undefined
@@ -373,7 +377,7 @@ const OverviewCardView = memo(function OverviewCardView({
       selected={selected}
       data-batch={batchMode || undefined}
       onActivate={event => batchMode ? toggleCardSelect(event.shiftKey) : openPrimary(cardTrigger(event.currentTarget))}
-      onSplitOpen={batchMode ? undefined : () => ctx.onOpenSplit(card.targetConversationId)}
+      onSplitOpen={batchMode ? undefined : openSplit}
       batchCheckbox={batchMode ? <ConversationBatchCheckbox className="overview-card-batch-check" conversationId={card.root.id} titleText={titleText} selectable={selectable} selected={selected} onToggleSelect={ctx.onToggleSelect!} /> : undefined}
       triggerProps={{ tabIndex, title: buttonLabel, 'aria-haspopup': batchMode ? undefined : 'dialog', 'aria-label': batchMode ? buttonLabel : undefined, 'aria-pressed': batchMode ? selected : undefined, disabled: batchMode && !selectable }}
       title={titleText}
@@ -382,7 +386,7 @@ const OverviewCardView = memo(function OverviewCardView({
       headLeading={card.root.pinned ? <span className="overview-card-pin" title={t('shell.overview.pinnedTitle')} aria-label={t('shell.overview.pinnedTitle')}><HelmxIcon name="pin" size={11} /></span> : undefined}
       status={extra?.status ?? (status.hasLight
         ? <ConversationStatusLight conv={status.conv} background={status.background} aggregate={status.aggregate} showDone={status.showDone} /> : undefined)}
-      actions={batchMode ? undefined : <>{extra?.actions}{!extra?.restricted && <ConversationViewActionsMenu conversation={card.root} targetConversationId={card.targetConversationId} onOpenSplit={ctx.onOpenSplit} checkScope={ids => ctx.checkScope(ids, card.root.id)} expectedScope={ctx.expectedScope} triggerTabIndex={-1} contextMenu={contextMenu.menuProps} descendantCount={card.serverDescendantCount} />}</>}
+      actions={batchMode ? undefined : <>{extra?.actions}{!extra?.restricted && <ConversationViewActionsMenu conversation={card.root} onOpenSplit={openSplit} checkScope={ids => ctx.checkScope(ids, card.root.id)} expectedScope={ctx.expectedScope} triggerTabIndex={-1} contextMenu={contextMenu.menuProps} descendantCount={card.serverDescendantCount} />}</>}
       attentionId={reason ? attentionId : undefined}
       attentionProps={reason ? { title: reason } : undefined}
       attention={reason || undefined}
@@ -496,7 +500,11 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
   const notifyScopeError = useCallback((title: string) => pushNotice({ type: 'notification', level: 'error', title }), [pushNotice])
   const cardCtx = useMemo<CardContext>(() => ({
     batchMode: !!batch?.batchMode, viewedConversationIds: viewed, getDetail: store?.getConversationDetail,
-    isSplit, onOpenTarget: onTarget, onOpenSplit: onSplit,
+    isSplit, onOpenTarget: onTarget,
+    onOpenSplit: ({ conversationId, highlightEntryId, askId }) => {
+      if (!store || highlightEntryId === undefined && askId === undefined) return onSplit(conversationId)
+      openWithAsk(store, () => store.actions.openTarget({ kind: 'conversation', conversationId }, { split: true, highlightEntryId }), conversationId, askId)
+    },
     onSelectProject: page?.onSelectProject, onClearErrors: clear, checkScope: checkTargets, expectedScope: scopeKey, notifyScopeError, mark, pending, embedded,
     onToggleSelect: batch?.toggleSelect,
   }), [isSplit, batch?.batchMode, batch?.toggleSelect, viewed, store, onTarget, onSplit, page?.onSelectProject, clear, checkTargets, scopeKey, notifyScopeError, mark, pending, embedded])

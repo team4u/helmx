@@ -147,7 +147,7 @@ flowchart LR
    - 主标签栏末尾提供全局活动和工作台入口。桌面 PWA 与系统窗口控件共享首行，避让规则见 [Web 前端规范](./web-frontend.md)。
    - Activity Rail 全部一级入口（对话 / 视图 / 设置与插件 `quickEntry`）及侧栏视图/设置项统一只认当前打开的 `WorkspaceTabs` MRU：有匹配的已打开标签时直接按 MRU 激活恢复其完整 `target`（含 `sp.*` 参数与设置子页签）；无匹配打开标签时使用入口的默认页。视图空间按目录顺序打开第一个可用的未固定视图。项目管理及资料页归视图空间，项目会话总览归会话空间。
    - **用户可自定义的活动栏外露视图与排序（服务端持久化）**：插件 `SidebarItemSpec.quickEntry` 作为默认外露建议，用户可在「视图」侧栏内联管理态（点击视图分组头图钉按钮，或在全部视图均已外露时点击始终保留的「视图」Activity Rail 按钮一步进入）通过 `<Switch>`、拖拽及 `↑/↓` 按钮自由控制任意插件视图是否外露至 Activity Rail 及排序（按 `${pluginId}/${screenId}` 1:1 归并去重）。偏好经 `GET/PUT /api/preferences/ui` 写入服务端 `<dataDir>/config.json`（`uiPreferences.sidebarViews`），由内核内存镜像随 SSE 首帧 `snapshot.uiPreferences` 与增量 `ui_preferences.changed` 实时多端同步，前端以单飞合并队列乐观提交、失败回滚，并同步本地冷启动防闪缓存与单页 `preview` 标签自动转正。
-   - **全局活动**。桌面端的 `<WorkspaceActivityButton />`、`Alt+Shift+A` 和「查看全局活动」命令打开 `<OmniboxModal initialScope="activity" />`，沿用命令面板的搜索、预览和键盘导航。[activity-model.ts](../../packages/web/src/shell/activity-model.ts) 将任务分为需处理、进行中和已完成。查看摘要或并排显示其他会话不会自动标为已读。单项标记、批量已读及失败回滚由 [use-activity-items.ts](../../packages/web/src/shell/use-activity-items.ts) 统一处理。窄屏活动入口和底栏标签按钮打开同一个切换器，入口决定初始范围。
+   - **全局活动**。桌面端的 `<WorkspaceActivityButton />`、`Alt+Shift+A` 和「查看全局活动」命令打开 `<OmniboxModal initialScope="activity" />`，沿用命令面板的搜索、预览和键盘导航。[activity-model.ts](../../packages/web/src/shell/activity-model.ts) 将任务分为需处理、进行中和已完成。查看摘要或并排显示其他会话不会自动标为已读。从活动打开结果或错误时，沿用总览的条目定位规则。待答请求在原会话中选中，打开工作台时保留定位。单项标记、批量已读及失败回滚由 [use-activity-items.ts](../../packages/web/src/shell/use-activity-items.ts) 统一处理。已读和异常确认按行内展示的版本提交，更新后的结果仍可查看。窄屏活动入口和底栏标签按钮打开同一个切换器，入口决定初始范围。
 2. **声明式多文档平级工作区标签（`ScreenSpec.workspaceTabs`）**：
    - 任意插件 Screen 可在 `ScreenSpec` 上声明 `workspaceTabs: { keyParams, requiredKeyParams?, defaultKeyParams?, itemIcon?, titleParam? }`（零插件 ID 硬编码，由内核 `validateScreenSpec` 强校验），将其文档子路由直接扁平化为宿主顶层平级工作区标签，URL Hash 保持 `#/views/<pluginId>/<screenId>?sp.<k>=<v>` 不变；
    - `defaultKeyParams` 声明可选键的默认值。默认值不写入文档键，原始 URL 参数仍会传给插件。例如笔记库的 `vault=default` 和省略 `vault` 指向同一篇默认库笔记。
@@ -253,6 +253,8 @@ flowchart LR
 总览、侧栏查询和会话选择器共用 Store 的查询版本。每个视图保留独立的游标和同步进度。查询在途时收到的新变化合并到下次读取。页面隐藏时暂停请求，回到前台或恢复联网时重新校验。主区域切到其他页面时保留最近一个仍打开的总览，关闭标签即释放。临时读取故障会自动退避重试。总览的目录同步失败时，顶部提示当前显示上次的查询结果。
 
 滚动到末尾或点击「加载更多归档会话」会跳过折叠组。展开尚未取页的组可直接读取该组。归档批选使用同一版本的服务端分页顺序，只选展开组里直接命中的根会话。全选、整组选和跨组 Shift 连选只在需要时补读未加载的页。版本失效时，用户重新核对结果并选择。永久删除发出首批请求前复核所选版本。归档总览的搜索输入与深链共用协议长度上限，超长文本截到上限。
+
+侧栏、项目筛选和活动共享实时会话树。侧栏搜索和总览按查询页的执行来源、代表会话和时间显示状态。侧栏行菜单只为已完成且未查看的结果提供「标为已读」。项目筛选下，已读、置顶、归档和删除都由服务器复核项目归属。
 
 侧栏角色筛选按根会话匹配，可与项目和关键词叠加。角色或关键词生效时，匹配结果覆盖当前项目范围。收起筛选保留条件。筛选框按 `↓` 聚焦第一条结果。侧栏按关键词和角色查询未归档的人类根会话。关键词只匹配根会话自身的信息。纯数字参与文本查找，`#编号` 精确匹配根会话。服务端按状态组返回首批结果。滚动接近底部或点击「加载更多会话」时再取页，方向键在已加载结果中移动。按 `Enter` 只打开经服务端计数确认的唯一命中。会话总览的搜索结果可以包含子会话并显示祖先路径。按 `Esc` 先清空条件，再按一次收起筛选框。输入法组词期间由输入法处理这些按键。总览搜索框也支持 `Enter` 预览唯一命中，组词、批选和归档结果待加载期间保留原位。归档搜索按真实命中 ID 取页，卡片打开该会话。批量操作仅选直接命中的根。
 

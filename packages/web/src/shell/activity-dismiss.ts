@@ -1,6 +1,5 @@
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
-import type { HelmxExternalStore } from '../lib/helmx-store.js'
 import { batchResultNotice } from '../lib/batch-result-notice.js'
 import type { ToastNotice } from '../lib/types.js'
 import { resolveOmniboxItemDismissAction, type OmniboxDismissIndicatorAction } from '../omnibox/item-helpers.js'
@@ -8,30 +7,21 @@ import type { OmniboxItem } from '../omnibox/types.js'
 import { acknowledgeConversationErrors, clearErrorBatchNotice, markConversationsRead, markReadBatchNotice } from '../overview/overview-actions-model.js'
 
 export interface ActivityDismissDeps {
-  getConversation: (id: number) => ConversationSummary | undefined
   invokePluginAction: (pluginId: string, actionId: string, input?: Record<string, unknown>) => Promise<unknown>
   pushNotice: (notice: Omit<ToastNotice, 'id' | 'createdAt'>) => void
   t: WebMessageTranslator
 }
 
-export function readActivityConversation(store: HelmxExternalStore | null, id: number): ConversationSummary | undefined {
-  const cached = store?.requestActions.conversationSummaries.getConversationSummaryState(id)
-  return cached ? cached.summary : store?.getConversationSummary(id)
-}
-
+// The row owns the reviewed stateChangeSeq. Looking up the ID again could acknowledge a newer result.
 export async function executeOmniboxDismissAction(action: OmniboxDismissIndicatorAction, deps: ActivityDismissDeps): Promise<boolean> {
-  const { getConversation, invokePluginAction, pushNotice, t } = deps
+  const { invokePluginAction, pushNotice, t } = deps
   if (action.kind === 'mark-conv-read') {
-    const conv = getConversation(action.conversationId)
-    if (!conv?.unread) return true
-    const outcome = await markConversationsRead([conv])
+    const outcome = await markConversationsRead([action.conversation])
     if (outcome.rejected > 0) { pushNotice(markReadBatchNotice(outcome, t)); return false }
     return true
   }
   if (action.kind === 'clear-conv-error') {
-    const targets = action.conversationIds.map(getConversation).filter((c): c is ConversationSummary => c?.status === 'error')
-    if (targets.length === 0) return true
-    const outcome = await acknowledgeConversationErrors(targets)
+    const outcome = await acknowledgeConversationErrors(action.conversations)
     if (outcome.rejected > 0) { pushNotice(clearErrorBatchNotice(outcome, t)); return false }
     return true
   }
@@ -53,15 +43,14 @@ export async function executeMarkAllDoneActivityRead(
   allActivityItems: ReadonlyArray<OmniboxItem>,
   deps: ActivityDismissDeps,
 ): Promise<ReadonlyArray<string>> {
-  const { getConversation, invokePluginAction, pushNotice, t } = deps
+  const { invokePluginAction, pushNotice, t } = deps
   const convTargets: Array<{ itemId: string; conv: ConversationSummary }> = []
   const pluginTargets: Array<{ itemId: string; action: Extract<OmniboxDismissIndicatorAction, { kind: 'mark-plugin-read' }> }> = []
   for (const item of allActivityItems) {
     if (item.activity?.bucket !== 'unread_done') continue
     const action = resolveOmniboxItemDismissAction(item)
     if (action?.kind === 'mark-conv-read') {
-      const conv = getConversation(action.conversationId)
-      if (conv?.unread) convTargets.push({ itemId: item.id, conv })
+      convTargets.push({ itemId: item.id, conv: action.conversation })
     } else if (action?.kind === 'mark-plugin-read') {
       pluginTargets.push({ itemId: item.id, action })
     }

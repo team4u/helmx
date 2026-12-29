@@ -74,7 +74,7 @@ export function useOverviewBatch(selection: Selection, archived: boolean, scopeK
   const checked = (key: string) => totals.get(key) === (counts.get(key) ?? 0)
   const isAllSelected = selected.size > 0 && keys.every(checked)
   const archivable = rows.map(row => row.root).filter(isConversationArchivable)
-  const unread = rows.flatMap(row => unreadResultTarget(row) ?? [])
+  const unread = selection.stale ? [] : rows.flatMap(row => unreadResultTarget(row) ?? [])
   const pin = archivable.some(root => !root.pinned)
   const pinTargets = archivable.filter(root => !!root.pinned !== pin)
   const clear = () => { setChosen({ version, rows: EMPTY }); anchor.current = undefined }

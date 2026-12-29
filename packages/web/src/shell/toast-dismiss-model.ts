@@ -89,10 +89,10 @@ function resolveConversationDismissAction(
   const targetConv = conversations.find((c) => c.id === conversationId)
   if (!targetConv) return null
   const subtree = conversationSubtreeIds(conversations, [conversationId])
-  const erroredIds = conversations.filter((c) => c.status === 'error' && subtree.has(c.id)).map((c) => c.id)
-  if (erroredIds.length) return clearConvError(erroredIds)
+  const errors = conversations.filter(c => c.status === 'error' && subtree.has(c.id))
+  if (errors.length) return clearConvError(errors)
   const tree = conversationSubtreeStatus(targetConv, conversations, background, pendingAsks)
-  return canMarkResultRead(tree) ? markConvRead(conversationId) : null
+  return canMarkResultRead(tree) ? markConvRead(targetConv) : null
 }
 
 function dismissSource(target: Extract<ResolvedTarget, { kind: 'screen' }>, screens: ToastDismissModelInput['screens']) {

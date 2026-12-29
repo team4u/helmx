@@ -4,22 +4,22 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationScopeKey, type ConversationDirectory, type ConversationScope } from '../overview/conversation-groups.js'
 import { composeAttentionSummary } from './attention-model.js'
 import { directoryAttentionIndex } from './directory-attention-index.js'
-import { useAttentionTrees } from './use-attention-indicator.js'
+import type { AttentionTreeAggregate } from './attention-model.js'
 import type { ConversationBackgroundIndex } from './conversation-status-model.js'
 
-export function SidebarProjectFilter({ directories, scope, value, onChange, incomplete, background, viewed, open, onOpenChange }: {
+export function SidebarProjectFilter({ directories, scope, value, onChange, incomplete, trees, background, viewed, open, onOpenChange }: {
   directories: readonly ConversationDirectory[]
   scope?: ConversationScope
   value: string
   onChange: (value: string) => void
   incomplete: boolean
+  trees: readonly AttentionTreeAggregate[]
   background: ConversationBackgroundIndex
   viewed: ReadonlySet<number>
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
   const { t } = useWebLocale()
-  const trees = useAttentionTrees()
   const [pins, savePins] = usePersistedState<string[]>('sidebar-pinned-groups', [], {
     tier: 'local', parse: value => Array.isArray(value) && value.every(key => typeof key === 'string') ? value : undefined,
   })

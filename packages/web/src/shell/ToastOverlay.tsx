@@ -7,7 +7,6 @@ import { useIsMobileViewport } from '../lib/use-media-query.js'
 import {
   useConversationWorkingSet, useHelmxSelector,
   useGroupedUi,
-  useHelmxExternalStore,
   useNotices,
   usePlugins,
   useStoreActions,
@@ -18,7 +17,7 @@ import type { ResolvedTarget, ToastNotice } from '../lib/types.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import type { OmniboxDismissIndicatorAction } from '../omnibox/item-helpers.js'
 import { mergeActivityConversations, useActivityDocs } from './use-attention-indicator.js'
-import { executeOmniboxDismissAction, readActivityConversation } from './activity-dismiss.js'
+import { executeOmniboxDismissAction } from './activity-dismiss.js'
 import {
   collectNoticeDismissDocRefs,
   resolveNoticeTarget,
@@ -75,7 +74,6 @@ function ToastOverlayList({ notices, container = null, onView }: ToastOverlayPro
   const liveConversations = useConversationWorkingSet()
   const background = useHelmxSelector(s => s.conversationBackground.snapshot.byConversation)
   const pendingAsks = useHelmxSelector(s => s.pendingAsksByConv)
-  const store = useHelmxExternalStore()
   const plugins = usePlugins()
   const groupedUi = useGroupedUi()
   const {
@@ -267,7 +265,7 @@ function ToastOverlayList({ notices, container = null, onView }: ToastOverlayPro
     pauseNoticeTimer(id)
     try {
       if (indicator) {
-        const ok = await executeOmniboxDismissAction(indicator, { getConversation: id => readActivityConversation(store, id), invokePluginAction, pushNotice, t })
+        const ok = await executeOmniboxDismissAction(indicator, { invokePluginAction, pushNotice, t })
         if (ok) dismissWithFocusReturn(id)
       } else if (action) {
         await action.onAction()
