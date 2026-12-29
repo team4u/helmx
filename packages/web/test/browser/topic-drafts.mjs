@@ -229,6 +229,12 @@ async function scenario(layout) {
       assert.ok(id && id !== first.searchParams.get('draft'))
       assert.equal(second.pathname, first.pathname)
       await phase('inputB', () => type(b))
+      // A navigation resets CDP counters. Keep reload outside measured interaction phases.
+      await browser('reload')
+      await expectText(b)
+      await settle()
+      assert.equal(target(await evaluate('location.hash')).href, second.href)
+      trace.reloadVerified = true
       async function selectDraft(value) {
         if (mobile) await click('标签页', '[data-testid="mobile-nav-tabs"]')
         const title = `草稿 · ${value}`
