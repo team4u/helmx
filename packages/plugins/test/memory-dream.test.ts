@@ -1387,6 +1387,68 @@ test('普通会话未 @ 时按本轮原文拦截省掉项目名的改写，后�
   assert.equal(await h.store.getMemory('assistant'), inputs[0].text)
 })
 
+const memoryCallers = [
+  { surface: 'run_action' }, { surface: 'http', authKind: 'process' }, { surface: 'http', authKind: 'user' }, { surface: 'plugin' },
+] as const
+
+test('迁移后各入口按明确目标删除旧主题，保留项目中的同名副本', async t => {
+  const inputs = [message('清理旧专题')]
+  const h = await projectHarness(t, { currentInputs: inputs })
+  h.directory.get(projectA)!.name = 'helmx'
+  const conversation = makeConversationSummary({ id: 1 })
+  h.conversations.set(1, conversation)
+  const ctx = { conversationId: 1 }
+  const profileId = 'assistant'
+  const topic = 'helmx-memory-system'
+  const seed = () => h.store.updateTopic(profileId, topic, { mode: 'replace', text: 'Helmx 旧规则' })
+  await act(h, 'set', { projectId: projectA, topic, text: 'Helmx 新规则' })
+  for (const caller of memoryCallers) {
+    await seed()
+    const deleted = await h.host.invokeAction('builtin:memory', 'delete', { profileId, topic }, ctx, caller)
+    assert.deepEqual(deleted, { profileId, topic, deleted: true })
+    assert.deepEqual(await h.store.listTopics(profileId), [])
+  }
+  await seed()
+  inputs[0] = message('清理 Helmx 已迁移的角色专题', projectA)
+  await h.host.runHook('before_turn', { conversation, inputs, tools: [], sections: [], messages: [] })
+  const manage = (op: string, input: object) => h.host.invokeAction('builtin:memory', op, input, ctx, { surface: 'run_action' })
+  await assert.rejects(() => manage('delete', { topic }), isHelmxErr('memory_scope_ambiguous'))
+  await manage('configure', { scope: 'profile', enabled: false })
+  await assert.rejects(() => manage('delete', { profileId, topic }), isHelmxErr('memory_disabled_for_profile'))
+  await manage('configure', { profileId, enabled: true })
+  const remove = (target: string) => h.host.executeTool('update_memory', { scope: 'profile', target, mode: 'delete' }, ctx)
+  await assert.rejects(() => remove('MEMORY.md'), isHelmxErr('validation_error'))
+  const result = await remove(topic) as { output: string }
+  assert.deepEqual(JSON.parse(result.output), { profileId, target: topic, deleted: true })
+  await assert.rejects(() => manage('delete', { scope: 'profile', topic }), isHelmxErr('not_found'))
+  assert.equal((await act<{ content: string }>(h, 'get', { projectId: projectA, topic })).content, 'Helmx 新规则')
+})
+
+test('保存正文和描述的范围检查与入口无关，配置写入失败时不切换开关', async t => {
+  const h = await projectHarness(t, { currentInputs: [message('调整偏好')] })
+  h.directory.get(projectA)!.name = 'helmx'
+  h.directory.get(projectB)!.name = 'North (API)'
+  h.conversations.set(1, makeConversationSummary({ id: 1 }))
+  const ctx = { conversationId: 1 }
+  const profileId = 'assistant'
+  const text = 'Helmx 发布规则'
+  const denied = isHelmxErr('memory_scope_mismatch')
+  for (const caller of memoryCallers) {
+    const call = (op: string, input: object) => h.host.invokeAction('builtin:memory', op, input, ctx, caller)
+    await assert.rejects(() => call('set', { profileId, text }), denied)
+    await assert.rejects(() => call('set', { projectId: projectB, topic: 'release', text: '约定', description: text }), denied)
+    await assert.rejects(() => call('configure', { profileId, text, enabled: false }), denied)
+  }
+  await assert.rejects(() => h.host.executeTool('update_memory', { scope: 'profile', mode: 'append', text }, ctx), denied)
+  const summary = 'North  (API) 发布规则'
+  await assert.rejects(() => act(h, 'set', { profileId, topic: 'release', text: '约定', description: summary }), denied)
+  await assert.rejects(() => act(h, 'set', { profileId, topic: 'release', text: summary }), denied)
+  assert.deepEqual(await h.store.listTopics(profileId), [])
+  const current = await act<{ content: string; enabled: boolean }>(h, 'get', { profileId })
+  assert.equal(current.enabled, true)
+  assert.equal(current.content, '')
+})
+
 test('项目 Memory 共用 CRUD、配额和工具，原生与 ACP 顶层按来源注入，显式目标优先', async (t) => {
   const h = await projectHarness(t)
   const projectId = projectA

@@ -253,6 +253,7 @@ export class MemoryStore {
       conventionGuard?.()
       if (conventionGuard && `\n${current}\n`.includes(`\n${text}\n`)) return current
       const next = this.redactBounded(key, combineText(current, text, mode), mode, text)
+      this.projects?.assertContentScope(key, { text: next })
       await this.host.atomicWriteFile(memory, next)
       return next
     })
@@ -287,6 +288,8 @@ export class MemoryStore {
         description = deriveTopicDescription(body)
       }
 
+      // The injected summary may be derived from the body or normalized from the existing file.
+      this.projects?.assertContentScope(key, { topic: slug, description, text: body })
       await mkdir(dir, { recursive: true })
       await this.host.atomicWriteFile(path, serializeTopicMarkdown(description, body))
       return { topic: slug, description, chars: body.length, updatedAt: Math.trunc((await stat(path)).mtimeMs), content: body }

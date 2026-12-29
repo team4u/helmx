@@ -119,27 +119,24 @@ export class ProjectMemory {
     })))
   }
 
-  checkTurnWrite(key: string, context: PluginActionContext, input: {
-    projectId?: string; profileId?: string; scope?: 'profile' | 'project'; text?: string; topic?: string; description?: string
-  }) {
+  assertTurnScope(key: string, context: PluginActionContext) {
+    const inputs = context.turnInputs
+    if (!inputs?.length) return
     const id = projectIdOf(key)
-    const inputs = context.turnInputs ?? []
-    const foreign = referencesOtherProject(inputs, id)
-    // Actions default to Profile even in project conversations. Do not let an omitted
-    // selector silently promote a member's request to the Profile.
-    const implicitProfile = !id && !input.profileId && !input.scope && context.conversationId !== undefined &&
-      inputs.length > 0 && this.resolve(context.conversationId) !== undefined
-    const scoped = context.conversationId !== undefined && inputs.length ? this.projectInputs.get(context.conversationId) : []
+    const scoped = context.conversationId !== undefined ? this.projectInputs.get(context.conversationId) : []
     // An external agent can consume a steer without starting another provider request.
     // Unobserved messages cannot safely select an implicit destination.
     const veto = scoped.length > 0 && inputs.some(i => {
       const observed = scoped.find(v => v.id === i.id)
       return !observed || (id ? observed.foreign : observed.scoped)
     })
-    if (implicitProfile || ((foreign || veto) && !input.projectId)) {
+    if (referencesOtherProject(inputs, id) || veto) {
       throw new HelmxError('memory_scope_ambiguous', 'Project context cannot select a memory destination. Confirm the intended project and use an explicit projectId.', 409)
     }
-    if (outsideScope([input.topic, input.description, input.text].join('\n'), id, this)) {
+  }
+
+  assertContentScope(key: string, content: { text: string; description?: string; topic?: string }) {
+    if (outsideScope([content.topic, content.description, content.text].join('\n'), projectIdOf(key), this)) {
       throw new HelmxError('memory_scope_mismatch', 'Keep project-specific material in the intended project only. Verify the destination before writing.', 409)
     }
   }

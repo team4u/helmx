@@ -12,6 +12,8 @@
 | `get`、`set`、`delete`、`configure`、`search`、`dream`、`dream_status` | 当前角色。无会话且无参数的 `dream_status` 列出角色 | 传 `projectId`（UUID）或 `profileId`，两者互斥且优先于 `scope`。也可传 `scope: "project"` 解析当前会话。`allProfiles` 只搜索角色 |
 | `dream_configure` | 无 `projectId` 时配置全局调度 | `{ projectId, enabled }` 只控制该项目的自动整理，沿用全局时间和时区 |
 
+`update_memory` 与 Action 共用目标解析、保存和删除逻辑。项目会话用 Action 更改角色记忆时须传 `scope: "profile"` 或 `profileId`。删除主题和单独切换开关时，显式选择的目标不受本轮项目引用影响，主题名只用于定位。各入口保存内容时均检查正文、主题名和摘要的归属，`configure` 同时提交正文时也走保存检查。会话中推断目标时仍会检查本轮输入和引用，显式选择角色也不能把本轮项目要求改写成角色偏好。
+
 `update_memory` 在执行过程中显示为可折叠的普通工具行「更新记忆」。`presentationMeta.summary` 显示角色或项目范围和文件位置，例如「项目 · memory/release.md」。摘要不包含主题描述或正文。点击工具行打开 `MemoryUpdateDetail`，可核对本次写入的对象、文件和结果。项目插件启用时，点击「查看项目记忆」可跳到对应项目的资料页。
 
 项目动作以 `projectId` 取代 `profileId`。`dream_status` 返回单元素 `projects` 数组，`running` 仅列出该项目。`globalEnabled` 表示全局开关，`projects[0].autoEnabled` 表示项目开关，`config.enabled` 是两者的交集，暂停时省略 `nextRunAt`。暂停自动整理仍可采集候选和手动执行。`projects[0].enabled` 是独立的记忆总开关，关闭后停止该项目的注入、写入、采集与整理，保留数据供管理读取。项目记忆关闭时，默认写入会报 `memory_disabled_for_project`，不会改写角色。

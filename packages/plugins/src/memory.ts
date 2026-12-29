@@ -231,14 +231,17 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
         const existingIds = new Set((await profiles.list()).map((p) => p.id))
         retainProfiles(id => existingIds.has(id))
       }
-      const resolveAndRequire = async (input: Infer<typeof SELECTOR_INPUT>, context: PluginActionContext): Promise<string> => {
+      type Selector = Infer<typeof SELECTOR_INPUT>
+      const resolveAndRequire = async (input: Selector, context: PluginActionContext, defaultScope: 'profile' | 'conversation' = 'profile'): Promise<string> => {
         if (input.projectId !== undefined) {
           if (input.profileId !== undefined) throw new HelmxError('validation_error', 'projectId and profileId are mutually exclusive', 400)
           return projects.require(input.projectId)
         }
-        if (!input.profileId && input.scope === 'project') {
+        const scope = input.scope ?? defaultScope
+        if (!input.profileId && scope !== 'profile') {
           if (context.conversationId === undefined) throw new HelmxError('validation_error', 'Project scope requires a conversation or projectId', 400)
-          return projects.require(projects.resolve(context.conversationId))
+          const id = projects.resolve(context.conversationId)
+          if (id !== undefined || scope === 'project') return projects.require(id)
         }
         const profileId = resolveActionProfileId(input.profileId, context, (id) => ctx.host.getConversation(id))
         await requireProfile(profiles, profileId)
@@ -246,7 +249,7 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
       }
 
       // Only single-scope actions share this path. Search and status can span all Profiles.
-      function scopedAction<I extends Infer<typeof SELECTOR_INPUT>, O>(
+      function scopedAction<I extends Selector, O>(
         id: string, description: string, inputSchema: Schema<I>, outputSchema: Schema<O>,
         run: (key: string, input: I, context: PluginActionContext) => Promise<O>, options?: { idempotent?: true; readOnly?: true; cli?: { timeoutMs: number } },
       ) {
@@ -256,10 +259,33 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
         })
       }
 
-      const writeCore = async (key: string, text: string, mode: 'replace' | 'append', purpose?: 'enable' | 'edit') => {
-        const content = await store.updateMemory(key, text, mode, purpose)
+      const assertDestination = (key: string, selector: Selector, context: PluginActionContext, intent: 'save' | 'manage') => {
+        const explicit = !!(selector.scope || selector.profileId || selector.projectId)
+        if (!explicit && !projectIdOf(key) && context.conversationId !== undefined && projects.resolve(context.conversationId) !== undefined) {
+          throw new HelmxError('memory_scope_ambiguous', 'Select the Profile or project explicitly before changing memory in a project conversation.', 409)
+        }
+        // A reference can veto an inferred target or a proposed save. It cannot change the object already selected for management.
+        if (!explicit || (intent === 'save' && !selector.projectId)) projects.assertTurnScope(key, context)
+      }
+
+      const saveMemory = async (key: string, input: Infer<typeof MEMORY_SET_INPUT_SCHEMA>, context: PluginActionContext, purpose: 'enable' | 'edit' = 'edit') => {
+        if (purpose === 'edit' && !isEnabled(key)) throw disabledError(key, 'writing memory')
+        if (input.topic === undefined && input.description !== undefined) throw new HelmxError('validation_error', 'description is only supported when writing a topic (--topic)', 400)
+        assertDestination(key, input, context, 'save')
+        const mode = input.mode ?? 'replace'
+        if (input.topic !== undefined) {
+          const saved = await store.updateTopic(key, input.topic, { text: input.text, description: input.description, mode })
+          return { updated: true as const, length: saved.chars, description: saved.description }
+        }
+        const content = await store.updateMemory(key, input.text, mode, purpose)
         markInitialized(key)
         return { updated: true as const, length: content.length }
+      }
+
+      const deleteTopic = async (key: string, input: Infer<typeof MEMORY_DELETE_INPUT_SCHEMA>, context: PluginActionContext) => {
+        if (!isEnabled(key)) throw disabledError(key, 'deleting topic memory')
+        assertDestination(key, input, context, 'manage')
+        return store.deleteTopic(key, input.topic)
       }
 
       scopedAction('get',
@@ -281,27 +307,15 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
         'Write Profile or project L0 MEMORY.md or an L1 topic memory. For another project require an explicit user request and pass its verified projectId. References alone never authorize writes. Store only durable cross-session preferences, corrections, or non-derivable pitfalls (never task progress/status, workspace-documented or live-queryable facts, one-off task topics, or memory meta-rules)',
         MEMORY_SET_INPUT_SCHEMA, MEMORY_SET_OUTPUT_SCHEMA,
         async (key, input, context) => {
-          if (!isEnabled(key)) throw disabledError(key, 'writing memory')
-          if (context.turnInputs) projects.checkTurnWrite(key, context, input)
-          if (input.topic !== undefined) {
-            const saved = await store.updateTopic(key, input.topic, { text: input.text, mode: input.mode ?? 'replace', description: input.description })
-            return { ...memoryTarget(key), updated: true, length: saved.chars, topic: saved.topic, description: saved.description }
-          }
-          if (input.description !== undefined) throw new HelmxError('validation_error', 'description is only supported when writing a topic (--topic)', 400, {})
-          const written = await writeCore(key, input.text, input.mode ?? 'replace')
-          return { ...memoryTarget(key), ...written }
+          const saved = await saveMemory(key, input, context)
+          return { ...memoryTarget(key), ...saved, ...(input.topic !== undefined && { topic: input.topic }) }
         },
       )
 
       scopedAction('delete',
         'Delete an obsolete or empty L1 topic memory file (memory/<topic>.md); cannot delete core MEMORY.md',
         MEMORY_DELETE_INPUT_SCHEMA, MEMORY_DELETE_OUTPUT_SCHEMA,
-        async (key, input, context) => {
-          if (!isEnabled(key)) throw disabledError(key, 'deleting topic memory')
-          if (context.turnInputs) projects.checkTurnWrite(key, context, input)
-          const res = await store.deleteTopic(key, input.topic)
-          return { ...memoryTarget(key), deleted: res.deleted, topic: res.topic }
-        },
+        async (key, input, context) => ({ ...memoryTarget(key), ...await deleteTopic(key, input, context) }),
       )
 
       ctx.action<Infer<typeof MEMORY_SEARCH_INPUT_SCHEMA>, Infer<typeof MEMORY_SEARCH_OUTPUT_SCHEMA>>({
@@ -331,11 +345,8 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
         'Enable or disable long-term memory for a Profile or project (disabling suppresses injection/writes while keeping files on disk; optionally replaces MEMORY.md atomically)',
         MEMORY_CONFIGURE_INPUT_SCHEMA, MEMORY_CONFIGURE_OUTPUT_SCHEMA,
         async (key, input, context) => {
-          if (context.turnInputs) projects.checkTurnWrite(key, context, input)
-          if (input.text !== undefined) {
-            if (!isEnabled(key) && !input.enabled) throw disabledError(key, 'writing MEMORY.md')
-            await writeCore(key, input.text, 'replace', input.enabled ? 'enable' : 'edit')
-          }
+          if (input.text === undefined) assertDestination(key, input, context, 'manage')
+          else await saveMemory(key, { ...input, text: input.text }, context, input.enabled ? 'enable' : 'edit')
           if (input.enabled && !isInitialized(key)) {
             await store.ensureMemory(key, 'enable')
             markInitialized(key)
@@ -449,10 +460,8 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
           if (!isMemorySessionEligible(conv)) {
             throw new HelmxError('memory_session_not_eligible', `Conversation ${conv.id} is a child conversation; calling update_memory is only allowed in top-level conversations`, 403, { conversationId: conv.id, profileId: conv.profileId })
           }
-          const id = input.scope === 'profile' ? undefined : projects.resolve(conv.id)
-          const key = id !== undefined || input.scope === 'project' ? projects.require(id) : conv.profileId
-          if (!isEnabled(key)) throw disabledError(key, 'calling update_memory')
-          projects.checkTurnWrite(key, context, { scope: input.scope, topic: input.target === 'MEMORY.md' ? undefined : input.target, text: input.text, description: input.description })
+          const key = await resolveAndRequire(input, context, 'conversation')
+          const id = projectIdOf(key)
 
           const result = (target: string, fields: { updated: true; length: number; description?: string } | { deleted: boolean }) => {
             const location = { ...memoryTarget(key), target }
@@ -464,24 +473,19 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
             }
             return { output: JSON.stringify({ ...fields, ...location }), presentationMeta: { ...location, changed, summary } }
           }
-          if (input.target === undefined || input.target === 'MEMORY.md') {
-            if (input.mode === 'delete') throw new HelmxError('validation_error', 'cannot delete core MEMORY.md; pass a topic slug as target to delete a topic', 400, {})
-            if (input.description !== undefined) throw new HelmxError('validation_error', 'description is only valid when updating a topic target', 400, {})
-            if (typeof input.text !== 'string') throw new HelmxError('validation_error', 'text is required when updating MEMORY.md', 400, {})
-            return result('MEMORY.md', await writeCore(key, input.text, input.mode))
-          }
-
-          const slug = assertTopicId(input.target)
+          const topic = input.target === 'MEMORY.md' ? undefined : input.target
           if (input.mode === 'delete') {
+            if (topic === undefined) throw new HelmxError('validation_error', 'cannot delete core MEMORY.md; pass a topic slug as target to delete a topic', 400)
             if (input.text !== undefined || input.description !== undefined) {
-              throw new HelmxError('validation_error', 'text and description must be omitted when mode is delete', 400, { target: slug })
+              throw new HelmxError('validation_error', 'text and description must be omitted when mode is delete', 400, { target: topic })
             }
-            const deleted = await store.deleteTopic(key, slug)
+            const deleted = await deleteTopic(key, { scope: input.scope, topic }, context)
             return result(deleted.topic, { deleted: deleted.deleted })
           }
-          if (typeof input.text !== 'string') throw new HelmxError('validation_error', 'text is required when mode is append or replace', 400, { target: slug })
-          const saved = await store.updateTopic(key, slug, { text: input.text, mode: input.mode, description: input.description })
-          return result(saved.topic, { updated: true, description: saved.description, length: saved.chars })
+          if (typeof input.text !== 'string') throw new HelmxError('validation_error', 'text is required when updating memory', 400)
+          const { scope, text, mode, description } = input
+          const saved = await saveMemory(key, { scope, topic, text, mode, description }, context)
+          return result(topic ?? 'MEMORY.md', saved)
         },
       })
 
