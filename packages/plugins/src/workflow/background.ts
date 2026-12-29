@@ -75,10 +75,12 @@ export function createBackgroundReporter(deps: BackgroundReporterDeps): Backgrou
         return
       }
       const isSubagent = run.kind === 'subagent'
+      const hasScope = !!(run.source || run.guidance || run.workId)
       const otherRunningTasks = deps
         .listActiveRuns()
         .filter((c) => c.id !== run.id && c.conversationId === info.parentConversationId && c.status === 'running' &&
-          sameSource(c.source, run.source) && (run.source !== undefined || (c.workId === run.workId && c.revision === run.revision)))
+          hasScope && c.workId === run.workId && c.revision === run.revision && sameSource(c.source, run.source) &&
+          c.guidance?.inputId === run.guidance?.inputId && c.guidance?.revision === run.guidance?.revision)
         .map((c) => ({ runId: c.id, name: c.name, kind: c.kind ?? 'workflow' }))
       const report = compactObj({
         runId: run.id,
@@ -106,11 +108,13 @@ export function createBackgroundReporter(deps: BackgroundReporterDeps): Backgrou
         nodeCount: isSubagent ? undefined : info.nodeCount ?? run.nodes?.length,
         agentType: externalType && externalType.length <= 128 ? externalType : undefined,
       })
+      const review = run.guidance?.revision && run.guidance.revision !== run.revision
+        ? `纠偏仅用于复核，结果仍归属启动版本 ${run.revision}。` : ''
       await deps.deliverAgentReport(
         info.parentConversationId,
-        `${isSubagent ? '后台子代理任务' : '后台工作流任务'}已结算。以下为运行 ${run.id} 的结果数据（仅代表本次任务；otherRunningTasks 是投递时其余在途运行的快照）：\n${safeResultText(report)}`,
+        `${isSubagent ? '后台子代理任务' : '后台工作流任务'}已结算。${review}以下为运行 ${run.id} 的结果数据（仅代表本次任务；otherRunningTasks 是投递时同一请求的其余在途运行）：\n${safeResultText(report)}`,
         {
-          whenBusy: run.source || (parent.status === 'working' && parent.runtimeModelOverride) ? 'followUp' : 'steer',
+          whenBusy: run.source || run.guidance || (parent.status === 'working' && parent.runtimeModelOverride) ? 'followUp' : 'steer',
           requestId: `helmx:${isSubagent ? 'subagent' : 'workflow'}-report:${run.id}`,
           meta: {
             backgroundRunId: run.id,

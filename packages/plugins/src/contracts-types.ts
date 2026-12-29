@@ -157,7 +157,7 @@ export interface ExecutionSource {
 /** builtin:workflow 的 run/runs/inspect 动作与会话投影使用的运行摘要。 */
 export interface WorkflowRunSummary {
   source?: ExecutionSource
-  /** Last instruction delivered by the parent. It cannot change launch identity. */
+  /** Last parent correction placed in the child. Its proven input revision only routes review. */
   guidance?: { inputId: string; revision?: number }
   workId?: string
   revision?: number

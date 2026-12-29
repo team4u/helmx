@@ -22,7 +22,7 @@ import { isAwaitingAnswer, isStatusActiveRun, isSubmissionInFlight } from '../co
 import { getConversationOrUndefined } from '../shared-helpers.js'
 import { isConsultation } from '../projects/visibility.js'
 import { hiddenMembership, sameScope, scopeProvider } from './contracts.js'
-import { active, clearWaitAndPause, clearWake, deliveryFailure, keyOf, latestReport, parentLink, submissionKey, unfinished, type Work, type WorkLedger, type Wake } from './work-ledger.js'
+import { active, clearWaitAndPause, clearWake, deliveryFailure, keyOf, latestReport, parentLink, submissionInput, unfinished, type Work, type WorkLedger, type Wake } from './work-ledger.js'
 import { assertSameRequest, dispatchDiagnostic } from './dispatch-actions.js'
 import { recordSubmission, type createDispatchProgress } from './dispatch-progress.js'
 import { caller, memberId, topLevel } from './member.js'
@@ -150,7 +150,7 @@ export function registerWorkActions(
   }
   async function schedule(t: Work, reason: Wake['reason'], text?: string) {
     const recipient = t.targetConversationId
-    t.wake = { key: `work:${keyOf(t.workId, t.revision, reason, t.lastCommand?.key, recipient)}`, reason, recipient, ...(text && { text }) }
+    t.wake = { revision: t.revision, key: `work:${keyOf(t.workId, t.revision, reason, t.lastCommand?.key, recipient)}`, reason, recipient, ...(text && { text }) }
     await save(t)
     await flush(index.resolve(t.workId))
   }
@@ -212,14 +212,14 @@ export function registerWorkActions(
       if (prior.key === wake.key) continue
       if (isSubmissionInFlight(await host.getConversationSubmission(id, prior.key))) priorInputs.push(prior)
     }
-    const next = { ...t, priorInputs, inputKey: wake.key }
+    const next = { ...t, priorInputs, deliveredInput: { key: wake.key, revision: wake.revision } }
     recordSubmission(next, receipt)
     clearWake(next, 'delivered')
     await save(next)
     ports.onSubmission(t, receipt)
   }
   function inputsOf(t: Work) {
-    return [...(t.priorInputs ?? []), ...(t.submissionId ? [{ key: submissionKey(t), id: t.submissionId }] : [])]
+    return [...(t.priorInputs ?? []), ...(t.submissionId ? [{ ...submissionInput(t), id: t.submissionId }] : [])]
   }
   async function withdraw(t: Work, abort: boolean, actor?: number) {
     const id = t.targetConversationId
@@ -459,6 +459,7 @@ export function registerWorkActions(
     if (operation === 'amend') await ports.cancelEffect(t.workId)
     if (operation === 'amend' && context.conversationId === t.targetConversationId && context.turnInputs?.length) {
       // The executing conversation already received this change. Never echo it into a second turn.
+      t.amendedByInput = { id: context.turnInputs.at(-1)!.id, revision: t.revision }
       delete t.turnEnded
       await save(t)
     } else if ((operation === 'amend' || operation === 'resume') && !t.waiting) {

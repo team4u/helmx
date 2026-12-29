@@ -636,6 +636,8 @@ export const WORK_ID_INPUT = s.optional(s.string({
 export interface WorkBinding {
   workId: string
   revision: number
+  /** Revision evidenced by the last supplied input. Assignment alone proves no revision. */
+  inputRevision?: number
   references?: readonly ContextReference[]
 }
 
@@ -715,7 +717,11 @@ export function resolveWorkBinding(ctx: Pick<HelmxPluginContext, 'consume'>, con
       (requestedWorkId !== undefined && requestedWorkId !== binding.workId) || !Number.isSafeInteger(binding.revision) || binding.revision < 1) {
     throw new HelmxError('work_binding_invalid', `会话 #${conversationId} 的工作归属无效`, 409)
   }
-  return { workId: binding.workId, revision: binding.revision, references: binding.references }
+  const { inputRevision } = binding
+  if (inputRevision !== undefined && (!inputIds?.length || !Number.isSafeInteger(inputRevision) || inputRevision < 1 || inputRevision > binding.revision)) {
+    throw new HelmxError('work_binding_invalid', `会话 #${conversationId} 的输入版本无效`, 409)
+  }
+  return { workId: binding.workId, revision: binding.revision, references: binding.references, ...(inputRevision && { inputRevision }) }
 }
 
 export function workIdentity(binding?: { workId?: string; revision?: number }) {

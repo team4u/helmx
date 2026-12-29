@@ -10,8 +10,9 @@ import { sameScope, type ConversationReport } from './contracts.js'
 export const keyOf = (...fields: unknown[]) => createHash('sha256').update(JSON.stringify(fields)).digest('hex').slice(0, 32)
 export type WorkLedger = ReturnType<typeof createLedger>
 export const askKey = (target: ConversationSummary) => keyOf('ask', target.pendingAskSince ?? target.stateChangeSeq)
-export const submissionKey = (task: Work) => task.inputKey ?? `collaboration:dispatch:${task.workId}`
-export type Wake = { key: string; text?: string; reason: 'amend' | 'resume' | 'wait' | 'nudge'; recipient: number; queued?: true; issue?: DeliveryIssue }
+export const submissionInput = (task: Work) => task.deliveredInput ?? { key: `collaboration:dispatch:${task.workId}`, revision: 1 }
+export const submissionKey = (task: Work) => submissionInput(task).key
+export type Wake = { key: string; revision: number; text?: string; reason: 'amend' | 'resume' | 'wait' | 'nudge'; recipient: number; queued?: true; issue?: DeliveryIssue }
 export type WorkCommand = { key: string; fingerprint: string; change: WorkChange }
 
 export type Report = Omit<ReportOutput, 'next'> & ConversationReport & { executionFailed?: true; acknowledgedWake?: string; issue?: DeliveryIssue; batchKey?: string; ownerVersion?: number; askKey?: string; attemptedConversationId?: number }
@@ -20,8 +21,9 @@ export type Work = Pick<WorkDetail,
   | 'scope' | 'sourceScope' | 'targetScope' | 'independent' | 'title' | 'text' | 'createdAt' | 'updatedAt' | 'revision'
   | 'worktreeId' | 'submissionId' | 'turnEnded' | 'decision' | 'error' | 'stoppedWaiting'> & {
   parentSources?: number[]
-  inputKey?: string
-  priorInputs?: { key: string; id:number }[]
+  deliveredInput?: { key: string; revision: number }
+  priorInputs?: { key: string; id: number; revision: number }[]
+  amendedByInput?: { id: string; revision: number }
   lastCommand?: WorkCommand
   inputIds?: string[]
   userRequested?: true
