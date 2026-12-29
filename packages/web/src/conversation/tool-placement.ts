@@ -24,10 +24,12 @@ function outcome(tool: ToolTrace) {
 export function toolLineFields(tool: ToolTrace) {
   const spec = tool.toolView?.spec
   const input = actionToolInput(tool)
+  let title: LocalizedText | undefined
   let summary: LocalizedText | undefined
   let badge: { model: string; thinkingLevel?: ModelThinkingLevel } | undefined
   for (const row of spec?.line ?? []) {
     const source = row.source === 'meta' ? tool.presentationMeta : input
+    title ??= row.titleBy?.find(rule => own(source, rule.field) === rule.equals)?.title
     if (!summary && row.summary) {
       const value = own(source, row.summary)
       summary = typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? `#${value}` : parseNonEmptyLocalizedText(value)
@@ -40,7 +42,7 @@ export function toolLineFields(tool: ToolTrace) {
       badge = { model: value.trim().slice(0, 512), thinkingLevel: MODEL_THINKING_LEVELS.find(item => item === level) }
     }
   }
-  return { summary, badge, outcome: outcome(tool) }
+  return { summary, badge, title: outcome(tool) ?? title ?? spec?.title }
 }
 
 export const isToolFailed = (tool: ToolTrace): boolean => tool.isError || tool.status === 'error'

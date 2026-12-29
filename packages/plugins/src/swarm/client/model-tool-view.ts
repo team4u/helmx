@@ -81,7 +81,8 @@ export function resolveSwarmToolClickTarget(facts: SwarmToolFacts, options: { me
 
 export function resolveSwarmToolNavigation(
   facts: SwarmToolFacts,
-  ctx: Pick<ReturnType<typeof usePluginContext>, 'openConversationInSplit' | 'openWorkbench'>,
+  ctx: Pick<ReturnType<typeof usePluginContext>, 'openWorkbench'>,
+  preview: (conversationId: number) => void,
   index: SwarmIndexDoc | undefined,
 ): { kind: SwarmToolClickTarget['kind']; open: () => void } | undefined {
   const { groupId } = facts
@@ -90,7 +91,7 @@ export function resolveSwarmToolNavigation(
     ? (name: string) => workers.find((worker) => worker?.groupId === groupId && worker.name === name && isPosInt(worker.conversationId))?.conversationId
     : undefined
   const target = resolveSwarmToolClickTarget(facts, memberLookup ? { memberLookup } : undefined)
-  if (target?.kind === 'member') return { kind: 'member', open: () => ctx.openConversationInSplit(target.conversationId) }
+  if (target?.kind === 'member') return { kind: 'member', open: () => preview(target.conversationId) }
   if (target?.kind !== 'group' || groupId === undefined) return undefined
   return boardNavigation(ctx, groupId, facts.seq)
 }

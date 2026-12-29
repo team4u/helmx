@@ -47,9 +47,9 @@ test('子代理详情保留完整指令，并实时区分派工与实际运行',
     })
     h.setRuns(1, [{ ...run, status: 'failed', nodes: [{ ...node, status: 'failed', durationMs: 3810 }] }])
     assert.deepEqual([detailValues(container)['Dispatch status'], detailValues(container)['Execution status'], detailValues(container)['Execution duration']], ['Dispatched', 'Failed', '3.8s'])
-    await actClick(buttonByText(container, 'Open subagent conversation #11'))
+    await actClick(buttonByText(container, 'Preview subagent conversation #11'))
     await actClick(buttonByText(container, 'Open run record'))
-    assert.deepEqual([closed, h.log.drawers, h.log.workbenchParams], [2, [11], [{ runId: run.id }]])
+    assert.deepEqual([closed, h.log.previews, h.log.drawers, h.log.workbenchParams], [2, [11], [], [{ runId: run.id }]])
   })
 })
 
@@ -91,8 +91,8 @@ test('同步子代理缺少开始时间时仍可从详情进入待审批会话',
   await h.withMounted(e(SubagentToolDetail, subProps('sync-ask', '部署', { onClose() {} })), async ({ container }) => {
     const values = detailValues(container)
     assert.deepEqual([values['Tool call'], values['Execution status'], values['Execution duration']], ['Running', 'Awaiting approval', 'No record available'])
-    await actClick(buttonByText(container, 'Open subagent conversation #11'))
-    assert.deepEqual(h.log.drawers, [11])
+    await actClick(buttonByText(container, 'Preview subagent conversation #11'))
+    assert.deepEqual([h.log.previews, h.log.drawers], [[11], []])
   })
 })
 
@@ -158,14 +158,14 @@ test('切换模型详情使用返回的有效模型和生效方式，缺少回�
         'Tool call': 'Completed', Model: 'gpt-5', 'How it takes effect': label,
         ...(appliedMode === 'restarted' ? { Attempt: '2' } : {}), 'Target conversation': '#11', 'Target node': 'agent-0', 'Run ID': 'wf_target',
       })
-      if (appliedMode === 'restarted') await actClick(buttonByText(container, 'Open subagent conversation #11'))
+      if (appliedMode === 'restarted') await actClick(buttonByText(container, 'Preview subagent conversation #11'))
     })
   }
   await h.withMounted(e(WorkflowSwitchModelToolDetail, { ...props, status: 'error', result: '{"appliedMode":"restarted","conversationId":99}' }), ({ container }) => {
     const values = detailValues(container)
     assert.deepEqual([values['Tool call'], values['How it takes effect'], values['Target conversation']], ['Failed', 'No record available', undefined])
     assert.match(values['Requested model'] ?? '', /senior.*high/)
-    assert.deepEqual([closed, h.log.drawers], [1, [11]])
+    assert.deepEqual([closed, h.log.previews, h.log.drawers], [1, [11], []])
   })
 })
 
@@ -183,7 +183,7 @@ test('外部派工详情提供执行入口与工作台导航', async () => {
     status: 'done', onClose: () => events.push('close'),
   })), async ({ container }) => {
     assert.match(container.textContent ?? '', /pane-42/)
-    assert.doesNotMatch(container.textContent ?? '', /Open subagent conversation/)
+    assert.doesNotMatch(container.textContent ?? '', /Preview subagent conversation/)
     await actClick(buttonByText(container, 'Inspect execution'))
     assert.deepEqual(events, ['close', 'acp:runner/remote/pane-42/working'])
     await actClick(buttonByText(container, 'Open run record'))

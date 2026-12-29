@@ -27,7 +27,7 @@ export const BTW_COPY = {
   joinCardKvFrom: { en: 'From profile', 'zh-CN': '来源角色' },
   joinCardKvSource: { en: 'Side thread', 'zh-CN': '来源临时问' },
   joinCardNoteLabel: { en: 'Note', 'zh-CN': '附注' },
-  joinCardOpenSource: { en: 'Open side thread', 'zh-CN': '打开临时问会话' },
+  joinCardOpenSource: { en: 'Preview side thread', 'zh-CN': '预览临时问会话' },
   stopLabel: { en: 'Stop side thread', 'zh-CN': '停止临时问' },
   dismissLabel: { en: 'Discard side thread', 'zh-CN': '销毁临时问' },
   readyHint: { en: 'Ready · click to view', 'zh-CN': '已就绪 · 点击查看' },

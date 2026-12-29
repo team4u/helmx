@@ -8,6 +8,7 @@ import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import { deferred } from '@helmx/test-kit'
+import { ConversationPreviewContext } from '@helmx/plugin-client'
 import type { TriggersManagerModel, TriggersManagerScreenProps } from '../../plugins/src/triggers/client/useTriggersManagerModel.ts'
 import type { TriggerDetailSelection } from '../../plugins/src/triggers/client/models.ts'
 import {
@@ -200,17 +201,19 @@ describe('triggers-manager-model', () => {
 
     const [requests, dTriggers]: [TriggerDetailSelection[], string[]] = [[], []]
     let closes = 0
-    await withElement(sample, ctx, e(loaded.TriggerDetailDialog, {
+    const previews: number[] = []
+    const dialog = e(loaded.TriggerDetailDialog, {
       cronJob: jobs[0]!, inline: true, busy: false, pendingKey: undefined, error: 'cron_trigger failed: hub unreachable',
       onTrigger: (id: string) => dTriggers.push(id), onClose: () => { closes += 1 }, onRequestDelete: (t: TriggerDetailSelection) => requests.push(t),
-    }), async (host) => {
+    })
+    await withElement(sample, ctx, <ConversationPreviewContext.Provider value={{ open: id => previews.push(id) }}>{dialog}</ConversationPreviewContext.Provider>, async (host) => {
       const drawer = mustQuery(host, '[role="dialog"]')
       assert.ok(drawer.querySelector('.helmx-modal-title')?.textContent === 'daily-report' && drawer.querySelector('pre')?.textContent === '生成日报')
       for (const re of [/Enabled/, /0 9 \* \* \*/, /cron_trigger failed: hub unreachable/, /Recent runs/, /upstream 502/]) assert.match(drawer.textContent ?? '', re)
       await click(drawer.querySelector('.tg-run-open-btn'))
       assert.deepEqual(ctx.openScreenCalls.map((c) => c.target), ['conversation:901'])
       await click(mustQuery(drawer, '[data-run-id="901"] .helmx-list-row-trigger'))
-      assert.deepEqual(ctx.openConversationInSplitCalls, [901])
+      assert.deepEqual([previews, ctx.openConversationInSplitCalls], [[901], []])
       await click(buttonByText(drawer, /^Trigger now$/))
       await click(buttonByText(drawer, /^Delete$/))
       await click(drawer.querySelector('button[aria-label="Close"]'))
@@ -250,7 +253,8 @@ describe('triggers-manager-model', () => {
         assert.match(row.textContent ?? '', /Delivery target outside the live catalog/)
         assert.equal(mustQuery(row, '.helmx-status-light').getAttribute('data-tone'), 'working')
         await click(mustQuery(row, '.helmx-list-row-trigger'))
-        assert.deepEqual(h.logs.splitScreens, ['conversation:903'])
+        assert.deepEqual(h.logs.previews, [[903]])
+        assert.deepEqual(h.logs.splitScreens, [])
         assert.deepEqual(h.logs.screens, ['conversation:903'])
         assert.deepEqual(h.store.getConversationWorkingSet().map(c => c.id), [901])
       })

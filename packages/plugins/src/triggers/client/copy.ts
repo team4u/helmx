@@ -98,7 +98,7 @@ export const TRIGGERS_COPY = {
   runsSection: { en: 'Recent runs', 'zh-CN': '最近运行' },
   runsEmpty: { en: 'No runs recorded yet', 'zh-CN': '暂无运行记录' },
   openConversation: { en: 'Open conversation', 'zh-CN': '主屏打开' },
-  peekConversation: { en: 'Peek in drawer', 'zh-CN': '抽屉速览' },
+  peekConversation: { en: 'Preview conversation', 'zh-CN': '预览会话' },
   targetConversationSection: { en: 'Target conversation', 'zh-CN': '目标会话' },
 
   statusWorking: { en: 'Running', 'zh-CN': '运行中' },

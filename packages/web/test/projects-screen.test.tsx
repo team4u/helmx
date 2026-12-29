@@ -442,7 +442,9 @@ test('project conversation details open execution and source links', async () =>
   await click('Build details', dialog())
   await setParams({ ...detail, dialog: 'conversation-2' })
   await click('View source', dialog())
-  assert.deepEqual(h.logs.screens, ['screen:builtin:workflow/library?run=job', 'conversation:2?entry=25'])
+  assert.deepEqual(h.logs.screens, ['screen:builtin:workflow/library?run=job'])
+  assert.deepEqual(h.logs.previews, [[2, 25]])
+  assert.deepEqual(h.logs.splitScreens, [])
 })
 
 test('link picker excludes members and requires explicit confirmation before moving from another project', async () => {

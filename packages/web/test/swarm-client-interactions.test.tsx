@@ -56,10 +56,10 @@ describe('swarm-client-interactions', () => {
     const args = { name: 'author', prompt: 'Implement token refresh', model: 'zhipu/glm-5.1', effort: 'high' }
     const props = { ...toolDetailProps({ toolName: 'swarm_dispatch_worker', input: args }), onClose: () => { closes++ } }
     const presentationMeta = { workerConversationId: 51, groupId: 'grp-live', memberName: 'author', seq: 1, wake: false }
-    await h.withMount(e(SwarmToolDetail, { ...props, presentationMeta }), async ({ host }) => {
+    await h.withMount(e(SwarmToolDetail, { ...props, presentationMeta }), async ({ host, previews }) => {
       expectMatches(host.textContent ?? '', [/@author/, /#51/, /#1/, /Implement token refresh/, /glm-5.1/, /high/, /Standby/])
-      await actClick([...host.querySelectorAll('button')].find(btn => btn.textContent === 'Open member conversation')!)
-      assert.deepEqual(spy.openConversationInSplitCalls, [51])
+      await actClick([...host.querySelectorAll('button')].find(btn => btn.textContent === 'Preview member conversation')!)
+      assert.deepEqual([previews, spy.openConversationInSplitCalls], [[[51]], []])
     }, { spy })
     await h.withMount(e(SwarmToolDetail, { ...props, toolName: 'run_action', input: { actionId: 'builtin:swarm.dispatch_worker', input: args }, presentationMeta }), async ({ host }) => {
       await clickSel(host, 'button[aria-label="Open message #1 on the board"]')
@@ -68,7 +68,7 @@ describe('swarm-client-interactions', () => {
     }, { spy })
     await h.withMount(e(SwarmToolDetail, { ...props, result: JSON.stringify({ workerConversationId: 99, postSeq: 8 }) }), ({ host }) => {
       assert.doesNotMatch(host.textContent ?? '', /#8|#99/)
-      assert.doesNotMatch(host.textContent ?? '', /Open member conversation|Open board/)
+      assert.doesNotMatch(host.textContent ?? '', /Preview member conversation|Open board/)
     }, { spy })
     assert.deepEqual(spy.actionCalls, [])
   })
@@ -106,9 +106,9 @@ describe('swarm-client-interactions', () => {
       { toolName: 'swarm_inspect_worker', input: { groupId: 'grp-live', name: 'author' }, result: 'Member @author (#51)', presentationMeta: { groupId: 'grp-live', workerConversationId: 51, memberName: 'author' } },
       { toolName: 'swarm_inspect_worker', input: { groupId: 'grp-live', name: 'author' }, status: 'running' as const, presentationMeta: { groupId: 'grp-live', memberName: 'author' } },
     ]) {
-      await h.withMount(e(h.components.SwarmToolDetail, toolDetailProps(props)), async ({ host, spy }) => {
-        await actClick([...host.querySelectorAll('button')].find(btn => btn.textContent === 'Open member conversation')!)
-        assert.deepEqual(spy.openConversationInSplitCalls, [51])
+      await h.withMount(e(h.components.SwarmToolDetail, toolDetailProps(props)), async ({ host, spy, previews }) => {
+        await actClick([...host.querySelectorAll('button')].find(btn => btn.textContent === 'Preview member conversation')!)
+        assert.deepEqual([previews, spy.openConversationInSplitCalls], [[[51]], []])
       })
     }
 

@@ -295,7 +295,7 @@ test('swarm-single-track: UI models and rendered SwarmWorkbenchPanel / SwarmActi
   await clickBtn('[data-testid="tool-detail-wrap"] .helmx-tool-detail-section-actions button')
   await clickBtn('.sw-tray-bar button[aria-expanded]')
   await clickBtn('.sw-tray-row button[aria-label*="Preview @coder"], button.sw-tray-row[aria-label*="Preview @coder"]')
-  assert.deepEqual([previews, splits, openedWorkbenches.length], [[42, 42], [42], 0])
+  assert.deepEqual([previews, splits, openedWorkbenches.length], [[42, 42, 42], [], 0])
   await React.act(async () => { root.unmount() })
 })
 
@@ -307,7 +307,7 @@ test('Swarm tool details replay business facts and close before navigating to re
   const { SwarmToolDetail } = modules['conversation.tsx'] as { SwarmToolDetail: React.ComponentType<ToolDetailProps> }
   const navigation: unknown[] = []
   const clientCtx = makeSwarmClientCtx({
-    openConversationInSplit: (id) => { navigation.push(id) },
+    openConversationInSplit: () => assert.fail('member details should preview the conversation'),
     openWorkbench: (id, params) => { navigation.push([id, params]) },
     callAction: async () => { assert.fail('historical details must not fetch the current board') },
   })
@@ -325,10 +325,11 @@ test('Swarm tool details replay business facts and close before navigating to re
   const render = async (toolName: string, input: unknown, presentationMeta?: Record<string, unknown>, status: ToolDetailProps['status'] = 'done') => {
     await React.act(async () => root.render(React.createElement(HelmxPluginClient.PluginClientHostContext.Provider, { value: hostPort },
       React.createElement(HelmxPluginClient.PluginClientContext.Provider, { value: clientCtx },
-        React.createElement(SwarmToolDetail, {
-          callId: 'call-detail', toolName, input, presentationMeta, conversationId: 10, status,
-          result: '{"groupId":"foreign","workerConversationId":99,"body":"raw-only"}', onClose: () => { navigation.push('close') },
-        })),
+        React.createElement(HelmxPluginClient.ConversationPreviewContext.Provider, { value: { open: id => { navigation.push(id) } } },
+          React.createElement(SwarmToolDetail, {
+            callId: 'call-detail', toolName, input, presentationMeta, conversationId: 10, status,
+            result: '{"groupId":"foreign","workerConversationId":99,"body":"raw-only"}', onClose: () => { navigation.push('close') },
+          }))),
     )))
     assert.ok(!host.textContent?.includes('raw-only'))
     return host.textContent ?? ''
@@ -374,7 +375,7 @@ test('Swarm tool details replay business facts and close before navigating to re
   const fragment = await render('swarm_board_read', {}, { groupId: 'grp_old', chunkSeq: 4, postCount: 0, nextOffset: 32768 })
   assert.ok(fragment.includes('32768') && !fragment.includes('No messages returned'))
   await render('swarm_dispatch_worker', { name: 'coder', prompt: brief })
-  assert.ok(!host.textContent?.includes('Open member conversation'), 'old records without a member ID must not link to the current member')
+  assert.ok(!host.textContent?.includes('Preview member conversation'), 'old records without a member ID must not link to the current member')
   const error = await render('swarm_board_read', {}, { groupId: 'grp_old', boardPosts: [] }, 'error')
   assert.equal(error, '')
   await React.act(async () => root.unmount())

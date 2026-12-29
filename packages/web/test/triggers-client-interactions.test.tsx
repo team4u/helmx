@@ -8,6 +8,7 @@ import * as React from 'react'
 import { act } from 'react'
 import type { ConversationListPage, ConversationListQuery, PluginClientContext as PluginClientContextType, ProfileDetailSlotProps, ScreenProps } from '@helmx/protocol'
 import type { HelmxLocale } from '@helmx/ui'
+import { ConversationPreviewContext } from '@helmx/plugin-client'
 import { applyEventFrame } from '../src/lib/live-state.js'
 import { useHelmxExternalStore } from '../src/lib/store-context.js'
 import { loadBuiltinExports, withBuiltinContext as withCtx, withBuiltinScreen } from './helpers/builtin-clients.js'
@@ -132,7 +133,10 @@ describe('triggers-client-interactions', () => {
     })
 
     const drawerSpy = makeSpyCtx()
-    await withBuiltinScreen(sample, drawerSpy, (scope) => managerEl({ ...scope, inlineDialog: true }), async (handle) => {
+    const previews: number[] = []
+    await withBuiltinScreen(sample, drawerSpy, scope => <ConversationPreviewContext.Provider value={{ open: id => previews.push(id) }}>
+      {managerEl({ ...scope, inlineDialog: true })}
+    </ConversationPreviewContext.Provider>, async (handle) => {
       const { host, patches: paramCalls } = handle
       assert.ok(host.querySelector('.screen-header .screen-heading'))
       await actClick(host.querySelector('[data-trigger-id="broken"] .helmx-list-row-trigger'))
@@ -155,7 +159,7 @@ describe('triggers-client-interactions', () => {
       assert.equal(runDialog.querySelector('.callout [role="status"]')?.textContent, 'Trigger submitted for cron job "daily-report".')
       assert.deepEqual(drawerSpy.notifyCalls, [])
       await actClick(runDialog.querySelector('[data-run-id="901"] .helmx-list-row-trigger'))
-      assert.deepEqual(drawerSpy.openConversationInSplitCalls, [901])
+      assert.deepEqual([previews, drawerSpy.openConversationInSplitCalls], [[901], []])
       await actClick(runDialog.querySelector('.tg-run-open-btn'))
       assert.deepEqual(drawerSpy.openScreenCalls.map((c) => c.target), ['conversation:901'])
       await actClick(runDialog.querySelector('button[aria-label="Close"]'))

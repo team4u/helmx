@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import type { ToolDetailProps } from '@helmx/protocol/browser'
 import { Button, CopyButton, EmptyState, KvGrid, Stack, ToolDetailSection, ToolDetailText, resolveLocalizedText, useModelDisplay } from '@helmx/ui'
-import { WorktreeAction, readEnumValue, usePluginContext, usePluginDoc, usePluginLocale } from '@helmx/plugin-client'
+import { WorktreeAction, readEnumValue, useConversationPreview, usePluginContext, usePluginDoc, usePluginLocale } from '@helmx/plugin-client'
 import { MEMBER_LIVE_STATES } from '../contracts-types.js'
 import { isNonNegInt, isPlainObject, isPosInt, resolveConversationBoardLink } from './board-model.ts'
 import type { SwarmIndexDoc } from './models.ts'
@@ -113,7 +113,8 @@ export function SwarmToolDetail(props: ToolDetailProps): ReactNode {
     const worker = facts.memberConversationId && Array.isArray(index?.workers) ? index.workers.find(w => w.conversationId === facts.memberConversationId) : undefined
     facts.groupId = worker?.groupId ?? (props.status === 'running' ? resolveConversationBoardLink(props.conversationId ?? ctx.conversationId, index)?.groupId : undefined)
   }
-  const navigation = resolveSwarmToolNavigation(facts, ctx, index)
+  const preview = useConversationPreview()
+  const navigation = resolveSwarmToolNavigation(facts, ctx, preview, index)
   const jump = (seq: number) => {
     const target = facts.groupId && boardNavigation(ctx, facts.groupId, seq)
     return target && <Button size="xs" variant="inline" aria-label={t(`Open message #${seq} on the board`, `在黑板打开消息 #${seq}`)} onClick={() => { props.onClose(); target.open() }}>
@@ -121,7 +122,7 @@ export function SwarmToolDetail(props: ToolDetailProps): ReactNode {
     </Button>
   }
   const actions = navigation && <Button size="xs" variant="inline" onClick={() => { props.onClose(); navigation.open() }}>
-    {navigation.kind === 'member' ? t('Open member conversation', '打开成员会话') : resolveLocalizedText(C.SW_OPEN_BOARD, locale)}
+    {navigation.kind === 'member' ? t('Preview member conversation', '预览成员会话') : resolveLocalizedText(C.SW_OPEN_BOARD, locale)}
   </Button>
   const member = [facts.memberName ? role(facts.memberName) : undefined, ref(facts.memberConversationId)].filter(Boolean).join(' ')
   const identity: Field[] = [
