@@ -1,4 +1,4 @@
-import { projectResourcesTarget } from './navigation.js'
+import { projectSettingsTarget } from './navigation.js'
 import {
   COMPOSER_COMPLETION_ITEM_SCHEMA, HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, HelmxError, checkSchema,
   escapeXml, matchesConversationScope, matchesSearchQuery, s,
@@ -92,7 +92,7 @@ export function registerProjectReferences(ctx: HelmxPluginContext, store: Direct
         const { projectId: id, name: label, description } = summary(ctx, project)
         const hint = [description, capabilities].filter(Boolean).join(' · ')
         const item = { id, label, hint, icon: 'folder' }
-        const target = projectResourcesTarget(id)
+        const target = projectSettingsTarget(id)
         return { ...item, insertText: '', reference: { provider: PROJECTS_PLUGIN_ID, id, label, icon: item.icon, target } }
       })
       return { items }

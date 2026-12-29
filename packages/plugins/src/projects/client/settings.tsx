@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { type UseScreenDialogResult, PluginQueryState, usePluginQuery, WorkspaceSelect, buildProfileSelectOptions, resolveSchemaFieldCopy, useHostProfiles, usePluginAction, usePluginLocale } from '@helmx/plugin-client'
 import { Button, ConfirmDialog, Field, HelperText, Input, ModalDialog, MonoId, ScreenSection, Select, Stack, Textarea } from '@helmx/ui'
 import type { ProjectListResult } from '../actions.js'
@@ -46,10 +46,10 @@ export function ProjectSettings({ project, form, dialog }: {
         <Select value={profile} searchable disabled={disabled || !profiles} onChange={e => change({ profile: e.target.value })}
           options={buildProfileSelectOptions(profiles ?? [], profile, resolveSchemaFieldCopy(locale), { unsetLabel: t('Use app default', '使用系统默认角色') })} />
       </Field>
-      <Field label={t('Default working directory', '默认工作目录')}>
+      {workspaces.length > 0 && <Field label={t('Default working directory', '默认工作目录')}>
         <WorkspaceSelect value={workspace} workspaces={workspaces} disabled={disabled} onChange={selectWorkspace}
           unsetLabel={t('Use system default', '使用系统默认环境')} />
-      </Field>
+      </Field>}
       <ProjectDirectories project={{ ...project, defaultWorkspaceId: workspace }} dialog={dialog} disabled={disabled}
         setDefault={project.archivedAt === undefined ? selectWorkspace : undefined} />
     </ScreenSection>
@@ -72,13 +72,15 @@ export function ProjectManagement({ project, directory, dirty, disabled, action,
   const reviewReady = count !== undefined && !!destination
   const remove = t('Delete project', '删除项目')
   const archive = t('Archive project', '归档项目')
-  const locked = dirty || disabled
+  const [removed, setRemoved] = useState(false)
+  useEffect(() => { if (removed) deleted() }, [removed, deleted])
+  const locked = dirty || disabled || removed
   const run = (operation: 'archive' | 'delete') => {
     if (locked) return
     setConfirm(undefined)
     const input = { projectId: project.id }
-    if (operation === 'delete') void action.run<{ deleted: true }>('delete', input, { onSuccess: deleted })
-    else void action.run(operation, input, { onSuccess: accept })
+    if (operation === 'delete') void action.run<{ deleted: true }>('delete', input).then(result => { if (result) setRemoved(true) })
+    else void action.run(operation, input).then(result => { if (result) accept(result) })
   }
   return <ScreenSection title={t('Project management', '项目管理')} rule>
     {dirty && <HelperText>{t('Save or discard changes before managing this project.', '请先保存或放弃修改，再管理项目。')}</HelperText>}

@@ -11,7 +11,7 @@ import type { CurrentProject } from '../actions.js'
 import type { Project, ProjectDirectory, ProjectMembership } from '../contracts.ts'
 import { ProjectHistory, ProjectProgress } from './activity.tsx'
 import { ProjectDetailState } from './detail-state.tsx'
-import { projectResourcesTarget, projectNavigation, useProjectStandby, useText } from './project-model.ts'
+import { projectSettingsTarget, projectNavigation, useProjectStandby, useText } from './project-model.ts'
 import { ProjectQuickResources } from './resources.tsx'
 
 type OverviewProps = { conversation: ConversationSummary; openProject?: (target: string) => void; onNavigate?: () => void }
@@ -47,7 +47,7 @@ function OverviewBody({ conversation, project, revision, open, openProject = ope
         {archived ? <Badge>{t('Archived', '已归档')}</Badge> : <IconButton size="sm" icon="plus" label={t('New topic', '新话题')}
           disabled={!!standby.issue} onClick={() => { if (standby.open()) onNavigate?.() }} />}
         <IconButton size="sm" icon={details.icon} label={details.label} onClick={details.onSelect} />
-        <IconButton size="sm" icon="settings" label={t('Project settings', '项目设置')} onClick={() => openProject(projectResourcesTarget(project.id))} />
+        <IconButton size="sm" icon="settings" label={t('Project settings', '项目设置')} onClick={() => openProject(projectSettingsTarget(project.id))} />
       </>} />
     {!archived && standby.issue && <Callout tone="warn">{standby.issue}</Callout>}
     {searching && <SearchBox size="sm" inputRef={focusSearch} ariaLabel={search} placeholder={search}

@@ -5,7 +5,7 @@ import type { ProjectDirectory } from '../contracts.ts'
 import { ProjectReferenceActivity } from './activity.tsx'
 import { ProjectDetailState, ProjectReadError } from './detail-state.tsx'
 import {
-  defaultProjectWorkspace, projectConversationsTarget, projectResourcesTarget, projectsTarget,
+  defaultProjectWorkspace, projectConversationsTarget, projectSettingsTarget, projectsTarget,
   useProjectDetails, useProjectLink, useText,
 } from './project-model.ts'
 
@@ -53,7 +53,7 @@ export function ProjectReferencePreview({ reference, onClose, onOpenInWorkbench 
     <ProjectReferenceActivity key={project.id} project={project} revision={`${revision}`}
       navigation={{ open, jump }} />
     <Stack direction="horizontal">
-      <Button size="sm" icon="settings" onClick={() => open(projectResourcesTarget(project.id))}>{t('Project settings', '项目设置')}</Button>
+      <Button size="sm" icon="settings" onClick={() => open(projectSettingsTarget(project.id))}>{t('Project settings', '项目设置')}</Button>
     </Stack>
   </Stack>
 }

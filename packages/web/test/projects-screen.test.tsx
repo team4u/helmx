@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { act, type ComponentType } from 'react'
 import { afterAll, beforeAll, beforeEach, onTestFinished, test } from 'vitest'
 import { PluginClientContext, ScreenParamsContext, useScreenParams } from '@helmx/plugin-client'
-import { ScreenHostContext, type ScreenBeforeTabCloseHandler } from '@helmx/ui'
+import { KeepAliveBoundary, ScreenHostContext, type ScreenBeforeTabCloseHandler } from '@helmx/ui'
 import type { ContextReference, ConversationHeaderSlotProps, ProfileResource, HostNodesSlice, HostProfilesSlice, ScreenProps, WorkbenchPanelProps } from '@helmx/protocol/browser'
 import type { ProjectMoveCandidates, ProjectSummary } from '../../plugins/src/projects/conversation-catalog.js'
 import type { Project, ProjectActivityItem, ProjectDirectory } from '../../plugins/src/projects/contracts.js'
@@ -455,11 +455,29 @@ test('project settings open directly and guard fields, resource drafts and destr
   assert.equal(h.logs.paramUpdates.at(-1)?.patch.projectId, undefined)
 })
 
+test('route changes and external archive keep resource edits until the user discards them', async () => {
+  const h = await mountPage(detail)
+  await actClick(labeled('Edit Documents'))
+  await actType(mustQuery<HTMLInputElement>(dialog(), 'input'), '/draft')
+  await h.setParams(detail)
+  await click('Cancel', confirm())
+  assert.equal(mustQuery<HTMLInputElement>(dialog(), 'input').value, '/draft')
+  h.state.project = { ...project, archivedAt: 14, updatedAt: 14 }
+  await h.revise()
+  assert.ok(buttonByText(dialog(), 'Save').disabled)
+  assert.equal(mustQuery<HTMLInputElement>(dialog(), 'input').value, '/draft')
+  await h.setParams(detail)
+  await click('Discard', confirm())
+  assert.ok(!document.querySelector('[role="dialog"]'))
+  assert.ok(!h.last('update'))
+})
+
 test('a delayed directory removal blocks closing and settings saves until its version arrives', async () => {
   let guard: ScreenBeforeTabCloseHandler | null = null
   const h = setup()
   const host = <ScreenHostContext.Provider value={{ hosted: true, setBeforeTabClose: handler => { guard = handler } }}><Page /></ScreenHostContext.Provider>
-  const { container } = await mountPage(detail, h, host)
+  const page = (active: boolean) => <KeepAliveBoundary active={active}>{host}</KeepAliveBoundary>
+  const { container, rerender } = await mountPage(detail, h, page(true))
   const gate = deferred<void>()
   const invoke = h.port.invokePluginAction
   h.port.invokePluginAction = async (...args) => {
@@ -473,9 +491,12 @@ test('a delayed directory removal blocks closing and settings saves until its ve
   await click('Remove', confirm())
   await h.revise()
   assert.ok(labeled('Save settings').disabled && labeled('All projects').disabled)
+  assert.ok(mustQuery(dialog(), 'input').closest('[inert]'))
   await act(async () => { assert.equal(guard?.(), false) })
   assert.ok(!document.querySelector('[role="alertdialog"]'))
+  await rerender(page(false))
   await act(async () => gate.resolve())
+  await rerender(page(true))
   assert.ok(!document.querySelector('[role="dialog"]'))
   await actClick(labeled('Save settings'))
   assert.equal(h.last('update')?.expectedUpdatedAt, 13)

@@ -59,6 +59,11 @@ function ProjectSettingsPage({ scope, projectId, directory, dialog }: PageProps 
   }, [active])
   const back = (push: boolean) => setParams({ projectId: undefined, dialog: undefined, q: undefined, section: undefined }, { push })
   const leave = () => dirty ? setDiscard('back') : back(true)
+  const exit = (push: boolean) => {
+    back(push)
+    // The directory has its own tab key. Navigating there can leave a pinned editor alive.
+    closeTab?.({ force: true })
+  }
   const selectedId = dialog.itemId?.startsWith('conversation-') ? Number(dialog.itemId.slice('conversation-'.length)) : undefined
   const closeDialog = () => dialog.close()
   const saved = () => { closeDialog(); query.retry() }
@@ -95,16 +100,16 @@ function ProjectSettingsPage({ scope, projectId, directory, dialog }: PageProps 
       </Stack>}
       {project && term && <ProjectHistory key={term} projectId={projectId} q={term} revision={revision} />}
       {project && form && <ProjectSettings project={project} form={form} dialog={dialog} />}
-      {project && <PluginSlot name="memory" slotProps={{ projectId, disabled: archived, onDirtyChange: setMemoryDirty }} />}
+      {project && <PluginSlot name="memory" slotProps={{ projectId, disabled: archived || action.pendingKey === 'delete' || action.pendingKey === 'archive', onDirtyChange: setMemoryDirty }} />}
       {project && <ProjectReferences project={project} directory={directory} dialog={dialog} disabled={form?.disabled} />}
       {project && directory?.defaultGroupId && project.id !== directory.defaultGroupId && <ProjectManagement project={project}
-        directory={directory} dirty={dirty} disabled={!query.ready || pending} action={action} accept={settings.accept} deleted={() => back(false)} />}
+        directory={directory} dirty={dirty} disabled={!query.ready || pending} action={action} accept={settings.accept} deleted={() => exit(false)} />}
     </Stack>
     {project && <ProjectResourceDialogs project={project} directory={directory} dialog={dialog}
       resourceAction={settings.resourceAction} resourcesSaved={settings.resourcesSaved} onDirtyChange={setResourceDirty} />}
-    {project && selectedId !== undefined && <ProjectConversationDetails key={selectedId}
+    {project && !resourceDirty && selectedId !== undefined && <ProjectConversationDetails key={selectedId}
       project={project} revision={revision} selectedId={selectedId} close={closeDialog} saved={saved} />}
-    {project && !archived && dialog.itemId === 'move' && <MoveConversation project={project} close={closeDialog} saved={() => { setMoves(n => n + 1); saved() }} />}
+    {project && !resourceDirty && !archived && dialog.itemId === 'move' && <MoveConversation project={project} close={closeDialog} saved={() => { setMoves(n => n + 1); saved() }} />}
     <ConfirmDialog open={!!discard} danger onOpenChange={open => { if (!open) setDiscard(undefined) }}
       title={t('Discard changes?', '放弃修改？')} confirmText={t('Discard', '放弃修改')} cancelText={t('Cancel', '取消')}
       description={discard === 'settings' ? t('Reload saved settings and discard your changes to these fields?', '重新加载已保存的项目设置并放弃字段修改？')
@@ -113,7 +118,7 @@ function ProjectSettingsPage({ scope, projectId, directory, dialog }: PageProps 
         setDiscard(undefined)
         if (discard === 'settings') settings.reset()
         else if (discard === 'close') closeTab?.({ force: true })
-        else back(true)
+        else exit(true)
       }} />
   </Screen>
 }

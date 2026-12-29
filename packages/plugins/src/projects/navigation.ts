@@ -6,7 +6,7 @@ export const PROJECT_QUERY_REVISION_DOC = 'query-revision' as const
 
 export const projectsTarget = `screen:${PROJECTS_PLUGIN_ID}/${PROJECTS_SCREEN_ID}`
 
-export const projectResourcesTarget = (id: string, dialog?: string) =>
+export const projectSettingsTarget = (id: string, dialog?: string) =>
   `${projectsTarget}?projectId=${encodeURIComponent(id)}${dialog ? `&dialog=${encodeURIComponent(dialog)}` : ''}`
 
 export const projectConversationsTarget = (id: string, bucket?: 'needs_attention' | 'running') =>

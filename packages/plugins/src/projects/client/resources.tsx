@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
   PluginQueryState, ResourceListRow, ResourceEditorDialog, type ResourceEditorDialogProps, isConversationArchived, nodeIssue, usePluginQuery,
@@ -6,7 +6,7 @@ import {
   useConversationQuery, useConversationSummaries, useDirectoryMembership, useHostNodes, usePluginAction, usePluginContext, usePluginDoc, usePluginDocState, usePlugins, type UseScreenDialogResult,
 } from '@helmx/plugin-client'
 import {
-  Badge, Button, Callout, EmptyState, Field, HelmxIcon, IconButton, List, ListRow,
+  Badge, Button, Callout, ConfirmDialog, EmptyState, Field, HelmxIcon, IconButton, List, ListRow,
   LoadingState, ModalDialog, ScreenSection, Select, Stack,
 } from '@helmx/ui'
 import type { ProjectSettingsState } from './use-project-settings.ts'
@@ -14,7 +14,7 @@ import type { ProjectFileConversation, ReadResourceResult } from '../context.js'
 import type { Project, ProjectDirectory, ProjectResource } from '../contracts.ts'
 import { isConsultation } from '../visibility.js'
 import type { NoteScopeChoice, NotesSourcesDoc, NotesVaultsResult } from '../../notes/contracts.js'
-import { projectResourcesTarget, useProjectLink, useProjectStandby, useText, type Workspace } from './project-model.ts'
+import { projectSettingsTarget, useProjectLink, useProjectStandby, useText, type Workspace } from './project-model.ts'
 
 type FileResource = Extract<ProjectResource, { kind: 'file' }>
 type ReadableResource = Extract<ProjectResource, { kind: 'file' | 'reference' }>
@@ -39,22 +39,31 @@ interface ResourceDialogProps extends Pick<ProjectSettingsState, 'resourceAction
   project: Project; dialog: UseScreenDialogResult; onDirtyChange: (dirty: boolean) => void
 }
 
-function ResourceEditor({ project, dialog, resourceAction: action, resourcesSaved, onDirtyChange }: ResourceDialogProps) {
+function ResourceEditor({ project, itemId, close, resourceAction: action, resourcesSaved, onDirtyChange }: Omit<ResourceDialogProps, 'dialog'> & {
+  itemId: string; close: () => void
+}) {
   const t = useText()
   const [base] = useState(project)
-  const original = base.resources.find(r => dialog.itemId === `edit-${r.id}`)
+  const original = base.resources.find(r => itemId === `edit-${r.id}`)
+  const archived = project.archivedAt !== undefined
+  const [saved, setSaved] = useState(false)
   useEffect(action.clearError, [action.clearError])
-  if (!original && dialog.itemId !== 'add-workspace' && dialog.itemId !== 'add-resource') return null
+  useEffect(() => { if (saved) close() }, [saved, close])
+  if (!original && itemId !== 'add-workspace' && itemId !== 'add-resource') return null
   const isDefault = !!original && original.id === base.defaultWorkspaceId
   return <ResourceEditorDialog<ScopeResource, NoteScopeChoice> resources={base.resources} item={original} extra={scopeEditor}
     picker={{ target: `${notesId}/picker`, label: t('Note', '笔记'), unavailable: t('Notes is unavailable.', '笔记插件不可用。') }}
-    allowWorkspace={dialog.itemId === 'add-workspace' ? 'only' : false} onDirtyChange={onDirtyChange}
-    pending={action.pending} error={action.error} closeWatcher={false} onClose={() => dialog.close()}
+    allowWorkspace={itemId === 'add-workspace' ? 'only' : false} onDirtyChange={onDirtyChange}
+    pending={action.pending || saved} readOnly={archived} closeWatcher={false} onClose={close}
+    error={archived ? t('Project archived. This draft cannot be saved.', '项目已归档，当前草稿无法保存。') : action.error}
     removeDescription={isDefault ? t('This also clears the default working directory. Files stay on disk.', '同时清除默认工作目录，磁盘文件会保留。') : undefined}
     onChange={resources => void action.run('update', {
       projectId: base.id, expectedUpdatedAt: base.updatedAt, resources,
       ...(isDefault && !resources.some(r => r.id === base.defaultWorkspaceId) ? { defaultWorkspaceId: null } : {}),
-    }, { onSuccess: next => { resourcesSaved(base, next); dialog.close() } })} />
+    }).then(next => {
+      // A hidden tab still owns its settings draft. Delay only navigation until it wakes.
+      if (next) { resourcesSaved(base, next); setSaved(true) }
+    })} />
 }
 
 function canReadReference(c: Pick<ConversationSummary, 'parentConversationId' | 'tags' | 'ownedBy'>) {
@@ -226,7 +235,7 @@ export function ProjectReferences({ directory, ...props }: ResourceGroupProps & 
   const openLink = useProjectLink()
   const preview = (file: ReadableResource) => {
     if (dialog) return dialog.openItem(`file-${file.id}`)
-    openLink(projectResourcesTarget(project.id, `file-${file.id}`))
+    openLink(projectSettingsTarget(project.id, `file-${file.id}`))
     onNavigate?.()
   }
   const absolutePath = /^(\/|[a-z]:[\\/]|\\\\)/i
@@ -282,10 +291,28 @@ export function ProjectQuickResources({ project, onNavigate }: { project: Projec
 }
 
 export function ProjectResourceDialogs({ directory, ...props }: ResourceDialogProps & { directory?: ProjectDirectory }) {
-  const { project, dialog } = props
-  const preview = project.resources.find(r => dialog.itemId === `file-${r.id}`)
+  const { project, dialog, resourceAction, onDirtyChange } = props
+  const t = useText()
+  const [draft, setDraft] = useState<string>()
+  const itemId = draft ?? dialog.itemId
+  const dirtyChanged = useCallback((dirty: boolean) => {
+    setDraft(dirty ? itemId : undefined)
+    onDirtyChange(dirty)
+  }, [itemId, onDirtyChange])
+  const leaving = !!draft && draft !== dialog.itemId
+  const close = () => {
+    dirtyChanged(false)
+    if (!leaving) dialog.close()
+  }
+  const preview = !draft && project.resources.find(r => dialog.itemId === `file-${r.id}`)
   if (preview?.kind === 'file' || preview?.kind === 'reference') return <ResourceReader key={preview.id} projectId={project.id}
     resource={preview} directory={directory} close={() => dialog.close()} />
-  if (project.archivedAt !== undefined || !dialog.itemId) return null
-  return <ResourceEditor key={dialog.itemId} {...props} />
+  if (!itemId || (!draft && project.archivedAt !== undefined)) return null
+  return <>
+    <ResourceEditor key={itemId} {...props} itemId={itemId} close={close} onDirtyChange={dirtyChanged} />
+    <ConfirmDialog danger open={leaving && !resourceAction.pending}
+      title={t('Discard resource edits?', '放弃资料修改？')} description={t('This removes your unsaved changes.', '未保存的资料修改将丢失。')}
+      confirmText={t('Discard', '放弃修改')} cancelText={t('Cancel', '取消')}
+      onOpenChange={() => {}} onCancel={() => dialog.openItem(itemId)} onConfirm={close} />
+  </>
 }

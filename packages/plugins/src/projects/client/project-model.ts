@@ -1,8 +1,8 @@
 import { formatErrorMessage, useEnvironmentCheck, usePluginContext, usePluginDocState, usePluginLocale, usePluginQuery, useScreenParams } from '@helmx/plugin-client'
 import type { Project, ProjectQueryRevision, ProjectResource } from '../contracts.ts'
 
-import { PROJECT_QUERY_REVISION_DOC, projectConversationsTarget, projectResourcesTarget } from '../navigation.js'
-export { projectConversationsTarget, projectResourcesTarget, projectsTarget } from '../navigation.js'
+import { PROJECT_QUERY_REVISION_DOC, projectConversationsTarget, projectSettingsTarget } from '../navigation.js'
+export { projectConversationsTarget, projectSettingsTarget, projectsTarget } from '../navigation.js'
 
 export type Workspace = Extract<ProjectResource, { kind: 'workspace' }>
 export type Text = (en: string, zh: string) => string
@@ -10,7 +10,7 @@ export type Text = (en: string, zh: string) => string
 export function projectNavigation(t: Text, projectId: string, conversationId: number, open: (target: string) => void) {
   return {
     conversations: { id: 'conversations', icon: 'list', label: t('View all conversations', '查看全部会话'), onSelect: () => open(projectConversationsTarget(projectId)) },
-    details: { id: 'details', icon: 'info', label: t('Project conversation details', '项目会话详情'), onSelect: () => open(projectResourcesTarget(projectId, `conversation-${conversationId}`)) },
+    details: { id: 'details', icon: 'info', label: t('Project conversation details', '项目会话详情'), onSelect: () => open(projectSettingsTarget(projectId, `conversation-${conversationId}`)) },
   } as const
 }
 
