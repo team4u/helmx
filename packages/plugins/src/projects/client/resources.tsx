@@ -3,12 +3,13 @@ import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
   PluginQueryState, ResourceListRow, ResourceEditorDialog, type ResourceEditorDialogProps, isConversationArchived, nodeIssue, usePluginQuery,
   DirectoryPickerModal, formatErrorMessage,
-  useConversationQuery, useConversationSummaries, useDirectoryMembership, useHostNodes, usePluginAction, usePluginClientHost, usePluginContext, usePluginDoc, usePluginDocState, usePlugins, type UseScreenDialogResult,
+  useConversationQuery, useConversationSummaries, useDirectoryMembership, useHostNodes, usePluginAction, usePluginContext, usePluginDoc, usePluginDocState, usePlugins, type UseScreenDialogResult,
 } from '@helmx/plugin-client'
 import {
   Badge, Button, Callout, EmptyState, Field, HelmxIcon, IconButton, List, ListRow,
   LoadingState, ModalDialog, ScreenSection, Select, Stack,
 } from '@helmx/ui'
+import type { ProjectSettingsState } from './use-project-settings.ts'
 import type { ProjectFileConversation, ReadResourceResult } from '../context.js'
 import type { Project, ProjectDirectory, ProjectResource } from '../contracts.ts'
 import { isConsultation } from '../visibility.js'
@@ -18,9 +19,7 @@ import { projectResourcesTarget, useProjectLink, useProjectStandby, useText, typ
 type FileResource = Extract<ProjectResource, { kind: 'file' }>
 type ReadableResource = Extract<ProjectResource, { kind: 'file' | 'reference' }>
 type ScopeResource = Extract<ProjectResource, { kind: 'noteScope' }>
-type EditorKind = Exclude<ProjectResource['kind'], 'noteScope'>
 const notesId = 'builtin:notes'
-const editorKind = (item: ProjectResource): EditorKind => item.kind === 'noteScope' ? 'reference' : item.kind
 const scopeLabel = ({ vault, folder }: ScopeResource | NoteScopeChoice) => folder ? `${vault} / ${folder}` : vault
 const scopeChoice = ({ vault, folder, nodeId, vaultPath, name }: ScopeResource): NoteScopeChoice => ({
   kind: 'noteScope', vault, folder, nodeId, vaultPath, label: name,
@@ -36,22 +35,26 @@ const scopeEditor: ResourceEditorDialogProps<ScopeResource, NoteScopeChoice>['ex
   pickerProps: disabledScopes => ({ includeScopes: true, disabledScopes }),
 }
 
-function ResourceEditor({ project, item, close, saved }: {
-  project: Project; item?: ProjectResource; close: () => void; saved: () => void
-}) {
+interface ResourceDialogProps extends Pick<ProjectSettingsState, 'resourceAction' | 'resourcesSaved'> {
+  project: Project; dialog: UseScreenDialogResult; onDirtyChange: (dirty: boolean) => void
+}
+
+function ResourceEditor({ project, dialog, resourceAction: action, resourcesSaved, onDirtyChange }: ResourceDialogProps) {
   const t = useText()
   const [base] = useState(project)
-  const [original] = useState(item)
-  const action = usePluginAction({ onSuccess: saved })
+  const original = base.resources.find(r => dialog.itemId === `edit-${r.id}`)
+  useEffect(action.clearError, [action.clearError])
+  if (!original && dialog.itemId !== 'add-workspace' && dialog.itemId !== 'add-resource') return null
   const isDefault = !!original && original.id === base.defaultWorkspaceId
   return <ResourceEditorDialog<ScopeResource, NoteScopeChoice> resources={base.resources} item={original} extra={scopeEditor}
     picker={{ target: `${notesId}/picker`, label: t('Note', '笔记'), unavailable: t('Notes is unavailable.', '笔记插件不可用。') }}
-    pending={action.pending} error={action.error} closeWatcher={false} onClose={close}
+    allowWorkspace={dialog.itemId === 'add-workspace' ? 'only' : false} onDirtyChange={onDirtyChange}
+    pending={action.pending} error={action.error} closeWatcher={false} onClose={() => dialog.close()}
     removeDescription={isDefault ? t('This also clears the default working directory. Files stay on disk.', '同时清除默认工作目录，磁盘文件会保留。') : undefined}
     onChange={resources => void action.run('update', {
       projectId: base.id, expectedUpdatedAt: base.updatedAt, resources,
       ...(isDefault && !resources.some(r => r.id === base.defaultWorkspaceId) ? { defaultWorkspaceId: null } : {}),
-    })} />
+    }, { onSuccess: next => { resourcesSaved(base, next); dialog.close() } })} />
 }
 
 function canReadReference(c: Pick<ConversationSummary, 'parentConversationId' | 'tags' | 'ownedBy'>) {
@@ -181,13 +184,51 @@ function ActiveScopeRow({ resource, edit, onNavigate }: RowOptions & { resource:
     disabled={!!issue || open.pending} onSelect={() => void open.run('vaults', {}, { pluginId: notesId })} />
 }
 
-function ResourceRows({ project, directory, plugins, quick = false, preview, editResource, onNavigate }: {
-  project: Project; directory?: ProjectDirectory; plugins: ReturnType<typeof usePlugins>['plugins']; quick?: boolean; preview: (file: ReadableResource) => void
-  editResource?: (item: ProjectResource) => void; onNavigate?: () => void
+interface ResourceGroupProps {
+  project: Project; onNavigate?: () => void; dialog?: UseScreenDialogResult; disabled?: boolean
+}
+
+function ResourceGroup<R extends ProjectResource>({ project, dialog, disabled, workspaces, resources, children }: ResourceGroupProps & {
+  workspaces?: boolean; resources: R[]; children: (resource: R, edit: React.ReactNode) => React.ReactNode
 }) {
   const t = useText()
+  const label = workspaces ? t('Working directories', '工作目录') : t('Reference materials', '参考资料')
+  const add = workspaces ? t('Add working directory', '添加工作目录') : t('Add resource', '添加资料')
+  const full = project.resources.length >= 64
+  const editable = dialog && project.archivedAt === undefined
+  if (!dialog && !resources.length) return null
+  return <ScreenSection title={label} count={resources.length} rule titleExtra={editable &&
+    <Button size="sm" icon="plus" aria-label={add} disabled={disabled || full} onClick={() => dialog.openItem(workspaces ? 'add-workspace' : 'add-resource')}
+      title={full ? t('Limit of 64 resources', '最多添加 64 项资料') : add}><span className="pane-action-label">{add}</span></Button>}>
+    {resources.length ? <List label={label} density={dialog ? 'default' : 'compact'}>{resources.map(r => children(r, editable &&
+      <IconButton size="xs" icon="edit" disabled={disabled} label={t(`Edit ${r.name}`, `编辑「${r.name}」`)} onClick={() => dialog.openItem(`edit-${r.id}`)} />))}</List>
+      : <EmptyState compact title={workspaces ? t('No working directories', '还没有工作目录') : t('No reference materials', '还没有参考资料')} />}
+  </ScreenSection>
+}
+
+export function ProjectDirectories({ setDefault, ...props }: ResourceGroupProps & { setDefault?: (id: string) => void }) {
+  const t = useText()
+  const { project, dialog, disabled, onNavigate } = props
+  return <ResourceGroup {...props} workspaces resources={project.resources.filter(r => r.kind === 'workspace')}>
+    {(r, edit) => <DirectoryRow key={r.id} project={project} resource={r} quick={!dialog} onNavigate={onNavigate}
+      edit={edit && <>
+        {setDefault && <IconButton size="xs" icon="star" disabled={disabled || r.id === project.defaultWorkspaceId}
+          label={t(`Set ${r.name} as default`, `将「${r.name}」设为默认`)} onClick={() => setDefault(r.id)} />}
+        {edit}
+      </>} />}
+  </ResourceGroup>
+}
+
+export function ProjectReferences({ directory, ...props }: ResourceGroupProps & { directory?: ProjectDirectory }) {
+  const { project, dialog, onNavigate } = props
+  const { plugins } = usePlugins()
   const ctx = usePluginContext()
   const openLink = useProjectLink()
+  const preview = (file: ReadableResource) => {
+    if (dialog) return dialog.openItem(`file-${file.id}`)
+    openLink(projectResourcesTarget(project.id, `file-${file.id}`))
+    onNavigate?.()
+  }
   const absolutePath = /^(\/|[a-z]:[\\/]|\\\\)/i
   const [fileToOpen, setFileToOpen] = useState<FileResource>()
   const fileSource = usePluginQuery<ProjectFileConversation>('file_conversation', {
@@ -214,74 +255,37 @@ function ResourceRows({ project, directory, plugins, quick = false, preview, edi
     if (absolutePath.test(file.path) && ctx.openWorkspaceFile) setFileToOpen(file)
     else { setFileToOpen(undefined); preview(file) }
   }
-  const labels = { workspace: t('Working directories', '工作目录'), file: t('Files', '文件'), reference: t('Notes and references', '笔记与引用'),
-    allReferences: t('Reference materials', '参考资料') }
-  const groups = quick ? ['workspace', 'allReferences'] as const : ['workspace', 'file', 'reference'] as const
   return <>
     {fileToOpen && <PluginQueryState query={fileSource} />}
-    {!project.resources.length && <EmptyState compact icon="folder" title={t('No resources yet', '还没有资料')} hint={t('Keep working directories, files and notes here.', '在这里集中管理工作目录、文件和笔记。')} />}
-    {groups.map(kind => {
-      const resources = project.resources.filter(r => kind === 'allReferences' ? r.kind !== 'workspace' : editorKind(r) === kind)
-      if (!resources.length) return null
-      return <ScreenSection key={kind} title={labels[kind]} count={resources.length} rule>
-        <List label={labels[kind]} density={quick ? 'compact' : 'default'}>{resources.map(r => {
-          const edit = editResource && <IconButton size="xs" icon="edit" label={t(`Edit ${r.name}`, `编辑「${r.name}」`)} onClick={() => editResource(r)} />
-          if (r.kind === 'noteScope') return <ScopeRow key={r.id} resource={r} active={plugins.some(p => p.id === notesId && p.enabled)} edit={edit} onNavigate={onNavigate} />
-          if (r.kind === 'workspace') return <DirectoryRow key={r.id} project={project} resource={r} edit={edit} quick={quick} onNavigate={onNavigate} />
-          return <ResourceListRow key={r.id} resource={r} actions={edit} onOpen={() => {
-            if (r.kind === 'file') return void openFile(r)
-            if (!r.reference.target) return preview(r)
-            openLink(r.reference.target)
-            onNavigate?.()
-          }} />
-        })}</List>
-      </ScreenSection>
-    })}
+    <ResourceGroup {...props} resources={project.resources.filter(r => r.kind !== 'workspace')}>
+      {(r, edit) => {
+        if (r.kind === 'noteScope') return <ScopeRow key={r.id} resource={r} active={plugins.some(p => p.id === notesId && p.enabled)} edit={edit} onNavigate={onNavigate} />
+        return <ResourceListRow key={r.id} resource={r} actions={edit} onOpen={() => {
+          if (r.kind === 'file') return openFile(r)
+          if (!r.reference.target) return preview(r)
+          openLink(r.reference.target)
+          onNavigate?.()
+        }} />
+      }}
+    </ResourceGroup>
   </>
-}
-
-export function ProjectResourceLinks({ open, preview, count }: { open: () => void; preview?: boolean; count?: number }) {
-  const t = useText()
-  const { slots } = usePluginClientHost()
-  // Slot contributions change when a plugin is enabled or disabled.
-  usePlugins()
-  return <Stack direction="horizontal" wrap gap="sm">
-    <Button size="sm" icon="folder" onClick={open}>{preview ? t('Shared resources', '共享资料') : t('Manage resources', '管理资料')}
-      {count !== undefined && <span className="tabular-nums">({count})</span>}
-    </Button>
-    {!!slots.collectItems('builtin:projects/memory', undefined).length &&
-      <Button size="sm" icon="book-open" onClick={open}>{t('Project memory', '项目记忆')}</Button>}
-  </Stack>
 }
 
 export function ProjectQuickResources({ project, onNavigate }: { project: Project; onNavigate?: () => void }) {
   const directory = usePluginDoc<ProjectDirectory>('directory')
-  const openLink = useProjectLink()
-  const { plugins } = usePlugins()
-  const manage = (file?: ReadableResource) => {
-    const target = projectResourcesTarget(project.id)
-    openLink(file ? `${target}&dialog=file-${encodeURIComponent(file.id)}` : target)
-    onNavigate?.()
-  }
+  const t = useText()
+  if (!project.resources.length) return <EmptyState compact icon="folder" title={t('No resources yet', '还没有资料')} />
   return <Stack gap="sm">
-    <ProjectResourceLinks open={() => manage()} />
-    <ResourceRows plugins={plugins} quick project={project} directory={directory} preview={manage} onNavigate={onNavigate} />
+    <ProjectDirectories project={project} onNavigate={onNavigate} />
+    <ProjectReferences project={project} directory={directory} onNavigate={onNavigate} />
   </Stack>
 }
 
-export function ProjectResources({ project, directory, dialog, refresh }: {
-  project: Project; directory?: ProjectDirectory; dialog: UseScreenDialogResult; refresh: () => void
-}) {
-  const { plugins } = usePlugins()
-  const projectId = project.id
-  const canEdit = project.archivedAt === undefined
-  const editing = project.resources.find(r => dialog.itemId === `edit-${r.id}`)
+export function ProjectResourceDialogs({ directory, ...props }: ResourceDialogProps & { directory?: ProjectDirectory }) {
+  const { project, dialog } = props
   const preview = project.resources.find(r => dialog.itemId === `file-${r.id}`)
-  return <Stack gap="md">
-    <ResourceRows plugins={plugins} project={project} directory={directory} preview={file => dialog.openItem(`file-${file.id}`)}
-      editResource={canEdit ? r => dialog.openItem(`edit-${r.id}`) : undefined} />
-    {canEdit && (dialog.itemId === 'add-resource' || editing) && <ResourceEditor key={dialog.itemId} project={project} item={editing}
-      close={() => dialog.close()} saved={() => { dialog.close(); refresh() }} />}
-    {(preview?.kind === 'file' || preview?.kind === 'reference') && <ResourceReader key={preview.id} projectId={projectId} resource={preview} directory={directory} close={() => dialog.close()} />}
-  </Stack>
+  if (preview?.kind === 'file' || preview?.kind === 'reference') return <ResourceReader key={preview.id} projectId={project.id}
+    resource={preview} directory={directory} close={() => dialog.close()} />
+  if (project.archivedAt !== undefined || !dialog.itemId) return null
+  return <ResourceEditor key={dialog.itemId} {...props} />
 }

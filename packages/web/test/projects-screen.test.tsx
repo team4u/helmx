@@ -9,8 +9,8 @@ import type { ProjectMoveCandidates, ProjectSummary } from '../../plugins/src/pr
 import type { Project, ProjectActivityItem, ProjectDirectory } from '../../plugins/src/projects/contracts.js'
 import { typePluginSearch } from './helpers/plugin-query-clock.js'
 import { createBuiltinHostHarness, importBuiltinClientModule } from './helpers/builtin-clients.js'
-import { actClick, actKey, actType, buttonByText, ensureHappyDom, mockMatchMedia, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
-import { archiveQueryResponse, dropdownMenuItems, openDropdownTrigger } from './helpers/overview-harness.js'
+import { actClick, actKey, actType, buttonByText, ensureHappyDom, flushMacrotask, mockMatchMedia, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
+import { archiveQueryResponse } from './helpers/overview-harness.js'
 import { GroupActivityHost } from '../src/overview/GroupActivityHost.js'
 import { ProfileResourcesCard } from '../src/profiles/profile-detail/ProfileResourcesCard.js'
 import { resolveTargetString } from '../src/lib/types.js'
@@ -60,9 +60,12 @@ const dialog = () => mustQuery<HTMLElement>(document.body, '[role="dialog"]')
 const confirm = () => mustQuery<HTMLElement>(document.body, '[role="alertdialog"]')
 const labeled = (label: string) => mustQuery<HTMLButtonElement>(document.body, `button[aria-label="${label}"]`)
 const click = (text: string | RegExp, root: ParentNode = document.body) => actClick(buttonByText(root, text))
-const select = async (index: number, option: string) => {
-  await actClick(dialog().querySelectorAll('[role="combobox"]')[index])
-  await actClick([...document.querySelectorAll('[role="option"]')].find(el => el.textContent?.includes(option)))
+const select = async (index: number, option: string, root: ParentNode = dialog()) => {
+  await actClick(root.querySelectorAll('[role="combobox"]')[index])
+  const options = [...document.querySelectorAll('[role="option"]')]
+  const match = options.find(el => el.textContent?.includes(option))
+  assert.ok(match, `Missing ${option} in ${options.map(el => el.textContent).join(', ')}`)
+  await actClick(match)
 }
 const note = { provider: 'builtin:notes', id: 'work:plan.md', label: 'Roadmap', hint: 'Work / plan.md', target: 'screen:builtin:notes/library?vault=work&path=plan.md' }
 const vaults = [
@@ -189,7 +192,25 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
         }
         case 'search': return { hits: [{ title: 'Indexed result', snippet: 'matching words', conversationId: 2, entryId: 33 }], hasMore: false }
         case 'read_resource': return { content: `Page from ${args.offset}`, totalLines: 242, truncated: args.offset === 1, nextOffset: args.offset === 1 ? 77 : undefined }
-        case 'archive': case 'restore': case 'delete': case 'update': return {}
+        case 'archive': case 'restore': {
+          const source = args.projectId === archive.id ? archive : state.project
+          const next = { ...source, updatedAt: source.updatedAt + 1, archivedAt: action === 'archive' ? 20 : undefined }
+          if (source === archive) Object.assign(archive, next)
+          else state.project = next
+          return next
+        }
+        case 'delete': return { deleted: true }
+        case 'update': {
+          const { expectedUpdatedAt, projectId, ...patch } = args
+          assert.equal(projectId, state.project.id)
+          if (expectedUpdatedAt !== state.project.updatedAt) throw new Error('project_conflict')
+          const next = { ...state.project, ...patch, updatedAt: state.project.updatedAt + 1 }
+          for (const key of ['description', 'instructions', 'defaultProfileId', 'defaultWorkspaceId'] as const) {
+            if (patch[key] === null) delete next[key]
+          }
+          state.project = next
+          return next
+        }
         default: throw new Error(`Unexpected action ${action}`)
       }
     } })
@@ -247,20 +268,17 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
   const revise = (patch?: Parameters<typeof publishCatalog>[0]) => act(async () => publishCatalog(patch))
   const last = (id: string) => h.logs.actions.findLast(a => a.actionId === id)?.input
   const saveResources = async () => {
+    const base = state.project
     await click('Save', dialog())
     const update = last('update')!
-    assert.equal(update.projectId, project.id)
-    assert.equal(update.expectedUpdatedAt, project.updatedAt)
+    assert.equal(update.projectId, base.id)
+    assert.equal(update.expectedUpdatedAt, base.updatedAt)
     return update.resources as Project['resources']
   }
   return { ...h, standby, revise, publishCatalog, state, errors, last, setVaults, setOnline, enableNotes, saveResources, candidates, invalidateProject,
     setSummaries: (rows: ProjectSummary[]) => { summaries = rows },
     updateConversation: (next: typeof conversation) => { candidates.set(next.id, next); return h.updateConversation(next) },
   }
-}
-async function projectAction(label: string, menu = 'Project actions') {
-  await openDropdownTrigger(labeled(menu))
-  await actClick(dropdownMenuItems().find(item => item.textContent === label))
 }
 const detail = { projectId: 'alpha' }
 const allConversations = 'overview?scope=groups%3Abuiltin%3Aprojects%2Fdirectory%2Falpha&fixed=1'
@@ -326,10 +344,10 @@ test('directory changes do not navigate away from an open project or a split sea
   assert.deepEqual(h.logs.screens, [])
 })
 
-test('closing project dialogs and clearing history search stay in resources', async () => {
+test('closing project dialogs and clearing history search stay in project settings', async () => {
   const h = await mountPage(detail)
   const { container, setParams } = h
-  for (const id of ['settings', 'move', 'conversation-2']) {
+  for (const id of ['add-workspace', 'add-resource', 'move', 'conversation-2']) {
     await setParams({ ...detail, dialog: id })
     await actKey(dialog(), 'Escape')
     assert.ok(!document.querySelector('[role="dialog"]'))
@@ -399,44 +417,161 @@ test('mobile deep link opens a name-only create dialog and opens the created pro
   }, { dialog: 'create' })
 })
 
+test('project settings open directly and guard fields, resource drafts and destructive operations', async () => {
+  let guard: ScreenBeforeTabCloseHandler | null = null
+  let dirty = false
+  const h = setup()
+  const host = <ScreenHostContext.Provider value={{ hosted: true, setBeforeTabClose: handler => { guard = handler },
+    onTabMetaChange: meta => { dirty = !!meta.dirty } }}><Page /></ScreenHostContext.Provider>
+  const { container } = await mountPage(detail, h, host)
+  assert.match(container.textContent!, /Basic information.*Defaults.*Working directories.*Project instructions.*Memory for alpha.*Reference materials.*Project management/)
+  assert.ok(!document.querySelector('[role="dialog"]'))
+  assert.ok(!container.querySelector('button[aria-label="Project actions"]'))
+  const name = mustQuery<HTMLInputElement>(container, 'input')
+  await actType(name, 'Draft')
+  assert.ok(dirty && buttonByText(container, 'Archive project').disabled && buttonByText(container, 'Delete project').disabled)
+  assert.ok(!window.dispatchEvent(new Event('beforeunload', { cancelable: true })))
+  await actClick(labeled('All projects'))
+  await click('Cancel', confirm())
+  assert.equal(name.value, 'Draft')
+  await act(async () => { assert.equal(guard?.(), false) })
+  await click('Cancel', confirm())
+  await actClick(labeled('Save settings'))
+  assert.equal(h.state.project.name, 'Draft')
+  assert.ok(!dirty && !guard && window.dispatchEvent(new Event('beforeunload', { cancelable: true })))
+  await actClick(labeled('Edit Documents'))
+  const path = mustQuery<HTMLInputElement>(dialog(), 'input')
+  await actType(path, '/draft')
+  assert.ok(dirty)
+  await actKey(dialog(), 'Escape')
+  await click('Cancel', confirm())
+  assert.equal(path.value, '/draft')
+  await click('Cancel', dialog())
+  await click('Discard', confirm())
+  assert.ok(!dirty && !guard)
+  await actType(name, 'Another draft')
+  await actClick(labeled('All projects'))
+  await click('Discard', confirm())
+  assert.equal(h.logs.paramUpdates.at(-1)?.patch.projectId, undefined)
+})
+
+test('a delayed directory removal blocks closing and settings saves until its version arrives', async () => {
+  let guard: ScreenBeforeTabCloseHandler | null = null
+  const h = setup()
+  const host = <ScreenHostContext.Provider value={{ hosted: true, setBeforeTabClose: handler => { guard = handler } }}><Page /></ScreenHostContext.Provider>
+  const { container } = await mountPage(detail, h, host)
+  const gate = deferred<void>()
+  const invoke = h.port.invokePluginAction
+  h.port.invokePluginAction = async (...args) => {
+    const result = invoke(...args)
+    if (args[1] === 'update') await gate.promise
+    return result
+  }
+  await actType(mustQuery<HTMLInputElement>(container, 'input'), 'Draft')
+  await actClick(labeled('Edit Source'))
+  await click('Remove resource', dialog())
+  await click('Remove', confirm())
+  await h.revise()
+  assert.ok(labeled('Save settings').disabled && labeled('All projects').disabled)
+  await act(async () => { assert.equal(guard?.(), false) })
+  assert.ok(!document.querySelector('[role="alertdialog"]'))
+  await act(async () => gate.resolve())
+  assert.ok(!document.querySelector('[role="dialog"]'))
+  await actClick(labeled('Save settings'))
+  assert.equal(h.last('update')?.expectedUpdatedAt, 13)
+  assert.equal(h.last('update')?.defaultWorkspaceId, null)
+  assert.equal(h.state.project.name, 'Draft')
+})
+
+test('removing the saved default preserves a pending replacement and advances only the local draft revision', async () => {
+  const h = await mountPage(detail)
+  const name = mustQuery<HTMLInputElement>(h.container, 'input')
+  await actType(name, 'Unsaved')
+  await actClick(labeled('Set Documents as default'))
+  assert.ok(!h.last('update'))
+  await actClick(labeled('Edit Source'))
+  await click('Remove resource', dialog())
+  await click('Remove', confirm())
+  assert.deepEqual(h.last('update'), { ...detail, expectedUpdatedAt: 12, resources: project.resources.slice(1), defaultWorkspaceId: null })
+  assert.equal(name.value, 'Unsaved')
+  assert.equal(h.state.project.name, 'Alpha')
+  assert.match(h.container.querySelectorAll('[role="combobox"]')[1]!.textContent!, /Documents/)
+  await h.revise()
+  await actClick(labeled('Save settings'))
+  assert.equal(h.last('update')?.expectedUpdatedAt, 13)
+  assert.equal(h.last('update')?.defaultWorkspaceId, 'doc')
+  assert.equal(h.state.project.name, 'Unsaved')
+  assert.ok(!h.last('update')?.resources && labeled('Save settings').disabled)
+})
+
+test('resource edits keep an explicit system default and never adopt an external revision for pending fields', async () => {
+  const h = await mountPage(detail)
+  await select(1, 'Use system default', h.container)
+  await actClick(labeled('Edit Documents'))
+  await actType(mustQuery<HTMLInputElement>(dialog(), 'input'), '/books')
+  await h.saveResources()
+  assert.ok(!labeled('Save settings').disabled)
+  assert.match(h.container.querySelectorAll('[role="combobox"]')[1]!.textContent!, /Use system default/)
+  h.state.project = { ...h.state.project, name: 'Changed elsewhere', updatedAt: 44 }
+  await h.revise()
+  await actClick(labeled('Edit Documents'))
+  await actType(mustQuery<HTMLInputElement>(dialog(), 'input'), '/library')
+  await h.saveResources()
+  await actClick(labeled('Save settings'))
+  assert.equal(h.last('update')?.expectedUpdatedAt, 13)
+  assert.equal(h.last('update')?.defaultWorkspaceId, null)
+  assert.match(h.container.textContent!, /project_conflict/)
+  assert.equal(h.state.project.name, 'Changed elsewhere')
+})
+
 test('settings preserve edit revision during external changes, clear optional fields and surface conflicts', async () => {
   const h = await mountPage(detail)
-  await projectAction('Project settings')
-  assert.ok(buttonByText(dialog(), 'Save').disabled)
-  const [description, instructions] = dialog().querySelectorAll('textarea')
+  const { container } = h
+  assert.ok(labeled('Save settings').disabled)
+  const [description, instructions] = container.querySelectorAll('textarea')
   await actType(description!, '')
   await actType(instructions!, 'Check changes')
-  await select(0, 'editor')
-  await select(1, 'Use system default')
-  h.state.project = { ...project, updatedAt: 45 }
-  h.state.failure = 'update'
+  await select(0, 'editor', container)
+  // Let Radix return focus before opening the next selector.
+  await flushMacrotask(0)
+  await select(1, 'Use system default', container)
+  h.state.project = { ...project, name: 'External', updatedAt: 45 }
   await h.revise()
-  await click('Save', dialog())
+  assert.match(container.textContent!, /changed elsewhere/)
+  await actClick(labeled('Save settings'))
   assert.deepEqual(h.last('update'), { projectId: 'alpha', expectedUpdatedAt: 12, name: 'Alpha', description: null, instructions: 'Check changes', defaultProfileId: 'editor', defaultWorkspaceId: null })
-  assert.match(dialog().textContent!, /project_conflict/)
+  assert.match(container.textContent!, /project_conflict/)
   assert.equal(instructions!.value, 'Check changes')
+  await click('Discard settings')
+  await click('Discard', confirm())
+  assert.equal(mustQuery<HTMLInputElement>(container, 'input').value, 'External')
+  assert.ok(labeled('Save settings').disabled)
 })
 
 test('renaming the default project keeps its settings editable and protects it from archive and deletion', async () => {
   const personal = { ...project, id: 'personal', name: 'My library' }
-  const h = await mountPage({ projectId: personal.id, dialog: 'settings' }, setup('en', personal))
-  assert.doesNotMatch(dialog().textContent!, /Delete project|Archive project/)
-  await actType(mustQuery<HTMLInputElement>(dialog(), 'input'), 'Home')
-  await click('Save', dialog())
+  const h = await mountPage({ projectId: personal.id }, setup('en', personal))
+  assert.doesNotMatch(h.container.textContent!, /Delete project|Archive project/)
+  await actType(mustQuery<HTMLInputElement>(h.container, 'input'), 'Home')
+  await actClick(labeled('Save settings'))
   assert.equal(h.last('update')?.projectId, personal.id)
 })
 
 test('archive, restore and confirmed deletion use the project identity and leave conversations intact', async () => {
-  const h = await mountPage({ ...detail, dialog: 'settings' })
-  const { setParams } = h
-  await click('Archive project', dialog())
+  const h = await mountPage(detail)
+  const { setParams, container } = h
+  await click('Archive project', container)
   await click('Archive project', confirm())
   assert.deepEqual(h.last('archive'), detail)
-  await setParams({ projectId: 'old', dialog: 'settings' })
-  await click('Restore project', dialog())
+  assert.ok(mustQuery<HTMLInputElement>(container, 'input').disabled)
+  await setParams({ projectId: 'old' })
+  assert.ok(mustQuery<HTMLTextAreaElement>(container, 'textarea').disabled)
+  assert.doesNotMatch(container.textContent!, /Add resource|Add working directory|Save settings/)
+  assert.ok(!container.querySelector('button[aria-label="Edit Source"]'))
+  await click('Restore project', container)
   assert.deepEqual(h.last('restore'), { projectId: 'old' })
-  await projectAction('Project settings')
-  await click('Delete project', dialog())
+  assert.ok(!mustQuery<HTMLInputElement>(container, 'input').disabled)
+  await click('Delete project', container)
   assert.ok(!h.last('delete'))
   assert.match(confirm().textContent!, /7 top-level conversations.*Home.*searchable.*memory.*deleted/)
   await click('Delete project', confirm())
@@ -458,8 +593,7 @@ test('project conversation details open execution and source links', async () =>
 })
 
 test('move picker excludes members and requires explicit confirmation before moving from another project', async () => {
-  const h = await mountPage(detail)
-  await projectAction('Move conversation here')
+  const h = await mountPage({ ...detail, dialog: 'move' })
   assert.doesNotMatch(dialog().textContent!, /Check tests/)
   await click(/Transferred/, dialog())
   assert.match(confirm().textContent!, /entire history.*instructions and memory.*profile, model, node and working directory.*#7 Transferred.*Other.*Alpha/)
@@ -675,22 +809,24 @@ test('project resources keep the Memory draft through collapse, view changes and
 test('resource editor saves named remote paths and clears a removed default atomically', async () => {
   const h = await mountPage(detail)
   for (const kind of ['workspace', 'file'] as const) {
-    await actClick(labeled('Add resource'))
-    if (kind === 'file') await click('File', dialog())
+    const previous = h.state.project.resources
+    await actClick(labeled(kind === 'workspace' ? 'Add working directory' : 'Add resource'))
+    assert.match(dialog().textContent!, kind === 'workspace' ? /Working directory/ : /File path/)
     await select(0, 'build')
     const [path, name] = dialog().querySelectorAll('input')
     await actType(path!, '/code/plan')
-    await actType(name!, 'Plan')
+    await actType(name!, `Plan ${kind}`)
     const updated = await h.saveResources()
-    assert.deepEqual(updated.slice(0, -1), project.resources)
+    assert.deepEqual(updated.slice(0, -1), previous)
     const last = updated.at(-1)!
     assert.match(last.id, /^[a-zA-Z0-9-]+$/)
-    assert.deepEqual(last, { kind, id: last.id, name: 'Plan', nodeId: 'build', [kind === 'file' ? 'path' : 'cwd']: '/code/plan' })
+    assert.deepEqual(last, { kind, id: last.id, name: `Plan ${kind}`, nodeId: 'build', [kind === 'file' ? 'path' : 'cwd']: '/code/plan' })
   }
+  const previous = h.state.project
   await actClick(labeled('Edit Source'))
   await click('Remove resource', dialog())
   await click('Remove', confirm())
-  assert.deepEqual(h.last('update'), { ...detail, expectedUpdatedAt: 12, resources: project.resources.slice(1), defaultWorkspaceId: null })
+  assert.deepEqual(h.last('update'), { ...detail, expectedUpdatedAt: previous.updatedAt, resources: previous.resources.slice(1), defaultWorkspaceId: null })
 })
 
 const openNotes = async () => {
@@ -1208,14 +1344,14 @@ test('project resources retry failures and allow moving an existing conversation
   h.state.project = { id: 'alpha', name: 'Empty', resources: [], createdAt: 1, updatedAt: 1 }
   h.state.items = []
   h.state.failure = 'get'
-  const { container } = await mountPage(detail, h)
+  const { container, setParams } = await mountPage(detail, h)
   assert.match(container.textContent!, /Could not load the project/)
   assert.doesNotMatch(container.textContent!, /project_conflict/)
   h.state.failure = ''
   await click('Retry')
   assert.ok(!container.querySelector('[data-conversation-id]'))
   assert.ok(!h.last('create') && !h.last('move'))
-  await projectAction('Move conversation here')
+  await setParams({ ...detail, dialog: 'move' })
   h.state.items = [item(makeConversation(8, { title: 'Linked just now' }), 'idle')]
   await click(/Personal topic/, dialog())
   assert.ok(!h.last('move'))
