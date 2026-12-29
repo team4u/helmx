@@ -15,24 +15,24 @@ export type { ConversationQuery, GroupPage, QueryPosition } from './conversation
 
 const EMPTY_WINDOW: ReadingWindow = { visible: [], pinned: [] }
 const EXPANDED = new Set<string>()
-const visible = () => !document.hidden
 const inactive = () => () => {}
 const samePositions = (a: readonly QueryPosition[], b: readonly QueryPosition[]) => a.length === b.length &&
   a.every(({ groupKey, index }, i) => b[i]?.groupKey === groupKey && b[i]?.index === index)
 
 function synchronize(state: QueryState, version: number): QueryState {
   // A picker can revalidate its current cursor. Multi-page views must validate the whole catalog first.
-  return { ...state, pending: { ...state.current, version }, failed: undefined, restarted: false, attempts: 0 }
+  const cursor = state.current?.previous ? state.current : undefined
+  return { ...state, pending: { ...cursor, version }, failed: undefined, restarted: false, attempts: 0 }
 }
 
 // The store owns the target version. Each view owns its last validated catalog and reading position.
 export function useConversationQuery(query: ConversationQuery | undefined, { day, active = true, collapsed = EXPANDED, delay, window, singlePage }: QueryOptions) {
   const store = useHelmxExternalStore()!
-  const { queryConversationTrees: read, subscribeConversationVisibility } = useStoreActions()
+  const { queryConversationTrees: read, subscribeConversationVisibility, getConversationWakeVersion } = useStoreActions()
   const bootId = useHelmxSelector(s => s.auth.kernelBootId)
   const session = useHelmxSelector(() => store.requests.sessionEpoch)
-  const shown = useSyncExternalStore(query && active ? subscribeConversationVisibility : inactive, visible, () => true)
-  const enabled = !!query && active && shown
+  const wake = useSyncExternalStore(query && active ? subscribeConversationVisibility : inactive, getConversationWakeVersion, () => 0)
+  const enabled = !!query && active && wake >= 0
   const version = useHelmxSelector(s => enabled ? s.conversationQueryVersion : undefined)
   const scopeKey = scope(query)
   const reading = useMemo(() => ({ current: EMPTY_WINDOW }), [scopeKey, bootId])
@@ -70,17 +70,11 @@ export function useConversationQuery(query: ConversationQuery | undefined, { day
     const { signal } = controller
     const { groupKey, after, before, anchorRowId, limit, metadataOffset } = pending
     const commit = (apply: (prev: QueryState) => QueryState) => {
-      if (signal.aborted) return
-      const target = store.getState().conversationQueryVersion
-      setState(prev => {
-        if (prev.pending !== pending) return prev
-        // A late response cannot acknowledge events that arrived after this request began.
-        if (pending.version !== target) return synchronize(prev, target)
-        return apply(prev)
-      })
+      if (!signal.aborted) setState(prev => prev.pending === pending ? apply(prev) : prev)
     }
     const run = async () => {
-      if (pending.version !== store.getState().conversationQueryVersion) return commit(prev => prev)
+      // Commit a validated read even during sustained changes. Only acknowledge the version at dispatch.
+      const request = { ...pending, version: store.getState().conversationQueryVersion }
       try {
         const reply = metadataOffset ? await read({ ...query, groupsOnly: true, rowsRevision: revision, metadataOffset, metadataRevision: result?.metadataRevision }, signal)
           : groupKey || anchorRowId ? await read({ ...query, groupKey, after, before, anchorRowId, rowsRevision: revision, limit: limit ?? query.limit }, signal)
@@ -90,8 +84,8 @@ export function useConversationQuery(query: ConversationQuery | undefined, { day
           reply.page.rows.some(({ root, bucket, tracking }) => bucket !== 'quiet' || root.pinned || tracking === 'open'))) throw rowsChanged()
         const current = reading.current
         commit(prev => {
-          const next = receive(prev, pending, reply, current, window, singlePage)
-          return next.failed || next.pending ? next : { ...next, attempts: 0 }
+          const next = receive(prev, request, reply, current, window, singlePage)
+          return next.failed || next.pending || next.restarted ? next : { ...next, attempts: 0 }
         })
       } catch (error) {
         if (signal.aborted) return
@@ -105,17 +99,17 @@ export function useConversationQuery(query: ConversationQuery | undefined, { day
             const restore = neighbor && { ...neighbor, offset: 0, neighbors }
             return { ...prev, restore, pending: restore && { ...pending, restore, anchorRowId: restore.id } }
           }
-          if (changed || isAbortError(error)) return restart(prev, pending.version, anchor, errorText(error) || ROWS_CHANGED)
+          if (changed || isAbortError(error)) return restart(prev, request.version, anchor, errorText(error) || ROWS_CHANGED)
           const permanent = error instanceof CoreRpcError && error.status >= 400 && error.status < 500 && ![408, 429].includes(error.status)
           const message = errorText(error).trim() || (error instanceof CoreRpcError ? error.code || `HTTP ${error.status}` : 'conversation_query_failed')
-          return { ...prev, pending: undefined, failed: { request: pending, message, permanent } }
+          return { ...prev, pending: undefined, failed: { request, message, permanent } }
         })
       }
     }
     const timer = delay && !groupKey && !state.restarted && !result ? setTimeout(run, delay) : undefined
     if (!timer) void run()
     return () => { clearTimeout(timer); controller.abort() }
-  }, [query, enabled, pending, state.restarted, read, revision, delay, window, singlePage, result])
+  }, [query, enabled, wake, pending, state.restarted, read, revision, delay, window, singlePage, result, reading])
 
   const expanded = result?.groups.filter(group => group.key === 'flat' || !collapsed.has(group.key))
   const first = state.current ? expanded?.findIndex(g => g.key === state.current?.groupKey) ?? 0 : 0
@@ -125,12 +119,18 @@ export function useConversationQuery(query: ConversationQuery | undefined, { day
     : expanded?.slice(0, 8).find(({ key }) => !pages.has(key))
   const error = failed && (!failed.request.groupKey || !collapsed.has(failed.request.groupKey)) ? failed : undefined
   const stale = version !== undefined && state.syncedVersion !== version
-  const dirty = failed ? version !== undefined && failed.request.version !== version : stale
+  const retryNow = !!error && (wake > error.request.version || !state.attempts && version !== error.request.version)
+  useEffect(() => {
+    if (!enabled || !error || error.permanent || retryNow) return
+    const timer = setTimeout(() => setState(prev => prev.failed !== error ? prev : {
+      ...prev, attempts: prev.attempts + 1, restarted: false, failed: undefined, pending: error.request,
+    }), Math.min(30_000, 1000 * 2 ** state.attempts))
+    return () => clearTimeout(timer)
+  }, [enabled, error, retryNow, state.attempts])
   const load = useStableCallback((groupKey?: string, manual = false) => {
     if (version === undefined) return
     setState(prev => {
       if (prev.pending) return prev
-      if (dirty) return synchronize(prev, version)
       if (error && (!groupKey || error.request.groupKey === groupKey)) return { ...prev, failed: undefined, pending: error.request, restarted: false, attempts: 0 }
       const key = groupKey ?? next?.key
       if (!key && moreGroups) return { ...prev, pending: { metadataOffset: prev.result?.nextMetadataOffset, previous: prev.current, version } }
@@ -145,21 +145,17 @@ export function useConversationQuery(query: ConversationQuery | undefined, { day
     if (version === undefined || pending) return
     const schedule = (next: QueryState) => setState(prev => prev === state ? next : prev)
     if (obsolete) return schedule(restart(state, version, reading.current.anchor))
-    if (dirty) return schedule(synchronize(state, version))
     if (error) {
-      if (error.permanent) return
-      const attempts = state.attempts + 1
-      const timer = setTimeout(() => schedule({ ...state, attempts, restarted: false, failed: undefined, pending: error.request }),
-        Math.min(30_000, 1000 * 2 ** state.attempts))
-      return () => clearTimeout(timer)
-    }
-    if (singlePage) {
-      if (state.restarted) schedule({ ...state, restarted: false })
+      if (retryNow) schedule({ ...state, attempts: state.attempts + 1, restarted: false, failed: undefined, pending: error.request })
       return
     }
-    const request = nextRead(state, reading.current, collapsed, initial?.key)
-    if (request) schedule({ ...state, failed: undefined, opening: undefined, pending: request })
-  }, [version, pending, state, dirty, error, initial?.key, obsolete, requestedWindow, collapsed, singlePage])
+    // Always populate a new catalog, but don't refresh stale segments using a superseded projection.
+    if (stale && !initial) return schedule(synchronize(state, version))
+    const request = !singlePage && nextRead(state, reading.current, collapsed, initial?.key)
+    if (request) return schedule({ ...state, failed: undefined, opening: undefined, pending: request })
+    if (stale) return schedule(synchronize(state, version))
+    if (singlePage && state.restarted) schedule({ ...state, restarted: false, attempts: 0 })
+  }, [version, pending, state, stale, retryNow, error, initial?.key, obsolete, requestedWindow, collapsed, singlePage, reading])
 
   const loadedCount = useMemo(() => [...pages.values()].reduce((sum, group) => sum + group.segments.reduce((count, s) => count + s.slots.length, 0), 0), [pages])
   const live = store.getState().summaryById
@@ -168,7 +164,7 @@ export function useConversationQuery(query: ConversationQuery | undefined, { day
   const previous = state.current?.previous
   return { result: obsolete ? undefined : result, latest, pages, hotRows, load, onWindowChange, restored: state.restored, loadedCount, stale,
     openGroup: (key: string) => setState(prev => prev.pages.has(key) ? prev : { ...prev, opening: key, restarted: false }),
-    refresh: () => setState(initialState(reading.current.anchor)), loading: !!pending || obsolete || dirty,
+    refresh: () => setState(initialState(reading.current.anchor)), loading: !!pending || obsolete || stale && !error,
     initialLoading: (!result || !!initial || !!state.restore || obsolete) && !error,
     previous: !pending && previous && version !== undefined ? () => setState(prev => prev === state ? { ...prev, pending: { ...previous, version }, failed: undefined } : prev) : undefined,
     error: error?.message, hasMore: !!next || !!error || !!moreGroups, nextKey: next?.key }

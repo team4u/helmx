@@ -521,7 +521,7 @@ test('手机保留总览标签，切走后收到完成事件，返回时与底�
     const overview = () => container.querySelector('.conversation-overview')
     await waitForCondition(() => overview()?.querySelectorAll('.overview-card').length === 2)
     const first = overview()
-    await navigateHash('#/c/8', () => !!container.querySelector('[data-testid="mobile-nav-tabs"][data-tab-count="2"]'))
+    await navigateHash('#/c/8', () => !!container.querySelector('.conversation-window-stage:not(.is-idle) .composer-textarea'))
     const hiddenReads = reads
     conversations = [done, other]
     await act(async () => { sendEvent(send, 2, { type: 'conversation.upsert', conversation: done }) })

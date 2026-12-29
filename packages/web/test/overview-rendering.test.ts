@@ -465,6 +465,8 @@ test('an open overview recovers after a failed refresh and moves the last backgr
     fail = true
     await update([{ ...done, title: 'Updated' }, child])
     assert.match(container.textContent!, /Network interrupted/)
+    assert.match(container.textContent!, /Syncing conversations/)
+    assert.ok(!container.querySelector('.overview-running-activity'))
     fail = false
     await update([done, { ...child, status: 'idle', stateChangeSeq: 2 }])
     assert.deepEqual(sectionGroupKeys(container), ['bucket:unread_done'])
@@ -507,6 +509,28 @@ test('失去前台期间暂停取页，恢复时两个总览共享目录和卡�
         assert.equal(reads().length, 4)
       }, true)))
   } finally { hidden.mockRestore() }
+})
+
+test('保活总览恢复后继续提交切走前未完成的搜索', async () => {
+  const { ConversationOverview } = await import('../src/overview/ConversationOverview.js')
+  const { KeepAliveBoundary } = await import('@helmx/ui')
+  const store = overviewScenarioStore()
+  const view = (active: boolean) => e(HostStoreProviders, { value: store },
+    e(KeepAliveBoundary, { active, children: e(ConversationOverview, { active }) }))
+  await withFetchJson({ 'POST /api/conversations/query': ({ json }: RecordedFetchCall) => archiveQueryFixture(store, json as ConversationTreeQuery) },
+    () => withMountedRoot(view(true), async ({ container, rerender }) => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        await actType(container.querySelector('.overview-search-box input'), '#2')
+        await rerender(view(false))
+        await runAct(() => { vi.advanceTimersByTime(500) })
+        assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview' })
+        await rerender(view(true))
+        await runAct(() => { vi.advanceTimersByTime(500) })
+        assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { q: '#2' } })
+        assert.ok(cardById(container, 2) && cardsCount(container) === 1)
+      } finally { vi.useRealTimers() }
+    }))
 })
 
 test('查询期间多次变更合并为一次追赶，旧返回不能覆盖完成事件', async () => {

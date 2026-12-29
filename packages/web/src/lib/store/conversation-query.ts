@@ -25,8 +25,12 @@ export function querySummaries(live: ReadonlyMap<number, ConversationSummary>, l
 
 export function conversationReads(store: HelmxExternalStore) {
   const listeners = new Set<() => void>()
+  let wakeVersion = 0
   const wake = () => {
-    if (!document.hidden) store.commit({ conversationQueryVersion: store.getState().conversationQueryVersion + 1 })
+    if (!document.hidden) {
+      wakeVersion = store.getState().conversationQueryVersion + 1
+      store.commit({ conversationQueryVersion: wakeVersion })
+    }
     for (const notify of listeners) notify()
   }
   const restore = (event: PageTransitionEvent) => { if (event.persisted) wake() }
@@ -38,6 +42,7 @@ export function conversationReads(store: HelmxExternalStore) {
     return reply
   }
   return {
+    getConversationWakeVersion: () => document.hidden ? -1 : wakeVersion,
     subscribeConversationVisibility(notify: () => void) {
       if (!listeners.size) {
         document.addEventListener('visibilitychange', wake)

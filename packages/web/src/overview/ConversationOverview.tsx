@@ -126,19 +126,11 @@ function OverviewContent({ isSplit, active, title, fixedScope, params: overviewP
   const groupDirectories = fixedScope ? directories.filter(d => !independent && d !== scope?.directory) : directories
   const [firstTopicPending, setFirstTopicPending] = useState(false)
   const [searchDraft, setSearchDraft] = useState(routeQueryFilter)
-  const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const prevRouteQueryRef = useRef(routeQueryFilter)
-
-  const clearSearchTimer = useCallback(() => {
-    if (searchTimerRef.current !== null) { clearTimeout(searchTimerRef.current); searchTimerRef.current = null }
-  }, [])
-  useEffect(() => {
-    if (prevRouteQueryRef.current === routeQueryFilter) return
-    prevRouteQueryRef.current = routeQueryFilter
-    clearSearchTimer()
-    setSearchDraft((prev) => (prev === routeQueryFilter ? prev : routeQueryFilter))
-  }, [routeQueryFilter, clearSearchTimer])
-  useEffect(() => clearSearchTimer, [clearSearchTimer])
+  const [lastRouteQuery, setLastRouteQuery] = useState(routeQueryFilter)
+  if (lastRouteQuery !== routeQueryFilter) {
+    setLastRouteQuery(routeQueryFilter)
+    setSearchDraft(routeQueryFilter)
+  }
 
   // 窄容器（<= 680px）下搜索按需展开：仅在用户点开或深链/外部导航带入检索词时展开，空检索词 Esc 收起。
   const [searchOpen, setSearchOpen] = useState(() => routeQueryFilter.trim() !== '')
@@ -176,16 +168,18 @@ function OverviewContent({ isSplit, active, title, fixedScope, params: overviewP
   const handleSearchChange = useCallback((value: string) => {
     const next = limitOverviewSearch(value)
     setSearchDraft(next)
-    clearSearchTimer()
-    if (fixedScope || !next) { applyFilterParam({ q: next || undefined }); return }
-    searchTimerRef.current = setTimeout(() => { searchTimerRef.current = null; applyFilterParam({ q: next.trim() ? next : undefined }) }, getOverviewSearchDebounceMs())
-  }, [applyFilterParam, clearSearchTimer, fixedScope])
+    if (fixedScope || !next) applyFilterParam({ q: next || undefined })
+  }, [applyFilterParam, fixedScope])
+  useEffect(() => {
+    if (!active || fixedScope || !searchDraft || searchDraft.trim() === routeQueryFilter.trim()) return
+    const timer = setTimeout(() => applyFilterParam({ q: searchDraft.trim() ? searchDraft : undefined }), getOverviewSearchDebounceMs())
+    return () => clearTimeout(timer)
+  }, [active, searchDraft, routeQueryFilter, applyFilterParam, fixedScope])
 
   const clearAllFilters = useCallback(() => {
-    clearSearchTimer()
     setSearchDraft('')
     applyFilterParam({ bucket: undefined, profile: undefined, node: undefined, project: undefined, source: undefined, q: undefined, scope: fixedScope })
-  }, [applyFilterParam, clearSearchTimer, fixedScope])
+  }, [applyFilterParam, fixedScope])
 
   const { workLabels } = useConversationTracking(allDirectories, scope)
   const pendingAsksByConv = useHelmxSelector(s => s.pendingAsksByConv)
@@ -211,7 +205,7 @@ function OverviewContent({ isSplit, active, title, fixedScope, params: overviewP
   const automatedNeedsAttentionCount = options.automatedNeedsAttention
   const sourcePoolTotal = isArchivedView ? sources.archived : sourceFilter === 'all' ? sources.human + automatedCount : sources[sourceFilter]
   const moreRef = useRef<HTMLDivElement>(null)
-  const syncError = page.stale && page.ready && error
+  const syncError = page.refreshFailed && error
   const showMore = hasMore && dataReady && !syncError
   const [moreFocused, setMoreFocused] = useState(false)
   useIsomorphicLayoutEffect(() => {
@@ -426,7 +420,7 @@ function OverviewContent({ isSplit, active, title, fixedScope, params: overviewP
                 inputRef={searchInputRef}
                 value={searchDraft}
                 onChange={handleSearchChange}
-                onCleared={() => { clearSearchTimer(); setSearchDraft(''); applyFilterParam({ q: undefined }) }}
+                onCleared={() => handleSearchChange('')}
                 placeholder={t('shell.overview.searchPlaceholder')}
                 ariaLabel={t('shell.overview.searchLabel')}
                 clearLabel={t('common.clearSearch')}

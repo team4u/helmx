@@ -20,6 +20,7 @@ export interface OverviewGridSlot extends OverviewPosition {
   key: string | number
   estimate: number
   card?: OverviewCard
+  pending?: ConversationSummary
   disabled?: boolean
 }
 
@@ -50,7 +51,7 @@ function activityChanged(row: ConversationTreeRow, seq: number, read: ReadLatest
   return [row.root, row.representative, row.activeSource, row.childMatch].some(wire => {
     if (!wire) return false
     const live = read(wire, seq)
-    return live.status !== wire.status || live.unread !== wire.unread || live.runStartedAt !== wire.runStartedAt || live.pendingAskCount !== wire.pendingAskCount
+    return live.status !== wire.status || live.quiet !== wire.quiet || live.unread !== wire.unread || live.runStartedAt !== wire.runStartedAt || live.pendingAskCount !== wire.pendingAskCount
   })
 }
 
@@ -161,7 +162,10 @@ export function usePagedOverview({ filters, enabled, scope, active, day, collaps
         for (const [offset, slot] of segment.slots.entries()) {
           const hot = segment.rows?.[offset]
           let card: OverviewCard | undefined
-          if (hot && !segment.stale && !(paging.stale && activityChanged(hot.row, hot.seq, latest))) {
+          const validating = segment.stale || paging.stale
+          const pending = hot && validating && (activityChanged(hot.row, hot.seq, latest) || paging.error && (segment.stale || hot.row.bucket === 'running'))
+            ? hot.row.childMatch ?? hot.row.root : undefined
+          if (hot && !pending) {
             const { row, seq } = hot
             const localMembers = membersByRoot.get(row.root.id) ?? []
             const sources = row.attentionIds?.flatMap(id => byId.get(id) ?? attentionById.get(id) ?? []) ?? []
@@ -169,7 +173,7 @@ export function usePagedOverview({ filters, enabled, scope, active, day, collaps
             items.push(card)
           }
           const index = segment.start + offset
-          slots.push({ ...slot, key: `slot:${group.key}:${index}`, groupKey: group.key, index, card })
+          slots.push({ ...slot, key: `slot:${group.key}:${index}`, groupKey: group.key, index, card, pending })
         }
       }
       return {
@@ -177,11 +181,12 @@ export function usePagedOverview({ filters, enabled, scope, active, day, collaps
         collapsed: group.key !== 'flat' && collapsed.has(group.key), group: overviewGroupFromQuery(group, t),
       }
     })
-  }, [result, pages, hotRows, conversations, byId, attentionById, latest, background, profileNames, text, profileId, collapsed, t, paging.stale])
+  }, [result, pages, hotRows, conversations, byId, attentionById, latest, background, profileNames, text, profileId, collapsed, t, paging.stale, paging.error])
   const cards = useMemo(() => sections.flatMap(section => section.items), [sections])
   return {
     ...paging, sections, cards, options, counts: result?.counts ?? EMPTY_COUNTS, ready: result !== undefined,
     coverage: result?.coverage,
-    selection: { ...selection, sections, collapsed, refresh, settling: paging.initialLoading || paging.stale },
+    refreshFailed: !!paging.error && !!result && (paging.stale || sections.some(group => !group.collapsed && group.slots.some(slot => slot.pending))),
+    selection: { ...selection, sections, collapsed, refresh, settling: paging.initialLoading },
   }
 }

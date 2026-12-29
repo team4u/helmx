@@ -112,10 +112,19 @@ test('SDK revalidates a later page without losing the back cursor when only the 
   const store = makeTestStore({ conversations: [first, second] })
   let page!: ReturnType<typeof useConversationQuery>
   function Probe() { page = useConversationQuery({ limit: 1 }); return null }
-  await withFetchJson({ 'POST /api/conversations/query': ({ json }: RecordedFetchCall) => archiveQueryFixture(store, json as ConversationTreeQuery) },
-    () => withStoreRoot(store, <Probe />, async () => {
+  const release = deferred<void>()
+  await withFetchJson({ 'POST /api/conversations/query': async ({ json }: RecordedFetchCall) => {
+    const input = json as ConversationTreeQuery
+    const result = archiveQueryFixture(store, input)
+    if (input.after) await release.promise
+    return result
+  } }, () => withStoreRoot(store, <Probe />, async () => {
       assert.equal(page.rows?.[0]?.rowId, 2)
       await act(async () => page.next!())
+      await act(async () => {
+        store.updateLive(s => ({ ...s, conversations: [first, { ...second, title: 'Background update' }] }))
+        release.resolve()
+      })
       assert.equal(page.rows?.[0]?.rowId, 1)
       await act(async () => store.updateLive(s => ({ ...s, conversations: [
         { ...first, title: 'Revised', stateChangeSeq: first.stateChangeSeq + 1 }, second,
@@ -124,6 +133,24 @@ test('SDK revalidates a later page without losing the back cursor when only the 
       await act(async () => page.previous!())
       assert.equal(page.rows?.[0]?.rowId, 2)
     }))
+})
+
+test('online releases a stranded request and late completion cannot replace the recovered page', async () => {
+  const store = makeTestStore({ conversations: [makeConversation(1)] })
+  let page!: ReturnType<typeof useConversationQuery>
+  function Probe() { page = useConversationQuery({ limit: 1 }); return null }
+  const stranded = deferred<Response>()
+  let attempts = 0
+  await withFetchJson({ 'POST /api/conversations/query': ({ json }: RecordedFetchCall) => ++attempts === 1 ? stranded.promise
+    : archiveQueryFixture(store, json as ConversationTreeQuery) }, ({ calls }) => withStoreRoot(store, <Probe />, async () => {
+    assert.equal(attempts, 1)
+    await act(async () => { window.dispatchEvent(new Event('online')) })
+    assert.ok(calls[0]?.signal?.aborted)
+    assert.equal(attempts, 2)
+    assert.equal(page.rows?.[0]?.rowId, 1)
+    await act(async () => stranded.resolve(jsonOk(archiveQueryFixture(store, {}, [makeConversation(2)]))))
+    assert.equal(page.rows?.[0]?.rowId, 1)
+  }))
 })
 
 test('SDK ignores a stale initial card, then keeps observing updates after automatic recovery', async () => {
