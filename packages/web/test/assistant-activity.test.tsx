@@ -4,7 +4,7 @@ import { standbyDraftKey } from '../src/conversation/agent-standby/standby-draft
 import { act, useLayoutEffect } from 'react'
 import { createPortal } from 'react-dom'
 import { afterEach, test, vi } from 'vitest'
-import { ARCHIVED_TAG, CONVERSATION_THREADS_SLOT, OVERVIEW_CARD_META_SLOT, type ConversationThreadsSlotProps } from '@helmx/protocol/browser'
+import { ARCHIVED_TAG, CONVERSATION_THREADS_SLOT, type ConversationThreadsSlotProps } from '@helmx/protocol/browser'
 import { actClick, actKey, actType, buttonByText, ensureHappyDom, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { deferred, makeAsk, makeAssistantEntry, makeConversation, makeConversationDetail, makePlugin, makeTestStore, makeUserEntry, stubStoreActions } from './helpers/fixtures.js'
 import { waitForComposerEditor } from './helpers/composer-editor-harness.js'
@@ -29,22 +29,19 @@ const directory = {
   byConversation: { 1: 'one', 3: 'one', 4: 'two' },
 }
 function setup(point = false) {
-  seedPluginClientModule(pluginId, 'follow.tsx', { Badge: () => null })
   const done = makeConversation(3, { title: 'Audit', status: 'done', unread: true, lastEntryId: 32, stateChangeSeq: 14 })
   const child = makeConversation(2, { parentConversationId: 1, ownedBy: 'helmx', title: 'Review', status: 'blocked', pendingAskCount: 2 })
   return makeTestStore({
-    locale: 'zh-CN', profiles: [{ id: 'assistant', name: '个人助手' }, { id: 'coder', name: '编码' }], plugins: [makePlugin({ id: pluginId, clientHashes: { 'follow.tsx': 'seeded' } })],
+    locale: 'zh-CN', profiles: [{ id: 'assistant', name: '个人助手' }, { id: 'coder', name: '编码' }], plugins: [makePlugin({ id: pluginId })],
     uiContributions: [
       { pluginId, surface: 'sidebar.item', spec: { id: 'teams', label: 'Teams', target: 'screen:team/list', conversationGroups: { doc: 'groups', label: 'Team', groupParam: 'team',
         ...(point && { membershipDoc: 'membership', membershipField: 'teamId' }) } } },
-      { pluginId, surface: 'plugin.slot', spec: { id: 'follow', target: OVERVIEW_CARD_META_SLOT, trackingDoc: 'follow', client: { module: 'follow.tsx', export: 'Badge' } } },
     ],
     pluginDocs: {
       'team/groups': directory,
-      'team/follow': { byConversation: { 4: 'open', 8: 'open', 9: 'resolved' }, attentionScopes: { 4: [{ pluginId, id: 'two' }] } },
     },
     conversations: [
-      makeConversation(1, { title: 'Release' }), child, done, makeConversation(4, { title: 'Cross-team request' }),
+      makeConversation(1, { title: 'Release' }), child, done, makeConversation(4, { title: 'Cross-team request', status: 'blocked' }),
       makeConversation(5, { title: 'Standalone', profileId: 'coder' }), makeConversation(6, { title: 'Lint', parentConversationId: 5, status: 'error', lastError: 'Missing types' }),
       makeConversation(7, { title: 'Another', status: 'done', unread: true }), makeConversation(8, { title: 'Check back', updatedAt: 100 }), makeConversation(9, { title: 'Settled' }),
     ],
@@ -218,7 +215,7 @@ test('project from descendant, global and independent counts follow directory me
     await act(async () => store.updateLive(s => ({ ...s, pluginDocs: { ...s.pluginDocs, 'team/groups': { ...directory, revision: 2, byConversation: { 1: 'two', 3: 'one', 4: 'two' } } } })))
     assert.deepEqual(buttons(), ['关联 · 全局 6', '关联 · 整个项目 3', '关联 · 本会话 1'])
     await act(async () => store.updateLive(s => ({ ...s, plugins: [], uiContributions: [] })))
-    assert.deepEqual(buttons(), ['关联 · 全局 5', '关联 · 本会话', '关联 · 本会话 1'])
+    assert.deepEqual(buttons(), ['关联 · 全局 6', '关联 · 本会话', '关联 · 本会话 1'])
   })
 })
 
@@ -256,13 +253,11 @@ test('mobile changes keep the total and name, signal only real requests and jump
   })
 })
 
-test('only the current related scope excludes the viewer across status changes, even with tracking and a pending request', async () => {
+test('only the current related scope excludes the viewer across status changes, including a pending request', async () => {
   const store = setup()
   const mine = makeConversation(1, { title: 'Current', profileId: 'coder', status: 'working' })
   const ask = makeAsk({ id: 'self', conversationId: 1 })
-  store.updateLive(s => ({ ...s, conversations: [mine], pendingAsks: [], pluginDocs: { ...s.pluginDocs,
-    'team/follow': { byConversation: { 1: 'open' }, attentionScopes: { 1: [null] } },
-  } }))
+  store.updateLive(s => ({ ...s, conversations: [mine], pendingAsks: [] }))
   await withStoreRoot(store, <ChangesButton conversationId={1} />, async ({ host }) => {
     await actClick(mustQuery(host, 'button'))
     const dialog = mustQuery(document, '[role="dialog"]')
@@ -677,7 +672,7 @@ test('mixed unread flags only offer the same settled result to related, overview
   })
 })
 
-test('source relations suppress duplicate progress and follow-ups but preserve requests and native results', async () => {
+test('source relations suppress duplicate progress but preserve requests and native results', async () => {
   const store = setup()
   const owner = makeConversation(1, { profileId: 'coder', status: 'working' })
   const peer = makeConversation(3, { title: 'Upstream', status: 'working', doing: 'Checking output' })
@@ -694,7 +689,6 @@ test('source relations suppress duplicate progress and follow-ups but preserve r
     plugins: [makePlugin({ id: pluginId, clientHashes: { 'threads.tsx': 'seeded' } })],
     uiContributions: [...s.uiContributions, { pluginId, surface: 'plugin.slot', spec: { id: 'threads', target: CONVERSATION_THREADS_SLOT,
       client: { module: 'threads.tsx', export: 'Threads' } } }],
-    pluginDocs: { ...s.pluginDocs, 'team/follow': { byConversation: { 3: 'open' } } },
   }))
   const patch = vi.spyOn(conversationsApi, 'patch')
   await withStoreRoot(store, <ChangesButton conversationId={1} />, async ({ host }) => {
@@ -890,7 +884,7 @@ test('a stale relation cannot expose or acknowledge a moved peer, even before th
     return action && createPortal(<button>Message history</button>, action)
   }
   seedPluginClientModule(pluginId, 'threads.tsx', { Threads })
-  store.updateLive(s => ({ ...s, plugins: [makePlugin({ id: pluginId, clientHashes: { 'follow.tsx': 'seeded', 'threads.tsx': 'seeded' } })],
+  store.updateLive(s => ({ ...s, plugins: [makePlugin({ id: pluginId, clientHashes: { 'threads.tsx': 'seeded' } })],
     uiContributions: [...s.uiContributions, { pluginId, surface: 'plugin.slot', spec: { id: 'threads', target: CONVERSATION_THREADS_SLOT,
       client: { module: 'threads.tsx', export: 'Threads' } } }],
   }))
@@ -1022,7 +1016,7 @@ test.each(['session', 'directory'])('queued %s project receipts stop if the view
     conversationId, status: 'known', groupId: moved && conversationId === 1 ? 'two' : 'one',
   })) }) })
   store.updateLive(s => ({ ...s, conversations: [makeConversation(1, { profileId: 'coder' }), ...done], pendingAsks: [],
-    pluginDocs: { 'team/groups': doc(), 'team/follow': { byConversation: {} } } }))
+    pluginDocs: { 'team/groups': doc() } }))
   const release = deferred<void>()
   const patch = vi.spyOn(conversationsApi, 'patch').mockImplementation(async id => {
     await release.promise
@@ -1052,11 +1046,10 @@ test('project approvals stay with the originating conversation when a related so
   seedPluginClientModule(pluginId, 'threads.tsx', { Threads })
   store.updateLive(s => ({ ...s, conversations: [1, 3, 6].map(id => makeConversation(id, { profileId: 'coder' })),
     pendingAsks: [makeAsk({ conversationId: 1, id: 'files', title: 'Share files?' })],
-    plugins: [makePlugin({ id: pluginId, clientHashes: { 'follow.tsx': 'seeded', 'threads.tsx': 'seeded' } })],
+    plugins: [makePlugin({ id: pluginId, clientHashes: { 'threads.tsx': 'seeded' } })],
     uiContributions: [...s.uiContributions, { pluginId, surface: 'plugin.slot', spec: { id: 'threads', target: CONVERSATION_THREADS_SLOT,
       client: { module: 'threads.tsx', export: 'Threads' } } }],
-    pluginDocs: { 'team/groups': { ...directory, byConversation: { 1: 'one', 3: 'one', 6: 'one' } },
-      'team/follow': { byConversation: { 3: 'resolved' } } },
+    pluginDocs: { 'team/groups': { ...directory, byConversation: { 1: 'one', 3: 'one', 6: 'one' } } },
   }))
   await withStoreRoot(store, <ChangesButton conversationId={1} />, async ({ host }) => {
     await actClick(mustQuery(host, 'button'))

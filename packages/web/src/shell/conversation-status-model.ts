@@ -1,4 +1,4 @@
-import type { ConversationSummary, Profile, SkillSummary } from '@helmx/protocol/browser'
+import type { AskSpec, ConversationSummary, Profile, SkillSummary } from '@helmx/protocol/browser'
 import { type CONVERSATION_ACTIVITY_BUCKETS, hasUnreadConversationResult, isProfileOwnerActive, isSkillOwnerActive } from '@helmx/protocol/browser'
 import { STATUS_LIGHT_PRIORITY } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
@@ -18,6 +18,8 @@ export function conversationTone(bucket: (typeof CONVERSATION_ACTIVITY_BUCKETS)[
 
 export const unreadCompletion = (conv: ConversationSummary, viewed?: ReadonlySet<number>) =>
   hasUnreadConversationResult(conv) && !viewed?.has(conv.id)
+
+export type PendingRequests = ReadonlyMap<number, readonly AskSpec[]>
 
 export const isWaitingForUser = (conv: ConversationSummary) => conv.status === 'blocked' || conv.pendingAskCount > 0
 

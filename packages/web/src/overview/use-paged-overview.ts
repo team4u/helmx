@@ -83,7 +83,6 @@ function projectCard(row: ConversationTreeRow, seq: number, read: ReadLatest, lo
   return {
     ...common, ...facts, tree, activeSource, profileLabel,
     bucket: row.bucket, hasWaiting: row.hasWaiting, hasError: row.hasError,
-    trackedAttention: row.trackedAttention, trackedFailure: row.trackedFailure,
     waitingConversationId: row.waitingConversationId, waitingSince: row.waitingSince, runningSince: row.runningSince,
     automated: root.ownedBy === 'helmx', summaryText: composeHonestTreeSummary({ ...facts, t }),
     errorMembers: row.hasError ? displayedMembers.filter(member => member.status === 'error').sort(byRecency) : [],

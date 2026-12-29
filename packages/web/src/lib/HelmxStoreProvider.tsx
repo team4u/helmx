@@ -6,7 +6,6 @@ import * as ReactJsxRuntime from 'react/jsx-runtime'
 import * as HelmxPluginClient from '@helmx/plugin-client'
 import * as HelmxUi from '@helmx/ui'
 import { guardTopicUnload } from '../conversation/agent-standby/standby-session.js'
-import { useTrackGroupMemberships } from '../overview/use-conversation-tracking.js'
 import { clearOmniboxQueryHistory } from '../omnibox/query-history.js'
 import { registerBrowserNotificationNavigator } from './browser-notification.js'
 import { HelmxExternalStore, type StoreBootLocation } from './helmx-store.js'
@@ -80,7 +79,6 @@ function HelmxStoreEffects({ store, boot, onHistory }: { store: HelmxExternalSto
   const locationState = useLocationState()
   const homeLandingPending = useHomeLandingPending()
   const { locale, localePreference } = useThemePreferencesState()
-  useTrackGroupMemberships()
   useEffect(() => authenticated ? guardTopicUnload(store.uiState) : undefined, [authenticated, store])
 
   useEffect(() => { applyDocumentLocale(locale) }, [locale])

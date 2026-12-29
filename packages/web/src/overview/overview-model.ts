@@ -62,8 +62,6 @@ export interface OverviewCard {
   backgroundSummary: string
   activeDescendantCount: number
   targetConversationId: number
-  trackedAttention?: true
-  trackedFailure?: true
   directOpen?: true
   /** The root still owns the scope, grouping and bucket. Only this child is shown. */
   childMatch?: OverviewDescendant
@@ -221,9 +219,9 @@ export function projectViewedOverviewCards(cards: OverviewCard[], viewed: Readon
 }
 
 export function conversationCardState(tree: AttentionTreeAggregate, viewed?: ReadonlySet<number>) {
-  const { root, hasError, hasWaiting, trackedAttention, trackedFailure, activeSource, backgroundActive, backgroundSummary, targetConversationId } = tree
+  const { root, hasError, hasWaiting, activeSource, backgroundActive, backgroundSummary, targetConversationId } = tree
   const bucket: OverviewCardBucket = (viewed ? resolveViewedAttentionBucket(tree, viewed) : tree.bucket) ?? 'idle'
-  return { root, bucket, hasError, hasWaiting, trackedAttention, trackedFailure, activeSource, backgroundActive, backgroundSummary, targetConversationId }
+  return { root, bucket, hasError, hasWaiting, activeSource, backgroundActive, backgroundSummary, targetConversationId }
 }
 
 export function cardFromTree(agg: AttentionTreeAggregate, background: ConversationBackgroundIndex, profileLabel: string, t: WebMessageTranslator): OverviewCard {

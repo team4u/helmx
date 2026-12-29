@@ -2,11 +2,8 @@ import { isQuiet } from './quiet-turn.js'
 import {
   applyConversationLiveDelta,
   collectBackgroundBadgePanels,
-  conversationTrackingCandidates,
   conversationWorkingSetTargets,
   createPluginBackgroundActivityProjection,
-  OVERVIEW_CARD_META_SLOT,
-  parsePluginUiContribution,
   RECENT_CONVERSATION_ROOTS,
   sameJsonValue,
   selectConversationWorkingSet,
@@ -67,17 +64,11 @@ const EMPTY_PENDING_OVERFLOW: ReadonlySet<number> = new Set()
 export function retainConversationWorkingSet(state: LiveState, retained: ReadonlySet<number>): LiveState {
   if (state.conversations.length <= RECENT_CONVERSATION_ROOTS) return state
   const byId = conversationIndex(state.conversations)
-  const trackingDocs = state.uiContributions.flatMap(raw => {
-    if (raw.surface !== 'plugin.slot') return []
-    const slot = parsePluginUiContribution(raw)
-    return slot?.surface === 'plugin.slot' && slot.spec.target === OVERVIEW_CARD_META_SLOT && slot.spec.trackingDoc
-      ? [state.pluginDocs[`${slot.pluginId}/${slot.spec.trackingDoc}`]] : []
-  })
   const background = createPluginBackgroundActivityProjection({ panels: collectBackgroundBadgePanels(state.uiContributions), pluginDocs: state.pluginDocs })
   const changed = summaryChange(state.conversations)?.after?.id
   const ids = selectConversationWorkingSet({
     ordered: state.conversations, read: id => byId.get(id), targets: conversationWorkingSetTargets(state.uiContributions),
-    required: [...retained, ...conversationTrackingCandidates(trackingDocs), ...(changed === undefined ? [] : [changed])],
+    required: [...retained, ...(changed === undefined ? [] : [changed])],
     isActive: summary => summary.status === 'working' || summary.status === 'blocked' || summary.status === 'error' ||
       summary.pendingAskCount > 0 || summary.contextUsage?.compacting === true || background.has(summary),
     hasGroupMembership: summary => summary.hasGroupMembership === true,

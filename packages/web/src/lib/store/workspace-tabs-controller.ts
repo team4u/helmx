@@ -12,7 +12,6 @@ import {
   forgetTopic, isStandbyDraftDirty, matchingTopic, resolveTopicDraft, standbyDirtyDraftKeys, subscribeDirtyStandbyDrafts, topicForNavigation,
 } from '../../conversation/agent-standby/standby-drafts.js'
 import { createWebTranslator } from '../../i18n/catalog.js'
-import { tabAttention, trackingSources } from '../../overview/use-conversation-tracking.js'
 import { collectViewedScreenTargets } from '../../shell/screen-status-model.js'
 import {
   activateWorkspaceTab,
@@ -529,7 +528,7 @@ export class StoreWorkspaceTabsController {
       profiles: Array.isArray(profilesSlice.profiles) ? profilesSlice.profiles : [],
       profilesReady: profilesSlice.profilesLoaded && !Object.hasOwn(loadErrors, 'assets:profiles'),
       background: conversationBackground.snapshot.byConversation,
-      trackedAttention: this.workspace.trackedAttention,
+      pendingAsks: this.state.pendingAsksByConv,
       groupedUi, pluginDocs: live.pluginDocs,
       viewedScreenTargets: collectViewedScreenTargets(nav),
       sidebarViews: prefs.uiPreferences.sidebarViews,
@@ -647,7 +646,7 @@ export class StoreWorkspaceTabsController {
 
     const uiPrefsChanged = prev.prefs.uiPreferences !== current.prefs.uiPreferences
     const activityChanged = conversationsChanged || pluginsChanged || prev.pendingAsksByConv !== current.pendingAsksByConv || prev.profilesSlice.profiles !== current.profilesSlice.profiles ||
-      prev.conversationBackground !== current.conversationBackground || prev.trackedGroupMemberships !== current.trackedGroupMemberships || hasRelevantPluginDocChange(prev, current)
+      prev.conversationBackground !== current.conversationBackground || hasRelevantPluginDocChange(prev, current)
     const domainChanged =
       prev.nav.primaryTarget !== current.nav.primaryTarget || prev.homeLandingPending !== current.homeLandingPending ||
       activityChanged || uiPrefsChanged ||
@@ -663,7 +662,6 @@ export class StoreWorkspaceTabsController {
     let autoClosedNoticeTitle: string | null = null
     try {
       const catalog = this.buildCatalog()
-      if (activityChanged) catalog.trackedAttention = tabAttention(current)
       let next = this.workspace
       const screensChanged = prev.groupedUi.screens !== current.groupedUi.screens || !this.hydratedFromStorage
       const { screens } = catalog.groupedUi
@@ -1106,7 +1104,6 @@ export class StoreWorkspaceTabsController {
 function hasRelevantPluginDocChange(prev: HelmxZustandState, cur: HelmxZustandState): boolean {
   if (prev.live.pluginDocs === cur.live.pluginDocs) return false
   const keys = collectScreenItemStatusDocKeys(cur.groupedUi.screens, cur.groupedUi.sidebarItems)
-  for (const key of trackingSources(cur.groupedUi.pluginSlots, cur.live.plugins).keys()) keys.add(key)
   for (const k of keys) {
     if (Object.hasOwn(prev.live.pluginDocs, k) !== Object.hasOwn(cur.live.pluginDocs, k) || prev.live.pluginDocs[k] !== cur.live.pluginDocs[k]) return true
   }

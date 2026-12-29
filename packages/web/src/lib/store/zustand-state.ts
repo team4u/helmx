@@ -1,4 +1,3 @@
-import type { TrackedGroupMemberships } from '../../overview/conversation-groups.js'
 /**
  * Single Zustand vanilla store backing `HelmxExternalStore`:
  * keeps all derived slices referentially stable so `useStore` + `Object.is` never triggers spurious re-renders.
@@ -98,7 +97,6 @@ export interface HelmxZustandState {
   live: LiveState
   nav: NavSlice
   workspaceTabs: WorkspaceTabsControllerState
-  trackedGroupMemberships?: TrackedGroupMemberships
   rightTabMeta: ReadonlyMap<string, ScreenTabMetaUpdate>
   rememberedRightConversationIds: ReadonlyArray<number>
   rememberedRightDrafts: readonly Extract<RightStageFrame, { kind: 'screen' | 'workbench' }>[]

@@ -2,7 +2,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { act, type ComponentType } from 'react'
 import { afterEach, beforeAll, onTestFinished, test } from 'vitest'
-import { COMPOSER_TOOLBAR_SLOT, CONVERSATION_HEADER_SLOT, OVERVIEW_CARD_META_SLOT, type ComposerToolbarSlotProps, type ConversationHeaderSlotProps, type ConversationMenuItem } from '@helmx/protocol/browser'
+import { COMPOSER_TOOLBAR_SLOT, CONVERSATION_HEADER_SLOT, type ComposerToolbarSlotProps, type ConversationHeaderSlotProps, type ConversationMenuItem } from '@helmx/protocol/browser'
 import type { ProjectDirectory } from '../../plugins/src/projects/contracts.js'
 import { MarkdownView } from '../src/conversation/MarkdownView.js'
 import { ConversationPane } from '../src/conversation/ConversationPane.js'
@@ -23,31 +23,25 @@ const directory: ProjectDirectory = {
   membership: 'session',
 }
 const conversations = ['Design', 'Review', 'Recent notes', 'Unassigned'].map((title, i) => makeConversation(i + 1, { title }))
-const collaboration = 'builtin:collaboration'
-let tracking: Record<string, unknown>
 let client: Record<string, unknown>
 beforeAll(async () => {
-  tracking = await importBuiltinClientModule(collaboration, 'tracking.tsx')
   client = await importBuiltinClientModule(pluginId, module)
 })
 afterEach(() => { resetPluginClientCache(); resetHappyDom() })
 
-function setup(loading = false, followUps = false) {
+function setup(loading = false) {
   const calls: unknown[] = [], targets: unknown[] = []
-  const subscriptions = new Set<number>()
   const refreshed: string[] = []
   const members: Record<string, string> = { 1: 'alpha', 2: 'alpha', 3: 'alpha' }
   const membership = { connected: true, hasValue: true, deleted: false }
-  const tracked = { ...membership, value: 'open' }
   const unassigned = { ...membership, value: null }
   const assigned = { ...membership, value: { projectId: 'alpha', joinedAt: 1 } }
   const store = makeTestStore({
     profiles: [{ id: 'design' }], nodes: [{ id: 'build', kind: 'byom', online: true }],
     conversations, conversationDetails: Object.fromEntries(conversations.map(c => [c.id, { ...c, entries: [] }])),
-    plugins: [makePlugin({ id: pluginId, clientHashes: { [module]: 'seeded' } }), ...(followUps ? [makePlugin({ id: collaboration, clientHashes: { 'tracking.tsx': 'seeded' } })] : [])], pluginDocs: loading ? {} : { [`${pluginId}/directory`]: directory },
+    plugins: [makePlugin({ id: pluginId, clientHashes: { [module]: 'seeded' } })], pluginDocs: loading ? {} : { [`${pluginId}/directory`]: directory },
     uiContributions: [
       { pluginId, surface: 'sidebar.item', spec: { id: 'projects', label: 'Projects', target: `screen:${pluginId}/projects`, conversationGroups: { doc: 'directory', membershipDoc: 'membership', membershipField: 'projectId', label: 'Project', groupParam: 'projectId' } } },
-      ...(followUps ? [{ pluginId: collaboration, surface: 'plugin.slot' as const, spec: { id: 'follow-up-menu', target: CONVERSATION_HEADER_SLOT, scope: { topLevelOnly: true }, client: { module: 'tracking.tsx', export: 'TrackingHeader' } } }] : []),
       { pluginId, surface: 'workbench.panel', spec: { id: 'projects', label: 'Project', client: { module: 'index.tsx', export: 'ProjectsPanel' } } },
       { pluginId, surface: 'plugin.slot', spec: { id: 'project-header', target: CONVERSATION_HEADER_SLOT, scope: { topLevelOnly: true }, client: { module, export: 'ProjectHeader' } } },
       { pluginId, surface: 'plugin.slot', spec: { id: 'project-picker', target: COMPOSER_TOOLBAR_SLOT, client: { module, export: 'ProjectComposer' } } },
@@ -59,13 +53,11 @@ function setup(loading = false, followUps = false) {
       retryPluginDoc: async (id, name) => refreshed.push(`${id}/${name}`),
       openTarget: (target, opts) => { targets.push([target, opts]) },
       invokePluginAction: async (_plugin, action, input, id) => { calls.push([action, input, id]); return {} },
-      subscribeSessionDoc: key => { if (key.pluginId !== collaboration) return () => {}; subscriptions.add(key.conversationId); return () => { subscriptions.delete(key.conversationId) } },
-      getSessionDocState: key => key.pluginId === collaboration ? tracked : members[key.conversationId] ? assigned : unassigned,
+      getSessionDocState: key => members[key.conversationId] ? assigned : unassigned,
     },
   })
   seedPluginClientModule(pluginId, module, client)
-  if (followUps) seedPluginClientModule(collaboration, 'tracking.tsx', tracking)
-  return { store, calls, targets, subscriptions, refreshed, members }
+  return { store, calls, targets, refreshed, members }
 }
 const button = (text: string | RegExp) => buttonByText(document.body, text)
 const menuItem = (text: string) => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(el => el.textContent === text)
@@ -134,15 +126,14 @@ test('desktop project title opens the workbench only on request and respects a c
   })
 })
 
-function mobileOverview(followUps = false, activity?: (input: unknown) => unknown) {
-  const { store, targets, members } = setup(false, followUps)
+function mobileOverview() {
+  const { store, targets, members } = setup()
   const reads: string[] = []
   const project = { ...alpha, name: 'Alpha', createdAt: 1, updatedAt: 1, resources: [] }
   stubStoreActions(store, { invokePluginAction: async (_, id, input) => {
     reads.push(id)
     if (id === 'current') return { project, membership: { projectId: 'alpha', joinedAt: 1 } }
     if (id === 'artifacts') return { total: 0, items: [] }
-    if (id === 'activity' && activity) return activity(input)
     throw new Error(`Unexpected action ${id}`)
   } })
   return { store, targets, reads, members }
@@ -236,15 +227,10 @@ test('the project sheet shows three live issues and routes to the requesting des
   })
 })
 
-test('more menu binds tracking and membership changes to its own conversation and confirms a move after menu dismissal', async () => {
-  const { store, calls, subscriptions, refreshed } = setup(false, true)
+test('more menu binds membership changes to its own conversation and confirms a move after menu dismissal', async () => {
+  const { store, calls, refreshed } = setup()
   await withStoreRoot(store, <><ConversationPane conversationId={1}/><ConversationPane conversationId={2} isSplit/></>, async ({ host }) => {
     const [, split] = host.querySelectorAll<HTMLElement>('.conversation-topbar')
-    assert.equal(subscriptions.size, 0)
-    await openMenu(split!)
-    assert.deepEqual([...subscriptions], [2])
-    await clickMenuItem(menuItem('Mark resolved'), more(split!))
-    assert.equal(subscriptions.size, 0)
     await openMenu(split!)
     const move = menuItem('Move to another project')!
     await act(async () => move.focus())
@@ -256,7 +242,7 @@ test('more menu binds tracking and membership changes to its own conversation an
     const moveReview = mustQuery(document.body, '[role="alertdialog"]')
     assert.match(moveReview.textContent!, /entire history.*instructions and memory.*profile, model, node and working directory.*#2 Review.*Alpha.*Beta/)
     await actClick(button('Cancel'))
-    assert.equal(calls.length, 1)
+    assert.equal(calls.length, 0)
     await actClick(button('Beta'))
     await actClick(buttonByText(mustQuery(document.body, '[role="alertdialog"]'), 'Move'))
     await waitForCondition(() => !document.querySelector('[role="dialog"], [role="alertdialog"]'))
@@ -264,7 +250,6 @@ test('more menu binds tracking and membership changes to its own conversation an
     assert.deepEqual(refreshed, [`${pluginId}/directory`])
     await openMenu(split!, 'Remove from project')
     assert.deepEqual(calls, [
-      ['track', { conversationId: 2, tracking: 'resolved' }, 2],
       ['attach', { projectId: 'beta', conversationId: 2, fromProjectId: 'alpha' }, 2],
       ['detach', { projectId: 'alpha', conversationId: 2 }, 2],
     ])
@@ -376,22 +361,6 @@ test('row assignment distinguishes a project named New project and discards a st
     assert.ok(!document.querySelector('[role="alertdialog"], [role="dialog"]'))
     assert.deepEqual(h.logs.actions, [])
     assert.deepEqual(h.logs.screens, [])
-  })
-})
-
-test('disabling Projects leaves the independent follow-up menu active', async () => {
-  const { store, calls } = setup(false, true)
-  await withStoreRoot(store, <ConversationPane conversationId={1}/>, async ({ host }) => {
-    await openMenu(host)
-    assert.ok(menuItem('Remove from project') && menuItem('Mark resolved'))
-    await act(async () => store.updateLive(s => ({ ...s, plugins: s.plugins.filter(p => p.id !== pluginId),
-      uiContributions: s.uiContributions.filter(item => item.pluginId !== pluginId) })))
-    assert.ok(!menuItem('Remove from project') && menuItem('Mark resolved'))
-    await clickMenuItem(menuItem('Mark resolved'), more(host))
-    assert.deepEqual(calls, [['track', { conversationId: 1, tracking: 'resolved' }, 1]])
-    await openMenu(host)
-    await act(async () => store.updateLive(s => ({ ...s, plugins: [], uiContributions: [] })))
-    assert.ok(!menuItem('Mark resolved') && menuItem('New topic (/new)'))
   })
 })
 
@@ -696,25 +665,14 @@ test('archiving a project while the picker is open discards late workspace resul
 
 test('mobile project shortcuts count the same roots as the scoped overview and navigate with their filters', async () => {
   onTestFinished(mockMatchMedia(query => /max-width|coarse/.test(query), { innerWidth: 375 }).restore)
-  const { store, targets, members } = mobileOverview(true, input => {
-    if (input && typeof input === 'object' && 'rootId' in input && input.rootId === 2) return { items: [{ conversation: conversations[1], bucket: 'needs_attention', targetConversationId: 2 }], total: 1, unavailable: [] }
-    assert.deepEqual(input, { projectId: 'alpha', rootId: 3 })
-    return { items: [{ conversation: conversations[2], bucket: 'needs_attention', targetConversationId: 3,
-      report: { kind: 'blocked', summary: 'The invoice rules need clarification' } }], total: 1, unavailable: [] }
-  })
-  const scope = { pluginId, id: alpha.id }
+  const { store, targets, members } = mobileOverview()
   Object.assign(members, { 8: 'alpha', 9: 'alpha' })
   store.updateLive(s => ({ ...s, conversations: [
-    ...conversations, makeConversation(5, { parentConversationId: 2, status: 'working' }),
+    ...conversations.map(c => c.id === 3 ? { ...c, status: 'blocked' as const, doing: 'The invoice rules need clarification' } : c),
+    makeConversation(5, { parentConversationId: 2, status: 'blocked' }),
     makeConversation(6, { parentConversationId: 2, status: 'working' }), makeConversation(7, { parentConversationId: 4, status: 'blocked' }),
     makeConversation(8, { status: 'working', tags: ['helmx:archived'] }), makeConversation(9, { status: 'working', ownedBy: 'helmx' }),
-  ], uiContributions: [...s.uiContributions, {
-    pluginId: collaboration, surface: 'plugin.slot', spec: { id: 'follow-up-badge', target: OVERVIEW_CARD_META_SLOT, trackingDoc: 'tracking-index', client: { module: 'tracking.tsx', export: 'TrackingBadge' } },
-  }], pluginDocs: {
-    [`${pluginId}/directory`]: { ...directory, revision: 2 },
-    [`${collaboration}/revision`]: { revision: 1 },
-    [`${collaboration}/tracking-index`]: { byConversation: { 1: 'open', 2: 'open', 3: 'open' }, attentionScopes: { 1: [null], 2: [scope], 3: [scope] } },
-  } }))
+  ], pluginDocs: { [`${pluginId}/directory`]: { ...directory, revision: 2 } } }))
   await withStoreRoot(store, <ConversationPane conversationId={1}/>, async ({ host }) => {
     const overview = mustQuery<HTMLButtonElement>(host, '.project-title-trigger')
     const sheet = () => mustQuery<HTMLElement>(document.body, '.helmx-mobile-sheet')
@@ -722,7 +680,8 @@ test('mobile project shortcuts count the same roots as the scoped overview and n
     await actClick(overview)
     assert.match(sheet().textContent!, /The invoice rules need clarification/)
     assert.doesNotMatch(sheet().textContent!, /Answer|Review approval/)
-    const oldReview = buttonByText(sheet(), 'Review')
+    const invoice = () => mustQuery(sheet(), '[data-conversation-id="3"]')
+    const oldReview = buttonByText(invoice(), 'Review')
     await act(async () => store.updateLive(s => ({ ...s,
       conversations: [...s.conversations, makeConversation(13, { parentConversationId: 3, pendingAskCount: 1 })],
       pendingAsks: [makeAsk({ conversationId: 13, kind: 'approval', title: 'Confirm invoice' })],
@@ -731,14 +690,16 @@ test('mobile project shortcuts count the same roots as the scoped overview and n
     assert.doesNotMatch(sheet().textContent!, /The invoice rules/)
     await act(async () => store.updateLive(s => ({ ...s, conversations: s.conversations.filter(c => c.id !== 13), pendingAsks: [] })))
     assert.match(sheet().textContent!, /The invoice rules need clarification/)
-    await actClick(buttonByText(sheet(), 'Review'))
+    await actClick(buttonByText(invoice(), 'Review'))
     assert.deepEqual(targets.pop(), ['conversation:3', undefined])
     await actClick(overview)
     assert.ok(buttonByText(sheet(), 'Running 1'))
     await actClick(buttonByText(sheet(), 'Needs attention 2'))
     assert.ok(!document.querySelector('.helmx-mobile-sheet'))
     await actClick(overview)
-    await act(async () => store.updateLive(s => ({ ...s, plugins: s.plugins.filter(p => p.id !== collaboration) })))
+    await act(async () => store.updateLive(s => ({ ...s,
+      conversations: s.conversations.map(c => c.status === 'blocked' ? { ...c, status: 'idle', doing: undefined } : c),
+    })))
     assert.ok(buttonByText(sheet(), 'Needs attention 0'))
     assert.doesNotMatch(sheet().textContent!, /The invoice rules need clarification/)
     await actClick(buttonByText(sheet(), 'Running 2'))

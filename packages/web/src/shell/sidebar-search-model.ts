@@ -6,9 +6,9 @@ import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { compareSummaries } from '../lib/conversation-index.js'
 import type { querySummaries, QueryRow } from '../lib/store/conversation-query.js'
 import { SIDEBAR_RECENT_LIMIT, cardFromTree, compareOverviewCards, conversationCardState, projectViewedOverviewCards, type OverviewCard } from '../overview/overview-model.js'
-import { projectAttentionTree, resolveViewedAttentionBucket, type AttentionTreeAggregate, type CardScope } from './attention-model.js'
+import { projectAttentionTree, resolveViewedAttentionBucket, type AttentionTreeAggregate } from './attention-model.js'
 import { aggregateAttentionTree } from './attention-tree-index.js'
-import type { ConversationBackgroundIndex } from './conversation-status-model.js'
+import type { PendingRequests, ConversationBackgroundIndex } from './conversation-status-model.js'
 
 export function mergeSidebarTrees(
   liveTrees: readonly AttentionTreeAggregate[], cold: readonly ConversationSummary[],
@@ -38,7 +38,8 @@ export function mergeSidebarTrees(
   return [...byRoot.values()]
 }
 
-export function buildSidebarLiveCards(input: CardScope & {
+export function buildSidebarLiveCards(input: {
+  asks?: PendingRequests
   trees: readonly AttentionTreeAggregate[]
   background: ConversationBackgroundIndex
   profileLabels: ReadonlyMap<string, string>
@@ -66,7 +67,7 @@ export function buildSidebarLiveCards(input: CardScope & {
       const heldRoot = { ...root, unread: true }
       tree = aggregateAttentionTree(heldRoot, tree.members.map(member => member === root ? heldRoot : member), background)
     }
-    tree = projectAttentionTree(tree, input)
+    tree = projectAttentionTree(tree, input.asks)
     const bucket = resolveViewedAttentionBucket(tree, viewed) ?? 'idle'
     if (retained || queryIds.has(root.id) || root.pinned || bucket !== 'idle') {
       emit(tree)
@@ -87,7 +88,8 @@ function compareSidebarRecency(a: ConversationSummary, b: ConversationSummary) {
 
 export interface SidebarSearchResult { latest: ReturnType<typeof querySummaries>; rows: readonly QueryRow[]; total: number }
 
-export function mergeSidebarSearchCards(input: CardScope & {
+export function mergeSidebarSearchCards(input: {
+  asks?: PendingRequests
   liveCards: readonly OverviewCard[]
   retained?: ReadonlyMap<number, ConversationSummary>
   result: SidebarSearchResult
@@ -119,18 +121,17 @@ export function mergeSidebarSearchCards(input: CardScope & {
     const hasWaiting = native.hasWaiting || row.hasWaiting
     const compacting = row.compacting && (root === row.root || native.backgroundActive)
     const hasMachineActive = native.hasMachineActive || row.bucket === 'running'
-    const bucket = conversationActivityBucket({ hasError, hasWaiting, hasMachineActive }, hasUnreadConversationResult(root), row.trackedAttention)
+    const bucket = conversationActivityBucket({ hasError, hasWaiting, hasMachineActive }, hasUnreadConversationResult(root))
     const tree: AttentionTreeAggregate = {
       ...native, representative, hasError, hasWaiting, hasMachineActive,
       bucket: bucket === 'idle' ? null : bucket,
-      trackedAttention: row.trackedAttention, trackedFailure: row.trackedFailure,
       targetConversationId: row.targetConversationId,
       backgroundActive: native.backgroundActive || row.backgroundActive === true,
       backgroundSummary: native.backgroundSummary || (compacting ? t('shell.background.compacting') : ''),
       activeDescendantCount: Math.max(native.activeDescendantCount, row.activeDescendantCount),
     }
     const card = cardFromTree(tree, background, local?.profileLabel ?? row.profileLabel, t)
-    cards.set(root.id, { ...card, ...conversationCardState(projectAttentionTree(tree, input)), runningSince: row.runningSince, waitingSince: row.waitingSince })
+    cards.set(root.id, { ...card, ...conversationCardState(projectAttentionTree(tree, input.asks)), runningSince: row.runningSince, waitingSince: row.waitingSince })
   }
   return [...cards.values()].sort(compareOverviewCards)
 }

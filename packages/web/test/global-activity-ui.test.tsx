@@ -12,7 +12,7 @@ import { createViewport } from './helpers/shell-viewport.js'
 import { afterEach, beforeAll, beforeEach, describe, test, vi } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import { OVERVIEW_CARD_META_SLOT, type PluginUiContribution, type ScreenSpec, type WorkbenchPanelSpec } from '@helmx/protocol/browser'
+import { type PluginUiContribution, type ScreenSpec, type WorkbenchPanelSpec } from '@helmx/protocol/browser'
 import { actClick, actKey, actType, ensureHappyDom, flushMacrotask, mustQuery, waitForCondition } from './helpers/dom-harness.js'
 import { jsonOk, withFetchJson, withFetchStub, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { makeAsk, makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
@@ -65,7 +65,7 @@ describe('global-activity-ui', () => {
     document.body.innerHTML = ''
   })
 
-  test('sparse activity keeps approval and error targets, hydrates public tracking references, and batch reads the unread set', async () => {
+  test('sparse activity keeps approval and error targets, hydrates approval sources outside the working set, and batch reads the unread set', async () => {
     const pluginId = 'builtin:workflow'
     const root = makeConversation(10, { status: 'idle' })
     const failed = makeConversation(11, { status: 'error', parentConversationId: 10, stateChangeSeq: 5, lastError: 'Worker failed' })
@@ -73,15 +73,10 @@ describe('global-activity-ui', () => {
     const done = makeConversation(20, { status: 'done', unread: true, stateChangeSeq: 8 })
     const target = makeConversation(30, { status: 'idle', title: 'Review changes' })
     const linked = makeConversation(40, { status: 'idle' })
-    const trackingDoc = 'tracking-index'
-    const tracking = { byConversation: { 30: 'open' }, attentionScopes: { 30: [null] } }
     const cold = new Map([approval, target, linked].map(c => [c.id, c]))
     const store = makeTestStore({ authenticated: true, primaryTarget: { kind: 'overview' } })
     const snapshot = { bootId: 'sparse-activity', seq: 1, conversationCoverage: 'sparse' as const, conversations: [root, failed, done],
-      pendingAsks: [], plugins: [makePlugin({ id: pluginId })], ui: [...WORKFLOW_UI, {
-        pluginId, surface: 'plugin.slot', spec: { id: 'tracking', target: OVERVIEW_CARD_META_SLOT, trackingDoc, client: { module: 'index.tsx' } },
-      }] satisfies PluginUiContribution[], pluginDocs: [
-        { pluginId, name: trackingDoc, value: tracking },
+      pendingAsks: [makeAsk({ id: 'review-changes', conversationId: target.id })], plugins: [makePlugin({ id: pluginId })], ui: WORKFLOW_UI, pluginDocs: [
         { pluginId, name: 'runs-signal', value: { activityItems: [
           { id: 'linked', statusTone: 'done', title: 'Represented by a conversation', conversationId: linked.id },
           { id: 'standalone', statusTone: 'done', title: 'Standalone run', conversationId: 41 },
@@ -127,7 +122,7 @@ describe('global-activity-ui', () => {
       assert.deepEqual(row(10)?.intent, { type: 'navigate', target: { kind: 'conversation', conversationId: 12 } })
       await apply({ type: 'conversation.upsert', conversation: { ...failed, status: 'idle' } })
       assert.equal(attention.tone, 'blocked')
-      await apply({ type: 'plugin.doc.updated', doc: { pluginId, name: trackingDoc, value: { byConversation: tracking.byConversation } } })
+      await apply({ type: 'ask.resolved', askId: 'review-changes', status: 'superseded', answers: {} })
       assert.equal(row(30), undefined)
 
       await act(async () => items.markAllDoneActivityReadFromOmnibox())

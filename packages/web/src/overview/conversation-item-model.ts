@@ -52,9 +52,8 @@ export function conversationCardStatus(card: OverviewCard, viewedConversationIds
   return resolveConversationStatusIndication({
     conv: card.root,
     aggregate: {
-      errorCount: Number(card.hasError || !!card.trackedFailure),
+      errorCount: Number(card.hasError),
       waitingCount: Number(card.hasWaiting),
-      needsAttention: card.trackedAttention,
       activeCount: Number(card.bucket === 'running' && !card.backgroundActive),
     },
     background: { active: card.backgroundActive, summary: card.backgroundSummary },

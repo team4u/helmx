@@ -20,7 +20,7 @@ function isPending(item: ActivityItem) {
 }
 
 function ChangesDialog({ conversationId, close }: { conversationId?: number; close: () => void }) {
-  const { relations: registered, outlets, registerChanges, attach, cardActions, resolvedCards, attachActions } = useRelationOutlets()
+  const { relations: registered, outlets, registerChanges, attach, cardActions, attachActions } = useRelationOutlets()
   // Idle peers can have fallen out of the live working set. Retain their summaries only while the dialog is open.
   const peerIds = registered.map(row => row.conversationId)
   const { byId, reload } = useConversationSummaries(peerIds)
@@ -108,7 +108,7 @@ function ChangesDialog({ conversationId, close }: { conversationId?: number; clo
     {tabs}
     {conversation && <PluginSlot name={CONVERSATION_THREADS_SLOT} ownerPluginId="builtin:conversation" conversationId={conversation.id}
       slotProps={{ conversation, mode: 'changes', mobile, isSplit: right?.kind === 'conversation' && right.conversationId === conversation.id,
-        registerChanges, actionsOutlet: actionsOutlet ?? undefined, outlets, cardActions, resolvedCards, representedAsks, onNavigate: close } satisfies ConversationThreadsSlotProps} />}
+        registerChanges, actionsOutlet: actionsOutlet ?? undefined, outlets, cardActions, representedAsks, onNavigate: close } satisfies ConversationThreadsSlotProps} />}
     {directoryIssue?.status === 'error' && <EmptyState compact title={copy.directoryError} action={<Button size="sm" onClick={directoryIssue.retry}>{t('common.retry')}</Button>} />}
     {peerError && <EmptyState compact title={peerError} action={<Button size="sm" onClick={reload}>{t('common.retry')}</Button>} />}
     {(loading || directoryIssue?.status === 'loading') && !items.length && <LoadingState />}

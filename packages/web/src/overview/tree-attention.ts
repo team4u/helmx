@@ -1,13 +1,12 @@
 import type { AskSpec, ConversationSummary } from '@helmx/protocol/browser'
 import type { AttentionTreeAggregate } from '../shell/attention-model.js'
+import type { PendingRequests } from '../shell/conversation-status-model.js'
 
-export type PendingRequests = ReadonlyMap<number, readonly AskSpec[]>
 export const attentionPriority = { question: 0, blocked: 1, error: 2 }
 export interface AttentionItem {
   kind: keyof typeof attentionPriority
   source: ConversationSummary
   ask?: AskSpec
-  tracked?: true
   at: number
 }
 
@@ -33,9 +32,6 @@ export function treeAttention(tree: AttentionTreeAggregate, asks: PendingRequest
     if (items.length > start) continue
     if (source.status === 'blocked' || source.pendingAskCount) items.push({ kind: 'blocked', source, at: source.updatedAt })
     else if (source.status === 'error') items.push({ kind: 'error', source, at: source.updatedAt })
-  }
-  if (!items.length && members === tree.members && (tree.trackedFailure || tree.trackedAttention)) {
-    items.push({ kind: tree.trackedFailure ? 'error' : 'blocked', source: tree.root, at: tree.root.updatedAt, tracked: true })
   }
   return items.sort(compareAttention)
 }

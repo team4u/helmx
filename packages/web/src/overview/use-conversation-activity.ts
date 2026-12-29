@@ -6,7 +6,6 @@ import { mergeActivityConversations, useActivityBackground, useReadingTargets, u
 import { resolveNotificationRootId } from '../shell/quiet-notify-model.js'
 import { projectOf } from './conversation-groups.js'
 import { useConversationGrouping, useDirectoryMembers } from './use-conversation-grouping.js'
-import { useConversationTracking } from './use-conversation-tracking.js'
 import { canUseAssistant } from '../assistant/personal.js'
 import { treeAttention } from './tree-attention.js'
 
@@ -29,9 +28,7 @@ export function useConversationActivity(conversationId?: number, peers?: readonl
   const project = useMemo(() => rootId === undefined ? undefined : projectOf(directories, rootId), [directories, rootId])
   const scope = useMemo(() => conversationId === undefined || rootId === undefined ? undefined : { id: conversationId, rootId, project, conversation },
     [conversationId, rootId, project, conversation])
-  const { tracking, attention, failures, trackingDocs, ready } = useConversationTracking(directories, project)
-  const trees = useMemo(() => !attention.size && !failures.size && !asks.size ? raw
-    : raw.map(tree => projectAttentionTree(tree, { attention, failures, asks })), [raw, attention, failures, asks])
+  const trees = useMemo(() => asks.size ? raw.map(tree => projectAttentionTree(tree, asks)) : raw, [raw, asks])
   const byRoot = useMemo(() => new Map(trees.map(tree => [tree.root.id, tree])), [trees])
   const global = useHelmxSelector(s => conversationId === undefined || canUseAssistant(s, conversationId))
   const pending = useMemo(() => {
@@ -45,8 +42,8 @@ export function useConversationActivity(conversationId?: number, peers?: readonl
       return items
     }
   }, [asks])
-  return useMemo(() => ({ scope, global, directories, directoryIssue, trees, byRoot, asks, pending, background, tracking, trackingDocs, viewed, ready: ready && !pendingBadgeDocs.size }),
-    [scope, global, directories, directoryIssue, trees, byRoot, asks, pending, background, tracking, trackingDocs, viewed, ready, pendingBadgeDocs])
+  return useMemo(() => ({ scope, global, directories, directoryIssue, trees, byRoot, asks, pending, background, viewed, ready: !pendingBadgeDocs.size }),
+    [scope, global, directories, directoryIssue, trees, byRoot, asks, pending, background, viewed, pendingBadgeDocs])
 }
 
 export type ConversationActivity = ReturnType<typeof useConversationActivity>

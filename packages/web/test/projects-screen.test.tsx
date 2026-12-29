@@ -34,7 +34,6 @@ const slots = [
   slot('builtin:notes', 'notes-profile-picker', 'builtin:profile/resource-picker', 'notes-picker.tsx', 'NotesPicker'),
   slot('builtin:notes', 'notes-picker', 'builtin:notes/picker', 'notes-picker.tsx', 'NotesPicker'),
   slot(memoryId, 'p', 'builtin:projects/memory', 'index.tsx', 'ProjectMemorySection'),
-  slot(collaborationId, 'tracking', 'builtin:collaboration/tracking', 'tracking.tsx', 'TrackingActions'),
   slot(collaborationId, 'requests', 'builtin:collaboration/requests', 'history.tsx', 'MessageHistory'),
   slot(collaborationId, 'results', 'builtin:collaboration/results', 'results.tsx', 'RecentResults'),
 ]
@@ -111,8 +110,8 @@ const initialItems: ProjectActivityItem[] = [
   item(conversation, 'idle'), { ...item(review, 'needs_attention'), targetConversationId: 9, report: { kind: 'blocked', summary: 'Approval required', entryId: 25, createdAt: 1 },
     executions: [{ kind: 'workflow', title: 'Build details', id: 'job', status: 'running', target: 'screen:builtin:workflow/library?run=job' }] },
   item(makeConversation(3, { title: 'Running build', status: 'working' }), 'running'),
-  { ...item(makeConversation(4, { title: 'Monitor' }), 'idle'), tracking: 'open' },
-  { ...item(makeConversation(5, { title: 'Done' }), 'idle'), tracking: 'resolved' },
+  item(makeConversation(4, { title: 'Monitor' }), 'idle'),
+  item(makeConversation(5, { title: 'Done' }), 'idle'),
   item(makeConversation(6, { title: 'Newer', updatedAt: 75 }), 'idle'),
 ]
 const basicItems = initialItems.filter(({ conversation }) => [1, 2, 4].includes(conversation.id))
@@ -156,7 +155,7 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
         ] : [], hasMore: false }
         throw new Error(`Unexpected Notes action ${action}`)
       }
-      if (['messages', 'track'].includes(action)) assert.equal(_id, collaborationId)
+      if (action === 'messages') assert.equal(_id, collaborationId)
       switch (action) {
         case 'get': return args.projectId === 'old' ? archive : state.project
         case 'list': return { projects: [archive, state.project], summaries }
@@ -192,7 +191,7 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
         }
         case 'search': return { hits: [{ title: 'Indexed result', snippet: 'matching words', conversationId: 2, entryId: 33 }], hasMore: false }
         case 'read_resource': return { content: `Page from ${args.offset}`, totalLines: 242, truncated: args.offset === 1, nextOffset: args.offset === 1 ? 77 : undefined }
-        case 'archive': case 'restore': case 'delete': case 'update': case 'track': case 'detach': return {}
+        case 'archive': case 'restore': case 'delete': case 'update': case 'detach': return {}
         default: throw new Error(`Unexpected action ${action}`)
       }
     } })
@@ -224,7 +223,7 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
     const pending = state.items.filter(i => i.bucket === 'needs_attention')
     return children({ needsAttention: pending.length, running: 0, attention: pending.slice(0, attentionLimit).map(i => ({
       root: h.port.getConversationSummary(i.conversation.id) ?? i.conversation,
-      target: makeConversation(i.targetConversationId), tracked: false,
+      target: makeConversation(i.targetConversationId),
     })) })
   }
   h.ctx.openAgentStandby = (profileId, opts) => { standby.push({ profileId, opts }); return true }
@@ -445,24 +444,6 @@ test('project conversation details open execution and source links', async () =>
   await setParams({ ...detail, dialog: 'conversation-2' })
   await click('View source', dialog())
   assert.deepEqual(h.logs.screens, ['screen:builtin:workflow/library?run=job', 'conversation:2?entry=25'])
-})
-
-test('conversation details support tracking, resolving and reopening', async () => {
-  const h = setup()
-  h.state.items = initialItems
-  const { setParams } = await mountPage(detail, h)
-  const manage = async (id: number, text: string) => {
-    await setParams({ ...detail, dialog: `conversation-${id}` })
-    await click(text, dialog())
-  }
-  await manage(2, 'Follow up')
-  await manage(4, 'Resolve')
-  await manage(4, 'Stop following')
-  await manage(5, 'Reopen')
-  assert.deepEqual(h.logs.actions.filter(a => a.actionId === 'track').map(a => a.input), [
-    { conversationId: 2, tracking: 'open' }, { conversationId: 4, tracking: 'resolved' },
-    { conversationId: 4, tracking: null }, { conversationId: 5, tracking: 'open' },
-  ])
 })
 
 test('link picker excludes members and requires explicit confirmation before moving from another project', async () => {
@@ -1041,7 +1022,7 @@ test('workbench previews the real request, checks comparison availability on cli
   h.port.workbenchNavigation = () => ({ getSnapshot: () => ({ active: true, canCompare, toggle() {}, openIfEmpty: () => false }), subscribe: () => () => {} })
   h.port.groupActivity = ({ children, attentionLimit }) => {
     assert.equal(attentionLimit, 3)
-    return children({ needsAttention: 1, running: 0, attention: [{ root: review, target: makeConversation(9, { pendingAskCount: 1 }), tracked: false }] })
+    return children({ needsAttention: 1, running: 0, attention: [{ root: review, target: makeConversation(9, { pendingAskCount: 1 }) }] })
   }
   await h.withMount(<Panel conversation={conversation} />, async ({ container }) => {
     assert.match(container.textContent!, /Check testsApproval required/)

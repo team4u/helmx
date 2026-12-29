@@ -94,6 +94,7 @@ export function useTaskSections(
   groups: readonly TabSwitcherGroup[], activityGroups: readonly GlobalActivityGroup[],
 ): TaskSections {
   const workspace = useWorkspaceTabs()
+  const pendingAsks = useHelmxSelector(s => s.pendingAsksByConv)
   const rightStage = useRightStage()
   const primary = usePrimaryTarget()
   const reading = useReadingTargets()
@@ -123,17 +124,17 @@ export function useTaskSections(
       if (!summary) return displayTab(tab)
       const label = summary.title.trim() || t('conv.labelWithId', { id: summary.id })
       const { statusTone, statusLabel } = resolveConversationTabStatus(summary, viewed.has(summary.id),
-        snapshot.byConversation, conversations, t, workspace.trackedAttention)
+        snapshot.byConversation, conversations, t, pendingAsks)
       return { ...tab, label, title: label, statusTone, statusLabel }
     })
     const rightItems = buildRightStageTabStripItems({
       rightStage: reading.rightStage ?? { ...rightStage, activeKey: '' }, conversations, groupedUi, locale, t, dynamicMetaByKey,
       dirtyTabKeys: new Set([...dynamicMetaByKey].filter(([, meta]) => meta.dirty).map(([key]) => key)),
-      background: snapshot.byConversation, trackedAttention: workspace.trackedAttention,
+      background: snapshot.byConversation, pendingAsks,
       primaryConversationId: primary.kind === 'conversation' ? primary.conversationId : undefined,
     })
     return buildOpenSections(workspace, groups, rightStage, rightItems.map(displayRightTab), groupedUi.screens, {
       open: t('shell.tabs.openTabs'), right: t('common.workbench'),
     }, tabs)
-  }, [scope, activityItems, activityGroups, workspace, groups, rightStage, displayTab, displayRightTab, primary, viewed, reading, retained, live, snapshot, dynamicMetaByKey, groupedUi, locale, t])
+  }, [scope, activityItems, activityGroups, workspace, groups, rightStage, displayTab, displayRightTab, primary, viewed, reading, retained, live, pendingAsks, snapshot, dynamicMetaByKey, groupedUi, locale, t])
 }
