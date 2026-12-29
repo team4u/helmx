@@ -164,7 +164,7 @@ function OverviewLiveDurationReadout({
     <>
       {leadingSeparator && <span className="overview-card-sub-sep" aria-hidden="true">·</span>}
       <span
-        className={isWaiting ? `overview-card-sub-time overview-card-sub-time-warn${isLong ? ' overview-card-sub-time-long-warn' : ''} mono tabular-nums` : `overview-card-sub-time${isLong ? ' overview-card-sub-time-long' : ''} mono tabular-nums`}
+        className={isWaiting ? `overview-card-sub-time overview-card-sub-time-warn${isLong ? ' overview-card-sub-time-long-warn' : ''} mono tabular-nums` : 'overview-card-sub-time mono tabular-nums'}
         data-long={isLong ? 'true' : undefined}
         title={tips.length ? tips.join('\n') : undefined}
       >
