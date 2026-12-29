@@ -10,6 +10,7 @@ import {
   buildSafeContentDisposition,
   isInlineSafeMime,
   readBody,
+  readBoundedBytes,
   s,
   sniffBinaryMime,
   type EnvScanTreeOptions,
@@ -77,6 +78,17 @@ export const IMPORT_ASSET_OUTPUT_SCHEMA = s.extend(ASSET_BASE_SCHEMA, {
   sha256: s.string({ description: 'SHA-256 hex digest of the stored asset bytes' }),
   relativePath: s.optional(s.string({ description: 'Encoded POSIX relative path from notePath to the stored asset when notePath is provided' })),
   markdownLink: s.optional(s.string({ description: 'Ready-to-insert Markdown image or file link when notePath is provided' })),
+})
+
+export const DOWNLOAD_ASSET_INPUT_SCHEMA = s.object({
+  vault: s.optional(VAULT_ID_PARAM_SCHEMA),
+  path: s.string({ minLength: 1, description: 'Vault-relative attachment path (under assets/ in the default Vault)' }),
+  conversationId: s.optional(s.integer({ minimum: 1, description: 'Destination conversation for the artifact (defaults to the current conversation)' })),
+})
+export const DOWNLOAD_ASSET_OUTPUT_SCHEMA = s.object({
+  vault: s.string(), nodeId: s.string(), path: s.string(), conversationId: s.integer(),
+  artifactId: s.string(), name: s.string(), mimeType: s.string(), size: s.integer(),
+  target: s.string({ description: 'Artifact link target for chat' }),
 })
 
 export const DELETE_ASSET_INPUT_SCHEMA = s.object({
@@ -231,6 +243,22 @@ export async function openVaultAssetStreamWithFs(
   const relPath = normalizeAssetRelPath(rawPath, { allowAnyVaultFolder: options.allowAnyVaultFolder })
   const streamRes = await fs.openBinaryStream(relPath, { maxBytes: NOTES_MAX_ASSET_BYTES, signal: options.signal }).catch((err) => mapScopedFsAssetError(err, relPath))
   return { relPath, streamRes }
+}
+
+export async function readAssetForArtifact(fs: ScopedNodeFs, rawPath: string, options: { allowAnyVaultFolder: boolean; signal?: AbortSignal }) {
+  const { relPath, streamRes } = await openVaultAssetStreamWithFs(fs, rawPath, options)
+  const reader = streamRes.stream.getReader()
+  try {
+    const bytes = await readBoundedBytes(reader, NOTES_MAX_ASSET_BYTES)
+    if (!(bytes instanceof Uint8Array)) throw assetTooLargeError(NOTES_MAX_ASSET_BYTES)
+    options.signal?.throwIfAborted()
+    if (bytes.byteLength !== streamRes.size) throw new HelmxError('notes_asset_changed', 'Attachment size changed during download', 409)
+    const mimeType = streamRes.inlineSafe && isInlineSafeMime(streamRes.mimeType) ? streamRes.mimeType : 'application/octet-stream'
+    return { relPath, file: { name: path.posix.basename(relPath), mimeType, bytes } }
+  } finally {
+    reader.releaseLock()
+    await streamRes.close()
+  }
 }
 
 export async function buildAssetStreamDownloadResponse(

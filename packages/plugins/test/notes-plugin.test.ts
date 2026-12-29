@@ -119,7 +119,7 @@ test('bootstrap, restart preservation, anti-preemption, onTurnSettled & two-phas
     for (const sub of NOTES_VAULT_SUBDIRS) assert.equal(existsSync(path.join(expectedVaultDir, sub)), true)
     const skillMd = await rt1.kernel.skills.readFile(NOTES_SKILL_ID, 'SKILL.md')
     assert.ok(parseSkillFrontmatter(skillMd).managedByPlugin === NOTES_PLUGIN_ID && skillMd.includes('### 原始记录') && !skillMd.includes('`glob`') && skillMd.includes('notes_edit_overlap'))
-    for (const id of ['index', 'read', 'save', 'delete', 'list_assets', 'import_asset', 'delete_asset']) assert.ok(skillMd.includes(`builtin:notes.${id}`))
+    for (const id of ['index', 'watch', 'read', 'save', 'delete', 'list_assets', 'download_asset', 'import_asset', 'delete_asset']) assert.ok(skillMd.includes(`builtin:notes.${id}`))
 
     const customVaultDir = path.join(dataDir, 'my-custom-vault')
     await mkdir(customVaultDir, { recursive: true })
@@ -213,7 +213,8 @@ test('public actions, Vault CRUD/CAS/redaction/symlinks, config fallback, and HT
     ['save', false, ['notes', 'save'], [{ field: 'path', required: true }]], ['rename', false, ['notes', 'rename'], [{ field: 'path', required: true }]],
     ['delete', false, ['notes', 'delete'], [{ field: 'path', required: true }]], ['capture_conversation', false, ['notes', 'capture'], undefined],
     ['history', true, ['notes', 'history'], [{ field: 'path', required: true }]], ['revision', true, ['notes', 'revision'], [{ field: 'path', required: true }]],
-    ['init_git', false, ['notes', 'init-git'], undefined],
+    ['init_git', false, ['notes', 'init-git'], undefined], ['watch', true, ['notes', 'watch'], undefined],
+    ['download_asset', false, ['notes', 'download-asset'], [{ field: 'path', required: true }]],
     ['list_assets', true, ['notes', 'assets'], undefined], ['import_asset', false, ['notes', 'import-asset'], [{ field: 'sourcePath', required: true }]],
     ['delete_asset', false, ['notes', 'delete-asset'], [{ field: 'path', required: true }]], ['create_folder', false, ['notes', 'create-folder'], [{ field: 'path', required: true }]],
     ['rename_folder', false, ['notes', 'rename-folder'], [{ field: 'path', required: true }]], ['delete_folder', false, ['notes', 'delete-folder'], [{ field: 'path', required: true }]],
@@ -278,6 +279,24 @@ test('public actions, Vault CRUD/CAS/redaction/symlinks, config fallback, and HT
   const svgUp = await http.request('?name=icon.svg&notePath=topics/spec.md', SVG_BYTES, { 'content-type': 'image/svg+xml' })
   const svgMeta = (await svgUp.json()) as WriteVaultAssetResult
   assert.equal((await http.read(svgMeta.path)).headers.get('content-type'), 'application/octet-stream')
+  const recipient = await h.kernel.conversations.createConversation({ profileId: NOTES_PROFILE_ID })
+  const context = { conversationId: recipient.id }
+  const download = await h.invoke('download_asset', { path: uploaded.path }, context, { surface: 'run_action' })
+  assert.deepEqual(download, {
+    vault: 'default', nodeId: 'local', path: uploaded.path, conversationId: recipient.id,
+    artifactId: download.artifactId, name: uploaded.name, mimeType: 'image/png', size: PNG_1X1_BYTES.length, target: `artifact:${download.artifactId}`,
+  })
+  const copy = await h.kernel.conversations.readAuthorizedArtifact(recipient.id, download.artifactId)
+  assert.deepEqual([...copy.bytes], [...PNG_1X1_BYTES])
+  assert.equal((await h.invoke('download_asset', { path: svgMeta.path, ...context })).mimeType, 'application/octet-stream')
+  await assert.rejects(h.invoke('download_asset', { path: uploaded.path }), { code: 'validation_error' })
+  await h.seedFiles({ 'assets/large.bin': new Uint8Array(15 * 1024 * 1024 + 1) })
+  await assert.rejects(h.invoke('download_asset', { path: 'assets/large.bin' }, context), { code: 'artifact_too_large', status: 413 })
+  await symlink(path.join(outsideDir, 'diagram-copy.png'), path.join(h.vaultDir, 'assets/escape.png'))
+  await assert.rejects(h.invoke('download_asset', { path: 'assets/escape.png' }, context), { code: 'notes_path_escape' })
+  for (const invalid of ['topics/file.png', 'assets/.hidden', 'assets/foo.md', 'assets/../file']) {
+    await assert.rejects(h.invoke('download_asset', { path: invalid }, context), { code: 'validation_error' })
+  }
   assert.equal((await http.request('', PNG_1X1_BYTES)).status, 400)
   assert.equal((await http.request('?name=huge.bin', new Uint8Array([1]), { 'content-length': String(NOTES_MAX_ASSET_BYTES + 1) })).status, 413)
 
@@ -388,7 +407,9 @@ test('multi-vault, restrictToCwd, complete_notes, Phase 2 Knowledge Hub (FTS5/ba
   assert.ok(sliced.content.includes('Line 6: First.') && sliced.contextHint?.includes('builtin:notes.read_text') && sliced.contextHint.includes('builtin:notes.grep'))
   await assertRejectsCode(() => resolver.resolve({ purpose: 'input', reference: { provider: NOTES_PLUGIN_ID, id: 'topics/cache-architecture.md#L10-L5', label: 'Bad' }, conversation: convSum, maxBytes: 24_576 }), 'validation_error', 400)
 
-  const cap = await h.invoke('capture_conversation', { conversationId: conv.id, hint: 'Redis latency notes' })
+  const caller = await h.kernel.conversations.createConversation({ profileId: NOTES_PROFILE_ID })
+  const cap = await h.invoke('capture_conversation', { conversationId: conv.id, hint: 'Redis latency notes' }, { conversationId: caller.id }, { surface: 'run_action' })
+  assert.equal(cap.conversationId, conv.id)
   const capRead = await h.invoke('read', { path: cap.path })
   assert.ok(!capRead.content.startsWith('---') && capRead.content.includes(`> 来源：[对话 #${conv.id}](conversation:${conv.id}?entry=${convSum.lastEntryId})`))
 
@@ -536,6 +557,10 @@ test('remote-node E2E (POSIX & Windows, offline 409, FTS5 preserve, reconnect sy
     const upRes = await http.request('?vault=remote-kb&name=d.svg', SVG_BYTES)
     const uploaded = (await upRes.json()) as WriteVaultAssetResult
     await http.checkCached(uploaded.path, 'remote-kb')
+    const artifactInput = { path: uploaded.path, vault: 'remote-kb', conversationId: sConv.id }
+    const downloaded = await invoke('download_asset', artifactInput)
+    assert.equal(downloaded.nodeId, 'remote-box')
+    assert.deepEqual([...await kernel.artifacts.readBuffer(downloaded.artifactId)], [...SVG_BYTES])
 
     assert.equal((await invoke('init_git', { vault: 'remote-kb' })).initialized, true)
     assert.deepEqual((await invoke('history', { vault: 'remote-kb', path: 'topics/cluster.md' })).entries, [])
@@ -547,6 +572,8 @@ test('remote-node E2E (POSIX & Windows, offline 409, FTS5 preserve, reconnect sy
     await assertRejectsCode(() => invoke('read', { vault: 'remote-kb', path: 'topics/cluster.md' }), 'node_offline', 409)
     assert.ok(Date.now() - t0 < 2_000)
     assert.equal((await http.read(uploaded.path, 'remote-kb')).status, 409)
+    await assert.rejects(invoke('download_asset', artifactInput), { code: 'node_offline', status: 409 })
+    await assert.rejects(invoke('watch', { vault: 'remote-kb' }), { code: 'node_offline', status: 409 })
     assert.ok(!(await invoke('complete_notes', { query: 'Cluster' })).items.some((i) => i.id.startsWith('remote-kb:')))
     const searchProvider = notesSearch(kernel)
     assert.ok(!(await searchProvider.search({ query: 'Cluster architecture', limit: 10 }, new AbortController().signal)).some((i) => i.target.includes('vault=remote-kb')))

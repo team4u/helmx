@@ -6,9 +6,9 @@ import { createKeyedMutex, truncateUtf8 } from '@helmx/env-io'
 import { randomBytes } from 'node:crypto'
 import { mkdir, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { HelmxError, readBody, sniffBinaryMime, type ScopedFsTarget, type ScopedNodeFs } from '@helmx/protocol'
+import { HelmxError, readBody, readBoundedBytes, sniffBinaryMime, type HelmxHostApi, type PluginActionContext, type ScopedFsTarget, type ScopedNodeFs } from '@helmx/protocol'
 import type { TerminalExecResult, TerminalNodeDescriptor } from './actor-io.js'
-import type { TerminalSession } from './contracts.js'
+import type { TerminalSession, UploadAttachmentInput } from './contracts.js'
 
 import { MAX_TERMINAL_ATTACHMENT_BYTES } from './terminal-values.js'
 export { MAX_TERMINAL_ATTACHMENT_BYTES } from './terminal-values.js'
@@ -46,6 +46,37 @@ export function normalizeAttachmentMime(rawContentType: string | null | undefine
 
 const attachmentTooLargeError = (maxBytes: number, details?: Record<string, unknown>) =>
   new HelmxError('terminal_attachment_too_large', `Uploaded attachment exceeds maximum allowed size (${maxBytes} bytes)`, 413, { maxBytes, ...(details ?? {}) })
+
+export interface TerminalAttachmentSource { bytes: Uint8Array; filename?: string; contentType?: string }
+
+export async function readAttachmentSource(
+  host: Pick<HelmxHostApi, 'readArtifact' | 'scopedFs'>, session: TerminalSession, input: UploadAttachmentInput, context: PluginActionContext,
+): Promise<TerminalAttachmentSource> {
+  const maxBytes = MAX_TERMINAL_ATTACHMENT_BYTES
+  if (input.artifactId !== undefined) {
+    const conversationId = context.conversationId ?? input.conversationId
+    if (conversationId === undefined) throw new HelmxError('validation_error', 'Specify conversationId when reading an artifact outside a conversation', 400)
+    const { metadata, bytes } = await host.readArtifact(conversationId, input.artifactId, { maxBytes })
+    if (input.conversationId !== undefined && metadata.conversationId !== input.conversationId) {
+      throw new HelmxError('artifact_forbidden', 'Attachment does not belong to the specified source conversation', 403)
+    }
+    return { bytes, filename: input.filename ?? metadata.name, contentType: metadata.mimeType }
+  }
+  const source = input.sourcePath
+  if (!source) throw new HelmxError('validation_error', 'Specify sourcePath or artifactId', 400)
+  const fs = host.scopedFs({ nodeId: session.nodeId, rootPath: session.cwd })
+  const opened = await fs.openBinaryStream(source, { maxBytes, signal: context.signal })
+  const reader = opened.stream.getReader()
+  try {
+    const bytes = await readBoundedBytes(reader, maxBytes)
+    if (!(bytes instanceof Uint8Array)) throw attachmentTooLargeError(maxBytes)
+    if (bytes.length !== opened.size) throw new HelmxError('terminal_attachment_changed', 'Attachment size changed during upload', 409)
+    return { bytes, filename: input.filename ?? source.split('/').at(-1), contentType: opened.mimeType }
+  } finally {
+    reader.releaseLock()
+    await opened.close()
+  }
+}
 
 export interface ReadAttachmentUploadOptions { readonly allowEmpty?: boolean }
 
