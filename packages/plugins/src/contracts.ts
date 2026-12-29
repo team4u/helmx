@@ -688,11 +688,11 @@ export function sameSource(a?: ExecutionSource, b?: ExecutionSource) {
   return sameInput(a, b) && a?.requestId === b?.requestId && a?.upstreamExecutionId === b?.upstreamExecutionId
 }
 
-export function assertIndependentBrief(ctx: HelmxPluginContext, conversationId: number, source: ExecutionSource | undefined, prompt: string) {
+export function assertIndependentBrief(ctx: HelmxPluginContext, conversationId: number, source: ExecutionSource | undefined, prompt: string, binding?: Partial<WorkBinding>) {
   if (!source) return
   const brief = ctx.host.redact(prompt.trim())
   for (const { pluginId, impl } of ctx.consume<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID)) {
-    if (pluginId !== ctx.pluginId && impl.hasBrief?.(conversationId, source, brief)) {
+    if (pluginId !== ctx.pluginId && impl.hasBrief?.(conversationId, source, brief, binding)) {
       throw new HelmxError('duplicate_assignment', `本次请求已有相同派工在 ${pluginId} 执行`, 409)
     }
   }
@@ -730,7 +730,7 @@ export interface ConversationActivityCapability {
   active(conversationIds: ReadonlySet<number>): Array<{ conversationId: number; execution: ConversationExecution }>
   abortWork?(workId: string, revision: number): Promise<void>
   parentExecutionId?(conversationId: number): string | undefined
-  hasBrief?(conversationId: number, source: ExecutionSource, brief: string): boolean
+  hasBrief?(conversationId: number, source: ExecutionSource, brief: string, binding?: Partial<WorkBinding>): boolean
   /** Includes settled records. When supplied, conversationId must be the direct parent or a recorded child. */
   ownsRun?(workId: string, revision: number, runId: string, conversationId?: number): boolean
 }

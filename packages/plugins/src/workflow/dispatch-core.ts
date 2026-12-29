@@ -377,7 +377,7 @@ export async function executeSubagentDispatch(
   let releaseClaim: () => void
   {
     const signature = subagentCallSignature({ ...common, label, maxSubagentDepth }, redact)
-    const dedupKey = canonicalJsonStringify([execCtx.conversationId, source, signature])
+    const dedupKey = canonicalJsonStringify([execCtx.conversationId, source, workIdentity(work), signature])
     const inflightConflict = inflightSubagents.findConflict(dedupKey)
     if (inflightConflict !== undefined) {
       const owner = inflightConflict.callId === undefined ? '' : ` (callId=${inflightConflict.callId})`
@@ -386,7 +386,7 @@ export async function executeSubagentDispatch(
     }
     const activeDuplicate = (workflows.listActiveSubagentRuns?.(execCtx.conversationId) ?? []).find(
       (run) => (execCtx.callId === undefined || run.parentToolCallId !== execCtx.callId) &&
-        sameSource(run.source, source) && (source !== undefined || (run.workId === work?.workId && run.revision === work?.revision)) &&
+        sameSource(run.source, source) && run.workId === work?.workId && run.revision === work?.revision &&
         subagentCallSignature(run.spec, redact) === signature,
     )
     if (activeDuplicate !== undefined) {

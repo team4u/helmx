@@ -51,6 +51,7 @@ export function createBoardBatch(current: CollabGroupRecord, redact: (text: stri
     const post = assertBoardPost(redactJsonValue({
       seq: group.headSeq + 1, groupId: group.id, from, to: draft.to, resolvedTargets: draft.resolvedTargets,
       wake, kind, refs: draft.refs, body, createdAt: Date.now(),
+      ...(draft.source && { source: draft.source }),
       ...(idempotencyKey !== undefined ? { idempotencyKey } : {}), ...(worktreeSnapshot !== undefined ? { worktreeSnapshot } : {}),
     } satisfies BoardPost, redact))
     const sender = findActiveMember(group, post.from)

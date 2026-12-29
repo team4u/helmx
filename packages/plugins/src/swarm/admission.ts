@@ -1,4 +1,4 @@
-import { swarmError } from './contracts.js'
+import { type BoardPost, swarmError } from './contracts.js'
 
 export const MAX_BOARD_POST_BYTES = 240 * 1024
 export const MAX_BOARD_BODY_BYTES = 96 * 1024
@@ -11,13 +11,13 @@ export function assertBoardBodySize(body: string): void {
 }
 
 /** Charge before the first await, using a bounded upper estimate for as-yet unsampled data. */
-export function postAdmissionBytes(input: { body: string; to: readonly string[]; refs?: readonly number[]; idempotencyKey?: string }): number {
+export function postAdmissionBytes(input: { source?: BoardPost['source']; body: string; to: readonly string[]; refs?: readonly number[]; idempotencyKey?: string }): number {
   assertBoardBodySize(input.body)
   if (input.to.length > MAX_POST_ARRAY_ITEMS || (input.refs?.length ?? 0) > MAX_POST_ARRAY_ITEMS ||
     input.to.some((name) => name.length > 64) || (input.idempotencyKey?.length ?? 0) > 1024) {
     throw swarmError('swarm_post_too_large', '黑板目标、引用或幂等键超过上限', 413)
   }
-  return 1024 + 2 * (input.body.length + (input.idempotencyKey?.length ?? 0) + input.to.reduce((n, s) => n + s.length, 0)) + 16 * (input.refs?.length ?? 0)
+  return 1024 + (input.source ? Buffer.byteLength(JSON.stringify(input.source)) : 0) + 2 * (input.body.length + (input.idempotencyKey?.length ?? 0) + input.to.reduce((n, s) => n + s.length, 0)) + 16 * (input.refs?.length ?? 0)
 }
 
 export function createSwarmAdmission(options: { count: number; bytes: number; groupCount: number; groupBytes: number }) {

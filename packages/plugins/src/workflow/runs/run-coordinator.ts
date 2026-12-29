@@ -695,7 +695,7 @@ export interface WorkflowServiceOptions extends Partial<RunRuntimeCaps> {
   autoRecoverOnRestart?: boolean | (() => boolean)
   deferReconcile?: boolean
   resolveWork?: WorkBindingCapability['resolve']
-  assertIndependentBrief?(id: number, source: ExecutionSource, prompt: string): void
+  assertIndependentBrief?(id: number, source: ExecutionSource, prompt: string, binding?: WorkBinding): void
   confirmLaunch?: (launch: WorkflowLaunchConfirmation) => Promise<unknown>
   onTakeoverUpdated?: (priorSummary: WorkflowRunSummary) => void
   onActivityChanged?: (id: number) => void
@@ -714,7 +714,7 @@ interface WorkflowLaunchContext {
   callerConversationId?: number
   parentToolCallId?: string
   notifyParentOnSettle?: boolean
-  notifyBoundWork?: boolean
+  notifyOnDispatch?: boolean
   inputIds?: readonly string[]
   turnReferences?: ReadonlyArray<ContextReference>
   signal?: AbortSignal
@@ -1274,7 +1274,7 @@ export class WorkflowService {
     if (conversationId !== undefined && requestedNotify !== undefined) {
       throw new HelmxError('validation_error', 'notify 仅适用于独立工作流运行', 400)
     }
-    const work = this.resolveWork(conversationId, request.workId, prior, context?.inputIds)
+    const work = this.resolveWork(conversationId, request.workId, origin.kind === 'resume' ? prior : undefined, context?.inputIds)
     const target = resolveLaunchTarget(requested, conversationId, origin, automation !== undefined)
     const { nodeId, profileId } = target
     const rerunHeader = origin.kind === 'rerun' ? origin.header : undefined
@@ -1377,9 +1377,9 @@ export class WorkflowService {
     }
     const approvalRequired = referenced && parent !== undefined && parentEnvironment !== undefined && launchedName !== undefined
     // Compare resolved launches across saved, inline and preset entry points. Never serialize arguments in the header.
-    const executionSource = continuedSource(context?.source, prior)
+    const executionSource = continuedSource(context?.source, replayHeader)
     const dispatchKey = () => this.checkDispatch(automationSourceHash(canonicalJsonStringify([
-      conversationId, executionSource, script, args, explicitLabel, prior?.id,
+      conversationId, executionSource, workIdentity(work), script, args, explicitLabel, replayHeader?.id,
     ])))
     if (approvalRequired) {
       if (this.confirmLaunch === undefined) {
@@ -1436,7 +1436,7 @@ export class WorkflowService {
     const inheritedNotify = resolvedPreset?.notify ?? prior?.notify
     const notifyParentOnSettle =
       conversationId !== undefined &&
-      (context?.notifyParentOnSettle === true || (work !== undefined && context?.notifyBoundWork === true) ||
+      (context?.notifyParentOnSettle === true || (context?.notifyOnDispatch === true && (work !== undefined || context.source?.conversationId === conversationId)) ||
         (context?.notifyParentOnSettle === undefined && replayHeader?.notifyParentOnSettle === true))
 
     const header: DslWorkflowRunHeader = compactObj({
@@ -1501,7 +1501,7 @@ export class WorkflowService {
     this.core.assertNotClosed()
     await this.init()
     if (options?.work) this.core.assertWorkCurrent(request.parentConversationId, options.work, options.inputIds)
-    if (options?.source && !request.resume && !options.label) this.assertIndependentBrief?.(request.parentConversationId, options.source, request.prompt)
+    if (options?.source && !request.resume && !options.label) this.assertIndependentBrief?.(request.parentConversationId, options.source, request.prompt, options.work)
     return this.subagentDriver.launchBackgroundAgent(request, options)
   }
 }

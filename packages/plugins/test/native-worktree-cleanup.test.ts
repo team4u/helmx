@@ -159,6 +159,10 @@ describe('cleanup_worktree 安全、防挪用、恢复、mergedInto 与 pruneCon
       await assertHelmxReject(() => allocator.cleanup(delIn as never), 'branch_delete_failed')
       assert.deepEqual([rawRecords(docs).find((r) => r.id === rLock.id)!.status, existsSync(rLock.path)], ['removed', false])
       rmSync(lockPath, { force: true })
+      await assertHelmxReject(() => allocator.cleanup({ worktreeId: rLock.id, deleteBranch: true,
+        expectedHold: { pluginId: 'builtin:swarm', holdId: 'other' },
+      }), 'worktree_in_use')
+      execFileSync('git', ['show-ref', '--verify', `refs/heads/${rLock.branch}`], { cwd: repo })
       const retry = await allocator.cleanup({ worktreeId: rLock.id, deleteBranch: true })
       assert.deepEqual([retry.removed, retry.branchDeleted, rawRecords(docs).find((r) => r.id === rLock.id)!.branchDeleteError], [false, true, undefined])
 

@@ -152,9 +152,9 @@ export function createSwarmPlugin(): PluginDefinition {
           const participant = groupsRuntime.findGroupByParticipant(id)
           return participant?.role === 'worker' ? participant.group.id : undefined
         },
-        hasBrief(id, source, brief) {
+        hasBrief(id, source, brief, binding) {
           const group = groupsRuntime.findActiveGroupByCoordinator(id)
-          if (!group) return false
+          if (!group || group.workId !== binding?.workId || group.revision !== binding?.revision) return false
           return dispatchGuard.hasBrief(group.id, source, brief) || group.members.some(member =>
             member.lifecycle === 'active' && sameSource(member.source, source) && findMemberBrief(groupsRuntime.scanPosts, group, member)?.body.trim() === brief)
         },

@@ -85,8 +85,9 @@ helmx workflows resume-failed --standalone
 - **后台策略与汇报投递（`deliverAgentReport`）**：
   - 默认策略按**目标父会话归属**判定：`human` 会话缺省后台运行，完成后经 `ctx.host.deliverAgentReport` 自动把结果推回父会话（有消息来源的结果或临时切模期间使用 `whenBusy: 'followUp'` 排队送达，避免晚到结果混入当前请求。其余忙态使用 `steer`；若父会话在级联取消边界内则跳过，已删除则发 `notification`）；`helmx` 自动化会话缺省同步等待，显式传 `background: true` 一律拒绝（`background_not_allowed`）。
   - **派工后按需结束回合，禁止阻塞等待**：策略单一来源集中在 `packages/plugins/src/dispatch-guidelines.ts`——每回合注入 `prompt.tools.guidelines` 的 `BACKGROUND_DELEGATION_GUIDELINE` 定义后台行为规则（可继续独立工作；当后续推进依赖后台结果时简告用户并结束回合，由宿主自动投递结果并唤醒空闲会话；禁止通过轮询或阻塞把当前回合挂住），后台 `running` 句柄附带的 `BACKGROUND_STARTED_INSTRUCTION` 仅简洁重申当前状态与下一步动作；工具/参数描述与运行中拒绝消息各自聚焦用途、约束与诚实的通知语义，不在多个位置重复拷贝长段机制说明。
-  - 从会话消息启动的同步和后台子代理、工作流均持久化到现有运行账本。`runs`、`inspect` 和后台结果保留 `source`，包括发起会话 `conversationId`、初始请求 `requestId`、本次输入 `inputId` 和可确认的上游执行 `upstreamExecutionId`。同一会话续接时保留原始请求并关联上一运行。直接调用没有宿主消息时不推测消息归属。没有消息或工作绑定的同步调用直接使用内核派生端口。
-  - 同一来源的并行相同调用会被拒绝。不同步骤、不同请求可以独立执行。有意并行执行相同规格的副本时使用不同 `label`。用 `runId` 定位结果或停止指定运行。子会话被后续运行复用后，旧运行不能再向它插话、切换模型或中止它。
+  - 从会话消息启动的同步和后台子代理、工作流均持久化到现有运行账本。`runs`、`inspect` 和后台结果保留 `source`，包括发起会话 `conversationId`、初始请求 `requestId`、本次输入 `inputId` 和可确认的上游执行 `upstreamExecutionId`。同一会话续接时保留原始请求并关联上一运行。直接调用同步子代理同样登记运行编号，没有宿主消息时不推测消息归属。`rerunFromRunId` 使用新请求的来源，`resumeFromRunId` 保留续接关系。
+  - 在本会话消息中调用 `workflow.run` 启动后台工作流，完成后向本会话投递一次结果。指定 `wait: true` 时直接返回结果。
+  - 同一来源且绑定相同的并行相同调用会被拒绝。不同步骤、不同请求可以独立执行。有意并行执行相同规格的副本时使用不同 `label`。用 `runId` 定位结果或停止指定运行。子会话被后续运行复用后，旧运行不能再向它插话、切换模型或中止它。
 - **`workflow_steer`（动态在途纠偏）**：
   - 用 `runId` 指定运行中的原生后台子代理，允许跨会话插话。消息记录调用会话和实际父会话。DSL 多节点工作流及外部执行不支持插话。
   - 目标必须属于运行的子树、归属 `helmx` 且未进入级联取消。`ctx.host.submitInputGuarded` 在提交时原子复核归属与 `expectedStateSeq`。`steered: true` 表示投递成功。

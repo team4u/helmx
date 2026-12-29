@@ -412,19 +412,21 @@ test('工作归属按版本隔离同会话的派工、中止、通知与已结�
         resolve: (id, requested) => id === 1 ? { workId: requested ?? workId, revision } : undefined,
       })
     } })
-    const first = await spawn(workId)
+    const [first, second] = await Promise.all([spawn(workId), spawn(other)])
     await assertRejectsCode(() => spawn(workId), 'duplicate_subagent_call')
-    const second = await spawn(other)
     const active = () => activity.active(new Set([1])).map(row => row.execution)
-    assert.deepEqual(active().map(run => [run.id, run.workId, run.revision, run.childConversationIds]),
-      [[first.runId, workId, 2, [21]], [second.runId, other, 2, [22]]])
+    const childOf = (runId: string) => active().find(run => run.id === runId)!.childConversationIds![0]!
+    const firstChild = childOf(first.runId), secondChild = childOf(second.runId)
+    assert.deepEqual(new Set([firstChild, secondChild]), new Set([21, 22]))
+    assert.deepEqual(active().map(run => [run.id, run.workId, run.revision]).sort(),
+      [[first.runId, workId, 2], [second.runId, other, 2]].sort())
     await activity.abortWork!(workId, 1)
     assert.equal(active().length, 2)
     await activity.abortWork!(workId, 2)
     assert.deepEqual(active().map(run => run.id), [second.runId])
     assert.equal(activity.ownsRun!(other, 2, first.runId), false)
-    assert.equal(activity.ownsRun!(workId, 2, first.runId, 22), false)
-    assert.equal(activity.ownsRun!(workId, 2, first.runId, 21), true)
+    assert.equal(activity.ownsRun!(workId, 2, first.runId, secondChild), false)
+    assert.equal(activity.ownsRun!(workId, 2, first.runId, firstChild), true)
     const sync = () => host.executeTool('subagent', { prompt: 'sync task', background: false }, toolContext({ callId: 'same' })) as
       Promise<{ structuredOutput: { result: string; runId: string; workId: string } }>
     const { structuredOutput } = await sync()

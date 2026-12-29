@@ -44,6 +44,7 @@ test('停用 Collaboration 时编组、子代理、已保存工作流和聊天�
       action('run', saved), fauxToolMsg('SubagentWorkflow', { script, args: { two: 2, one: 1 } }),
       action('run_graph', { ...saved, label: 'second copy' }), done(),
       req => { tools = captureRequestMeta(req.messages as never).toolNames; return done() },
+      fauxToolMsg('swarm_board_post', { to: ['reader'], kind: 'comment', body: 'Append' }), done(),
       done(), done(), done(),
     ],
   })
@@ -59,6 +60,9 @@ test('停用 Collaboration 时编组、子代理、已保存工作流和聊天�
   await send('chat')
   assert.equal(await conversations.getLastAssistantText(id), 'OK')
   for (const name of ['subagent', 'SubagentWorkflow', 'swarm_dispatch_worker']) assert.ok(tools.includes(name), name)
+  await send('follow-up')
+  const { posts } = await env.invoke<{ posts: Array<{ body: string; source?: unknown }> }>('board_read', {}, id)
+  assert.deepEqual(posts.find(p => p.body === 'Append')?.source, { conversationId: id, requestId: 'follow-up', inputId: 'follow-up' })
   const detail = JSON.stringify((await conversations.getConversationDetail(id, { limit: 100 })).entries)
   for (const marker of ['本次请求已有相同派工', 'duplicate_subagent_call', '相同工作流']) assert.ok(detail.includes(marker), marker)
   assert.deepEqual(active().map(e => e.source?.requestId).sort(), ['board', 'checks', 'checks', 'research'])
@@ -74,6 +78,32 @@ test('停用 Collaboration 时编组、子代理、已保存工作流和聊天�
   assert.deepEqual(active().map(e => e.id), [second!.id])
   await workflow('abort', { runId: second!.id })
   assert.deepEqual(active(), [])
+})
+
+test('会话消息全新重跑使用新来源，异步 run 自然结算只通知一次', async t => {
+  const env = await openSwarmEnv(useTempDir(t, 'fresh-run-'), template, { fullHub: true })
+  t.onTestFinished(() => env.close())
+  const { id } = await env.createCoord('Main')
+  const { conversations, plugins } = env.kernel
+  const runs = async () => (await plugins.invokeAction('builtin:workflow', 'runs', { conversationId: id }) as { runs: WorkflowRunSummary[] }).runs
+  env.faux.setResponses([action('run', { wait: true, script: 'export const meta = { name: "answer", description: "answer" }\nreturn 42' }), done()])
+  await conversations.submitInput(id, 'First', { requestId: 'original' })
+  await env.waitIdle(id)
+  const [first] = await runs()
+  assert.equal(first?.source?.requestId, 'original')
+  assert.equal(first.status, 'completed', first.error)
+  env.faux.setResponses([action('run', { rerunFromRunId: first.id }), done(), done()])
+  await conversations.submitInput(id, 'Again', { requestId: 'fresh' })
+  const reports = async () => (await getInputEntries(env.kernel, id)).flatMap(e => {
+    const meta = (e.data as { meta?: { backgroundRunId?: string } }).meta
+    return meta?.backgroundRunId ? [meta.backgroundRunId] : []
+  })
+  await waitFor(async () => (await reports()).length > 0)
+  await env.waitIdle(id)
+  const next = (await runs()).find(run => run.id !== first.id)!
+  assert.deepEqual(next.source, { conversationId: id, requestId: 'fresh', inputId: 'fresh' })
+  assert.equal(next.status, 'completed', next.error)
+  assert.deepEqual(await reports(), [next.id])
 })
 
 test('两个发起会话用相同消息编号和内容在同一目标派工，归属不串联', async t => {

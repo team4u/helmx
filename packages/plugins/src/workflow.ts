@@ -298,7 +298,7 @@ export function createWorkflowPlugin(): PluginDefinition {
         autoRecoverOnRestart: isEffectiveAutoRecover,
         deferReconcile: true,
         resolveWork: (id, requested, inputs) => resolveWorkBinding(ctx, id, requested, inputs),
-        assertIndependentBrief: (id, source, prompt) => assertIndependentBrief(ctx, id, source, prompt),
+        assertIndependentBrief: (id, source, prompt, binding) => assertIndependentBrief(ctx, id, source, prompt, binding),
         async confirmLaunch(launch) {
           const args = await confirmWorkflowLaunch(ctx, launch)
           assertCanDispatch(ctx, launch.target.id, launch.callerConversationId)
@@ -409,7 +409,8 @@ export function createWorkflowPlugin(): PluginDefinition {
           const owner = depthDoc.get(id)?.runId
           return owner && workflows.findRunHeader(owner)?.status === 'running' ? owner : undefined
         },
-        hasBrief: (id, source, brief) => workflows.listActiveSubagentRuns(id).some(run =>
+        hasBrief: (id, source, brief, binding) => workflows.listActiveSubagentRuns(id).some(run =>
+          run.workId === binding?.workId && run.revision === binding?.revision &&
           sameSource(source, run.source) && !run.spec.label && !run.spec.resume && run.spec.prompt.trim() === brief),
         active: (ids) => workflows.activeExecutions(ids).map(({ header, conversationId, childConversationIds }) => ({
           conversationId, execution: {

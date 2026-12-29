@@ -180,6 +180,7 @@ export const worktreeSnapshotSchema = s.object({
 })
 
 export const boardPostSchema = s.object({
+  source: s.optional(EXECUTION_SOURCE_SCHEMA),
   seq: posInt(), groupId: nonEmptyStr(), from: nonEmptyStr(),
   to: s.array(s.string({ minLength: 1 })), resolvedTargets: s.array(s.string({ minLength: 1 })),
   wake: s.boolean(), kind: s.enum(BOARD_POST_KINDS), refs: s.array(posInt()), body: s.string(),

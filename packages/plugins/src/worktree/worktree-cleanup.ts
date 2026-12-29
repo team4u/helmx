@@ -293,6 +293,8 @@ export async function cleanupWorktree(
     const record = store.requireById(initial.id)
     if (record.status === 'removed') {
       if (!input.deleteBranch || record.branchDeleted) return cleanupResult(record, { removed: false, branchDeleted: record.branchDeleted === true })
+      // Removal releases the hold. Its former owner cannot use it to delete a branch later.
+      if (input.expectedHold) assertWorktreeUnoccupied(deps, store, redact, record, input.expectedHold)
       const authority = await resolveRepoAuthority(deps, record.nodeId, record.repoRoot, input.signal)
       return withRepoLock(record.nodeId, authority.canonicalCommonDir, async () => {
         const del = await deleteBranchAgainstAuthority(deps, record, authority, input)

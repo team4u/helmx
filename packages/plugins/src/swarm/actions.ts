@@ -167,7 +167,7 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
     id: 'board_post', cli: 'Publish a post to the swarm collaboration board',
     description: 'Post to the board. Worker handoff and done include worktree snapshots.',
     inputSchema: Schemas.boardPostInputSchema, outputSchema: Schemas.boardPostOutputSchema,
-    handler: (input, c) => boardPost(input, c.conversationId, c.signal, callKeyOf(c), readCallerPrincipal(c)),
+    handler: (input, c) => boardPost(input, c.conversationId, c.signal, callKeyOf(c), readCallerPrincipal(c), turnSource(ctx, c)),
     formatOutput: (_i, r) => {
       const base = `Posted #${r.post.seq} [${r.post.kind}] -> ${(r.post.resolvedTargets.length > 0 ? r.post.resolvedTargets : r.post.to).join(', ')} (wake=${r.post.wake}).`
       if (!r.post.wake) {

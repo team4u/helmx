@@ -415,7 +415,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
         request.conversationId = target
         assertCanSpawn(target)
       }
-      const started = await workflows.run(request, { ...launchContext(ctx, context, target), notifyBoundWork: wait !== true })
+      const started = await workflows.run(request, { ...launchContext(ctx, context, target), notifyOnDispatch: wait !== true, ...(wait && { notifyParentOnSettle: false }) })
       if (wait === true) {
         await workflows.wait(started.id)
         const terminal = workflows.getRun(started.id)

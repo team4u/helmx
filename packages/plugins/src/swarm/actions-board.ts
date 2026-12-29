@@ -19,7 +19,7 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
 
   const boardPost = async (
     input: Omit<BoardPostInput, 'kind'> & { kind: BoardPostKind },
-    conversationId: number | undefined, signal?: AbortSignal, idempotencyKey?: string, callerPrincipal?: string,
+    conversationId: number | undefined, signal?: AbortSignal, idempotencyKey?: string, callerPrincipal?: string, source?: BoardPost['source'],
   ): Promise<{ post: BoardPost }> => {
     if (typeof input.body !== 'string' || !input.body.trim()) throw new HelmxError('validation_error', 'board_post.body 必须是非空文本', 400, {})
     if (input.body.length > MAX_BOARD_POST_BODY_CHARS) {
@@ -45,7 +45,7 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
     if (!Array.isArray(input.to) || !input.to.every((t) => typeof t === 'string') || (input.refs !== undefined && !Array.isArray(input.refs))) {
       throw new HelmxError('validation_error', 'to 必须是文本数组，refs 必须是正整数数组', 400, {})
     }
-    const cost = postAdmissionBytes({ ...input, idempotencyKey })
+    const cost = postAdmissionBytes({ ...input, idempotencyKey, source })
     const sampleWorktree = senderMember?.worktreeId !== undefined && (kind === 'handoff' || kind === 'done')
     return groups.admitPost(targetGroup.id, cost + (sampleWorktree ? MAX_BOARD_POST_BYTES : 0), async () => {
       if (idempotencyKey !== undefined) {
@@ -77,7 +77,7 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
       }
 
       const post = await groups.appendPost(targetGroup.id, {
-        from: caller.from, to: normalizedTo, resolvedTargets, wake, kind, refs, body: input.body.trim(),
+        ...(source && { source }), from: caller.from, to: normalizedTo, resolvedTargets, wake, kind, refs, body: input.body.trim(),
         ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
         ...(worktreeSnapshot !== undefined ? { worktreeSnapshot } : {}),
       })
