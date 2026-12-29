@@ -46,7 +46,7 @@ async function fixture(t: TestContext) {
       { id: COLLABORATION_PLUGIN_ID, definePlugin(ctx) {
         ctx.provide<Collaboration>(COLLABORATION_CAPABILITY_ID, {
           needsAttention: () => false,
-          tracking: id => id === 1 ? 'resolved' : undefined, latest: () => undefined, instruction: () => undefined,
+          latest: () => undefined,
           pending: () => false,
         })
       } },
@@ -90,7 +90,6 @@ test('项目活动按执行血缘去重、真实审批优先、未安装的执�
   assert.ok(!busy(1))
   const last = await f.invoke('conversations', { offset: 2 }) as ProjectActivity
   assert.equal(last.items[0]!.bucket, 'idle')
-  assert.equal(last.items[0]!.tracking, 'resolved')
   await f.host.disable(WORKFLOW_PLUGIN_ID)
   assert.equal(busy(2), false)
 })

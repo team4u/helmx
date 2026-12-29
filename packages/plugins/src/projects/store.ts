@@ -265,7 +265,7 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
       const project = resolve(sourceConversationId)
       if (!project) return
       assertJoinable(project)
-      // A fork copies history once. Its tracking and subsequent moves are independent.
+      // A fork copies history once. Subsequent moves are independent.
       memberships.set(targetConversationId, { projectId: project.id, joinedAt: Date.now() })
       rebuild()
     },

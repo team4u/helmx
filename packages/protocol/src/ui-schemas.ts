@@ -172,7 +172,7 @@ export const UI_SPEC_SCHEMAS = Object.freeze({
     composerDraft: s.optional(s.literal(true)),
   }),
   'settings.panel': openObject({ keywords: s.optional(Keywords) }),
-  'plugin.slot': openObject({ target: s.string({ minLength: 1, maxLength: 512 }), trackingDoc: s.optional(CompleterDocName) }),
+  'plugin.slot': openObject({ target: s.string({ minLength: 1, maxLength: 512 }) }),
 } as const satisfies { readonly [S in UiSurfaceName]: Schema })
 
 export type SurfaceFields<K extends UiSurfaceName> = Infer<(typeof UI_SPEC_SCHEMAS)[K]>

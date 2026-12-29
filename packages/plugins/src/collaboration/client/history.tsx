@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { DraftScope } from '@helmx/protocol/browser'
-import { ExecutionRows, PluginQueryState, truncateText, useConversationPreview, usePluginAction, usePluginContext, usePluginDocState, usePluginQuery } from '@helmx/plugin-client'
+import { ExecutionRows, PluginQueryState, PluginSlot, truncateText, useConversationPreview, usePluginAction, usePluginContext, usePluginDocState, usePluginQuery } from '@helmx/plugin-client'
 import { Button, Callout, ConfirmDialog, EmptyState, List, ListRow, MonoId, SearchBox, SegmentedControl, Stack, ToolDetailText, formatTime } from '@helmx/ui'
 import type { Message, MessagePage } from '../message-contracts.ts'
 import type { CollaborationRevision } from '../../collaboration.ts'
@@ -23,6 +23,9 @@ export function MessageDetails({ item, close, refresh, actor }: { item: Message;
     <Stack direction="horizontal" wrap gap="sm">
       <Button size="sm" variant="inline" onClick={() => { close(); preview(from, sourceEntryId) }}>{t(`Source #${from}`, `来源 #${from}`)}</Button>
       <Button size="sm" variant="inline" onClick={() => { close(); preview(to) }}>{t(`Recipient #${to}`, `收件会话 #${to}`)}</Button>
+      {item.worktreeId && item.worktreeBoundAt && <PluginSlot name="builtin:collaboration/result-changes" conversationId={to} inline slotProps={{
+        worktreeId: item.worktreeId, targetConversationId: to, reportedAt: item.worktreeBoundAt, jump: (target: string) => { close(); jump(target) },
+      }} />}
       {item.attachments?.map(id => <Button key={id} size="sm" variant="inline" icon="file" onClick={() => { close(); ctx.openArtifact(id, { conversationId: from, mode: 'modal' }) }}>{id}</Button>)}
     </Stack>
     {item.evidence?.map(({ conversationId, entryId, artifactId, runId }, i) => <Stack key={i} direction="horizontal" wrap gap="xs">
@@ -48,17 +51,17 @@ export function MessageDetails({ item, close, refresh, actor }: { item: Message;
   </Stack>
 }
 
-export function MessageHistory({ targetConversationId, scope, close = () => {}, results, initialId, revision }: {
-  targetConversationId?: number; scope?: DraftScope; close?: () => void; results?: boolean; initialId?: string; revision?: string
+export function MessageHistory({ targetConversationId, scope, close = () => {}, revision }: {
+  targetConversationId?: number; scope?: DraftScope; close?: () => void; revision?: string
 }) {
   const t = useText()
   const [q, search] = useState(''), [page, setPage] = useState(0), [global, setGlobal] = useState(false)
-  const [selected, select] = useState(initialId)
+  const [selected, select] = useState<string>()
   const changes = usePluginDocState<CollaborationRevision>('revision')
   const limit = 10
   const query = usePluginQuery<MessagePage>('messages', {
     conversationId: targetConversationId, ...(scope && targetConversationId && { targetConversationId }), scope, range: scope ? 'project' : global ? 'global' : 'related',
-    ...(results && { intent: 'result' }), ...(selected ? { messageId: selected } : { q: q.trim() || undefined, offset: page * limit, limit }),
+    ...(selected ? { messageId: selected } : { q: q.trim() || undefined, offset: page * limit, limit }),
   }, { revision: `${revision}/${changes.data?.generation}/${changes.data?.revision}`, enabled: changes.status === 'ready', delay: q && !selected ? 180 : 0 })
   const data = query.ready ? query.data : undefined
   const title = t('Message history', '消息记录')

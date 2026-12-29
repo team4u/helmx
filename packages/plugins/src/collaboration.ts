@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import {
   INTERACTION_TOOLS_CAPABILITY_ID, type ToolNamesCapability,
-  CONVERSATION_HEADER_SLOT, CONVERSATION_THREADS_SLOT, CONVERSATION_SELECTION_SLOT, HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, OVERVIEW_CARD_META_SLOT,
+  CONVERSATION_THREADS_SLOT, CONVERSATION_SELECTION_SLOT, HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID,
   type ExternalAgentContextCapability, type ExternalAgentContextContribution, type HelmxPluginContext, type PluginDefinition,
 } from '@helmx/protocol'
 import { remainingTurnContext } from './shared-helpers.js'
@@ -18,7 +18,6 @@ import { registerMessages } from './collaboration/messages.js'
 import { registerEffects } from './collaboration/effects.js'
 import { registerWaits } from './collaboration/waits.js'
 import { registerTopics } from './collaboration/topics.js'
-import { registerTracking, TRACKING_DOC } from './collaboration/tracking.js'
 
 export { COLLABORATION_PLUGIN_ID }
 
@@ -74,20 +73,19 @@ export function createCollaborationPlugin(): PluginDefinition {
   return {
     id: COLLABORATION_PLUGIN_ID, name: { en: 'Conversation collaboration', 'zh-CN': '会话协作' },
     description: {
-      en: 'Suggest discussions, follow up on conversations, send messages and review replies.',
-      'zh-CN': '另开讨论、跟进会话、发送消息并回查回复。',
+      en: 'Suggest discussions, send messages and review replies.',
+      'zh-CN': '另开讨论、发送消息并回查回复。',
     }, icon: 'message-square', version: '0.1.0',
     ...resolvePluginClientAssets(COLLABORATION_PLUGIN_ID, 'collaboration', 'collaboration_client_missing'),
     definePlugin(ctx) {
       registerCompanionSkill(ctx, 'collaboration')
       const revision = ctx.doc<CollaborationRevision>('revision', { generation: randomUUID(), revision: 0 }, { public: true, durable: false })
       const changed = () => revision.update(doc => ({ ...doc, revision: doc.revision + 1 }))
-      const followUps = registerTracking(ctx, changed)
       const messages = registerMessages(ctx, () => { changed(); waits.refreshReplies() })
       registerEffects(ctx)
       const waits = registerWaits(ctx, { replyStatus: messages.replyStatus })
       ctx.provide<Collaboration>(COLLABORATION_CAPABILITY_ID, {
-        tracking: followUps.get, needsAttention: messages.needsAttention, pending: messages.pending, latest: messages.latest,
+        needsAttention: messages.needsAttention, pending: messages.pending, latest: messages.latest,
       })
       registerConversationQueries(ctx)
       registerBrief(ctx)
@@ -99,11 +97,7 @@ export function createCollaborationPlugin(): PluginDefinition {
 
       ctx.ui.slot({ id: 'threads', target: CONVERSATION_THREADS_SLOT, scope: { topLevelOnly: true }, client: { module: 'topics.tsx', export: 'TopicView' } })
       ctx.ui.slot({ id: 'selection', target: CONVERSATION_SELECTION_SLOT, order: 20, scope: { topLevelOnly: true }, client: { module: 'selection.tsx', export: 'SelectionActions' } })
-      ctx.ui.slot({ id: 'follow-up-menu', target: CONVERSATION_HEADER_SLOT, scope: { topLevelOnly: true }, order: 20, client: { module: 'tracking.tsx', export: 'TrackingHeader' } })
-      ctx.ui.slot({ id: 'follow-up-badge', target: OVERVIEW_CARD_META_SLOT, trackingDoc: TRACKING_DOC, scope: { topLevelOnly: true }, client: { module: 'tracking.tsx', export: 'TrackingBadge' } })
-      ctx.ui.slot({ id: 'tracking', target: `${ctx.pluginId}/tracking`, client: { module: 'tracking.tsx', export: 'TrackingActions' } })
       ctx.ui.slot({ id: 'requests', target: `${ctx.pluginId}/requests`, client: { module: 'history.tsx', export: 'MessageHistory' } })
-      ctx.ui.slot({ id: 'results', target: `${ctx.pluginId}/results`, client: { module: 'results.tsx', export: 'RecentResults' } })
       ctx.ui.toolView({
         id: 'discussion', actionId: DISCUSSION_ACTION, toolNames: [DISCUSSION_TOOL], placement: 'after-answer',
         client: { module: 'discussion.tsx', export: 'DiscussionRow' },

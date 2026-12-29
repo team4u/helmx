@@ -686,4 +686,4 @@ export interface ConversationActivityCapability {
   } | undefined
 }
 
-export { COLLABORATION_PLUGIN_ID, COLLABORATION_CAPABILITY_ID, COLLABORATION_SCOPE_CAPABILITY_ID, type Collaboration, type ScopeProvider, type Tracking, type ConversationReport } from './collaboration/contracts.js'
+export { COLLABORATION_PLUGIN_ID, COLLABORATION_CAPABILITY_ID, COLLABORATION_SCOPE_CAPABILITY_ID, type Collaboration, type ScopeProvider, type ConversationReport } from './collaboration/contracts.js'

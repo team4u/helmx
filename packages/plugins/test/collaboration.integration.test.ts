@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import { test, type TestContext } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, type ConversationInput, type PluginDefinition, type PluginContextResolver } from '@helmx/protocol'
-import { registerTracking } from '../src/collaboration/tracking.js'
 import { registerDiscussion, type DiscussionDestination } from '../src/collaboration/discussion.js'
 import type { ConversationActivity } from '../src/collaboration/activity.js'
 import { COLLABORATION_CAPABILITY_ID, COLLABORATION_PLUGIN_ID as work } from '../src/collaboration/contracts.js'
@@ -14,9 +13,8 @@ import type { Project } from '../src/projects/contracts.js'
 import { assertRejectsCode, deferred, fauxToolMsg, openMinimalRuntime, waitFor } from './helpers/plugin-test-env.js'
 
 const messages: PluginDefinition = { id: work, definePlugin(ctx) {
-  const tracking = registerTracking(ctx, () => {})
   const coordination = registerMessages(ctx, () => {})
-  ctx.provide(COLLABORATION_CAPABILITY_ID, { ...coordination, tracking: tracking.get })
+  ctx.provide(COLLABORATION_CAPABILITY_ID, coordination)
   registerDiscussion(ctx)
 } }
 async function fixture(t: TestContext) {
@@ -26,8 +24,7 @@ async function fixture(t: TestContext) {
   const call = <T = unknown>(action: string, input: object, conversationId?: number) => plugins.invokeAction(work, action, input, { conversationId }) as Promise<T>
   const { id: source } = await conversations.createConversation({ title: 'Source' })
   const { id: target } = await conversations.createConversation({ title: 'Target' })
-  const follow = (id: number) => plugins.getPublicSessionDoc(work, 'tracking', id).value
-  return { kernel, conversations, plugins, faux, source, target, project, call, follow }
+  return { kernel, conversations, plugins, faux, source, target, project, call }
 }
 
 test('复用未命名会话时，消息标题和首条投递正文都不改变会话名', async t => {
@@ -471,28 +468,21 @@ test.for(['move', 'disable', 'reload', 'disabled before send'])('discussion sour
   assert.ok(!(await conversations.getConversationDetail(target)).entries.some(e => e.kind === 'helmx.input'))
 })
 
-test('跟进随会话在项目间移动，停用协作后项目活动、归属与成果查询仍然可用', async t => {
-  const { project, source, follow, plugins, call } = await fixture(t)
+test('空闲会话在项目间移动，停用协作后项目活动、归属与成果查询仍然可用', async t => {
+  const { project, source, plugins } = await fixture(t)
   const a = await project('create', { name: 'A' })
   const b = await project('create', { name: 'B' })
-  const track = { conversationId: source, tracking: 'open' }
-  await call('track', track)
   await project('attach', { projectId: a.id, conversationId: source })
   const read = async (projectId: string) => (await project<ConversationActivity>('activity', { projectId })).items[0]!
-  assert.equal((await read(a.id)).tracking, 'open')
+  assert.equal((await read(a.id)).conversation.id, source)
   await project('attach', { projectId: b.id, fromProjectId: a.id, conversationId: source })
   assert.equal((await read(b.id)).bucket, 'idle')
-  assert.equal((await read(b.id)).tracking, 'open')
   await project('detach', { projectId: b.id, conversationId: source })
-  assert.equal(follow(source), 'open')
   await project('attach', { projectId: b.id, conversationId: source })
   await plugins.disable(work)
   assert.equal((await read(b.id)).bucket, 'idle')
-  assert.equal((await read(b.id)).tracking, undefined)
   assert.deepEqual(await project('artifacts', { projectId: b.id }), { total: 0, items: [] })
   await plugins.enable(work)
   assert.equal((await read(b.id)).bucket, 'idle')
-  assert.equal((await read(b.id)).tracking, 'open')
   await project('delete', { projectId: b.id })
-  assert.equal(follow(source), 'open')
 })

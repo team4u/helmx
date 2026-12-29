@@ -75,31 +75,25 @@ test('tree pages and global activity agree through quiet review with a prior unr
   const { id } = await kernel.conversations.createConversation({ title: 'Review' })
   await runTurn(fixture, id, 'Public question', [fauxAssistantMessage('Public reply')])
   const plugin = 'builtin:collaboration'
-  const track = (tracking: string | null) => kernel.plugins.invokeAction(plugin, 'track', { conversationId: id, tracking })
-  const verify = async (bucket: string, tracking?: string) => {
+  const verify = async (bucket: string) => {
     const tree = await kernel.queryConversationTrees({ q: `#${id}`, rootsOnly: true })
     const row = tree.page!.rows[0]!
-    assert.deepEqual([tree.groups[0]?.key, row.bucket, row.tracking], [`bucket:${bucket}`, bucket, tracking])
+    assert.deepEqual([tree.groups[0]?.key, row.bucket], [`bucket:${bucket}`, bucket])
     const page = await kernel.plugins.invokeAction(plugin, 'activity', { range: 'global' }) as {
-      items: { conversation: { id: number }; bucket: string; tracking?: string }[]
+      items: { conversation: { id: number }; bucket: string }[]
     }
     const item = page.items.find(i => i.conversation.id === id)
     if (bucket === 'idle') return assert.equal(item, undefined)
-    assert.deepEqual([item?.bucket, item?.tracking, row.root.unread], [bucket, tracking, true])
+    assert.deepEqual([item?.bucket, row.root.unread], [bucket, true])
     assert.doesNotMatch(JSON.stringify([item, row]), /Private callback|Private answer/)
   }
-  await track('open')
-  await verify('unread_done', 'open')
+  await verify('unread_done')
   const started = deferred<void>()
   const turn = heldResponse(started.resolve)
   faux.setResponses([turn.step])
   try {
     await kernel.conversations.deliverAgentReport(id, 'Private callback', { quiet: true, requestId: 'review', meta: { renderer: 'test:review' } })
     await started.promise
-    await verify('running', 'open')
-    await track('resolved')
-    await verify('running', 'resolved')
-    await track(null)
     await verify('running')
   } finally {
     turn.release(fauxAssistantMessage('Private answer'))
@@ -119,7 +113,7 @@ test('multipart drafts deliver files only to the admitted peer and keep retries 
   const source = await kernel.conversations.createConversation({ title: 'Source' })
   const files = [new File(['review'], '说明.txt', { type: 'text/plain' }), new File(['second'], 'second.txt')]
   const work = 'builtin:collaboration'
-  const submit = (batch: File[]) => rpc.invokeAction<{ targetConversationId: number }>(work, 'dispatch', {
+  const submit = (batch: File[]) => rpc.invokeAction<{ targetConversationId: number }>(work, 'send', {
     text: 'Check the notes', requestId: 'same-work', expectedScope: null,
   }, source.id, { files: batch })
   await assert.rejects(rpc.invokeAction(work, 'topics', { conversationId: source.id }, source.id, { files }), { code: 'validation_error' })
@@ -127,7 +121,7 @@ test('multipart drafts deliver files only to the admitted peer and keep retries 
   malformed.append('action', '{}')
   malformed.append('action', '{}')
   malformed.append('file', files[0]!)
-  await assert.rejects(rpc.requestRaw('POST', '/api/actions/builtin:collaboration/dispatch', { body: malformed }), { status: 400 })
+  await assert.rejects(rpc.requestRaw('POST', '/api/actions/builtin:collaboration/send', { body: malformed }), { status: 400 })
   faux.setResponses([fauxAssistantMessage('Checked')])
   const first = await submit(files)
   await kernel.conversations.waitForIdle(first.targetConversationId)

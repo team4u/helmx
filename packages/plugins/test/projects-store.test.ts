@@ -29,7 +29,7 @@ async function setup(t: Parameters<typeof openPluginHostHarness>[0], options: Op
     id: 'test:collaboration', definePlugin(ctx) {
       ctx.provide<Collaboration>(COLLABORATION_CAPABILITY_ID, {
         needsAttention: () => false,
-        latest: () => undefined, instruction: () => undefined, tracking: () => undefined,
+        latest: () => undefined,
         pending: id => pending.has(id),
       })
     },

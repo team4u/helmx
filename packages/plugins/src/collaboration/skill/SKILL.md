@@ -29,7 +29,7 @@ Keep routine follow-ups here. To resume a topic, search distinctive terms in the
 
 Use `collaboration_suggest_discussion` (`builtin:collaboration.suggest_discussion`) with `conversationId` and a `suggestions` array of 1–5 items. Write in the user's language. Give each a `title` (120 characters max), optional one-line `description` (240) and a self-contained editable `draft` (2,000) without slash commands. Include decisions and open questions. Use `targetScope` for another project and `targetConversationId` only for a verified conversation in the selected or current scope.
 
-The user chooses and sends. A suggestion or unsent draft establishes no link. Never send, delegate, fork or track just to propose a topic. For selected text or a draft, `builtin:collaboration.discussion_source` verifies `conversationId`, optional `sourceEntryId` and `expectedScope` (null if independent) without taking draft text.
+The user chooses and sends. A suggestion or unsent draft establishes no link. Never send, delegate or fork just to propose a topic. For selected text or a draft, `builtin:collaboration.discussion_source` verifies `conversationId`, optional `sourceEntryId` and `expectedScope` (null if independent) without taking draft text.
 
 Read `builtin:collaboration.topics` with `conversationId` and `preview: true`. For `conclusion.truncated`, specify `peerConversationId` and omit `preview` before quoting or revising. Verify original entries.
 
@@ -37,5 +37,4 @@ Use `builtin:collaboration.bring_back` only on request. Pass discussion `convers
 
 ## Check progress
 
-- Use `builtin:collaboration.track` with `conversationId` and `tracking` set to `open`, `resolved` or `null`. Read one follow-up with `builtin:collaboration.tracking`, up to 100 selected conversation IDs with `builtin:collaboration.tracking_by_ids`, or a page of history with `builtin:collaboration.list_tracking`. Follow-up is a manual conversation mark. Messages, replies and recovery leave it unchanged. Verify delivery separately even if the turn ended or follow-up was resolved.
-- `builtin:collaboration.activity` and `builtin:collaboration.artifacts` take 1–500 top-level `conversationIds` and include execution descendants. Select independent forks separately. Activity order is `needs_attention`, `running`, `unread_done`, `idle`. Global activity omits idle trees. Quiet runs count as running. Keep internal text private. A manual mark never changes activity or suppresses a failure. Verify authorship at the source. Read text with `read_artifact`.
+- `builtin:collaboration.activity` and `builtin:collaboration.artifacts` take 1–500 top-level `conversationIds` and include execution descendants. Select independent forks separately. Activity order is `needs_attention`, `running`, `unread_done`, `idle`. Global activity omits idle trees. Quiet runs count as running. Keep internal text private. Verify authorship at the source. Read text with `read_artifact`.

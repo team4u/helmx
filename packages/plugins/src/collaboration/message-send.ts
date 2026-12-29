@@ -128,6 +128,7 @@ export function createSender(ctx: HelmxPluginContext, store: MessageStore, direc
       const isolated = await isolatePeer(ctx, target, context.signal)
       target = isolated.target
       row.worktreeId = isolated.worktreeId
+      row.worktreeBoundAt = Date.now()
       row.environment!.cwd = target.cwd
       await store.save(row)
     }

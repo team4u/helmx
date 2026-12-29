@@ -38,7 +38,6 @@ function fixture(items: ConversationRelation[], options: {
   const empty: ConversationSummary[] = []
   const docs = createKeyedReactivePort<string, unknown>([
     [`${pluginId}/revision`, { generation: 'first', revision: 1, recent: [] }],
-    [`${pluginId}/tracking-index`, { byConversation: {} }],
     [`${pluginId}/scope-directory`, options.noDirectory ? null : { pluginId: scope.pluginId, doc: 'directory' }],
     [`${scope.pluginId}/directory`, { revision: 1, groups: [{ id: 'one', label: 'Design' }, { id: 'two', label: 'Mobile' }], byConversation: options.byConversation ?? { 1: 'one', 2: 'one' } }],
   ])

@@ -29,16 +29,11 @@ export function matchesSourceScope(
 }
 
 export const cid = s.integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })
-export const trackingSchema = s.enum(['open', 'resolved'])
-export type Tracking = 'open' | 'resolved'
 export type ConversationReport = { kind: 'result' | 'blocked'; summary: string; createdAt: number; entryId?: number }
-export interface Coordination {
+export interface Collaboration {
   needsAttention(id: number, scope?: DraftScope, executions?: readonly ConversationExecution[]): boolean
   pending(id: number): boolean
   latest(id: number, scope?: DraftScope): ConversationReport | undefined
-}
-export interface Collaboration extends Coordination {
-  tracking(id: number): Tracking | undefined
 }
 
 /** Owners supply only navigation and peer placement, never instructions, resources or memory. */

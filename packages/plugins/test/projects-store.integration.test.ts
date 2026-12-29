@@ -300,8 +300,6 @@ test('真实 Worktree 委托创建独立顶层会话，重试仍只向发起方�
   assert.equal(conversations.getConversation(peerId).cwd, peer.cwd)
   assert.equal(peer.parentConversationId, undefined)
   assert.equal(peer.ownedBy, 'human')
-  assert.equal(plugins.getPublicSessionDoc(collaboration, 'tracking', peerId).value, null)
-  await collaborate('track', { conversationId: peerId, tracking: 'open' }, peerId)
   const reply = { replyTo: messageId, intent: 'result', text: 'Verified release', requestId: 'result-test' }
   faux.setResponses([fauxAssistantMessage('Read')])
   const receipt = await collaborate<MessageReceipt>('send', reply, peerId)
@@ -322,14 +320,13 @@ test('真实 Worktree 委托创建独立顶层会话，重试仍只向发起方�
   assert.equal(data.origin, 'agent')
   assert.equal(data.meta.renderer, 'collaboration:message')
   assert.match(data.text, /Verified release/)
-  assert.equal(plugins.getPublicSessionDoc(collaboration, 'tracking', peerId).value, 'open')
   const detached = await plugins.invokeAction(WORKTREE_PLUGIN_ID, 'worktree_detach_current', {
     cleanup: true, deleteBranch: true,
   }, { conversationId: peerId }) as { worktreeRetained: boolean }
   assert.equal(detached.worktreeRetained, false)
 })
 
-test('独立分叉在首条输入前取得项目归属，跟进与后续移动各自独立，归档时拒绝且无残留', async t => {
+test('独立分叉在首条输入前取得项目归属，后续移动各自独立，归档时拒绝且无残留', async t => {
   const { kernel, faux } = await openMinimalRuntime([createCollaborationPlugin(), createProjectsPlugin(), createMemoryPlugin()], { t })
   const { plugins, conversations } = kernel
   const act = <T = unknown>(action: string, input: unknown) => plugins.invokeAction(pluginId, action, input) as Promise<T>
@@ -337,7 +334,6 @@ test('独立分叉在首条输入前取得项目归属，跟进与后续移动�
   const { id } = await conversations.createConversation({ title: 'Source' })
   const source = { projectId, conversationId: id }
   await act('attach', source)
-  await plugins.invokeAction(collaboration, 'track', { conversationId: id, tracking: 'open' })
   faux.setResponses([fauxAssistantMessage('Accepted.')])
   await conversations.submitInput(id, '项目的发布流程。')
   await conversations.waitForIdle(id)
@@ -345,8 +341,6 @@ test('独立分叉在首条输入前取得项目归属，跟进与后续移动�
   const membership = (conversationId: number) => plugins.getPublicSessionDoc(pluginId, PROJECT_MEMBERSHIP_DOC, conversationId).value as { projectId: string } | null
   assert.equal(fork.parentConversationId, undefined)
   assert.equal(membership(fork.id)?.projectId, projectId)
-  assert.equal(plugins.getPublicSessionDoc(collaboration, 'tracking', fork.id).value, null)
-  assert.equal(plugins.getPublicSessionDoc(collaboration, 'tracking', id).value, 'open')
   const update = await plugins.executeTool('update_memory', { mode: 'replace', text: 'Project-only fact' }, { conversationId: fork.id }) as { presentationMeta: { projectId: string } }
   assert.equal(update.presentationMeta.projectId, projectId)
   const child = await conversations.forkConversation(id, { parentConversationId: id })

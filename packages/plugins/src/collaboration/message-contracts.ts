@@ -30,7 +30,7 @@ export const messageReceipt = s.object({
   worktreeId: s.optional(s.string()),
 })
 export const message = s.extend(messageReceipt, {
-  targetEntryId: conversationId, text: s.string(), title: s.optional(s.string()), attachments: draftInputFields.attachments, references: draftInputFields.references,
+  worktreeBoundAt: s.optional(cid), targetEntryId: conversationId, text: s.string(), title: s.optional(s.string()), attachments: draftInputFields.attachments, references: draftInputFields.references,
   evidence: materials.evidence, replyMessageId: s.optional(messageId), waiting: s.boolean(), automatic: s.optional(s.literal(true)),
   executions: s.optional(s.array(executionSchema)),
 })

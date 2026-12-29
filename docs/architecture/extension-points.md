@@ -175,12 +175,10 @@ ctx.provide('helmx.context-resolver', { resolve: resolveDocumentReference })
 | `ASSISTANT_TURN_FOOTER_SLOT` | `builtin:conversation/answer-footer` | `AssistantTurnFooterSlotProps` (`answerKey`, `conversation`, `entryId`, `active`, `hasAnswerActions`, `draftAvailable`, `insertDraft`) | `required` | 最新完整回答下方的临时扩展区。`active` 表示当前会话窗格可用且无进行中的回合或待处理请求。`insertDraft` 在写入前重新核对回答和草稿，返回是否成功填入并聚焦该窗格的输入框 |
 | `CONVERSATION_THREADS_SLOT` | `builtin:conversation/threads` | `ConversationThreadsSlotProps` (`header`, `changes`, `inline`) | `required` | 登记关联条目和调用，按位置展示讨论、进展及结论 |
 | `CONVERSATION_SELECTION_SLOT` | `builtin:conversation/selection` | `ConversationSelectionSlotProps` (`surface`, `text`, `quotes`, `retained`, `entryId`, `registerActions`, `dismiss`) | `required` | 为选中文字及会话草稿登记可卸载的操作 |
-| `OVERVIEW_CARD_META_SLOT` | `builtin:overview/card-meta` | `OverviewCardMetaSlotProps` (`rootConversation`, `memberIds`, `resolvedTrackingDocs`) | `required` | 总览卡片的扩展元信息条。`trackingDoc` 可指向公开的 `ConversationTrackingDoc`。侧栏和总览从 `byConversation` 读取实时跟进。若声明 `history`，宿主按会话 ID 补读已解决状态。`work` 中的 `submissionId`、`resultEntryId` 分别指向目标会话的执行输入和回报引用的结果。只有唯一匹配当前提交或未读结果时，关联面板才合并展示。插件以 `requiresUser: true` 表明需要人工操作，`summary` 可说明具体原因。宿主从实时请求读取提问和审批，不从工作阶段推断用户待办。可选的 `attentionScopes` 按会话 ID 列出需要处理的 `DraftScope`，其中 `null` 表示无指定范围。项目内按实际归属匹配。需处理信号优先于运行，个人标记独立展示。 |
+| `OVERVIEW_CARD_META_SLOT` | `builtin:overview/card-meta` | `OverviewCardMetaSlotProps` (`rootConversation`, `memberIds`) | `required` | 总览卡片的扩展元信息条，显示只读徽章或跳转入口。 |
 | `OVERVIEW_CARD_PROGRESS_SLOT` | `builtin:overview/card-progress` | `OverviewCardProgressSlotProps` (`conversation`) | `required` | 总览卡片上当前执行会话的一行只读进度。宿主选择首个启用且适用的贡献，有真实进度时才显示。 |
 | `PREVIEW_TOOLBAR_SLOT` | `builtin:preview/toolbar` | `PreviewToolbarSlotProps` (`source`, `name`, `mime`, `markdown`, `loaded`, `textExceeded?`, `surface`, `onFeedback?`) | `optional` | 产物与工作区文件预览工具栏（弹窗与右侧舞台共享）的紧凑动作区（如 `builtin:notes` 转为笔记按钮） |
 | `REFERENCE_PREVIEW_SLOT` | `builtin:preview/reference` | `ReferencePreviewSlotProps` (`reference`, `onClose`, `onOpenInWorkbench?`) | `optional` | 输入框和历史消息中的引用预览。只选择引用提供方的一个启用贡献。 |
-
-`ConversationTrackingDoc.history.sessionDoc` 指向同一插件的公开会话文档，其值为 `open`、`resolved` 或 `null`。`history.action` 指向同一插件的公开幂等只读动作。动作接受 `conversationIds`（最多 100 个），返回 `items: [{ conversationId, tracking }]`。返回 `null` 表示会话存在且未跟进，省略条目表示该 ID 不可用。插件重新激活时更换 `history.generation`，跟进状态变化时递增 `history.revision`。若已解决的会话仍有工作影响提醒，继续在 `byConversation` 发布该会话的 `resolved` 状态。
 
 ### 6.4 插件快捷键校验与待命态（Standby）功能对等
 

@@ -142,7 +142,7 @@ const NON_CORE_CLI_SCHEMAS: Readonly<Record<string, string>> = {
 test('conversation query CLI forwards overview filters and translates --current into a row anchor', async (t) => {
   const result = {
     bootId: 'test', seq: 17, rowsRevision: 'rows', counts: { all: 0, idle: 0, needs_attention: 0, unread_done: 0, running: 0, archived: 0 },
-    groups: [], page: null, coverage: { activity: 'native', tracking: 'unavailable', unavailableDirectories: [] },
+    groups: [], page: null, coverage: { activity: 'native', unavailableDirectories: [] },
     options: { profiles: [], nodes: [], projects: [], directories: [], hasUnspecifiedProject: false, sources: { human: 0, automated: 0, archived: 0 }, automatedNeedsAttention: 0 },
   } satisfies ConversationTreeQueryResult
   const selection = { ...result, page: { groupKey: 'flat', rows: [], startIndex: 5, selection: [

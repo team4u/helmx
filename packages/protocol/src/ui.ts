@@ -205,24 +205,6 @@ export interface SettingsPanelSpec extends UiSpecBase, SurfaceFields<'settings.p
   description?: LocalizedText
 }
 
-export type ConversationTracking = 'open' | 'resolved'
-export interface ConversationTrackingHistory {
-  sessionDoc: string
-  action: string
-  generation: string
-  revision: number
-}
-
-export interface ConversationTrackingDoc {
-  /** Manual follow-up marks are independent of execution and communication. */
-  byConversation: Record<number, ConversationTracking>
-  /** When present, read other resolved states by conversation ID. */
-  history?: ConversationTrackingHistory
-  /** Requests needing user attention regardless of follow-up marks. null denotes an unscoped request. */
-  attentionScopes?: Record<number, (DraftScope | null)[]>
-}
-
-/** trackingDoc names a public ConversationTrackingDoc for OVERVIEW_CARD_META_SLOT only. */
 export interface PluginSlotContributionSpec extends UiSpecBase, SurfaceFields<'plugin.slot'> {
   client: ClientComponentRef
   order?: number
@@ -428,8 +410,6 @@ export interface ConversationThreadsSlotProps {
   /** Optional destination for panel actions that do not depend on a conversation card. */
   actionsOutlet?: HTMLElement
   outlets?: ReadonlyMap<number, HTMLElement>
-  /** Idle cards explicitly marked resolved. */
-  resolvedCards?: ReadonlySet<number>
   /** Compact actions next to the conversation title, keyed by conversation ID. */
   cardActions?: ReadonlyMap<number, HTMLElement>
   /** Request ID to source conversation for reminders already shown by the host. */
@@ -461,8 +441,6 @@ export interface ConversationSelectionSlotProps {
 }
 
 export interface OverviewCardMetaSlotProps {
-  /** Qualified tracking document keys whose resolved state for this root was read by ID. */
-  resolvedTrackingDocs?: ReadonlySet<string>
   rootConversation: ConversationSummary
   memberIds: ReadonlyArray<number>
 }

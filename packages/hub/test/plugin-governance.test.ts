@@ -349,11 +349,9 @@ test('createHelmx 全部内置插件的只读契约投影完整暴露 presentati
 
     const work = get('builtin:collaboration')
     assert.equal(uiSpec(changes.id, 'plugin.slot', 'report-changes')?.target, `${work.id}/result-changes`)
-    assert.equal(uiSpec(work.id, 'plugin.slot', 'results')?.target, `${work.id}/results`)
-    assert.deepEqual(docFlags(work.id, 'tracking'), [true, true])
     assert.deepEqual(docFlags(work.id, 'revision'), [false, true])
     assert.ok(work.actions.every(a => a.visibility === 'public'))
-    for (const action of ['suggest_discussion', 'dispatch', 'report']) {
+    for (const action of ['suggest_discussion', 'send']) {
       assert.ok(work.tools.some(tool => tool.name === `collaboration_${action}` && tool.presentationMetaSchema !== undefined))
       assert.equal(uiSpec(work.id, 'tool.view', action === 'suggest_discussion' ? 'discussion' : action)?.actionId, action)
     }

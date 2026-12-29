@@ -7,7 +7,7 @@ import { CONVERSATION_ACTIVITY_CAPABILITY_ID, type ConversationActivityCapabilit
 import { conversationExecutions, executionSchema } from './executions.js'
 import { isConsultation } from '../projects/visibility.js'
 import { registerConversationArtifacts } from './artifacts.js'
-import { cid, collaboration, trackingSchema } from './contracts.js'
+import { cid, collaboration } from './contracts.js'
 import { collectTrees, conversationIds, explicitRoots } from './query-scope.js'
 
 export const activityOptions = s.object({
@@ -22,7 +22,6 @@ const quietFields = Object.keys(CONVERSATION_DTO_SCHEMAS.summary.properties).fil
 export const activityItemSchema = s.object({
   conversation: CONVERSATION_DTO_SCHEMAS.summary,
   bucket: s.enum(CONVERSATION_ACTIVITY_BUCKETS), targetConversationId: cid,
-  tracking: s.optional(trackingSchema),
   report: s.optional(s.object({ kind: s.enum(['result', 'blocked']), summary: s.string(), createdAt: s.number(), entryId: s.optional(cid) })),
   executions: s.array(executionSchema),
 })
@@ -128,7 +127,7 @@ export function readActivity<T extends object>(
     const executions = members.flatMap(member => byConversation.get(member) ?? [])
     const conversation = root.quiet ? pickDefinedFields(root, ...quietFields) as ConversationSummary : root
     return { ...fields, conversation, bucket, targetConversationId,
-      executions, tracking: service?.tracking(id), report: service?.latest(id, scope) }
+      executions, report: service?.latest(id, scope) }
   })
   const result = redactJsonValue(page, text => ctx.host.redact(text), { stripUndefined: 'plain' }) as typeof page
   return { items: result, unavailable, total: rows.length }
@@ -137,7 +136,7 @@ export function readActivity<T extends object>(
 export function registerConversationQueries(ctx: HelmxPluginContext): void {
   ctx.action<Infer<typeof inputSchema>, ConversationActivity>({
     id: 'activity', idempotent: true, readOnly: true, exposeToPrompt: false, inputSchema, outputSchema,
-    description: 'Find conversation and execution activity. Global lists unarchived conversations needing attention, running or done and unread, in that order. Pass conversationIds for specific trees including idle ones. Manual follow-ups are separate. Check unavailable sources.',
+    description: 'Find conversation and execution activity. Global lists unarchived conversations needing attention, running or done and unread, in that order. Pass conversationIds for specific trees including idle ones. Check unavailable sources.',
     handler: input => readActivity(ctx, collectTrees(ctx, input.range ?? explicitRoots(ctx, input.conversationIds!), input.rootId), input, () => ({})),
   })
   registerConversationArtifacts(ctx)

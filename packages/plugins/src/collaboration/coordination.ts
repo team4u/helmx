@@ -1,7 +1,7 @@
 import { HelmxError, pickDefinedFields, redactJsonValue, s, type HelmxPluginContext } from '@helmx/protocol'
 import { CONVERSATION_ACTIVITY_CAPABILITY_ID, type ConversationActivityCapability, type ConversationExecution } from '../contracts.js'
 import { compactOneLine } from '../search-utils.js'
-import { cid, sameScope, scopeProvider, type ConversationReport, type Coordination } from './contracts.js'
+import { cid, sameScope, scopeProvider, type ConversationReport, type Collaboration } from './contracts.js'
 import { memberId, topLevel } from './member.js'
 import { messagePage, messageQuery, relationPage, type MessagePage, type MessageQuery, type RelationPage } from './message-contracts.js'
 import type { MessageDirectory } from './message-scope.js'
@@ -86,7 +86,7 @@ export function createCoordination(ctx: HelmxPluginContext, store: MessageStore,
     const items = selected.map(row => {
       const executions = runs(row)
       const reply = store.answer(row)
-      return { ...receipt(row), text: row.text, ...pickDefinedFields(row, 'title', 'references', 'attachments', 'evidence', 'automatic', 'targetEntryId'),
+      return { ...receipt(row), text: row.text, ...pickDefinedFields(row, 'title', 'references', 'attachments', 'evidence', 'automatic', 'targetEntryId', 'worktreeBoundAt'),
         waiting: store.waiting(row), ...(reply && { replyMessageId: reply.messageId }),
         ...(executions.length && { executions: redactJsonValue(executions, text => ctx.host.redact(text), { stripUndefined: 'plain' }) as ConversationExecution[] }) }
     })
@@ -124,7 +124,7 @@ export function createCoordination(ctx: HelmxPluginContext, store: MessageStore,
       return { items: [...items.values()].sort((a, b) => b.updatedAt - a.updatedAt) }
     },
   })
-  const coordination: Pick<Coordination, 'pending' | 'latest' | 'needsAttention'> = {
+  const coordination: Collaboration = {
     pending(id) {
       assertRunning()
       return store.related(id).some(r => (r.targetConversationId === id || r.replyConversationId === id) && (store.waiting(r) || r.delivery === 'pending'))
