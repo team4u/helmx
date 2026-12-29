@@ -10,7 +10,7 @@
  *   node scripts/build.mjs                  # Full workspace build (backend + web + plugin clients + sdk-types + payload)
  *   node scripts/build.mjs --skip-payload   # Everything except packages/payload (for CI/test/Docker)
  *   node scripts/build.mjs --for-typecheck  # 10 backend runtime packages (excluding cli) + plugin clients
- *   node scripts/build.mjs --unit-deps      # Minimal unit-tier build (protocol + env-io + envfabric + platform + plugin-build + kernel)
+ *   node scripts/build.mjs --unit-deps      # Minimal unit-tier build (platform, plugin-build, hub-http and their dependencies)
  *   node scripts/build.mjs --force | -f     # Clean wipe & rebuild (or HELMX_CLEAN_DIST=1)
  *
  * Exit codes: 0 success; non-zero child exit code on failure; 2 on CLI usage errors.
@@ -36,7 +36,7 @@ const BACKEND_CACHE_ENTRIES = 6;
 
 const ALL_BACKEND_PACKAGES = ['protocol', 'env-io', 'envfabric', 'platform', 'node', 'plugin-build', 'kernel', 'hub-http', 'plugins', 'hub', 'cli'];
 const TYPECHECK_BACKEND_PACKAGES = ALL_BACKEND_PACKAGES.filter(pkg => pkg !== 'cli');
-const UNIT_DEPS_PACKAGES = ['protocol', 'env-io', 'envfabric', 'platform', 'plugin-build', 'kernel'];
+const UNIT_DEPS_PACKAGES = ['protocol', 'env-io', 'envfabric', 'platform', 'plugin-build', 'kernel', 'hub-http'];
 const BUILD_MODES = new Set(['full', 'skip-payload', 'for-typecheck', 'unit-deps']);
 const BACKEND_TSC_CAS_SCHEMA = 1;
 const BACKEND_SRC_IGNORED_DIRS = new Set(['node_modules', '.git', 'dist', 'client', 'dist-client']);
@@ -163,7 +163,7 @@ export function buildUsageText() {
   return `Usage: node scripts/build.mjs [--skip-payload | --for-typecheck | --unit-deps] [--force|-f] [--quiet|-q]
   --skip-payload   Build all runtime packages, web, plugin clients, and CLI SDK types (skip payload packaging)
   --for-typecheck  Build 10 backend runtime packages (hub + node closures, excluding cli) and plugin clients
-  --unit-deps      Build unit-tier dependency closure (protocol, env-io, envfabric, platform, plugin-build, kernel)
+  --unit-deps      Build unit-tier dependency closure (platform, plugin-build, hub-http and their dependencies)
   --force, -f      Force full wipe and rebuild (equivalent to HELMX_CLEAN_DIST=1)
   --quiet, -q      Suppress non-error build summary output`;
 }
@@ -228,7 +228,7 @@ export function planBuildStages(options = {}) {
   const forceArgs = force ? ['--force'] : [];
   const buildArgs = quiet ? [...forceArgs, '--quiet'] : forceArgs;
   const script = (label, file, args = []) => ({ cmd: execPath, args: [path.join(repoRoot, file), ...args], label });
-  const targets = unit ? ['packages/platform', 'packages/plugin-build', 'packages/kernel']
+  const targets = unit ? ['packages/platform', 'packages/plugin-build', 'packages/hub-http']
     : check ? ['packages/hub', 'packages/node'] : ['tsconfig.build.json'];
   const postTscCommands = [script('copy-core-skill-assets', 'scripts/copy-core-skill-assets.mjs')];
   if (!unit) postTscCommands.push(script('copy-plugin-clients', 'packages/plugins/scripts/copy-plugin-clients.mjs', buildArgs));

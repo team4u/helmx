@@ -15,7 +15,9 @@ const forceIsolate = process.env.VITEST_FORCE_ISOLATE === '1'
 // alongside the Node fork pool instead of running after it. One worker or forced process
 // isolation keeps the single-pool behaviour.
 const domPool = forceIsolate || maxWorkers < 2 ? 'forks' : 'threads'
-const domThreads = Math.ceil(maxWorkers * 0.75)
+// Unit runs finish the small Node pool early. Let DOM work use the remaining cores.
+const unitOnly = process.env.VITEST_UNIT_ONLY === '1'
+const domThreads = unitOnly ? maxWorkers : Math.ceil(maxWorkers * 0.75)
 
 // Pure-Node / SSR tests living under packages/{web,ui}/test/ (must run without happy-dom globals).
 const NODE_ONLY_FRONTEND_FILES = [

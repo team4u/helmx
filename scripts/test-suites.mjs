@@ -229,6 +229,8 @@ if (import.meta.main) {
     log(err instanceof Error ? err.message : String(err));
     process.exit(2);
   }
+  if (selection.mode === 'unit') process.env.VITEST_UNIT_ONLY = '1';
+  else delete process.env.VITEST_UNIT_ONLY;
   const budget = configureTestConcurrency();
   const isoTag = selection.forceIsolate ? ' [force-process-isolation]' : '';
   log(`suite ${selection.label}: ${selection.files.length} file(s)${isoTag}`);
