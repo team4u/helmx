@@ -5,7 +5,7 @@ import { createEnvFabric } from '@helmx/envfabric'
 import { withLocalSkillHome } from '@helmx/envfabric/testing'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { disableMemoryDreamSchedule } from '@helmx/test-kit'
-import { createHelmx } from '../../../hub/src/app.js'
+import { assembleHub, createHelmx, type HelmxOptions } from '../../../hub/src/app.js'
 import {
   createTempDir,
   makeFauxProvider,
@@ -23,6 +23,7 @@ export interface OpenHelmxAppOptions {
   autoStart?: boolean
   faux?: FauxProviderHandle
   fauxOptions?: RegisterFauxProviderOptions
+  builtinFactories?: Parameters<typeof assembleHub>[1]
   extra?: Partial<Parameters<typeof createHelmx>[0]>
 }
 
@@ -37,7 +38,7 @@ export async function openHelmxApp(options: OpenHelmxAppOptions = {}) {
     throw new Error('openHelmxApp requires either `t` or `dataDir`')
   }
   const faux = options.faux ?? makeFauxProvider(options.fauxOptions)
-  const app = await createHelmx({
+  const hubOptions: HelmxOptions = {
     buildProvider: createPluginBuildProvider(),
     externalSkillRoots: [],
     execution: (ports) => withLocalSkillHome(createEnvFabric(ports), dataDir),
@@ -47,7 +48,8 @@ export async function openHelmxApp(options: OpenHelmxAppOptions = {}) {
     providers: [faux.provider],
     ...(options.autoStart !== undefined ? { autoStart: options.autoStart } : {}),
     ...options.extra,
-  })
+  }
+  const app = options.builtinFactories ? await assembleHub(hubOptions, options.builtinFactories) : await createHelmx(hubOptions)
   await disableMemoryDreamSchedule(app.kernel)
   let closed = false
   const close = async () => {

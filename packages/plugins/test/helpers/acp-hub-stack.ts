@@ -8,14 +8,16 @@ import { saveFakeAcpAgent, type SaveFakeAcpAgentInput } from './acp-test-harness
 import { makeFauxProvider, openMinimalRuntime } from './plugin-test-env.js'
 
 interface AcpStackOptions {
-  fullHub?: boolean
+  hub?: 'full' | 'restart'
   extraPlugins?: PluginDefinition[]
 }
 
-async function openAcpRuntime(dataDir: string, cwd: string, fullHub: boolean) {
+async function openAcpRuntime(dataDir: string, cwd: string, mode: AcpStackOptions['hub']) {
   const options = { dataDir, cwd, faux: makeFauxProvider() }
-  if (!fullHub) return openMinimalRuntime([createAcpPlugin()], { ...options, providers: [options.faux.provider] })
+  if (!mode) return openMinimalRuntime([createAcpPlugin()], { ...options, providers: [options.faux.provider] })
   const { openHelmxApp } = await import('./hub-app-harness.js')
+  // Restart exercises several unresponsive processes. Keep the real Hub lifecycle and bound each cancel drain.
+  if (mode === 'restart') return openHelmxApp({ ...options, builtinFactories: [() => createAcpPlugin({ cancelDrainMs: 250 })] })
   const hub = await openHelmxApp(options)
   await hub.kernel.plugins.disable('builtin:title')
   return hub
@@ -29,7 +31,7 @@ export async function openHubStack(prefix: string, opts?: AcpStackOptions & { da
   mkdirSync(dataDir, { recursive: true })
   mkdirSync(repoDir, { recursive: true })
 
-  const app = await openAcpRuntime(dataDir, repoDir, opts?.fullHub ?? false)
+  const app = await openAcpRuntime(dataDir, repoDir, opts?.hub)
   const { kernel, faux } = app
   for (const plugin of opts?.extraPlugins ?? []) await kernel.plugins.register(plugin)
 
