@@ -8,6 +8,7 @@ import {
   HelmxError, isJsonObject, type ConversationEntry, type ConversationSummary, type HelmxHostApi, type HelmxPluginContext,
 } from '@helmx/protocol'
 import { lastAssistantText, truncate } from '../entry-text.js'
+import { isSubmissionInFlight } from '../conversation-state.js'
 import { errorMessageOf, isConversationNotFoundError } from '../shared-helpers.js'
 import {
   ARCHIVED_COORDINATOR_TAG, ARCHIVED_WORKER_TAG, COORDINATOR_TAG, SWARM_PLUGIN_ID, WORKER_TAG, MAX_UNANSWERED_RECOVERY_RETRIES,
@@ -25,7 +26,7 @@ export async function classifyInflightIntent(
   try {
     const sub = await host.getConversationSubmission(conversationId, intent.requestId)
     if (sub === undefined) return 'uncommitted'
-    return sub.status === 'queued' || sub.status === 'placed' ? 'active' : sub.status === 'done' ? 'settled' : 'unanswered'
+    return isSubmissionInFlight(sub) ? 'active' : sub.status === 'done' ? 'settled' : 'unanswered'
   } catch (err) { if (isConversationNotFoundError(err)) return 'missing_conv'; throw err }
 }
 
@@ -86,15 +87,6 @@ export function completeCoordinatorReport(group: CollabGroupRecord, intent: Infl
 
 export const hasUnresolvedTask = (member: GroupMemberState): boolean =>
   member.lastWakeTaskSeq !== undefined && (member.lastPostSeq ?? 0) < member.lastWakeTaskSeq
-
-export function submitWorkerInput(
-  host: Pick<HelmxHostApi, 'submitInputGuarded'>, conversationId: number, body: string, requestId: string,
-  stateChangeSeq: number | undefined, meta: NonNullable<Parameters<HelmxHostApi['submitInputGuarded']>[2]>['meta'],
-) {
-  return host.submitInputGuarded(conversationId, body, { whenBusy: 'followUp', requestId, meta }, {
-    expectedOwnership: 'helmx', ...(stateChangeSeq !== undefined ? { expectedStateSeq: stateChangeSeq } : {}),
-  })
-}
 
 export type MemberSettledClassification =
   | { kind: 'pending_queue' } | { kind: 'aborted' } | { kind: 'completed' } | { kind: 'failed'; error?: string }

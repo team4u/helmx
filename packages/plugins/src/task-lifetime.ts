@@ -1,3 +1,10 @@
+/** Suppress concurrent attempts on one plugin instance. Recovery still needs the durable receipt. */
+export function claimDelivery(active: Set<string>, requestId: string): Disposable | undefined {
+  if (active.has(requestId)) return
+  active.add(requestId)
+  return { [Symbol.dispose]() { active.delete(requestId) } }
+}
+
 /** A release belongs to one acquisition, even when multiple tasks share a label. */
 export function hold<K>(counts: Map<K, number>, key: K): () => void {
   counts.set(key, (counts.get(key) ?? 0) + 1)

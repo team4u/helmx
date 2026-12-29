@@ -1,16 +1,18 @@
 import { randomUUID } from 'node:crypto'
 import {
   CONVERSATION_ACTION_GUARD_CAPABILITY_ID, HelmxError, errorMessageOf, isConversationArchived, pickDefinedFields, s,
-  type ConversationActionGuardCapability, type ConversationSummary, type HelmxPluginContext, type Infer,
+  type ConversationActionGuardCapability, type ConversationSubmissionInfo, type ConversationSummary, type HelmxPluginContext, type Infer,
 } from '@helmx/protocol'
 import { truncate } from '../entry-text.js'
+import { deferredTask, watchTask } from '../task-lifetime.js'
 import { asDeletedConversationId, getConversationOrUndefined, isConversationNotFoundError, listAllKvEntries, reportPluginError } from '../shared-helpers.js'
 import {
   adviceSchema, assertExecutable, consultInput, createPeer, environment, prepareQuestion, receiptFields, route, selectedMessages, unavailable,
   type Advice, type ConsultInput, type Target,
 } from './consult-target.js'
+import { assertSameRequest } from './dispatch-actions.js'
 import { keyOf } from './work-ledger.js'
-import { assertOnline } from './dispatch-target.js'
+import { assertOnline, deliverWithReceipt } from './dispatch-target.js'
 import { memberId } from './member.js'
 
 const lookup = s.object(receiptFields)
@@ -26,7 +28,6 @@ type Receipt = {
 }
 type Flight = { source: number; fingerprint: string; controller: AbortController; result: Promise<Advice> }
 const keyFor = (source: number, requestId: string) => `${source}:${keyOf(requestId)}`
-const conflict = () => new HelmxError('request_id_conflict', 'This requestId already identifies a different question.', 409)
 const interrupted = () => new HelmxError('consult_interrupted', 'No verified answer. Check the original operation before retrying. It may already have taken effect.', 409)
 const cancelled = () => new HelmxError('consult_cancelled', 'Consultation stopped. Check any external effects before retrying.', 409)
 const diagnostic = (ctx: HelmxPluginContext, detail: unknown) => reportPluginError(ctx.host, { logTag: 'collaboration', title: 'Consultation cleanup failed', detail })
@@ -34,14 +35,11 @@ const diagnostic = (ctx: HelmxPluginContext, detail: unknown) => reportPluginErr
 // A disconnected waiter may reconnect with the same requestId. Only explicit cancellation stops the run.
 async function wait(result: Promise<Advice>, signal?: AbortSignal) {
   if (!signal) return result
-  let stop!: () => void
-  const abort = new Promise<never>((_, reject) => {
-    stop = () => reject(new HelmxError('aborted', 'Stopped waiting. Use consult_status with the original requestId.', 499))
-  })
-  if (signal.aborted) stop()
-  else signal.addEventListener('abort', stop, { once: true })
-  try { return await Promise.race([result, abort]) }
-  finally { signal.removeEventListener('abort', stop) }
+  const abort = deferredTask<never>()
+  const onAbort = () => abort.reject(new HelmxError('aborted', 'Stopped waiting. Use consult_status with the original requestId.', 499))
+  using _watch = watchTask({ signal, onAbort })
+  if (signal.aborted) onAbort()
+  return await Promise.race([result, abort.promise])
 }
 
 export function registerConsult(ctx: HelmxPluginContext) {
@@ -121,16 +119,16 @@ export function registerConsult(ctx: HelmxPluginContext) {
   async function execute(key: string, source: number, fingerprint: string, signal: AbortSignal, input?: ConsultInput, actor = source): Promise<Advice> {
     let record = receipts.get(key)
     if (record) {
-      if (record.fingerprint !== fingerprint) throw conflict()
+      assertSameRequest(record, fingerprint)
       if (record.outcome) {
         if (!record.outcome.result) throw record.outcome.status === 'cancelled' ? cancelled() : interrupted()
         await verifyAnswer(record)
         return record.outcome.result
       }
     }
-    let peer: ConversationSummary | undefined
     const requestId = `consult:${key}`
     try {
+      let peer: ConversationSummary | undefined, submission: ConversationSubmissionInfo | undefined
       if (!record) {
         if (!input) throw interrupted()
         const target = pickDefinedFields(input, 'targetScope', 'targetConversationId', 'workspaceId', 'entryIds')
@@ -166,9 +164,8 @@ export function registerConsult(ctx: HelmxPluginContext) {
           assertOnline(ctx, fresh.nodeId ?? 'local')
         }
         check()
-        await host.deliverAgentReport(peer.id, question.text, {
-          requestId, quiet: true, whenBusy: 'reject', whenPendingAsk: 'reject', assertBeforeCommit: check,
-          expectedStateSeq: instance.stateChangeSeq, meta: { renderer: 'collaboration:consult' },
+        submission = await deliverWithReceipt(host, instance, question.text, {
+          requestId, quiet: true, whenBusy: 'reject', assertBeforeCommit: check, meta: { renderer: 'collaboration:consult' },
           ...(destination.peer?.conversation.thinkingLevel && { thinkingLevel: destination.peer.conversation.thinkingLevel }),
         })
       } else {
@@ -176,8 +173,8 @@ export function registerConsult(ctx: HelmxPluginContext) {
         if (!peer || !record.execution) throw interrupted()
         protect(peer.id, key)
         checkWorker(record, peer)
+        submission = await host.getConversationSubmission(peer.id, requestId)
       }
-      const submission = await host.getConversationSubmission(peer.id, requestId)
       if (!submission || submission.unplaced) throw interrupted()
       const reply = await host.waitForInput(peer.id, submission.id, signal)
       const { scope } = await verifyAnswer(record)
@@ -215,7 +212,7 @@ export function registerConsult(ctx: HelmxPluginContext) {
   function launch(key: string, source: number, fingerprint: string, input?: ConsultInput, actor = source) {
     const current = pending.get(key)
     if (current) {
-      if (current.fingerprint !== fingerprint) throw conflict()
+      assertSameRequest(current, fingerprint)
       return current.result
     }
     const controller = new AbortController()

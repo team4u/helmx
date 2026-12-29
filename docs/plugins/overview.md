@@ -147,13 +147,26 @@ sequenceDiagram
 
 `ctx.host.visitConversations` 同步只读遍历会话索引，回调返回 `false` 即停止。`{ visit, sort, after }` 按排序字段（默认 `id`）和 ID 降序访问元数据，跳过 `after: { value, id }` 及更靠前的记录。`{ parent(id, parentConversationId) }` 只遍历执行子会话的父子关系，按子会话 ID 降序。需要实时状态时用 `getConversation(id)` 点读。插件自行判断业务范围，搜索和输出时按需调用 `redact`。
 
+### 协作投递与重启对账
+
+宿主按接收会话和 `requestId` 去重。用 `getConversationSubmission` 核对原收件人的回执。`queued` 和 `placed` 都在途，前者还可撤回。`unanswered` 带 `unplaced: true` 表示输入从未进入会话历史。会话被删除、查不到回执、查询失败各有不同含义。
+
+| 路径 | 去重和恢复依据 | 重启后的处理 |
+| --- | --- | --- |
+| [Swarm](swarm.md) | 黑板序号范围、续催任务序号、在途请求号 | 按回执推进相应水位。未答复时最多换后缀重试一次。被动留言与待命简报留到下次唤醒一起送达。 |
+| [Workflow](../workflows/journaling-recovery.md) | 运行检查点和日志决定能否重放。`notifiedAt` 单独记录结算通知确认。 | 未确认的父会话汇报沿用运行请求号。独立运行按通知策略处理。补发通知无需重跑已完成步骤。 |
+| [Consult](collaboration.md) | 来源会话、请求号、问题指纹和临时会话回执 | 只接续原提交。断开等待保留执行，保存终态后回收临时会话。 |
+| [Work](collaboration.md) | 工作版本、负责人版本、原收件人与单条或批次请求号 | 批量回报按项核对。停止等待先确认撤回结果，保留已开始的执行。未知[外部操作](work-effects.md)只查证原回执。 |
+
+Swarm 主控汇总和 Workflow 父会话汇报在投递时核对 Work 归属。未绑定的执行可直接汇报。绑定后由唯一的工作服务决定直接汇报、静默投递或仅保留证据。服务停用或归属不明时不唤醒。插件各自持有在途请求集合，停用和重启不依赖共享队列。
+
 ### 安全与协作边界（内核执行层强制）
 
 1. **全平权会话协作与 `*Guarded` 后台 GC 核验（`ownedBy: 'human' | 'helmx'`）**：
    - `helmx_conversations.owned_by` 缺省为 `'human'`，仅承担 Web 前后台降噪分类与内部后台 GC 核验，**不作为阻断插件或 Agent 操作 `human` 会话的权限墙**。
    - **常规 `ctx.host` 会话端口（内置与外部插件一致）**：
      - `createConversation` 未传 `ownedBy` 时默认 `'human'`；`forkConversation` 未传 `ownedBy` 时默认继承源会话 `ownedBy` 且保持同级（`parentConversationId: undefined`），同步投影只读 `forkedFrom?: { conversationId, entryId? }` 血缘；
-     - `updateConversation`、`setConversationRuntimeModel`、`deliverAgentReport` 与 `markConversationOwnership` 均对内置及外部插件开放；其中 `deliverAgentReport` 保持结构化汇报契约（锁定 `origin: 'agent'`、必填非空 `requestId` 与 `meta.renderer`、缺省 `whenBusy: 'followUp'` 且仅支持 `'followUp' | 'steer'`，禁止附件挂载或历史截断）。
+     - `updateConversation`、`setConversationRuntimeModel`、`deliverAgentReport` 与 `markConversationOwnership` 均对内置及外部插件开放。`deliverAgentReport` 锁定 `origin: 'agent'`，必填非空 `requestId` 与 `meta.renderer`，支持附件和引用。`whenBusy` 缺省为 `followUp`，也可选 `steer` 或 `reject`。新提交可通过 `whenPendingAsk: 'reject'`、`expectedStateSeq` 和同步 `assertBeforeCommit` 复核待答状态、水位及路由。
    - **后台 GC 守护端口（`*Guarded`）**：`submitInputGuarded`、`updateConversationGuarded`、`abortAgentSubmission`、`abortConversationGuarded`、`deleteConversationGuarded`、`resetConversationGuarded`、`compactConversationGuarded` 保留用于内部自动化回路（如 `triggers` `keepLast` 清理、`workflow` 恢复与级联中止、`swarm` 成员唤醒与清理、`spawn` 中止桥），在会话串行域内、于不可逆 SDK 调用前同步复核存在性、`expectedOwnership`（严禁误删 `'human'` 会话）与可选 `expectedStateSeq` CAS 水位；失配抛 `404` / `409 ownership_conflict` / `409 state_seq_conflict`，绝不执行副作用。
 2. **第一方人类交互渠道（`ctx.humanChannel`）**：
    - 外部聊天终端（微信、飞书、Telegram、Discord 等）通过 `ctx.humanChannel(spec)` 获取 `HumanChannelHandle`，用于代表真实人类向对话投递消息。

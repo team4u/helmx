@@ -1,5 +1,6 @@
 import { HelmxError, pickDefinedFields, type HelmxPluginContext, type PluginActionContext } from '@helmx/protocol'
 import { CONVERSATION_ACTIVITY_CAPABILITY_ID, type ConversationActivityCapability } from '../contracts.js'
+import { wasSubmissionPlaced } from '../conversation-state.js'
 import { dispatchRoute, requestConflict, type ReportInput } from './dispatch-actions.js'
 import { active, clearWake, keyOf, reportView, type Work, type WorkLedger, type Report } from './work-ledger.js'
 import type { DispatchLifecycle } from './dispatch-lifecycle.js'
@@ -69,7 +70,7 @@ export function createDispatchReports(ctx: HelmxPluginContext, ledger: WorkLedge
       const receipt = await ctx.host.getConversationSubmission(task.targetConversationId, wake.key)
       if (receipt) {
         await deps.confirmWake(task, wake, receipt)
-        if (receipt.unplaced || receipt.status === 'queued') throw invalidWork('Work notification not placed')
+        if (!wasSubmissionPlaced(receipt)) throw invalidWork('Work notification not placed')
       } else {
         // Only an explicit current report can confirm an independently received amendment.
         if (!wake.issue || wake.queued || wake.reason !== 'amend') throw invalidWork('Work has an unresolved notification')
@@ -120,7 +121,7 @@ export function createDispatchReports(ctx: HelmxPluginContext, ledger: WorkLedge
         if (task.state === 'sending') await lifecycle.confirm(task)
         const submission = await ledger.submissionFor(task)
         if (submission?.unplaced && active(task) && !task.wake) await lifecycle.closeTask(task)
-        if ((!submission && !task.local) || submission?.unplaced || submission?.status === 'queued') {
+        if (submission ? !wasSubmissionPlaced(submission) : !task.local) {
           throw new HelmxError('dispatch_not_placed', 'The assigned input has not reached the target conversation.', 409)
         }
       }

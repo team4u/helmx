@@ -28,8 +28,7 @@ import {
   WORKFLOW_RUNS_SIGNAL_DOC,
   WORKFLOW_RUN_BADGES_DOC,
   WORKFLOW_SKILL_ID,
-  resolveWorkBinding, workSettlement,
-  workIdentity,
+  resolveWorkBinding, workIdentity, workReportOptions,
   type ConversationDepthCapability,
   type ConversationSpawnGuardCapability,
   type PlanningOrchestrationToolsCapability,
@@ -261,13 +260,8 @@ export function createWorkflowPlugin(): PluginDefinition {
         getConversation: (id) => ctx.host.getConversation(id),
         emitEvent: (type, payload) => ctx.host.emitEvent(type, payload),
         async deliverAgentReport(conversationId, text, opts) {
-          const { workId, revision } = opts.meta
-          if (typeof workId === 'string' && typeof revision === 'number') {
-            const route = workSettlement(ctx,conversationId,workId,revision)
-            if (route === 'retain') return
-            if (route === 'internal') opts = { ...opts, quiet:true }
-          }
-          await ctx.host.deliverAgentReport(conversationId,text,opts)
+          const route = workReportOptions(ctx, conversationId, opts.meta)
+          if (route) await ctx.host.deliverAgentReport(conversationId, text, { ...opts, ...route })
         },
         isConversationCancelling: (id) => workflows.isConversationCancelling(id),
         listActiveRuns: () => workflows.listActiveRuns(),

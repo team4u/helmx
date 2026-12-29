@@ -636,10 +636,19 @@ export interface WorkBindingCapability {
   resolve(conversationId: number, requestedWorkId?: string, inputIds?: readonly string[]): WorkBinding | undefined
 }
 
-/** Stale executions retain their evidence, but no longer have a live assignment to wake. */
-export function workSettlement(ctx:Pick<HelmxPluginContext,'consume'>, conversationId:number, workId:string, revision:number) {
+/** An unbound report goes directly to its parent. Only a live assignment can authorize a bound wake. */
+export function workReportOptions(
+  ctx: Pick<HelmxPluginContext, 'consume'>, conversationId: number, { workId, revision }: Partial<WorkBinding>,
+): { quiet?: true } | undefined {
+  if (workId === undefined && revision === undefined) return {}
+  if (workId === undefined || revision === undefined) return
   const providers = ctx.consume<WorkBindingCapability>(WORK_BINDING_CAPABILITY_ID)
-  return providers.length === 1 ? providers[0]!.impl.settlement(conversationId,workId,revision) : 'retain'
+  if (providers.length !== 1) return
+  switch (providers[0]!.impl.settlement(conversationId, workId, revision)) {
+    case 'direct': return {}
+    case 'internal': return { quiet: true }
+    case 'retain': return
+  }
 }
 
 export function turnInputIds(context: { conversationId?: number; turnInputs?: readonly { id: string }[] }) {

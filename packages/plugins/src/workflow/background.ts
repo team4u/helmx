@@ -1,7 +1,7 @@
 /**
  * builtin:workflow 后台结算通知与 background 缺省策略。
  */
-import { HelmxError, safeResultText, type HelmxAgentReportOptions } from '@helmx/protocol'
+import { HelmxError, safeResultText, type ConversationSummary, type HelmxAgentReportOptions } from '@helmx/protocol'
 import { workIdentity, type WorkflowRunSummary } from '../contracts.js'
 import { compactObj } from './runs/run-repository.js'
 import type { BackgroundReportInfo } from './runs/types.js'
@@ -40,9 +40,9 @@ export function createBackgroundPolicy(deps: { getConversationOwnership(id: numb
 }
 
 export interface BackgroundReporterDeps {
-  getConversation(id: number): unknown
+  getConversation(id: number): Pick<ConversationSummary, 'status' | 'runtimeModelOverride'>
   emitEvent(type: string, payload: unknown): unknown
-  deliverAgentReport(conversationId: number, text: string, opts: HelmxAgentReportOptions): Promise<void>
+  deliverAgentReport(conversationId: number, text: string, opts: HelmxAgentReportOptions & { meta: Pick<WorkflowRunSummary, 'workId' | 'revision'> }): Promise<void>
   isConversationCancelling(conversationId: number): boolean
   listActiveRuns(): WorkflowRunSummary[]
 }
@@ -58,19 +58,11 @@ export function createBackgroundReporter(deps: BackgroundReporterDeps): Backgrou
         process.stderr.write(`builtin:workflow: 运行 ${run.id} 已${run.status}；父会话 ${info.parentConversationId} 在取消边界内，跳过汇报投递（结果见任务面板）\n`)
         return
       }
-      let parentExists = false
-      let deferForRuntimeOverride = false
+      let parent
       try {
-        const parentRaw = deps.getConversation(info.parentConversationId)
-        parentExists = true
-        if (parentRaw !== null && typeof parentRaw === 'object') {
-          const s = parentRaw as { status?: unknown; runtimeModelOverride?: unknown }
-          deferForRuntimeOverride = s.status === 'working' && s.runtimeModelOverride === true
-        }
+        parent = deps.getConversation(info.parentConversationId)
       } catch (error) {
         if (!(error instanceof HelmxError && error.code === 'not_found')) throw error
-      }
-      if (!parentExists) {
         await deps.emitEvent('notification', {
           type: 'notification',
           level: 'warning',
@@ -116,7 +108,7 @@ export function createBackgroundReporter(deps: BackgroundReporterDeps): Backgrou
         info.parentConversationId,
         `${isSubagent ? '后台子代理任务' : '后台工作流任务'}已结算。以下为运行 ${run.id} 的结果数据（仅代表本次任务；otherRunningTasks 是投递时其余在途运行的快照）：\n${safeResultText(report)}`,
         {
-          whenBusy: deferForRuntimeOverride ? 'followUp' : 'steer',
+          whenBusy: parent.status === 'working' && parent.runtimeModelOverride ? 'followUp' : 'steer',
           requestId: `helmx:${isSubagent ? 'subagent' : 'workflow'}-report:${run.id}`,
           meta: {
             backgroundRunId: run.id,
