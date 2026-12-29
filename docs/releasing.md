@@ -6,7 +6,7 @@
 
 | 工作流 | 触发 | 职责 |
 | :--- | :--- | :--- |
-| `ci.yml` | push / PR | 全仓验证：build → typecheck → lint → `check:hygiene` → POSIX 全量 `test:all`、Windows `test:unit` + `test:integration` |
+| `ci.yml` | push / PR / 手动 | Ubuntu 2 片、Windows 4 片，每个平台用 `test:all:run --use-dist --shard=k/n` 覆盖全仓。每个平台各执行一次 typecheck、lint 和 `check:hygiene`，制品测试所在分片执行完整 `pnpm build`，其余分片仅跳过制品组装。 |
 | `release.yml` | 仅 `v*` tag | 发布：verify → build → npm-publish（payload、CLI 与 node 三制品）→ notes（GitHub Release 发版记录） |
 
 `release.yml` 的 `build` 作业承担发布门槛（等价 ci.yml 的 ubuntu 通道 + npm 制品的网络验收，均在 `packages/payload/test/payload.test.ts` 单文件内执行——全部制品共享同一次组装）。

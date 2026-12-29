@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import { test } from 'vitest'
-import { COLD_SLOW_TEST_PRIORITY, parseShardSpec, selectShardFiles } from '../../../../scripts/lib/slow-test-weights.mjs'
+import { COLD_SLOW_TEST_PRIORITY, DEFAULT_TEST_WEIGHT, parseShardSpec, selectShardFiles } from '../../../../scripts/lib/slow-test-weights.mjs'
 import { ISOLATED_SUITE_TIMEOUT_MS } from '../../../../scripts/lib/test-runtime.mjs'
 import { assertSuitePartitionInvariant, resolveSuiteSelection } from '../../../../scripts/test-suites.mjs'
 import { repoRoot, runChildAsync, runScriptSync, scriptsDir, writeRel } from './helpers.js'
@@ -38,17 +38,7 @@ test('test-suites: assertSuitePartitionInvariant and resolveSuiteSelection enfor
   assert.deepEqual(combined, [...integrationFiles].sort())
   assert.equal(new Set(combined).size, integrationFiles.length)
 
-  const weightOf = (file: string) => {
-    const prio = COLD_SLOW_TEST_PRIORITY.get(file)
-    return prio === undefined ? 1 : Math.max(2, Math.round(prio / 10))
-  }
-  const shardWeights = shards.map((s) => s.files.reduce((sum, f) => sum + weightOf(f), 0))
-  assert.ok(Math.max(...shardWeights) - Math.min(...shardWeights) <= 2, `unbalanced shard weights: ${shardWeights.join('/')}`)
-  const heavySet = new Set(COLD_SLOW_TEST_PRIORITY.keys())
-  for (const s of shards) {
-    const heavyCount = s.files.filter((f) => heavySet.has(f)).length
-    assert.ok(heavyCount >= 3, `${s.label} heavyCount=${heavyCount}`)
-  }
+  assertBalancedShards(shards)
 
   const allSingleShard = resolveSuiteSelection(['all', '--shard=1/1'], repoRoot)
   assert.deepEqual(allSingleShard.vitestArgs, ['packages'])
@@ -92,6 +82,46 @@ test('test-suites: assertSuitePartitionInvariant and resolveSuiteSelection enfor
   ] as const) assert.throws(() => resolveSuiteSelection([...argv], repoRoot), re)
 })
 
+function assertBalancedShards(shards: readonly { files: string[] }[]) {
+  const loads = shards.map(({ files }) => files.reduce((sum, f) => sum + (COLD_SLOW_TEST_PRIORITY.get(f) ?? DEFAULT_TEST_WEIGHT), 0))
+  assert.ok(Math.max(...loads) - Math.min(...loads) <= DEFAULT_TEST_WEIGHT, `unbalanced shard weights: ${loads.join('/')}`)
+  for (const { files } of shards) assert.ok(files.filter(f => COLD_SLOW_TEST_PRIORITY.has(f)).length >= 3)
+}
+
+test('CI: each OS runs all files exactly once, with static gates and a full build for the payload tests', () => {
+  const ci = readFileSync(path.join(repoRoot, '.github', 'workflows', 'ci.yml'), 'utf8')
+    .split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#')).join('\n')
+  const { allFiles } = assertSuitePartitionInvariant(repoRoot)
+  for (const snippet of [
+    'workflow_dispatch:', "VITEST_USE_DIST: '1'", 'runs-on: ${{ matrix.os }}',
+    'run: pnpm test:all:run --use-dist --shard=${{ matrix.shard }}',
+    "matrix.full_build && 'pnpm build' || 'node scripts/build.mjs --skip-payload'",
+    ...['typecheck:only', 'lint', 'check:hygiene'].map(cmd => `if: matrix.run_static_checks\nrun: pnpm ${cmd}`),
+  ]) assert.ok(ci.includes(snippet), `ci.yml missing: ${snippet}`)
+
+  const rows = ci.split('\nsteps:')[0]!.split('\n- os: ').slice(1)
+  assert.equal(rows.length, 6)
+  for (const [os, count] of [['ubuntu-latest', 2], ['windows-latest', 4]] as const) {
+    const lanes = rows.filter(row => row.startsWith(`${os}\n`))
+    assert.equal(lanes.length, count)
+    assert.equal(lanes.filter(row => row.includes('run_static_checks: true')).length, 1)
+    assert.equal(lanes.filter(row => row.includes('full_build: true')).length, 1)
+    const shards = lanes.map(row => {
+      const spec = /shard: '(\d+\/\d+)'/.exec(row)?.[1]
+      assert.ok(spec, row)
+      const selection = resolveSuiteSelection(['all', '--use-dist', `--shard=${spec}`], repoRoot)
+      assert.equal(selection.shard?.count, count)
+      assert.deepEqual(selection.vitestArgs, selection.files)
+      assert.equal(row.includes('full_build: true'), selection.files.includes('packages/payload/test/payload.test.ts'), `${os} ${spec}`)
+      return selection
+    })
+    assert.deepEqual(shards.flatMap(s => s.files).sort(), allFiles, os)
+    assertBalancedShards(shards)
+  }
+  // The isolation comparison channel lives in its own workflow so per-push CI runs never list a skipped job.
+  assert.ok(!ci.includes('test:isolated') && !ci.includes('schedule:'), 'ci.yml must not carry the isolation job or a schedule trigger')
+})
+
 test('test-suites: package routing, CI wiring, exit-2 argument rejection, and invalid Vitest flag propagation', () => {
   const packagesDir = path.join(repoRoot, 'packages')
   const dirsWithTests = readdirSync(packagesDir, { withFileTypes: true })
@@ -105,16 +135,6 @@ test('test-suites: package routing, CI wiring, exit-2 argument rejection, and in
   }
   const rootPkg = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as { scripts?: Record<string, string> }
   assert.equal(rootPkg.scripts?.['test:isolated'], 'node scripts/test-suites.mjs all --force-process-isolation')
-
-  const ciYml = readFileSync(path.join(repoRoot, '.github', 'workflows', 'ci.yml'), 'utf8')
-  for (const snippet of [
-    'workflow_dispatch:', "VITEST_USE_DIST: '1'",
-    'pnpm test:integration:run --use-dist --shard=1/3',
-    'pnpm test:integration:run --use-dist --shard=2/3',
-    'pnpm test:integration:run --use-dist --shard=3/3',
-  ]) assert.ok(ciYml.includes(snippet), `ci.yml missing: ${snippet}`)
-  // The isolation comparison channel lives in its own workflow so per-push CI runs never list a skipped job.
-  assert.ok(!ciYml.includes('test:isolated') && !ciYml.includes('schedule:'), 'ci.yml must not carry the isolation job or a schedule trigger')
 
   const isolationYml = readFileSync(path.join(repoRoot, '.github', 'workflows', 'isolation.yml'), 'utf8')
   for (const snippet of [
