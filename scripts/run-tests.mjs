@@ -5,7 +5,6 @@
  */
 import { spawn } from 'node:child_process';
 import path from 'node:path';
-import { acquireTestBudget } from './lib/worktree-concurrency.mjs';
 import { generateUiHig } from './generate-ui-hig.mjs';
 import { createParentDeathWatchdog, DEFAULT_KILL_GRACE_MS, superviseChild } from './lib/process-supervisor.mjs';
 import {
@@ -20,33 +19,6 @@ import {
 const LAST_RESORT_MS = 15_000;
 const repoRoot = path.resolve(import.meta.dirname, '..');
 const log = createDiagLogger('run-tests');
-
-// Vitest wraps collection and execution in the environment's setup/teardown
-// even on failures. Warm workers give back their token between files.
-/** @type {import('vitest/environments').Environment} */
-export default {
-  name: 'node',
-  transformMode: 'ssr',
-  async setup(global, options) {
-    const { builtinEnvironments } = await import('vitest/environments');
-    const release = await acquireTestBudget(repoRoot);
-    try {
-      const node = await builtinEnvironments.node.setup(global, options);
-      return {
-        async teardown(target) {
-          try {
-            await node.teardown(target);
-          } finally {
-            release();
-          }
-        },
-      };
-    } catch (err) {
-      release();
-      throw err;
-    }
-  },
-};
 
 /**
  * Run Vitest under unified suite timeout, signal forwarding, parent-death watchdog, and process-tree drain.

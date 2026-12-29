@@ -13,7 +13,7 @@ const rootDir = path.dirname(fileURLToPath(import.meta.url))
 const nested = Boolean(process.env.VITEST_WORKER_ID)
 const maxWorkers = resolveTestConcurrency(process.env.TEST_CONCURRENCY, nested ? 1 : os.availableParallelism())
 const ci = process.env.CI === 'true' || process.env.CI === '1'
-const environment = nested || ci ? 'node' : './scripts/run-tests.mjs'
+const runner = nested || ci ? undefined : path.join(rootDir, 'scripts/vitest-runner.mjs')
 const forceIsolate = process.env.VITEST_FORCE_ISOLATE === '1'
 // DOM files spend much of their time waiting on timer flushes, so they share worker threads
 // alongside the Node fork pool instead of running after it. One worker or forced process
@@ -78,12 +78,13 @@ class SlowFirstSequencer extends BaseSequencer {
 }
 
 const sharedProjectTestConfig = {
-  environment,
+  environment: 'node',
+  runner,
   testTimeout: 60_000,
   hookTimeout: 60_000,
   setupFiles: [path.join(rootDir, 'scripts/vitest-setup.mjs')],
   pool: 'forks' as const,
-  server: { deps: { external: [/(?:vitest-native|run-tests)\.mjs$/, /[/\\]packages[/\\][^/\\]+[/\\](?:src|test|dist)[/\\]/] } },
+  server: { deps: { external: [/vitest-(?:native|runner)\.mjs$/, /[/\\]packages[/\\][^/\\]+[/\\](?:src|test|dist)[/\\]/] } },
 }
 
 export default defineConfig({
