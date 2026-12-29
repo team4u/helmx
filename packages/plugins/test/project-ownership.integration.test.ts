@@ -212,10 +212,10 @@ test('移动整棵树的历史检索范围，删除后可在个人空间检索�
   assert.equal(fresh.cwd, cwd)
 })
 
-test('移动和发送交错时，宿主在最终接收前拒绝已过期的项目草稿', async t => {
+test('输入钩子执行期间阻止项目移动和删除，钩子结束后释放占用', async t => {
   const entered = deferred(), release = deferred()
   const gate: PluginDefinition = { id: 'test:gate', definePlugin(ctx) {
-    ctx.hook.onInput(async () => { entered.resolve(); await release.promise })
+    ctx.hook.onInput(async () => { entered.resolve(); await release.promise; return { action: 'handled', result: 'saved' } })
   } }
   const { kernel: { conversations, plugins } } = await openMinimalRuntime([createProjectsPlugin(), gate], { t })
   const { id } = await plugins.invokeAction(pluginId, 'create', { name: 'Source' }) as Project
@@ -223,9 +223,11 @@ test('移动和发送交错时，宿主在最终接收前拒绝已过期的项�
   const send = conversations.submitInput(source.id, 'old draft', { meta: { [pluginId]: { scopeId: id } } })
   try {
     await Promise.race([entered.promise, send])
-    await plugins.invokeAction(pluginId, 'move', toDefault(id, source.id))
+    await assertRejectsCode(() => plugins.invokeAction(pluginId, 'move', toDefault(id, source.id)), 'project_conversation_busy', 409)
+    await assertRejectsCode(() => plugins.invokeAction(pluginId, 'delete', { projectId: id }), 'project_conversation_busy', 409)
   } finally { release.resolve() }
-  await assertRejectsCode(() => send, 'input_blocked')
+  assert.equal((await send).status, 'handled')
+  await plugins.invokeAction(pluginId, 'move', toDefault(id, source.id))
   assert.equal(conversations.getConversation(source.id).lastEntryId, source.lastEntryId)
 })
 

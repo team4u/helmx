@@ -595,7 +595,7 @@ export interface HelmxHostConversationApi {
   visitConversations(options: ConversationVisit): void
   searchConversations(query: string, options?: ConversationSearchOptions): Promise<ConversationSearchResponse>
   getConversation(id: number): ConversationSummary
-  /** Includes retained inputs and in-flight turn_settled hooks even when the conversation already displays as done. */
+  /** Includes input admission, pending asks, retained inputs and in-flight turn_settled hooks even when the conversation displays as done. */
   isConversationBusy(id: number): boolean
   getConversationDetail(
     id: number,

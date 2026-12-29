@@ -109,6 +109,7 @@ export function createConversationCtx(o: ConversationServiceOptions) {
     },
     deletingConversations,
     quietPending: new Set<number>(),
+    admitting: new Map<number, number>(),
     runtimeModelOverrides,
     effectiveModelRefs,
     forkSources,

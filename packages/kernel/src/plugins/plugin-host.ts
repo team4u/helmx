@@ -7,7 +7,7 @@ import {
   errorMessageOf,
   CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
   CONVERSATION_TOOL_POLICY_CAPABILITY_ID,
-  CONVERSATION_INITIALIZER_CAPABILITY_ID, type ConversationInitializerCapability, type ConversationInit,
+  type ConversationInit,
   CONTENT_PROTECTION_CAPABILITY_ID, type ContentProtection,
   HelmxError,
   compareCodeUnit,
@@ -568,18 +568,23 @@ export class PluginHost {
     return actual === scopeId;
   }
 
+  private conversationInitializer() {
+    const owner = this.capabilityServiceRegistry.conversationInitializer();
+    if (!owner) return;
+    const state = this.plugins.get(owner.pluginId);
+    if (state && isPluginStateActive(state)) return owner;
+  }
+
   inDefaultGroup(conversationId: number): boolean {
-    return this.capabilityServiceRegistry.some<ConversationInitializerCapability>(CONVERSATION_INITIALIZER_CAPABILITY_ID, ({ pluginId, impl }) => {
-      const state = this.plugins.get(pluginId);
-      return !!state && isPluginStateActive(state) && !!state.conversationGroups?.some(({ doc, membershipDoc }) =>
-        membershipDoc && this.conversationGroupMembershipReader(pluginId, doc)?.(conversationId) === impl.defaultGroupId);
-    });
+    const owner = this.conversationInitializer();
+    if (!owner) return false;
+    const { pluginId, impl } = owner;
+    return !!this.plugins.get(pluginId)?.conversationGroups?.some(({ doc, membershipDoc }) =>
+      membershipDoc && this.conversationGroupMembershipReader(pluginId, doc)?.(conversationId) === impl.defaultGroupId);
   }
 
   initializeConversation(init: ConversationInit, sourceConversationId?: number) {
-    const providers = this.consumeCapability<ConversationInitializerCapability>(CONVERSATION_INITIALIZER_CAPABILITY_ID);
-    if (providers.length > 1) throw new HelmxError('ambiguous_conversation_initializer', 'Only one conversation initializer may be active', 409);
-    const owner = providers[0];
+    const owner = this.conversationInitializer();
     if (init.scope !== undefined && (!init.scope?.id || !init.scope.pluginId)) {
       throw new HelmxError('validation_error', 'A conversation scope requires pluginId and id', 400);
     }
@@ -608,7 +613,7 @@ export class PluginHost {
       membership: { pluginId, name, json },
       validate: () => {
         const current = this.getPluginLifecycle(pluginId);
-        if (!current?.enabled || current.identity !== state.identity || current.epoch !== state.epoch) {
+        if (!current?.enabled || current.identity !== state.identity || current.epoch !== state.epoch || owner !== this.conversationInitializer()) {
           throw new HelmxError('conversation_directory_unavailable', `Conversation initializer ${pluginId} changed during creation`, 409);
         }
         const checked: unknown = plan.validate();
@@ -617,7 +622,14 @@ export class PluginHost {
           throw invalid();
         }
       },
-      committed: () => plan.committed(),
+      committed: () => {
+        const emit = this.options.emitDiagnostic ?? this.fallbackEmitDiagnostic;
+        const failed = (error: unknown) => emit({ level: 'error', source: 'plugins.conversation_initializer', message: `Could not refresh ${pluginId} after root registration`, error });
+        try {
+          const result: unknown = plan.committed();
+          if (result instanceof Promise) void result.catch(failed);
+        } catch (error) { failed(error); }
+      },
     };
   }
 
@@ -661,8 +673,10 @@ export class PluginHost {
     const checks: Array<() => void> = [];
     let rootId: number | undefined;
     // A tool or a channel can send without a draft. Pin its current root across async input hooks too.
-    for (const { pluginId } of this.consumeCapability<ConversationInitializerCapability>(CONVERSATION_INITIALIZER_CAPABILITY_ID)) {
-      if (isPlainObject(meta[pluginId]) && Object.hasOwn(meta[pluginId], 'scopeId')) continue;
+    const owner = this.conversationInitializer();
+    const expected = owner && meta[owner.pluginId];
+    if (owner && !(isPlainObject(expected) && Object.hasOwn(expected, 'scopeId'))) {
+      const { pluginId } = owner;
       rootId ??= this.conversationRoot(conversationId);
       const group = this.plugins.get(pluginId)?.conversationGroups?.find(g => g.membershipField);
       const read = group && this.conversationGroupMembershipReader(pluginId, group.doc);
@@ -684,7 +698,8 @@ export class PluginHost {
       const id = rootId;
       checks.push(() => {
         const current = this.getPluginLifecycle(pluginId);
-        if (!current?.enabled || current.identity !== provider.identity || current.epoch !== provider.epoch) throw unavailable();
+        if (!current?.enabled || current.identity !== provider.identity || current.epoch !== provider.epoch ||
+          owner && pluginId === owner.pluginId && owner !== this.conversationInitializer()) throw unavailable();
         const matches = ({ doc }: { doc: string }) => this.matchesGroup(pluginId, doc, id, scopeId);
         const confirmed = docs.some(matches);
         if (!confirmed) throw new HelmxError('input_blocked', `Conversation ${conversationId} does not belong to the requested group for ${pluginId}. Refresh before sending.`, 409);

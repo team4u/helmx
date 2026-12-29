@@ -476,6 +476,38 @@ describe('real PluginHost integration', () => {
     assert.equal(committed, 2)
   })
 
+  it('rejects duplicate and stale initializers without losing creation on a projection failure', async t => {
+    const diagnostics: string[] = []
+    const kernel = await openTestRuntime(t, { onDiagnostic: e => diagnostics.push(e.source) })
+    const id = 'test:owner'
+    let rebind!: () => void
+    const initializer: ConversationInitializerCapability = {
+      defaultGroupId: 'home',
+      resolve: () => ({
+        membership: { name: 'member', value: { group: 'home' } },
+        validate() {}, committed() { throw new Error('index refresh failed') },
+      }),
+    }
+    await kernel.plugins.register(makeTestPlugin(id, ctx => {
+      ctx.sessionDoc('member', null, { public: true })
+      ctx.ui.sidebarItem({ id: 'teams', label: 'Teams', target: `screen:${id}/teams`,
+        conversationGroups: { doc: 'directory', membershipDoc: 'member', membershipField: 'group', label: 'Team', groupParam: 'team' },
+      })
+      let release = ctx.provide(CONVERSATION_INITIALIZER_CAPABILITY_ID, initializer)
+      rebind = () => { release(); release = ctx.provide(CONVERSATION_INITIALIZER_CAPABILITY_ID, initializer) }
+    }))
+    await assert.rejects(kernel.plugins.register(makeTestPlugin('test:other', ctx => {
+      ctx.provide(CONVERSATION_INITIALIZER_CAPABILITY_ID, initializer)
+    })), /already has an owner/)
+    const plan = kernel.plugins.initializeConversation({})!
+    rebind()
+    assert.throws(() => plan.validate(), { code: 'conversation_directory_unavailable' })
+    const created = await kernel.conversations.createConversation({})
+    assert.equal(created.inDefaultGroup, true)
+    assert.ok(diagnostics.includes('plugins.conversation_initializer'))
+    assert.ok(kernel.events.currentSnapshot().conversations.some(c => c.id === created.id))
+  })
+
   it('requires an active group provider before hooks and checks the original scope against its public directory before admission', async (t) => {
     const kernel = await openTestRuntime(t, { prefix: 'helmx-ph-scope-' })
     const pluginId = 'test:teams'

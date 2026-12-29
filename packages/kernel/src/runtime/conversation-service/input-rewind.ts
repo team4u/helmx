@@ -769,6 +769,20 @@ async function admitInput(
 ): Promise<ConversationInputAdmission> {
   ctx.assertWritable()
   ctx.assertOpen()
+  // Scope changes must not interleave with hooks that can persist effects or consume an input.
+  ctx.admitting.set(id, (ctx.admitting.get(id) ?? 0) + 1)
+  try { return await prepareAndCommit(ctx, id, text, opts, report) }
+  finally {
+    const active = ctx.admitting.get(id)! - 1
+    if (active) ctx.admitting.set(id, active)
+    else ctx.admitting.delete(id)
+  }
+}
+
+async function prepareAndCommit(
+  ctx: ConversationCtx, id: number, text: string, opts: SubmitInputOptions,
+  report?: Pick<NormalizedAgentReportOptions, 'quiet' | 'quietCompletion'> & { pluginId?: string },
+): Promise<ConversationInputAdmission> {
   const plan = await preflight(ctx, id, text, opts, report?.pluginId)
   if (plan.status !== 'ready') return plan
   if (report?.quiet) plan.input.quiet = true
