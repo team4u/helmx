@@ -8,6 +8,8 @@ import { HELMX_MAX_ATTACHMENT_BYTES } from '../composer-drag-drop.js'
 import { patchComposerContent, type ComposerContent, type PendingAttachment } from '../composer-model.js'
 import { clearStandbyFocusRequest } from '../standby-focus.js'
 import type { StandbyPendingRequest } from './standby-request.js'
+import type { HelmxExternalStore } from '../../lib/helmx-store.js'
+import { resolveStandbyDefaultEnv, resolveStandbyDraft, resolveStandbyEffectiveModel, resolveStandbyModelDefaultEnv } from './standby-model.js'
 
 interface StandbyLocalFile {
   key: string
@@ -117,34 +119,44 @@ export interface StandbyCoordinate extends Omit<AgentTarget, 'kind'> {
 }
 
 type Topic = AgentTarget & { draftId: string }
-// Insertion order is edit recency. A tab or an embedded editor only holds a reference.
+// Tabs and embedded editors refer to the same draft even when its destination changes.
 const topics = new Map<string, Topic>()
 export const topicById = (id: string) => topics.get(id)
 export const forgetTopic = (id: string) => topics.delete(id)
 export function registerTopic(target: AgentTarget) {
-  if (target.draftId && !topics.has(target.draftId)) resolveTopicDraft(target)
+  if (target.draftId && !topics.has(target.draftId)) topics.set(target.draftId, { ...target, draftId: target.draftId })
 }
 export const subscribeStandbyDrafts = standbyStore.subscribe
 
-export function matchingTopic(target: AgentTarget, blank = false): Topic | undefined {
-  let recent: Topic | undefined
+type TopicCatalog = Pick<HelmxExternalStore, 'getProfilesSlice' | 'getHostModelsSlice'> | null
+
+export function matchingTopic(target: AgentTarget, store?: TopicCatalog, model?: string): Topic | undefined {
+  const profile = store?.getProfilesSlice().profiles.find(p => p.id === target.profileId)
+  const models = store?.getHostModelsSlice()
+  const environment = (route: AgentTarget, draft: StandbyDraftState) => {
+    const record = resolveStandbyDraft(draft, route)
+    const effective = resolveStandbyEffectiveModel(record.model, profile?.model, models?.defaultModel)
+    const env = resolveStandbyDefaultEnv(record, profile, resolveStandbyModelDefaultEnv(effective, models))
+    // A node-only selection still needs a directory. It cannot substitute for a valid default.
+    return { ...env, incomplete: record.envCustomized && !env.cwd }
+  }
+  const desired = environment(target, model ? { ...EMPTY_STANDBY_DRAFT, model } : EMPTY_STANDBY_DRAFT)
   let empty: Topic | undefined
   for (const [id, topic] of topics) {
     if (target.profileId !== topic.profileId || target.draftScope?.pluginId !== topic.draftScope?.pluginId ||
         target.draftScope?.id !== topic.draftScope?.id) continue
     const draft = getStandbyDraft(id)
-    const node = draft.envCustomized ? draft.envNodeId : topic.nodeId
-    const cwd = draft.envCustomized ? draft.envCwd : topic.cwd
-    if ((node || undefined) !== target.nodeId || (cwd || undefined) !== target.cwd) continue
-    if (isStandbyRecordDirty(draft) || draft.text) recent = topic
-    else empty = topic
+    const current = environment(topic, draft)
+    if (desired.nodeId !== current.nodeId || desired.cwd !== current.cwd || desired.incomplete !== current.incomplete) continue
+    if (!canRestoreStandbyDraft(draft)) return topic
+    empty = topic
   }
-  return empty ?? (blank ? undefined : recent)
+  return empty
 }
 
-export function resolveTopicDraft(target: AgentTarget, blank = false): Topic {
+export function resolveTopicDraft(target: AgentTarget, store?: TopicCatalog): Topic {
   const explicit = isDraftId(target.draftId) ? target.draftId : undefined
-  const existing = explicit ? topics.get(explicit) : matchingTopic(target, blank)
+  const existing = (explicit && topics.get(explicit)) || matchingTopic(target, store)
   if (existing) return existing
   const draftId = explicit ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')
   const topic = { ...agentStandbyTarget(target.profileId, target.draftScope, target), draftId }
@@ -152,7 +164,13 @@ export function resolveTopicDraft(target: AgentTarget, blank = false): Topic {
   return topic
 }
 
-export function configureTopic(draftId: string, target: AgentTarget): Topic {
+export function conflictingTopic(draftId: string, target: AgentTarget, store?: TopicCatalog, model?: string): Topic | undefined {
+  const other = matchingTopic(target, store, model)
+  if (other && other.draftId !== draftId && !canRestoreStandbyDraft(getStandbyDraft(other.draftId))) return other
+}
+
+export function configureTopic(draftId: string, target: AgentTarget, store?: TopicCatalog): Topic | undefined {
+  if (conflictingTopic(draftId, target, store, getStandbyDraft(draftId).model)) return
   const topic = { ...target, draftId }
   topics.set(draftId, topic)
   updateStandbyDraft(draftId, { envCustomized: false, envNodeId: undefined, envCwd: undefined, error: null })
@@ -179,8 +197,6 @@ export function updateStandbyDraft(key: string, patch: Partial<StandbyDraftState
     delete next.uneditedPrefill
   }
   const drafts = new Map(standbyStore.getState().drafts)
-  const topic = topics.get(key)
-  if (topic && !patch.selection && !patch.referenceEnvironment) { topics.delete(key); topics.set(key, topic) }
   drafts.set(key, next)
   setStandbyDrafts(drafts, key)
   return next
@@ -218,9 +234,14 @@ export function setStandbyDraftInputMeta(key: string, metaKey: string, value: un
   updateStandbyDraft(key, { inputMeta: Object.keys(next).length > 0 ? next : undefined })
 }
 
-export function clearStandbyDraft(key: string): void {
+export function clearStandbyDraft(key: string, keepEnvironment = false): void {
   const drafts = new Map(standbyStore.getState().drafts)
-  if (!drafts.delete(key)) return
+  const current = drafts.get(key)
+  if (!current) return
+  if (keepEnvironment && current.envCustomized) {
+    const { envNodeId, envCwd } = current
+    drafts.set(key, { ...EMPTY_STANDBY_DRAFT, envCustomized: true, envNodeId, envCwd })
+  } else drafts.delete(key)
   setStandbyDrafts(drafts, key)
 }
 

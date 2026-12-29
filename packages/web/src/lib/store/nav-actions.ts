@@ -337,7 +337,7 @@ export function createStoreNavActions(
       const convs = store.getLiveState().conversations
       const raw = typeof target === 'string' ? resolveTargetString(target, convs) : target
       const destination = raw?.kind === 'assistant' ? assistantTarget(store.getState()) : raw
-      const resolved = destination?.kind === 'agent' ? resolveTopicDraft(destination) : destination
+      const resolved = destination?.kind === 'agent' ? resolveTopicDraft(destination, store) : destination
       if (!resolved) {
         store.pushNotice({ type: 'notification', level: 'warning', title: store.ttInternal('shell.nav.targetNotReady'), body: typeof target === 'string' ? target : store.ttInternal('shell.nav.invalidTarget') })
         return
@@ -424,8 +424,8 @@ export function createStoreNavActions(
         parsed = { ...parsed, primaryTarget: primaryTarget.kind === 'assistant' ? alias : primaryTarget,
           rightFrame: rightFrame?.kind === 'assistant' ? alias : rightFrame }
       }
-      if (parsed.primaryTarget.kind === 'agent') parsed = { ...parsed, primaryTarget: resolveTopicDraft(parsed.primaryTarget) }
-      if (parsed.rightFrame?.kind === 'agent') parsed = { ...parsed, rightFrame: resolveTopicDraft(parsed.rightFrame) }
+      if (parsed.primaryTarget.kind === 'agent') parsed = { ...parsed, primaryTarget: resolveTopicDraft(parsed.primaryTarget, store) }
+      if (parsed.rightFrame?.kind === 'agent') parsed = { ...parsed, rightFrame: resolveTopicDraft(parsed.rightFrame, store) }
       if (tabs.revealRightDraft(parsed.primaryTarget)) { store.pendingHistoryMode = 'replace'; return }
       store.runInBatch(() => {
         const oldModal = store.getActiveModal()

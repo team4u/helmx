@@ -259,6 +259,9 @@ test('插件跨目录预填只写入目标项目目录，左右栏共享同一�
   assert.equal(getStandbyFocusRequest()?.panel, 'split')
   assert.deepEqual(getStandbyFocusRequest()?.draftScope, old.draftScope)
   assert.equal(store.getRightStage().tabs.length, 2)
+  assert.equal(port.openAgentStandby('coder', { ...next, onlyIfEmpty: true, appendText: 'suggestion' }), false)
+  assert.equal(getStandbyDraft(standbyDraftKey({ ...next, panel: 'primary' })).text, 'only next')
+  assert.deepEqual(store.getRightTarget(), { ...old, draftId: oldKey })
 })
 
 test('openAgentStandby：分屏/窄屏退化、幂等草稿与引用、replaceTarget、在途保护与 nodeId/cwd 环境坐标绑定', () => {
@@ -324,6 +327,11 @@ test('openAgentStandby：分屏/窄屏退化、幂等草稿与引用、replaceTa
     port.openAgentStandby('notes', { split: true, appendText: '[C](c.md)\n', dedupeToken: '(c.md)' })
     port.openAgentStandby('coder', { appendText: '[D](d.md)\n', dedupeToken: '(d.md)' })
     assert.equal(getStandbyDraft(sendingKey).text, 'Sending...')
+    const pending = updateStandbyDraft(sendingKey, { sending: false, pendingRequest: {
+      kind: 'create', requestId: crypto.randomUUID(), submitRequestId: crypto.randomUUID(), init: { profileId: 'notes', nodeId: 'local' },
+    } })
+    assert.equal(port.openAgentStandby('notes', { appendText: 'late prefill' }), false)
+    assert.equal(getStandbyDraft(sendingKey), pending)
     assert.equal(getStandbyDraft(anchoredKey).text, 'Anchored...')
     assert.throws(() => port.openAgentStandby('   '), /No selectable profile is available/)
   })

@@ -1,5 +1,5 @@
 /** Agent standby pane: first send persists the conversation. */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { flushSync } from 'react-dom'
 import { CORE_WORKSPACE_REF_PROVIDER, DEFAULT_PROFILE_ID, type ConversationScopeTarget } from '@helmx/protocol/browser'
 import {
@@ -38,7 +38,7 @@ import {
 } from './agent-standby/standby-model.js'
 import {
   detachAnchoredStandbyDraft, isAnchoredConversationProgressed, standbyDraftKey, updateStandbyDraft,
-  getStandbyDraft, useStandbyDraft,
+  canRestoreStandbyDraft, conflictingTopic, getStandbyDraft, subscribeStandbyDrafts, useStandbyDraft,
 } from './agent-standby/standby-drafts.js'
 import { focusComposerInput } from './composer-focus.js'
 import { selectEmptyPinnedStarters } from './prompt-templates-model.js'
@@ -135,8 +135,13 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, draftId, isSpl
     return true
   }, [editorFocused, embedded])
   const topicSlot = embedded && draftScope && !purpose ? agentSlot(target) : undefined
-  const otherEditor = useOtherStandbyEditor({ host: externalStore, topicSlot, key: draftKey, panel, embedded, focus }, active && panelOpen && assetsLoaded && humanSelectable)
-  const standbyReady = !otherEditor && assetsLoaded && profile !== undefined && humanSelectable
+  // A previously empty tab can become the destination of a move from another pane.
+  const occupied = useSyncExternalStore(subscribeStandbyDrafts, () => {
+    if (purpose || !canRestoreStandbyDraft(getStandbyDraft(draftKey))) return
+    return conflictingTopic(draftKey, target, externalStore)
+  }, () => undefined)
+  const otherEditor = useOtherStandbyEditor({ host: externalStore, topicSlot, key: draftKey, panel, embedded, focus }, !occupied && active && panelOpen && assetsLoaded && humanSelectable)
+  const standbyReady = !occupied && !otherEditor && assetsLoaded && profile !== undefined && humanSelectable
   useEffect(() => {
     if (!purpose || !standbyReady || isMobile) return
     const frame = requestAnimationFrame(() => {
@@ -261,7 +266,11 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, draftId, isSpl
         </header>
       )}
       <div className="agent-standby-body">
-        {otherEditor ? (
+        {occupied ? (
+          <div className="timeline-empty-state">
+            <Button size="sm" onClick={() => openTarget(occupied, { split: isSplit })}>{t('composer.standby.focusDraft')}</Button>
+          </div>
+        ) : otherEditor ? (
           <div className="timeline-empty-state">
             <Button size="sm" onClick={() => {
               const reveal = () => {

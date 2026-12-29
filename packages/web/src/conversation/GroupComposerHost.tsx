@@ -40,6 +40,7 @@ function StandbyDraftPane({ isSplit, purpose, onPendingDraftChange, ...defaults 
   profileId: string; nodeId?: string; cwd?: string
 }) {
   const { draftScope } = defaults
+  const store = useHelmxExternalStore()
   // Keep only the address. The editor and the full standby page share the actual draft.
   const panel = isSplit ? 'split' : 'primary'
   const [saved, save, clear] = usePersistedState<(Pick<typeof defaults, 'profileId' | 'cwd' | 'nodeId'> & { draftId?: string }) | null>('group-draft-target', null, {
@@ -58,8 +59,8 @@ function StandbyDraftPane({ isSplit, purpose, onPendingDraftChange, ...defaults 
     const destination = { kind: 'agent' as const, profileId, nodeId, cwd, draftScope }
     if (purpose) return { ...destination, ...address }
     if (held && held.draftScope?.pluginId === draftScope.pluginId && held.draftScope.id === draftScope.id) return held
-    return resolveTopicDraft(destination)
-  }, [purpose?.key, profileId, nodeId, cwd, draftScope.pluginId, draftScope.id, address, held])
+    return resolveTopicDraft(destination, store)
+  }, [purpose?.key, profileId, nodeId, cwd, draftScope.pluginId, draftScope.id, address, held, store])
   const key = standbyDraftKey({ panel, ...target, purpose: purpose?.key })
   const draft = useStandbyDraft(key)
   const empty = canRestoreStandbyDraft(draft)

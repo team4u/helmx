@@ -209,7 +209,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
             store.actions.pushNotice({ type: 'notification', level: 'info', title: t(title) })
             return false
           }
-          if (cur.sending || cur.conversationId !== undefined) return false
+          if (cur.sending || cur.pendingRequest || cur.conversationId !== undefined) return false
           const patch: Partial<StandbyDraftState> = saved ? { text: saved.text, references: saved.references } : {}
           if (hasRefs && options?.references) {
             const m = mergeContextReferences(patch.references ?? cur.references, options.references)

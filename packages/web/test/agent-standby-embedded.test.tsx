@@ -159,9 +159,9 @@ test('group host follows changed defaults only after the current draft is clear'
   await actType(await waitForComposerEditor(root.host), 'scoped draft')
   await setDefault('coder', '/new')
   await root.rerender(<HostStoreProviders value={store}><div>Resources</div></HostStoreProviders>)
-  const other = resolveTopicDraft({ kind: 'agent', ...draft }, true)
+  const other = resolveTopicDraft({ kind: 'agent', ...draft, cwd: '/other' })
   assert.notEqual(other.draftId, key)
-  updateStandbyDraft(other.draftId, { text: 'more recent draft at the same path' })
+  updateStandbyDraft(other.draftId, { text: 'draft at a different path' })
   await root.rerender(<HostStoreProviders value={store}><GroupComposerHost draftScope={draft.draftScope} isSplit={false} /></HostStoreProviders>)
   assert.equal((await waitForComposerEditor(root.host)).value, 'scoped draft')
   assert.equal(getStandbyDraft(key).text, 'scoped draft')
@@ -169,7 +169,7 @@ test('group host follows changed defaults only after the current draft is clear'
   await act(async () => { updateStandbyDraft(key, { text: '' }) })
   assert.ok(root.host.querySelector('[data-agent="coder"]'))
   assert.match(root.host.textContent ?? '', /\/new/)
-  assert.equal(getStandbyDraft(other.draftId).text, 'more recent draft at the same path')
+  assert.equal(getStandbyDraft(other.draftId).text, 'draft at a different path')
 })
 
 test('a profile directory overrides the explicit project environment only on selection and keeps the project on first send', async () => {
