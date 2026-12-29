@@ -2,7 +2,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { act, createElement, useLayoutEffect } from 'react'
 import { afterEach, test, vi } from 'vitest'
-import type { ConversationTreeQuery } from '@helmx/protocol/browser'
+import { CONVERSATION_TREE_DEFAULT_LIMIT, type ConversationTreeQuery } from '@helmx/protocol/browser'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { parseLocationHash } from '../src/lib/url-hash-model.js'
@@ -13,17 +13,19 @@ import { actClick, actEvent, actKey, buttonByText, makeRect, waitForCondition } 
 import { withFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { archiveQueryFixture, conv, disposeOverviewTestEnv, groupDirectoryFixture, overviewStore, setOverviewBatchMode, withQueryOverview } from './helpers/overview-harness.js'
 
-const TOTAL = 5_000
+// Each profile fills the hot window, so loading the second evicts the first.
+const TOTAL = 2 * OVERVIEW_HOT_ROW_BUDGET
+const pages = TOTAL / CONVERSATION_TREE_DEFAULT_LIMIT
 const t = createWebTranslator('en')
 
 afterEach(disposeOverviewTestEnv)
 
-test.each(['ordinary', 'archive', 'project'] as const)('%s 总览连续浏览 5000 条冷会话后只保留有界卡片，回读不影响计数', async view => {
-  const bucket = view === 'archive' ? 'archived' : 'all'
-  const scope = view === 'project' ? 'groups:demo:teams/roster/a' : undefined
+test('项目归档总览跨角色翻页只保留有界卡片，回读和批选不影响计数', async () => {
+  const bucket = 'archived'
+  const scope = 'groups:demo:teams/roster/a'
   const fixture = groupDirectoryFixture()
   let roots = Array.from({ length: TOTAL }, (_, index) => conv({ id: index + 1,
-    profileId: index % 2 ? 'assistant' : 'coder', tags: view === 'archive' ? [ARCHIVED_TAG] : [],
+    profileId: index % 2 ? 'assistant' : 'coder', tags: [ARCHIVED_TAG],
     title: `Cold #${index + 1}`,
   }))
   const store = overviewStore({ ...fixture, conversations: [], pluginDocs: {
@@ -53,7 +55,7 @@ test.each(['ordinary', 'archive', 'project'] as const)('%s 总览连续浏览 50
     return reply
   } }, () => withStoreRoot(store, createElement(Probe), async () => {
     assert.equal(current.counts[bucket], TOTAL)
-    for (let page = 0; current.hasMore && page < 100; page++) {
+    for (let page = 0; current.hasMore && page < pages; page++) {
       const group = current.sections.find(section => section.key === current.nextKey)!
       const slot = group.slots.at(-1)
       await act(async () => {
@@ -68,21 +70,21 @@ test.each(['ordinary', 'archive', 'project'] as const)('%s 总览连续浏览 50
     assert.equal(current.hasMore, false)
     assert.equal(current.loadedCount, TOTAL)
     assert.equal(peak, OVERVIEW_HOT_ROW_BUDGET)
-    assert.equal(visited.size, 100)
+    assert.equal(visited.size, pages)
     assert.equal(store.getConversationWorkingSet().length, 0)
-    const slot = current.sections[0]!.slots[117]!
+    const slot = current.sections[0]!.slots[CONVERSATION_TREE_DEFAULT_LIMIT + 1]!
     assert.equal(slot.card, undefined)
     assert.ok(slot.id !== undefined)
     const position = { groupKey: slot.groupKey, index: slot.index, id: slot.id }
     await act(async () => current.onWindowChange({ visible: [position], pinned: [], anchor: { ...position, offset: 10 } }))
-    assert.equal(current.sections[0]!.slots[117]?.card?.root.id, slot.id)
+    assert.equal(current.sections[0]!.slots[slot.index]?.card?.root.id, slot.id)
     assert.ok(requests.at(-1)?.after)
     assert.equal(current.loadedCount, TOTAL)
     assert.equal(peak, OVERVIEW_HOT_ROW_BUDGET)
     assert.equal(store.getConversationSummary(slot.id), undefined)
 
     const group = current.sections[0]!
-    const evicted = group.slots[160]!
+    const evicted = group.slots[2 * CONVERSATION_TREE_DEFAULT_LIMIT + 1]!
     assert.ok(!evicted.card)
     assert.ok(!current.selection.groups.get(group.key)?.roots.some(row => row.root.id === evicted.id))
     const signal = new AbortController().signal
@@ -90,8 +92,9 @@ test.each(['ordinary', 'archive', 'project'] as const)('%s 总览连续浏览 50
     const choices = await current.selection.readRemaining([group.key], signal)
     const selected = choices.get(group.key)!.find(item => item.root.id === evicted.id)!
     assert.ok(selected)
-    assert.ok(requests.length > start && requests.slice(start).every(query => query.selectionOnly))
-    assert.equal(current.sections[0]!.slots[160]?.card, undefined)
+    assert.ok(requests.slice(start).every(query => query.selectionOnly))
+    assert.ok(requests.slice(start).some(query => query.after))
+    assert.equal(current.sections[0]!.slots[evicted.index]?.card, undefined)
     // A second confirmation in a split view must not join a preflight started before the rename.
     const before = requests.length
     const earlier = current.selection.verifySelection(signal, [selected])

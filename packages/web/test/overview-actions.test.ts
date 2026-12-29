@@ -9,7 +9,6 @@ import { OVERVIEW_BATCH_PATCH_CONCURRENCY, clearErrorBatchNotice, markConversati
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { patchOverviewSearchDebounceMs, resetOverviewSearchDebounceMs } from '../src/overview/overview-timing.js'
 import { actClick, actKey, actType, buttonByText, flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
-import { clickMenuItem } from './helpers/dom-interactions.js'
 import { jsonOk, withFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { makeAsk, makeConversationDetail } from './helpers/fixtures.js'
 import { batchScenarioStore, cardById, closeOverviewPreview, conv, disposeOverviewTestEnv, dropdownMenuItems, groupDirectoryFixture, installConversationMutationStub, openDropdownTrigger, openOverviewFilters, overviewPreview, overviewScenarioStore, overviewSettle, overviewStore, runAct, setOverviewBatchMode, withArchiveOverview, withOverview } from './helpers/overview-harness.js'
@@ -32,11 +31,24 @@ async function withBatchScenario(fn: (container: HTMLElement, store: ReturnType<
   } finally { stub.restore() }
 }
 
-test('ConversationOverview 批量模式：选卡/退出、批量归档、批量删除确认与筛选边界裁切', async () => {
+test('ConversationOverview 批量模式：文本选区守卫、选卡/退出、批量归档、批量删除确认与筛选边界裁切', async () => {
   const store = batchScenarioStore()
   await withOverview(store, async ({ container }) => {
     assert.ok(container.querySelector('.overview-batch-bar') === null && container.querySelector('[data-overview-action="batch"]') === null)
+    assert.equal(container.querySelector('.overview-automation-partition .overview-card-id')?.textContent, '#4')
+    assert.ok(container.querySelector('.overview-section:not(.overview-automation-partition) .overview-card'))
+    const card = cardById(container, 1)!
+    const range = document.createRange()
+    range.selectNodeContents(card.querySelector('.overview-card-title')!)
+    const selection = window.getSelection()!
+    selection.removeAllRanges()
+    selection.addRange(range)
+    try {
+      await actClick(card)
+      assert.ok(!overviewPreview())
+    } finally { selection.removeAllRanges() }
     await setOverviewBatchMode(container, true)
+    assert.ok(container.querySelector('.overview-automation-partition'))
 
     const batchBar = container.querySelector('.overview-batch-bar')!
     const screenContainer = container.querySelector('.screen-host-body[data-screen-host="true"] .screen-container')!
@@ -53,19 +65,23 @@ test('ConversationOverview 批量模式：选卡/退出、批量归档、批量�
     await actClick(cardById(container, 1)!)
     assert.equal(cardById(container, 1)?.classList.contains('is-selected'), false)
 
-    await actClick(batchBarBtn(container, 'Select all')!)
-    for (const id of [1, 2, 4]) assert.ok(cardById(container, id)?.classList.contains('is-selected'))
-    assert.ok(container.textContent?.includes('3 selected'))
+    await actClick(cardById(container, 4))
+    assert.ok(cardById(container, 4)?.classList.contains('is-selected') && !overviewPreview())
 
     await actClick(batchBarBtn(container, 'Exit')!)
     assert.ok(container.querySelector('.overview-batch-bar') === null && container.querySelector('.overview-card-batch-check') === null)
     await actClick(cardById(container, 1)!)
     assert.equal(overviewPreview()?.querySelector('.text-muted.mono')?.textContent, '#1')
     assert.equal(store.getPrimaryTarget().kind, 'overview')
+    await closeOverviewPreview()
+    await runAct(() => store.actions.openTarget({ kind: 'overview', params: { bucket: 'needs_attention' } }))
+    assert.ok(!container.querySelector('.overview-automation-partition') && container.querySelector('.overview-empty')?.textContent?.includes('No conversations match'))
   })
 
   await withBatchScenario(async (container, store, stub) => {
     await enterBatchSelectAll(container)
+    for (const id of [1, 2, 4]) assert.ok(cardById(container, id)?.classList.contains('is-selected'))
+    assert.ok(container.textContent?.includes('3 selected'))
     await actClick(batchBarBtn(container, 'Archive (2)')!)
     await overviewSettle()
     assert.deepEqual(stub.patches.map((p) => p.id).sort(), [1, 2])
@@ -296,6 +312,7 @@ test('ConversationOverview 卡片菜单、归档分栏、新话题入口与分�
     const activeItems = dropdownMenuItems()
     assert.ok(activeItems.length === 1 && activeItems[0]!.textContent?.includes('Open in workbench') && document.querySelectorAll('[role="separator"]').length === 0)
     await actClick(activeItems[0]!)
+    assert.equal(autoStore.getPrimaryTarget().kind, 'overview')
     assert.deepEqual(autoStore.getRightStage().tabs, [{ kind: 'conversation', conversationId: 7 }])
 
     await runAct(() => autoStore.actions.closeRightStage())
@@ -337,14 +354,10 @@ test('ConversationOverview 卡片菜单、归档分栏、新话题入口与分�
     assert.ok(container.querySelector('.overview-newtopic-btn') === null)
   })
 
-  // 归档 Tab 条件出现 + 统一菜单右屏打开
+  // 归档 Tab 条件出现
   const archTabStore = overviewStore({ conversations: [conv({ id: 1, title: '进行中任务', profileId: 'coder', status: 'working', createdAt: 9000 })], primaryTarget: { kind: 'overview' } })
   await withArchiveOverview(archTabStore, async ({ container }) => {
     assert.ok(!container.textContent?.includes('Archived') && container.querySelector('.overview-card-peek-btn') === null && container.querySelectorAll('.overview-card-actions button').length === 1)
-    await openDropdownTrigger(container.querySelector<HTMLButtonElement>(menuSel)!)
-    await clickMenuItem([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.includes('Open in workbench'))!)
-    assert.equal(archTabStore.getPrimaryTarget().kind, 'overview')
-    assert.deepEqual(archTabStore.getRightStage().tabs, [{ kind: 'conversation', conversationId: 1 }])
 
     await runAct(() => archTabStore.updateLive((prev) => ({ ...prev, conversations: [...prev.conversations, conv({ id: 77, title: '已归档历史项目', tags: [ARCHIVED_TAG], createdAt: 5000 })] })))
     assert.equal(container.querySelectorAll('.overview-card').length, 1)
@@ -454,7 +467,7 @@ test('总览只展示请求摘要，展开后的第二项定位到对应子会�
   })
 })
 
-test('ConversationOverview：错误消除/未读批量已读、CAS 冲突保护与文本选区守卫', async () => {
+test('ConversationOverview：错误消除/未读批量已读、CAS 冲突保护', async () => {
   const patches: Array<{ id: number; body: Record<string, unknown> }> = []
   await withFetchJson([{
     match: /^\/api\/conversations\/(\d+)$/, method: 'PATCH',
@@ -503,7 +516,7 @@ test('ConversationOverview：错误消除/未读批量已读、CAS 冲突保护�
     })
   }, { fallback: [] })
 
-  // 并发上限、非助手尾文案、选区防误触与自动化分区
+  // 并发上限与非助手尾文案
   let inFlight = 0; let maxInFlight = 0
   await withFetchJson([{
     match: /^\/api\/conversations\/(\d+)$/, method: 'PATCH',
@@ -522,25 +535,6 @@ test('ConversationOverview：错误消除/未读批量已读、CAS 冲突保护�
   await withOverview(compactStore, ({ container }) => { assert.equal(cardById(container, 23)!.querySelector<HTMLButtonElement>('.overview-unread-jump-btn')!.textContent, 'Open latest update') })
 
   assert.deepEqual((() => { const n = clearErrorBatchNotice({ fulfilled: 2, rejected: 0 }, createWebTranslator('en')); return [n.level, n.title] })(), ['success', 'Dismissed 2 errors'])
-
-  const mixedStore = overviewStore({ conversations: [conv({ id: 1, title: '人类任务', createdAt: 9000 }), conv({ id: 30, title: 'Cron · nightly', ownedBy: 'helmx', status: 'done', createdAt: 9500 })], primaryTarget: { kind: 'overview', params: { source: 'all' } } })
-  await withOverview(mixedStore, async ({ container }) => {
-    assert.equal(container.querySelector('.overview-automation-partition')?.querySelectorAll('.overview-card').length, 1)
-    assert.equal(container.querySelectorAll('.overview-section:not(.overview-automation-partition) .overview-card').length, 1)
-
-    const card = cardById(container, 1)!
-    const range = document.createRange(); const node = card.querySelector('.overview-card-title')!.firstChild!
-    range.setStart(node, 0); range.setEnd(node, 2)
-    const sel = window.getSelection()!; sel.removeAllRanges(); sel.addRange(range)
-    await actClick(card); assert.equal(mixedStore.getNavSlice().primaryTarget.kind, 'overview'); sel.removeAllRanges()
-
-    await setOverviewBatchMode(container, true); assert.ok(container.querySelector('.overview-automation-partition') !== null)
-    await actClick(cardById(container, 30)!); assert.equal(mixedStore.getNavSlice().primaryTarget.kind, 'overview')
-    await setOverviewBatchMode(container, false)
-
-    await runAct(() => mixedStore.actions.openTarget({ kind: 'overview', params: { bucket: 'needs_attention' } }))
-    assert.ok(container.querySelector('.overview-automation-partition') === null && container.querySelector('.overview-empty')?.textContent?.includes('No conversations match'))
-  })
 })
 
 test('a historical detail window cannot become the destination of a more recent unread completion', () => {

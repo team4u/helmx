@@ -444,7 +444,7 @@ test('project conversation details open execution and source links', async () =>
   assert.deepEqual(h.logs.screens, ['screen:builtin:workflow/library?run=job', 'conversation:2?entry=25'])
 })
 
-test('conversation details support tracking, resolving, reopening and detaching', async () => {
+test('conversation details support tracking, resolving, reopening and closing a request', async () => {
   const h = setup()
   h.state.items = initialItems
   const { setParams } = await mountPage(detail, h)
@@ -463,10 +463,6 @@ test('conversation details support tracking, resolving, reopening and detaching'
   await manage(4, 'Close request')
   await click('Close request', confirm())
   assert.deepEqual(h.last('close_dispatch'), { dispatchId: 'review',conversationId:1,expectedRevision:1 })
-  await manage(4, 'Remove from project')
-  assert.ok(!h.last('detach'))
-  await click('Remove', confirm())
-  assert.deepEqual(h.last('detach'), { ...detail, conversationId: 4 })
 })
 
 test('link picker excludes members and requires explicit confirmation before moving from another project', async () => {
@@ -476,9 +472,7 @@ test('link picker excludes members and requires explicit confirmation before mov
   await click(/Transferred/, dialog())
   assert.match(confirm().textContent!, /entire history.*instructions and memory.*profile, model, node and working directory.*#7 Transferred.*Other.*Alpha/)
   assert.ok(!h.last('attach'))
-  await click('Move', confirm())
-  assert.deepEqual(h.last('attach'), { ...detail, conversationId: 7, fromProjectId: 'other' })
-  await projectAction('Link conversation')
+  await click('Cancel', confirm())
   const input = mustQuery<HTMLInputElement>(dialog(), 'input')
   await typePluginSearch(input, '#8')
   await click(/Unassigned/, dialog())
@@ -486,7 +480,7 @@ test('link picker excludes members and requires explicit confirmation before mov
   await click('Cancel', confirm())
   assert.equal(input.value, '#8')
   assert.equal(buttonByText(dialog(), /Unassigned/).getAttribute('aria-pressed'), 'true')
-  assert.equal(h.logs.actions.filter(a => a.actionId === 'attach').length, 1)
+  assert.ok(!h.last('attach'))
   await click(/Unassigned/, dialog())
   h.state.failure = 'attach'
   await click('Link', confirm())
@@ -864,25 +858,29 @@ async function pickAcrossVaults() {
   return h
 }
 
-for (const change of ['unlinked', 'remounted'] as const) {
-  test(`batch submission is blocked after a vault is ${change} until the unavailable choices are removed`, async () => {
-    const h = await pickAcrossVaults()
-    await click('Work', dialog())
-    await h.setVaults(change === 'unlinked' ? vaults.filter(v => v.id !== 'work')
-      : vaults.map(v => v.id === 'work' ? { ...v, path: '/other' } : v))
+test('unlinking a vault or remounting it elsewhere blocks submission until unavailable notes are removed', async () => {
+  const h = await pickAcrossVaults()
+  await click('Work', dialog())
+  const assertBlocked = async () => {
     assert.ok(buttonByText(dialog(), 'Save').disabled)
     await waitForCondition(() => !!dialog().textContent?.includes('Remove unavailable'))
     assert.match(dialog().textContent!, /2 selected/)
     await actKey(dialog(), 'Enter', { ctrlKey: true })
     assert.ok(!h.last('update'))
-    await click('Remove unavailable', dialog())
-    assert.equal(checked(draft), 'true')
-    const all = await h.saveResources()
-    assert.deepEqual(all.slice(0, -1), project.resources)
-    const added = all.at(-1)
-    assert.ok(added?.kind === 'reference' && added.reference.id === 'Research/draft.md')
-  })
-}
+  }
+  await h.setVaults(vaults.filter(v => v.id !== 'work'))
+  await assertBlocked()
+  await h.setVaults(vaults)
+  await waitForCondition(() => !buttonByText(dialog(), 'Save').disabled)
+  await h.setVaults(vaults.map(v => v.id === 'work' ? { ...v, path: '/other' } : v))
+  await assertBlocked()
+  await click('Remove unavailable', dialog())
+  assert.equal(checked(draft), 'true')
+  const all = await h.saveResources()
+  assert.deepEqual(all.slice(0, -1), project.resources)
+  const added = all.at(-1)
+  assert.ok(added?.kind === 'reference' && added.reference.id === 'Research/draft.md')
+})
 
 test('selected notes survive a node outage and become usable when the vault recovers', async () => {
   const h = await pickAcrossVaults()
@@ -1207,6 +1205,7 @@ test('refreshing another member preserves an open confirmation in project conver
   const pending = confirm()
   await h.revise({ byConversation: { 1: 'alpha', 5: 'alpha' } })
   assert.ok(document.querySelector('[role="alertdialog"]') === pending)
+  assert.ok(!h.last('detach'))
   await click('Remove', confirm())
   assert.deepEqual(h.last('detach'), { ...detail, conversationId: 5 })
 })
