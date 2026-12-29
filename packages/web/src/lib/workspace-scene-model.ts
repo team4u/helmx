@@ -308,15 +308,15 @@ export function saveWorkspaceScene(uiState: UiStateStore, input: SerializeWorksp
   }
 }
 
-export function hydrateTabRightMemoryFromScene(snapshot: WorkspaceSceneSnapshot | undefined): Map<string, RememberedTabRightStage> {
+export function hydrateTabRightMemoryFromScene(snapshot: WorkspaceSceneSnapshot | undefined, liveKey?: string): Map<string, RememberedTabRightStage> {
   const memory = new Map<string, RememberedTabRightStage>()
   if (!snapshot) return memory
   const remember = (key: string, right?: PersistedTabRightStage) => {
     const entry = hydrateTabRightStage(right)
     if (entry) setRememberedTabRightStage(memory, key, entry.stage, entry.collapsed, entry.maximized)
   }
-  const byKey = new Map(snapshot.tabs.map((tab) => [tab.key, tab.right]))
-  const order = normalizeTabMru([snapshot.rightLockKey, ...snapshot.mru], new Set(byKey.keys()), byKey.keys())
+  const byKey = new Map(snapshot.tabs.filter(tab => tab.key !== liveKey).map(tab => [tab.key, tab.right]))
+  const order = normalizeTabMru(snapshot.mru, new Set(byKey.keys()), byKey.keys())
   for (const key of order.reverse()) remember(key, byKey.get(key))
   return memory
 }
@@ -370,11 +370,11 @@ export function resolveBootSceneFromUrl(
       snapshot.tabs.find((t) => t.key.includes('?') && doesTabKeyMatchTargetStructurally(t.key, primaryTarget))
     if (matched) activeTabKey = matched.key
   }
-  const tabRightMemory = hydrateTabRightMemoryFromScene(snapshot)
-  const lock = snapshot?.rightLockKey
-  const rightLockKey = lock && tabRightMemory.has(lock) ? lock : null
-  const saved = tabRightMemory.get(rightLockKey ?? activeTabKey)
-  tabRightMemory.delete(rightLockKey ?? activeTabKey)
+  // The live workbench does not consume any of the parked entries' LRU budget.
+  const locked = snapshot?.tabs.find(tab => tab.key === snapshot.rightLockKey && tab.right)
+  const rightLockKey = locked?.key ?? null
+  const saved = hydrateTabRightStage((locked ?? snapshot?.tabs.find(tab => tab.key === activeTabKey))?.right)
+  const tabRightMemory = hydrateTabRightMemoryFromScene(snapshot, rightLockKey ?? activeTabKey)
   const base = saved?.stage ?? EMPTY_RIGHT_STAGE
   const stage = rightLockKey ? base : excludePrimaryTargetFrame(base, primaryTarget)
   const selected = selectLocationFrame(stage, primaryTarget, bootLocation.rightFrame, options.inlineDesktop && !!saved?.maximized)

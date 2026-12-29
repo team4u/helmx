@@ -182,6 +182,40 @@ export function createStoreNavActions(
     })
   }
 
+  function navigate(target: ResolvedTarget, opts: Parameters<NavigationCommands['openTarget']>[1], source?: ResolvedTarget, sourceKey?: string) {
+    if (opts?.history !== undefined) store.pendingHistoryMode = opts.history
+    if (target.kind !== 'agent') clearStandbyFocusRequest()
+    if (source?.kind === 'agent' && target.kind === 'conversation') {
+      // First-send success can precede the SSE upsert.
+      store.requestActions.conversationSummaries.cancelSnapshotVerification(target.conversationId)
+    }
+    if (!opts?.split) {
+      if (!source && tabs.revealRightDraft(target)) return
+      return tabs.openPrimary(target, { mode: opts?.tabMode, replaceTarget: source, focus: opts?.focus, reveal: opts?.focus !== false })
+    }
+    if (!source && tabs.revealPrimaryDraft(target)) return
+    const nav = store.getNavSlice()
+    const screens = store.getGroupedUi().screens
+    const replaceKey = sourceKey ?? (source && locateWorkspaceContent(store.getState(), source).split)
+    if (isDuplicateOfPrimaryTarget(target, nav.primaryTarget, screens)) {
+      return store.runInBatch(() => {
+        if (target.kind === 'screen' && !isSameResolvedTarget(target, nav.primaryTarget)) tabs.openPrimary(target, { focus: opts.focus })
+        const current = store.getNavSlice()
+        const stage = replaceKey && !tabs.isRightTabDirty(replaceKey) ? closeRightStageTab(current.rightStage, replaceKey) : current.rightStage
+        revealPrimary(current, opts.focus !== false || stage !== current.rightStage, target, stage)
+      })
+    }
+    const frame = annotateRightStageFrame<RightStageFrame>(target, screens)
+    const key = rightStageFrameKey(frame)
+    const existing = findRightTab(nav.rightStage, key)
+    if (existing && tabs.isRightTabDirty(key) && ((replaceKey && replaceKey !== key) || !isDuplicateOfPrimaryTarget(existing, target, screens))) {
+      return tabs.notifyDirtyRightFrameBlocked()
+    }
+    const highlightedEntry = conversationEntryHighlight(target)
+    const stage = tabs.openRightFrame(nav.rightStage, frame, opts.tabMode, replaceKey)
+    showRightStage(stage, opts.focus, highlightedEntry ? { highlightedEntry } : undefined)
+  }
+
   const publicNavActions: PublicStoreNavActions = {
     setFocusedPanel: (panel) => patchNav({ focusedPanel: panel }),
     setSidebarCollapsed: (collapsed) => {
@@ -308,49 +342,15 @@ export function createStoreNavActions(
         store.pushNotice({ type: 'notification', level: 'warning', title: store.ttInternal('shell.nav.targetNotReady'), body: typeof target === 'string' ? target : store.ttInternal('shell.nav.invalidTarget') })
         return
       }
-      if (opts?.history !== undefined) store.pendingHistoryMode = opts.history
-      // `highlightEntryId` is sugar for the conversation entry anchor so every highlight jump also lands in the shareable hash.
-      const anchored: ResolvedTarget = resolved.kind === 'conversation' && opts?.highlightEntryId !== undefined ? { ...resolved, entryId: opts.highlightEntryId } : resolved
-      if (anchored.kind !== 'agent') clearStandbyFocusRequest()
-      const nav = store.getNavSlice()
-      const resolvedReplace = opts?.replaceTarget === undefined ? undefined : typeof opts.replaceTarget === 'string' ? (resolveTargetString(opts.replaceTarget, convs) ?? undefined) : opts.replaceTarget
-      if (resolvedReplace?.kind === 'agent' && anchored.kind === 'conversation') {
-        // First-send HTTP success can reach navigation before the corresponding SSE upsert.
-        store.requestActions.conversationSummaries.cancelSnapshotVerification(anchored.conversationId)
+      const anchored = resolved.kind === 'conversation' && opts?.highlightEntryId !== undefined ? { ...resolved, entryId: opts.highlightEntryId } : resolved
+      const source = typeof opts?.replaceTarget === 'string' ? resolveTargetString(opts.replaceTarget, convs) : opts?.replaceTarget
+      if (source?.kind === 'screen' && !isDuplicateOfPrimaryTarget(source, anchored, store.getGroupedUi().screens)) {
+        const panel = opts?.split ? 'split' : 'primary'
+        const key = locateWorkspaceContent(store.getState(), source)[panel]
+        if (!key) return navigate(anchored, opts)
+        return tabs.guardReplacement(panel, key, () => navigate(anchored, opts, source, key))
       }
-      const highlightedEntry = conversationEntryHighlight(anchored)
-
-      if (!opts?.split) {
-        if (!resolvedReplace && tabs.revealRightDraft(anchored)) return
-        tabs.openPrimary(anchored, {
-          mode: opts?.tabMode, replaceTarget: resolvedReplace, focus: opts?.focus, reveal: opts?.focus !== false,
-        })
-        return
-      }
-
-      if (!resolvedReplace && tabs.revealPrimaryDraft(anchored)) return
-      const screens = store.getGroupedUi().screens
-      const replaceKey = resolvedReplace && locateWorkspaceContent(store.getStateInternal(), resolvedReplace).split
-      if (isDuplicateOfPrimaryTarget(anchored, nav.primaryTarget, screens)) {
-        store.runInBatch(() => {
-          if (anchored.kind === 'screen' && !isSameResolvedTarget(anchored, nav.primaryTarget)) {
-            tabs.openPrimary(anchored, { focus: opts.focus })
-          }
-          const current = store.getNavSlice()
-          const stage = replaceKey && !tabs.isRightTabDirty(replaceKey) ? closeRightStageTab(current.rightStage, replaceKey) : current.rightStage
-          revealPrimary(current, opts.focus !== false || stage !== current.rightStage, anchored, stage)
-        })
-        return
-      }
-
-      const frame = annotateRightStageFrame<RightStageFrame>(anchored, screens)
-      const key = rightStageFrameKey(frame)
-      const existing = findRightTab(nav.rightStage, key)
-      if (existing && tabs.isRightTabDirty(key) && (replaceKey && replaceKey !== key || !isDuplicateOfPrimaryTarget(existing, anchored, screens))) {
-        return tabs.notifyDirtyRightFrameBlocked()
-      }
-      const nextStage = tabs.openRightFrame(nav.rightStage, frame, opts.tabMode, replaceKey)
-      showRightStage(nextStage, opts.focus, highlightedEntry ? { highlightedEntry } : undefined)
+      navigate(anchored, opts, source ?? undefined)
     },
 
     openSpace: (space) => {

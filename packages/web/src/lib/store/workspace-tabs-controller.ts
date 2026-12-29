@@ -111,7 +111,6 @@ class TabSideTables {
   rekey(rekeyed: ReadonlyMap<string, string>): void {
     for (const [oldKey, newKey] of rekeyed) {
       if (this.bootSceneKeys.delete(oldKey)) this.bootSceneKeys.add(newKey)
-      this.catalog.rekey(oldKey, newKey)
       migrateMapKey(this.owner.memory, oldKey, newKey)
       migrateMapKey(this.dynamicMeta, oldKey, newKey)
       migrateMapKey(this.closeGuards.primary, oldKey, newKey)
@@ -347,7 +346,7 @@ export class StoreWorkspaceTabsController {
     resolveHomeLandingFromScene(this.bootSceneSnapshot, this.buildCatalog(), spaceInput, { inlineDesktop })
 
   openRightFrame = (stage: RightStageState, frame: RightStageFrame, mode?: RightStageTabMode, replaceKey?: string): RightStageState => {
-    if (frame.kind === 'screen' || frame.kind === 'agent') this.tabs.catalog.protectNavigation(this.tabKeyOf(frame))
+    if (frame.kind === 'screen' || frame.kind === 'agent') this.tabs.catalog.protectNavigation(frame)
     return openRightStageTab(stage, frame, { mode, replaceKey, protectedKeys: dirtyRightKeys(this.state) })
   }
 
@@ -391,7 +390,7 @@ export class StoreWorkspaceTabsController {
       this.tabs.preCatalogUnpinnedScreens.delete(key)
       return this.commitPrimary(target, intent, pinWorkspaceTab(state, key))
     }
-    if (changed || opts.fresh) this.tabs.catalog.protectNavigation(key)
+    if (changed || opts.fresh) this.tabs.catalog.protectNavigation(target)
 
     const replaceTabKey = replaceTarget && this.tabKeyOf(replaceTarget)
     if (isWorkspaceTabKeyPruned(key, catalog)) {
@@ -704,13 +703,14 @@ export class StoreWorkspaceTabsController {
       }
 
       const prePrunePrimaryTab = next.strip.tabs.find((t) => t.key === primaryKey)
-      const dirty = this.dirtyStandbys()
+      const standby = this.dirtyStandbys()
+      const dirty = new Set(standby)
       for (const [key, meta] of this.tabs.dynamicMeta) if (meta.dirty) dirty.add(key)
       for (const [key, meta] of this.state.rightTabMeta) if (meta.dirty) dirty.add(key)
       const { soft, stages, firstConversationSnapshot } = this.tabs.catalog.update(catalog, pluginsChanged, dirty)
       if (stages) this.mapStages(stage => pruneRightStageFrames(stage, stages.pruneFrame), stages.pruneOwner)
       next = reconcileWorkspaceTabsCatalog(next, catalog, this.tabs.dynamicMeta, soft)
-      next = this.applyAutoPinDirty(next, dirty)
+      next = this.applyAutoPinDirty(next, standby)
       this.setWorkspaceTabs(next)
 
       if (landing) return
@@ -779,7 +779,7 @@ export class StoreWorkspaceTabsController {
       const latest = metadata()
       return latest === meta || (guard !== undefined && meta?.dirty === true && latest?.dirty === false)
     }
-    const ask = () => {
+    const ask = (reason?: 'replace') => {
       if (pending.has(key) || !editor) return
       pending.set(key, token)
       if (!current()) return
@@ -788,7 +788,7 @@ export class StoreWorkspaceTabsController {
           this.notifyDirtyRightFrameBlocked()
           return false
         }
-        const result = guard ? guard() : true
+        const result = guard ? guard(reason) : true
         return isThenable(result) ? Promise.resolve(result).then(ok => ok === true, () => false) : result === true
       } catch { return false }
     }
@@ -796,14 +796,18 @@ export class StoreWorkspaceTabsController {
     return { key, ask, current, release }
   }
 
+  guardReplacement(panel: FocusedPanel, key: string, commit: () => void): void {
+    void this.runCloseGuards(panel, new Set([key]), undefined, commit)
+  }
+
   // Main editors can answer concurrently. The workbench presents one dialog at a time
   // and stops at the first refusal. Both commit only the original, still-current instances.
-  private async runCloseGuards(panel: FocusedPanel, keys: ReadonlySet<string>, fallback?: string) {
+  private async runCloseGuards(panel: FocusedPanel, keys: ReadonlySet<string>, fallback?: string, replace?: () => void) {
     const requests = Array.from(keys, key => this.closeRequest(panel, key))
     const answers = new Map<typeof requests[number], boolean>()
     const pending: Promise<void>[] = []
     for (const request of requests) {
-      const answer = request.ask()
+      const answer = request.ask(replace ? 'replace' : undefined)
       if (panel === 'split') {
         if (answer === undefined) break
         const ok = typeof answer === 'boolean' ? answer : await answer
@@ -824,6 +828,7 @@ export class StoreWorkspaceTabsController {
       request.release()
     }
     if (!approved.size && !veto) return
+    if (replace && approved.size) return replace()
     if (panel === 'primary' && this.revealCompanionDraft([...approved])) return
     this.commitClose(panel, approved, fallback, veto)
   }

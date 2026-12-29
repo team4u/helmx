@@ -10,12 +10,8 @@ import {
   type WorkspaceTabsCatalog,
 } from '../../shell/workspace-tabs-model.js'
 import type { RightStageFrame } from '../right-stage-model.js'
-
-function screenCoord(key: string): string | undefined {
-  if (!key.startsWith('screen:')) return
-  const q = key.indexOf('?')
-  return key.slice('screen:'.length, q === -1 ? undefined : q)
-}
+import type { ResolvedTarget } from '../types.js'
+import { targetToWorkspaceTabKey, workspaceContentKey } from '../target-path-model.js'
 
 function removedIds<T>(previous: ReadonlySet<T>, current: ReadonlySet<T>): Set<T> {
   const removed = new Set<T>()
@@ -38,19 +34,17 @@ export class WorkspaceTabCatalogTracker {
   private screens?: WorkspaceTabsCatalog['groupedUi']['screens']
   private docs?: WorkspaceTabsCatalog['pluginDocs']
   private items = new Map<string, AuthoritativeScreenItems>()
-  private readonly navigated = new Set<string>()
+  private readonly navigated = new Map<string, ResolvedTarget>()
 
   get hasNewConversationSnapshot(): boolean {
     return this.conversationSnapshot !== this.checkedConversationSnapshot
   }
 
-  protectNavigation(key: string): void {
-    const coord = screenCoord(key)
-    if ((key.startsWith('agent:') && !this.profileIds) || (coord && !this.items.has(coord))) this.navigated.add(key)
-  }
-
-  rekey(oldKey: string, newKey: string): void {
-    if (this.navigated.delete(oldKey)) this.navigated.add(newKey)
+  protectNavigation(target: ResolvedTarget): void {
+    if (target.kind === 'agent' && !this.profileIds) this.navigated.set(targetToWorkspaceTabKey(target), target)
+    if (target.kind !== 'screen' || !target.params || this.items.has(`${target.pluginId}/${target.screenId}`)) return
+    const screen = this.screens?.find(e => e.pluginId === target.pluginId && e.spec.id === target.screenId)
+    if (!screen || screen.spec.workspaceTabs?.itemStatus?.pruneMissing) this.navigated.set(workspaceContentKey(target, this.screens), target)
   }
 
   acceptConversationSnapshot(ids: Set<number>, coverage: SnapshotConversationCoverage): ReadonlySet<number> {
@@ -96,10 +90,10 @@ export class WorkspaceTabCatalogTracker {
     }
     const protectedHydrationKeys = new Set<string>()
     if (hydratedProfiles || hydratedScreenCoords.size) {
-      for (const key of this.navigated) {
-        if (key.startsWith('agent:') ? hydratedProfiles : hydratedScreenCoords.has(screenCoord(key) ?? '')) {
-          protectedHydrationKeys.add(key)
-          this.navigated.delete(key)
+      for (const [id, target] of this.navigated) {
+        if (target.kind === 'agent' ? hydratedProfiles : target.kind === 'screen' && hydratedScreenCoords.has(`${target.pluginId}/${target.screenId}`)) {
+          protectedHydrationKeys.add(targetToWorkspaceTabKey(target, screens))
+          this.navigated.delete(id)
         }
       }
     }

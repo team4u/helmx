@@ -722,6 +722,30 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
     expectStage(store, 0, false)
   })
 
+  it('keeps the live owner outside the 40 parked workbenches on refresh and transfer', () => {
+    setViewportWidth(1280)
+    const tabs = Array.from({ length: 41 }, (_, i) => ({
+      key: `c/${i + 1}`, label: String(i + 1), targetToken: `c/${i + 1}`,
+      right: { tabs: [`wb@${i + 1}/artifacts`, `file@${i + 1}?path=readme`], activeKey: `wb:${i + 1}:artifacts` },
+    }))
+    const snapshot = parseWorkspaceSceneSnapshot({ version: 2, tabs, activeKey: 'c/1', rightLockKey: 'c/41', mru: tabs.map(tab => tab.key) })!
+    const boot = resolveBootSceneFromUrl(parseLocationHash('#/c/1?right=wb@41/artifacts'), snapshot, { inlineDesktop: true })
+    assert.equal(boot.rightLockKey, 'c/41')
+    assert.equal(boot.rightStage.tabs.length, 2)
+    assert.equal(boot.tabRightMemory.size, 40)
+    const store = seedAuthenticatedStore('#/c/1', { conversations: tabs.map((tab, i) => makeConv(i + 1, tab.label)) })
+    onTestFinished(() => store.dispose())
+    for (const tab of tabs) {
+      store.actions.openTarget({ kind: 'conversation', conversationId: Number(tab.label) }, { tabMode: 'pinned' })
+      store.actions.openRightWorkbench({ tab: 'artifacts' })
+    }
+    store.actions.reorderWorkspaceTab('c/41', 0)
+    store.actions.moveWorkspaceTabToRightStage()
+    assert.equal(store.getRightStageOwnerKey(), 'c/1')
+    expectStage(store, 2, false, 'c:41')
+    assert.ok(store.getRightStage().mru.includes('wb:1:artifacts'))
+  })
+
   it('moving a background tab into a locked workbench preserves both its companion and the destination on return', () => {
     setViewportWidth(1280)
     const store = seedAuthenticatedStore('#/c/1')

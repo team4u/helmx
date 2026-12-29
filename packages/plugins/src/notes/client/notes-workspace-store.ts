@@ -1082,7 +1082,13 @@ export class NotesWorkspaceStore {
     if (candidates.length) void this.cleanupUnusedAssetsSilently(candidates, session.key)
   }
 
-  handleBeforeHostTabClose = async (): Promise<boolean> => {
+  handleBeforeHostTabClose = (reason?: 'replace'): boolean | Promise<boolean> => {
+    // A successful on-disk rename rebinds this editor, including edits made during the save.
+    if (reason === 'replace' && this.document?.replaceFrom) return true
+    return this.closeDocument()
+  }
+
+  private async closeDocument(): Promise<boolean> {
     const session = this.state.document
     if (!session) return true
     const doc = session.resources
