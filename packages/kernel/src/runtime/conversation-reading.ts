@@ -3,7 +3,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { Conversation, EntryRecord } from '@earendil-works/pi-durable'
 import {
   HelmxError, MAX_CONVERSATION_DETAIL_LIMIT, RECENT_PROCESS_ENTRIES, isPlainObject, omitUndefined, redactJsonValue,
-  type QuietReplyInputs, type ConversationDetail, type ConversationDetailOptions, type ConversationEntry,
+  type QuietReplyInputs, type QuietReplySource, type ConversationDetail, type ConversationDetailOptions, type ConversationEntry,
   type ConversationOutlineItem, type ConversationProcessData, type ConversationSummary,
 } from '@helmx/protocol'
 import { publicSource } from './quiet-reading.js'
@@ -260,7 +260,7 @@ async function processPage(index: ReadingIndex, options: ConversationDetailOptio
 export async function readConversationPage(
   index: ReadingIndex, conversation: Conversation, summary: ConversationSummary, options: ConversationDetailOptions,
   cursor: DetailCursor | undefined, encode: (cursor: DetailCursor) => string, redact: (text: string) => string, maxBytes: number,
-  { describeSource, activeRunFirstEntryId }: { describeSource?: (inputs: QuietReplyInputs) => string; activeRunFirstEntryId?: number },
+  { describeSource, activeRunFirstEntryId }: { describeSource?: (inputs: QuietReplyInputs) => QuietReplySource; activeRunFirstEntryId?: number },
 ): Promise<ConversationDetail> {
   // Search can visit every turn. Keep just one batch of candidate records and yield to live traffic.
   const batch = new Map<number, EntryRecord>()

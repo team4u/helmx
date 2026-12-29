@@ -258,6 +258,12 @@ test('静默回合的公开结果独占原文锚点和计时，翻页、重复�
   assert.deepEqual(newTimelineMessages(buildTimelineItems(previous), items, previous, entries), [report])
   assert.deepEqual(newTimelineMessages(buildTimelineItems([result]), items, [result], entries), [])
   assert.deepEqual(buildTimelineItems([result]), [report])
+  const detail = { renderer: 'test:reply', ids: ['published'] }
+  const linked = { ...result, replySource: { ...result.replySource!, detail } }
+  const renderer = { pluginId: 'test', spec: { id: 'reply', kinds: ['pi.assistant'], matchMeta: { renderer: detail.renderer } } }
+  const [clickable] = buildTimelineItems([linked], { timelineRenderers: [renderer] })
+  assert.deepEqual(clickable, { ...report, replySource: linked.replySource, replyRenderer: renderer })
+  assert.deepEqual(buildTimelineItems([linked]), [{ ...report, replySource: linked.replySource }])
   const more = [...entries, { ...result, id: 306024, readingTurnId: 306024 }, assistantEntry(306025, [text('next')])]
   assert.deepEqual(turns(buildTimelineItems(more)).map(turn => turn.entryIds), [[305711, 305741], [306023], [306024], [306025]])
   assert.equal(lastEditableHumanInput(more), undefined)

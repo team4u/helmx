@@ -279,14 +279,34 @@ async function reviewFixture(t: TestContext) {
   return { ...env, visible, reply, row }
 }
 
+test('派工回合发送汇报时记录任务、模型和截至发送的用时', async t => {
+  const { source, target, plugins, conversations, call, faux } = await fixture(t)
+  const title = '核对构建设置'
+  faux.setResponses([async () => {
+    const [request] = (await call<MessagePage>('messages', { intent: 'request' }, target)).items
+    return fauxToolMsg('collaboration_send', { replyTo: request!.messageId, intent: 'result', requestId: 'report', text: '核对完成' })
+  }, fauxAssistantMessage('完成'), fauxAssistantMessage('完成')])
+  await plugins.invokeAction(work, 'send', { requestId: 'build', targetConversationId: target, title, text: '核对设置' },
+    { conversationId: source }, { surface: 'http', authKind: 'user' })
+  await conversations.waitForIdle(target)
+  await conversations.waitForIdle(source)
+  const report = (await conversations.getConversationDetail(source, { view: 'dialogue' })).entries.at(-1)?.replySource?.detail
+  assert.equal(report?.summary, title)
+  assert.equal(report?.model, conversations.getConversation(target).model)
+  assert.ok(report?.durationMs !== undefined && report.durationMs >= 0)
+})
+
 test('复核结果直接输出一次用户结论，内部证据、工具和重复回执保持静默', async t => {
-  const { source, visible, reply, faux, row } = await reviewFixture(t)
+  const { source, visible, reply, faux, row, conversations } = await reviewFixture(t)
   faux.setResponses([
     fauxToolMsg('run_action', { actionId: `${work}.messages`, input: { conversationId: source, messageId: row.messageId } }),
     fauxAssistantMessage('核实后确认构建设置正确。'),
   ])
   const result = await reply()
   assert.equal(result.delivery, 'delivered')
+  const page = await conversations.getConversationDetail(source, { view: 'dialogue', turns: 1 })
+  assert.deepEqual(page.entries.at(-1)?.replySource?.detail?.ids, [result.messageId])
+  assert.doesNotMatch(JSON.stringify(page.entries), /内部回报原文|Quiet review/)
   assert.deepEqual(await visible(), ['核实后确认构建设置正确。'])
   assert.deepEqual(await reply(), result)
   assert.deepEqual(await visible(), ['核实后确认构建设置正确。'])
@@ -339,6 +359,8 @@ test('忙时积压的独立结果合并复核，主会话普通对话和最终�
   const replies = (await call<MessagePage>('messages', { intent: 'result' }, source)).items
   assert.equal(replies.length, 2)
   assert.equal(replies[0]?.inputId, replies[1]?.inputId)
+  const report = (await conversations.getConversationDetail(source, { view: 'dialogue', turns: 1 })).entries.at(-1)
+  assert.deepEqual(new Set(report?.replySource?.detail?.ids), new Set(replies.map(m => m.messageId)))
 })
 
 test.for(['separate', 'batch'] as const)('追加先回复，旧回复迟到时只公开一次新结论 (%s)', async (mode, t) => {
@@ -367,6 +389,9 @@ test.for(['separate', 'batch'] as const)('追加先回复，旧回复迟到时�
   }
   await conversations.waitForIdle(source)
   assert.deepEqual(await visible(), expected)
+  const report = (await conversations.getConversationDetail(source, { view: 'dialogue', turns: 1 })).entries.at(-1)
+  const results = (await call<MessagePage>('messages', { replyTo: next.messageId, intent: 'result' }, source)).items
+  assert.deepEqual(report?.replySource?.detail?.ids, [results[0]!.messageId])
 })
 
 test('复核期间发起追加，不公开内部返工说明，新要求收到回复后再汇报', async t => {
@@ -416,7 +441,8 @@ test('静默决定在生成失败后可重启续跑，发布权限不传给其�
   await next.waitForIdle(source)
   const dialogue = async () => (await next.getConversationDetail(source, { view: 'dialogue', turns: 2 })).entries
   const page = await dialogue()
-  assert.equal(page.at(-1)?.replySource?.label, `协作回复 · #${target}`)
+  assert.equal(page.at(-1)?.replySource?.label, `协作受阻 · #${target}`)
+  assert.equal(page.at(-1)?.replySource?.detail?.renderer, 'collaboration:blocked')
   assert.match(JSON.stringify(page.at(-1)), /请选择环境/)
   await restarted.kernel.plugins.invokeAction(work, 'send', { requestId: 'other', replyTo: row.messageId, intent: 'blocked', text: '另一次临时阻塞' }, { conversationId: target })
   await next.waitForIdle(source)

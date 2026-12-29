@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { DraftScope } from '@helmx/protocol/browser'
-import { ExecutionRows, PluginQueryState, PluginSlot, truncateText, useConversationPreview, usePluginAction, usePluginContext, usePluginDocState, usePluginQuery } from '@helmx/plugin-client'
-import { Button, Callout, ConfirmDialog, EmptyState, List, ListRow, MonoId, SearchBox, SegmentedControl, Stack, ToolDetailText, formatTime } from '@helmx/ui'
+import { ExecutionRows, MarkdownView, PluginQueryState, PluginSlot, truncateText, useConversationPreview, usePluginAction, usePluginContext, usePluginDocState, usePluginQuery } from '@helmx/plugin-client'
+import { Button, Callout, ConfirmDialog, EmptyState, List, ListRow, MonoId, SearchBox, SegmentedControl, Stack, CopyButton, ToolDetailSection, formatTime } from '@helmx/ui'
 import type { Message, MessagePage } from '../message-contracts.ts'
 import type { CollaborationRevision } from '../../collaboration.ts'
 import { MessageHandoff } from './handoff.tsx'
@@ -25,7 +25,9 @@ export function MessageDetails({ item, close, refresh, actor, selected }: {
   const withdraw = confirm === 'withdraw'
   const title = withdraw ? t('Withdraw queued message', '撤回排队消息') : t('Stop waiting for a reply', '停止等待回复')
   return <Stack gap="sm">
-    <ToolDetailText text={item.text} />
+    <ToolDetailSection actions={<CopyButton text={item.text} />}>
+      <MarkdownView text={item.text} conversationId={from} breaks className="min-w-0 break-word selectable" />
+    </ToolDetailSection>
     {item.error && <Callout tone="warn">{item.error}</Callout>}
     <Stack direction="horizontal" wrap gap="sm">
       <Button size="sm" variant="inline" onClick={() => { close(); preview(from, sourceEntryId) }}>{t(`Source #${from}`, `来源 #${from}`)}</Button>

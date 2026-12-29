@@ -79,6 +79,7 @@ export interface AssistantTurn {
   key: string
   turnKey?: string
   replySource?: ConversationEntry['replySource']
+  replyRenderer?: QualifiedRenderer
   entryIds: number[]
   segments: AssistantSegment[]
   live: boolean
@@ -244,7 +245,9 @@ export function buildSettledTimelinePrefix(
         flushDeferred()
         lastHumanText = undefined
       } else if (turn?.prepareAssistant(modelId)) closeTurn()
-      turn ??= new HistoryTurn(lookupToolView, entry.replySource)
+      const source = entry.replySource?.detail
+      const replyRenderer = source && sortedRenderers?.find(({ spec }) => spec.matchMeta?.renderer === source.renderer && spec.kinds?.includes(entry.kind))
+      turn ??= new HistoryTurn(lookupToolView, entry.replySource, replyRenderer)
       if (entry.process) turn.process(parseProcessRange(entry, options.toolViews), true)
       turn.assistant(entry, modelId, matches, deferredSteered, steerTimes)
       if (entry.replySource) closeTurn()

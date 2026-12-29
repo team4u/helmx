@@ -14,7 +14,7 @@ import type {
   JsonSchema,
   MaybePromise,
   QueuedTurnSteer,
-  TurnRequestContext, QuietReplyInputs,
+  TurnRequestContext, QuietReplyInputs, QuietReplySource,
 } from '@helmx/protocol'
 import { assertJsonSafe, errorMessageOf, KERNEL_TOOL_PRESENTATION_META_SCHEMAS, matchesConversationScope } from '@helmx/protocol'
 import { randomUUID } from 'node:crypto'
@@ -63,7 +63,7 @@ interface HookBridgeOptions {
   readonly prepareToolResult: (conversationId: number, result: ToolExecutionResult, options?: GuardToolResultOptions) => Promise<ToolExecutionResult>
   readonly safeSummary: (conversationId: number) => ConversationSummary | undefined
   readonly currentRunInputs: (conversationId: number) => BeforeTurnHookPayload['inputs']
-  readonly replySource: (inputs: QuietReplyInputs) => string
+  readonly replySource: (inputs: QuietReplyInputs) => QuietReplySource
   readonly quietReply: (conversationId: number, hasText: boolean) => true | string | undefined
   readonly redact: (text: string) => string
   readonly artifacts: { spill(conversationId: number, id: string, text: string): Promise<{ artifact?: unknown; text: string }> }
@@ -175,7 +175,7 @@ export class HookBridge {
             afterResponse: (message, api) => {
               this.activeTurnCleanups.get(api.taskId)?.cleanup()
               // The SDK will persist this response. A history page can contain just this reply, without its inputs.
-              const response = message as typeof message & { helmxQuiet?: true; helmxReplySource?: string }
+              const response = message as typeof message & { helmxQuiet?: true; helmxReplySource?: string; helmxReplyDetail?: QuietReplySource['detail'] }
               const success = message.stopReason === 'stop' || message.stopReason === 'length' || message.stopReason === 'toolUse'
               const toolRound = message.stopReason === 'toolUse' && message.content.some(p => p.type === 'toolCall')
               const inputs = this.options.currentRunInputs(api.conversationId)
@@ -183,8 +183,11 @@ export class HookBridge {
               // Resolve before persistence so the dialogue, settlement and unread state share one answer.
               const reply = success && quiet && !toolRound
                 ? this.options.quietReply(api.conversationId, message.content.some(p => p.type === 'text' && p.text.trim())) : undefined
+              delete response.helmxReplyDetail
               if (reply) {
-                response.helmxReplySource = this.options.replySource(inputs.map(({ id, meta }) => ({ id, meta: structuredClone(meta) })))
+                const { label, detail } = this.options.replySource(inputs.map(({ id, meta }) => ({ id, meta: structuredClone(meta) })))
+                response.helmxReplySource = label
+                if (detail) response.helmxReplyDetail = detail
                 response.content = typeof reply === 'string' ? [{ type: 'text', text: reply }] : message.content.filter(block => block.type === 'text')
                 // The SDK treats toolUse without calls as a final answer.
                 if (response.stopReason === 'toolUse') response.stopReason = 'stop'

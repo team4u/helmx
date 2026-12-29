@@ -8,7 +8,14 @@ const BoundedNonWhitespace = s.string({ pattern: /\S/.source, maxLength: 256 })
 const attachmentRef = openObject({ id: field.nonWhitespace, name: field.nonEmpty, mimeType: field.nonEmpty, size: field.safeNonNegInt })
 
 // A published background answer is its own reading anchor, never an editable input.
-const replySource = s.optional(s.object({ label: BoundedNonWhitespace }))
+const replySource = s.optional(s.object({
+  label: BoundedNonWhitespace,
+  // Project only public references. The renderer resolves their bodies under the current conversation scope.
+  detail: s.optional(s.object({
+    renderer: BoundedNonWhitespace, ids: s.array(BoundedNonWhitespace, { minItems: 1, maxItems: 16, uniqueItems: true }),
+    summary: s.optional(BoundedNonWhitespace), model: field.optNonWhitespace, thinkingLevel: field.optStr, durationMs: field.optNonNegInt,
+  })),
+}))
 const entry = s.object({
   id: field.safePosInt,
   kind: field.str,
@@ -30,6 +37,7 @@ const entry = s.object({
 /** Validated runtime shapes of the conversation DTOs. */
 export const CONVERSATION_DTO_SCHEMAS = Object.freeze({
   entry,
+  replySource,
   attachmentRef,
   contextReference: contextReferenceSchema,
   input: openObject({

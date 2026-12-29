@@ -68,9 +68,11 @@ test.each([1, 2])('timeline acknowledges a deliberately selected single result, 
 
 test.each(['incoming', 'other'])('incoming details match the delivered input ID %s and recipient', async id => {
   const h = fixture()
-  const entry = { id: 4, kind: 'helmx.input', data: { id, origin: 'agent', text: 'Incoming text', meta: { renderer: 'collaboration:message', messageId } } }
+  const entry = { id: 4, kind: 'helmx.input', data: { id, origin: 'agent', text: '[request from #1, message abc]',
+    meta: { renderer: 'collaboration:message', messageId, requireReply: true, sourceConversationId: 1, summary: 'Review build' } } }
   await h.withMount(<Message entry={entry} conversationId={2} />, async ({ container }) => {
-    assert.match(container.textContent!, /Incoming text/)
+    assert.match(container.textContent!, /Assignment.*Review build.*#1/)
+    assert.doesNotMatch(container.textContent!, /request from/)
     assert.equal(h.logs.actions.length, 0)
     await actClick(mustQuery(container, 'button[aria-haspopup="dialog"]'))
     const detail = mustQuery(document, '.helmx-timeline-detail[role="dialog"]')

@@ -24,6 +24,7 @@ export function diagnostic(ctx: HelmxPluginContext, error: unknown) {
 export type Envelope = Omit<Message, 'waiting' | 'replyMessageId' | 'executions' | 'unread'> & {
   // Meaningful only after confirmed delivery. A later append cannot revoke it.
   resultRead?: boolean
+  report?: { model: string; thinkingLevel: string; durationMs?: number }
   fingerprint: string
   source?: ExecutionSource
   userRequested?: true

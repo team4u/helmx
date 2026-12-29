@@ -10,6 +10,7 @@ import { conversationsApi } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
 import { contentTextOf } from './timeline-entries.js'
 import { useConversationTreeWorkspaces, useStoreActions } from '../lib/store-context.js'
+import { PluginUiView } from '../ui/PluginUiView.js'
 import { TurnFailureHistoryRow } from './TimelineAuxRows.js'
 import { TimelineMessageActions } from './TimelineMessageActions.js'
 import { useMessageMenu } from './use-touch-context-menu.js'
@@ -129,12 +130,16 @@ export const AssistantTurnView = memo(function AssistantTurnView({
   return (
     <TurnTouchedFilesContext.Provider value={touchedFiles}>
       <div className="msg-ai-block" {...menu.triggerProps}>
-        {turn.replySource && (
+        {turn.replySource && (turn.replyRenderer ? (
+          <PluginUiView pluginId={turn.replyRenderer.pluginId} spec={turn.replyRenderer.spec} conversationId={conversation.id}
+            label={turn.replySource.label} slotProps={{ conversationId: conversation.id,
+              entry: { kind: 'pi.assistant', id: turn.entryIds[0], replySource: turn.replySource } }} />
+        ) : (
           <span className="msg-origin-tag" data-msg-menu-surface="true" title={turn.replySource.label}>
             <HelmxIcon name="bot" size={11} />
             <span className="truncate">{turn.replySource.label}</span>
           </span>
-        )}
+        ))}
         <TurnDetails processEntryId={processEntryId} conversationId={conversation.id} presentation={presentation} renderNote={renderText}>
           {(openDetail, pages) => <>
             <TurnProcess pages={pages} presentation={presentation} elapsed={isBlocked ? undefined : turn.live ? <TurnElapsed conversation={conversation} /> : durationText}

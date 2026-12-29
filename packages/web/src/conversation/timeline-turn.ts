@@ -35,6 +35,7 @@ interface SettledResponse { taskId?: number; responseId?: string; traceId?: stri
 
 export interface TurnFacts {
   readonly replySource?: ConversationEntry['replySource']
+  readonly replyRenderer?: AssistantTurn['replyRenderer']
   readonly entryIds: readonly number[]
   readonly output: SegmentFacts
   readonly model?: TurnModel
@@ -51,14 +52,14 @@ export class HistoryTurn {
   private model?: TurnModel
   private pending?: FailedAttempt
 
-  constructor(lookup?: ToolViewLookup, private readonly replySource?: ConversationEntry['replySource']) {
+  constructor(lookup?: ToolViewLookup, private readonly replySource?: ConversationEntry['replySource'], private readonly replyRenderer?: AssistantTurn['replyRenderer']) {
     this.output = new SegmentWriter(lookup)
   }
 
   close(): TurnFacts {
     return {
       entryIds: this.entryIds, output: this.output.snapshot(), timing: this.timing.snapshot(this.output.segments), model: this.model, pending: this.pending,
-      responses: this.responses, replySource: this.replySource,
+      responses: this.responses, replySource: this.replySource, replyRenderer: this.replyRenderer,
     }
   }
 
@@ -197,7 +198,7 @@ export function emitTurn(items: TimelineItem[], facts: TurnFacts | null, project
     }
     last = {
       kind: 'assistant', key: key(), entryIds: facts?.entryIds.slice() ?? [], segments: chunk, live: active,
-      ...(facts?.replySource ? { replySource: facts.replySource } : {}),
+      ...(facts?.replySource && { replySource: facts.replySource }), ...(facts?.replyRenderer && { replyRenderer: facts.replyRenderer }),
       ...(cuts.length ? { turnKey, isFinalChunk: false } : {}), ...(model ? { model } : {}),
     }
     items.push(last)

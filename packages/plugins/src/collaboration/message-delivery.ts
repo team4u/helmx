@@ -49,7 +49,10 @@ export function createDelivery(ctx: HelmxPluginContext, store: MessageStore, dir
     const batch = rows.length > 1
     const messageIds = rows.map(r => r.messageId)
     const requestId = batch ? `collaboration:batch:${keyOf(id, messageIds)}` : inputKey(row)
-    const meta = batch ? { renderer: 'collaboration:batch', messageIds } : { renderer: 'collaboration:message', ...route(row) }
+    const meta = batch ? { renderer: 'collaboration:batch', messageIds } : {
+      renderer: 'collaboration:message', ...route(row), requireReply: row.requireReply,
+      ...(!quiet && { summary: compactOneLine(row.title ?? row.text, 120) }),
+    }
     const text = batch ? `${review}\n${JSON.stringify(rows.map(r => ({ ...route(r), text: compactOneLine(r.text, 300) })))}` : body(row)
     // Keep the decision with this admission attempt, even if its receipt is recovered after another append.
     // A retry without a receipt gets a fresh decision. Readers still require confirmed placement.

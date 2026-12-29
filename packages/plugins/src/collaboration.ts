@@ -113,9 +113,9 @@ export function createCollaborationPlugin(): PluginDefinition {
         line: [{ source: 'input', summary: 'title' }, { source: 'meta', summary: 'targetConversationId' }],
         detailClient: { module: 'timeline.tsx', export: 'CollaborationToolDetail' },
       })
-      for (const kind of ['message', 'batch']) {
+      for (const kind of ['message', 'batch', 'reply', 'blocked']) {
         ctx.ui.timelineRenderer({
-          id: kind, kinds: ['helmx.input'], matchMeta: { renderer: `collaboration:${kind}` },
+          id: kind, kinds: [kind === 'reply' || kind === 'blocked' ? 'pi.assistant' : 'helmx.input'], matchMeta: { renderer: `collaboration:${kind}` },
           client: { module: 'timeline.tsx', export: 'CollaborationMessage' },
         })
       }

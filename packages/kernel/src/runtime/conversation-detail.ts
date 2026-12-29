@@ -13,7 +13,7 @@ import {
   type ConversationEntry,
   type ConversationGrepOptions,
   type ConversationGrepResponse,
-  type ConversationSummary, type QuietReplyInputs,
+  type ConversationSummary, type QuietReplyInputs, type QuietReplySource,
 } from '@helmx/protocol'
 import type { SecretStash } from '../services/index.js'
 import { grepConversationEntries } from './conversation-grep.js'
@@ -39,7 +39,7 @@ interface HistoryBoundaries { cuts: RewindInterval[]; hasQuiet?: boolean; latest
 interface RewindCacheEntry extends HistoryBoundaries { readonly stateChangeSeq: number; readonly lastEntryId: number }
 interface ConversationDetailHost {
   readonly storage: Submissions
-  readonly replySource?: (inputs: QuietReplyInputs) => string
+  readonly replySource?: (inputs: QuietReplyInputs) => QuietReplySource
   readonly listUi: () => PluginUiContribution[]
   readonly harness: Pick<Harness, 'conversation'>
   readonly store: Pick<HelmxStore, 'rebuildFts'>

@@ -1,4 +1,6 @@
-import { isPlainObject, type ConversationEntry, type QuietReplyInputs } from '@helmx/protocol'
+import { compileValidator, CONVERSATION_DTO_SCHEMAS, isPlainObject, type ConversationEntry, type QuietReplyInputs, type QuietReplySource } from '@helmx/protocol'
+
+export const replySourceValidator = compileValidator<QuietReplySource>(CONVERSATION_DTO_SCHEMAS.replySource)
 
 export interface QuietFacts {
   id: number
@@ -43,13 +45,13 @@ export class QuietReading {
 export function stampedSource(model: readonly unknown[] | undefined) {
   for (const message of model ?? []) {
     if (!isPlainObject(message) || message.role !== 'assistant' || message.helmxQuiet) continue
-    const label = message.helmxReplySource
-    if (typeof label === 'string' && label.length <= 256 && label.trim()) return { label }
+    const { helmxReplySource: label, helmxReplyDetail: detail } = message
+    if (label !== undefined) return replySourceValidator.parse(detail === undefined ? { label } : { label, detail }, 'reply source', 'invalid_reply_source', 500)
   }
 }
 
-export function publicSource(input: ConversationEntry, describe?: (inputs: QuietReplyInputs) => string) {
+export function publicSource(input: ConversationEntry, describe?: (inputs: QuietReplyInputs) => QuietReplySource) {
   const data = isPlainObject(input.data) ? input.data : undefined
-  const label = describe && typeof data?.id === 'string' ? describe([{ id: data.id, meta: isPlainObject(data.meta) ? data.meta : undefined }]) : undefined
-  return { label: label || '后台回复' }
+  return describe && typeof data?.id === 'string'
+    ? describe([{ id: data.id, meta: isPlainObject(data.meta) ? data.meta : undefined }]) : { label: '后台回复' }
 }

@@ -19,6 +19,7 @@ import type {
 import type {
   ConversationDetail,
   ConversationDetailOptions,
+  ConversationEntry,
   ConversationForkOptions,
   ConversationInit,
   ConversationInput,
@@ -251,10 +252,11 @@ export interface ProvidedCapability<T = unknown> {
 /** A public conclusion for a successful quiet turn without an explicit model reply. */
 export const QUIET_REPLY_CAPABILITY_ID = 'helmx.quiet-reply' as const
 export type QuietReplyInputs = readonly Pick<ConversationInput, 'id' | 'meta'>[]
+export type QuietReplySource = NonNullable<ConversationEntry['replySource']>
 export type QuietReplyGuard = (inputs: QuietReplyInputs) => boolean
 export interface QuietReplyCapability {
-  /** Public, plain-text attribution derived solely from the delivery metadata. Also used for history. */
-  source?(inputs: QuietReplyInputs): string | undefined
+  /** Public attribution for this answer. Include only references the reviewer actually chose to publish. */
+  source?(inputs: QuietReplyInputs): QuietReplySource | undefined
   /** Recheck a durable request to publish the model's final text, including on continuation. */
   publish?(conversationId: number, inputs: QuietReplyInputs): boolean
   resolve(conversationId: number, inputs: QuietReplyInputs): string | undefined

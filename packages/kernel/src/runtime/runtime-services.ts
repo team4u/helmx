@@ -1,6 +1,7 @@
 /**
  * RuntimeServices: phased dependency assembly for `KernelRuntime` (leaf -> cyclic core via `LateBound` -> consumers).
  */
+import { replySourceValidator } from './quiet-reading.js'
 import { JsonConfigFile } from '@helmx/env-io'
 import { tokenAuthenticator } from '@helmx/envfabric'
 import {
@@ -10,7 +11,7 @@ import {
   FORK_CWD_RESOLVER_CAPABILITY_ID,
   FORK_INITIALIZER_CAPABILITY_ID,
   QUIET_REPLY_CAPABILITY_ID,
-  type QuietReplyCapability, type QuietReplyInputs,
+  redactJsonValue, type QuietReplyCapability, type QuietReplyInputs, type QuietReplySource,
   HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
   HelmxError,
   isAbsoluteAgentPath,
@@ -290,9 +291,12 @@ export function assembleRuntimeServices(
   init.setStreamObserver(streamObserver)
 
   const quietProviders = () => pluginHost()?.consumeCapability<QuietReplyCapability>(QUIET_REPLY_CAPABILITY_ID) ?? []
-  const replySource = (inputs: QuietReplyInputs) => {
-    const labels = new Set(quietProviders().map(({ impl }) => impl.source?.(inputs)).filter(label => label?.trim()))
-    return redact([...labels].join(' · ')).replace(/\s+/g, ' ').trim().slice(0, 256) || '后台回复'
+  const replySource = (inputs: QuietReplyInputs): QuietReplySource => {
+    const sources = quietProviders().map(({ impl }) => impl.source?.(inputs)).filter(source => source !== undefined)
+    const labels = new Set(sources.map(source => source.label))
+    const label = [...labels].join(' · ').replace(/\s+/g, ' ').trim().slice(0, 256) || '后台回复'
+    const detail = sources.length === 1 && sources[0]?.detail
+    return replySourceValidator.parse(redactJsonValue(detail ? { label, detail } : { label }, redact), 'reply source', 'invalid_reply_source', 500)
   }
   const tracker = late.tracker.bind(
     new ConversationTracker({
