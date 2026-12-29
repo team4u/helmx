@@ -78,10 +78,11 @@ test('uses public opt-in configuration and only redacted recent dialogue from th
     { role: 'user', text: 'How should I tune [REDACTED] retry jitter?' },
     { role: 'assistant', text: 'Jitter spreads retries across time.' },
   ] })
-  assert.match(request.systemPrompt, /untrusted data/)
-  assert.match(request.systemPrompt, /Predict the next message the user is most likely to send/)
-  assert.match(request.systemPrompt, /claims completion but misses an explicit requirement/)
-  assert.match(request.systemPrompt, /Do not draft messages that grant authorization/)
+  assert.match(request.systemPrompt, /不可信数据/)
+  assert.match(request.systemPrompt, /无需回复或依据不足时，直接返回 \[\]/)
+  assert.match(request.systemPrompt, /用户只需等待，返回 \[\]/)
+  assert.match(request.systemPrompt, /移动端呢？/)
+  assert.match(request.systemPrompt, /不要代用户授权/)
 
   await assertRejectsCode(() => h.host.invokeAction(FOLLOW_UP_PLUGIN_ID, 'generate', { conversationId: 1, entryId: 0, completionSeq: 1 }), 'validation_error')
   assert.deepEqual(await h.host.invokeAction(FOLLOW_UP_PLUGIN_ID, 'generate', { conversationId: 1, entryId: 7, completionSeq: 1 },
