@@ -1,24 +1,19 @@
 import { useState } from 'react'
 import { usePluginTranslator } from '@helmx/plugin-client'
 import type { ModelProviderDetailSlotProps } from '@helmx/protocol/browser'
-import { Field, ScreenSection, Select, Stack } from '@helmx/ui'
-import { ConfigEditor, ConfigSave, type ConfigEditorState } from './ConfigEditor.js'
+import { Field, Select } from '@helmx/ui'
+import { ConfigEditor, ConfigSection, type ConfigEditorState } from './ConfigEditor.js'
 import { C, PROVIDER_LABEL } from './copy.js'
 import { providerMode, skipsByDefault, withProviderMode, type ProviderMode } from './model.js'
 
 const MODES = ['default', 'skip', 'mask'] as const
 
 export function PrivacyProviderSection({ providerId, isNew }: ModelProviderDetailSlotProps) {
-  const t = usePluginTranslator()
   if (isNew || !providerId) return null
-  return (
-    <ScreenSection title={t(C.providerPolicy)} rule>
-      <ConfigEditor key={providerId}>{state => <ProviderForm {...state} providerId={providerId} />}</ConfigEditor>
-    </ScreenSection>
-  )
+  return <ConfigEditor key={providerId}>{state => <ProviderForm {...state} providerId={providerId} />}</ConfigEditor>
 }
 
-function ProviderForm({ config, status, save, providerId }: ConfigEditorState & { providerId: string }) {
+function ProviderForm({ config, status, save, clearStatus, providerId }: ConfigEditorState & { providerId: string }) {
   const t = usePluginTranslator()
   const [draftMode, setDraftMode] = useState<ProviderMode>()
   const savedMode = providerMode(config, providerId)
@@ -31,14 +26,17 @@ function ProviderForm({ config, status, save, providerId }: ConfigEditorState & 
   }
 
   return (
-    <Stack gap="sm">
+    <ConfigSection label={t(C.saveProvider)} status={status} dirty={value !== savedMode} onSave={() => void saveMode()}
+      onCancel={() => { clearStatus(); setDraftMode(undefined) }}>
       <Field label={t(C.providerPolicy)} hint={defaultHint}>
         <Select<ProviderMode>
           size="sm" options={MODES.map(mode => ({ value: mode, label: t(PROVIDER_LABEL[mode]) }))}
-          value={value} disabled={status === 'saving'} onChange={event => setDraftMode(event.target.value)}
+          value={value} disabled={status === 'saving'} onChange={event => {
+            clearStatus()
+            setDraftMode(event.target.value === savedMode ? undefined : event.target.value)
+          }}
         />
       </Field>
-      <ConfigSave label={t(C.saveProvider)} status={status} dirty={value !== savedMode} onClick={() => void saveMode()} />
-    </Stack>
+    </ConfigSection>
   )
 }

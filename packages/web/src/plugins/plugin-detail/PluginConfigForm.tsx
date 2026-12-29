@@ -13,14 +13,17 @@ import { pluginsApi, type PluginConfigResponse } from '../../lib/api.js'
 import { errorText } from '../../lib/error-text.js'
 import { useOptionalSearchFocusAnchor } from '../../lib/store-context.js'
 import {
-  buildPluginConfigPatch, buildResetFieldPayload, canResetPluginConfigField, configPathValue, isPluginConfigFieldModified,
+  buildPluginConfigPatch, buildResetFieldPayload, canResetPluginConfigField, configPathValue,
   matchesPluginConfigSearch, pluginConfigAnchor, pluginConfigDraftAt, pluginConfigErrorKey, pluginConfigFieldMatches,
   pluginConfigPointer, pluginConfigSource, rebasePluginConfigDraft, secretConfigured, updatePluginConfigDraft,
 } from './plugin-config-form-model.js'
 
+export type PluginEditState = 'idle' | 'dirty' | 'busy'
+
 export interface PluginConfigFormProps {
   pluginId: string; pluginName?: string; config: PluginConfigResponse; locale: HelmxLocale
   onSaved: () => void | Promise<void>; inline?: boolean; submitRef?: React.MutableRefObject<(() => void) | null>
+  onEditStateChange?: (state: PluginEditState) => void
 }
 
 function findField(fields: readonly SchemaFormFieldSpec[], path: readonly string[]): SchemaFormFieldSpec | undefined {
@@ -38,7 +41,7 @@ function countFields(fields: readonly SchemaFormFieldSpec[]): number {
   return fields.reduce((count, field) => count + 1 + countFields(field.fields ?? []), 0)
 }
 
-export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved, inline = false, submitRef }: PluginConfigFormProps): React.JSX.Element {
+export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved, inline = false, submitRef, onEditStateChange }: PluginConfigFormProps): React.JSX.Element {
   const t = useMemo(() => createWebTranslator(locale), [locale])
   const focusRequest = useOptionalSearchFocusAnchor()
   const [feedback, setFeedback] = useState<{ message: string; tone: UiNoticeLevel; body?: string } | null>(null)
@@ -85,6 +88,17 @@ export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved
   const validation = useMemo(() => buildPluginConfigPatch(fields, values, baseline, config, locale, t), [fields, values, baseline, config, locale, t])
   const hasChanges = validation.firstError !== undefined || Object.keys(validation.payload).length > 0
   const fieldErrors = requestError?.fields ?? (submitAttempted ? validation.fieldErrors : undefined)
+  const editState = writing ? 'busy' : hasChanges ? 'dirty' : 'idle'
+  useEffect(() => { onEditStateChange?.(editState) }, [editState, onEditStateChange])
+  useEffect(() => () => onEditStateChange?.('idle'), [onEditStateChange])
+
+  const cancel = () => {
+    if (writes.isBusy()) return
+    setValues(baseline)
+    setSubmitAttempted(false)
+    setRequestError(null)
+    setFeedback(null)
+  }
   const configTouched = useMemo(() => Object.fromEntries(Object.keys(config.values).map((key) => [key, true])), [config.values])
   const isSearching = searchQuery.trim() !== ''
 
@@ -92,13 +106,15 @@ export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved
     function describeFields(specs: readonly SchemaFormFieldSpec[], parent: readonly string[]): SchemaFormFieldSpec[] {
       return specs.map((field) => {
         const path = [...parent, field.key]
+        const anchor = pluginConfigAnchor(pluginId, path)
+        const reveal = isSearching || revealedAnchor?.anchorId === anchor || revealedAnchor?.anchorId.startsWith(`${anchor}/`)
+        if (reveal && field.collapsed) field = { ...field, collapsed: false }
         if (field.secret) {
           const configured = secretConfigured(configPathValue(config.values, path)) || pluginConfigSource(configPathValue(config.sources, path)) === 'configured'
           return { ...field, placeholder: configured ? t('plugins.config.secretConfiguredPlaceholder') : field.placeholder ?? field.description ?? t('status.notConfigured') }
         }
         if (field.fields !== undefined) {
-          const reveal = isSearching || revealedAnchor?.anchorId.startsWith(`${pluginConfigAnchor(pluginId, path)}/`)
-          return { ...field, collapsed: reveal ? false : field.collapsed, fields: describeFields(field.fields, path) }
+          return { ...field, fields: describeFields(field.fields, path) }
         }
         if (field.placeholder === undefined && field.description !== undefined && ['string', 'string-list', 'directory', 'file'].includes(field.kind)) {
           return { ...field, placeholder: field.description }
@@ -151,16 +167,20 @@ export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved
   const linkedThinking = schemaFormThinkingLevelFields(describedFields)
   const controls = describedFields.filter(field => !linkedThinking.has(field.key))
   const visibleFields = isSearching ? controls.filter((field) => pluginConfigFieldMatches(searchQuery, field, [field.key], describedFields)) : controls
-  const optionalFields = controls.length > 5 ? visibleFields.filter((field) =>
-    !field.required && !field.secret && pluginConfigSource(configPathValue(config.sources, [field.key])) !== 'configured',
-  ) : []
+  const isOptional = (field: SchemaFormFieldSpec) => !field.required && !field.secret && !field.fields &&
+    [field.key, field.thinkingLevelField].every(key => key === undefined || pluginConfigSource(configPathValue(config.sources, [key])) !== 'configured')
+  const groupOptional = controls.length > 6 && controls.some(field => !isOptional(field))
+  const optionalFields = groupOptional ? visibleFields.filter(isOptional) : []
+  const hasErrorAt = (errors: Record<string, string> | undefined, path: readonly string[]) =>
+    Object.keys(errors ?? {}).some(error => error === pluginConfigErrorKey(path) || error.startsWith(`${pluginConfigPointer(path)}/`))
+  const modifiedAt = (path: readonly string[]) => configPathValue(validation.payload, path) !== undefined || hasErrorAt(validation.fieldErrors, path)
+  const optionalDirty = optionalFields.some(field => modifiedAt([field.key]) || (field.thinkingLevelField && modifiedAt([field.thinkingLevelField])))
   const primaryFields = visibleFields.filter((field) => !optionalFields.includes(field))
   const openOptionalFields = isSearching || optionalFields.some((field) => {
     const path = [field.key]
     const anchor = pluginConfigAnchor(pluginId, path)
-    const pointer = pluginConfigPointer(path)
     return revealedAnchor?.anchorId === anchor || revealedAnchor?.anchorId.startsWith(`${anchor}/`) ||
-      Object.keys(fieldErrors ?? {}).some((key) => key === field.key || key.startsWith(`${pointer}/`))
+      hasErrorAt(fieldErrors, path) || (field.thinkingLevelField && hasErrorAt(fieldErrors, [field.thinkingLevelField]))
   })
 
   const renderSchema = (specs: readonly SchemaFormFieldSpec[]) => (
@@ -189,8 +209,7 @@ export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved
           canResetPluginConfigField(levelField, configPathValue(config.sources, levelPath), configPathValue(config.values, levelPath))
         const resetModel = canResetPluginConfigField(field, sources, saved)
         const resetPath = resetModel ? path : resetLevel ? levelPath : undefined
-        const modified = isPluginConfigFieldModified(field, pluginConfigDraftAt(values, path), pluginConfigDraftAt(baseline, path)) ||
-          (levelPath !== undefined && levelField !== undefined && isPluginConfigFieldModified(levelField, pluginConfigDraftAt(values, levelPath), pluginConfigDraftAt(baseline, levelPath)))
+        const modified = modifiedAt(path) || (levelPath !== undefined && modifiedAt(levelPath))
         return {
           id: `helmx-plugin-config-${pluginId}${pluginConfigPointer(path)}`,
           error: fieldErrors?.[pluginConfigErrorKey(path)],
@@ -198,10 +217,10 @@ export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved
             <span className={`plugin-config-field-label${isSearching && ownMatch ? ' center-setting-match' : ''}`} data-search-anchor={pluginConfigAnchor(pluginId, path)}>
               {field.secret && <HelmxIcon name="lock" size={11} />}
               <span className="plugin-config-field-name">{field.label}</span>
-              {modified && <Badge tone="accent" className="plugin-config-source-tag" title={t('plugins.config.unsavedTitle')}>{t('plugins.config.unsaved')}</Badge>}
-              {source === 'configured' && <Badge tone="neutral" className="plugin-config-source-tag" title={t('plugins.config.configuredTitle')}>{t('status.configured')}</Badge>}
-              {source === 'default' && <span className="text-subtle plugin-config-source-tag" title={t('plugins.config.defaultTitle')}>{t('common.default')}</span>}
-              {source === 'unset' && <span className="text-subtle plugin-config-source-tag" title={t('plugins.config.unsetTitle')}>{t('plugins.config.unsetOption')}</span>}
+              {modified ? <Badge tone="accent" className="plugin-config-source-tag" title={t('plugins.config.unsavedTitle')}>{t('plugins.config.unsaved')}</Badge>
+                : source === 'configured' ? <Badge tone="neutral" className="plugin-config-source-tag" title={t('plugins.config.configuredTitle')}>{t('status.configured')}</Badge>
+                : source === 'default' ? <span className="text-subtle plugin-config-source-tag" title={t('plugins.config.defaultTitle')}>{t('common.default')}</span>
+                : source === 'unset' && <span className="text-subtle plugin-config-source-tag" title={t('plugins.config.unsetTitle')}>{t('plugins.config.unsetOption')}</span>}
             </span>
           ),
           actions: resetPath ? (
@@ -227,8 +246,10 @@ export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved
         <Stack direction="vertical" gap="sm">
           {primaryFields.length > 0 && renderSchema(primaryFields)}
           {optionalFields.length > 0 && (
-            <CollapsibleSettingsGroup title={t('plugins.config.optionalGroupTitle')} summary={<Badge tone="neutral" className="tabular-nums">{optionalFields.length}</Badge>} icon="sliders" persistKey={`plugin-config-optional-${pluginId}`} defaultOpen={false} forceOpen={openOptionalFields}>
-              {renderSchema(optionalFields)}
+            <CollapsibleSettingsGroup title={t('plugins.config.optionalGroupTitle')}
+              summary={<Badge tone={optionalDirty ? 'accent' : 'neutral'} className="tabular-nums">{optionalDirty ? t('plugins.config.unsaved') : optionalFields.length}</Badge>}
+              persistKey={`plugin-config-optional-${pluginId}`} defaultOpen={false} forceOpen={openOptionalFields}>
+              {renderSchema(optionalFields.map(field => field.collapsed && !field.item ? { ...field, collapsed: false } : field))}
             </CollapsibleSettingsGroup>
           )}
         </Stack>
@@ -237,7 +258,8 @@ export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved
         <StatusCallout tone="err" selectable onRetry={requestError.retry} retryLabel={t('common.retry')} retryDisabled={writing}>{requestError.message}</StatusCallout>
       ) : submitAttempted && validation.firstError !== undefined && <StatusCallout tone="err" selectable>{validation.firstError}</StatusCallout>}
       {feedback && <StatusCallout tone={feedback.tone === 'success' ? 'ok' : feedback.tone === 'error' ? 'err' : feedback.tone === 'warning' ? 'warn' : 'info'} role={feedback.tone === 'error' ? 'alert' : 'status'} breakWord>{feedback.message}{feedback.body ? ` ${feedback.body}` : ''}</StatusCallout>}
-      <EditorActions saveDisabled={writing || !hasChanges} saving={savePending} onSave={save} saveLabel={t('common.saveConfiguration')} />
+      <EditorActions busy={writing} saving={savePending} saveDisabled={!hasChanges} onSave={save} saveLabel={t('common.save')}
+        onCancel={hasChanges || requestError ? cancel : undefined} cancelLabel={t('common.cancel')} />
     </Stack>
   )
 }

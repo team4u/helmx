@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
-import { Button, EditorActions, ErrorText, LoadingState } from '@helmx/ui'
+import { Button, Card, EditorActions, ErrorText, LoadingState, Stack, isImeComposingEvent } from '@helmx/ui'
 import { C } from './copy.js'
 import { getConfig, saveConfig } from './model.js'
 import type { Config } from './types.js'
@@ -9,6 +9,7 @@ export interface ConfigEditorState {
   config: Config
   status: 'idle' | 'saving' | 'saved' | 'error'
   save: (update: (latest: Config) => Config) => Promise<boolean>
+  clearStatus: () => void
 }
 
 export function ConfigEditor({ children }: { children: (state: ConfigEditorState) => ReactNode }) {
@@ -19,9 +20,11 @@ export function ConfigEditor({ children }: { children: (state: ConfigEditorState
   const [retry, setRetry] = useState(0)
   const [status, setStatus] = useState<ConfigEditorState['status']>('idle')
   const saving = useRef(false)
+  const read = useRef<AbortController | null>(null)
 
   useEffect(() => {
     const request = new AbortController()
+    read.current = request
     setLoadFailed(false)
     void getConfig(callAction, request.signal).then(result => {
       if (!request.signal.aborted) setConfig(result)
@@ -36,7 +39,11 @@ export function ConfigEditor({ children }: { children: (state: ConfigEditorState
     saving.current = true
     setStatus('saving')
     try {
-      setConfig(await saveConfig(callAction, update))
+      const saved = await saveConfig(callAction, update)
+      // A refresh started before the write may still return the previous policy.
+      read.current?.abort()
+      setLoadFailed(false)
+      setConfig(saved)
       setStatus('saved')
       return true
     } catch {
@@ -47,9 +54,11 @@ export function ConfigEditor({ children }: { children: (state: ConfigEditorState
     }
   }
 
-  if (loadFailed) return <PrivacyError message={t(C.loadFailed)} retry={() => setRetry(n => n + 1)} />
-  if (!config) return <LoadingState label={t(C.loading)} />
-  return children({ config, status, save })
+  const clearStatus = () => { if (!saving.current) setStatus('idle') }
+  return <>
+    {loadFailed && <PrivacyError message={t(C.loadFailed)} retry={() => setRetry(n => n + 1)} />}
+    {config ? children({ config, status, save, clearStatus }) : !loadFailed && <LoadingState label={t(C.loading)} />}
+  </>
 }
 
 export function PrivacyError({ message, retry }: { message: string; retry: () => void }) {
@@ -62,15 +71,27 @@ export function PrivacyError({ message, retry }: { message: string; retry: () =>
   )
 }
 
-export function ConfigSave({ label, status, dirty, disabled, onClick }: {
-  label: string; status: ConfigEditorState['status']; dirty: boolean; disabled?: boolean; onClick: () => void
+export function ConfigSection({ label, status, dirty, disabled, onSave, onCancel, children }: {
+  label?: string; status: ConfigEditorState['status']; dirty: boolean; disabled?: boolean
+  onSave: () => void; onCancel: () => void; children: ReactNode
 }) {
   const t = usePluginTranslator()
+  const saving = status === 'saving'
   return (
-    <EditorActions saveLabel={label} saving={status === 'saving'} saveDisabled={disabled || !dirty} onSave={onClick}
-      leading={<>
-        {status === 'error' && <ErrorText live>{t(C.saveFailed)}</ErrorText>}
-        {status === 'saved' && !dirty && <span role="status" className="text-xs text-muted">{t(C.saved)}</span>}
-      </>} />
+    <Card variant="subtle" onKeyDown={event => {
+      if (event.defaultPrevented || event.key !== 'Enter' || event.ctrlKey === event.metaKey || event.altKey || event.shiftKey || isImeComposingEvent(event)) return
+      event.preventDefault()
+      if (dirty && !disabled && !saving) onSave()
+    }}>
+      <Stack gap="sm">
+        {children}
+        <EditorActions saveLabel={label ?? t(C.save)} saving={saving} saveDisabled={disabled || !dirty} onSave={onSave}
+          onCancel={dirty || status === 'error' ? onCancel : undefined} cancelLabel={t(C.cancel)}
+          leading={<>
+            {status === 'error' && <ErrorText live>{t(C.saveFailed)}</ErrorText>}
+            {status === 'saved' && !dirty && <span role="status" className="text-xs text-muted">{t(C.saved)}</span>}
+          </>} />
+      </Stack>
+    </Card>
   )
 }

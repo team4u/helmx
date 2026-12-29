@@ -171,6 +171,87 @@ test('PluginDetailDialog：关闭/Escape、settings.panel 挂载、启停 409 �
   }))
 })
 
+test('PluginConfigForm keeps edits on refresh and cancels to the latest values without writing secrets', async () => {
+  const schema = configSchema({
+    name: { type: 'string', title: 'Name' },
+    region: { type: 'string', title: 'Region' },
+    password: { type: 'string', title: 'Password', 'x-helmx': { secret: true } },
+  })
+  let current = { name: 'before', region: 'north' }
+  const form = () => drawerEl({ plugin: makePlugin({ id: 'ext:settings', publicConfig: current }) })
+  await withApiStubs({
+    getConfig: async () => ({ schema, values: { ...current, password: '******' } }),
+  }, () => withMountedRoot(form(), async ({ container, rerender }) => {
+    const input = (label: string) => container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!
+    await actType(input('Name'), 'draft')
+    await actType(input('Password'), 'replacement')
+    current = { name: 'updated', region: 'south' }
+    await rerender(form())
+    assert.deepEqual([input('Name').value, input('Region').value, input('Password').value], ['draft', 'south', 'replacement'])
+    await actClick(buttonByText(container, 'Cancel'))
+    assert.deepEqual([input('Name').value, input('Region').value, input('Password').value], ['updated', 'south', ''])
+    assert.ok(buttonByText(container, 'Save').disabled)
+  }))
+})
+
+test('PluginConfigForm shows unsaved changes in collapsed options and reveals search hits in advanced fields', async () => {
+  const schema = configSchema({
+    name: { type: 'string', title: 'Name' },
+    note: { type: 'string', title: 'Note' },
+    detail: { type: 'string', title: 'Detail', 'x-helmx': { collapsed: true } },
+    a: { type: 'string' }, b: { type: 'string' }, c: { type: 'string' }, d: { type: 'string' },
+  }, ['name'])
+  await withConfigForm({ pluginId: 'ext:options', locale: 'en', config: { schema, values: { name: 'base' } }, onSaved: () => {} }, async ({ container }) => {
+    const input = (label: string) => container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!
+    const options = buttonByText(container, /Optional & advanced/)
+    await actClick(options)
+    await actType(input('Note'), 'draft')
+    await actClick(options)
+    assert.match(options.textContent ?? '', /Unsaved/)
+    await actType(input('Search configuration fields'), 'Detail')
+    assert.ok(input('Detail'))
+    await actType(input('Search configuration fields'), '')
+    await actClick(options)
+    assert.equal(input('Note').value, 'draft')
+    await actClick(buttonByText(container, 'Cancel'))
+    assert.equal(input('Note').value, '')
+    assert.doesNotMatch(options.textContent ?? '', /Unsaved/)
+  })
+})
+
+test('PluginDetailDialog guards dirty closes, blocks repeated submits and keeps a failed draft until cancel', async () => {
+  const gate = deferred<void>()
+  let calls = 0, closes = 0
+  await withApiStubs({
+    getConfig: async () => ({ values: { endpoint: 'old' }, schema: configSchema({ endpoint: { type: 'string', title: 'Endpoint' } }) }),
+    setConfig: async () => { calls++; await gate.promise; throw new Error('Write refused') },
+  }, () => withMountedRoot(drawerEl({ onClose: () => { closes++ } }), async ({ container }) => {
+    const input = container.querySelector<HTMLInputElement>('input[aria-label="Endpoint"]')!
+    const close = container.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!
+    await actType(input, 'first')
+    await actClick(close)
+    assert.equal(closes, 0)
+    await actClick(buttonByText(container, 'Keep editing'))
+    assert.equal(input.value, 'first')
+    await actClick(buttonByText(container, 'Save'))
+    assert.ok(input.disabled && close.disabled && buttonByText(container, 'Cancel').disabled)
+    await actKey(input, 'Enter', { ctrlKey: true })
+    await actKey(document, 'Escape')
+    assert.deepEqual([calls, closes], [1, 0])
+    await act(async () => gate.resolve())
+    assert.match(container.textContent ?? '', /Write refused/)
+    assert.equal(input.value, 'first')
+    await actClick(buttonByText(container, 'Cancel'))
+    assert.doesNotMatch(container.textContent ?? '', /Write refused/)
+    assert.equal(input.value, 'old')
+    await actType(input, 'second')
+    await actKey(document, 'Escape')
+    assert.equal(closes, 0)
+    await actClick(buttonByText(container, 'Discard changes'))
+    assert.deepEqual([calls, closes], [1, 1])
+  }))
+})
+
 test('PluginDetailDialog & PluginConfigForm：动态加载/保存、configGeneration、sources 重置、必填保护与双语/CSS 契约', async () => {
   // 动态加载与保存 + secret 留空
   let savedPayload: Record<string, unknown> | null = null
@@ -183,7 +264,7 @@ test('PluginDetailDialog & PluginConfigForm：动态加载/保存、configGenera
     assert.equal(timeoutInput.value, '30')
     assert.equal(container.querySelector<HTMLInputElement>('input[type="password"]')!.value, '')
     await actType(timeoutInput, '60')
-    await actClick(buttonByText(container, 'Save configuration')!)
+    await actClick(buttonByText(container, 'Save')!)
     assert.deepEqual(savedPayload, { timeout: 60 })
   }))
 
@@ -212,7 +293,7 @@ test('PluginDetailDialog & PluginConfigForm：动态加载/保存、configGenera
       assertMatches(container.textContent ?? '', [/Configured/, /Default/])
       const resetBtns = [...container.querySelectorAll('button')].filter((b) => b.textContent?.includes('Reset') || b.textContent?.includes('Clear'))
       assert.equal(resetBtns.length, 2)
-      const saveBtn = buttonByText(container, 'Save configuration')!
+      const saveBtn = buttonByText(container, 'Save')!
       assert.equal(saveBtn.disabled, true)
       assert.deepEqual(setCalls, [])
       await actClick(buttonByText(container, 'Reset')!)
@@ -245,7 +326,7 @@ test('PluginDetailDialog & PluginConfigForm：动态加载/保存、configGenera
   assertMatches(zhDrawer, [/损坏插件/, /当前状态/, /异常/, /启用插件/, /插件加载或启用失败/, /故障阶段：模块加载（load） · 错误码：/, /能力清单/, /无声明工具/, /无声明动作/, /无拦截钩子/, /配置项/])
   assert.doesNotMatch(zhDrawer, /Current status|Capabilities/)
 
-  assertMatches(renderFormHtml({ pluginId: 'test:zh-form', locale: 'zh-CN', onSaved: () => {}, config: { values: { endpoint: 'http://localhost', apiKey: '******', enabled: true }, sources: { endpoint: 'default', apiKey: 'configured' }, schema: configSchema({ endpoint: { type: 'string', 'x-helmx': { title: { en: 'Endpoint', 'zh-CN': '端点' } } }, apiKey: { type: 'string', 'x-helmx': { title: { en: 'API key', 'zh-CN': '密钥' }, secret: true } }, enabled: { type: 'boolean', 'x-helmx': { title: { en: 'Enabled', 'zh-CN': '启用' } } } }) } }), [/默认/, /已配置/, /已配置（留空保持不变）/, /清除/, /保存配置/, /aria-checked="true"/])
+  assertMatches(renderFormHtml({ pluginId: 'test:zh-form', locale: 'zh-CN', onSaved: () => {}, config: { values: { endpoint: 'http://localhost', apiKey: '******', enabled: true }, sources: { endpoint: 'default', apiKey: 'configured' }, schema: configSchema({ endpoint: { type: 'string', 'x-helmx': { title: { en: 'Endpoint', 'zh-CN': '端点' } } }, apiKey: { type: 'string', 'x-helmx': { title: { en: 'API key', 'zh-CN': '密钥' }, secret: true } }, enabled: { type: 'boolean', 'x-helmx': { title: { en: 'Enabled', 'zh-CN': '启用' } } } }) } }), [/默认/, /已配置/, /已配置（留空保持不变）/, /清除/, /保存/, /aria-checked="true"/])
 })
 
 test('PluginConfigForm：model/node/profile/string[]/enum/directory/file 特殊控件渲染、过滤与提交', async () => {
@@ -282,7 +363,7 @@ test('PluginConfigForm：model/node/profile/string[]/enum/directory/file 特殊�
       assert.equal(rows[0]!.querySelector('.composer-model-row-source')?.textContent, 'openai')
       await actClick(rows[0]!)
       assert.equal(trigger.title, 'GPT-5 (openai/gpt-5)')
-      await actClick(buttonByText(container, '保存配置')!)
+      await actClick(buttonByText(container, '保存')!)
     }, {
       models: [
         { id: 'openai/gpt-5', provider: 'openai', modelId: 'gpt-5', label: 'GPT-5', available: true, thinkingLevels: ['off'] },
@@ -307,7 +388,7 @@ test('PluginConfigForm：model/node/profile/string[]/enum/directory/file 特殊�
       const profileOpts = [...container.querySelectorAll('[role="option"]')].map((el) => el.textContent ?? '')
       assert.ok(profileOpts.some((t) => t.includes('未设置')) && profileOpts.some((t) => t.includes('person assist (assistant)')) && profileOpts.includes('ops'))
       await actClick(optionByText(container, '未设置')!)
-      await actClick(buttonByText(container, '保存配置')!)
+      await actClick(buttonByText(container, '保存')!)
     }, { nodes: [{ id: 'local', kind: 'local', online: true }, { id: 'remote-1', kind: 'byom', online: false }], profiles: [{ id: 'assistant', name: 'person assist' }, { id: 'ops' }] })
 
     // string[] + enum MultiSelect + number enum Select
@@ -321,7 +402,7 @@ test('PluginConfigForm：model/node/profile/string[]/enum/directory/file 特殊�
       await actClick(container.querySelector<HTMLButtonElement>('button[aria-label="并发档位"]')!)
       await actClick(optionByText(container, '4', true)!)
       assert.ok(container.querySelector('button[aria-label="权限范围"]') !== null)
-      await actClick(buttonByText(container, '保存配置')!)
+      await actClick(buttonByText(container, '保存')!)
     })
 
     // directory / file picker
@@ -348,7 +429,7 @@ test('PluginConfigForm：model/node/profile/string[]/enum/directory/file 特殊�
       await actClick(otherRow.querySelector<HTMLButtonElement>('.helmx-list-row-actions button')!)
       await waitForCondition(() => container.querySelector('.dir-picker-modal') === null)
       assert.equal(inputs[1]?.value, '/srv/other.json')
-      await actClick(buttonByText(container, 'Save configuration')!)
+      await actClick(buttonByText(container, 'Save')!)
     }, { nodes: [{ id: 'local', kind: 'local', online: true }] })
   })
   assert.deepEqual(savedPayloads, [
@@ -399,7 +480,7 @@ test('Direction 9：依赖态、运行时暴露边界、safe quick check + docto
     assert.ok(container.querySelector<HTMLInputElement>('input[aria-label="Search configuration fields"]') !== null)
     await actType(container.querySelector<HTMLInputElement>('input[aria-label="Max retries"]')!, '99')
     assert.match(container.textContent ?? '', /Unsaved/)
-    await actClick(buttonByText(container, 'Save configuration')!)
+    await actClick(buttonByText(container, 'Save')!)
     assert.equal(saveAttempts, 0)
     assert.match(container.textContent ?? '', /must be between 1 and 10/)
   }))
@@ -434,7 +515,7 @@ test('Direction 9：依赖态、运行时暴露边界、safe quick check + docto
     await waitForCondition(() => input('Poll seconds') !== null)
     await actType(input('Note'), 'edited-note')
     await actType(input('Poll seconds'), '')
-    await actClick(buttonByText(container, 'Save configuration'))
+    await actClick(buttonByText(container, 'Save'))
     assert.deepEqual(writes, [])
     assert.match(container.textContent ?? '', /must be a valid finite number/)
 
@@ -650,7 +731,7 @@ test('follow-up configuration holds the model and thinking level in the same sta
             [...popover.querySelectorAll<HTMLButtonElement>('.composer-model-row-main')].find(row => row.querySelector('.composer-model-row-name')?.textContent === selection)
           assert.ok(option, selection)
           await actClick(option)
-          await actClick(buttonByText(container, 'Save configuration')!)
+          await actClick(buttonByText(container, 'Save')!)
         }
         assert.deepEqual(writes.at(-1), expected)
       }, overrides)
