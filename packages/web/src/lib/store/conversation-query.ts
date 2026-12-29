@@ -22,6 +22,7 @@ export function latestSummary<T extends Pick<ConversationSummary, 'id' | 'stateC
 }
 
 export function conversationReads(store: HelmxExternalStore) {
+  let verification = 0
   const key = (operation: string, query: unknown) => JSON.stringify([operation, store.getLiveState().seq, query])
   return {
     queryConversationList: async (input: ConversationListQuery, signal: AbortSignal) => {
@@ -29,8 +30,10 @@ export function conversationReads(store: HelmxExternalStore) {
       if (!Array.isArray(reply?.conversations)) throw new CoreRpcError('invalid_response', 'Expected a conversation list page', 502)
       return reply
     },
-    queryConversationTrees: async (input: ConversationTreeQuery, signal: AbortSignal) => {
-      const reply = await store.requests.read(key('tree', input), signal, shared => coreRpc.call('conversations.query', input, { signal: shared }))
+    queryConversationTrees: async (input: ConversationTreeQuery, signal: AbortSignal, fresh = false) => {
+      // Each write must observe a request started after its own confirmation, even across split views.
+      const request = fresh ? `verify:${++verification}` : key('tree', input)
+      const reply = await store.requests.read(request, signal, shared => coreRpc.call('conversations.query', input, { signal: shared }))
       if (!reply?.bootId || !Number.isSafeInteger(reply.seq) || !reply.rowsRevision || !reply.counts || !reply.coverage ||
           !Array.isArray(reply.groups) || reply.page !== null && !Array.isArray(reply.page?.rows)) {
         throw new CoreRpcError('invalid_response', 'Invalid conversation query response', 502)
@@ -60,7 +63,7 @@ function sameRows(reply: ConversationTreeQueryResult, expected: Catalog) {
 // Keep partial catalogs private until all chunks agree. Preflight can stop after its last selected group.
 export async function readCatalog(read: Read, query: ConversationTreeQuery, signal: AbortSignal, expected?: Catalog, selected?: Map<string, string | undefined>) {
   const input = { ...query, groupsOnly: true, includeOptions: selected ? false : query.includeOptions, rowsRevision: expected?.rowsRevision }
-  const initial = await read(input, signal)
+  const initial = await read(input, signal, !!selected)
   const first = initial.nextMetadataOffset && !selected ? structuredClone(initial) : initial
   const { groups, options, metadataRevision, coverage } = first
   if (first.page || !selected && !options) throw new Error('conversation_query_invalid_catalog')
@@ -93,7 +96,7 @@ export async function readCatalog(read: Read, query: ConversationTreeQuery, sign
     if (next === undefined || selected?.size === 0) break
     if (!metadataRevision || next <= offset) throw rowsChanged()
     offset = next
-    result = await read({ ...input, metadataOffset: offset, metadataRevision, rowsRevision: first.rowsRevision }, signal)
+    result = await read({ ...input, metadataOffset: offset, metadataRevision, rowsRevision: first.rowsRevision }, signal, !!selected)
   }
   if (selected?.size || !selected && (groups.reduce((n, group) => n + group.count, 0) !== first.counts[query.bucket ?? 'all'] ||
     new Set(groups.map(group => group.key)).size !== groups.length)) throw rowsChanged()

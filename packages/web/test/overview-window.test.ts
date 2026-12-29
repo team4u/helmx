@@ -92,9 +92,13 @@ test.each(['ordinary', 'archive', 'project'] as const)('%s 总览连续浏览 50
     assert.ok(selected)
     assert.ok(requests.length > start && requests.slice(start).every(query => query.selectionOnly))
     assert.equal(current.sections[0]!.slots[160]?.card, undefined)
-    await current.selection.verifySelection(signal, [selected])
+    // A second confirmation in a split view must not join a preflight started before the rename.
+    const before = requests.length
+    const earlier = current.selection.verifySelection(signal, [selected])
     roots = roots.map(root => root.id === selected.root.id ? { ...root, title: 'Updated cold root', stateChangeSeq: root.stateChangeSeq + 1 } : root)
-    await assert.rejects(current.selection.verifySelection(signal, [selected]), { code: 'conversation_query_rows_changed' })
+    const later = current.selection.verifySelection(signal, [selected])
+    await Promise.all([earlier, assert.rejects(later, { code: 'conversation_query_rows_changed' })])
+    assert.equal(requests.length - before, 2)
   }))
 })
 

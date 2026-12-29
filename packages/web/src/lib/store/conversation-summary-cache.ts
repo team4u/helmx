@@ -122,7 +122,8 @@ export function createConversationSummaryCache(store: HelmxExternalStore) {
         if (verification?.signal.aborted) continue
         const entry = subscriptions.get(id)
         if ('loadError' in result) {
-          if (entry && !getConversationSummaryState(id)) entry.loadError = result
+          // A failed snapshot check leaves subscribers unresolved. publish() schedules their own read once.
+          if (!verification && entry && !getConversationSummaryState(id)) entry.loadError = result
         } else {
           const { watermark, byId } = result
           const summary = byId.get(id)

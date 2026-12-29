@@ -29,6 +29,7 @@ type State = {
   query?: ConversationQuery
   day?: number
   bootId: string | null
+  session: number
   result?: Catalog
   invalidation: object
   pages: ReadonlyMap<string, GroupPage>
@@ -147,13 +148,14 @@ export function useConversationQuery(query: ConversationQuery | undefined, { day
   const store = useHelmxExternalStore()!
   const { queryConversationTrees: read } = useStoreActions()
   const bootId = useHelmxSelector(s => s.auth.kernelBootId)
+  const session = useHelmxSelector(() => store.requests.sessionEpoch)
   const reading = useRef(EMPTY_WINDOW)
   const [requestedWindow, setRequestedWindow] = useState(EMPTY_WINDOW)
-  const initialState = (restore?: Anchor): State => ({ query, day, bootId, invalidation, pages: new Map(), clock: 0, restore, pending: query && { invalidation } })
+  const initialState = (restore?: Anchor): State => ({ query, day, bootId, session, invalidation, pages: new Map(), clock: 0, restore, pending: query && { invalidation } })
   const [state, setState] = useState(() => initialState())
   const { pending, failed, result, pages } = state
   const scopeKey = scope(query)
-  if (state.query !== query || state.day !== day || state.bootId !== bootId) {
+  if (state.query !== query || state.day !== day || state.bootId !== bootId || state.session !== session) {
     setState(initialState(query && state.bootId === bootId && scope(state.query) === scopeKey ? reading.current.anchor : undefined))
     setRequestedWindow(EMPTY_WINDOW)
   }

@@ -30,7 +30,7 @@ export function useOverviewBatch(selection: Selection, archived: boolean, scopeK
   const canSend = () => store.getAuthSlice().sseConnected
   const { version, settling, groups } = selection
   const [batchMode, setBatchMode] = useState(false)
-  const [chosen, setChosen] = useState<{ version: object; rows: Choices }>({ version, rows: EMPTY })
+  const [chosen, setChosen] = useState<{ version: Selection['version']; rows: Choices }>({ version, rows: EMPTY })
   const [complete, setComplete] = useState(new Map<string, number>())
   const [operation, setOperation] = useState<{ action: Action; key?: string }>()
   const inFlight = useRef<AbortController | null>(null)
@@ -51,12 +51,19 @@ export function useOverviewBatch(selection: Selection, archived: boolean, scopeK
   const selected = chosen.rows
   if (!settling && chosen.version !== version) {
     const retained = new Map<number, SelectionRoot>()
-    if (!archived) for (const [id, previous] of selected) {
+    const known = new Map<string, number>()
+    for (const [id, previous] of selected) {
+      const key = previous.groupKey
+      if (chosen.version.view === version.view && expanded.has(key) && selection.unchanged(previous)) {
+        retained.set(id, previous)
+        if (complete.has(key)) known.set(key, complete.get(key)!)
+        continue
+      }
       const row = visible.get(id)
-      if (row && previous.root.stateChangeSeq === row.root.stateChangeSeq && previous.subtreeRevision === row.subtreeRevision) retained.set(id, row)
+      if (!archived && row && previous.root.stateChangeSeq === row.root.stateChangeSeq && previous.subtreeRevision === row.subtreeRevision) retained.set(id, row)
     }
     setChosen({ version, rows: retained })
-    if (complete.size) setComplete(new Map())
+    if (complete.size) setComplete(known)
   } else if (!settling && [...selected.values()].some(row => !expanded.has(row.groupKey))) {
     setChosen({ version, rows: new Map([...selected].filter(([, row]) => expanded.has(row.groupKey))) })
   }
@@ -116,7 +123,7 @@ export function useOverviewBatch(selection: Selection, archived: boolean, scopeK
     if (!next.size) anchor.current = undefined
     setChosen({ version, rows: next })
   }
-  const selectGroups = (targets: string[], range?: [number, number]) => run('select', async signal => {
+  const selectGroups = (targets: string[], range?: [SelectionRoot, SelectionRoot]) => run('select', async signal => {
     const loaded = await selection.readRemaining(targets, signal)
     if (signal.aborted) return
     const known = new Map(complete)
@@ -128,17 +135,20 @@ export function useOverviewBatch(selection: Selection, archived: boolean, scopeK
     }
     setComplete(known)
     const ids = [...candidates.keys()]
-    const wanted = range ? resolveShiftRangeIds(ids, ...range, new Set(ids)) : ids
+    const wanted = range ? resolveShiftRangeIds(ids, range[0].root.id, range[1].root.id, new Set(ids)) : ids
     select(wanted.map(id => candidates.get(id)!), true)
+    if (range) anchor.current = range[1]
   })
   const toggleSelect = useStableCallback((id: number, shift = false) => {
     const row = visible.get(id)
     if (busy || !row) return
     const from = anchor.current
-    anchor.current = row
-    if (!shift || !from || !expanded.has(from.groupKey) || id === from.root.id) return select([row], !selected.has(id))
+    if (!shift || !from || !expanded.has(from.groupKey) || id === from.root.id) {
+      anchor.current = row
+      return select([row], !selected.has(id))
+    }
     const a = keys.indexOf(from.groupKey), b = keys.indexOf(row.groupKey)
-    void selectGroups(keys.slice(Math.min(a, b), Math.max(a, b) + 1), [from.root.id, id])
+    void selectGroups(keys.slice(Math.min(a, b), Math.max(a, b) + 1), [from, row])
   })
   const groupSelection = (key: string) => ({
     available: expanded.has(key) && totals.get(key) !== 0, allSelected: checked(key) && !!counts.get(key),

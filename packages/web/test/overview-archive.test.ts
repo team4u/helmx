@@ -185,6 +185,53 @@ test('运行组的卡片更新保留安静组续页和跨页选择', async () =>
     assert.deepEqual(requests.map(input => input.groupKey), [undefined, 'bucket:running'])
     assert.equal(loadMore(), undefined)
     assert.ok(buttonByText(container, 'Delete (76)'))
+    await act(async () => store.updateLive(live => ({ ...live, seq: live.seq + 1,
+      conversations: [conv({ id: 103, status: 'working' }), ...live.conversations],
+    })))
+    assert.ok(loadMore())
+    assert.ok(buttonByText(container, 'Delete (76)'))
+    assert.equal(group(container, 'bucket:quiet').querySelector('.overview-group-batch-check')?.getAttribute('aria-pressed'), 'true')
+  }))
+})
+
+test('Shift 补页失败后再次点击相同终点仍从原卡片选取', async () => {
+  const store = overviewStore({ conversations: archived(75), primaryTarget: { kind: 'overview', params: { bucket: 'archived' } } })
+  let attempts = 0
+  await withFetchJson({ 'POST /api/conversations/query': (call: RecordedFetchCall) => {
+    if (query(call).selectionOnly && ++attempts === 1) return Response.json({ error: { code: 'unavailable', message: 'Retry' } }, { status: 503 })
+    return archiveQueryFixture(store, query(call))
+  } }, () => withQueryOverview(store, async ({ container }) => {
+    await setOverviewBatchMode(container, true)
+    const items = container.querySelectorAll('.overview-card')
+    await actClick(items[0])
+    await actClick(items[9], { shiftKey: true })
+    assert.ok(buttonByText(container, 'Restore (1)'))
+    await actClick(items[9], { shiftKey: true })
+    assert.equal(attempts, 2)
+    assert.ok(buttonByText(container, 'Restore (10)'))
+  }))
+})
+
+test('同一 Hub 的快照取消在途续页后自动恢复目录和后续刷新', async () => {
+  const store = overviewStore({ conversations: archived(75), kernelBootId: 'same', primaryTarget: { kind: 'overview', params: { bucket: 'archived' } } })
+  const delayed = deferred<Response>()
+  let catalogs = 0, pending: AbortSignal | undefined | null
+  await withFetchJson({ 'POST /api/conversations/query': (call: RecordedFetchCall) => {
+    if (query(call).after) { pending = call.signal; return delayed.promise }
+    if (query(call).groupsOnly) catalogs++
+    return archiveQueryFixture(store, query(call))
+  } }, () => withQueryOverview(store, async ({ container }) => {
+    await actClick(more(container))
+    await act(async () => {
+      store.requests.resetOnSnapshot({ bootId: 'same', seq: 10 })
+      store.updateLive(live => ({ ...live, seq: 10, conversations: archived(76) }))
+      delayed.resolve(Response.json({}))
+    })
+    assert.ok(pending?.aborted)
+    assert.ok(more(container)?.textContent?.includes('50/76'))
+    await act(async () => store.updateLive(live => ({ ...live, seq: 11, conversations: archived(77) })))
+    assert.ok(more(container)?.textContent?.includes('50/77'))
+    assert.equal(catalogs, 3)
   }))
 })
 

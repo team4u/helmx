@@ -1,3 +1,4 @@
+import { useMemo } from 'react'
 import { CONVERSATION_TREE_MAX_LIMIT, type ConversationTreeQueryResult } from '@helmx/protocol/browser'
 import type { HelmxExternalStore } from '../helmx-store.js'
 import { pageMatches, readCatalog, rowsChanged, type Catalog } from './conversation-query.js'
@@ -11,8 +12,16 @@ export type SelectionRoot = Omit<Item, 'rowId' | 'root'> & {
   seq: number
 }
 
+export function useConversationSelection(store: HelmxExternalStore, query: ConversationQuery | undefined, day: number | undefined,
+  result: Catalog | undefined, pages: ReadonlyMap<string, GroupPage>) {
+  const view = useMemo(() => JSON.stringify([query, day, result?.bootId]), [query, day, result?.bootId])
+  const version = useMemo(() => ({ view }), [view, result?.rowsRevision])
+  const selection = useMemo(() => conversationSelection(store, query, result, pages), [store, query, result, pages])
+  return { ...selection, version }
+}
+
 // Only the visible pages and explicit selections need mutation fields. Evicted slots never retain them.
-export function conversationSelection(store: HelmxExternalStore, query: ConversationQuery | undefined, result: Catalog | undefined,
+function conversationSelection(store: HelmxExternalStore, query: ConversationQuery | undefined, result: Catalog | undefined,
   pages: ReadonlyMap<string, GroupPage>) {
   const read = store.requestActions.queryConversationTrees
   const valid = (item: SelectionRoot) => result && !store.isConversationQueryRowObsolete(item.root.id, { bootId: result.bootId, seq: item.seq })
@@ -66,5 +75,8 @@ export function conversationSelection(store: HelmxExternalStore, query: Conversa
     await readCatalog(read, query, signal, result, selected)
     if (!roots.every(valid)) throw rowsChanged()
   }
-  return { groups, readRemaining, verifySelection }
+  // A new global cursor does not invalidate the proofs of an unchanged group.
+  const unchanged = (item: SelectionRoot) => !!item.projectionRevision &&
+    groups.get(item.groupKey)?.projectionRevision === item.projectionRevision && valid(item)
+  return { groups, readRemaining, verifySelection, unchanged }
 }

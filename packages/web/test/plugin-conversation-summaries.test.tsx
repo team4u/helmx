@@ -104,6 +104,25 @@ test('Web lineage and explicit plugin IDs share reads, reject stale absence and 
   })
 })
 
+test('a failed sparse snapshot check leaves subscribers one independent read without declaring deletion', async () => {
+  const store = makeTestStore()
+  const cache = store.requestActions.conversationSummaries
+  const watermark = { bootId: 'boot', seq: 7 }
+  store.observeConversationSnapshot({ ...watermark, conversationCoverage: 'sparse' }, [])
+  let checks = 0
+  await withFetchJson({ '/api/conversations': () => ++checks === 1
+    ? jsonOk({ error: { code: 'unavailable', message: 'Unavailable' } }, 503)
+    : jsonOk({ conversations: [makeConversation(8, { completionSeq: 1 })], watermark }) }, async ({ calls }) => {
+    const stop = cache.subscribeConversationSummaryState(8, () => {})
+    try {
+      await act(async () => cache.verifySnapshot([8, 9], new AbortController().signal, () => assert.fail('invalid cleanup')))
+      assert.deepEqual(calls.map(readIds), [[8, 9], [8]])
+      assert.equal(cache.getConversationSummaryState(8)?.summary?.completionSeq, 1)
+      assert.equal(cache.getConversationSummaryState(9), undefined)
+    } finally { stop() }
+  })
+})
+
 test('SSE updates and deletions supersede members of a pending batch while other IDs resolve', async () => {
   const store = makeTestStore()
   store.updateLive(live => ({ ...live, seq: 0 }))

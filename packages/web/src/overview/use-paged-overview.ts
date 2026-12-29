@@ -15,7 +15,7 @@ import {
 } from './overview-model.js'
 import { useConversationQuery, type ConversationQuery } from '../lib/store/use-conversation-query.js'
 import { latestSummary } from '../lib/store/conversation-query.js'
-import { conversationSelection } from '../lib/store/conversation-selection.js'
+import { useConversationSelection } from '../lib/store/conversation-selection.js'
 import { overviewWindow, overviewCardHeight, type OverviewPosition } from './overview-window.js'
 
 export interface OverviewGridSlot extends OverviewPosition {
@@ -112,8 +112,7 @@ export function usePagedOverview({ filters, enabled, scope, directories, day, co
   // SSE invalidates the catalog. The query alone establishes group membership and order.
   const invalidation = useMemo(() => ({}), [conversations, profiles, plugins, directories, badgeValues, background, trackingDocs, pendingAsks, sseConnected])
   const { result, pages, hotRows, refresh, ...paging } = useConversationQuery(query, { day, invalidation, collapsed, window: overviewWindow })
-  const selection = useMemo(() => conversationSelection(store!, query, result, pages), [store, query, result, pages])
-  const selectionVersion = useMemo(() => ({}), [query, day, result?.rowsRevision, result?.bootId])
+  const selection = useConversationSelection(store!, query, day, result, pages)
   // Options are scoped to the directory, independent of search, bucket and the other filters.
   const [lastOptions, setLastOptions] = useState<{ scope?: string; locale: string; options: typeof EMPTY_OPTIONS }>()
   if (result?.options && result.options !== lastOptions?.options) setLastOptions({ scope, locale, options: result.options })
@@ -192,6 +191,6 @@ export function usePagedOverview({ filters, enabled, scope, directories, day, co
   return {
     ...paging, sections, cards, options, counts: result?.counts ?? EMPTY_COUNTS, ready: result !== undefined,
     coverage: result?.coverage,
-    selection: { ...selection, version: selectionVersion, sections, collapsed, refresh, settling: paging.initialLoading },
+    selection: { ...selection, sections, collapsed, refresh, settling: paging.initialLoading },
   }
 }
