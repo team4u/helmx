@@ -106,7 +106,7 @@ describe('subagent / SubagentWorkflow background 缺省（权威 ownership 判�
     await sharedEnv.kernel.conversations.waitForIdle(cid).catch(() => {})
   })
 
-  it('人类交互会话显式 background:false：同步直调 spawnAgent 携带业务结果，不创建 WorkflowRun', async () => {
+  it('人类交互会话显式 background:false 同步返回结果，记录执行且不追加后台报告', async () => {
     const cid = (await sharedEnv.kernel.conversations.createConversation({ title: 'bg2' })).id
     sharedEnv.faux.setResponses([fauxToolMsg('subagent', { prompt: '同步任务', background: false }), fauxAssistantMessage('同步子代理回答'), fauxAssistantMessage('主回合完成')])
     await sharedEnv.kernel.conversations.submitInput(cid, '派一个同步子代理')
@@ -114,7 +114,10 @@ describe('subagent / SubagentWorkflow background 缺省（权威 ownership 判�
 
     const text = toolResultText(await sharedEnv.kernel.conversations.getConversationDetail(cid, { limit: 50 }), 'subagent')
     assert.ok(text.includes('同步子代理回答') && !text.includes('"background":true'))
-    assert.equal((await runsOf(sharedEnv.kernel, cid)).length, 0)
+    const runs = await runsOf(sharedEnv.kernel, cid)
+    assert.equal(runs.length, 1)
+    assert.equal(runs[0]!.status, 'completed')
+    assert.ok(text.includes(runs[0]!.id))
     assert.equal((await backgroundReports(sharedEnv.kernel, cid)).length, 0)
     assert.ok(sharedEnv.kernel.conversations.listConversations().some((c) => c.parentConversationId === cid))
   })
@@ -123,7 +126,7 @@ describe('subagent / SubagentWorkflow background 缺省（权威 ownership 判�
     {
       tool: 'subagent', title: 'bg3', syncArgs: { prompt: '自动化同步任务' }, bgArgs: { prompt: '被拒的后台任务', background: true },
       syncResps: [fauxAssistantMessage('自动化子代理回答'), fauxAssistantMessage('自动化回合完成')],
-      expectSync: ['自动化子代理回答'], expectedRuns: 0, expectChildCount: 1, errCode: 'subagent_failed',
+      expectSync: ['自动化子代理回答'], expectedRuns: 1, expectChildCount: 1, errCode: 'subagent_failed',
     },
     {
       tool: 'SubagentWorkflow', title: 'wfbg2', syncArgs: { script: FAST_SCRIPT }, bgArgs: { script: FAST_SCRIPT, background: true },

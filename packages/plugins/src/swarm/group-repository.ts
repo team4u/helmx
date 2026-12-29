@@ -119,7 +119,7 @@ export function createGroupRepository(
       }
       const saved = await runLocked(id, async () => {
         const binding = resolveWorkBinding(ctx, coordinatorId, input.workId, input.inputIds)
-        return save({ ...record, ...workIdentity(binding) })
+        return save({ ...record, ...(input.source && { source: input.source }), ...workIdentity(binding) })
       }, 1024 + 2 * (record.title.length + (record.objective?.length ?? 0)))
       onCreated(saved)
       return saved

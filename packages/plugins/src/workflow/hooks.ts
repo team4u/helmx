@@ -16,7 +16,6 @@ import {
   parseWorkflowSpawnMeta,
   type ConversationDepthCapability,
   type ConversationDepthFact,
-  type ConversationSpawnGuardCapability,
 } from '../contracts.js'
 import {
   asDeletedConversationId,
@@ -56,6 +55,7 @@ export interface ManagedSubagentRegistry {
     },
   ): void
   assertCanSpawn(conversationId: number): void
+  assertReattach(conversationId: number, parentId: number, runId?: string): void
   pruneConversation(conversationId: number): void
 }
 
@@ -108,7 +108,6 @@ export function createManagedSubagentRegistry(deps: {
   depthDoc: PluginSessionDocHandle<ManagedSubagentEntry | null>
   configuredMaxSubagentDepth: () => number
   externalDepthSources?: () => ReadonlyArray<ProvidedCapability<ConversationDepthCapability>>
-  externalSpawnGuards?: () => ReadonlyArray<ProvidedCapability<ConversationSpawnGuardCapability>>
 }): ManagedSubagentRegistry {
   const { depthDoc } = deps
   const entries = new Map<number, ManagedSubagentEntry>()
@@ -160,7 +159,7 @@ export function createManagedSubagentRegistry(deps: {
       const next: ManagedSubagentEntry = compactObj({
         ...(existing ?? {}),
         agentType: meta.agentType ?? existing?.agentType,
-        runId: meta.runId ?? existing?.runId,
+        runId: meta.runId,
         depth: existing?.depth ?? meta.depth,
         parentConversationId: existing?.parentConversationId ?? meta.parentConversationId,
         maxSubagentDepth: meta.ceilingExplicit ? meta.maxSubagentDepth : (existing?.maxSubagentDepth ?? meta.maxSubagentDepth),
@@ -173,10 +172,15 @@ export function createManagedSubagentRegistry(deps: {
       flushDepth(conversationId, '登记')
     },
     assertCanSpawn(conversationId) {
-      for (const provider of deps.externalSpawnGuards?.() ?? []) provider.impl?.assertCanSpawn?.(conversationId)
       const facts = depthFactsOf(conversationId)
       if (facts.managed && facts.depth + 1 > facts.maxSubagentDepth) {
         throw depthExceededError(facts.depth, facts.maxSubagentDepth, conversationId)
+      }
+    },
+    assertReattach(conversationId, parentId, runId) {
+      const entry = entries.get(conversationId)
+      if (entry && (entry.runId !== runId || entry.parentConversationId !== parentId)) {
+        throw new HelmxError('ownership_conflict', '子会话已由其他运行接管，拒绝恢复旧执行', 409, { conversationId, runId })
       }
     },
     pruneConversation(conversationId) {
@@ -214,6 +218,7 @@ export function registerWorkflowHooks(
   ctx.hook.onAgentSpawn(
     async (request, next) => {
       const spawnMeta = parseWorkflowSpawnMeta(request.meta)
+      if (request.reattach?.conversationId) registry.assertReattach(request.reattach.conversationId, request.parentConversationId, spawnMeta.runId)
       const parentFacts = registry.depthFactsOf(request.parentConversationId)
       const childDepth = parentFacts.depth + 1
       if (parentFacts.managed && childDepth > parentFacts.maxSubagentDepth) {

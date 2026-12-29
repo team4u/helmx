@@ -19,7 +19,7 @@ import {
 import { WorkflowLaunchError, type WorkflowAutomation } from '../../workflow-automation.js'
 import { automationSourceHash, automationTarget, bindingPassesPayload, prepareAutomationBinding } from '../automation.js'
 import type { RunRuntimeCaps, WorkflowMeta } from '../dsl/types.js'
-import { WORKFLOW_NOTIFY_SCHEMA, workIdentity, type WorkBinding, type WorkBindingCapability } from '../../contracts.js'
+import { WORKFLOW_NOTIFY_SCHEMA, continuedSource, sameInput, type ExecutionSource, workIdentity, type WorkBinding, type WorkBindingCapability } from '../../contracts.js'
 import type {
   SavedWorkflowDetail,
   SavedWorkflowSummary,
@@ -49,6 +49,7 @@ import {
   WORKFLOW_TIMELINE_CAP,
 } from '../dsl/index.js'
 import { RunProgress } from '../dsl/progress.js'
+import { canonicalJsonStringify } from '../dsl/boundary.js'
 import { encodeBoundedJson, MAX_WORKER_MESSAGE_BYTES, WorkflowBudgetError } from '../budgets.js'
 import { WORKFLOW_PLUGIN_ID } from '../reference-model.js'
 import type { WorkflowLaunchConfirmation } from '../references.js'
@@ -694,6 +695,7 @@ export interface WorkflowServiceOptions extends Partial<RunRuntimeCaps> {
   autoRecoverOnRestart?: boolean | (() => boolean)
   deferReconcile?: boolean
   resolveWork?: WorkBindingCapability['resolve']
+  assertIndependentBrief?(id: number, source: ExecutionSource, prompt: string): void
   confirmLaunch?: (launch: WorkflowLaunchConfirmation) => Promise<unknown>
   onTakeoverUpdated?: (priorSummary: WorkflowRunSummary) => void
   onActivityChanged?: (id: number) => void
@@ -708,6 +710,7 @@ function validatePositiveCap(name: string, value: number): number {
 }
 
 interface WorkflowLaunchContext {
+  source?: ExecutionSource
   callerConversationId?: number
   parentToolCallId?: string
   notifyParentOnSettle?: boolean
@@ -728,7 +731,20 @@ const AUTOMATION_RUN_SCHEMA = s.object({
 })
 
 export class WorkflowService {
-  private readonly approvals = new Map<AbortController, { work: WorkBinding; done: Promise<void> }>()
+  private readonly approvals = new Map<AbortController, { work?: WorkBinding; done: Promise<void>; dispatchKey: string }>()
+
+  private checkDispatch(key: string): string {
+    for (const pending of this.approvals.values()) {
+      if (pending.dispatchKey === key) throw new HelmxError('duplicate_workflow_call', '相同工作流正在等待确认', 409)
+    }
+    for (const { header } of this.core.activeRuns()) {
+      if (header.kind === 'workflow' && header.dispatchKey === key) {
+        throw new HelmxError('duplicate_workflow_call', `相同工作流 ${header.id} 正在运行。并行副本请使用不同 label`, 409, { runId: header.id })
+      }
+    }
+    return key
+  }
+  private readonly assertIndependentBrief: WorkflowServiceOptions['assertIndependentBrief']
   private readonly confirmLaunch: WorkflowServiceOptions['confirmLaunch']
   private readonly presets: PresetStore
   private readonly core: RunCoordinatorCore
@@ -738,6 +754,7 @@ export class WorkflowService {
   private pendingAutomationLaunches = 0
 
   constructor(options: WorkflowServiceOptions) {
+    this.assertIndependentBrief = options.assertIndependentBrief
     this.confirmLaunch = options.confirmLaunch
     this.core = new RunCoordinatorCore(options)
     this.presets = new PresetStore({
@@ -973,6 +990,7 @@ export class WorkflowService {
 
   listActiveSubagentRuns(parentConversationId: number): Array<{
     runId: string
+    source?: ExecutionSource
     workId?: string
     revision?: number
     parentToolCallId?: string
@@ -988,6 +1006,7 @@ export class WorkflowService {
       out.push(
         compactObj({
           runId: active.runId,
+          source: active.header.source,
           ...workIdentity(active.header),
           parentToolCallId: active.header.parentToolCallId,
           spec: active.detail.subagentSpec,
@@ -1039,12 +1058,12 @@ export class WorkflowService {
     return this.core.repo.fullSummaryOf(this.core.repo.getHeader(runId))
   }
 
-  findRunByParentToolCall(conversationId: number, parentToolCallId: string): RunHeader | undefined {
+  findRunByParentToolCall(conversationId: number, parentToolCallId: string, source?: ExecutionSource): RunHeader | undefined {
     if (parentToolCallId === '') return undefined
     for (const active of this.core.activeRuns()) {
-      if (active.conversationId === conversationId && active.header.parentToolCallId === parentToolCallId) return this.core.headerWithProgress(active)
+      if (active.conversationId === conversationId && active.header.parentToolCallId === parentToolCallId && sameInput(active.header.source, source)) return this.core.headerWithProgress(active)
     }
-    return this.core.repo.findByParentToolCall(conversationId, parentToolCallId)
+    return this.core.repo.findByParentToolCall(conversationId, parentToolCallId, source)
   }
 
   loadRunHeaderAndDetail(runId: string): { header: RunHeader; detail: RunDetail } {
@@ -1075,7 +1094,7 @@ export class WorkflowService {
     const matches = (item: { workId?: string; revision?: number }) => item.workId === workId && item.revision === revision
     const pending: Promise<void>[] = []
     for (const [controller, { work, done }] of this.approvals) {
-      if (!matches(work)) continue
+      if (!work || !matches(work)) continue
       controller.abort()
       pending.push(done)
     }
@@ -1230,6 +1249,7 @@ export class WorkflowService {
         throw new HelmxError('validation_error', '单子代理 resumeFromRunId 不允许指定 nodeId/cwd/profileId/notify', 400)
       }
       return this.subagentDriver.resumeSubagentByRunId(origin.header, origin.detail, {
+        source: context?.source,
         work: this.resolveWork(origin.header.conversationId, request.workId, origin.header, context?.inputIds),
         parentToolCallId, explicitLabel, notifyParentOnSettle: context?.notifyParentOnSettle, hasSources: origin.hasSources,
       })
@@ -1342,6 +1362,11 @@ export class WorkflowService {
       throw new HelmxError('validation_error', '引用的工作流须绑定会话以确认运行参数和执行环境', 400)
     }
     const approvalRequired = referenced && parent !== undefined && parentEnvironment !== undefined && launchedName !== undefined
+    // Compare resolved launches across saved, inline and preset entry points. Never serialize arguments in the header.
+    const executionSource = continuedSource(context?.source, prior)
+    const dispatchKey = () => this.checkDispatch(automationSourceHash(canonicalJsonStringify([
+      conversationId, executionSource, script, args, explicitLabel, prior?.id,
+    ])))
     if (approvalRequired) {
       if (this.confirmLaunch === undefined) {
         throw new HelmxError('workflow_approval_unavailable', '工作流运行确认不可用', 500)
@@ -1354,10 +1379,8 @@ export class WorkflowService {
       }
       const controller = new AbortController()
       const done = deferredTask()
-      if (work) {
-        this.core.assertWorkCurrent(parent.id, work, context?.inputIds)
-        this.approvals.set(controller, { work, done: done.promise })
-      }
+      if (work) this.core.assertWorkCurrent(parent.id, work, context?.inputIds)
+      this.approvals.set(controller, { work, done: done.promise, dispatchKey: dispatchKey() })
       const signal = context?.signal ? AbortSignal.any([controller.signal, context.signal]) : controller.signal
       try {
         args = await this.confirmLaunch({
@@ -1405,6 +1428,7 @@ export class WorkflowService {
     const header: DslWorkflowRunHeader = compactObj({
       id: runId,
       kind: 'workflow' as const,
+      source: executionSource,
       ...workIdentity(work),
       runtime: meta?.runtime,
       name: this.core.redact(explicitLabel ?? resolvedPreset?.name ?? rerunHeader?.name ?? meta?.name ?? replayHeader?.name ?? skillDisplayName ?? (scriptBase || runId)),
@@ -1430,6 +1454,7 @@ export class WorkflowService {
         ? requestedNotify ?? automation?.notify ?? inheritedNotify ?? 'always'
         : undefined,
       automationSourceHash: automation === undefined ? undefined : automationSourceHash(script),
+      dispatchKey: conversationId !== undefined && !automation ? dispatchKey() : undefined,
       skillSource,
       replayedFrom: replayHeader?.id,
     })
@@ -1462,6 +1487,7 @@ export class WorkflowService {
     this.core.assertNotClosed()
     await this.init()
     if (options?.work) this.core.assertWorkCurrent(request.parentConversationId, options.work, options.inputIds)
+    if (options?.source && !request.resume && !options.label) this.assertIndependentBrief?.(request.parentConversationId, options.source, request.prompt)
     return this.subagentDriver.launchBackgroundAgent(request, options)
   }
 }

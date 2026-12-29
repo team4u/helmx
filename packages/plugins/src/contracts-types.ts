@@ -146,8 +146,17 @@ export interface WorkflowRunsSignalDocState {
   updatedAt: number
 }
 
+/** Host-observed initiating message, latest consumed input and immediate execution parent. */
+export interface ExecutionSource {
+  conversationId: number
+  requestId: string
+  inputId: string
+  upstreamExecutionId?: string
+}
+
 /** builtin:workflow 的 run/runs/inspect 动作与会话投影使用的运行摘要。 */
 export interface WorkflowRunSummary {
+  source?: ExecutionSource
   workId?: string
   revision?: number
   id: string
@@ -268,6 +277,7 @@ export interface WorkflowPresetView extends WorkflowPreset {
 }
 
 export interface ConversationExecution {
+  source?: ExecutionSource
   workId?: string
   revision?: number
   childConversationIds?: number[]

@@ -3487,6 +3487,16 @@
       ]
     },
     {
+      "qualifiedId": "builtin:worktree:cleanup_held_worktree",
+      "visibility": "internal",
+      "inputFields": [
+        "allowUnverifiedUsage",
+        "force",
+        "holdId",
+        "worktreeId"
+      ]
+    },
+    {
       "qualifiedId": "builtin:worktree:cleanup_worktree",
       "visibility": "public",
       "inputFields": [

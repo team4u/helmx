@@ -145,10 +145,11 @@ process.kill(process.pid, 'SIGKILL')`, /^RUN=[^\s]+\r?$/m, { HELMX_DATA_DIR: dat
 
       const parentConv = await r1.kernel.conversations.createConversation({ title: `t3-${mode}` })
       r1.kernel.ownership.markOwnership(parentConv.id, 'helmx')
-      await r1.kernel.conversations.submitInput(parentConv.id, `请执行 ${mode}`, { origin: 'agent' })
+      await r1.kernel.conversations.submitInput(parentConv.id, `请执行 ${mode}`, { origin: 'agent', requestId: `sync-${mode}` })
       await enteredChildHold.promise
       const runsBefore = await listRuns(r1.kernel)
-      assert.equal(runsBefore.length, mode === 'subagent' ? 0 : 1)
+      assert.equal(runsBefore.length, 1)
+      assert.deepEqual(runsBefore[0]!.source, { conversationId: parentConv.id, requestId: `sync-${mode}`, inputId: `sync-${mode}` })
       const originalRunId = runsBefore[0]?.id
       const convCountBefore = r1.kernel.conversations.listConversations().length
       await r1.close()
@@ -160,11 +161,10 @@ process.kill(process.pid, 'SIGKILL')`, /^RUN=[^\s]+\r?$/m, { HELMX_DATA_DIR: dat
       assert.equal(r2.kernel.conversations.getConversation(parentConv.id).status, 'done')
 
       const runsAfter = await listRuns(r2.kernel)
-      assert.equal(runsAfter.length, mode === 'subagent' ? 0 : 1)
-      if (mode === 'SubagentWorkflow') {
-        assert.equal(runsAfter[0]!.id, originalRunId)
-        assert.equal(runsAfter[0]!.status, 'completed')
-      }
+      assert.equal(runsAfter.length, 1)
+      assert.equal(runsAfter[0]!.id, originalRunId)
+      assert.deepEqual(runsAfter[0]!.source, runsBefore[0]!.source)
+      assert.equal(runsAfter[0]!.status, 'completed')
       assert.equal(r2.kernel.conversations.listConversations().length, convCountBefore)
       assert.equal(await r2.kernel.conversations.getLastAssistantText(parentConv.id), `PARENT_FINAL_${mode}`)
     }))

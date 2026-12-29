@@ -1,14 +1,14 @@
 import { errorMessageOf, HelmxError, s, type HelmxPluginContext, type ProvidedCapability } from '@helmx/protocol'
 import type { WorkLedger } from './work-ledger.js'
 import {
-  CONVERSATION_ACTIVITY_CAPABILITY_ID, SWARM_PLUGIN_ID, WORKFLOW_PLUGIN_ID,
+  CONVERSATION_ACTIVITY_CAPABILITY_ID, EXECUTION_SOURCE_SCHEMA, SWARM_PLUGIN_ID, WORKFLOW_PLUGIN_ID,
   type ConversationActivityCapability, type ConversationExecution,
 } from '../contracts.js'
 import { cid } from './contracts.js'
 
 export const executionSchema = s.object({
   kind: s.enum(['workflow', 'subagent', 'swarm']), id: s.string(), title: s.string(), status: s.enum(['running', 'idle']),
-  workId: s.optional(s.string()), revision: s.optional(cid), childConversationIds: s.optional(s.array(cid)), target: s.optional(s.string()),
+  source: s.optional(EXECUTION_SOURCE_SCHEMA), workId: s.optional(s.string()), revision: s.optional(cid), childConversationIds: s.optional(s.array(cid)), target: s.optional(s.string()),
 })
 
 /** A provider is sampled once for the requested conversations. An open board can be idle. */

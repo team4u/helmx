@@ -211,6 +211,8 @@ describe('workflow 插件 steer 动作（端到端）', () => {
   async function setup(t: TestContext, spawnBg = true) {
     const backend = new SteerFakeBackend()
     const host = await workflowPluginFixture(t, 'wf-steer-e2e-', backend).open()
+    const spawn = backend.spawnAgent.bind(backend)
+    backend.spawnAgent = request => host.runHookAround('agent_spawn', request, spawn)
     let runId = ''
     if (spawnBg) {
       const res = (await host.executeTool('subagent', { prompt: '后台慢任务', background: true }, { conversationId: 1, callId: 'call-1' })) as { structuredOutput?: { runId?: string } }

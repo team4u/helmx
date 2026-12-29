@@ -35,6 +35,7 @@ import {
 import { WORKFLOW_PLUGIN_ID } from './workflow/reference-model.js'
 import type {
   ConversationExecution,
+  ExecutionSource,
   GitDiffCommitEntry,
   GitDiffFileEntry,
   GitDiffSummary,
@@ -220,7 +221,7 @@ export interface ConversationDepthCapability {
 }
 
 /**
- * 跨插件会话派工前置守卫契约（由 builtin:swarm 等管理会话独占编排模式的插件提供，builtin:workflow 统一消费）：
+ * 跨插件派工前置守卫，分别核实发起会话和目标会话的派生权限。
  * 在 `subagent` / `SubagentWorkflow` / `builtin:workflow.run` / `resume_failed` 入口同步校验，
  * 不允许继续派工时直接抛错拒绝（避免产生孤儿 Run 或绕过 `onAgentSpawn`）。
  */
@@ -228,6 +229,13 @@ export const CONVERSATION_SPAWN_GUARD_CAPABILITY_ID = 'helmx.conversation-spawn-
 
 export interface ConversationSpawnGuardCapability {
   assertCanSpawn(conversationId: number): void
+}
+
+export function assertCanDispatch(ctx: Pick<HelmxPluginContext, 'consume'>, sourceId: number, actor = sourceId) {
+  for (const guard of ctx.consume<ConversationSpawnGuardCapability>(CONVERSATION_SPAWN_GUARD_CAPABILITY_ID)) {
+    if (actor !== sourceId) guard.impl.assertCanSpawn(actor)
+    guard.impl.assertCanSpawn(sourceId)
+  }
 }
 
 /** 内置编排插件 ID、托管技能 ID 与公共运行态文档名。 */
@@ -509,7 +517,7 @@ export interface AcquireWorktreeResult {
  * 派工工具能力契约 ID。契约 ID 与契约类型 `DispatchToolsCapability` 均由 `@helmx/protocol`
  * 权威定义并在此统一转出口，供协作/编排内置插件共享，避免散落硬编码字符串：
  * - builtin:workflow 叶子会话剥离：达到深度上限的受管子代理禁止一切派工工具（含提供方自家）；
- * - builtin:swarm 单轨守卫：主控 / 分叉 Worker 剥离外部派工工具；
+ * - builtin:swarm 分叉 Worker 剥离外部派工工具；
  * - builtin:mentions 以存活派工工具解锁 `<available_profiles>`。
  */
 export { DISPATCH_TOOLS_CAPABILITY_ID }
@@ -533,9 +541,9 @@ export const COLLABORATION_TOOL_CAPABILITY_IDS = [
 
 /**
  * 汇总协作工具能力清单的统一入口：合并 `capabilityIds` 下全部活跃提供方的非空工具名（去重，保持提供方声明顺序）。
- * - `excludePluginId`：单轨守卫"保留自家轨道工具"（如 Swarm 主控保留 swarm_* 面板工具）；
+ * - `excludePluginId` 可为分叉成员保留所属编组工具；
  * - 形状不合规的条目显式跳过：能力注册表只校验 ID 与非空 impl，不校验业务形状。
- * builtin:workflow 叶子剥离与 builtin:swarm 单轨守卫均经此汇总；
+ * builtin:workflow 叶子与 builtin:swarm 分叉成员均经此汇总；
  * builtin:mentions 按宿主插件摘要二次过滤活跃状态，直接消费同一 ID 常量。
  */
 /** 能力契约：终端工作区坐标解析（供 builtin:changes 等插件仅凭已注册 terminalId 安全获取只读 (nodeId, cwd)，严禁接受任意客户端路径）。 */
@@ -651,6 +659,45 @@ export function workReportOptions(
   }
 }
 
+export const EXECUTION_SOURCE_SCHEMA = s.object({
+  conversationId: s.integer({ minimum: 1 }), requestId: s.string({ minLength: 1 }), inputId: s.string({ minLength: 1 }),
+  upstreamExecutionId: s.optional(s.string({ minLength: 1 })),
+})
+
+/** No inference from the target's current conversation, prompt or last stored message. */
+export function turnSource(ctx: Pick<HelmxPluginContext, 'consume'>, context: { conversationId?: number; turnInputs?: readonly { id: string }[] }): ExecutionSource | undefined {
+  const { conversationId, turnInputs } = context
+  if (!conversationId || !turnInputs?.length) return
+  const parents = ctx.consume<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID)
+    .map(({ impl }) => impl.parentExecutionId?.(conversationId)).filter(id => id !== undefined)
+  if (parents.length > 1) throw new HelmxError('ownership_conflict', '无法确定唯一上游执行', 409)
+  return { conversationId, requestId: turnInputs[0]!.id, inputId: turnInputs.at(-1)!.id, ...(parents.length && { upstreamExecutionId: parents[0] }) }
+}
+
+export function continuedSource(source: ExecutionSource | undefined, prior?: { id: string; source?: ExecutionSource }): ExecutionSource | undefined {
+  if (!prior || !source) return source
+  const requestId = prior.source?.conversationId === source.conversationId ? prior.source.requestId : source.requestId
+  return { ...source, requestId, upstreamExecutionId: prior.id }
+}
+
+export function sameInput(a?: ExecutionSource, b?: ExecutionSource) {
+  return a?.conversationId === b?.conversationId && a?.inputId === b?.inputId
+}
+
+export function sameSource(a?: ExecutionSource, b?: ExecutionSource) {
+  return sameInput(a, b) && a?.requestId === b?.requestId && a?.upstreamExecutionId === b?.upstreamExecutionId
+}
+
+export function assertIndependentBrief(ctx: HelmxPluginContext, conversationId: number, source: ExecutionSource | undefined, prompt: string) {
+  if (!source) return
+  const brief = ctx.host.redact(prompt.trim())
+  for (const { pluginId, impl } of ctx.consume<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID)) {
+    if (pluginId !== ctx.pluginId && impl.hasBrief?.(conversationId, source, brief)) {
+      throw new HelmxError('duplicate_assignment', `本次请求已有相同派工在 ${pluginId} 执行`, 409)
+    }
+  }
+}
+
 export function turnInputIds(context: { conversationId?: number; turnInputs?: readonly { id: string }[] }) {
   return context.turnInputs?.map(input => input.id)
 }
@@ -682,6 +729,8 @@ export interface ConversationActivityCapability {
   readonly activityDocs: readonly string[]
   active(conversationIds: ReadonlySet<number>): Array<{ conversationId: number; execution: ConversationExecution }>
   abortWork?(workId: string, revision: number): Promise<void>
+  parentExecutionId?(conversationId: number): string | undefined
+  hasBrief?(conversationId: number, source: ExecutionSource, brief: string): boolean
   /** Includes settled records. When supplied, conversationId must be the direct parent or a recorded child. */
   ownsRun?(workId: string, revision: number, runId: string, conversationId?: number): boolean
 }

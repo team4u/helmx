@@ -254,7 +254,7 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
       await ports.ctx.host.deliverAgentReport(group.coordinatorConversationId, envelope, {
         whenBusy: 'followUp', requestId, ...route,
         meta: {
-          ...workIdentity(group), renderer: BOARD_REPORT_RENDERER, ...receipt,
+          ...(group.source && { source: group.source }), ...workIdentity(group), renderer: BOARD_REPORT_RENDERER, ...receipt,
           ...(activeWorkingMembers.length > 0 && { activeWorkingMembers }),
           ...(isIdleCatchup && { idleCatchup: true }),
         },

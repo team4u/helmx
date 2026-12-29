@@ -137,6 +137,9 @@ export async function continueWithWorktree(
     if (fresh.status === 'removed') {
       throw new HelmxError('worktree_missing', `${subjectLabel}绑定的隔离 worktree '${fresh.path}' 已被清理（branch: ${fresh.branch}）`, 409)
     }
+    if (fresh.hold || fresh.parentConversationId !== request.parentConversationId) {
+      throw new HelmxError('worktree_in_use', '工作树由其他执行持有，禁止作为子代理续接', 409, { worktreeId: fresh.id })
+    }
     if (target.kind === 'conversation' && (ctx.deps.host.getConversation(target.childId).nodeId ?? 'local') !== fresh.nodeId) {
       throw new HelmxError('resume_cwd_conflict', '隔离子会话必须在原节点和工作树上续接，不能切换节点', 409, { conversationId: target.childId, nodeId: fresh.nodeId })
     }

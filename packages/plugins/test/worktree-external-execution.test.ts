@@ -203,6 +203,12 @@ describe('WorktreeIsolation：外部运行时 executionId 绑定、续接、租�
       assert.equal(rawRecords(kvStore).find((r) => r.id === acqHold.worktreeId)!.conversationId, undefined)
       await assertHelmxReject(() => host.invokeAction('builtin:worktree', 'cleanup_worktree', { worktreeId: acqExec.worktreeId, force: true }), 'worktree_in_use')
 
+      for (const [action, extra] of [['cleanup_worktree', {}], ['cleanup_held_worktree', { holdId: 'g:w1' }]] as const) {
+        await assertHelmxReject(() => host.invokeAction('builtin:worktree', action,
+          { worktreeId: acqHold.worktreeId, force: true, ...extra }, {}, caller), 'worktree_in_use')
+        assert.ok(existsSync(acqHold.path))
+      }
+
       // A previous binding must not advertise an isolated checkout after leaving it.
       const byLoc = await cap.buildContext({ conversation: makeConversationSummary({ id: 77, cwd: acqHold.path, nodeId: acqHold.nodeId }), nodeId: acqHold.nodeId, cwd: acqHold.path, isTopLevel: false, readOnly: false, mcp })
       assert.ok(byLoc.length === 1 && byLoc[0]!.id === 'worktree.context' && byLoc[0]!.scope === 'session_open' && byLoc[0]!.priority === 60 && byLoc[0]!.text.includes(acqHold.worktreeId) && byLoc[0]!.text.includes(acqHold.branch))

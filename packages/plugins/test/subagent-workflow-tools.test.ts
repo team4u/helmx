@@ -355,7 +355,7 @@ describe('subagent / SubagentWorkflow presentationMeta 轻量投影、tier 纠�
     validateOrThrow(wfTool.presentationMetaSchema, bg.presentationMeta, 'workflow.bg.presentationMeta')
     assertBackgroundNotice(bg)
 
-    const replayRun = { ...hugeRun, id: 'wf_done_1', status: 'completed' as const }
+    const replayRun = { ...hugeRun, kind: 'workflow' as const, id: 'wf_done_1', status: 'completed' as const }
     const replay = (await captureTools({ workflows: { findRunByParentToolCall: (_c: number, id: string) => (id === 'call_wf_replay' ? replayRun : undefined), getRun: () => replayRun } }).get('SubagentWorkflow')!.execute({ script: 'return 1', background: true }, { conversationId: 1, callId: 'call_wf_replay' })) as PresentedResult
     assertCompletedNotice(replay)
 
@@ -385,26 +385,10 @@ describe('subagent / SubagentWorkflow presentationMeta 轻量投影、tier 纠�
   it('派工指引静态契约与真实请求投影（人类 vs 自动化会话、swarm 与 workflow 同门槛）', async (t) => {
     const tools = captureTools()
     const subG = tools.get('subagent')!.promptGuidelines ?? [], wfG = tools.get('SubagentWorkflow')!.promptGuidelines ?? []
-    const jSub = subG.join(' | '), jWf = wfG.join(' | ')
-    assert.ok(subG.some((g) => g.startsWith('Work directly in the current turn') && g.includes('do not delegate just because a task is large, multi-step, or splittable')))
-    assert.ok(jSub.includes('user explicitly asks for delegation or multi-agent collaboration') && jSub.includes('isolated worktree or branch') && jSub.includes('workspace requirement, not a delegation reason') && !jSub.includes('must land in an isolated worktree or branch (pass isolation'))
-    assert.ok(jSub.includes('only in human conversations') && jSub.includes('ownedBy="human"') && jSub.includes('ownedBy="helmx"') && jSub.includes('run subagent calls synchronously'))
-    assert.ok(subG.some((g) => g.includes('one self-contained subtask') && g.includes('SubagentWorkflow') && g.includes('peer collaboration board')))
-    assert.ok(wfG.some((g) => g.startsWith('Reserve SubagentWorkflow') && g.includes('fixed sequence of steps alone is not a reason')) && wfG.some((g) => g.toLowerCase().includes('not for a single self-contained subtask')) && wfG.some((g) => g.startsWith('Work directly in the current turn')))
-    for (const [g, j] of [[subG, jSub], [wfG, jWf]] as const) {
-      assert.equal(j.includes('Never pass background: true') || j.includes('Omit by default'), false)
-      assert.ok(g.includes(BACKGROUND_DELEGATION_GUIDELINE))
-      assert.ok(j.includes('end your turn') && j.includes('wakes an idle conversation') && j.includes('Never keep a turn open by polling or blocking'))
-    }
-    for (const name of ['subagent', 'SubagentWorkflow']) {
-      const desc = tools.get(name)!.description
-      assert.ok(
-        desc.includes('started handle (not a completed result)') &&
-          desc.includes('automatic settlement delivery') &&
-          desc.includes('automated sessions run synchronously'),
-        `${name} 描述须说明用途及后台启动句柄与同步执行语义`,
-      )
-    }
+    assert.deepEqual(subG, wfG)
+    assert.ok(subG.includes(BACKGROUND_DELEGATION_GUIDELINE))
+    assert.match(tools.get('subagent')!.description, /one self-contained subtask/)
+    assert.match(tools.get('SubagentWorkflow')!.description, /fixed JS graph/)
 
     const { kernel, faux } = await openWorkflowRuntime({ t, prefix: 'helmx-dispatch-projection-', extraPlugins: [createWorktreePlugin(), createSwarmPlugin()], autoStart: true })
     const captures: Array<{ toolNames: string[]; sectionsById: Record<string, string> }> = []

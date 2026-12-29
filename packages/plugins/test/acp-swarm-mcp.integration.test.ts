@@ -10,6 +10,7 @@ import { test, type TestContext } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { startHub } from '@helmx/hub-http'
 import { HelmxError } from '@helmx/protocol'
+import type { WorkflowRunSummary } from '../src/contracts.js'
 import { assertRejectsCode, createTempDir, fauxToolMsg, initGitRepo, waitFor } from './helpers/plugin-test-env.js'
 import { openHelmxApp } from './helpers/hub-app-harness.js'
 import { FAKE_ACP_CLI_PATH, readAcpTrace as readStateEvents, saveFakeAcpAgent } from './helpers/acp-test-harness.js'
@@ -54,7 +55,7 @@ async function openRealHubStack(t: TestContext, prefix: string) {
 }
 
 test('Phase 1 E2E: real Hub probe/save + subagent(model: acp/...) + real worktree + warm resume + park + cold session/resume', async (t) => {
-  const { rootDir, kernel, faux, rootConvId, saveAgent } = await openRealHubStack(t, 'helmx-acp-p1-e2e-')
+  const { rootDir, kernel, faux, rootConvId, saveAgent, swarm } = await openRealHubStack(t, 'helmx-acp-p1-e2e-')
   const stateFile = join(rootDir, 'p1-state.json')
 
   const probed = (await kernel.plugins.invokeAction('builtin:acp', 'probe', {
@@ -72,7 +73,7 @@ test('Phase 1 E2E: real Hub probe/save + subagent(model: acp/...) + real worktre
       () => fauxAssistantMessage('Dispatched.'),
       (ctx) => { wakeups.push(lastRoleText(ctx, 'user')); return fauxAssistantMessage('Received.') },
     ])
-    await kernel.conversations.submitInput(rootConvId, userMsg)
+    await kernel.conversations.submitInput(rootConvId, userMsg, { requestId: `acp-${expectedCount}` })
     await waitFor(() => wakeups.length >= expectedCount, { timeoutMs: 20_000 })
     await kernel.conversations.waitForIdle(rootConvId)
   }
@@ -104,11 +105,22 @@ test('Phase 1 E2E: real Hub probe/save + subagent(model: acp/...) + real worktre
   await runSubagentRound('Follow up warm', { resume: childConvId, prompt: 'phase1-warm-resume-task' }, 2)
   assert.ok(wakeups[1]!.includes(`pid=${initPid}`) && wakeups[1]!.includes('phase1-warm-resume-task'))
 
+  // Starting a board between turns must preserve the independent ACP execution and checkout.
+  const { groupId } = await swarm('create_group', { title: 'Concurrent review' }) as { groupId: string }
+  const { workerConversationId } = await swarm('dispatch_worker', { groupId, name: 'review', wake: false, prompt: 'Review later' }) as { workerConversationId: number }
   // Park + cold resume via session/resume keeping worktree
   assert.deepEqual(await kernel.plugins.invokeAction('builtin:acp', 'park', { agentId: 'fake-p1' }), { parkedProcesses: 1, busySkipped: 0 })
   await runSubagentRound('Follow up cold', { resume: childConvId, model: 'acp/fake-p1/fake-model-2', effort: 'low', prompt: 'phase1-cold-resume-task' }, 3)
   assert.ok(wakeups[2]!.includes('phase1-cold-resume-task') && wakeups[2]!.includes('model=fake-model-2') && wakeups[2]!.includes('thinking=low') && !wakeups[2]!.includes(`pid=${initPid}`))
   assert.equal(readStateEvents(stateFile).find((e) => e['event'] === 'session/resume')?.['cwd'], worktreePath)
+  const { runs } = await kernel.plugins.invokeAction('builtin:workflow', 'runs', { conversationId: rootConvId }) as { runs: WorkflowRunSummary[] }
+  const [cold, warm, initial] = runs
+  assert.deepEqual(cold!.source, { conversationId: rootConvId, requestId: 'acp-1', inputId: 'acp-3', upstreamExecutionId: warm!.id })
+  assert.equal(warm!.source?.upstreamExecutionId, initial!.id)
+  await assertRejectsCode(() => kernel.plugins.invokeAction('builtin:workflow', 'switch_model', { runId: initial!.id, model: 'faux/faux-1' }), 'ownership_conflict')
+  assert.equal(kernel.conversations.getConversation(workerConversationId).completionSeq, 0)
+  await swarm('close_group', { groupId })
+  assert.ok(existsSync(worktreePath))
 })
 
 test('Phase 2 E2E: real Hub /api/mcp + hxr~ scoped token + Swarm external ACP member -> board_post -> coordinator wakeup + archive revocation', async (t) => {

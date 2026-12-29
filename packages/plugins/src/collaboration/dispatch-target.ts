@@ -4,8 +4,8 @@ import {
   type ConversationInit, type ConversationSummary, type ForkCwdResolverCapability, type HelmxAgentReportOptions, type HelmxPluginContext, type Profile,
 } from '@helmx/protocol'
 import {
-  CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, WORKTREE_ATTACHMENT_CAPABILITY_ID, WORKTREE_PLUGIN_ID,
-  type AcquireWorktreeResult, type ConversationSpawnGuardCapability, type WorktreeAttachmentCapability,
+  WORKTREE_ATTACHMENT_CAPABILITY_ID, WORKTREE_PLUGIN_ID,
+  type AcquireWorktreeResult, type WorktreeAttachmentCapability,
 } from '../contracts.js'
 import { assertProfileActive } from '../shared-helpers.js'
 import { conversationEnvironment, isAwaitingAnswer, matchesConversationEnvironment } from '../conversation-state.js'
@@ -138,13 +138,6 @@ export async function bindPeer(ctx: HelmxPluginContext, ledger: WorkLedger, task
   if (scopeProvider(ctx, destination.pluginId)?.impl !== provider || provider.resolve(peer.id)?.id !== destination.id) throw scopeChanged()
   delete task.creation.bindingPending
   await ledger.save(task)
-}
-
-export function assertCanDispatch(ctx: HelmxPluginContext, sourceId: number, actor = sourceId) {
-  for (const guard of ctx.consume<ConversationSpawnGuardCapability>(CONVERSATION_SPAWN_GUARD_CAPABILITY_ID)) {
-    if (actor !== sourceId) guard.impl.assertCanSpawn(actor)
-    guard.impl.assertCanSpawn(sourceId)
-  }
 }
 
 export function assertAvailable(target: ConversationSummary, rejectBusy: boolean) {

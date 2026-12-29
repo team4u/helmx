@@ -9,7 +9,7 @@ managedByPlugin: builtin:swarm
 ## 1. Activation
 
 - Start a `builtin:swarm` group only in a top-level human conversation. Use it when peers need to share findings, review each other's work over several rounds or adapt roles as the task evolves.
-- Handle small or sequential work directly. For a single independent task or a fixed pipeline, consider `subagent` or `SubagentWorkflow` respectively when available. Make that choice before opening a group. For workspace isolation alone, use this conversation's managed worktree.
+- Handle small or sequential work directly. For a single independent task or a fixed pipeline, consider `subagent` or `SubagentWorkflow` respectively when available. For workspace isolation alone, use this conversation's managed worktree.
 - `/skill:swarm <task>` or `/skill:swarm` activates or reuses the group and unlocks its tools in the same turn. For natural-language requests, call `swarm_create_group` first if no group is active. Set `objective` to share goals and constraints in wakeups and reports.
 - Use the available `swarm_*` tools in agent turns. To change the active group's title or objective as coordinator, use `run_action({ actionId: "builtin:swarm.update_group", input: { title: "API review", objective: "Verify client and server changes" } })`. Omit unchanged fields. To list groups across conversations, use `run_action({ actionId: "builtin:swarm.list_groups", input: { status: "active" } })`. External agents use the corresponding MCP tools when available. Reserve `helmx swarm update-group` and `helmx swarm list-groups` for terminals and scripts.
 
@@ -21,7 +21,7 @@ managedByPlugin: builtin:swarm
 
 ## 2. Coordinator responsibilities
 
-- Keep all delegation on the Swarm board until `swarm_close_group`. Recruit peers through `swarm_dispatch_worker`. The coordinator loses access to other dispatch tools and new external spawns fail with `409 swarm_coordinator_active`.
+- Recruit board peers through `swarm_dispatch_worker`. Independent requests may use subagents or workflows while the board is active. Avoid duplicate assignments and overlapping edits. Use board actions for existing members, including standby workers.
 - You may make small edits, resolve conflicts and run necessary integration checks yourself. Use your own managed worktree when isolation is needed. Agree on file ownership before editing and avoid concurrent edits to the same files as workers.
 - Prefer workers for time-consuming implementation, research, builds and tests so you can respond to users and unblock peers. For an independent review, give a `readonly` worker a self-contained brief without inherited history.
 

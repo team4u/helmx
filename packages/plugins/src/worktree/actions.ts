@@ -203,7 +203,7 @@ export function registerWorktreeActions(ctx: HelmxPluginContext, { isolation }: 
     async handler(input, context) {
       const hasExplicit = input.worktreeId !== undefined || input.path !== undefined || input.conversationId !== undefined
       const conversationId = input.conversationId ?? (hasExplicit ? undefined : context.conversationId)
-      return isolation.cleanup({ ...input, conversationId, ...(context.callerPluginId !== undefined ? { callerPluginId: context.callerPluginId } : {}) }, context.signal)
+      return isolation.cleanup({ ...input, conversationId }, context.signal)
     },
   })
 
@@ -284,6 +284,18 @@ export function registerWorktreeActions(ctx: HelmxPluginContext, { isolation }: 
         { ...input, hold: { pluginId: requireCallerPluginId(context, 'acquire_worktree'), holdId: input.hold.holdId, label: input.hold.label } },
         context.signal,
       ),
+  })
+
+  const cleanupHeld = s.extend(RELEASE_WORKTREE_HOLD_INPUT_SCHEMA, {
+    force: s.optional(s.boolean()), allowUnverifiedUsage: s.optional(s.boolean()),
+  })
+  ctx.action<Infer<typeof cleanupHeld>, CleanupResult>({
+    id: 'cleanup_held_worktree', visibility: 'internal',
+    description: 'Remove a managed checkout and branch under the calling plugin’s exact hold.',
+    inputSchema: cleanupHeld, outputSchema: CLEANUP_WORKTREE_OUTPUT_SCHEMA,
+    handler: ({ holdId, ...options }, context) => isolation.cleanup({
+      ...options, deleteBranch: true, expectedHold: { pluginId: requireCallerPluginId(context, 'cleanup_held_worktree'), holdId },
+    }, context.signal),
   })
 
   ctx.action<Infer<typeof RELEASE_WORKTREE_HOLD_INPUT_SCHEMA>, { released: boolean }>({

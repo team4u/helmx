@@ -1,6 +1,5 @@
-import { trackLatest } from '../task-lifetime.js'
 import { HelmxError, type ConversationSummary, type HelmxPluginContext } from '@helmx/protocol'
-import { workIdentity } from '../contracts.js'
+import { assertCanDispatch, type ExecutionSource, sameSource, workIdentity } from '../contracts.js'
 import {
   ARCHIVED_COORDINATOR_TAG, ARCHIVED_WORKER_TAG, COORDINATOR_TAG, WORKER_TAG,
   assertGroupId, groupClosedError, groupNotFoundError, isPosIntId, isStateSeqConflictError, isStatusActiveRun,
@@ -22,12 +21,14 @@ export type { DispatchWorkerResult, ListGroupSummary }
 export type SwarmDispatchGuard = ReturnType<typeof createSwarmDispatchGuard>
 
 export function createSwarmDispatchGuard() {
-  type Dispatch = { key?: string; promise: Promise<DispatchWorkerResult> }
+  type Dispatch = { key?: string; source?: ExecutionSource; brief?: string; promise: Promise<DispatchWorkerResult> }
   const closing = new Set<string>()
   const pending = new Map<string, Map<string, Dispatch>>()
   return {
     isDispatching: (id: string, name: string) => pending.get(id)?.has(name) === true,
     isClosing: (id: string) => closing.has(id),
+    hasBrief: (id: string, source: ExecutionSource, brief: string) =>
+      [...(pending.get(id)?.values() ?? [])].some(d => sameSource(source, d.source) && d.brief === brief),
     endClosing: (id: string) => closing.delete(id),
     async beginClosing(id: string) {
       closing.add(id)
@@ -36,7 +37,7 @@ export function createSwarmDispatchGuard() {
     },
     start(
       group: CollabGroupRecord, name: string, key: string | undefined,
-      getConfig: SwarmCoordinator['getConfig'], run: () => Promise<DispatchWorkerResult>,
+      getConfig: SwarmCoordinator['getConfig'], run: () => Promise<DispatchWorkerResult>, source?: ExecutionSource, brief?: string,
     ) {
       const running = pending.get(group.id) ?? new Map<string, Dispatch>()
       if (key) for (const entry of running.values()) if (entry.key === key) return entry.promise
@@ -47,13 +48,13 @@ export function createSwarmDispatchGuard() {
       if (group.members.filter((m) => m.lifecycle === 'active').length + running.size >= maxMembers) {
         throw swarmError(
           'swarm_group_member_limit',
-          `协作组 '${group.id}' 活跃成员数已达上限 ${maxMembers}；请先调用 swarm_archive_worker 归档已完成切片的空闲成员释放名额，或分批派工`,
+          `协作组 '${group.id}' 活跃成员数已达上限 ${maxMembers}；请先调用 builtin:swarm.archive_worker 归档已完成切片的空闲成员释放名额，或分批派工`,
           409, { groupId: group.id, maxWorkersPerGroup: maxMembers },
         )
       }
       const promise = Promise.resolve().then(run)
       pending.set(group.id, running)
-      running.set(name, { key, promise })
+      running.set(name, { key, promise, source, brief })
       const release = () => {
         running.delete(name)
         if (!running.size) pending.delete(group.id)
@@ -65,12 +66,8 @@ export function createSwarmDispatchGuard() {
 }
 
 export interface EnsureCoordinatorGroupInput {
-  conversationId: number; title: string; objective?: string; workId?: string; inputIds?: readonly string[]; reuseExisting?: boolean; createKey?: string
+  conversationId: number; title: string; objective?: string; source?: ExecutionSource; workId?: string; inputIds?: readonly string[]; reuseExisting?: boolean; createKey?: string
 }
-
-const inflightGroupCreations = new WeakMap<SwarmCoordinator, Map<number, Promise<GroupResult>>>()
-export const getInflightGroupCreation = (coordinator: SwarmCoordinator, conversationId: number): Promise<unknown> | undefined =>
-  inflightGroupCreations.get(coordinator)?.get(conversationId)
 
 export const buildWorkerCapacity = (
   members: readonly GroupMemberState[] | undefined,
@@ -187,7 +184,7 @@ export async function ensureCoordinatorGroup(
   const err = checkCoordinatorEligibility(conv, ctx.host.getConversationOwnership(targetId))
   if (err) throw new HelmxError(err.code, err.message, err.status, err.details)
 
-  const promise = enqueueDispatch(`coord:${targetId}`, async () => {
+  return enqueueDispatch(`coord:${targetId}`, async () => {
     const syncAndReturn = async (groupId: string) => {
       const latest = readConversationOrUndefined(targetId)
       if (latest && !latest.tags.includes(COORDINATOR_TAG)) await setConversationTags(ctx, latest, COORDINATOR_TAG, [ARCHIVED_COORDINATOR_TAG])
@@ -202,15 +199,12 @@ export async function ensureCoordinatorGroup(
       }
     }
     const created = await groups.createGroup({
-      coordinatorConversationId: targetId, title: input.title.trim().slice(0, 120), workId: input.workId, inputIds: input.inputIds,
+      coordinatorConversationId: targetId, source: input.source, title: input.title.trim().slice(0, 120), workId: input.workId, inputIds: input.inputIds,
       ...(input.objective !== undefined ? { objective: input.objective } : {}),
       ...(input.createKey !== undefined ? { createKey: input.createKey } : {}),
     })
     return syncAndReturn(created.id)
   })
-  let byConv = inflightGroupCreations.get(coordinator)
-  if (byConv === undefined) inflightGroupCreations.set(coordinator, (byConv = new Map()))
-  return trackLatest(byConv, targetId, promise)
 }
 
 interface GroupClosing {
@@ -375,7 +369,7 @@ export function createGroupHandlers(
   const { enqueueDispatch, groups, readConversationOrUndefined } = coordinator
 
   const createGroup = async (
-    input: CreateGroupInput, contextConvId: number | undefined, idempotencyKey?: string, callerPrincipal?: string, inputIds?: readonly string[],
+    input: CreateGroupInput, contextConvId: number | undefined, idempotencyKey?: string, callerPrincipal?: string, inputIds?: readonly string[], source?: ExecutionSource,
   ): Promise<GroupResult> => {
     if (callerPrincipal !== undefined && (contextConvId === undefined || (input.conversationId !== undefined && input.conversationId !== contextConvId))) {
       throw swarmError('conversation_scope_violation', `受限主体 '${callerPrincipal}' 只能在绑定会话创建协作组`, 403, { callerPrincipal })
@@ -383,8 +377,9 @@ export function createGroupHandlers(
     if (typeof input.title !== 'string' || !input.title.trim()) throw new HelmxError('validation_error', 'create_group 需要非空 title', 400, {})
     const targetConvId = input.conversationId ?? contextConvId
     if (!isPosIntId(targetConvId)) throw new HelmxError('validation_error', 'create_group 需要有效的目标主控会话 conversationId', 400, {})
+    assertCanDispatch(ctx, targetConvId, contextConvId)
     return ensureCoordinatorGroup(ctx, coordinator, {
-      conversationId: targetConvId, title: input.title, reuseExisting: false, workId: input.workId, inputIds: targetConvId === contextConvId ? inputIds : undefined,
+      conversationId: targetConvId, source, title: input.title, reuseExisting: false, workId: input.workId, inputIds: targetConvId === contextConvId ? inputIds : undefined,
       ...(input.objective !== undefined ? { objective: input.objective } : {}),
       ...(idempotencyKey ? { createKey: idempotencyKey } : {}),
     })
@@ -495,7 +490,7 @@ export function createGroupHandlers(
       if (input.coordinatorConversationId !== undefined && g.coordinatorConversationId !== input.coordinatorConversationId) continue
       const activeMembers = g.status === 'active' ? g.members.filter((m) => m.lifecycle === 'active') : []
       const summary: ListGroupSummary = {
-        ...workIdentity(g),
+        ...(g.source && { source: g.source }), ...workIdentity(g),
         groupId: g.id, title: g.title, ...(g.objective !== undefined ? { objective: g.objective } : {}),
         status: g.status, coordinatorConversationId: g.coordinatorConversationId, headSeq: g.headSeq,
         memberCount: g.members.length + (g.archivedMemberCount ?? 0), activeMemberCount: activeMembers.length,

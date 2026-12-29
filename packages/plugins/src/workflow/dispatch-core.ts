@@ -19,7 +19,7 @@ import {
   HARD_MAX_SUBAGENT_DEPTH,
   WORKFLOW_DATE_RULES_SCHEMA,
   WORK_ID_INPUT,
-  workIdentity,
+  continuedSource, sameSource, type ExecutionSource, workIdentity,
   withWorkflowSpawnMeta,
   type WorkflowRunSummary,
 } from '../contracts.js'
@@ -66,9 +66,9 @@ function subagentCallSignature(input: SubagentSignatureInput, redact: (text: str
 export class InflightSubagentRegistry {
   private readonly entries = new Map<string, { readonly callId?: string }>()
 
-  findConflict(key: string, callId: string | undefined): { callId?: string } | undefined {
+  findConflict(key: string): { callId?: string } | undefined {
     const existing = this.entries.get(key)
-    if (existing === undefined || (callId !== undefined && existing.callId === callId)) return undefined
+    if (existing === undefined) return undefined
     return existing.callId !== undefined ? { callId: existing.callId } : {}
   }
 
@@ -189,80 +189,38 @@ export const workflowPresentationMetaSchema = s.object({
   label: s.optional(s.string()),
 })
 
-const BACKGROUND_PARAM_DESC =
-  'Omit by default (human conversations start in background and auto-report on settlement; automated/worker sessions run synchronously with parallel calls in one turn already concurrent). Never pass background: true; only pass background: false in top-level human conversations for seconds-long read-only queries'
+const background = s.optional(s.boolean({ description: 'Omit by default. Never pass background: true. Use false for quick reads.' }))
 
 export const subagentInputSchema = s.object({
   workId: WORK_ID_INPUT,
-  prompt: s.string({ description: 'Task instructions' }),
-  label: s.optional(s.string({ description: 'Short descriptive label (4-40 chars)' })),
-  agentType: s.optional(
-    s.string({
-      description:
-        "Profile ID from <available_profiles> (default assistant; fork inherits parent) or plugin external runtime '<namespace>:<kind>'. Never pass tier/<id> or provider/model here.",
-    }),
-  ),
-  nodeId: s.optional(
-    s.string({
-      minLength: 1,
-      maxLength: 128,
-      pattern: NODE_ID_PATTERN,
-      description:
-        'Optional target compute node ID (omit to inherit current/parent node; "local" refers to the Hub process host, not the Docker host if Hub runs in a container; mutually exclusive with resume)',
-    }),
-  ),
-  cwd: s.optional(s.string({ description: 'Absolute working directory override (never pass a manual git worktree path)' })),
-  fork: s.optional(
-    s.boolean({
-      description:
-        'Fork from parent context (native only; mutually exclusive with resume; defaults to leaf unless maxSubagentDepth is set)',
-    }),
-  ),
-  background: s.optional(s.boolean({ description: BACKGROUND_PARAM_DESC })),
-  isolation: s.optional(
-    s.enum(['worktree'] as const, {
-      description: 'Allocate a managed Git worktree (always use this for isolated edits instead of manual git worktree add + cwd)',
-    }),
-  ),
-  schema: s.optional(s.anyObject({ description: 'JSON Schema for structured output' })),
-  gate: s.optional(s.string({ description: 'Acceptance shell command (exit != 0 fails)' })),
-  resume: s.optional(
-    s.string({
-      description:
-        'Prior runId (wf_*), execution.conversationId, or executionId to continue a finished subagent (only for settled runs; never resume a still-running run — use workflow_steer for mid-run guidance or workflow_switch_model to change its model)',
-    }),
-  ),
-  model: s.optional(
-    s.string({
-      description:
-        "Model override: semantic tier 'tier/<id>' (see <available_model_tiers>) or 'provider/model'; inherits tier effort unless effort is set",
-    }),
-  ),
-  effort: s.optional(s.enum(EFFORT_LEVELS, { description: 'Reasoning effort override (overrides tier preset)' })),
-  maxSubagentDepth: s.optional(
-    s.number({
-      minimum: 1,
-      maximum: HARD_MAX_SUBAGENT_DEPTH,
-      description: `Subtree spawn-depth ceiling (1..${HARD_MAX_SUBAGENT_DEPTH}; default ${DEFAULT_MAX_SUBAGENT_DEPTH})`,
-    }),
-  ),
-  attachments: s.optional(s.array(s.string(), { description: 'Artifact IDs passed to the subagent' })),
+  prompt: s.string(),
+  label: s.optional(s.string()),
+  agentType: s.optional(s.string({ description: 'Profile ID or namespace:kind. Never tier/<id>.' })),
+  nodeId: s.optional(s.string({ minLength: 1, maxLength: 128, pattern: NODE_ID_PATTERN, description: 'omit on resume. local = Hub process host, which may differ from Docker host.' })),
+  cwd: s.optional(s.string({ description: 'Absolute source directory' })),
+  fork: s.optional(s.boolean({ description: 'Inherit context, leaf by default. Excludes resume.' })),
+  background,
+  isolation: s.optional(s.enum(['worktree'] as const, { description: 'Managed Git checkout for isolated edits' })),
+  schema: s.optional(s.anyObject({ description: 'Result JSON Schema' })),
+  gate: s.optional(s.string({ description: 'Shell acceptance check' })),
+  resume: s.optional(s.string({ description: 'Settled runId, child ID or executionId' })),
+  model: s.optional(s.string({ description: 'tier/<id> or provider/model' })),
+  effort: s.optional(s.enum(EFFORT_LEVELS)),
+  maxSubagentDepth: s.optional(s.number({ minimum: 1, maximum: HARD_MAX_SUBAGENT_DEPTH, description: `Subtree ceiling (default ${DEFAULT_MAX_SUBAGENT_DEPTH})` })),
+  attachments: s.optional(s.array(s.string(), { description: 'Artifact IDs' })),
 })
-
 export const workflowToolInputSchema = s.object({
   workId: WORK_ID_INPUT,
-  script: s.optional(s.string({ description: 'Inline DSL script source' })),
-  scriptPath: s.optional(
-    s.string({ description: 'Script file path on the conversation node (relative paths resolve against conversation cwd)' }),
-  ),
+  script: s.optional(s.string()),
+  scriptPath: s.optional(s.string({ description: 'On conversation node' })),
   name: s.optional(s.string({ description: 'Saved workflow name' })),
   reference: WORKFLOW_REFERENCE_INPUT,
   skill: s.optional(WORKFLOW_SKILL_SOURCE_SCHEMA),
-  label: s.optional(s.string({ description: 'Display label override' })),
-  args: s.optional(s.unknown({ description: 'JSON input passed as args' })),
+  label: s.optional(s.string()),
+  args: s.optional(s.unknown()),
   dateRules: s.optional(WORKFLOW_DATE_RULES_SCHEMA),
-  resumeFromRunId: s.optional(s.string({ description: 'Existing runId to replay from checkpoint' })),
-  background: s.optional(s.boolean({ description: BACKGROUND_PARAM_DESC })),
+  resumeFromRunId: s.optional(s.string()),
+  background,
 })
 
 export class WorkflowDispatchError extends HelmxError {
@@ -281,6 +239,7 @@ export interface WorkflowDispatchDeps {
 
 export interface WorkflowDispatchCallContext extends Pick<PluginToolContext, 'conversationId' | 'callId' | 'signal'> {
   callerConversationId?: number
+  source?: ExecutionSource
   inputIds?: readonly string[]
   turnReferences?: PluginToolContext['turnReferences']
   onResolved?: (info: AgentExecutionInfo) => void
@@ -379,8 +338,8 @@ export async function executeSubagentDispatch(
 
   const redact = (text: string) => ctx.host.redact(text)
   const hasCallId = typeof execCtx.callId === 'string' && execCtx.callId !== ''
-  const existing = hasCallId ? workflows.findRunByParentToolCall(execCtx.conversationId, execCtx.callId!) : undefined
-  if (existing !== undefined && (background || existing.workId !== undefined)) {
+  const existing = hasCallId ? workflows.findRunByParentToolCall(execCtx.conversationId, execCtx.callId!, execCtx.source) : undefined
+  if (existing !== undefined && (background || existing.workId !== undefined || execCtx.source)) {
     if (existing.kind !== 'subagent' || (args['workId'] !== undefined && args['workId'] !== existing.workId)) {
       badArg('重放请求与已有子代理运行不匹配')
     }
@@ -400,8 +359,9 @@ export async function executeSubagentDispatch(
           : background)
 
   const work = workflows.resolveWork(execCtx.conversationId, optionalString(args['workId']), prior, execCtx.inputIds)
+  const source = continuedSource(execCtx.source, prior)
   let existingSyncChild: { id: number; cwd: string } | undefined
-  if (!work && !background && hasCallId && rawResume === undefined) {
+  if (!source && !work && !background && hasCallId && rawResume === undefined) {
     ctx.host.visitConversations({ parentConversationId: execCtx.conversationId, visit(c) {
       if (c.parentToolCallId !== execCtx.callId) return
       existingSyncChild = c
@@ -430,8 +390,8 @@ export async function executeSubagentDispatch(
   let releaseClaim: (() => void) | undefined
   if (existingSyncChild === undefined) {
     const signature = subagentCallSignature({ ...common, ...fresh, label, maxSubagentDepth }, redact)
-    const dedupKey = `${execCtx.conversationId}\u0000${work?.workId ?? ''}:${work?.revision ?? ''}\u0000${signature}`
-    const inflightConflict = inflightSubagents.findConflict(dedupKey, execCtx.callId)
+    const dedupKey = canonicalJsonStringify([execCtx.conversationId, source, signature])
+    const inflightConflict = inflightSubagents.findConflict(dedupKey)
     if (inflightConflict !== undefined) {
       const owner = inflightConflict.callId === undefined ? '' : ` (callId=${inflightConflict.callId})`
       throw new WorkflowDispatchError('duplicate_subagent_call',
@@ -439,7 +399,8 @@ export async function executeSubagentDispatch(
     }
     const activeDuplicate = (workflows.listActiveSubagentRuns?.(execCtx.conversationId) ?? []).find(
       (run) => (execCtx.callId === undefined || run.parentToolCallId !== execCtx.callId) &&
-        run.workId === work?.workId && run.revision === work?.revision && subagentCallSignature(run.spec, redact) === signature,
+        sameSource(run.source, source) && (source !== undefined || (run.workId === work?.workId && run.revision === work?.revision)) &&
+        subagentCallSignature(run.spec, redact) === signature,
     )
     if (activeDuplicate !== undefined) {
       const notifyOnSettle = activeDuplicate.notifyParentOnSettle ?? workflows.findRunHeader?.(activeDuplicate.runId)?.notifyParentOnSettle
@@ -463,11 +424,11 @@ export async function executeSubagentDispatch(
       signal: execCtx.signal,
     })
 
-    if (background || work !== undefined) {
+    if (background || work !== undefined || source) {
       assertCanSpawn(execCtx.conversationId)
       const started = await workflows.startBackgroundAgent(
         compactObj({ ...baseSpawnRequest, ...fresh, title: resume === undefined ? label : undefined }),
-        compactObj({ parentToolCallId: execCtx.callId, label, notifyParentOnSettle: background, work, inputIds: execCtx.inputIds }),
+        compactObj({ source, parentToolCallId: execCtx.callId, label, notifyParentOnSettle: background, work, inputIds: execCtx.inputIds }),
       )
       if (!background) return await foregroundSubagentOutcome(workflows, started.run.id, execCtx.signal)
       return buildBackgroundSubagentOutcome(workflows, started.run.id, started.execution)
@@ -510,11 +471,11 @@ export async function executeWorkflowGraphDispatch(
   const background = dispatchInBackground(resolveBackground, execCtx.conversationId, args['background'])
 
   const { conversationId, callId, signal, turnReferences } = execCtx
-  const existing = typeof callId === 'string' && callId !== '' ? workflows.findRunByParentToolCall(conversationId, callId) : undefined
+  const existing = typeof callId === 'string' && callId !== '' ? workflows.findRunByParentToolCall(conversationId, callId, execCtx.source) : undefined
   let runId: string
   let started: WorkflowRunSummary | undefined
   if (existing) {
-    if (args['workId'] !== undefined && args['workId'] !== existing.workId) badArg('重放请求与已有工作流运行不匹配')
+    if (existing.kind !== 'workflow' || (args['workId'] !== undefined && args['workId'] !== existing.workId)) badArg('重放请求与已有工作流运行不匹配')
     runId = existing.id
   } else {
     assertCanSpawn(conversationId)
@@ -532,7 +493,7 @@ export async function executeWorkflowGraphDispatch(
         resumeFromRunId: optionalString(args['resumeFromRunId']),
         conversationId,
       }),
-      compactObj({ callerConversationId: execCtx.callerConversationId, parentToolCallId: callId, notifyParentOnSettle: background, inputIds: execCtx.inputIds, turnReferences, signal }),
+      compactObj({ source: execCtx.source, callerConversationId: execCtx.callerConversationId, parentToolCallId: callId, notifyParentOnSettle: background, inputIds: execCtx.inputIds, turnReferences, signal }),
     )
     runId = started.id
   }

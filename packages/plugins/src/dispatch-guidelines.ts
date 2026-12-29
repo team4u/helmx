@@ -8,14 +8,11 @@
 
 /** 默认当前回合直接处理；只有用户要求、并行收益或独立上下文成立时才委派；隔离工作树是工作区要求而非委派理由。 */
 export const DIRECT_WORK_GUIDELINE =
-  'Work directly in the current turn by default. Delegate only when the user explicitly asks for delegation or multi-agent collaboration, independent subtasks clearly benefit from parallel execution, or a fresh isolated context clearly improves the result (blind review, or unrelated code that would bloat this conversation); do not delegate just because a task is large, multi-step, or splittable. Needing an isolated worktree or branch is a workspace requirement, not a delegation reason: when a change must land in one, take a managed worktree for the current conversation itself (use its attach action if available and detach when done) instead of delegating merely to obtain a worktree.'
+  'Work directly in the current turn by default. Delegate on request or for clear parallelism or independent context. Isolation is a workspace requirement, not a delegation reason. Use your own managed worktree.'
 
 /** 「不阻塞对话」只在人类会话成立；此处一并定义后台结束回合与宿主自动投递的行为契约（自动化会话同步执行）。 */
 export const BACKGROUND_DELEGATION_GUIDELINE =
-  'Background non-blocking is a delegation reason only in human conversations (ownedBy="human"), where a delegated run starts in the background by default: ' +
-  'continue any independent work, and when further progress depends on a background result, briefly update the user and end your turn — ' +
-  'the host automatically delivers the result and wakes an idle conversation. Never keep a turn open by polling or blocking on a background task. ' +
-  'Automated sessions (ownedBy="helmx") run subagent calls synchronously, so do not delegate to keep the conversation responsive.'
+  'Background by default only in human conversations (ownedBy="human"). Expect automatic results. Continue independent work or end your turn without polling. Automated sessions (ownedBy="helmx") run subagent calls synchronously.'
 
 /**
  * 后台 running 句柄的 model-facing 提示：返回的是「已启动」而非「已完成」。

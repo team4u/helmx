@@ -83,9 +83,10 @@ helmx workflows resume-failed --standalone
 - **`SubagentWorkflow`（确定性 JS DSL 编排）**：
   - 每次必须且仅提供四选一互斥脚本来源：`script`（内联）、`scriptPath`（按会话节点与 `cwd` 经 EnvFabric 跨节点读取，远端离线报 `409 node_offline` 绝不回退本机磁盘）、`name`（已保存工作流）或 `skill`（`{ skillId, path }`，经宿主 Skill 端口按 `Profile.skills` 白名单、插件启停与 [技能来源优先级](../guides/profiles-skills-memory.md#2-技能来源优先级与目录继承)直接读取，Agent 无需复读脚本源码），或传 `resumeFromRunId` 续跑；可选 `label` 与 JSON `args`（按脚本 `meta.inputSchema` 校验），新启动支持 `dateRules`。从 `skill` 启动的 run 展示名优先取 `meta.name` 其次 `skillId/path`，并将源码快照落入 `RunDetail` 与 `skillSource` 元信息以完整支持断点续跑与重启恢复。在独立 Worker 线程与受限 `node:vm` 上下文内运行。
 - **后台策略与汇报投递（`deliverAgentReport`）**：
-  - 默认策略按**目标父会话归属**判定：`human` 会话缺省后台运行，完成后经 `ctx.host.deliverAgentReport` 自动把结果推回父会话（普通忙态用 `whenBusy: 'steer'`；若父会话在 `working` 且持有临时切模 `runtimeModelOverride: true`，改用 `whenBusy: 'followUp'` 排队送达以免打断临时模型回合；若父会话在级联取消边界内则跳过，已删除则发 `notification`）；`helmx` 自动化会话缺省同步等待，显式传 `background: true` 一律拒绝（`background_not_allowed`）。
+  - 默认策略按**目标父会话归属**判定：`human` 会话缺省后台运行，完成后经 `ctx.host.deliverAgentReport` 自动把结果推回父会话（有消息来源的结果或临时切模期间使用 `whenBusy: 'followUp'` 排队送达，避免晚到结果混入当前请求。其余忙态使用 `steer`；若父会话在级联取消边界内则跳过，已删除则发 `notification`）；`helmx` 自动化会话缺省同步等待，显式传 `background: true` 一律拒绝（`background_not_allowed`）。
   - **派工后按需结束回合，禁止阻塞等待**：策略单一来源集中在 `packages/plugins/src/dispatch-guidelines.ts`——每回合注入 `prompt.tools.guidelines` 的 `BACKGROUND_DELEGATION_GUIDELINE` 定义后台行为规则（可继续独立工作；当后续推进依赖后台结果时简告用户并结束回合，由宿主自动投递结果并唤醒空闲会话；禁止通过轮询或阻塞把当前回合挂住），后台 `running` 句柄附带的 `BACKGROUND_STARTED_INSTRUCTION` 仅简洁重申当前状态与下一步动作；工具/参数描述与运行中拒绝消息各自聚焦用途、约束与诚实的通知语义，不在多个位置重复拷贝长段机制说明。
-  - 同步 `subagent` 直走内核 `ctx.host.spawnAgent` 按 `(parentConversationId, parentToolCallId)` 幂等重连，不写 `WorkflowRun` 磁盘账本；后台 `subagent` 与 `SubagentWorkflow` 均由账本持久化跟踪。
+  - 从会话消息启动的同步和后台子代理、工作流均持久化到现有运行账本。`runs`、`inspect` 和后台结果保留 `source`，包括发起会话 `conversationId`、初始请求 `requestId`、本次输入 `inputId` 和可确认的上游执行 `upstreamExecutionId`。同一会话续接时保留原始请求并关联上一运行。直接调用没有宿主消息时不推测消息归属。没有消息或工作绑定的同步调用直接使用内核派生端口。
+  - 同一来源的并行相同调用会被拒绝。不同步骤、不同请求可以独立执行。有意并行执行相同规格的副本时使用不同 `label`。用 `runId` 定位结果或停止指定运行。子会话被后续运行复用后，旧运行不能再向它插话、切换模型或中止它。
 - **`workflow_steer`（动态在途纠偏）**：
   - 用 `runId` 指定运行中的原生后台子代理，允许跨会话插话。消息记录调用会话和实际父会话。DSL 多节点工作流及外部执行不支持插话。
   - 目标必须属于运行的子树、归属 `helmx` 且未进入级联取消。`ctx.host.submitInputGuarded` 在提交时原子复核归属与 `expectedStateSeq`。`steered: true` 表示投递成功。
@@ -181,7 +182,7 @@ Cron 与 Webhook 可以绑定已保存的快捷预设，按原生流程校验参
 - `run` 启动新运行、`save` 读取脚本时默认使用当前会话。传 `conversationId` 可选其他会话。传 `standalone: true` 或任一 `nodeId`、`cwd`、`profileId` 可独立执行，不能同时传 `conversationId`。例如 `run_action({ actionId: "builtin:workflow.run", input: { name: "report", standalone: true, nodeId: "build", cwd: "/srv/report", profileId: "ops" } })`。使用自带环境的预设时传 `standalone: true`。需要引用审批的启动必须绑定会话。
 - `subagent`、`run_graph`、`task_page` 和 `child_links` 通过 `conversationId` 选父会话，省略时使用当前会话。跨会话操作不会将调用方的回合输入 ID 绑定到目标工作。后台结果汇报给目标父会话。引用审批留在调用会话，审批卡标出目标会话和环境。脚本的插件动作沿用发起会话身份，`env.exec`、脚本读取和派工使用运行目标。
 - `runs` 和 `resume_failed` 默认限当前会话。可显式选择 `conversationId`、`standalone: true` 或 `all: true`。无调用会话时，查询默认全局，批量恢复须明确范围。`resume_failed` 按创建时间恢复并返回逐项跳过原因。通过 `runId` 检视、中止、纠偏和切模可以跨会话。重跑与续跑沿用原会话归属。
-- 受限主体按绑定会话校验。`restrictToCwd` 会阻止改用其他执行环境。派生深度、活跃协作组和 Plan 守卫继续生效。不能中止包含自身的运行或重启自身，不能自批。
+- 受限主体按绑定会话校验。`restrictToCwd` 会阻止改用其他执行环境。派生深度、编组成员边界和 Plan 守卫继续生效。不能中止包含自身的运行或重启自身，不能自批。
 
 ### 相对日期规则
 

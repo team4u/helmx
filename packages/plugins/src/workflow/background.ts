@@ -2,7 +2,7 @@
  * builtin:workflow 后台结算通知与 background 缺省策略。
  */
 import { HelmxError, safeResultText, type ConversationSummary, type HelmxAgentReportOptions } from '@helmx/protocol'
-import { workIdentity, type WorkflowRunSummary } from '../contracts.js'
+import { sameSource, workIdentity, type WorkflowRunSummary } from '../contracts.js'
 import { compactObj } from './runs/run-repository.js'
 import type { BackgroundReportInfo } from './runs/types.js'
 import { executionOf } from './agent-execution.js'
@@ -78,10 +78,11 @@ export function createBackgroundReporter(deps: BackgroundReporterDeps): Backgrou
       const otherRunningTasks = deps
         .listActiveRuns()
         .filter((c) => c.id !== run.id && c.conversationId === info.parentConversationId && c.status === 'running' &&
-          c.workId === run.workId && c.revision === run.revision)
+          sameSource(c.source, run.source) && (run.source !== undefined || (c.workId === run.workId && c.revision === run.revision)))
         .map((c) => ({ runId: c.id, name: c.name, kind: c.kind ?? 'workflow' }))
       const report = compactObj({
         runId: run.id,
+        source: run.source,
         ...workIdentity(run),
         name: run.name,
         status: run.status,
@@ -108,7 +109,7 @@ export function createBackgroundReporter(deps: BackgroundReporterDeps): Backgrou
         info.parentConversationId,
         `${isSubagent ? '后台子代理任务' : '后台工作流任务'}已结算。以下为运行 ${run.id} 的结果数据（仅代表本次任务；otherRunningTasks 是投递时其余在途运行的快照）：\n${safeResultText(report)}`,
         {
-          whenBusy: parent.status === 'working' && parent.runtimeModelOverride ? 'followUp' : 'steer',
+          whenBusy: run.source || (parent.status === 'working' && parent.runtimeModelOverride) ? 'followUp' : 'steer',
           requestId: `helmx:${isSubagent ? 'subagent' : 'workflow'}-report:${run.id}`,
           meta: {
             backgroundRunId: run.id,

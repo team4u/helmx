@@ -13,7 +13,7 @@ import {
   type PluginActionSpec,
   type Schema,
 } from '@helmx/protocol'
-import { turnInputIds, WORK_ID_INPUT, WORKFLOW_DATE_RULES_SCHEMA, WORKFLOW_NOTIFY_SCHEMA, type WorkflowRunSummary } from '../contracts.js'
+import { turnInputIds, turnSource, WORK_ID_INPUT, WORKFLOW_DATE_RULES_SCHEMA, WORKFLOW_NOTIFY_SCHEMA, type WorkflowRunSummary } from '../contracts.js'
 import {
   type WorkflowDispatchDeps,
   executeSubagentDispatch,
@@ -179,6 +179,7 @@ function runViewById(workflows: WorkflowService, runId: string): { run: Workflow
 }
 
 export interface WorkflowActionDeps extends WorkflowDispatchDeps {
+  assertRunOwner(id: number, runId: string): void
   projection?: Pick<RunsProjection, 'taskPage' | 'childLinks' | 'markStandaloneRunRead' | 'markAllStandaloneRunsRead'>
 }
 
@@ -198,9 +199,10 @@ function historyTarget(input: Infer<typeof RESUME_FAILED_INPUT_SCHEMA>, context:
   return target
 }
 
-function launchContext(context: PluginActionContext, target: number | undefined) {
+function launchContext(ctx: HelmxPluginContext, context: PluginActionContext, target: number | undefined) {
   return compactObj({
     callerConversationId: context.conversationId,
+    source: turnSource(ctx, context),
     inputIds: target === context.conversationId ? turnInputIds(context) : undefined,
     turnReferences: context.turnReferences,
     signal: context.signal,
@@ -413,7 +415,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
         request.conversationId = target
         assertCanSpawn(target)
       }
-      const started = await workflows.run(request, { ...launchContext(context, target), notifyBoundWork: wait !== true })
+      const started = await workflows.run(request, { ...launchContext(ctx, context, target), notifyBoundWork: wait !== true })
       if (wait === true) {
         await workflows.wait(started.id)
         const terminal = workflows.getRun(started.id)
@@ -467,7 +469,10 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       return steerBackgroundSubagent(
         {
           ...runPorts,
-          submitInputGuarded: (id, prompt, opts, guard) => ctx.host.submitInputGuarded(id, prompt, opts, guard),
+          submitInputGuarded: (id, prompt, opts, guard) => {
+            deps.assertRunOwner(id, input.runId.trim())
+            return ctx.host.submitInputGuarded(id, prompt, opts, guard)
+          },
         },
         input,
         compactObj({ conversationId: context.conversationId, signal: context.signal }),
@@ -505,7 +510,10 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
           ...runPorts,
           syncNodeModel: (id, nodeId, spec) => workflows.syncNodeModel(id, nodeId, spec),
           restartActiveSubagent: (id, opts) => workflows.restartActiveSubagent(id, opts),
-          updateConversationGuarded: (id, patch, guard) => ctx.host.updateConversationGuarded(id, patch, guard),
+          updateConversationGuarded: (id, patch, guard) => {
+            deps.assertRunOwner(id, input.runId.trim())
+            return ctx.host.updateConversationGuarded(id, patch, { ...guard, expectedStateSeq: ctx.host.getConversation(id).stateChangeSeq })
+          },
         },
         input,
         compactObj({ conversationId: context.conversationId, signal: context.signal }),
@@ -539,7 +547,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
             continue
           }
           if (item.conversationId !== undefined) assertCanSpawn(item.conversationId)
-          resumed.push(await workflows.run({ resumeFromRunId: item.id }, launchContext(context, item.conversationId)))
+          resumed.push(await workflows.run({ resumeFromRunId: item.id }, launchContext(ctx, context, item.conversationId)))
         } catch (error) {
           skipped.push({ runId: item.id, reason: errorMessageOf(error), kind: 'failed' })
         }
@@ -559,7 +567,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
         ctx,
         deps,
         rest,
-        { conversationId, ...launchContext(context, conversationId) },
+        { conversationId, ...launchContext(ctx, context, conversationId) },
       )
     },
   })
@@ -574,7 +582,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       return executeWorkflowGraphDispatch(
         deps,
         rest,
-        { conversationId, ...launchContext(context, conversationId) },
+        { conversationId, ...launchContext(ctx, context, conversationId) },
       )
     },
   })

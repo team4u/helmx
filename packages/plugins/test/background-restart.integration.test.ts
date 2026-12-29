@@ -46,16 +46,17 @@ async function getSharedSigkillSeed(): Promise<{ dataDir: string; childId: numbe
     sharedSeedDir = templateDataDir
     const scriptDir = await makeTempDir('helmx-bg-seed-')
     try {
-      const src = `${seederImports()}
+      const src = `${seederImports(true)}
 const dataDir = process.env.HELMX_SEED_DIR, faux = fauxProvider({ tokensPerSecond: 1, tokenSize: { min: 1, max: 1 } })
 faux.setResponses([fauxAssistantMessage('这是一段被慢速流式输出的长文本用于确保 SIGKILL 时模型回合仍在流式中')])
-const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir, cwd: dataDir, model: 'faux/faux-1', providers: [faux.provider], autoResume: false })
-let childId = 0
-void kernel.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: '会被打断的长任务', onResolved: (i) => { if (i.conversationId) childId = i.conversationId }, signal: AbortSignal.timeout(120_000) }).catch(() => {})
+const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir, model: 'faux/faux-1', providers: [faux.provider], autoResume: false })
+await kernel.plugins.register(createWorkflowPlugin())
+await kernel.start()
+const { execution } = await kernel.plugins.invokeAction('builtin:workflow', 'subagent', { conversationId: 1, prompt: '会被打断的长任务' })
+const childId = execution.conversationId
 for (let i = 0; i < 1000; i++) { await delay(2); if (childId && faux.state.callCount >= 1 && kernel.conversations.listConversations().some((c) => c.id === childId && c.status === 'working')) break }
 if (!childId || faux.state.callCount < 1) process.exit(3)
-const now = Date.now()
-kernel.kvStore.put('builtin:workflow', 'runs', 'wf_seed_real', JSON.stringify({ id: 'wf_seed_real', kind: 'subagent', name: 'subagent', conversationId: 1, status: 'running', phase: 'running', createdAt: now, updatedAt: now, notifyParentOnSettle: true, execution: { nodeId: 'local', conversationId: childId }, nodes: [{ id: 'subagent-0', kind: 'agent', label: 'subagent', status: 'running', startedAt: now, conversationId: childId }] }), now)
+await kernel.documentStore.flush()
 await kernel.kvStore.flush()
 await new Promise((r) => process.stdout.write('CHILD=' + childId + '\\n', r))
 process.kill(process.pid, 'SIGKILL')`
@@ -141,12 +142,16 @@ describe('后台子代理与工作流 SIGKILL 恢复（并发隔离用例）', {
 
     const startPromise = kernel.start()
     await waitFor(() => probeOrder.includes('prepare'), { timeoutMs: 5_000, intervalMs: 5 })
-    const mid = await readOnlyInspect(dataDir)
-    assert.deepEqual({ sched: mid.scheduling, abort: mid.tasks.find((tk) => tk.conversationId === childId && tk.kind.includes('generation'))?.abortRequested, calls: faux.state.callCount }, { sched: 'paused', abort: true, calls: 0 })
-    prepareGate.resolve(); await startPromise; await kernel.conversations.waitForIdle(ROOT).catch(() => {})
+    try {
+      const mid = await readOnlyInspect(dataDir)
+      assert.deepEqual({ sched: mid.scheduling, abort: mid.tasks.find((tk) => tk.conversationId === childId && tk.kind.includes('generation'))?.abortRequested, calls: faux.state.callCount }, { sched: 'paused', abort: true, calls: 0 })
+    } finally { prepareGate.resolve() }
+    await startPromise; await kernel.conversations.waitForIdle(ROOT).catch(() => {})
 
     assert.equal(faux.state.callCount, 1)
-    const run = ((await kernel.plugins.invokeAction('builtin:workflow', 'runs', {})) as { runs: Array<{ id: string; status: string; error?: string }> }).runs.find((r) => r.id === 'wf_seed_real')
+    const { runs } = await kernel.plugins.invokeAction('builtin:workflow', 'runs', {}) as { runs: Array<{ id: string; status: string; error?: string }> }
+    assert.equal(runs.length, 1)
+    const [run] = runs
     assert.ok(run?.status === 'failed' && /interrupted/.test(run.error ?? ''))
     assert.equal(kernel.conversations.getConversation(childId).status, 'idle')
     assert.equal(rootInputs.filter((i) => i.origin === 'agent' && i.kind === 'subagent_report').length, 1)

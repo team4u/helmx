@@ -80,7 +80,7 @@ helmx worktrees cleanup --worktree-id mac-node:/repo/.helmx-worktrees/repo-ab12c
 - **占位先于副作用**：执行 `git worktree add` 前先经 `openPendingLease` 在 `ctx.kv('leases')` 持久化写入 `phase: 'pending'` 租约，并同步登记内存 `liveLeaseTokens`；执行启动后更新为 `phase: 'running'`。执行成功、未启动即失败或宿主确认子会话已停止时才释放本次租约。
 - **失败闭环（`worktree_execution_unknown`）**：进程崩溃或未正常收敛导致残留租约且无法证明对应子执行已停止时，清理前 `assertNoUnknownExecution` 会显式拒绝 `409 worktree_execution_unknown` 交由人工核实。
 - **重启对账（`reconcileAfter: ['builtin:workflow']`）**：Hub 重启后在统一 `reconcile()` 阶段先等 `builtin:workflow` 完成恢复重挂与遗留子会话收敛，再由 `reconcileStoppedNativeLeases()` 清理确认已停止的原生崩溃租约（跳过 `liveLeaseTokens` 保护中的活跃挂起/重挂租约与外部执行租约）。
-- **跨插件持有锁（`ManagedWorktreeHold`）**：如 [`builtin:swarm`](swarm.md) 在协同期间通过内部动作 `acquire_worktree` / `release_worktree_hold` 挂载持久持有锁（归属取自宿主盖章的 `callerPluginId`），防止协同尚未结单时工作树被意外清理。
+- **跨插件持有锁（`ManagedWorktreeHold`）**：如 [`builtin:swarm`](swarm.md) 在协同期间通过内部动作 `acquire_worktree` / `release_worktree_hold` 挂载持久持有锁（归属取自宿主盖章的 `callerPluginId`），防止协同尚未结单时工作树被意外清理。持锁清理由内部动作 `cleanup_held_worktree` 在锁内核验 `worktreeId`、宿主盖章的插件和精确 `holdId`。同一插件持有的其他锁也会阻止清理。公开 `cleanup_worktree` 和独立子代理续接均不可越过持有锁。
 
 ### 4. 六道清理安全检查与进程占用扫描
 

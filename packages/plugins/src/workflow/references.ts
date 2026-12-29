@@ -22,7 +22,7 @@ import type { WorkflowService } from './runs/index.js'
 
 export const WORKFLOW_REFERENCE_INPUT = s.optional(s.string({
   minLength: 1,
-  description: 'Saved workflow name from an @ reference. Use instead of name or any other source to request approval, including when the reference came from an earlier message.',
+  description: 'Use for @ workflow approval, including earlier references.',
 }))
 
 const COMPLETION_INPUT = s.object({ query: s.optional(s.string()) })

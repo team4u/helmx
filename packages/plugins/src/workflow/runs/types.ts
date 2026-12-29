@@ -26,7 +26,7 @@ export interface BackgroundReportInfo {
 
 /** Test-injectable host seam for WorkflowService (shared leaf breaking spawn-bridge <-> action-bridge cycle). */
 export interface WorkflowServiceHost extends Pick<HelmxHostApi, 'spawnAgent' | 'listActions' | 'getConversation'> {
-  abortConversationGuarded(id: number, lateChild?: { parentConversationId: number }): Promise<void>
+  abortConversationGuarded(id: number, lateChild?: { parentConversationId: number }, runId?: string): Promise<void>
   invokeAction(
     pluginId: string,
     actionId: string,
@@ -85,7 +85,7 @@ export interface PersistedSubagentSpec extends Pick<AgentSpawnRequest,
 }
 
 interface RunHeaderBase extends RunProgressSnapshot, Pick<WorkflowRunSummary,
-  'id' | 'name' | 'workId' | 'revision' | 'conversationId' | 'parentToolCallId' | 'status' | 'createdAt' | 'updatedAt' |
+  'id' | 'name' | 'source' | 'workId' | 'revision' | 'conversationId' | 'parentToolCallId' | 'status' | 'createdAt' | 'updatedAt' |
   'settledAt' | 'error' | 'errorCode' | 'resumable' | 'nonResumableCode' | 'hasResult' |
   'resultPreview' | 'replayedFrom' | 'journalIoErrors'
 > {
@@ -116,6 +116,7 @@ export interface DslWorkflowRunHeader extends RunHeaderBase, Pick<WorkflowRunSum
   /** The initiating conversation remains the actor for plugin actions even after recovery. */
   callerConversationId?: number
   automationSourceHash?: string
+  dispatchKey?: string
   settledNodeCount?: number
   journalPath: string
   scriptPath?: string

@@ -168,7 +168,7 @@ describe('ManagedWorktreeHold 与内部动作、机密防护与 before_turn 注�
     })
     try {
       const actions = host.listActions().filter((a) => a.pluginId === 'builtin:worktree')
-      for (const id of ['acquire_worktree', 'release_worktree_hold']) {
+      for (const id of ['acquire_worktree', 'cleanup_held_worktree', 'release_worktree_hold']) {
         const m = actions.find((a) => a.id === id)!
         assert.ok(m.visibility === 'internal' && !m.exposeAsTool)
       }
@@ -216,6 +216,7 @@ describe('ManagedWorktreeHold 与内部动作、机密防护与 before_turn 注�
         })
       }
       await assertHelmxReject(() => executeCleanupTool(docs, { worktreeId: acq.worktreeId, force: true }), 'worktree_in_use')
+      await assertHelmxReject(() => host.invokeAction('builtin:worktree', 'cleanup_worktree', { worktreeId: acq.worktreeId, force: true }, {}, caller), 'worktree_in_use')
       await host.disable('builtin:workflow').then(() => host.enable('builtin:workflow'))
       await assertHelmxReject(() => host.disable('builtin:worktree'), 'plugin_in_use', (e) => {
         assert.ok(e.status === 409 && ((e.details as { usages?: Array<{ kind: string; id: string }> })?.usages ?? []).some((u) => u.kind === 'worktree_hold' && u.id === acq.worktreeId))
@@ -223,6 +224,7 @@ describe('ManagedWorktreeHold 与内部动作、机密防护与 before_turn 注�
 
       assert.deepEqual(await host.invokeAction('builtin:worktree', 'release_worktree_hold', { worktreeId: 'local:/nonexistent', holdId: 'grp-alpha:author' }, {}, caller), { released: false })
       for (const [holdId, c] of [['grp-alpha:author', { surface: 'plugin' as const, callerPluginId: 'other:plugin' }], ['grp-alpha:verifier', caller]] as const) {
+        await assertHelmxReject(() => host.invokeAction('builtin:worktree', 'cleanup_held_worktree', { worktreeId: acq.worktreeId, holdId, force: true }, {}, c), 'worktree_in_use')
         await assertHelmxReject(() => host.invokeAction('builtin:worktree', 'release_worktree_hold', { worktreeId: acq.worktreeId, holdId }, {}, c), 'worktree_hold_mismatch', (e) => assert.equal(e.status, 409))
       }
       assert.deepEqual(await host.invokeAction('builtin:worktree', 'release_worktree_hold', { worktreeId: acq.worktreeId, holdId: 'grp-alpha:author' }, {}, caller), { released: true })
@@ -241,7 +243,7 @@ describe('ManagedWorktreeHold 与内部动作、机密防护与 before_turn 注�
     const repo2 = makeGitRepo(join(dir2, 'repo'))
     const solo = await openWorkflowPluginHost({ repoDir: repo2, dataDir: join(dir2, 'data'), docs: new MemoryKvStore(), plugins: 'worktree-only' })
     try {
-      assert.deepEqual(solo.host.listActions().filter((a) => a.pluginId === 'builtin:worktree').map((a) => a.id).sort(), ['acquire_worktree', 'cleanup_worktree', 'inspect_worktree', 'inspect_worktree_file', 'list_worktrees', 'release_worktree_hold', 'resolve_worktree', 'worktree_attach_current', 'worktree_detach_current'])
+      assert.deepEqual(solo.host.listActions().filter((a) => a.pluginId === 'builtin:worktree').map((a) => a.id).sort(), ['acquire_worktree', 'cleanup_held_worktree', 'cleanup_worktree', 'inspect_worktree', 'inspect_worktree_file', 'list_worktrees', 'release_worktree_hold', 'resolve_worktree', 'worktree_attach_current', 'worktree_detach_current'])
       for (const tn of ['cleanup_worktree', 'worktree_attach_current', 'worktree_detach_current']) assert.ok(solo.host.listTools().some((t) => t.name === tn))
     } finally { await solo.close(); rmSync(dir2, { recursive: true, force: true }) }
 

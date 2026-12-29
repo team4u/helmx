@@ -58,11 +58,11 @@ export const releaseWorktreeHold = (ctx: HelmxPluginContext, groupId: string, me
   releaseWorktreeHoldById(ctx, memberHoldId(groupId, memberName), worktreeId, signal)
 
 export async function cleanupManagedWorktree(
-  ctx: HelmxPluginContext, worktreeId: string, opts: { force?: boolean; allowUnverifiedUsage?: boolean; signal?: AbortSignal } = {},
+  ctx: HelmxPluginContext, worktreeId: string, holdId: string, opts: { force?: boolean; allowUnverifiedUsage?: boolean; signal?: AbortSignal } = {},
 ): Promise<void> {
   await ctx.host.invokeAction(
-    WORKTREE_PLUGIN_ID, 'cleanup_worktree',
-    { worktreeId, deleteBranch: true, ...(opts.force === true ? { force: true } : {}), ...(opts.allowUnverifiedUsage === true ? { allowUnverifiedUsage: true } : {}) },
+    WORKTREE_PLUGIN_ID, 'cleanup_held_worktree',
+    { worktreeId, holdId, ...(opts.force === true ? { force: true } : {}), ...(opts.allowUnverifiedUsage === true ? { allowUnverifiedUsage: true } : {}) },
     opts.signal ? { signal: opts.signal } : undefined,
   )
 }
@@ -77,7 +77,7 @@ export async function settleMemberWorktree(
   const cleanup = exists && (!opts.keepWorktree || (!retained && opts.cleanupCleanWhenKeeping === true))
   if (cleanup) {
     try {
-      await cleanupManagedWorktree(ctx, worktreeId, opts)
+      await cleanupManagedWorktree(ctx, worktreeId, memberHoldId(groupId, memberName), opts)
       return {}
     } catch (error) {
       if (!isUsageUnverifiableWorktreeError(error)) throw error

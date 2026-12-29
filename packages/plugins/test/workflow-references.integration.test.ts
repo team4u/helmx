@@ -277,6 +277,8 @@ test('a pending approval leaves an unrelated scoped process launch free to compl
   await submitRun(id, 'run', { name: 'alpha', wait: true }, [alpha])
   const ask = await onlyAsk(id)
 
+  await assertRejectsCode(() => kernel.plugins.invokeAction(WORKFLOW_PLUGIN_ID, 'run_graph', { name: 'alpha' },
+    { conversationId: id }, { surface: 'http', authKind: 'process' }), 'duplicate_workflow_call')
   await kernel.plugins.invokeAction(WORKFLOW_PLUGIN_ID, 'run', { name: 'beta', wait: true },
     { conversationId: id }, { surface: 'http', authKind: 'process' })
   assert.deepEqual((await runs(id)).map((run) => [run.savedName, run.status]), [['beta', 'completed']])
