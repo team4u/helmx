@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'vitest'
 import {
-  HelmxError, s, type ConversationSubmissionInfo, type ConversationSummary, type HelmxAgentReportOptions,
+  ARCHIVED_TAG, HelmxError, s, type ConversationSubmissionInfo, type ConversationSummary, type HelmxAgentReportOptions,
   type PluginDefinition, type ScopedNodeFs,
 } from '@helmx/protocol'
 import { CONVERSATION_ACTIVITY_CAPABILITY_ID, CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, WORKTREE_PLUGIN_ID, type ConversationExecution } from '../src/contracts.js'
@@ -454,6 +454,10 @@ messageTest('同根多个有效结果逐条读，追加执行与审批期间保�
   const { requests, items } = await h.relations()
   assert.equal(items[0]?.unreadCount, 1)
   assert.equal(requests?.[0]?.resultMessageId, current.messageId)
+  await h.upsert(2, { tags: [ARCHIVED_TAG] })
+  assert.deepEqual((await h.relations()).items, [])
+  await h.upsert(2, { tags: [] })
+  assert.equal((await h.relations()).items[0]?.unreadCount, 1)
   await h.read(current.messageId)
   assert.equal((await h.relations()).items[0]?.activity, 'idle')
 })
@@ -568,7 +572,7 @@ messageTest('仅凭交接查看请求的 ACP 换项目后不能再读取正文�
 
 messageTest('排队追加尚未放入会话时原结果送达，撤回追加并重启后保留未读和定位', async ({ f, h }) => {
   const root = await h.send()
-  await h.upsert(2, { status: 'working', runSubmissionId: root.submissionId })
+  await h.upsert(2, { status: 'working', runSubmissionIds: [root.submissionId!] })
   f.options.after = async d => {
     if (d.id === 2) f.submissions.set(`2/${d.opts.requestId}`, { id: 2, requestId: d.opts.requestId, status: 'queued' })
   }
@@ -581,7 +585,7 @@ messageTest('排队追加尚未放入会话时原结果送达，撤回追加并�
     return 'withdrawn'
   }
   await h.invoke('withdraw', { messageId: more.messageId }, 1)
-  await h.upsert(2, { status: 'idle', runSubmissionId: undefined })
+  await h.upsert(2, { status: 'idle', runSubmissionIds: undefined })
   const resumed = await f.restart(h)
   const { items, requests } = await resumed.relations()
   assert.equal(items[0]?.unreadCount, 1)

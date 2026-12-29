@@ -60,10 +60,11 @@ function HeaderAnchors({ items, register, topics, registerRelated, id, revision 
   id: number; revision: QueryRevision; items: Branch<DiscussionTopic>[]; topics: Branch[]; registerRelated: Props['registerRelated']; register: Props['registerAnchors']
 }) {
   const query = useSharedQuery<{ items: ConversationRelation[] }>('relations', { conversationId: id }, revision)
+  const peers = query.error ? [] : query.data?.items.filter(row => !row.restricted) ?? []
   const ids = JSON.stringify([...new Set([...topics.filter(b => !b.restricted).map(b => b.peer.id),
-    ...((query.ready ? query.data : undefined)?.items ?? []).filter(row => !row.restricted).map(row => row.conversationId)])].sort((a, b) => a - b))
-  const unread = JSON.stringify(query.ready ? query.data?.items.filter(row => !row.restricted && row.unreadCount).map(row => row.conversationId) ?? [] : [])
-  useEffect(() => registerRelated?.(JSON.parse(ids), [], JSON.parse(unread)), [registerRelated, ids, unread])
+    ...peers.map(row => row.conversationId)])].sort((a, b) => a - b))
+  const changes = JSON.stringify(peers.filter(row => row.activity === 'needs_attention' || row.unreadCount).map(row => row.conversationId))
+  useEffect(() => registerRelated?.(JSON.parse(ids), [], JSON.parse(changes)), [registerRelated, ids, changes])
   const entryIds = new Set<number>(), callIds = new Set<string>()
   for (const { relation } of items) {
     if (relation.sourceCallId) callIds.add(relation.sourceCallId)
@@ -108,7 +109,7 @@ function Topics(props: Context) {
 
 type WithEditor = Context & { editor: { ready: boolean; refresh: () => void } }
 
-function RelatedItems({ topics, conversation, revision, editor, mobile, registerChanges, actionsOutlet, outlets }: WithEditor & { topics: Branch[] }) {
+function RelatedItems({ topics, conversation, revision, editor, mobile, registerChanges, actionsOutlet, outlets, onNavigate }: WithEditor & { topics: Branch[] }) {
   const t = useText()
   const [history, showHistory] = useState<true | string>()
   // Cards remount while changing groups or refreshing the relation snapshot.
@@ -125,7 +126,7 @@ function RelatedItems({ topics, conversation, revision, editor, mobile, register
   for (const { peer, relation, restricted, incoming } of topics) {
     rows.set(peer.id, { conversationId: peer.id, source: incoming || undefined, restricted, updatedAt: relation.conclusion?.createdAt ?? relation.createdAt })
   }
-  for (const item of query.ready ? query.data?.items ?? [] : []) {
+  for (const item of query.error ? [] : query.data?.items ?? []) {
     const existing = rows.get(item.conversationId)
     rows.set(item.conversationId, existing ? { ...item, source: existing.source || item.source, restricted: existing.restricted || item.restricted,
       updatedAt: Math.max(existing.updatedAt, item.updatedAt) } : item)
@@ -141,7 +142,7 @@ function RelatedItems({ topics, conversation, revision, editor, mobile, register
     {outlets && Array.from(outlets, ([id, outlet]) => {
       const peer = rows.get(id)
       return peer?.requestCount && !peer.restricted ? <RequestList key={id} actor={conversation.id} peer={peer} outlet={outlet} revision={revision}
-        page={pages.get(id)} setPage={page => pageFor(id, page)} select={showHistory} /> : null
+        onNavigate={onNavigate} page={pages.get(id)} setPage={page => pageFor(id, page)} select={showHistory} /> : null
     })}
     {topics.map(branch => <BranchCard key={topicKey(branch.relation)} {...branch} {...editor} conversation={conversation} mobile={mobile}
       outlet={outlets?.get(branch.peer.id)} inline={false} revision={revision} />)}

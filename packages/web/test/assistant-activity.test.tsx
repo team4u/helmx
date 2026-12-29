@@ -482,7 +482,7 @@ test('the header checks cold unread peers in one membership batch and does not l
     return { items: conversationIds.map(conversationId => ({ conversationId, status: 'known', groupId: conversationId === 4 ? 'two' : 'one' })) }
   } })
   const call = vi.spyOn(coreRpc, 'call')
-  const related = { ids: new Set([2, 3, 4, 5]), completed: new Map(), unreadIds: new Set([3, 4]) }
+  const related = { ids: new Set([2, 3, 4, 5]), completed: new Map(), changeIds: new Set([3, 4]) }
   await withStoreRoot(store, <ChangesButton conversationId={1} related={related} />, async ({ host }) => {
     await waitForCondition(() => !!host.querySelector('[aria-label="关联 · 整个项目 1"]'))
     assert.deepEqual(batches.filter(ids => ids.includes(3)), [[3, 4]])
@@ -530,7 +530,7 @@ test('message results survive viewing and a new run, and only native unread targ
   })
   const patch = vi.spyOn(conversationsApi, 'patch').mockResolvedValue(native)
   const call = vi.spyOn(coreRpc, 'call')
-  const related = { ids: new Set([1, 2, 3]), completed: new Map(), unreadIds: new Set([1, 2]) }
+  const related = { ids: new Set([1, 2, 3]), completed: new Map(), changeIds: new Set([1, 2]) }
   await withStoreRoot(store, <ChangesButton conversationId={1} related={related} />, async ({ host }) => {
     await actClick(mustQuery(host, '[aria-label="Related · This conversation 2"]'))
     const dialog = mustQuery(document, '[role="dialog"]')

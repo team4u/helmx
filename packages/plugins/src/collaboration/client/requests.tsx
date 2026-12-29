@@ -1,6 +1,7 @@
+import { useContext } from 'react'
 import { createPortal } from 'react-dom'
 import type { ConversationRelation } from '@helmx/protocol/browser'
-import { PluginQueryState, PluginScope, useConversationPreview } from '@helmx/plugin-client'
+import { ConversationPreviewContext, PluginQueryState, PluginScope } from '@helmx/plugin-client'
 import { Button, List, ListRow, StatusLight } from '@helmx/ui'
 import type { RelationPage, RelationRequest } from '../message-contracts.ts'
 import { useText } from './model.ts'
@@ -11,11 +12,15 @@ const limit = 8
 
 type Props = {
   actor: number; peer: ConversationRelation; revision: QueryRevision; outlet: HTMLElement
-  page?: number; setPage: (page?: number) => void; select: (id: string) => void
+  onNavigate?: () => void; page?: number; setPage: (page?: number) => void; select: (id: string) => void
 }
 
-export function RequestList({ actor, peer, revision, outlet, page, setPage, select }: Props) {
-  const t = useText(), preview = useConversationPreview()
+export function RequestList({ actor, peer, revision, outlet, page, setPage, select, onNavigate }: Props) {
+  const t = useText(), { open, visibleWorkspace } = useContext(ConversationPreviewContext)
+  const preview = (id: number, entryId?: number) => {
+    if (id === actor || visibleWorkspace?.includes(id)) onNavigate?.()
+    open(id, entryId)
+  }
   const expanded = page !== undefined
   const count = peer.requestCount ?? 0
   const index = Math.min(page ?? 0, Math.max(0, Math.ceil(count / limit) - 1))

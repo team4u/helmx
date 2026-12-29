@@ -420,8 +420,8 @@ export interface ConversationThreadsSlotProps {
   /** Request ID to source conversation for reminders already shown by the host. */
   representedAsks?: ReadonlyMap<string, number>
   onNavigate?: () => void
-  /** unreadIds identifies same-scope peers with unread message results, including during a new run. */
-  registerRelated?: (ids: readonly number[], completions: readonly (readonly [number, number])[], unreadIds?: readonly number[]) => () => void
+  /** Same-scope peers with pending decisions or unread results, including during a new run. */
+  registerRelated?: (ids: readonly number[], completions: readonly (readonly [number, number])[], changeIds?: readonly number[]) => () => void
   registerAnchors?: (anchors: ConversationThreadAnchors) => () => void
   entryIds?: readonly number[]
   callIds?: readonly string[]

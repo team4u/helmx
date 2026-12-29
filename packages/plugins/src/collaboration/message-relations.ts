@@ -1,5 +1,5 @@
 import {
-  CONVERSATION_ACTIVITY_BUCKETS, HelmxError, conversationActivityBucket, pickDefinedFields, summarizeConversationActivity,
+  CONVERSATION_ACTIVITY_BUCKETS, HelmxError, conversationActivityBucket, isConversationArchived, pickDefinedFields, summarizeConversationActivity,
   type ConversationSummary, type HelmxPluginContext,
 } from '@helmx/protocol'
 import { compactOneLine } from '../search-utils.js'
@@ -23,7 +23,8 @@ export function readRelations(ctx: HelmxPluginContext, store: MessageStore, acto
     if (row.delivery !== 'queued' && row.delivery !== 'delivered' && !(row.delivery === 'failed' && row.sourceConversationId === id)) continue
     const peer = incoming ? row.sourceConversationId : row.targetConversationId
     if (peerConversationId !== undefined && peer !== peerConversationId) continue
-    if (!directory.get(peer) || !directory.participates(row, id) || !directory.visible(row)) continue
+    const summary = directory.get(peer)
+    if (!summary || isConversationArchived(summary) || !directory.participates(row, id) || !directory.visible(row)) continue
     const transferred = !incoming && row.sourceConversationId !== id
     const restricted = !sharedRequest(store, row) || transferred && !sameScope(row.replyScope, row.targetScope)
     let group = peers.get(peer)

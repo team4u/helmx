@@ -30,7 +30,7 @@ const incoming = { ...topic, sourceConversationId: 3, targetConversationId: 1, s
 function fixture(topics: object[], relations: object[] = [], locale: 'en' | 'zh-CN' = 'zh-CN') {
   const state = { topics, relations, requests: [] as object[], requestDelay: undefined as Promise<void> | undefined, messages: [] as { messageId: string }[], replyDelay: undefined as Promise<void> | undefined, memoryFull: false,
     fullReply: undefined as string | undefined, fullTopics: undefined as object[] | undefined, fail: false,
-    delay: undefined as Promise<void> | undefined }
+    relationDelay: undefined as Promise<void> | undefined, delay: undefined as Promise<void> | undefined }
   let revision = 0
   const h = createBuiltinHostHarness({ pluginId, locale, conversationId: 1,
     conversations: [root, makeConversation(2, { title: 'Tablet', status: 'working', doing: 'Testing on iPad', runSubmissionIds: [15], runStartedAt: 100 }),
@@ -51,6 +51,7 @@ function fixture(topics: object[], relations: object[] = [], locale: 'en' | 'zh-
       if (action === 'relations') {
         const requests = input.peerConversationId ? state.requests.slice(Number(input.offset), Number(input.offset) + Number(input.limit)) : undefined
         if (requests) await state.requestDelay
+        else await state.relationDelay
         return { items: state.relations, requests }
       }
       if (action === 'messages') return { items: state.messages.filter(m => m.messageId === input.messageId), total: 1, unavailable: [] }
@@ -366,7 +367,7 @@ test('同会话按需展开分页，打开一条结果仅确认对应消息，�
     assert.match(container.textContent!, /Draft 8/)
     await h.revise()
     assert.match(container.textContent!, /Draft 8/)
-    assert.equal(h.logs.actions.at(-1)?.input.offset, 8)
+    assert.deepEqual(h.logs.actions.filter(a => a.actionId === 'relations' && a.input.peerConversationId === 4).map(a => a.input.offset), [0, 8, 8])
     await actClick(container.querySelector<HTMLButtonElement>('[aria-label="上一页"]')!)
     const first = container.querySelector<HTMLElement>('.collab-requests .helmx-list-row')!
     await actClick(buttonByText(first, '原问题'))
@@ -381,6 +382,26 @@ test('同会话按需展开分页，打开一条结果仅确认对应消息，�
     assert.equal(reads().length, 1)
     await actClick(buttonByText(document.body, /证据 #4/))
     assert.deepEqual(h.logs.previews.at(-1), [4, 70])
+  })
+})
+
+test('阻塞单独计入角标，刷新期间保留冷会话登记，原问题跳回当前会话时关闭遮挡', async () => {
+  const h = fixture([], [{ conversationId: 4, updatedAt: 1, requestCount: 1, activity: 'needs_attention' }])
+  h.state.requests = [{ rootMessageId: 'root', title: 'Blocked', sourceConversationId: 1, sourceEntryId: 42, activity: 'needs_attention' }]
+  const changes = deferred<void>()
+  let badge: readonly number[] = [], closed = 0
+  await h.withMount(<><View {...props} mode="header" registerRelated={(_ids, _receipts, extra) => { badge = extra ?? []; return () => { badge = [] } }} />
+    <Related onNavigate={() => closed++} /></>, async ({ container }) => {
+    assert.deepEqual(badge, [4])
+    await actClick(buttonByText(container, /请求 · 1/))
+    await actClick(buttonByText(container, '原问题'))
+    assert.deepEqual(h.logs.previews, [[1, 42]])
+    assert.equal(closed, 1)
+    h.state.relationDelay = changes.promise
+    await h.revise()
+    assert.equal(rows(container).length, 1)
+    await act(async () => changes.resolve())
+    assert.match(container.textContent!, /Blocked/)
   })
 })
 

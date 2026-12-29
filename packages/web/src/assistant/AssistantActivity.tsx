@@ -75,12 +75,12 @@ function ChangesDialog({ viewer, close }: { viewer: ConversationActivity; close:
     if (fork && include(fork)) rows.push({ conversationId: fork.id, updatedAt: fork.updatedAt, source: true })
     return rows
   }, [registered, sources, conversation, forkId])
-  const unreadIds = useMemo(() => new Set(relations.filter(hasUnreadMessage).map(row => row.conversationId)), [relations])
-  const broad = useActivity(sources, undefined, undefined, unreadIds)
+  const changeIds = useMemo(() => new Set(relations.filter(row => !row.restricted && (row.activity === 'needs_attention' || hasUnreadMessage(row))).map(row => row.conversationId)), [relations])
+  const broad = useActivity(sources, undefined, undefined, changeIds)
   const relatedIds = useMemo(() => new Set(relations.filter(row => !row.restricted).map(row => row.conversationId)), [relations])
   const completed = useMemo(() => new Map(relations.flatMap(row => row.completionSeq && row.completionSeq === sources.byRoot.get(row.conversationId)?.root.completionSeq
     ? [[row.conversationId, row.completionSeq] as const] : [])), [relations, sources.byRoot])
-  const local = useActivity(sources, relatedIds, completed, unreadIds)
+  const local = useActivity(sources, relatedIds, completed, changeIds)
   const activity = wide ? broad : local
   const store = useHelmxExternalStore()
   const right = store?.getNavSlice().rightTarget
@@ -162,7 +162,7 @@ function ChangesDialog({ viewer, close }: { viewer: ConversationActivity; close:
   </>
 }
 
-type Related = { ids: ReadonlySet<number>; completed: ReadonlyMap<number, number>; unreadIds?: ReadonlySet<number> }
+type Related = { ids: ReadonlySet<number>; completed: ReadonlyMap<number, number>; changeIds?: ReadonlySet<number> }
 export function ChangesButton({ conversationId, related }: { conversationId?: number; related?: Related }) {
   const shared = useContext(ConversationActivityContext)
   return shared && shared.scope?.id === conversationId ? <Changes sources={shared} related={related} /> : <StandaloneChanges conversationId={conversationId} related={related} />
@@ -175,11 +175,11 @@ function StandaloneChanges({ conversationId, related }: { conversationId?: numbe
 function Changes({ sources, related }: { sources: ConversationActivity; related?: Related }) {
   const conversationId = sources.scope?.id
   const live = useHelmxSelector(s => s.summaryById)
-  const cold = useMemo(() => [...(related?.unreadIds ?? [])].filter(id => !live.has(id) && id !== conversationId), [related, live, conversationId])
+  const cold = useMemo(() => [...(related?.changeIds ?? [])].filter(id => !live.has(id) && id !== conversationId), [related, live, conversationId])
   const membership = useDirectoryMembers(sources.directories, sources.directoryIssue ? [] : cold)
-  const { ids, unreadIds } = useMemo(() => {
+  const { ids, changeIds } = useMemo(() => {
     const ids = new Set<number>()
-    const unreadIds = new Set<number>()
+    const changeIds = new Set<number>()
     const include = peerInScope(sources)
     const forkId = sources.scope?.conversation?.forkedFrom?.conversationId
     if (sources.scope?.conversation && !sources.directoryIssue) {
@@ -187,22 +187,22 @@ function Changes({ sources, related }: { sources: ConversationActivity; related?
         const peer = sources.byRoot.get(id)?.root
         if (peer && include(peer)) ids.add(id)
       }
-      // Look up only cold unread IDs, without downloading their histories or retaining all peers.
+      // Look up only cold peers with changes, without downloading their histories or retaining all peers.
       if (!membership.pending && !membership.error) {
         const includeCold = peerInScope(sources, membership.directories)
-        for (const id of cold) if (includeCold({ id })) unreadIds.add(id)
+        for (const id of cold) if (includeCold({ id })) changeIds.add(id)
       }
-      for (const id of related?.unreadIds ?? []) {
+      for (const id of related?.changeIds ?? []) {
         const peer = sources.byRoot.get(id)?.root
-        if (peer && include(peer)) unreadIds.add(id)
+        if (peer && include(peer)) changeIds.add(id)
       }
       const fork = forkId && sources.byRoot.get(forkId)?.root
       if (fork && include(fork)) ids.add(fork.id)
     }
-    return { ids, unreadIds }
+    return { ids, changeIds }
   }, [sources, related, cold, membership.pending, membership.error, membership.directories])
   const local = !sources.global && !sources.scope?.project
-  const activity = useActivity(sources, local ? ids : undefined, local ? related?.completed : undefined, unreadIds)
+  const activity = useActivity(sources, local ? ids : undefined, local ? related?.completed : undefined, changeIds)
   const [open, setOpen] = useState(false)
   const copy = useActivityCopy()
   const { count, items } = activity
