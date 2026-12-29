@@ -10,46 +10,6 @@ import { makeCliEnv, runCliCaptured, useTempDir } from '../helpers/cli-harness.j
 import { repoRoot, runChildAsync } from './helpers.js'
 
 const tscCliScript = createRequire(import.meta.url).resolve('typescript/bin/tsc')
-const sharedLibSourceFiles = new Map<string, ts.SourceFile>()
-
-function runTscNoEmitInProcess(
-  tsconfigPath: string,
-  opts?: { oldProgram?: ts.Program; fileOverrides?: ReadonlyMap<string, string> },
-): { status: number; stdout: string; stderr: string; program?: ts.Program } {
-  const cfg = ts.readConfigFile(tsconfigPath, ts.sys.readFile)
-  if (cfg.error) return { status: 1, stdout: '', stderr: ts.flattenDiagnosticMessageText(cfg.error.messageText, '\n') }
-  const parsed = ts.parseJsonConfigFileContent(cfg.config, ts.sys, path.dirname(tsconfigPath))
-  const options: ts.CompilerOptions = { ...parsed.options, noEmit: true }
-  const host = ts.createCompilerHost(options)
-  const orig = host.getSourceFile.bind(host)
-  const overrides = opts?.fileOverrides ? new Map(Array.from(opts.fileOverrides, ([k, v]) => [path.resolve(k), v])) : undefined
-  host.getSourceFile = (fileName, lang, ...rest) => {
-    const over = overrides?.get(path.resolve(fileName))
-    if (over !== undefined) return ts.createSourceFile(fileName, over, lang)
-    if (fileName.includes('/typescript/lib/lib.') || fileName.includes('\\typescript\\lib\\lib.')) {
-      const key = `${fileName}:${typeof lang === 'object' && lang !== null ? JSON.stringify(lang) : String(lang)}`
-      const hit = sharedLibSourceFiles.get(key)
-      if (hit !== undefined) return hit
-      const sf = orig(fileName, lang, ...rest)
-      if (sf !== undefined) sharedLibSourceFiles.set(key, sf)
-      return sf
-    }
-    return orig(fileName, lang, ...rest)
-  }
-  const program = ts.createProgram(parsed.fileNames, options, host, opts?.oldProgram)
-  const diags = [...parsed.errors, ...ts.getPreEmitDiagnostics(program)]
-  if (diags.length === 0) return { status: 0, stdout: '', stderr: '', program }
-  const formatted = diags.map((d) => {
-    const msg = ts.flattenDiagnosticMessageText(d.messageText, '\n')
-    if (d.file && typeof d.start === 'number') {
-      const { line, character } = d.file.getLineAndCharacterOfPosition(d.start)
-      return `${d.file.fileName}(${line + 1},${character + 1}): error TS${d.code}: ${msg}`
-    }
-    return `error TS${d.code}: ${msg}`
-  }).join('\n')
-  return { status: 1, stdout: formatted, stderr: '', program }
-}
-
 const SHIM_ARIA_PROBE = `import type { PointerEvent, ReactNode } from 'react'
 import { Badge, Button, Card, CardGrid, Field, IconButton, Input, MonoId, SelectCard, Stack, StatusLight, Textarea } from '@helmx/ui'
 export function ShimAriaProbe(): ReactNode {
@@ -109,12 +69,7 @@ test('plugins init: all three templates pass real standalone tsc --noEmit outsid
     return [template, body.dir] as const
   }))) as Record<(typeof templates)[number], string>
 
-  const [origIndex, origClient, minimalIndex, fullIndex, fullClient] = await Promise.all([
-    fsp.readFile(path.join(dirs.app, 'index.ts'), 'utf8'), fsp.readFile(path.join(dirs.app, 'client/index.tsx'), 'utf8'),
-    fsp.readFile(path.join(dirs.minimal, 'index.ts'), 'utf8'), fsp.readFile(path.join(dirs.full, 'index.ts'), 'utf8'),
-    fsp.readFile(path.join(dirs.full, 'client/index.tsx'), 'utf8'),
-  ])
-  assert.ok(origClient.includes('layout="contained"'))
+  const origIndex = await fsp.readFile(path.join(dirs.app, 'index.ts'), 'utf8')
 
   await fsp.writeFile(path.join(dirs.app, 'client/modal-probe.tsx'), `
 import { ModalDialog, type ModalDialogProps } from '@helmx/ui'
@@ -129,6 +84,16 @@ export const invalid = <ModalDialog {...props} onEscapeKeyDown={(event: string) 
   await fsp.writeFile(path.join(dirs.app, 'client/shim-aria-probe.tsx'), SHIM_ARIA_PROBE, 'utf8')
   await fsp.writeFile(path.join(dirs.app, 'client/host-event-probe.ts'), `
 import { CORE_HTTP_ROUTES, type HostEventMap } from '@helmx/protocol/browser'
+import type { PluginDefinition } from '@helmx/protocol'
+import type { Screen } from '@helmx/ui'
+// @ts-expect-error Screen layouts must stay constrained in offline clients.
+const badLayout: Parameters<typeof Screen>[0]['layout'] = 'invalid-layout'
+export const plugin: PluginDefinition = { id: 'test', name: 'test', version: '1', definePlugin(ctx) {
+  ctx.action({
+    // @ts-expect-error Action identifiers must be strings.
+    id: 42, description: 'test', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: () => ({}),
+  })
+} }
 export const list = CORE_HTTP_ROUTES['asks.list']
 export const copy = { ...CORE_HTTP_ROUTES['auth.status'] }
 export function route() { return CORE_HTTP_ROUTES['conversations.send'] }
@@ -145,23 +110,20 @@ export function deletedId(event: HostEventMap['conversation.deleted']): number {
   await fsp.writeFile(path.join(coexistDir, 'client/extra.tsx'), COEXIST_EXTRA_VIEW, 'utf8')
   await fsp.writeFile(path.join(coexistDir, 'index.ts'), `import { createHash } from 'node:crypto'\n${origIndex}\nexport const digest = createHash('sha256').update('ok').digest('hex')\n`, 'utf8')
 
-  const appTsconfig = path.join(dirs.app, 'tsconfig.json')
-  const coexistPromise = runChildAsync(process.execPath, [tscCliScript, '--noEmit', '-p', path.join(coexistDir, 'tsconfig.json')], { cwd: coexistDir, timeoutMs: 50_000 })
-  const appAndShimRes = runTscNoEmitInProcess(appTsconfig)
-  const probe = appAndShimRes.program?.getSourceFile(path.join(dirs.app, 'client/host-event-probe.ts'))
+  // All templates use the same offline SDK. Check their distinct entry points in one program.
+  const config = path.join(dirs.app, 'tsconfig.json')
+  const parsed = ts.getParsedCommandLineOfConfigFile(config, {}, {
+    ...ts.sys, onUnRecoverableConfigFileDiagnostic: d => assert.fail(String(d.messageText)),
+  })!
+  const program = ts.createProgram([
+    ...parsed.fileNames, path.join(dirs.minimal, 'index.ts'), path.join(dirs.full, 'index.ts'), path.join(dirs.full, 'client/index.tsx'),
+  ], parsed.options)
+  const probe = program.getSourceFile(path.join(dirs.app, 'client/host-event-probe.ts'))
   assert.ok(probe)
-  assert.deepEqual(appAndShimRes.program!.getDeclarationDiagnostics(probe).map(d => d.messageText), [])
-  const checkVariant = (overrides: [string, string][]) => runTscNoEmitInProcess(appTsconfig, { oldProgram: appAndShimRes.program, fileOverrides: new Map(overrides) })
-
-  const minimalRes = checkVariant([[path.join(dirs.app, 'index.ts'), minimalIndex]])
-  const fullRes = checkVariant([[path.join(dirs.app, 'index.ts'), fullIndex], [path.join(dirs.app, 'client/index.tsx'), fullClient]])
-  const badBackend = checkVariant([[path.join(dirs.app, 'index.ts'), origIndex.replace("id: 'add_item',", 'id: 42,')]])
-  const badFrontend = checkVariant([[path.join(dirs.app, 'client/index.tsx'), origClient.replace('layout="contained"', 'layout="invalid-layout"')]])
-  const withRealTypes = await coexistPromise
-
-  for (const [label, r] of [['minimal', minimalRes], ['full', fullRes], ['app + React 19 ARIA + SDK', appAndShimRes], ['real @types/react + @types/node', withRealTypes]] as const) {
-    assert.equal(r.status, 0, `tsc --noEmit failed (${label}):\n${r.stdout}\n${r.stderr}`)
-  }
-  assert.notEqual(badBackend.status, 0)
-  assert.notEqual(badFrontend.status, 0)
+  const diagnostics = [...parsed.errors, ...ts.getPreEmitDiagnostics(program), ...program.getDeclarationDiagnostics(probe)]
+  assert.equal(diagnostics.length, 0, ts.formatDiagnostics(diagnostics, {
+    getCurrentDirectory: () => workDir, getCanonicalFileName: name => name, getNewLine: () => '\n',
+  }))
+  const real = await runChildAsync(process.execPath, [tscCliScript, '--noEmit', '-p', 'tsconfig.json'], { cwd: coexistDir, timeoutMs: 50_000 })
+  assert.equal(real.status, 0, real.stdout + real.stderr)
 })

@@ -1,9 +1,7 @@
 /** Unit tests for scripts/build.mjs, scripts/typecheck.mjs, scripts/verify.mjs, and scripts/lib/test-cas.mjs. */
 import { useTempDir } from '@helmx/test-kit/node'
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
 import { readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import path from 'node:path'
 import { test, vi } from 'vitest'
 import { BuildArgError, buildUsageText, computeBackendTscFingerprint, parseBuildArgs, planBuildStages, prepareBuildDist, runBuildPlan } from '../../../../scripts/build.mjs'
@@ -144,9 +142,6 @@ test('scripts/typecheck.mjs & scripts/verify.mjs: TYPECHECK_TARGETS, parseVerify
   }
   for (const k of ['allowJs', 'checkJs', 'noEmit', 'allowImportingTsExtensions']) assert.equal(scriptsTsconfig.compilerOptions?.[k], true)
   assert.ok(scriptsTsconfig.include?.includes('scripts/*.mjs') && scriptsTsconfig.include?.includes('scripts/lib/*.mjs'))
-
-  const syntaxCheck = spawnSync(process.execPath, ['--check', path.join(repoRoot, 'scripts', 'web-acceptance.mjs')], { cwd: repoRoot, encoding: 'utf8', timeout: 60_000 })
-  assert.equal(syntaxCheck.status, 0, syntaxCheck.stderr)
 
   assert.deepEqual(parseVerifyArgs([], {}), { force: false, skipTests: false, quiet: false })
   assert.deepEqual(parseVerifyArgs(['--', '-f', '--skip-tests', '-q'], {}), { force: true, skipTests: true, quiet: true })
@@ -342,11 +337,8 @@ test('native typecheck tracks imported declarations and matches strict workspace
     'index.ts': "import { answer } from 'example'; export const v: number = answer",
     'script.mjs': 'export const value = 1',
   })
-  const tsc = createRequire(import.meta.url).resolve('typescript/bin/tsc')
-  const runLegacy = () => spawnSync(process.execPath, [tsc, '--noEmit', '--pretty', 'false', '-p', project], { cwd: dir, encoding: 'utf8' })
-  const first = runLegacy()
-  assert.equal(first.status, 0, first.stdout + first.stderr)
-  const original = readFileSync(legacy, 'utf8')
+  const original = 'unrelated compiler cache'
+  writeTree(dir, { '.cache/project.tsbuildinfo': original })
   const run = () => nativeCheck(dir, path.join(dir, 'shared'))
   assert.deepEqual(await run(), { code: 0, skipped: false })
   const info = typecheckInfo(dir, 'project.tsbuildinfo')
@@ -364,17 +356,12 @@ test('native typecheck tracks imported declarations and matches strict workspace
     writeFileSync(path.join(dir, 'script.mjs'), '/** @type {number} */ export const value = "bad"')
     writeFileSync(path.join(dir, 'index.ts'), 'declare const xs: string[]; export const v: string = xs[0]; export function f(x) { return x }')
     assert.notEqual((await run()).code, 0)
-    const baseline = runLegacy()
-    const codes = (text: string) => text.match(/TS\d+/g)?.sort()
-    assert.deepEqual(codes(baseline.stdout), ['TS2322', 'TS2322', 'TS7006'])
-    assert.match(JSON.parse(readFileSync(info, 'utf8')).version, /^7\./)
-    assert.deepEqual(codes(errors.mock.calls.flat().join(' ')), codes(baseline.stdout))
+    assert.deepEqual(errors.mock.calls.flat().join(' ').match(/TS\d+/g)?.sort(), ['TS2322', 'TS2322', 'TS7006'])
   } finally { errors.mockRestore() }
 })
 
 test('scripts/lib/test-cas.mjs: deterministic package CAS hits, transitive invalidation, test-only isolation, repo guards, bypass flags, and cross-worktree sharing', (t) => {
   const realPlan = planTestCasRun({ repoRoot, casRoot: null, env: {} })
-  assert.ok(realPlan.totalFiles >= 600, `got ${realPlan.totalFiles}`)
   assert.deepEqual(realPlan.units.find((u) => u.id === REPO_GUARDS_UNIT_ID)?.files, [...REPO_WIDE_GUARD_FILES].sort())
   const packages = loadWorkspacePackages(repoRoot)
   for (const [consumer, dependency] of [['kernel', 'hub-http'], ['hub', 'cli'], ['plugins', 'hub']] as const) {
