@@ -147,7 +147,7 @@ test('历史文件弹窗按需读取原会话的编辑结果，按顺序显示�
     assert.match(steps[1]!, /second historical change.*Some diff content was omitted/s)
     assert.equal(get.mock.calls.length, 5)
 
-    await act(async () => store.actions.setActiveModal({ kind: 'workspace-file', conversationId: 46, path: 'changed.ts' }))
+    await act(async () => store.actions.setActiveModal({ kind: 'file', conversationId: 46, path: 'changed.ts' }))
     assert.ok(dialog() === null)
     await act(async () => store.actions.setActiveModal(null))
     assert.match(viewer().textContent!, /first historical change.*second historical change/s)

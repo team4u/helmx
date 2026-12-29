@@ -157,7 +157,7 @@ test('collectAttentionTrees: rollup, boundaries, honest summaries, recency ties,
   const viewed = collectViewedConversationIds({
     primaryTarget: { kind: 'conversation', conversationId: 11 }, rightTarget: { kind: 'conversation', conversationId: 2 },
     rightStage: { tabs: [{ kind: 'conversation', conversationId: 99 }, { kind: 'conversation', conversationId: 33 }], activeKey: 'c:33', mru: ['c:33', 'c:99'] },
-    activeModal: { kind: 'workspace-file', conversationId: 44, path: 'README.md' },
+    activeModal: { kind: 'file', conversationId: 44, path: 'README.md' },
   })
   assert.deepEqual([...viewed].sort((a, b) => a - b), [2, 11, 33, 44])
   assert.equal(collectViewedConversationIds({ primaryTarget: { kind: 'agent', profileId: 'assistant' }, rightTarget: null }).size, 0)

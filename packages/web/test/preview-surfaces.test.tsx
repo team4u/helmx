@@ -1,4 +1,5 @@
 import './helpers/register-happy-dom.js'
+import { PreviewShell } from '../src/conversation/PreviewShell.js'
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, test } from 'vitest'
 import { StrictMode, act, createElement as e, useState } from 'react'
@@ -10,10 +11,6 @@ import { jsonOk, withPreviewFetch } from './helpers/fetch-stub.js'
 import { deferred, makeConversation, makePlugin, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
 import type { NormalizedComposerInsertPayload } from '../src/conversation/composer-inserts.js'
 
-const { WorkspaceFileSurface } = await import('../src/conversation/WorkspaceFileSurface.js')
-const { WorkspaceFilePreviewModal } = await import('../src/conversation/WorkspaceFilePreviewModal.js')
-const { ArtifactPreviewSurface } = await import('../src/conversation/ArtifactPreviewSurface.js')
-const { ArtifactPreviewModal } = await import('../src/conversation/ArtifactPreviewModal.js')
 const { clearPendingComposerInserts, registerComposerInsertTarget } = await import('../src/conversation/composer-inserts.js')
 const { seedPluginClientModule } = await import('../src/lib/plugin-client.js')
 const { HostStoreProviders, withStoreRoot } = await import('./helpers/host-store.js')
@@ -43,13 +40,13 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
   beforeEach(ensureHappyDom)
   afterEach(resetHappyDom)
 
-  test('WorkspaceFileSurface: loading/Markdown/error, #L source default + Rich toggle, active pause/revalidate, focus/refresh error & StrictMode cleanup', async () => {
+  test('File surface: loading/Markdown/error, #L source default + Rich toggle, active pause/revalidate, focus/refresh error & StrictMode cleanup', async () => {
     const pending = deferred<void>()
     let failNext = false
     await withObjectUrlShim(async (shim) => {
       await withPreviewFetch(async () => (failNext ? jsonOk({ error: { code: 'not_found', message: 'File missing' } }, 404) : pending.promise.then(() => mdResp('# Guide\n\nBody text\n'))), async () => {
         const store = makeTestStore({ conversations: [conv(11, '/repo')] })
-        await withStoreRoot(store, e(WorkspaceFileSurface, { conversationId: 11, path: 'docs/guide.md' }), async ({ host, rerender }) => {
+        await withStoreRoot(store, e(PreviewShell, { target: { kind: 'file', conversationId: 11, path: 'docs/guide.md' } }), async ({ host, rerender }) => {
           const pane = host.querySelector<HTMLElement>('.helmx-pane.preview-surface-pane[data-preview-surface="file"]')!
           const topbar = pane.querySelector<HTMLElement>('.preview-surface-toolbar.helmx-pane-toolbar[role="toolbar"]')!
           assert.ok(!host.querySelector('[role="dialog"]') && !pane.querySelector('header.pane-topbar.preview-surface-topbar') && pane.querySelector('.preview-modal-loading'))
@@ -68,13 +65,13 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
           assert.equal(pane.querySelector('[role="status"]')?.textContent, 'File refreshed')
 
           failNext = true
-          await rerender(e(WorkspaceFileSurface, { conversationId: 11, path: 'docs/missing.md' })); await flush()
+          await rerender(e(PreviewShell, { target: { kind: 'file', conversationId: 11, path: 'docs/missing.md' } })); await flush()
           assert.match(pane.querySelector('.preview-surface-body .callout.callout-error')?.textContent ?? '', /File missing/)
         })
       })
 
       await withPreviewFetch(async () => mdResp('# Title\n\n## Section\n\nBody\n'), async () => {
-        await withStoreRoot(makeTestStore({ conversations: [conv(12, '/repo')] }), e(WorkspaceFileSurface, { conversationId: 12, path: 'CHANGELOG.md', startLine: 2, endLine: 3 }), async ({ host }) => {
+        await withStoreRoot(makeTestStore({ conversations: [conv(12, '/repo')] }), e(PreviewShell, { target: { kind: 'file', conversationId: 12, path: 'CHANGELOG.md', startLine: 2, endLine: 3 } }), async ({ host }) => {
           await flush()
           const tb = host.querySelector<HTMLElement>('.preview-surface-toolbar.helmx-pane-toolbar[role="toolbar"]')!
           assert.ok(host.querySelector('.preview-modal-code') && !host.querySelector('.artifact-markdown-preview') && /L2-3/.test(tb.querySelector('.helmx-pane-toolbar-meta')?.textContent ?? '') && !/L2-3/.test(tb.querySelector('.helmx-pane-toolbar-actions')?.textContent ?? ''))
@@ -93,19 +90,19 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
       let fetchCount = 0, failIo = false, bodyText = '# Version 1\n\nInitial'
       await withPreviewFetch(async () => (++fetchCount, failIo ? jsonOk({ error: { code: 'io_error', message: 'Disk timeout' } }, 500) : mdResp(bodyText)), async () => {
         const s14 = makeTestStore({ conversations: [conv(14, '/repo', { status: 'working', completionSeq: 1 })] })
-        await withStoreRoot(s14, e(WorkspaceFileSurface, { conversationId: 14, path: 'notes.md', active: false }), async ({ host, rerender }) => {
+        await withStoreRoot(s14, e(PreviewShell, { target: { kind: 'file', conversationId: 14, path: 'notes.md' }, active: false }), async ({ host, rerender }) => {
           await flush(); assert.equal(fetchCount, 1)
           const preview = host.querySelector<HTMLElement>('.artifact-markdown-preview')!
           bodyText = '# Version 2\n\nUpdated'
           await act(async () => { window.dispatchEvent(new Event('focus')); document.dispatchEvent(new Event('visibilitychange')); s14.updateLive((p) => ({ ...p, conversations: [conv(14, '/repo', { status: 'idle', completionSeq: 2 })] })) })
           await flush(); assert.equal(fetchCount, 1)
-          await rerender(e(WorkspaceFileSurface, { conversationId: 14, path: 'notes.md', active: true })); await flush()
+          await rerender(e(PreviewShell, { target: { kind: 'file', conversationId: 14, path: 'notes.md' }, active: true })); await flush()
           assert.equal(fetchCount, 2); assert.ok(host.querySelector('.artifact-markdown-preview') === preview && /Version 2/.test(preview.textContent ?? ''))
         })
 
         fetchCount = 0; bodyText = '# Active Initial\n\nBody'
         const s16 = makeTestStore({ conversations: [conv(16, '/repo')] })
-        await withStoreRoot(s16, e(WorkspaceFileSurface, { conversationId: 16, path: 'active.md', active: true }), async ({ host }) => {
+        await withStoreRoot(s16, e(PreviewShell, { target: { kind: 'file', conversationId: 16, path: 'active.md' }, active: true }), async ({ host }) => {
           await flush(); assert.equal(fetchCount, 1)
           bodyText = '# Active Refocused\n\nFresh'; await act(async () => { window.dispatchEvent(new Event('focus')) }); await flush()
           assert.equal(fetchCount, 2); assert.match(host.textContent ?? '', /Active Refocused/)
@@ -116,7 +113,7 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
       })
 
       await withPreviewFetch(async () => new Response(new Blob([pngBytes], { type: 'image/png' }), { status: 200, headers: { 'Content-Type': 'image/png' } }), async () => {
-        await withMountedRoot(e(StrictMode, null, e(HostStoreProviders, { value: makeTestStore({ conversations: [conv(15, '/repo')] }) }, e(WorkspaceFileSurface, { conversationId: 15, path: 'assets/chart.png' }))), async ({ host }) => {
+        await withMountedRoot(e(StrictMode, null, e(HostStoreProviders, { value: makeTestStore({ conversations: [conv(15, '/repo')] }) }, e(PreviewShell, { target: { kind: 'file', conversationId: 15, path: 'assets/chart.png' } }))), async ({ host }) => {
           await waitForCondition(() => host.querySelector('img.preview-modal-image') !== null)
           assert.deepEqual(shim.active(), [host.querySelector<HTMLImageElement>('img.preview-modal-image')!.getAttribute('src')!])
         })
@@ -146,7 +143,7 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
           default: return picture('/external/changed.png', new Uint8Array([137, 80, 78, 72]))
         }
       }, async () => {
-        await withStoreRoot(store, <WorkspaceFileSurface conversationId={18} path="chart.png" />, async ({ host }) => {
+        await withStoreRoot(store, <PreviewShell target={{ kind: 'file', conversationId: 18, path: 'chart.png' }} />, async ({ host }) => {
           const image = () => host.querySelector('img.preview-modal-image')
           await waitForCondition(() => image()?.getAttribute('alt') === 'original.png')
           const firstUrl = image()?.getAttribute('src')
@@ -175,7 +172,7 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
     })
   })
 
-  test('ArtifactPreviewSurface, PREVIEW_TOOLBAR_SLOT, modal vs surface diffs, Retry recovery & Escape focus restore', async () => {
+  test('Artifact surface, PREVIEW_TOOLBAR_SLOT, modal vs surface diffs, Retry recovery & Escape focus restore', async () => {
     const mdBytes = new TextEncoder().encode('# Report\n\n## Summary\n\nDetails')
     let loadMetaCalls = 0
     const received: PreviewToolbarSlotProps[] = []
@@ -195,7 +192,7 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
         if (u.includes('chart.png')) return new Response(new Blob([pngBytes], { type: 'image/png' }), { status: 200, headers: { 'Content-Type': 'image/png', 'x-helmx-resolved-path': encodeURIComponent('/var/img/chart.png'), 'x-helmx-inside-cwd': '0' } })
         return new Response('not found', { status: 404 })
       }, async () => {
-        // 1. ArtifactPreviewSurface load + Rich/Source + StrictMode
+        // 1. Artifact surface load + Rich/Source + StrictMode
         const s21 = makeTestStore({ conversations: [conv(21, '/repo')], conversationArtifacts: {} })
         const origLoad = s21.actions.loadConversationArtifacts
         stubStoreActions(s21, {
@@ -205,7 +202,7 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
             return origLoad(cid)
           },
         })
-        await withStoreRoot(s21, e(ArtifactPreviewSurface, { artifactId: 'art-md', conversationId: 21 }), async ({ host }) => {
+        await withStoreRoot(s21, e(PreviewShell, { target: { kind: 'artifact', artifactId: 'art-md', conversationId: 21 } }), async ({ host }) => {
           await flush(); assert.equal(loadMetaCalls, 1)
           const pane = host.querySelector<HTMLElement>('.helmx-pane.preview-surface-pane[data-preview-surface="artifact"]')!
           assert.ok(pane.querySelector('.preview-surface-toolbar')?.getAttribute('aria-label') === 'report.md' && !pane.querySelector('.preview-surface-path') && pane.querySelector('.artifact-markdown-preview'))
@@ -215,7 +212,7 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
           assert.ok(pane.querySelector('.preview-modal-code') && !pane.querySelector('.artifact-markdown-preview'))
         })
         assert.equal(shim.active().length, 0)
-        await withMountedRoot(e(StrictMode, null, e(HostStoreProviders, { value: s21 }, e(ArtifactPreviewSurface, { artifactId: 'art-img', conversationId: 21 }))), async ({ host }) => {
+        await withMountedRoot(e(StrictMode, null, e(HostStoreProviders, { value: s21 }, e(PreviewShell, { target: { kind: 'artifact', artifactId: 'art-img', conversationId: 21 } }))), async ({ host }) => {
           await waitForCondition(() => host.querySelector('img.preview-modal-image') !== null)
           assert.deepEqual(shim.active(), [host.querySelector<HTMLImageElement>('img.preview-modal-image')!.getAttribute('src')!])
         })
@@ -229,26 +226,26 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
           uiContributions: [{ pluginId: 'demo-preview-slot', surface: 'plugin.slot', spec: { id: 'probe-action', target: PREVIEW_TOOLBAR_SLOT, client: { module: 'slot.tsx', export: 'ProbeAction' } } }],
         })
         const expectedFileSrc = { kind: 'workspace-file', conversationId: 31, path: '/srv/docs/guide.md', resolvedPath: '/srv/docs/guide.md', nodeId: 'gpu-box' }
-        await withStoreRoot(s31, e(WorkspaceFilePreviewModal, { conversationId: 31, path: '/srv/docs/guide.md', onClose: () => {}, inline: true }), async ({ host }) => {
+        await withStoreRoot(s31, e(PreviewShell, { target: { kind: 'file', conversationId: 31, path: '/srv/docs/guide.md' }, modal: { onClose: () => {}, inline: true } }), async ({ host }) => {
           await flush(); assert.ok(host.querySelector('[data-slot-probe="workspace-file:modal"]'))
           const p = received.findLast((x) => x.source.kind === 'workspace-file' && x.surface === 'modal' && x.loaded)!
           assert.deepEqual([p.source, p.name, p.markdown, p.textExceeded], [expectedFileSrc, 'guide.md', true, false])
         })
-        await withStoreRoot(s31, e(WorkspaceFileSurface, { conversationId: 31, path: '/srv/docs/guide.md' }), async ({ host }) => {
+        await withStoreRoot(s31, e(PreviewShell, { target: { kind: 'file', conversationId: 31, path: '/srv/docs/guide.md' } }), async ({ host }) => {
           await flush(); assert.ok(host.querySelector('[data-slot-probe="workspace-file:surface"]'))
           assert.deepEqual(received.findLast((x) => x.source.kind === 'workspace-file' && x.surface === 'surface' && x.loaded)!.source, expectedFileSrc)
         })
         const csv = { artifactId: 'art-csv', conversationId: 32 }
         for (const surface of ['modal', 'surface'] as const) {
           const modal = surface === 'modal'
-          const view = modal ? <ArtifactPreviewModal {...csv} onClose={() => {}} inline /> : <ArtifactPreviewSurface {...csv} />
+          const view = <PreviewShell target={{ kind: 'artifact', ...csv }} modal={modal ? { onClose() {}, inline: true } : undefined} />
           await withStoreRoot(s31, view, async ({ host }) => {
             await flush()
             const bar = host.querySelector(modal ? '.helmx-modal-toolbar' : '.preview-surface-toolbar')!
             assert.ok(bar.querySelector('button[aria-label="Copy"]') && bar.querySelector(`[data-slot-probe="artifact:${surface}"]`) && bar.querySelector('button[aria-label="Download"]'), surface)
           })
         }
-        await withStoreRoot(s31, e(WorkspaceFilePreviewModal, { conversationId: 32, path: '/var/img/chart.png', onClose: () => {}, inline: true }), async ({ host }) => {
+        await withStoreRoot(s31, e(PreviewShell, { target: { kind: 'file', conversationId: 32, path: '/var/img/chart.png' }, modal: { onClose: () => {}, inline: true } }), async ({ host }) => {
           await waitForCondition(() => host.querySelector('img.preview-modal-image') !== null)
           const t = host.querySelector('.helmx-modal-header-tools')!
           const titleRow = host.querySelector('.helmx-modal-title-row')!
@@ -259,14 +256,14 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
           await openPreviewMore(); assert.deepEqual(menuItemLabels(), ['Refresh file'])
           await actKey(document.body.querySelector<HTMLElement>('[role="menu"]')!, 'Escape'); await flush()
         })
-        await withStoreRoot(s31, e(WorkspaceFileSurface, { conversationId: 32, path: '/var/img/chart.png' }), async ({ host }) => {
+        await withStoreRoot(s31, e(PreviewShell, { target: { kind: 'file', conversationId: 32, path: '/var/img/chart.png' } }), async ({ host }) => {
           await waitForCondition(() => host.querySelector('img.preview-modal-image') !== null)
           const tb = host.querySelector('.preview-surface-toolbar')!, a = tb.querySelector('.helmx-pane-toolbar-actions')!, m = tb.querySelector('.helmx-pane-toolbar-meta')?.textContent ?? ''
           assert.ok(/Outside cwd/.test(m) && /mac-mini/.test(m) && a.querySelector('button.preview-more-trigger') && a.querySelector('[data-slot-probe="workspace-file:surface"]') && a.querySelector('button[aria-label="Download"]') && !a.querySelector('button[aria-label="Copy"]') && !a.querySelector('button[aria-label="Refresh file"]'))
           // 非文本预览无 start：P3 徽标留在首行 meta，体积不再占位（折进路径提示）。
           assert.ok(tb.querySelector('.helmx-pane-toolbar-start') === null && tb.querySelectorAll('.badge').length === 2 && tb.querySelector('.preview-surface-path')?.getAttribute('title') === '/var/img/chart.png · 4 B')
         })
-        await withStoreRoot(s31, e(ArtifactPreviewSurface, { artifactId: 'art-slot-s', conversationId: 31 }), async ({ host }) => {
+        await withStoreRoot(s31, e(PreviewShell, { target: { kind: 'artifact', artifactId: 'art-slot-s', conversationId: 31 } }), async ({ host }) => {
           await flush(); assert.ok(host.querySelector('[data-slot-probe="artifact:surface"]'))
           assert.deepEqual(received.findLast((x) => x.source.kind === 'artifact' && x.surface === 'surface' && x.loaded)!.source, { kind: 'artifact', artifactId: 'art-slot-s', conversationId: 31 })
           await act(async () => { s31.updateLive((prev) => ({ ...prev, uiContributions: [] })) }); await flush()
@@ -279,9 +276,9 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
       await withPreviewFetch(async () => (failFirst ? ((failFirst = false), jsonOk({ error: { message: 'Node offline' } }, 503)) : mdResp('# Recovered\n\nReady')), async () => {
         const s = makeTestStore({ conversations: [conv(33, '/repo')], conversationArtifacts: { 33: [artifactMeta('art-retry', 33, 'retry.md', 'text/markdown', 38)] } })
         for (const el of [
-          e(ArtifactPreviewSurface, { artifactId: 'art-retry', conversationId: 33 }),
-          e(WorkspaceFilePreviewModal, { conversationId: 33, path: 'README.md', onClose: () => {}, inline: true }),
-          e(WorkspaceFileSurface, { conversationId: 33, path: 'README.md' }),
+          e(PreviewShell, { target: { kind: 'artifact', artifactId: 'art-retry', conversationId: 33 } }),
+          e(PreviewShell, { target: { kind: 'file', conversationId: 33, path: 'README.md' }, modal: { onClose: () => {}, inline: true } }),
+          e(PreviewShell, { target: { kind: 'file', conversationId: 33, path: 'README.md' } }),
         ]) {
           failFirst = true
           await withStoreRoot(s, el, async ({ host }) => {
@@ -295,7 +292,7 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
         const s = makeTestStore({ conversations: [conv(34, '/repo')] })
         function FocusHarness() {
           const [open, setOpen] = useState(false)
-          return e(HostStoreProviders, { value: s }, e('button', { type: 'button', 'data-open-preview': 'true', onClick: () => setOpen(true) }, 'Open'), open ? e(WorkspaceFilePreviewModal, { conversationId: 34, path: 'docs/focus.md', onClose: () => setOpen(false), inline: true }) : null)
+          return e(HostStoreProviders, { value: s }, e('button', { type: 'button', 'data-open-preview': 'true', onClick: () => setOpen(true) }, 'Open'), open ? e(PreviewShell, { target: { kind: 'file', conversationId: 34, path: 'docs/focus.md' }, modal: { onClose: () => setOpen(false), inline: true } }) : null)
         }
         await withMountedRoot(e(FocusHarness), async ({ host }) => {
           const opener = host.querySelector<HTMLButtonElement>('[data-open-preview="true"]')!
@@ -304,7 +301,7 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
           await actKey(document, 'Escape'); await flush()
           assert.ok(!host.querySelector('[role="dialog"]') && document.activeElement === opener)
         })
-        await withStoreRoot(s, e(WorkspaceFileSurface, { conversationId: 34, path: 'docs/focus.md' }), async ({ host }) => {
+        await withStoreRoot(s, e(PreviewShell, { target: { kind: 'file', conversationId: 34, path: 'docs/focus.md' } }), async ({ host }) => {
           await flush(); const region = host.querySelector<HTMLElement>('.preview-modal-body.preview-surface-body[role="region"]')!
           assert.equal(region.getAttribute('tabindex'), '0'); region.focus(); assert.ok(document.activeElement === region)
         })
@@ -325,7 +322,7 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
         }, async () => {
           const s = makeTestStore({ conversations: [conv(35, '/repo'), conv(99, '/other')], primaryTarget: { kind: 'conversation', conversationId: 35 } })
           let closes = 0
-          await withStoreRoot(s, e(WorkspaceFilePreviewModal, { conversationId: 35, path: 'src/demo.ts', onClose: () => { closes += 1 }, inline: true }), async ({ host }) => {
+          await withStoreRoot(s, e(PreviewShell, { target: { kind: 'file', conversationId: 35, path: 'src/demo.ts' }, modal: { onClose: () => { closes += 1 }, inline: true } }), async ({ host }) => {
             await waitForCondition(() => host.querySelector('.code-line-num') !== null)
             const nums = host.querySelectorAll<HTMLElement>('.code-line-num')
             await actClick(nums[0]!)
@@ -345,12 +342,12 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
             assert.equal(delivered[0]!.insertText, undefined)
             assert.deepEqual(delivered[0]!.references[0]?.quote, { sourceProvider: 'core:workspace', conversationId: 35, text: 'const two = 2' })
           })
-          await withStoreRoot(s, e(WorkspaceFileSurface, { conversationId: 35, path: '/etc/hosts' }), async ({ host }) => {
+          await withStoreRoot(s, e(PreviewShell, { target: { kind: 'file', conversationId: 35, path: '/etc/hosts' } }), async ({ host }) => {
             await waitForCondition(() => host.querySelector('.code-line-num') !== null)
             await actClick(host.querySelector<HTMLButtonElement>('button[data-preview-reference="true"]')!)
             assert.ok(delivered[1]!.references.length === 0 && /\/etc\/hosts/.test(delivered[1]!.insertText ?? ''))
           })
-          await withStoreRoot(s, e(ArtifactPreviewSurface, { artifactId: 'art-foreign', conversationId: 99 }), async ({ host }) => {
+          await withStoreRoot(s, e(PreviewShell, { target: { kind: 'artifact', artifactId: 'art-foreign', conversationId: 99 } }), async ({ host }) => {
             await waitForCondition(() => host.querySelector('button[data-preview-reference="true"]') !== null)
             await actClick(host.querySelector<HTMLButtonElement>('button[data-preview-reference="true"]')!)
             assert.ok(delivered[2]!.attachments.length === 0 && /artifact:art-foreign/.test(delivered[2]!.insertText ?? ''))

@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
-  isElementVisibleInDocument, FloatingLayerRegistryContext, FloatingPortalContainerContext, KeepAliveBoundary, ScreenTopbarNavigationContext,
+  isElementVisibleInDocument, revokeHtmlScripts, FloatingLayerRegistryContext, FloatingPortalContainerContext, KeepAliveBoundary, ScreenTopbarNavigationContext,
   ScreenTopbarTrailingContext, useIsomorphicLayoutEffect, useScreenTopbarNavigation, useScreenTopbarTrailing,
   type FloatingLayerRegistry, type ScreenTopbarNavigationState,
 } from '@helmx/ui'
@@ -72,6 +72,7 @@ function Editor({ slot }: { slot: Destination }) {
   const focused = useRef<HTMLElement | null>(null)
   useIsomorphicLayoutEffect(() => {
     container.className = 'workspace-editor'
+    revokeHtmlScripts(container)
     element.appendChild(container)
     const target = focused.current
     const active = document.activeElement

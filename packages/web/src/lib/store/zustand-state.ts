@@ -24,6 +24,7 @@ import { buildSameTreeWorkspacesMap, type WorkspaceConversationNode } from '../.
 import { createWebTranslator } from '../../i18n/catalog.js'
 import { summarizeConversationBackgroundActivity } from '../../shell/background-activity-model.js'
 import { publishBackgroundIndex } from '../../shell/conversation-status-model.js'
+import { isTransientOverlayModal } from '../../shell/viewer-window-pool-model.js'
 import { getStoredSidebarCollapsed } from '../../shell/shortcuts-model.js'
 import { createEmptyWorkspaceTabsState, type WorkspaceTabsControllerState } from '../../shell/workspace-tabs-model.js'
 import { affectedConversations, conversationIndex, summaryChange, type SummaryChange } from '../conversation-index.js'
@@ -373,7 +374,8 @@ export function deriveNextNavPatch(
   const before = prev.locationState.rightFrame
   const after = location.rightFrame
   const sameFrame = before === after || (before && after && isSameRightStageFrame(before, after))
-  if (!sameFrame || nav.primaryTarget !== prev.nav.primaryTarget || nav.activeModal !== prev.nav.activeModal) {
+  // Command and shortcut dialogs temporarily cover the current address, including its preview chain.
+  if (!sameFrame || nav.primaryTarget !== prev.nav.primaryTarget || (nav.activeModal !== prev.nav.activeModal && !isTransientOverlayModal(nav.activeModal))) {
     out.locationState = location
     out.homeLandingPending = !prev.homeLandingSettled && bootNeedsHomeLanding && isSameLocationState(location, bootLocation)
   }

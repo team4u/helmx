@@ -1,11 +1,11 @@
 import { useMemo, useRef, useState, type ContextType, type ReactNode } from 'react'
 import { ConversationPreview, ConversationPreviewContext, usePluginClientHost, type ConversationPreviewTarget, type ReusePreviewTarget } from '@helmx/plugin-client'
-import { isElementVisibleInDocument } from '@helmx/ui'
+import { returnPreviewFocus } from '../lib/preview-model.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { isDocumentModal } from '../lib/preview-model.js'
+import { persistedModal } from '../lib/url-hash-model.js'
 import type { NavSlice } from '../lib/store/types.js'
 import { useConversationSummary, useHelmxExternalStore, useHelmxSelector } from '../lib/store-context.js'
-import { SPLIT_NARROW_MAX_WIDTH, type ActiveModal } from '../lib/types.js'
+import { isInlineRightStageViewport, SPLIT_NARROW_MAX_WIDTH, type ActiveModal } from '../lib/types.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import { resolveConversationSplit } from '../lib/workbench-navigation.js'
 
@@ -14,10 +14,6 @@ type Preview = { id: number; entryId?: number; askId?: string; origin?: HTMLElem
 function visiblePanel({ primaryTarget, rightTarget, rightOpen }: NavSlice, id: number) {
   if (primaryTarget.kind === 'conversation' && primaryTarget.conversationId === id) return 'primary'
   if (rightOpen && rightTarget?.kind === 'conversation' && rightTarget.conversationId === id) return 'split'
-}
-
-function documentPreview(modal: ActiveModal) {
-  return isDocumentModal(modal) || modal?.kind === 'skill-preview' ? modal : null
 }
 
 // A streaming paragraph, task row or detail dialog can disappear while the reader is still typing.
@@ -44,9 +40,10 @@ export function ConversationPreviews({ children }: { children: ReactNode }) {
       const panel = visiblePanel(nav, conversationId)
       if (!panel && !store.getConversationDraftPanel(conversationId)) return false
       beforeReuse?.()
-      if (documentPreview(nav.activeModal) && store.getActiveModal() === nav.activeModal) store.actions.setActiveModal(null)
+      if (persistedModal(nav.activeModal) && store.getActiveModal() === nav.activeModal) store.actions.setActiveModal(null)
       if (panel) {
         store.runInBatch(() => {
+          if (panel === 'primary' && nav.rightOpen && (nav.rightMaximized || !isInlineRightStageViewport())) store.actions.collapseRightStage()
           if (entryId === undefined) store.actions.setFocusedPanel(panel)
           else store.actions.openTarget({ kind: 'conversation', conversationId, entryId }, {
             split: panel === 'split', tabMode: panel === 'split' && nav.rightStage.activeKey === nav.rightStage.previewKey ? 'preview' : undefined,
@@ -69,7 +66,7 @@ export function ConversationPreviews({ children }: { children: ReactNode }) {
         const askId = options?.askId
         const target = { conversationId: id, entryId, askId }
         if (!validate(target) || reuseWorkspace(target) || reusePreview(target)) return
-        const sourceModal = documentPreview(store.getActiveModal())
+        const sourceModal = persistedModal(store.getActiveModal())
         setPreviews(list => [...list.filter(p => p.id !== id), { id, entryId, askId, origin, suspended: false, sourceModal }])
       },
     }
@@ -96,11 +93,5 @@ function Reader({ preview, suspend, close }: { preview: Preview; suspend: (value
       if (navigating && sourceModal && sourceModal === store.getActiveModal()) store.actions.setActiveModal(null)
       close()
     }}
-    onCloseAutoFocus={event => {
-      if (leaving.current) event.preventDefault()
-      else if (origin && document.activeElement === document.body && isElementVisibleInDocument(origin, { checkInert: true })) {
-        event.preventDefault()
-        origin.focus({ preventScroll: true })
-      }
-    }} />
+    onCloseAutoFocus={event => returnPreviewFocus(event, origin, leaving.current ? store.getFocusedPanel() : undefined)} />
 }

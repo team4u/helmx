@@ -4,7 +4,7 @@ import { rightStageOwnerKey } from '../lib/workspace-transition.js'
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type Ref } from 'react'
 import { createPortal } from 'react-dom'
 import {
-  Badge, Dialog, EmptyState, DialogContent, DialogOverlay, DialogPortal, DialogTitle,
+  Badge, Dialog, EmptyState, revokeHtmlScripts, DialogContent, DialogOverlay, DialogPortal, DialogTitle,
   DropdownMenuItem, DropdownMenuSeparator,
   FloatingLayerRegistryContext, FloatingPortalContainerHost, HelmxIcon, IconButton, KeepAliveBoundary, ScreenHostContext, ScreenTopbarNavigationContext, TabCountButton, TabStrip, TabSwitcherDialog, Tooltip, formatShortcutDisplay,
   useHasOpenOverlay, useIsomorphicLayoutEffect, useScreenTopbarNavigation, type FloatingLayerRegistry, type HelmxIconName, type ScreenBeforeTabCloseHandler, type ScreenTabMetaUpdate, type ScreenTopbarNavigationState, type TabStripItem,
@@ -15,8 +15,8 @@ import type { ConversationSummary, ScreenParamsScope } from '@helmx/protocol/bro
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
   activeRightStageFrame, bindRightWorkbenchFrames, canPromoteRightFrame, collectRightStageConversationFrameIds,
-  collectOpenWorkbenchTabs, DEFAULT_RIGHT_STAGE_CONVERSATION_WINDOW_LIMIT, isRightStagePreview,
-  rightFrameParamsEqual, resolveRightWorkbenchConversationId, rightStageFrameKey, type RightStageFrame, type RightStagePreviewFrame, type RightStageState,
+  collectOpenWorkbenchTabs, DEFAULT_RIGHT_STAGE_CONVERSATION_WINDOW_LIMIT,
+  rightFrameParamsEqual, resolveRightWorkbenchConversationId, rightStageFrameKey, type RightStageFrame, type RightStageState,
 } from '../lib/right-stage-model.js'
 import {
   HelmxExternalStoreContext, useConversationArtifacts, useConversationBackgroundSlice,
@@ -28,7 +28,7 @@ import { applyRouteParamsPatch, partitionScreenParamsPatch } from '../lib/space-
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { useRetainedConversationSummaries } from '../lib/store/use-retained-conversation-summaries.js'
 import { useRetainedConversationWindows } from '../lib/store/use-retained-conversation-windows.js'
-import { isSameResolvedTarget, RIGHT_STAGE_OVERLAY_COMPACT_MAX_WIDTH, type ResolvedTarget } from '../lib/types.js'
+import { isDocumentTarget, type DocumentTarget, isSameResolvedTarget, RIGHT_STAGE_OVERLAY_COMPACT_MAX_WIDTH, type ResolvedTarget } from '../lib/types.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import { useScreenTabBinding } from '../screens/use-screen-tab-binding.js'
 import { buildCanonicalScreenSidebarEntries, partitionSidebarViewEntries } from '../shell/rail-views-preference.js'
@@ -36,7 +36,7 @@ import { formatModShortcut } from '../shell/shortcuts-model.js'
 import { SplitOpenMenu } from '../shell/SplitOpenMenu.js'
 import { useStandbyTabLabels } from '../shell/use-standby-tab-labels.js'
 import { LockRightStageButton, MaximizeRightStageButton } from '../ui/SplitControls.js'
-import { ArtifactPreviewSurface } from './ArtifactPreviewSurface.js'
+import { PreviewShell } from './PreviewShell.js'
 import { getComposerDirtySummary } from './composer-dirty.js'
 import { ConversationEditor } from './ConversationEditor.js'
 import { EditorSlot } from '../shell/WorkspaceEditors.js'
@@ -50,7 +50,6 @@ import {
 } from './right-stage-view-model.js'
 import { useWorkbenchTabs } from './workbench-hooks.js'
 import { WorkbenchSurfaceBody } from './WorkbenchView.js'
-import { WorkspaceFileSurface } from './WorkspaceFileSurface.js'
 
 export interface RightStageTargetRenderOptions {
   visible?: boolean; tabKey?: string; onTabMetaChange?: (meta: ScreenTabMetaUpdate) => void
@@ -255,7 +254,7 @@ function RightStageConversationFrameHost({ conversationId, isActive }: {
 function RightStageAuxiliaryFrameHost({
   frameKey, frame, isActive, isVisible, primaryConversationId, renderTargetPane, onPinTab, onCloseTab,
 }: {
-  frameKey: string; frame: Exclude<RightStageFrame, RightStagePreviewFrame | { kind: 'conversation' }>; isActive: boolean; isVisible: boolean
+  frameKey: string; frame: Exclude<RightStageFrame, DocumentTarget | { kind: 'conversation' }>; isActive: boolean; isVisible: boolean
   primaryConversationId: number | undefined
   renderTargetPane: (target: Exclude<ResolvedTarget, { kind: 'conversation' }>, options?: RightStageTargetRenderOptions) => ReactNode
   onPinTab: () => void
@@ -300,7 +299,7 @@ function RightStageAuxiliaryFrameHost({
 }
 
 const RightStagePreviewHost = memo(function RightStagePreviewHost({ frame, owner, visible, navigation }: {
-  frame: RightStagePreviewFrame; owner: string; visible: boolean; navigation: ScreenTopbarNavigationState
+  frame: DocumentTarget; owner: string; visible: boolean; navigation: ScreenTopbarNavigationState
 }) {
   const body = useRef<HTMLDivElement>(null)
   useIsomorphicLayoutEffect(() => {
@@ -316,15 +315,11 @@ const RightStagePreviewHost = memo(function RightStagePreviewHost({ frame, owner
       <ScreenTopbarNavigationContext.Provider value={navigation}>
         <PreviewOwnerContext value={owner}>
           <PreviewModeContext value="preview">
-            {frame.kind === 'file' ? (
-              <div className="right-stage-target-frame" data-right-frame-kind="file" data-conversation-id={frame.conversationId} data-file-path={frame.path} data-start-line={frame.startLine} data-end-line={frame.endLine}>
-                <WorkspaceFileSurface conversationId={frame.conversationId} path={frame.path} startLine={frame.startLine} endLine={frame.endLine} active={visible} />
-              </div>
-            ) : (
-              <div className="right-stage-target-frame" data-right-frame-kind="artifact" data-artifact-id={frame.artifactId} data-conversation-id={frame.conversationId}>
-                <ArtifactPreviewSurface artifactId={frame.artifactId} conversationId={frame.conversationId} active={visible} />
-              </div>
-            )}
+            <div className="right-stage-target-frame" data-right-frame-kind={frame.kind} data-conversation-id={frame.conversationId}
+              {...(frame.kind === 'file' ? { 'data-file-path': frame.path, 'data-start-line': frame.startLine, 'data-end-line': frame.endLine }
+                : { 'data-artifact-id': frame.artifactId })}>
+              <PreviewShell target={frame} active={visible} />
+            </div>
           </PreviewModeContext>
         </PreviewOwnerContext>
       </ScreenTopbarNavigationContext.Provider>
@@ -475,9 +470,17 @@ export function RightStageShell({
     dirtyTabKeys: dirtyTabKeySet, dynamicMetaByKey: screenDynamicMetaByKey, groupedUi, pluginDocs, locale, t,
   }), [rightStage, conversations, trackedAttention, backgroundSnapshot.byConversation, activeConvDetail, activeConversationId, artifactNames, dirtyTabKeySet, screenDynamicMetaByKey, groupedUi, pluginDocs, locale, t])
 
-  const keptAliveKeys = useMemo(() => new Set(rightStageWindows.filter(entry => entry.ownerKey === ownerKey).map(entry => entry.frameKey)), [rightStageWindows, ownerKey])
+  // Tab order belongs to the strip. Moving a panel ancestor also reloads any live iframe below it.
+  const auxiliary = useMemo(() => {
+    const kept = new Set(rightStageWindows.filter(entry => entry.ownerKey === ownerKey).map(entry => entry.frameKey))
+    return [...rightStage.tabs, ...rememberedDrafts].flatMap(frame => {
+      if (frame.kind === 'conversation' || isDocumentTarget(frame)) return []
+      const key = rightStageFrameKey(frame)
+      return kept.has(key) || dirtyTabKeySet.has(key) ? [{ frame, key }] : []
+    }).sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
+  }, [rightStage.tabs, rememberedDrafts, rightStageWindows, ownerKey, dirtyTabKeySet])
   // Keep mounted media and document nodes in place as their priority changes.
-  const previewWindows = useMemo(() => rightStageWindows.filter(entry => isRightStagePreview(entry.frame)).sort((a, b) => a.id - b.id), [rightStageWindows])
+  const previewWindows = useMemo(() => rightStageWindows.filter(entry => isDocumentTarget(entry.frame)).sort((a, b) => a.id - b.id), [rightStageWindows])
   const activeAriaLabel = useMemo(() => activeFrame !== undefined
     ? resolveRightStageAriaLabel({ activeFrame, conversations, activeConversationDetailTitle: activeConvDetail?.title, artifactNames, groupedUi, locale, t })
     : t('common.workbench'),
@@ -500,7 +503,7 @@ export function RightStageShell({
   if (deferred !== deferOverlay) setDeferred(deferOverlay)
   const overlayOpen = !inline && isVisibleStage && !deferOverlay
 
-  const renderAuxFrame = (frame: Exclude<RightStageFrame, RightStagePreviewFrame | { kind: 'conversation' }>, key: string) => (
+  const renderAuxFrame = (frame: Exclude<RightStageFrame, DocumentTarget | { kind: 'conversation' }>, key: string) => (
     <RightStageAuxiliaryFrameHost
       key={frame.kind === 'workbench' && !frame.conversationId ? rightStageFrameKey({ ...frame, conversationId: activeConversationId }) : key}
       frameKey={key} frame={frame} isActive={key === rightStage.activeKey} isVisible={isVisibleStage && key === rightStage.activeKey}
@@ -569,13 +572,9 @@ export function RightStageShell({
         {convWindows.map(({ conversationId }) => (
           <RightStageConversationFrameHost key={conversationId} conversationId={conversationId} isActive={conversationId === activeConvId} />
         ))}
-        {[...rightStage.tabs, ...rememberedDrafts].map((frame) => {
-          if (frame.kind === 'conversation' || isRightStagePreview(frame)) return null
-          const key = rightStageFrameKey(frame)
-          return keptAliveKeys.has(key) || dirtyTabKeySet.has(key) ? renderAuxFrame(frame, key) : null
-        })}
+        {auxiliary.map(({ frame, key }) => renderAuxFrame(frame, key))}
         {previewWindows.map(({ id, ownerKey: owner, frameKey, frame }) => {
-          if (!isRightStagePreview(frame)) return null
+          if (!isDocumentTarget(frame)) return null
           const visible = isVisibleStage && !deferOverlay && owner === ownerKey && frameKey === rightStage.activeKey
           return <RightStagePreviewHost key={id} frame={frame} owner={owner} visible={visible} navigation={visible ? navigationValue ?? EMPTY_TOPBAR_NAVIGATION : EMPTY_TOPBAR_NAVIGATION} />
         })}
@@ -655,6 +654,7 @@ export function RightStageShell({
     const hostEl = stageHostRef.current
     const slot = preferred ?? inlineSlotRef.current
     if (hostEl === null || slot === null || hostEl.parentElement === slot) return
+    revokeHtmlScripts(hostEl)
     slot.appendChild(hostEl)
   }, [])
   const assignInlineSlot = useCallback((el: HTMLDivElement | null): void => {
@@ -689,7 +689,7 @@ export function RightStageShell({
       if (!previous.rightOpen) return
       if (!nav.rightOpen) { dismissStageLayers(); return }
       const frame = activeRightStageFrame(previous.rightStage)
-      if (!frame || !isRightStagePreview(frame)) return
+      if (!frame || !isDocumentTarget(frame)) return
       const screens = externalStore.getState().groupedUi.screens
       if (rightStageOwnerKey(nav, screens) !== rightStageOwnerKey(previous, screens) || nav.rightStage.activeKey !== previous.rightStage.activeKey) dismissStageLayers()
     })

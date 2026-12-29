@@ -37,6 +37,7 @@ const UI_HOST_EXPORTS = [
   'FieldContext', 'useFieldContext', 'useFieldControlProps', 'mergeAriaDescribedBy',
   'isElementVisibleInDocument', 'hasVisibleOverlayElement',
   'subscribeOverlayStack', 'getOpenOverlayCount', 'useHasOpenOverlay', 'useTopOverlayContent', 'useDialogFocusReturn',
+  'revokeHtmlScripts',
   'OverlayLayerContext', 'FloatingLayerRegistryContext', 'useRegisterFloatingLayer',
   'findTopOpenPopper', 'dispatchCloseWatcherEscape', 'useCloseWatcher',
   'FloatingPortalContainerContext', 'FloatingPortalContainerHost', 'WindowViewportProvider', 'useWindowHeader',

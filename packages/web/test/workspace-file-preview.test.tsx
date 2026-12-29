@@ -1,4 +1,5 @@
 import './helpers/register-happy-dom.js'
+import { PreviewShell } from '../src/conversation/PreviewShell.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
@@ -17,7 +18,6 @@ import { makeConversation, makeTestStore, stubStoreActions } from './helpers/fix
 ensureHappyDom()
 
 const { MarkdownView } = await import('../src/conversation/MarkdownView.js')
-const { WorkspaceFilePreviewModal } = await import('../src/conversation/WorkspaceFilePreviewModal.js')
 const { AssistantFixture: AssistantTurnView } = await import('./helpers/timeline-fixture.js')
 const { parseWorkspaceFileRef } = await import('../src/conversation/workspace-file-url.js')
 const { extractTurnTouchedFiles } = await import('../src/conversation/turn-touched-files.js')
@@ -75,33 +75,102 @@ function makeStoreWithSpy(conversations: ConversationSummary[]) {
   stubStoreActions(store, {
     setActiveModal: (modal) => { opened.push(modal); realModal(modal) },
     openFilePreview: (opts) => {
-      opened.push({ kind: 'workspace-file', conversationId: opts.conversationId, path: opts.path, ...(opts.startLine !== undefined ? { startLine: opts.startLine } : {}), ...(opts.endLine !== undefined ? { endLine: opts.endLine } : {}) })
+      opened.push({ kind: 'file', conversationId: opts.conversationId, path: opts.path, ...(opts.startLine !== undefined ? { startLine: opts.startLine } : {}), ...(opts.endLine !== undefined ? { endLine: opts.endLine } : {}) })
       realOpenFile(opts)
     },
   })
   return { store, opened }
 }
 
-const previewModalEl = (store: HelmxExternalStore, props: React.ComponentProps<typeof WorkspaceFilePreviewModal>) =>
-  e(HostStoreProviders, { value: store }, e(WorkspaceFilePreviewModal, props))
+const previewModalEl = (store: HelmxExternalStore, { onClose, inline, ...file }: Omit<Extract<ActiveModal, { kind: 'file' }>, 'kind'> & { onClose: () => void; inline: boolean }) =>
+  e(HostStoreProviders, { value: store }, e(PreviewShell, { target: { kind: 'file', ...file }, modal: { onClose, inline } }))
 
 describe('MarkdownView workspace file links and inline images', () => {
   test.each([{ cwd: '/other' }, { nodeId: 'remote' }])('a verified file cannot open under a changed workspace %j', async change => {
     const { openWorkspaceFileVerified } = await import('../src/conversation/preview-blob-hooks.js')
-    const { createWebTranslator } = await import('../src/i18n/catalog.js')
     const { store, opened } = makeStoreWithSpy([conv(11, '/repo')])
     const pending = deferred<Response>()
     try {
       await withFilePreviewFetch(async () => {
-        const opening = openWorkspaceFileVerified({ conversationId: 11, path: 'same.md', mode: 'pinned' }, {
-          ...store.actions, getConversationSummary: store.getConversationSummary, t: createWebTranslator('en'),
-        })
+        const opening = openWorkspaceFileVerified(store, { conversationId: 11, path: 'same.md', mode: 'pinned' })
         store.updateLive(state => ({ ...state, conversations: state.conversations.map(item => ({ ...item, ...change })) }))
         pending.resolve(new Response('previous workspace'))
-        assert.deepEqual(await opening, { ok: false })
+        assert.equal(await opening, false)
         assert.deepEqual(opened, [])
         assert.equal(store.getNotices().length, 1)
       }, () => pending.promise)
+    } finally { store.dispose() }
+  })
+
+  test('a sparse directory invalidates an open when its retained node changes', async () => {
+    const { openWorkspaceFileVerified } = await import('../src/conversation/preview-blob-hooks.js')
+    const { store, opened } = makeStoreWithSpy([])
+    const cache = store.requestActions.conversationSummaries
+    const watermark = { bootId: 'boot', seq: 7 }
+    store.observeConversationSnapshot({ ...watermark, conversationCoverage: 'sparse' }, [])
+    const pending = deferred<Response>()
+    let nodeId = 'north'
+    await withFetchStub(async input => String(input).includes('/files/content') ? pending.promise :
+      jsonOk({ conversations: [conv(11, '/repo', { nodeId })], watermark }), async () => {
+      const release = cache.subscribeConversationSummaryState(11, () => {})
+      try {
+        await waitForCondition(() => cache.getConversationSummaryState(11)?.summary?.nodeId === 'north')
+        const opening = openWorkspaceFileVerified(store, { conversationId: 11, path: 'same.md' })
+        nodeId = 'south'
+        cache.reloadConversationSummary(11)
+        await waitForCondition(() => cache.getConversationSummaryState(11)?.summary?.nodeId === 'south')
+        assert.equal(store.getConversationSummary(11), undefined)
+        pending.resolve(new Response('north'))
+        assert.equal(await opening, false)
+        assert.deepEqual(opened, [])
+        assert.equal(store.getNotices().length, 1)
+      } finally { release(); store.dispose() }
+    })
+  })
+
+  test('a verified reopen updates the mounted reader once and never substitutes for its next refresh', async () => {
+    const { openWorkspaceFileVerified } = await import('../src/conversation/preview-blob-hooks.js')
+    const store = makeTestStore({ conversations: [conv(11, '/repo')] })
+    const file = { conversationId: 11, path: 'same.md' }
+    let version = 0
+    await withObjectUrlShim(() => withFilePreviewFetch(async calls => {
+      await withMountedRoot(previewModalEl(store, { ...file, inline: true, onClose() {} }), async () => {
+        await flush()
+        assert.match(document.body.textContent!, /revision 1/)
+        await act(async () => { assert.ok(await openWorkspaceFileVerified(store, file)) })
+        await flush()
+        assert.match(document.body.textContent!, /revision 2/)
+        await refreshViaMenu()
+        assert.equal(calls.length, 3)
+        assert.match(document.body.textContent!, /revision 3/)
+      })
+    }, () => new Response(`revision ${++version}`, { headers: { 'content-type': 'text/markdown' } })))
+  })
+
+  test('verified opens share cancellation across sources and ignore hidden or deleted owners', async () => {
+    const { openWorkspaceFileVerified } = await import('../src/conversation/preview-blob-hooks.js')
+    const store = makeTestStore({ conversations: [conv(1, '/repo')] })
+    const slow = deferred<Response>()
+    const removed = deferred<Response>()
+    try {
+      await withFilePreviewFetch(async () => {
+        const first = openWorkspaceFileVerified(store, { conversationId: 1, path: 'slow.md' })
+        store.actions.openArtifactPreview({ artifactId: 'report', conversationId: 1 })
+        slow.resolve(new Response('late'))
+        assert.equal(await first, false)
+        const source = document.createElement('button')
+        document.body.append(source)
+        const hidden = openWorkspaceFileVerified(store, { conversationId: 1, path: 'hidden.md', source })
+        source.hidden = true
+        assert.equal(await hidden, false)
+        source.remove()
+        const last = openWorkspaceFileVerified(store, { conversationId: 1, path: 'removed.md' })
+        store.observeConversationDeletion(1, 10)
+        removed.resolve(new Response('deleted'))
+        assert.equal(await last, false)
+        assert.deepEqual(store.getActiveModal(), { kind: 'artifact', artifactId: 'report', conversationId: 1 })
+        assert.equal(store.getNotices().length, 0)
+      }, url => url.includes('slow.md') ? slow.promise : url.includes('removed.md') ? removed.promise : new Response('hidden'))
     } finally { store.dispose() }
   })
 
@@ -129,7 +198,7 @@ describe('MarkdownView workspace file links and inline images', () => {
         await clickAndFlush(chip('Second'))
         slow.resolve(ok())
         await flush()
-        assert.deepEqual(opened, [{ kind: 'workspace-file', conversationId: 1, path: 'docs/guide.md', startLine: 3 }])
+        assert.deepEqual(opened, [{ kind: 'file', conversationId: 1, path: 'docs/guide.md', startLine: 3 }])
         assert.equal(chip('First')?.getAttribute('aria-busy'), null)
 
         await actClick(chip('Leaving'))
@@ -161,7 +230,7 @@ describe('MarkdownView workspace file links and inline images', () => {
         conv(31, '/repo'),
       ])
 
-      type Preview = Extract<ActiveModal, { kind: 'workspace-file' }>
+      type Preview = Extract<ActiveModal, { kind: 'file' }>
       async function checkLinks(conversationId: number, text: string, expected: Omit<Preview, 'kind'>[], options: {
         firstLabel?: RegExp; external?: RegExp; firstOnly?: boolean
       } = {}) {
@@ -174,7 +243,7 @@ describe('MarkdownView workspace file links and inline images', () => {
           const selected = options.firstOnly ? chips.slice(0, 1) : chips
           assert.equal(selected.length, expected.length, text)
           for (const chip of selected) await clickAndFlush(chip)
-          assert.deepEqual(opened, expected.map(file => ({ kind: 'workspace-file', ...file })), text)
+          assert.deepEqual(opened, expected.map(file => ({ kind: 'file', ...file })), text)
         })
       }
 
@@ -229,7 +298,7 @@ describe('MarkdownView workspace file links and inline images', () => {
         const linkBtns = [...host.querySelectorAll<HTMLButtonElement>('button.attachment-chip')]
         assert.deepEqual(linkBtns.map((b) => b.textContent), ['nginx.conf', 'App.tsx'])
         await clickAndFlush(linkBtns[0])
-        assert.deepEqual(opened, [{ kind: 'workspace-file', conversationId: 31, path: '/etc/nginx/nginx.conf', startLine: 42 }])
+        assert.deepEqual(opened, [{ kind: 'file', conversationId: 31, path: '/etc/nginx/nginx.conf', startLine: 42 }])
       })
     })
   })
@@ -251,7 +320,7 @@ describe('MarkdownView workspace file links and inline images', () => {
           assert.match(thumb.querySelector('img')?.getAttribute('src') ?? '', /^blob:ws-test-/)
           assert.ok(host.querySelector('button.attachment-chip')?.textContent === 'Outside' && !host.querySelector('a[href^="file:"]') && !host.querySelector('img[src^="file:"]'))
           await actClick(thumb)
-          assert.deepEqual(opened, [{ kind: 'workspace-file', conversationId: 9, path: 'docs/arch.png' }])
+          assert.deepEqual(opened, [{ kind: 'file', conversationId: 9, path: 'docs/arch.png' }])
         })
         assert.equal(shim.active().length, 0)
       }, 'secret-token-42')
@@ -313,14 +382,14 @@ describe('MarkdownView workspace file links and inline images', () => {
           await act(async () => { isoStore.updateLive((p) => ({ ...p, conversations: [...p.conversations, conv(4, '/root/code/.helmx-worktrees/helm-new4', { parentConversationId: 1 })] })) })
           assert.equal(renders, 2)
           await clickAndFlush(host.querySelector<HTMLButtonElement>('button.attachment-chip'))
-          assert.deepEqual(opened, [{ kind: 'workspace-file', conversationId: 4, path: 'src/foo.ts', startLine: 9 }])
+          assert.deepEqual(opened, [{ kind: 'file', conversationId: 4, path: 'src/foo.ts', startLine: 9 }])
         },
       )
     })
   })
 })
 
-describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
+describe('File preview & AssistantTurnView touched files', () => {
   test('ready closes the snapshot gap, overflow reloads in place and unmount cancels the watcher', async () => {
     await withObjectUrlShim(async () => {
       let reads = 0
@@ -387,7 +456,7 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
           assert.ok(document.querySelector('.helmx-tabs-segmented.helmx-tabs-sm') !== null)
           await clickAndFlush(getByRole(document, 'button', { name: 'API', selector: 'button.attachment-chip' }))
           await clickAndFlush(getByRole(document, 'button', { name: 'Root', selector: 'button.attachment-chip' }))
-          assert.deepEqual(opened, [{ kind: 'workspace-file', conversationId: 3, path: 'docs/api.md', startLine: 3 }, { kind: 'workspace-file', conversationId: 3, path: 'README.md' }])
+          assert.deepEqual(opened, [{ kind: 'file', conversationId: 3, path: 'docs/api.md', startLine: 3 }, { kind: 'file', conversationId: 3, path: 'README.md' }])
           await clickAndFlush(getByRole(document, 'button', { name: 'Missing', selector: 'button.attachment-chip' }))
           assert.match(document.querySelector('[role="dialog"] [role="alert"]')?.textContent ?? '', /Linked file missing/)
           assert.deepEqual([closes, opened.length, store.getNotices().length], [0, 2, 0])
@@ -605,7 +674,7 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
           <HostStoreProviders value={store}>
             <MobilePreviewProvider>
               <MobilePreviewBar />
-              <WorkspaceFilePreviewModal conversationId={8} path="docs/parked.md" onClose={() => {}} inline />
+              <PreviewShell target={{ kind: 'file', conversationId: 8, path: 'docs/parked.md' }} modal={{ onClose() {}, inline: true }} />
             </MobilePreviewProvider>
           </HostStoreProviders>,
           async () => {
@@ -643,7 +712,7 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
         await withMountedRoot(e(HostStoreProviders, { value: store }, e(MarkdownView, { text: 'Edit [app.toml](~/.config/app.toml)', conversationId: 32 })), async ({ host }) => {
           await clickAndFlush(host.querySelector<HTMLButtonElement>('button.attachment-chip'))
           assert.equal(calls.length, 1)
-          assert.deepEqual(opened, [{ kind: 'workspace-file', conversationId: 32, path: '/Users/me/.config/app.toml' }])
+          assert.deepEqual(opened, [{ kind: 'file', conversationId: 32, path: '/Users/me/.config/app.toml' }])
           await withMountedRoot(previewModalEl(store, { conversationId: 32, path: '/Users/me/.config/app.toml', onClose: () => {}, inline: true }), async () => {
             await flush()
             assert.equal(calls.length, 1)
@@ -669,10 +738,7 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
       const modal = useActiveModal()
       return e(React.Fragment, null,
         e(TurnTouchedFilesBar, { files: [file], conversation }),
-        modal?.kind === 'workspace-file' ? e(WorkspaceFilePreviewModal, {
-          conversationId: modal.conversationId, path: modal.path, startLine: modal.startLine,
-          onClose: () => store.actions.setActiveModal(null),
-        }) : null,
+        modal?.kind === 'file' ? e(PreviewShell, { target: modal, modal: { onClose: () => store.actions.setActiveModal(null) } }) : null,
       )
     }
 
@@ -870,7 +936,7 @@ test('a suspended reader resumes at the user’s scroll offset without repeating
     <HostStoreProviders value={store}>
       <MobilePreviewProvider>
         <MobilePreviewBar />
-        <WorkspaceFilePreviewModal conversationId={8} path="lines.txt" startLine={3} onClose={() => {}} inline />
+        <PreviewShell target={{ kind: 'file', conversationId: 8, path: 'lines.txt', startLine: 3 }} modal={{ onClose() {}, inline: true }} />
       </MobilePreviewProvider>
     </HostStoreProviders>, async () => {
       await waitForCondition(() => jumps > 0)
@@ -893,7 +959,7 @@ test('HTML previews lose script authorization on suspension and cancel pending a
     const [open, setOpen] = React.useState(false)
     return <MobilePreviewProvider>
       <MobilePreviewBar />
-      <WorkspaceFilePreviewModal conversationId={8} path="page.html" onClose={() => {}} inline />
+      <PreviewShell target={{ kind: 'file', conversationId: 8, path: 'page.html' }} modal={{ onClose() {}, inline: true }} />
       <button type="button" onClick={() => setOpen(true)}>Cover reader</button>
       <ModalDialog open={open} title="Help" size="fullscreen" onClose={() => setOpen(false)} inline>Help</ModalDialog>
     </MobilePreviewProvider>

@@ -1,7 +1,8 @@
-import { useCallback, useContext, useMemo, useRef, useState, type KeyboardEvent, type DragEvent, type ReactNode } from 'react'
-import { PREVIEW_TOOLBAR_SLOT, type ContextReference, type PreviewToolbarSlotProps, type UiNoticeLevel } from '@helmx/protocol/browser'
+import { useCallback, useContext, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { PREVIEW_TOOLBAR_SLOT, type PreviewToolbarSlotProps, type UiNoticeLevel } from '@helmx/protocol/browser'
 import { PluginSlot } from '@helmx/plugin-client'
 import {
+  Badge,
   Button,
   Callout,
   CopyButton,
@@ -42,24 +43,32 @@ import { PreviewSequence } from './PreviewSequence.js'
 import { HtmlPreviewControls, HtmlPreviewStage } from './HtmlPreview.js'
 import { useHtmlPreview, type HtmlPreviewState } from './use-html-preview.js'
 import { FilePreviewBody, isCodePreviewActive } from './FilePreviewBody.js'
-import type { PreviewControllerState } from './preview-blob-hooks.js'
-import { extractPreviewSelection, type PreviewSelectionSnapshot } from './preview-selection-model.js'
-import type { CodeLineRange } from './syntax-code-model.js'
-
-export type PreviewModalChromeOptions = Pick<ModalDialogProps, 'suspended' | 'onSuspendedChange' | 'onClose' | 'onCloseAutoFocus' | 'inline'>
+import { useDocumentPreview, type PreviewControllerState } from './preview-blob-hooks.js'
+import { computeClickedLineRange, extractPreviewSelection, type PreviewLineRange, type PreviewSelectionSnapshot } from './preview-selection-model.js'
+import { usePreviewComposer } from './use-preview-composer.js'
+import { rightStageFrameKey } from '../lib/right-stage-model.js'
+import type { DocumentTarget } from '../lib/types.js'
 
 export interface PreviewShellProps {
-  preview: PreviewControllerState
-  modal?: PreviewModalChromeOptions
-  onRestoreRange?: (range: CodeLineRange | null) => void
-  highlightLines?: CodeLineRange
-  headerBadges?: ReactNode
+  target: DocumentTarget
+  modal?: Pick<ModalDialogProps, 'suspended' | 'onSuspendedChange' | 'onClose' | 'onCloseAutoFocus' | 'inline'>
   active?: boolean
-  onLineClick?: (line: number, shiftKey: boolean) => void
-  onReferenceToComposer?: () => void
-  onAskSelection?: (selection: PreviewSelectionSnapshot) => void
-  selectionReference?: (selection: PreviewSelectionSnapshot) => ContextReference
-  onDragStartSource?: (event: DragEvent<HTMLElement>) => void
+}
+
+function useFileBadges(preview: PreviewControllerState, range?: PreviewLineRange) {
+  const { t } = useWebLocale()
+  const { document: doc, nodeId, insideCwd, watchError, staleVisible } = preview
+  const remote = nodeId && nodeId !== 'local'
+  if (doc.kind !== 'file' || (insideCwd && !remote && !range && !watchError && !staleVisible)) return
+  return <>
+    {!insideCwd && <Badge tone="warn" title={preview.resolvedPath ?? doc.path}>{t('conv.workspaceFile.outsideCwdBadge')}</Badge>}
+    {remote && <Badge tone="neutral" mono>{nodeId}</Badge>}
+    {range && <Badge tone="neutral" mono className="tabular-nums">{range.end && range.end > range.start
+      ? t('conv.workspaceFile.lineRange', { start: range.start, end: range.end })
+      : t('conv.workspaceFile.lineSingle', { line: range.start })}</Badge>}
+    {watchError && <Badge tone="warn" title={watchError}>{t('conv.workspaceFile.watchFailed')}</Badge>}
+    {staleVisible && <Badge tone="warn" title={preview.refreshError ?? undefined}>{t('conv.workspaceFile.staleBadge')}</Badge>}
+  </>
 }
 
 function PreviewModeControls({ preview, html, onViewChange, onSelectHeading }: {
@@ -88,16 +97,24 @@ function PreviewModeControls({ preview, html, onViewChange, onSelectHeading }: {
   )
 }
 
-export function PreviewShell({
-  preview, modal, onRestoreRange, highlightLines, headerBadges, active = true, onLineClick,
-  onReferenceToComposer, onAskSelection, selectionReference, onDragStartSource,
-}: PreviewShellProps): ReactNode {
+export function PreviewShell({ target: doc, modal, active: visible = true }: PreviewShellProps): ReactNode {
   const { t } = useWebLocale()
-  const { document: doc, name } = preview
+  const [suspended, setSuspended] = useState(false)
+  const active = visible && !(modal?.suspended ?? suspended)
+  const preview = useDocumentPreview(doc, active)
+  const { name, resolvedPath, nodeId } = preview
   const { conversationId } = doc
-  const file = doc.kind === 'workspace-file'
+  const file = doc.kind === 'file'
   const title = file ? doc.path : name
-  const fallbackSize = 'meta' in preview ? preview.meta?.size : undefined
+  const fallbackSize = preview.meta?.size
+  const feedbackKey = previewKey(doc)
+  const [selected, setSelected] = useState<PreviewLineRange | null>(null)
+  const highlightLines = selected ?? (file && doc.startLine !== undefined ? { start: doc.startLine, end: doc.endLine } : undefined)
+  const onLineClick = file && preview.isTextLike ? (line: number, shiftKey: boolean) => {
+    setSelected(computeClickedLineRange(highlightLines, line, shiftKey))
+  } : undefined
+  const headerBadges = useFileBadges(preview, highlightLines)
+  const { onReferenceToComposer, onAskSelection, selectionReference, onDragStartSource } = usePreviewComposer(preview, highlightLines, modal?.onClose)
   const loadingLabel = t(file ? 'conv.workspaceFile.loading' : 'conv.artifact.loading')
   const errorLabel = preview.state.phase === 'error'
     ? t(file ? 'conv.workspaceFile.loadFailed' : 'conv.artifact.loadFailed', { message: preview.state.message }) : ''
@@ -109,8 +126,14 @@ export function PreviewShell({
   const textExceeded = preview.textState === 'exceeded'
   const surface = modal ? 'modal' : 'surface'
   const [hideToolbar, setHideToolbar] = useState(false)
-  const html = useHtmlPreview(preview, active)
-  const reader = usePreviewReader(!!modal, active, preview, html, highlightLines, onRestoreRange)
+  const [previous, setPrevious] = useState(feedbackKey)
+  if (previous !== feedbackKey) {
+    setPrevious(feedbackKey)
+    setSelected(null)
+    setHideToolbar(false)
+  }
+  const html = useHtmlPreview(preview, active, preview.modalBodyRef)
+  const reader = usePreviewReader(!!modal, active, preview, html, highlightLines, setSelected)
   const { wrapped: codeWrapped } = reader
   const htmlStage = html && (preview.view === 'rich' || html.source === null) ? <HtmlPreviewStage html={html} /> : null
   const compactHtml = isMobile && !!modal && !!html
@@ -124,7 +147,6 @@ export function PreviewShell({
     return snap !== null ? { text: snap.text, data: snap } : null
   }, [])
 
-  const feedbackKey = previewKey(doc)
   const selectionAsk = useSelectionAsk<PreviewSelectionSnapshot>({
     containerRef: preview.modalBodyRef,
     enabled: active && loaded && !htmlStage && !html?.nested && (conversationId !== undefined || onAskSelection !== undefined),
@@ -164,6 +186,7 @@ export function PreviewShell({
   const handleRefresh = async () => {
     setFeedback(null)
     const result = await preview.retry()
+    if (!file) return
     if (result === true) { html?.reload(); showFeedback(t('conv.workspaceFile.refreshed'), 'success') }
     else if (typeof result === 'string') {
       const message = t('conv.workspaceFile.refreshFailed')
@@ -172,8 +195,6 @@ export function PreviewShell({
     }
   }
 
-  const resolvedPath = 'resolvedPath' in preview ? preview.resolvedPath : undefined
-  const nodeId = 'nodeId' in preview ? preview.nodeId : undefined
   const source = useMemo<PreviewToolbarSlotProps['source']>(() => file ? {
     kind: 'workspace-file', conversationId: doc.conversationId, path: doc.path,
     ...(resolvedPath !== undefined ? { resolvedPath } : {}),
@@ -307,6 +328,7 @@ export function PreviewShell({
         </StatusCallout>
       ) : null}
       <div
+        key={rightStageFrameKey(doc)}
         className={!modal ? 'preview-modal-body preview-surface-body' : 'preview-modal-body'}
         data-html-preview={htmlStage ? true : undefined}
         data-activity-scroll={reader.managesScroll ? 'manual' : undefined}
@@ -359,6 +381,7 @@ export function PreviewShell({
           open
           allowFullscreen mobilePreview
           closeWatcher={false}
+          suspended={suspended} onSuspendedChange={setSuspended}
           {...modal}
           size="lg"
           flushBody
@@ -390,16 +413,12 @@ export function PreviewShell({
     )
   }
 
-  const hasHeaderBadges = headerBadges !== undefined && headerBadges !== null && typeof headerBadges !== 'boolean'
-  const metaNode =
-    file || hasHeaderBadges ? (
-      <>
-        {file ? (
-          <span className="preview-surface-path mono" title={titleWithSize} draggable={onDragStartSource !== undefined} onDragStart={onDragStartSource}>{title}</span>
-        ) : null}
-        {hasHeaderBadges ? headerBadges : null}
-      </>
-    ) : undefined
+  const metaNode = file ? (
+    <>
+      <span className="preview-surface-path mono" title={titleWithSize} draggable={onDragStartSource !== undefined} onDragStart={onDragStartSource}>{title}</span>
+      {headerBadges}
+    </>
+  ) : undefined
 
   return (
     <div onKeyDown={handleKeys} className="helmx-pane preview-surface-pane" data-preview-surface={file ? 'file' : 'artifact'}>

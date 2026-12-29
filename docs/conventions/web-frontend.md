@@ -89,7 +89,7 @@ Web 前端视觉体系以 [`.helmx/skills/helmx-ui/SKILL.md`](../../.helmx/skill
 
 | 类别 | 组件名与用途 | 触发与路由归属 |
 | :--- | :--- | :--- |
-| **URL 持久化深链弹窗** | `ArtifactPreviewModal`（产物预览与下载）、`WorkspaceFilePreviewModal`（工作区文件浏览与行范围定位）、`SkillPreviewModal`（Hub 或会话节点上的技能定义与参考文件） | 前台预览写入 Hash 参数 `modal=artifact`、`modal=file` 或 `modal=skill`。关闭与历史回退见 [Web 导航规范](./web-navigation.md)。 |
+| **URL 持久化深链弹窗** | `PreviewShell`（产物预览与下载、工作区文件浏览与行范围定位）、`SkillPreviewModal`（Hub 或会话节点上的技能定义与参考文件） | 前台预览写入 Hash 参数 `modal=artifact`、`modal=file` 或 `modal=skill`。关闭与历史回退见 [Web 导航规范](./web-navigation.md)。 |
 | **页面详情弹窗** | 设置中心的对象详情与创建表单，插件 Screen 的工作流、终端等详情与表单 | 使用设置子路径或 Screen 的 `sp.*` / `ssp.*` 参数。 |
 | **宿主瞬态 `ActiveModal`** | `OmniboxModal`（命令面板与联合搜索）、`ShortcutsModal`（快捷键总览）、`HubChangelogModal`（版本更新日志） | 由顶层 `ActiveModal` 驱动，不写入 URL。桌面全局活动直接使用 Omnibox 的「活动」范围，窄屏使用底部标签切换器。 |
 | **局部 `<ModalDialog>` 浮层** | **`DirectoryPickerModal`**：跨节点工作目录选择器（`max-width: 560px`，对接 `/api/nodes/:id/dirs`）<br>**`ImageLightboxModal`**：图片灯箱（封装 `@helmx/ui` **`<ZoomPanStage>`** 缩放平移舞台） | 由所属触发组件局部管理开关状态，独立于全局路由树。 |

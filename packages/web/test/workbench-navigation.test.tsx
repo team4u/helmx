@@ -192,7 +192,7 @@ test('工作台和带条目锚点的会话保留平级标签，主区同一会�
   ctx.openArtifact('art', { conversationId: 2, mode: 'pinned' })
   assert.deepEqual(store.getLocationState().rightFrame, { kind: 'artifact', artifactId: 'art', conversationId: 2 })
   ctx.openArtifact('art', { conversationId: 2, mode: 'modal' })
-  assert.deepEqual(store.getActiveModal(), { kind: 'artifact-preview', artifactId: 'art', conversationId: 2 })
+  assert.deepEqual(store.getActiveModal(), { kind: 'artifact', artifactId: 'art', conversationId: 2 })
 })
 
 test('刷新和历史恢复无 right 的场景不补开，分屏有草稿或已放大时不能对照', t => {

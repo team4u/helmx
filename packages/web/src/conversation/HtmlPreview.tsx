@@ -68,7 +68,7 @@ export function HtmlPreviewStage({ html }: { html: HtmlPreviewState }) {
     <div className="html-preview-stage" data-swipe-ignore="true">
       <div className="html-preview-viewport" style={{ width: html.width || '100%' }}>
         <HtmlSandbox html={page.html} title={page.path} active={html.active} running={html.running}
-          onNavigate={html.onNavigate} onError={html.onError} />
+          onNavigate={html.onNavigate} onError={html.onError} onRevoke={html.revoke} />
       </div>
     </div>
   </>

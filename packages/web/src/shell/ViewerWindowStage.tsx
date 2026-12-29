@@ -1,19 +1,18 @@
 import { Suspense, useRef, useState, type ComponentType, type ReactNode } from 'react'
-import { isElementVisibleInDocument, LoadingState, useIsomorphicLayoutEffect } from '@helmx/ui'
-import { isDocumentModal } from '../lib/preview-model.js'
+import { LoadingState, useIsomorphicLayoutEffect } from '@helmx/ui'
+import { returnPreviewFocus } from '../lib/preview-model.js'
+import { useRetainedConversationSummaries } from '../lib/store/use-retained-conversation-summaries.js'
+import { PreviewShell } from '../conversation/PreviewShell.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isSameRightStageState } from '../lib/right-stage-model.js'
 import {
   useHelmxExternalStore,
   useActiveModal,
-  useHelmxSelector,
   useLocationTargets,
   useRightStage,
   useStoreActions,
 } from '../lib/store-context.js'
-import { isSameResolvedTarget } from '../lib/types.js'
-import type { ArtifactPreviewModalProps } from '../conversation/ArtifactPreviewModal.js'
-import type { WorkspaceFilePreviewModalProps } from '../conversation/WorkspaceFilePreviewModal.js'
+import { isDocumentTarget, isSameResolvedTarget, modalConversationId } from '../lib/types.js'
 import type { HubChangelogModalProps } from '../modals/HubChangelogModal.js'
 import type { SkillPreviewModalProps } from '../skills/SkillPreviewModal.js'
 import {
@@ -27,22 +26,17 @@ import {
 } from './viewer-window-pool-model.js'
 
 export interface ViewerWindowStageProps {
-  ArtifactPreviewModal: ComponentType<ArtifactPreviewModalProps>
-  WorkspaceFilePreviewModal: ComponentType<WorkspaceFilePreviewModalProps>
   HubChangelogModal: ComponentType<HubChangelogModalProps>
   SkillPreviewModal: ComponentType<SkillPreviewModalProps>
 }
 
 export function ViewerWindowStage({
-  ArtifactPreviewModal,
-  WorkspaceFilePreviewModal,
   HubChangelogModal,
   SkillPreviewModal,
 }: ViewerWindowStageProps): ReactNode {
   const { t } = useWebLocale()
   const externalStore = useHelmxExternalStore()!
   const activeModal = useActiveModal()
-  const summaries = useHelmxSelector(state => state.summaryById)
   const { primaryTarget } = useLocationTargets()
   const rightStage = useRightStage()
   const { setActiveModal } = useStoreActions()
@@ -53,7 +47,8 @@ export function ViewerWindowStage({
   const [prevActiveModal, setPrevActiveModal] = useState(activeModal)
   const transientStageRef = useRef<{ primaryTarget: typeof primaryTarget; rightStage: typeof rightStage } | null>(null)
   const restoreRef = useRef<ViewerModalSpec | undefined>(undefined)
-  const catalogLoadedRef = useRef(false)
+  const ids = new Set(pool.map(item => modalConversationId(item.spec)).filter(id => id !== undefined))
+  const { missing } = useRetainedConversationSummaries(ids)
 
   if (activeModal !== prevActiveModal) {
     if (!isTransientOverlayModal(prevActiveModal) && isTransientOverlayModal(activeModal)) {
@@ -80,13 +75,11 @@ export function ViewerWindowStage({
   })
 
   useIsomorphicLayoutEffect(() => {
-    if (summaries.size) catalogLoadedRef.current = true
-    if (catalogLoadedRef.current) setPool(cur => {
-      if (!cur.length) return cur
-      const next = pruneDeletedConversationsFromPool(cur, summaries)
-      return next.length === cur.length ? cur : next
-    })
-  }, [summaries])
+    if (!missing.size) return
+    const currentId = modalConversationId(activeModal)
+    if (currentId !== undefined && missing.has(currentId)) setActiveModal(null)
+    setPool(cur => pruneDeletedConversationsFromPool(cur, missing))
+  }, [missing, activeModal, setActiveModal])
 
   const changeSuspension = ({ key, spec, suspension }: ViewerPoolItem, suspend: boolean): void => {
     const current = externalStore.getActiveModal()
@@ -94,7 +87,7 @@ export function ViewerWindowStage({
     if (suspend) {
       if (!isViewerModal(current) || viewerModalKey(current) !== key) return
       const source: ViewerPoolItem['suspension'] = {}
-      if (isDocumentModal(spec)) {
+      if (isDocumentTarget(spec)) {
         if (memory.origin) source.origin = new WeakRef(memory.origin)
         source.onPromote = memory.onPromote
         memory.origin = null
@@ -103,7 +96,7 @@ export function ViewerWindowStage({
       setPool(items => items.map(item => item.key === key ? { ...item, suspension: source } : item))
       setActiveModal(null)
     } else if (suspension && current === null) {
-      if (isDocumentModal(spec)) {
+      if (isDocumentTarget(spec)) {
         const origin = suspension.origin?.deref()
         memory.origin = origin?.isConnected ? origin : null
         memory.onPromote = suspension.onPromote
@@ -124,21 +117,9 @@ export function ViewerWindowStage({
     const origin = memory.origin
     memory.origin = null
     memory.onPromote = undefined
-    if (memory.handingOff) {
-      memory.handingOff = false
-      const right = document.querySelector<HTMLElement>('[data-helmx-panel="split"]:not([hidden])')
-      if (right !== null) {
-        event.preventDefault()
-        right.focus({ preventScroll: true })
-      }
-      return
-    }
-    const active = document.activeElement
-    if (active?.closest('.composer-textarea')) { event.preventDefault(); return }
-    if (origin && isElementVisibleInDocument(origin, { checkInert: true, checkVisibilityStyle: true })) {
-      event.preventDefault()
-      origin.focus({ preventScroll: true })
-    }
+    const destination = memory.handingOff ? 'split' : undefined
+    memory.handingOff = false
+    returnPreviewFocus(event, origin, destination)
   }
 
   if (pool.length === 0) return null
@@ -161,18 +142,14 @@ export function ViewerWindowStage({
         const content =
           spec.kind === 'hub-changelog' ? (
             <HubChangelogModal {...previewProps} from={spec.from} />
-          ) : spec.kind === 'artifact-preview' ? (
-            <ArtifactPreviewModal {...previewProps} artifactId={spec.artifactId} conversationId={spec.conversationId}
-              onCloseAutoFocus={returnFocusFromDocument} />
           ) : spec.kind === 'skill-preview' ? (
             <SkillPreviewModal {...previewProps} skillId={spec.skillId} conversationId={spec.conversationId} />
           ) : (
-            <WorkspaceFilePreviewModal {...previewProps} conversationId={spec.conversationId} path={spec.path}
-              startLine={spec.startLine} endLine={spec.endLine} onCloseAutoFocus={returnFocusFromDocument} />
+            <PreviewShell target={spec} modal={{ ...previewProps, onCloseAutoFocus: returnFocusFromDocument }} />
           )
         return (
           <Suspense
-            key={key}
+            key={item.slot}
             fallback={suspension ? null : (
               <div className="screen-loading screen-loading-overlay">
                 <LoadingState label={loadingLabel} iconSize={13} />

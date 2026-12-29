@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { runInNewContext } from 'node:vm'
 import { afterEach, test } from 'vitest'
 import { renderToString } from 'react-dom/server'
-import { HtmlSandbox, type HtmlSandboxProps } from '../src/index.js'
+import { act, useState } from 'react'
+import { HtmlSandbox, ModalDialog, revokeHtmlScripts, type HtmlSandboxProps } from '../src/index.js'
 import { resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
 
 afterEach(() => resetHappyDom())
@@ -55,6 +56,31 @@ test('keeps arbitrary HTML inside a second opaque srcdoc and changes script poli
     assert.deepEqual(running.directives, new Map(directives).set('script-src', "'unsafe-inline' data:"))
     await rerender(<HtmlSandbox {...props} html={html} />)
     assert.notEqual(inspect(frameIn(container)).directives.get('script-src'), directives.get('script-src'))
+  })
+})
+
+test('moving the host or covering the sandbox destroys the running document before it can reload', async () => {
+  function Reader({ covered }: { covered: boolean }) {
+    const [running, run] = useState(true)
+    return <>
+      <HtmlSandbox {...props} running={running} onRevoke={() => run(false)} />
+      <button type="button" onClick={() => run(true)}>Run</button>
+      <ModalDialog open={covered} title="Other reader" onClose={() => {}}>Text</ModalDialog>
+    </>
+  }
+  await withMountedRoot(<Reader covered={false} />, async ({ container, rerender }) => {
+    const first = frameIn(container)
+    await act(async () => {
+      revokeHtmlScripts(container)
+      assert.ok(!first.isConnected)
+    })
+    const staticFrame = () => inspect(frameIn(container)).directives.get('script-src')!.startsWith("'nonce-")
+    assert.ok(staticFrame())
+    await act(async () => container.querySelector('button')!.click())
+    assert.ok(!staticFrame())
+    await rerender(<Reader covered />)
+    await rerender(<Reader covered={false} />)
+    assert.ok(staticFrame())
   })
 })
 

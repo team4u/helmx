@@ -1,20 +1,21 @@
-import { modalConversationId, type ActiveModal } from '../lib/types.js'
+import { isDocumentTarget, modalConversationId, type ActiveModal } from '../lib/types.js'
+import { rightStageFrameKey } from '../lib/right-stage-model.js'
 
 export type ViewerModalSpec = Extract<
   NonNullable<ActiveModal>,
-  { kind: 'artifact-preview' | 'workspace-file' | 'hub-changelog' | 'skill-preview' }
+  { kind: 'artifact' | 'file' | 'hub-changelog' | 'skill-preview' }
 >
 
 export interface ViewerPoolItem {
   readonly key: string
+  readonly slot: number
   readonly spec: ViewerModalSpec
   readonly suspension?: { origin?: WeakRef<HTMLElement>; onPromote?: () => void }
 }
 
 export const isViewerModal = (modal: ActiveModal): modal is ViewerModalSpec =>
   modal !== null &&
-  (modal.kind === 'artifact-preview' ||
-    modal.kind === 'workspace-file' ||
+  (isDocumentTarget(modal) ||
     modal.kind === 'hub-changelog' ||
     modal.kind === 'skill-preview')
 
@@ -23,10 +24,9 @@ export const isTransientOverlayModal = (modal: ActiveModal): boolean =>
 
 export function viewerModalKey(spec: ViewerModalSpec): string {
   switch (spec.kind) {
-    case 'artifact-preview':
-      return `artifact:${spec.artifactId}`
-    case 'workspace-file':
-      return `file:${spec.conversationId}:${spec.path}`
+    case 'artifact':
+    case 'file':
+      return rightStageFrameKey(spec)
     case 'hub-changelog':
       return `changelog:${spec.from ?? ''}`
     case 'skill-preview':
@@ -43,7 +43,11 @@ export function reconcileViewerPoolOnActiveModal(
   if (isViewerModal(nextModal)) {
     const key = viewerModalKey(nextModal)
     const kept = pool.filter(item => item.suspension && item.key !== key)
-    return { pool: [...kept, { key, spec: nextModal }] }
+    // A document switch replaces the body, while the dialog owns focus and fullscreen.
+    const existing = pool.find(item => item.key === key)
+    const foreground = isDocumentTarget(nextModal) && pool.find(item => !item.suspension && isDocumentTarget(item.spec))
+    const slot = existing?.slot ?? (foreground ? foreground.slot : pool.reduce((next, item) => Math.max(next, item.slot + 1), 0))
+    return { pool: [...kept, { key, slot, spec: nextModal }] }
   }
   // A command palette or shortcut list covers the reader without changing its lifetime.
   if (isTransientOverlayModal(nextModal)) return { pool }
@@ -55,9 +59,9 @@ export function reconcileViewerPoolOnActiveModal(
 
 export const pruneDeletedConversationsFromPool = (
   pool: ReadonlyArray<ViewerPoolItem>,
-  validConversationIds: Pick<ReadonlySet<number>, 'has'>,
+  missing: ReadonlySet<number>,
 ): ViewerPoolItem[] =>
   pool.filter((i) => {
     const convId = modalConversationId(i.spec)
-    return convId === undefined || validConversationIds.has(convId)
+    return convId === undefined || !missing.has(convId)
   })
