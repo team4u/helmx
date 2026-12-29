@@ -679,18 +679,17 @@ export function SidebarConversationList({ store, background, viewedConversationI
   }), [trees, background, profileLabels, hiddenProfileIds, tracking, effectiveViewedIds, heldUnreadIds,
     retainedIds, queryIds, includeRoot, attention, failures, asks, t])
   const allCards = useMemo(() => includeRoot ? baseCards.filter(card => includeRoot(card.root)) : baseCards, [baseCards, includeRoot])
-  const liveSeq = externalStore?.getLiveState().seq ?? 0
   const searchCards = useMemo(() => {
     if (!remoteSearch.result) return searchActive ? [] : allCards
     const cards = projectViewedOverviewCards(mergeSidebarSearchCards({
-      liveCards: allCards, liveById: { get: id => liveById.get(id) ?? retainedById.get(id) }, liveSeq,
+      liveCards: allCards, retained: retainedById,
       result: remoteSearch.result, includeRoot, background, attention, failures, asks, t,
     }), effectiveViewedIds)
     if (!remoteSearch.recent) return cards
     const byRoot = new Map(allCards.map(card => [card.root.id, card]))
     for (const card of cards) byRoot.set(card.root.id, card)
     return [...byRoot.values()].sort(compareOverviewCards)
-  }, [remoteSearch.result, remoteSearch.recent, searchActive, allCards, liveById, retainedById, liveSeq,
+  }, [remoteSearch.result, remoteSearch.recent, searchActive, allCards, retainedById,
     includeRoot, background, attention, failures, asks, t, effectiveViewedIds])
   const rowProject = (id: number) => {
     if (activeScope) return

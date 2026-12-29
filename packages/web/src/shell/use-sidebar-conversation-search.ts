@@ -27,8 +27,8 @@ export function useSidebarConversationSearch(input: Pick<ConversationTreeQuery, 
   }, [authenticated, blocked, q, scope, profileId, locale, sseConnected, evidence, profiles,
     scope && input.directoryRevision, recent && input.recentRevision, recent && input.trackingDocs])
   const page = useConversationQuery(query, { invalidation: query ?? input, delay: q ? getOverviewSearchDebounceMs() : 0 })
-  const result = useMemo(() => page.result && { seq: page.result.seq, rows: page.hotRows,
-    total: recent ? page.hotRows.length : page.result.counts.all }, [page.result, page.hotRows, recent])
+  const result = useMemo(() => page.result && { latest: page.latest, rows: page.hotRows,
+    total: recent ? page.hotRows.length : page.result.counts.all }, [page.result, page.hotRows, page.latest, recent])
   const loading = !!query && (page.loading || page.initialLoading)
   const loadMore = () => { if (!loading) page.load(undefined, true) }
   return { result, error: page.error, loading, hasMore: !!page.nextKey, loadMore, recent, retry: loadMore }

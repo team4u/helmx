@@ -8,7 +8,6 @@ import { coreRpc, omniboxApi } from '../lib/api.js'
 import { isAbortError } from '../lib/request-manager.js'
 import { collectConversationAliases, readConversationAlias, resolvePluginConversationAliases } from './conversation-search.js'
 import { useStoreActions } from '../lib/store-context.js'
-import type { HelmxStoreActions } from '../lib/helmx-store.js'
 import { parseOmniboxQuery } from './matcher.js'
 import { isSurfaceSuggestEligible, serializeSurfaceCacheKey } from './surface-protocol.js'
 import type { OmniboxScope } from './types.js'
@@ -311,7 +310,10 @@ function useConversationHistoryPage(request: HistoryRequest | undefined, debounc
     ? result.page : undefined
   const load = useEffectEvent(async (request: HistoryRequest, signal: AbortSignal) => {
     try {
-      const page = await readConversationHistoryPage(queryConversationList, request, previous, signal)
+      const { q, profileId, expanded } = request
+      const limit = expanded ? OMNIBOX_EXPANDED_REMOTE_LIMIT : CONVERSATION_PAGE_LIMIT
+      const page = await queryConversationList({ q, profileId, limit, withRevision: true,
+        fuzzy: q.length <= MAX_CONVERSATION_LIST_FUZZY_QUERY_LENGTH || undefined }, signal, expanded ? previous : undefined)
       if (!signal.aborted) setResult({ request, page })
     } catch (error) {
       if (!signal.aborted && !isAbortError(error)) setResult({ request, page: previous, failed: true })
@@ -329,21 +331,6 @@ function useConversationHistoryPage(request: HistoryRequest | undefined, debounc
     loading: request !== undefined && result?.request !== request,
     failed: request !== undefined && result?.request === request && result.failed === true,
   }
-}
-
-async function readConversationHistoryPage(read: HelmxStoreActions['queryConversationList'], { q, profileId, expanded }: HistoryRequest,
-  previous: ConversationListPage | undefined, signal: AbortSignal) {
-  const limit = expanded ? OMNIBOX_EXPANDED_REMOTE_LIMIT : CONVERSATION_PAGE_LIMIT
-  const input = { q, profileId, withRevision: true, ...(q.length <= MAX_CONVERSATION_LIST_FUZZY_QUERY_LENGTH ? { fuzzy: true } : {}) }
-  if (expanded && previous) {
-    if (!previous.nextCursor || previous.conversations.length >= limit) return previous
-    if (previous.revision) {
-      const next = await read({ ...input, cursor: previous.nextCursor, limit: limit - previous.conversations.length }, signal)
-      signal.throwIfAborted()
-      if (next.revision === previous.revision) return { ...next, conversations: [...previous.conversations, ...next.conversations] }
-    }
-  }
-  return read({ ...input, limit }, signal)
 }
 
 function usePluginConversationAliases(pluginItems: OmniboxPluginHit[], suggestItems: OmniboxPluginHit[], conversationEvidenceVersion: number | undefined) {

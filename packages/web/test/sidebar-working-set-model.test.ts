@@ -8,6 +8,7 @@ import { createWebTranslator } from '../src/i18n/catalog.js'
 import { buildSidebarGroupedWorkingSet, overviewGroupFromQuery } from '../src/overview/overview-model.js'
 import { overviewProjectKey, overviewProjectLabel } from '../src/overview/project-path-model.js'
 import { collectAttentionTrees } from '../src/shell/attention-model.js'
+import { querySummaries } from '../src/lib/store/conversation-query.js'
 import { buildSidebarLiveCards, mergeSidebarSearchCards } from '../src/shell/sidebar-search-model.js'
 import { archiveQueryResponse, BASE_PROFILES, conv } from './helpers/overview-harness.js'
 import {
@@ -81,8 +82,8 @@ test('sidebar keeps server root matches while refreshing live display fields and
       source: 'human', includeOptions: false }, { conversations })
     const rows = page?.rows.map(row => ({ row, seq })) ?? []
     assert.equal(rows.length, counts.all)
-    const cards = mergeSidebarSearchCards({ liveCards: [], liveById: new Map([[5, latest]]), liveSeq: seq + 1,
-      result: { rows, total: counts.all, seq }, background: new Map(), t: enT })
+    const cards = mergeSidebarSearchCards({ liveCards: [],
+      result: { rows, total: counts.all, latest: querySummaries(new Map([[5, latest]]), seq + 1) }, background: new Map(), t: enT })
     return buildSidebarGroupedWorkingSet({ cards, query, profileId, t: enT })
   }
   const match = find('Release')

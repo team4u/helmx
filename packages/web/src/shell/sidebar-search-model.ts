@@ -4,7 +4,7 @@ import {
 } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { compareSummaries } from '../lib/conversation-index.js'
-import { latestSummary, type QueryRow } from '../lib/store/conversation-query.js'
+import type { querySummaries, QueryRow } from '../lib/store/conversation-query.js'
 import { cardFromTree, compareOverviewCards, conversationCardState, projectViewedOverviewCards, type OverviewCard } from '../overview/overview-model.js'
 import { projectAttentionTree, resolveViewedAttentionBucket, type AttentionTreeAggregate, type CardScope } from './attention-model.js'
 import { aggregateAttentionTree } from './attention-tree-index.js'
@@ -104,23 +104,21 @@ function compareSidebarRecency(a: ConversationSummary, b: ConversationSummary) {
   return b.updatedAt - a.updatedAt || b.createdAt - a.createdAt || b.id - a.id
 }
 
-export interface SidebarSearchResult { seq: number; rows: readonly QueryRow[]; total: number }
+export interface SidebarSearchResult { latest: ReturnType<typeof querySummaries>; rows: readonly QueryRow[]; total: number }
 
 export function mergeSidebarSearchCards(input: CardScope & {
   liveCards: readonly OverviewCard[]
-  liveById: Pick<ReadonlyMap<number, ConversationSummary>, 'get'>
-  liveSeq: number
+  retained?: ReadonlyMap<number, ConversationSummary>
   result: SidebarSearchResult
   background: ConversationBackgroundIndex
   includeRoot?: (root: ConversationSummary) => boolean
   t: WebMessageTranslator
 }): OverviewCard[] {
-  const { liveCards, liveById, liveSeq, result, includeRoot, background, t } = input
-  const latest = (wire: ConversationSummary, seq: number) => latestSummary(wire, seq, liveById.get(wire.id), liveSeq)
+  const { liveCards, retained, result, includeRoot, background, t } = input
   const byRoot = new Map(liveCards.map(card => [card.root.id, card]))
   const cards = new Map<number, OverviewCard>()
   for (const { row, seq } of result.rows) {
-    const root = latest(row.root, seq)
+    const root = result.latest(row.root, seq, retained)
     if (root.parentConversationId !== undefined || root.ownedBy === 'helmx' || isConversationArchived(root) ||
         (includeRoot && !includeRoot(root))) {
       cards.delete(root.id)
@@ -132,7 +130,7 @@ export function mergeSidebarSearchCards(input: CardScope & {
       continue
     }
     // A query row has tree facts and a representative, even when the rest of its members are cold.
-    const representative = row.representative.id === root.id ? root : latest(row.representative, seq)
+    const representative = row.representative.id === root.id ? root : result.latest(row.representative, seq, retained)
     const members = local?.tree.members.map(member => member.id === root.id ? root : member) ?? [root]
     if (!members.some(member => member.id === representative.id)) members.push(representative)
     const native = aggregateAttentionTree(root, members, background)

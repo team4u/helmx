@@ -3,7 +3,7 @@ import { CONVERSATION_TREE_DEFAULT_LIMIT, CoreRpcError, type ConversationTreeQue
 import { errorText } from '../error-text.js'
 import { useHelmxExternalStore, useHelmxSelector, useStoreActions } from '../store-context.js'
 import { useStableCallback } from '../use-stable-callback.js'
-import { obsoleteRow, pageMatches, readCatalog, ROWS_CHANGED, rowsChanged, type Catalog, type QueryRow } from './conversation-query.js'
+import { obsoleteRow, pageMatches, querySummaries, readCatalog, ROWS_CHANGED, rowsChanged, type Catalog, type QueryRow } from './conversation-query.js'
 
 export type ConversationQuery = Omit<ConversationTreeQuery, 'groupKey' | 'groupsOnly' | 'rowsRevision' | 'selectionOnly' | 'metadataOffset' | 'metadataRevision' | 'after' | 'before' | 'anchorRowId'>
 export type QueryPosition = { groupKey: string; index: number; id?: number }
@@ -264,7 +264,10 @@ export function useConversationQuery(query: ConversationQuery | undefined, { day
   }, [query, pending, error, state.invalidation, state.opening, invalidation, expanded, initial, pages, load, obsolete, result, requestedWindow, collapsed])
 
   const loadedCount = useMemo(() => [...pages.values()].reduce((sum, group) => sum + group.segments.reduce((count, s) => count + s.slots.length, 0), 0), [pages])
-  return { result: obsolete ? undefined : result, pages, hotRows, load, onWindowChange, restored: state.restored, loadedCount,
+  const live = useHelmxSelector(state => state.summaryById)
+  const seq = store.getLiveState().seq
+  const latest = useMemo(() => querySummaries(live, seq), [live, seq])
+  return { result: obsolete ? undefined : result, latest, pages, hotRows, load, onWindowChange, restored: state.restored, loadedCount,
     openGroup: (key: string) => setState(prev => prev.pages.has(key) ? prev : { ...prev, opening: key, restarted: false }),
     refresh: () => setState(initialState(reading.current.anchor)), loading: !!pending || obsolete,
     initialLoading: (!result || !!initial || !!state.restore || obsolete) && !error,

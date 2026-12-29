@@ -1,5 +1,5 @@
 import {
-  CoreRpcError, type ConversationListQuery, type ConversationSummary,
+  CoreRpcError, type ConversationListPage, type ConversationListQuery, type ConversationSummary,
   type ConversationTreeQuery, type ConversationTreeQueryResult, type ConversationTreeRow,
 } from '@helmx/protocol/browser'
 import { coreRpc } from '../api.js'
@@ -15,20 +15,32 @@ export function obsoleteRow(store: HelmxExternalStore, { row, seq }: QueryRow, b
     ...row.ancestorPath.map(parent => parent.id)].some(id => id !== undefined && store.isConversationQueryRowObsolete(id, { bootId, seq }))
 }
 
-export function latestSummary<T extends Pick<ConversationSummary, 'id' | 'stateChangeSeq'>>(
-  wire: T, seq: number, live: ConversationSummary | undefined, liveSeq: number,
-): T | ConversationSummary {
-  return live && (live.stateChangeSeq > wire.stateChangeSeq || live.stateChangeSeq === wire.stateChangeSeq && liveSeq >= seq) ? live : wire
+export function querySummaries(live: ReadonlyMap<number, ConversationSummary>, liveSeq: number) {
+  return (wire: ConversationSummary, seq: number, retained?: ReadonlyMap<number, ConversationSummary>) => {
+    const current = live.get(wire.id) ?? retained?.get(wire.id)
+    return current && (current.stateChangeSeq > wire.stateChangeSeq || current.stateChangeSeq === wire.stateChangeSeq && liveSeq >= seq) ? current : wire
+  }
 }
 
 export function conversationReads(store: HelmxExternalStore) {
   let verification = 0
   const key = (operation: string, query: unknown) => JSON.stringify([operation, store.getLiveState().seq, query])
+  async function list(input: ConversationListQuery, signal: AbortSignal) {
+    const reply = await store.requests.read(key('list', input), signal, shared => coreRpc.call('conversations.list', input, { signal: shared }))
+    if (!Array.isArray(reply?.conversations)) throw new CoreRpcError('invalid_response', 'Expected a conversation list page', 502)
+    return reply
+  }
   return {
-    queryConversationList: async (input: ConversationListQuery, signal: AbortSignal) => {
-      const reply = await store.requests.read(key('list', input), signal, shared => coreRpc.call('conversations.list', input, { signal: shared }))
-      if (!Array.isArray(reply?.conversations)) throw new CoreRpcError('invalid_response', 'Expected a conversation list page', 502)
-      return reply
+    queryConversationList: async (input: ConversationListQuery, signal: AbortSignal, previous?: ConversationListPage) => {
+      if (previous && input.limit) {
+        const limit = input.limit - previous.conversations.length
+        if (!previous.nextCursor || limit <= 0) return previous
+        if (previous.revision) {
+          const next = await list({ ...input, cursor: previous.nextCursor, limit }, signal)
+          if (next.revision === previous.revision) return { ...next, conversations: [...previous.conversations, ...next.conversations] }
+        }
+      }
+      return list(input, signal)
     },
     queryConversationTrees: async (input: ConversationTreeQuery, signal: AbortSignal, fresh = false) => {
       // Each write must observe a request started after its own confirmation, even across split views.

@@ -14,7 +14,6 @@ import {
   type ConversationListSection, type OverviewCard, type OverviewFilterState,
 } from './overview-model.js'
 import { useConversationQuery, type ConversationQuery } from '../lib/store/use-conversation-query.js'
-import { latestSummary } from '../lib/store/conversation-query.js'
 import { useConversationSelection } from '../lib/store/conversation-selection.js'
 import { overviewWindow, overviewCardHeight, type OverviewPosition } from './overview-window.js'
 
@@ -111,7 +110,7 @@ export function usePagedOverview({ filters, enabled, scope, directories, day, co
 
   // SSE invalidates the catalog. The query alone establishes group membership and order.
   const invalidation = useMemo(() => ({}), [conversations, profiles, plugins, directories, badgeValues, background, trackingDocs, pendingAsks, sseConnected])
-  const { result, pages, hotRows, refresh, ...paging } = useConversationQuery(query, { day, invalidation, collapsed, window: overviewWindow })
+  const { result, pages, hotRows, latest, refresh, ...paging } = useConversationQuery(query, { day, invalidation, collapsed, window: overviewWindow })
   const selection = useConversationSelection(store!, query, day, result, pages)
   // Options are scoped to the directory, independent of search, bucket and the other filters.
   const [lastOptions, setLastOptions] = useState<{ scope?: string; locale: string; options: typeof EMPTY_OPTIONS }>()
@@ -130,17 +129,10 @@ export function usePagedOverview({ filters, enabled, scope, directories, day, co
   const coldAttention = useRetainedConversationSummaries(attentionIds)
   const attentionById = useMemo(() => new Map(coldAttention.summaries.map(summary => [summary.id, summary])), [coldAttention.summaries])
 
-  const boot = result?.bootId
-  const currentSeq = store?.getLiveState().seq ?? 0
-  const currentBoot = store?.getAuthSlice().kernelBootId
-  const canUseLive = currentBoot == null || currentBoot === boot
-  const latest = useMemo<ReadLatest>(() => (wire, seq) => latestSummary(wire, seq, canUseLive ? byId.get(wire.id) : undefined, currentSeq),
-    [canUseLive, byId, currentSeq])
-
   const sections = useMemo<(ConversationListSection & { slots: readonly OverviewGridSlot[] })[]>(() => {
     if (!result) return []
     const loadedRoots = new Map<number, ConversationSummary>()
-    if (canUseLive && !text) for (const { row, seq } of hotRows) {
+    if (!text) for (const { row, seq } of hotRows) {
       loadedRoots.set(row.root.id, latest(row.root, seq))
     }
     const membersByRoot = new Map<number, ConversationSummary[]>()
@@ -186,7 +178,7 @@ export function usePagedOverview({ filters, enabled, scope, directories, day, co
         collapsed: group.key !== 'flat' && collapsed.has(group.key), group: overviewGroupFromQuery(group, t),
       }
     })
-  }, [result, pages, hotRows, conversations, byId, attentionById, latest, canUseLive, background, profileNames, text, profileId, collapsed, t])
+  }, [result, pages, hotRows, conversations, byId, attentionById, latest, background, profileNames, text, profileId, collapsed, t])
   const cards = useMemo(() => sections.flatMap(section => section.items), [sections])
   return {
     ...paging, sections, cards, options, counts: result?.counts ?? EMPTY_COUNTS, ready: result !== undefined,
