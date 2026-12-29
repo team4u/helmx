@@ -1,5 +1,5 @@
 import {
-  isConversationArchived, isPlainObject, projectConversationTracking, resolveConversationTreeRootId,
+  conversationStatusGroup, isConversationArchived, isPlainObject, projectConversationTracking, resolveConversationTreeRootId,
   type ConversationSummary,
 } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
@@ -87,7 +87,8 @@ export function buildSidebarLiveCards(input: CardScope & {
       tree = aggregateAttentionTree(heldRoot, tree.members.map(member => member === root ? heldRoot : member), background)
     }
     tree = projectAttentionTree(tree, input)
-    if (retained || queryIds.has(root.id) || root.pinned || tracking.get(root.id) === 'open' || resolveViewedAttentionBucket(tree, viewed)) {
+    const bucket = resolveViewedAttentionBucket(tree, viewed) ?? 'quiet'
+    if (retained || queryIds.has(root.id) || root.pinned || conversationStatusGroup(bucket, tracking.get(root.id)) !== 'quiet') {
       emit(tree)
     } else {
       const index = recent.findIndex(other => compareSidebarRecency(root, other.root) < 0)

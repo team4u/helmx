@@ -35,7 +35,7 @@ test('follow-ups survive project moves, project deletion and restart, then casca
   assert.equal(firstIndex().history?.revision, 2)
   const resolved = await first.kernel.queryConversationTrees({ groupBy: 'status', q: `#${conversationId}` })
   assert.equal(resolved.coverage.tracking, 'public')
-  assert.deepEqual(resolved.groups.map(group => group.key), ['bucket:resolved'])
+  assert.deepEqual(resolved.groups.map(group => group.key), ['bucket:quiet'])
   assert.equal(resolved.page?.rows[0]?.tracking, 'resolved')
   await track(null)
   assert.deepEqual(firstIndex().byConversation, {})

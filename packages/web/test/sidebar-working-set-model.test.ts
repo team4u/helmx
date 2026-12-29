@@ -98,7 +98,7 @@ test('sidebar keeps server root matches while refreshing live display fields and
 })
 
 test('open blockers outrank unread completions but leave active trees running in overview and sidebar', () => {
-  const conversations = [1, 2, 3, 4, 5, 6, 7, 8, 9].map(id => conv({ id, status: 'done', unread: id <= 4 || id === 9,
+  const conversations = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(id => conv({ id, status: 'done', unread: id <= 4 || id === 9,
     contextUsage: id === 7 ? { tokens: 1, compacting: true } : undefined }))
   conversations.push(conv({ id: 60, parentConversationId: 6, status: 'working' }))
   const doc = { byConversation: { 1: 'open', 2: 'open', 3: 'open', 4: 'open', 5: 'open', 6: 'open', 7: 'open', 8: 'resolved' },
@@ -108,14 +108,14 @@ test('open blockers outrank unread completions but leave active trees running in
   ] }
   const overview = archiveQueryResponse({}, fixture)
   assert.equal(archiveQueryResponse({}, { conversations }).counts.unread_done, 5)
-  assert.deepEqual(overview.counts, { all: 9, needs_attention: 4, running: 2, unread_done: 1, quiet: 2, archived: 0 })
+  assert.deepEqual(overview.counts, { all: 10, needs_attention: 4, running: 2, unread_done: 1, quiet: 3, archived: 0 })
   const pending = archiveQueryResponse({ bucket: 'needs_attention' }, fixture).page!.rows
   assert.deepEqual(pending.map(row => row.rowId), [4, 3, 2, 1])
   assert.ok(pending.every(row => !row.hasWaiting && !row.hasError && row.trackedAttention && row.targetConversationId === row.root.id))
   assert.equal(archiveQueryResponse({ q: '#1' }, fixture).counts.needs_attention, 1)
   assert.deepEqual(overview.groups.map(g => [g.key, g.count, overviewGroupFromQuery(g, enT)?.trackingGroup]), [
     ['bucket:needs_attention', 4, undefined], ['bucket:unread_done', 1, undefined], ['bucket:running', 2, undefined],
-    ['bucket:following', 1, 'open'], ['bucket:resolved', 1, 'resolved'],
+    ['bucket:following', 1, 'open'], ['bucket:quiet', 2, undefined],
   ])
   const { tracking, attention } = projectConversationTracking({ docs: [doc], directories: [] })
   const background = new Map([[7, { active: true, summary: 'Compacting' }]])
@@ -124,8 +124,13 @@ test('open blockers outrank unread completions but leave active trees running in
   const sidebar = buildSidebarGroupedWorkingSet({ cards, tracking, t: enT })
   assert.deepEqual(sidebar.groups.map(g => [g.key, g.cards.map(c => c.root.id)]), [
     ['bucket:needs_attention', [4, 3, 2, 1]], ['bucket:unread_done', [9]], ['bucket:running', [7, 6]],
-    ['bucket:following', [5]], ['bucket:quiet', [8]],
+    ['bucket:following', [5]], ['bucket:quiet', [10, 8]],
   ])
+  const quiet = { groupKey: 'bucket:quiet', limit: 1 }
+  const first = archiveQueryResponse(quiet, fixture).page!
+  assert.ok(first.nextCursor)
+  const next = archiveQueryResponse({ ...quiet, after: first.nextCursor }, fixture).page!
+  assert.deepEqual([...first.rows, ...next.rows].map(row => [row.rowId, row.tracking]), [[10, undefined], [8, 'resolved']])
   assert.equal(base.some(c => c.bucket === 'needs_attention'), false)
   assert.deepEqual(liveCards(conversations, { background }), base)
 })

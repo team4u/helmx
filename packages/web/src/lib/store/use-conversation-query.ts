@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { useScreenTabHost } from '@helmx/ui'
-import { CoreRpcError } from '@helmx/protocol/browser'
+import { conversationStatusGroup, CoreRpcError } from '@helmx/protocol/browser'
 import { isAbortError } from '../request-manager.js'
 import { errorText } from '../error-text.js'
 import { useHelmxExternalStore, useHelmxSelector, useStoreActions } from '../store-context.js'
@@ -81,7 +81,7 @@ export function useConversationQuery(query: ConversationQuery | undefined, { day
           : window ? await readCatalog(read, query, signal) : await read(query, signal)
         if (signal.aborted) return
         if (query.recentQuiet && reply.page && (reply.page.groupKey !== 'bucket:quiet' || reply.page.startIndex || reply.page.previousCursor || reply.page.nextCursor ||
-          reply.page.rows.some(({ root, bucket, tracking }) => bucket !== 'quiet' || root.pinned || tracking === 'open'))) throw rowsChanged()
+          reply.page.rows.some(({ root, bucket, tracking }) => root.pinned || conversationStatusGroup(bucket, tracking) !== 'quiet'))) throw rowsChanged()
         const current = reading.current
         commit(prev => {
           const next = receive(prev, request, reply, current, window, singlePage)
