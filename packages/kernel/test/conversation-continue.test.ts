@@ -8,8 +8,8 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
-import { TURN_FAILURE_ENTRY_KIND, type ConversationInput, type TurnFailureEntryData, type TurnOutcome } from '@helmx/protocol'
+import { fauxAssistantMessage, fauxText, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
+import { TURN_FAILURE_ENTRY_KIND, type ConversationInput, type TurnFailureEntryData, type TurnOutcome, type TurnSettledPayload } from '@helmx/protocol'
 import { getSdkConversation, scanSdkEntries } from '../src/runtime/sdk-ids.js'
 import { ASK_USER_TOOL_NAME } from '../src/runtime/tools.js'
 import { fauxToolMsg, assertRejectsCode, deferred, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
@@ -110,6 +110,78 @@ describe('Conversation continue (in-place turn retry)', () => {
     assert.equal(entries.filter((e) => e.kind === 'pi.user').length, 0)
     assert.ok(entries.some((e) => e.kind === 'pi.tool-result'))
     assert.equal(await kernel.conversations.getLastAssistantText(1), 'continued final answer: preserved-tool-content-42')
+  })
+
+  it('never repeats the preceding tool-call text on an empty continuation, including after idle eviction', async (t) => {
+    const { kernel, faux } = await openContinueRuntime(t)
+    await kernel.plugins.register(makeTestPlugin('test:terminate', ctx => {
+      ctx.tool({
+        name: 'end_turn', description: 'End the run at the tool result', inputSchema: { type: 'object' },
+        execute: async () => ({ output: 'finished', control: { terminate: true } }),
+      })
+    }))
+    kernel.refreshPluginTools()
+    const tracker = trackerOf(kernel)
+    const settled: TurnSettledPayload[] = []
+    t.onTestFinished(kernel.events.subscribe(({ event }) => {
+      if (event.type === 'turn.settled') settled.push(event.payload as TurnSettledPayload)
+    }))
+    for (const evict of [false, true]) {
+      const { id } = await kernel.conversations.createConversation()
+      faux.setResponses([fauxAssistantMessage([fauxText('prior'), fauxToolCall('end_turn', {})], { stopReason: 'toolUse' })])
+      await submitAndWait(kernel.conversations, id, 'end at the tool result')
+      const detail = await kernel.conversations.getConversationDetail(id)
+      assert.equal(detail.entries.at(-1)?.kind, 'pi.tool-result')
+      await tracker.ensureContextUsage(id)
+      if (evict) {
+        for (let i = 0; i < 140; i++) await kernel.conversations.createConversation()
+      }
+      assert.equal(tracker.mirrors.has(id), !evict)
+      await continueToDone(kernel, id, '')
+      const turns = settled.filter(turn => turn.conversation.id === id)
+      assert.deepEqual(turns.map(turn => [turn.outcome, turn.assistantText]), [['completed', 'prior'], ['completed', undefined]])
+    }
+  })
+
+  it('reclaims aborted runs and continues with the original input exactly once while keeping other failures observed', async (t) => {
+    const { kernel, hooks } = await openContinueRuntime(t)
+    const { conversations } = kernel
+    const tracker = trackerOf(kernel)
+    await submitAndFail(kernel, 1, 'keep the error', 'non-abort failure')
+    const failed = conversations.getConversation(1)
+    assert.ok(failed.failureTaskId)
+    const aborted: number[] = []
+    for (let i = 0; i < 135; i++) {
+      const { id } = await conversations.createConversation()
+      const hold = holdNextTurn(kernel, t)
+      await conversations.submitInput(id, 'resume this input', { origin: 'human', requestId: `abort-${id}`, meta: { trace: id } })
+      await hold.started
+      await conversations.abortConversation(id)
+      await conversations.waitForIdle(id)
+      assert.equal(tracker.mirrors.get(id)?.live?.runFailure?.reason, 'aborted')
+      aborted.push(id)
+    }
+    await Promise.all(aborted.map(id => tracker.ensureContextUsage(id)))
+    for (let i = 0; i < 140; i++) await conversations.createConversation()
+    assert.deepEqual(hooks.settledTurns.filter(turn => turn.outcome === 'aborted').map(turn => turn.conversationId), aborted)
+    assert.equal(tracker.mirrors.size, 128 + 1)
+    assert.ok(aborted.every(id => !tracker.mirrors.has(id)))
+    assert.ok(tracker.mirrors.get(1)?.detach)
+    assert.equal(conversations.getConversation(1).failureTaskId, failed.failureTaskId)
+    assert.equal(conversations.getConversation(1).status, 'error')
+
+    const id = aborted[0]!
+    assert.equal(conversations.getConversation(id).status, 'idle')
+    await continueToDone(kernel, id, 'resumed')
+    const before = hooks.beforeTurns.filter(turn => turn.conversationId === id)
+    const settled = hooks.settledTurns.filter(turn => turn.conversationId === id)
+    assert.deepEqual(settled.map(turn => turn.outcome), ['aborted', 'completed'])
+    assert.equal(before.length, 2)
+    for (const turn of [...before, ...settled]) {
+      assert.deepEqual(turn.inputs.map(input => input.id), [`abort-${id}`])
+      assertInputMeta(turn.inputs[0], 'resume this input', { trace: id })
+    }
+    assert.equal(conversations.getConversation(id).completionSeq, 2)
   })
 
   it('preserves original ConversationInput and origin across single/double failures and runtime restarts', async (t) => {

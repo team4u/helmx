@@ -91,7 +91,8 @@ export class ConversationMirror {
   get canReleaseObservation(): boolean {
     const { live, lastEmittedLive } = this
     return this.attaching === undefined && this.observationUsers === 0 &&
-      !live?.run && !live?.runFailure && !live?.generation && !live?.tools?.length && !live?.nestedTools?.length &&
+      !live?.run && (!live?.runFailure || live.runFailure.reason === 'aborted') &&
+      !live?.generation && !live?.tools?.length && !live?.nestedTools?.length &&
       !live?.compactions?.length && !live?.compactionFailure && !this.inbox?.length &&
       this.pendingAskCount === 0 && this.steerListeners.size === 0 && this.trackedInputs.size === 0 &&
       this.submissionIndex.size === 0 && !this.consumedInputs && !this.stagedContinueInputs &&
