@@ -9,7 +9,7 @@ import { getConversationOrUndefined, ignoreConversationNotFound } from '../share
 import { anchorFields, readEntry } from './anchors.js'
 import { COLLABORATION_SCOPE_CAPABILITY_ID, cid, sameScope, scopeProvider, scopeSchema } from './contracts.js'
 import { discussionReferenceId, discussionSource, discussionTarget, hiddenMembership } from './discussion.js'
-import { keyOf } from './dispatch-ledger.js'
+import { keyOf } from './work-ledger.js'
 import { caller, memberId, topLevel } from './member.js'
 
 const scope = s.nullable(scopeSchema)

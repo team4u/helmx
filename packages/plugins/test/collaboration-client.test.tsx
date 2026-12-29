@@ -6,8 +6,8 @@ import { createKeyedReactivePort, createProxyMock, createReactivePort, deferred,
 import { buttonByText, createReactDomHarness, ensureHappyDom, resetHappyDom } from '@helmx/test-kit/dom'
 import { ConversationAttentionContext, PluginClientContext, PluginClientHostContext, type ConversationAttention, type PluginClientHostPort } from '@helmx/plugin-client'
 import type { AskSpec, ConversationRelation, ConversationSummary, DraftScope, PluginClientContext as Context } from '@helmx/protocol/browser'
-import type { DiscussionTopic, Request } from '../src/collaboration/client/topic-model.ts'
-import type { WorkView } from '../src/collaboration/work-view.ts'
+import type { DiscussionTopic } from '../src/collaboration/client/topic-model.ts'
+import type { WorkSummary, WorkDetail } from '../src/collaboration/work-contracts.ts'
 import type { WorkOwnerCandidatePage } from '../src/collaboration/work-owner-candidates.ts'
 
 ensureHappyDom()
@@ -23,16 +23,16 @@ const root = makeConversationSummary({ id: 1 })
 const worker = makeConversationSummary({ id: 2, status: 'working', runSubmissionId: 7, runStartedAt: 50, doing: 'Testing layouts' })
 const quiet: ConversationAttention = { targets: [], hasError: false, hasRunning: false, hasUnread: false, hasWaiting: false }
 const topic: DiscussionTopic = { sourceConversationId: 1, targetConversationId: 2, scope, createdAt: 5, canRemember: true }
-const item = (id: string, overrides: Partial<WorkView> = {}): WorkView => ({
+const item = (id: string, overrides: Partial<WorkSummary> = {}): WorkSummary => ({
   workId: id, sourceConversationId: 1, targetConversationId: 2, ownerConversationId: 1, ownerVersion: 0, scope,
-  title: id, summary: `Summary ${id}`, revision: 1, phase: 'active', next: 'worker', updatedAt: 10, submissionId: 7, operations: [], ...overrides,
+  title: id, summary: `Summary ${id}`, revision: 1, phase: 'active', next: 'worker', createdAt: 1, updatedAt: 10, submissionId: 7, operations: [], ...overrides,
 })
-const request = (work: WorkView): Request => ({ ...work, dispatchId: work.workId, createdAt: 1, text: work.summary, status: 'pending', reports: [] })
+const request = (work: WorkSummary): WorkDetail => ({ ...work, text: work.summary, reports: [], changes: [], deliveryIssues: [], unavailable: [] })
 const ref = (workId: string) => ({ pluginId, trackingDoc: 'tracking-index', workId })
 
 type CandidateQuery = { currentOwnerId?: number; candidateId?: number; q?: string; after?: WorkOwnerCandidatePage['next'] }
-function fixture(items: WorkView[], options: {
-  topics?: DiscussionTopic[]; dispatches?: Request[]; byConversation?: Record<number, string>; peer?: ConversationSummary; noDirectory?: boolean; coldSummaries?: boolean
+function fixture(items: WorkSummary[], options: {
+  topics?: DiscussionTopic[]; details?: WorkDetail[]; byConversation?: Record<number, string>; peer?: ConversationSummary; noDirectory?: boolean; coldSummaries?: boolean
   ownerCandidates?: (query: CandidateQuery) => WorkOwnerCandidatePage | Promise<WorkOwnerCandidatePage>
 } = {}) {
   const conversations = createReactivePort(options.coldSummaries ? [] : [root, options.peer ?? worker, makeConversationSummary({ id: 3, parentConversationId: 2 })])
@@ -66,7 +66,7 @@ function fixture(items: WorkView[], options: {
     calls.push(id)
     if (id === 'artifacts') return { items: [], total: 0 }
     if (id === 'topics') return { topics: options.topics ?? [] }
-    if (id === 'dispatches') return { dispatches: options.dispatches ?? [], total: options.dispatches?.length ?? 0 }
+    if (id === 'work_detail') return options.details?.find(d => d.workId === (input as WorkDetail).workId)
     if (id === 'work') return { items, total: items.length, unavailable: [] }
     if (id === 'work_owner_candidates' && options.ownerCandidates) return options.ownerCandidates(input as CandidateQuery)
     assert.fail(`Unexpected action ${id}`)
@@ -196,7 +196,7 @@ test('a matching work title adds only a details action and loads the selected wo
   const title = '核对手机与桌面的显示效果，保留所有现有操作并验证预览和工作交接'
   const peer = { ...worker, title, doing: 'bash: running' }
   const work = item('single', { title, summary: peer.doing, operations: ['amend'] })
-  const h = fixture([work], { peer, dispatches: [request(work)] })
+  const h = fixture([work], { peer, details: [request(work)] })
   await dom.withMountedRoot(h.view(), async () => {
     assert.equal(h.outlet.childElementCount, 0)
     assert.equal(h.actions.querySelectorAll('button').length, 1)
@@ -206,7 +206,7 @@ test('a matching work title adds only a details action and loads the selected wo
     await dom.actClick(h.actions.querySelector('[aria-label="Work details"]'))
     const dialog = document.querySelector('[role=dialog]')
     assert.ok(dialog?.querySelector('[aria-label="Work actions"]'))
-    assert.deepEqual(h.calls.toSorted(), ['artifacts', 'dispatches', 'topics', 'work'])
+    assert.deepEqual(h.calls.toSorted(), ['artifacts', 'topics', 'work', 'work_detail'])
     await h.update({ ...peer, title: 'Phone' })
     assert.equal(h.actions.childElementCount, 0)
     assert.equal(h.row('核对手机与桌面的显示效果').textContent, '核对手机与桌面的显示效果')
@@ -216,7 +216,7 @@ test('a matching work title adds only a details action and loads the selected wo
 
 test('related work loads scoped summaries without a global snapshot and keeps its details action', async () => {
   const work = item('Review layouts')
-  const h = fixture([work], { coldSummaries: true, dispatches: [request(work)] })
+  const h = fixture([work], { coldSummaries: true, details: [request(work)] })
   await dom.withMountedRoot(h.view(), async ({ container }) => {
     assert.match(container.textContent!, /Loading/)
     assert.doesNotMatch(container.textContent!, /Conversation unavailable/)
@@ -229,7 +229,7 @@ test('related work loads scoped summaries without a global snapshot and keeps it
 
 test('a missing card action destination keeps details reachable without copying live text', async () => {
   const work = item('Testing layouts')
-  const h = fixture([work], { dispatches: [request(work)] })
+  const h = fixture([work], { details: [request(work)] })
   h.cardActions.clear()
   await dom.withMountedRoot(h.view(), async () => {
     assert.equal(h.outlet.textContent, '')
@@ -242,7 +242,7 @@ test('a completed assignment opens its details from the summary and keeps an act
   const peer = { ...worker, status: 'done' as const, doing: undefined }
   for (const summary of ['Layout checked', undefined]) {
     const work = item('delivery', { title: peer.title, phase: 'completed', reportId: 'report', summary })
-    const h = fixture([work], { peer, dispatches: [request(work)] })
+    const h = fixture([work], { peer, details: [request(work)] })
     await dom.withMountedRoot(h.view(), async () => {
       const actions = h.outlet.querySelectorAll('button')
       assert.equal(actions.length, 1)
@@ -251,7 +251,7 @@ test('a completed assignment opens its details from the summary and keeps an act
       assert.deepEqual(h.calls.toSorted(), ['topics', 'work'])
       await dom.actClick(actions[0])
       assert.ok(document.querySelector('[role=dialog]'))
-      assert.ok(h.calls.includes('dispatches'))
+      assert.ok(h.calls.includes('work_detail'))
     })
   }
 })
@@ -275,7 +275,7 @@ test('a verified report adds its result once, without copying the title or live 
 
 test('only a unique current submission gets progress, even if another owner has a competing claim', async () => {
   const live = item('Live'), queued = item('Queue', { submissionId: 8 })
-  const h = fixture([live, queued], { dispatches: [request(live), request(queued)] })
+  const h = fixture([live, queued], { details: [request(live), request(queued)] })
   await dom.withMountedRoot(h.view(), async () => {
     const registrations = h.relations()
     assert.deepEqual(registrations, [live, queued].map(w => ({ conversationId: 2, updatedAt: 10, work: ref(w.workId) })))
@@ -443,7 +443,7 @@ test('header checks accepted receipts against the worker and deduplicates verifi
 
 test('a matched dispatch shows only a current execution child and releases it on loss of the submission', async () => {
   const live = item('Live')
-  const h = fixture([live], { dispatches: [request(live)] })
+  const h = fixture([live], { details: [request(live)] })
   h.facts.set(new Map([[2, { ...quiet, hasError: true, targets: [
     { conversationId: 2, reason: 'blocked', since: 55 },
     { conversationId: 3, reason: 'question', askId: 'old', since: 45 },

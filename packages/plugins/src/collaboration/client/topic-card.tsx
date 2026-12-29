@@ -5,13 +5,13 @@ import { ConversationPreview, PluginQueryState, PluginScope, truncateText, useCo
 import { ActionCard, Badge, Button, EmptyState, HelmxIcon, IconButton, List, ListRow, ModalDialog, ScreenSection, Stack, StatusLight, ToolDetailText } from '@helmx/ui'
 import type { CollaborationRevision } from '../../collaboration.ts'
 import type { ConversationArtifactPage } from '../artifacts.ts'
-import { useSharedQuery } from './dispatch-query.ts'
+import { useSharedQuery } from './work-query.ts'
 import { useConclusion } from './use-conclusion.ts'
 import { Editor } from './bring-back.tsx'
-import { canReviewWork, phaseStatus, type WorkView } from './work-model.ts'
+import { canReviewWork, phaseStatus, type WorkSummary } from './work-model.ts'
 import { WorkLookup } from './work-detail.tsx'
 import { WorkActions } from './work-actions.tsx'
-import { DispatchPager } from './history.tsx'
+import { WorkPager } from './history.tsx'
 import { deliveryLabel, useConversationLink, useConversationPaths, useText } from './model.ts'
 import { discussionStatus } from './discussion-status.ts'
 import { shortWorkTitle, workRowStatus, workRowSummary, workTarget } from './related-work.ts'
@@ -20,7 +20,7 @@ import { previewConversation, type Branch, type DiscussionTopic } from './topic-
 
 type Preview = { id: number; entryId?: number; view: ConversationPreviewProps['view'] }
 type WorkProps = { workReady: boolean; refreshWork: () => void }
-type Change = { resolved?: boolean; outlet?: HTMLElement; cardAction?: HTMLElement; live?: ConversationSummary; ask?: WorkView['ask']; completionSeq?: number; total?: number; transfers?: number; urgent?: number; transferUrgent?: number; showAll?: (transfers: boolean) => void; setPreview?: (id?: string) => void; representedAsks?: ReadonlyMap<string, number>; onNavigate?: () => void }
+type Change = { resolved?: boolean; outlet?: HTMLElement; cardAction?: HTMLElement; live?: ConversationSummary; ask?: WorkSummary['ask']; completionSeq?: number; total?: number; transfers?: number; urgent?: number; transferUrgent?: number; showAll?: (transfers: boolean) => void; setPreview?: (id?: string) => void; representedAsks?: ReadonlyMap<string, number>; onNavigate?: () => void }
 type Props = Branch & WorkProps & { conversation: ConversationSummary; change?: Change; revision: CollaborationRevision; mobile: boolean; ready: boolean; refresh: () => void }
 
 export function BranchCard({ project, relation, work, workReady, refreshWork, peer, incoming, conversation, change, revision, mobile, ready, restricted, refresh }: Props) {
@@ -197,10 +197,10 @@ function BranchPreview({ revise, ready, work, workReady, refreshWork, conversati
     if (id === conversationId) jump(`conversation:${id}?entry=${entryId}`)
     else setPreview({ id, entryId, view: 'chat' })
   }
-  const detail = { work, conversationId, jump, close, ready: workReady, refresh: refreshWork,
+  const detail = { conversationId, jump, close, ready: workReady, refresh: refreshWork,
     showEntry: (entry: number) => viewEntry(target, entry),
     showQuestion: source === peer.id || source === conversationId ? (entry: number) => viewEntry(source, entry) : undefined }
-  const history = work && <WorkLookup {...detail} work={work} revision={`${revision.generation}/${revision.revision}`} />
+  const history = work && <WorkLookup {...detail} workId={work.workId} revision={`${revision.generation}/${revision.revision}`} />
   if (id === conversationId) return <ModalDialog open allowFullscreen mobilePreview sheet={mobile} title={work?.title || t('Work details', '工作详情')} onClose={close}>
     <Stack gap="md">
       {history}
@@ -246,7 +246,7 @@ export function Artifacts({ conversationId, revision, close }: { conversationId:
         {query.data.items.map(({ artifact }) => <ListRow key={artifact.id} title={truncateText(artifact.name, 120)} meta={artifact.mimeType}
           onSelect={() => { close(); ctx.openArtifact(artifact.id, { conversationId: artifact.conversationId, mode: 'modal' }) }} />)}
       </List>}
-      <DispatchPager page={page} more={(page + 1) * limit < query.data.total} previous={() => setPage(page - 1)} next={() => setPage(page + 1)} />
+      <WorkPager page={page} more={(page + 1) * limit < query.data.total} previous={() => setPage(page - 1)} next={() => setPage(page + 1)} />
     </>}
   </ScreenSection>
 }

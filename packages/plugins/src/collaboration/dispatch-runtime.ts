@@ -4,7 +4,7 @@ import { WORKTREE_ATTACHMENT_CAPABILITY_ID } from '../contracts.js'
 import { createScopeWriter } from '../scope-writes.js'
 import { asDeletedConversationId, getConversationOrUndefined, reportPluginError } from '../shared-helpers.js'
 import { COLLABORATION_SCOPE_CAPABILITY_ID, scopeProvider } from './contracts.js'
-import type { Dispatch, DispatchLedger } from './dispatch-ledger.js'
+import type { Work, WorkLedger } from './work-ledger.js'
 import type { DispatchLifecycle } from './dispatch-lifecycle.js'
 import type { createDispatchProgress } from './dispatch-progress.js'
 import { assignedOwner, type DispatchScope } from './dispatch-scope.js'
@@ -55,7 +55,7 @@ export function createDispatchRuntime(ctx: HelmxPluginContext) {
   }
 }
 
-export function registerDispatchService(ctx: HelmxPluginContext, ledger: DispatchLedger, deps: {
+export function registerDispatchService(ctx: HelmxPluginContext, ledger: WorkLedger, deps: {
   runtime: ReturnType<typeof createDispatchRuntime>
   work: ReturnType<typeof registerWorkActions>
   progress: ReturnType<typeof createDispatchProgress>
@@ -67,7 +67,7 @@ export function registerDispatchService(ctx: HelmxPluginContext, ledger: Dispatc
   const { host } = ctx
   const { runtime, work, progress, directory, lifecycle, batchResults, changed } = deps
   const { background, running } = runtime
-  const { queued, asking, outstanding, visibleStatus } = ledger
+  const { queued, asking, outstanding, blocked } = ledger
   const { recipient } = directory
   const { drain } = lifecycle
   const { checkBlocker, schedule } = progress
@@ -78,8 +78,8 @@ export function registerDispatchService(ctx: HelmxPluginContext, ledger: Dispatc
 
   function retry(id?: number) {
     if (!hasPendingReports()) return
-    const relevant = (task: Dispatch) => id === undefined || assignedOwner(task) === id
-    const waking = (task: Dispatch) => id === undefined || task.wake?.recipient === id
+    const relevant = (task: Work) => id === undefined || assignedOwner(task) === id
+    const waking = (task: Work) => id === undefined || task.wake?.recipient === id
     if ([...ledger.outbox].some(relevant) || [...ledger.wakes].some(waking)) return background(async () => {
       for (const task of ledger.wakes) if (waking(task)) await work.flush(task)
       const owners = new Set<number>()
@@ -99,13 +99,13 @@ export function registerDispatchService(ctx: HelmxPluginContext, ledger: Dispatc
       if (archived) archivedOwners.add(id)
       else archivedOwners.delete(id)
       const affected = [...ledger.open].filter(t => assignedOwner(t) === id)
-      if (affected.length) changed(affected.map(t => t.dispatchId))
+      if (affected.length) changed(affected.map(t => t.workId))
     }
     if (!pendingAskCount && status === 'done') for (const task of ledger.byTarget.get(id) ?? []) schedule(task)
     if (asking.size) for (const task of ledger.byTarget.get(id) ?? []) {
-      if (asking.has(task) && visibleStatus(task) !== 'blocked') {
+      if (asking.has(task) && !blocked(task)) {
         asking.delete(task)
-        changed(task.dispatchId)
+        changed(task.workId)
       }
     }
     if ((pendingAskCount || status === 'error' || [...queued].some(t => t.targetConversationId === id)) && outstanding(id).length) return background(async () => {
@@ -123,7 +123,7 @@ export function registerDispatchService(ctx: HelmxPluginContext, ledger: Dispatc
     const idle = !live.queuedInputs?.length && hasPendingReports() && getConversationOrUndefined(host, live.conversationId)
     const delivery = idle && idle.status !== 'working' && !idle.pendingAskCount ? retry(live.conversationId) : undefined
     if (!queued.size) return delivery
-    const removed = [...queued].filter(t => t.targetConversationId === live.conversationId && !live.queuedInputs?.some(i => i.meta?.dispatchId === t.dispatchId || i.meta?.workId === t.dispatchId))
+    const removed = [...queued].filter(t => t.targetConversationId === live.conversationId && !live.queuedInputs?.some(i => i.meta?.workId === t.workId))
     if (removed.length) return background(async () => {
       for (const task of removed) if (queued.has(task)) {
         if (task.wake?.queued) await work.flush(task)

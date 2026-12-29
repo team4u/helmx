@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { test, type TestContext } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { COLLABORATION_PLUGIN_ID as work, createCollaborationPlugin } from '../src/collaboration.js'
-import type { WorkView } from '../src/collaboration/work-contracts.js'
+import type { WorkSummary } from '../src/collaboration/work-contracts.js'
 import { createPlanPlugin } from '../src/plan.js'
 import { createMemoryPlugin } from '../src/memory.js'
 import { PROJECTS_PLUGIN_ID as projects, createProjectsPlugin } from '../src/projects.js'
@@ -83,21 +83,21 @@ test('跨项目同一项工作可从两端和全局查看，个人助手可直�
   const a = await member('Editor')
   const b = await member('Printer')
   faux.setResponses([fauxAssistantMessage('Checking')])
-  const { dispatchId } = await call<{dispatchId: string}>('dispatch', {
+  const { workId } = await call<{workId: string}>('dispatch', {
     targetConversationId: b.conversationId, targetScope: b.scope, text: 'Check output', requestId: 'printer',
   }, a.conversationId)
   await conversations.waitForIdle(b.conversationId)
-  const read = (input: object, id?: number) => call<{ items: WorkView[] }>('work', input, id)
+  const read = (input: object, id?: number) => call<{ items: WorkSummary[] }>('work', input, id)
   for (const page of [await read({ range: 'global' }), await read({ scope: b.scope }), await read({ range: 'project' }, a.conversationId), await read({ range: 'project' }, b.conversationId)]) {
     assert.equal(page.items.length, 1)
     const item = page.items[0]!
-    assert.equal(item.workId, dispatchId)
+    assert.equal(item.workId, workId)
     assert.deepEqual(item.sourceScope, a.scope)
     assert.deepEqual(item.targetScope, b.scope)
     assert.equal(item.ownerConversationId, a.conversationId)
   }
   assert.deepEqual((await read({})).items, [])
-  await assertRejectsCode(() => call('work_update', { workId: dispatchId, expectedRevision: 1, requestId: 'accept', operation: 'accept' }), 'conversation_scope_violation')
+  await assertRejectsCode(() => call('work_update', { workId, expectedOwnerVersion: 0, expectedRevision: 1, requestId: 'accept', operation: 'accept' }), 'conversation_scope_violation')
   await assertRejectsCode(() => read({ range: 'global', scope: b.scope }), 'validation_error')
 })
 

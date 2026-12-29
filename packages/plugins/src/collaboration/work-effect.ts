@@ -7,7 +7,7 @@ import { isBlacklistedExternalMcpAction } from '../external-mcp-allowlist.js'
 import { asDeletedConversationId, getConversationOrUndefined } from '../shared-helpers.js'
 import { deferredTask, watchTask } from '../task-lifetime.js'
 import { cid } from './contracts.js'
-import { entries, keyOf } from './dispatch-ledger.js'
+import { entries, keyOf } from './work-ledger.js'
 import { caller, memberId, topLevel } from './member.js'
 
 export const WORK_EFFECT_CAPABILITY_ID = 'helmx.work-effect'
@@ -113,10 +113,14 @@ export function registerWorkEffects(ctx: HelmxPluginContext, deps: {
   // before the owner can verify a provider's receipt, even while this plugin is disabled.
   const delegated = ctx.kv<RecordRow>('dispatch-effects')
   const unresolved = new Map<string, number | null>()
-  const active = new Set<string>()
-  const approvals = new Map<string,{controller:AbortController; done:Promise<void>; askId:string}>()
-  async function cancelPending(workId:string) {
-    const pending = approvals.get(workId)
+  type Approval = { controller: AbortController; done: Promise<void>; askId: string }
+  const active = new Map<string, Approval | 'executing' | 'lookup'>()
+  function approval(workId: string) {
+    const stage = active.get(workId)
+    if (typeof stage === 'object') return stage
+  }
+  async function cancelPending(workId: string) {
+    const pending = approval(workId)
     if (!pending) return
     pending.controller.abort()
     await pending.done
@@ -233,9 +237,8 @@ export function registerWorkEffects(ctx: HelmxPluginContext, deps: {
       const sent = history.find(r => r.fingerprint === fingerprint && r.target === original.target && r.status === 'confirmed')
       if (sent) return project(sent)
       const row: RecordRow = { workId, revision, requestId, pluginId, actionId, target: original.target, fingerprint, askId: randomUUID(), status: 'pending' }
-      active.add(workId)
       const done = deferredTask<void>()
-      approvals.set(workId,{controller,done:done.promise,askId:row.askId})
+      active.set(workId, { controller, done: done.promise, askId: row.askId })
       try {
         try {
           await save(id, row)
@@ -256,11 +259,11 @@ export function registerWorkEffects(ctx: HelmxPluginContext, deps: {
           await save(id, { ...row, status: 'superseded' })
           throw error
         }
-        approvals.delete(workId)
+        active.set(workId, 'executing')
         unresolved.set(workId, deps.delegatedWorker(workId) === undefined ? id : null)
+        deps.changed(workId)
         return await settle(id, row, () => original.impl.execute(row.askId, input, context))
       } finally {
-        approvals.delete(workId)
         done.resolve()
         active.delete(workId)
         deps.changed(workId)
@@ -283,7 +286,7 @@ export function registerWorkEffects(ctx: HelmxPluginContext, deps: {
       if (active.has(workId)) throw busy()
       context.signal?.throwIfAborted()
       const impl = provider(ctx, row, context)
-      active.add(workId)
+      active.set(workId, 'lookup')
       try { return await settle(id, row, () => impl.lookup(askId, context)) }
       finally {
         active.delete(workId)
@@ -318,8 +321,12 @@ export function registerWorkEffects(ctx: HelmxPluginContext, deps: {
         for (const [workId, owner] of unresolved) if (owner === id) { unresolved.delete(workId); deps.changed(workId) }
       })
     },
-    liveTasks: () => [...active].map(id => `work-effect:${id}`),
+    liveTasks: () => [...active.keys()].map(id => `work-effect:${id}`),
     stop() { unsubscribe?.() },
   })
-  return { handoff, prune, uncertain, cancelPending, pending: (id: string) => approvals.has(id), approval: (id:string) => approvals.get(id)?.askId }
+  return {
+    handoff, prune, uncertain, cancelPending,
+    executing: (id: string) => active.get(id) === 'executing',
+    pending: (id: string) => !!approval(id), approval: (id: string) => approval(id)?.askId,
+  }
 }

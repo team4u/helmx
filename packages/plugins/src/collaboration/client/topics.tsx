@@ -6,14 +6,14 @@ import { Button, EmptyState, LoadingState } from '@helmx/ui'
 import type { CollaborationRevision } from '../../collaboration.ts'
 import type { TopicList } from '../topics.ts'
 import type { ScopeDirectory } from '../discussion.ts'
-import { useSharedQuery, type QueryRevision } from './dispatch-query.ts'
+import { useSharedQuery, type QueryRevision } from './work-query.ts'
 import { useConversationPaths, useText } from './model.ts'
 import { branches, matchesAnchor, topicKey, workBranches, type Branch, type Directory, type Membership, type DiscussionTopic } from './topic-model.ts'
 import { groupAssignments, relatedRows } from './related-work.ts'
 import { pendingAsk } from './use-attention-target.ts'
 import { BranchCard } from './topic-card.tsx'
 import { BringBack } from './bring-back.tsx'
-import { DispatchDialog } from './history.tsx'
+import { WorkHistoryDialog } from './history.tsx'
 import { WorkWarning } from './work-detail.tsx'
 import type { WorkPage } from './work-model.ts'
 import './topics.css'
@@ -172,7 +172,7 @@ function RelatedItems({ topics, read, ...props }: RelatedProps) {
     {actionsOutlet && createPortal(<Button size="sm" variant="ghost" icon="history" aria-haspopup="dialog" onClick={() => setHistory('all')}>
       {t('Work history', '工作记录')}
     </Button>, actionsOutlet)}
-    {(history === 'all' || selected) && <DispatchDialog conversationId={conversation.id} related={query} mobile={props.mobile}
+    {(history === 'all' || selected) && <WorkHistoryDialog conversationId={conversation.id} related={query} mobile={props.mobile}
       revision={revision} peer={selected && { id: selected.row.branch.peer.id, items: transfers ? selected.transfers : selected.items, transfers, unread: selected.unread }}
       close={() => setHistory(undefined)} onNavigate={onNavigate} />}
     {query.error && <PluginQueryState query={query} />}
