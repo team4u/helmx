@@ -1,36 +1,45 @@
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
-import type { SubmitInputPayload } from '../../lib/api.js'
 import {
-  DEFAULT_PROFILE_ID, CORE_CONVERSATION_GROUPS, CORE_CONVERSATION_REF_PROVIDER,
-  CORE_SELECTION_REF_PROVIDER, CORE_WORKSPACE_REF_PROVIDER, type PublicArtifactMetadata, type ContextReference, type ConversationInit,
-  type ConversationSummary, type DraftScope, type Profile,
+  assertJsonSafe, CoreRpcError, CORE_CONVERSATION_GROUPS, CORE_CONVERSATION_REF_PROVIDER,
+  CORE_SELECTION_REF_PROVIDER, CORE_WORKSPACE_REF_PROVIDER, sameJsonValue, type PublicArtifactMetadata,
+  type ContextReference, type ConversationInit, type ConversationSubmissionResult, type ConversationSummary, type DraftScope, type Profile,
 } from '@helmx/protocol/browser'
 import type { ConversationDraftAction } from '@helmx/plugin-client'
 import { errorText } from '../../lib/error-text.js'
+import { isSameResolvedTarget } from '../../lib/types.js'
+import { isDraftScope } from '../../lib/target-path-model.js'
 import { composerInput, textRevision, uploadedAttachment } from '../composer-model.js'
-import { contextReferenceKey, mergeContextReferences } from '../context-references.js'
+import { normalizeDroppedArtifact } from '../composer-drag-drop.js'
 import {
   resolveStandbyDraft, standbyEnvError, type StandbyModelDefaultEnv, resolveStandbyDefaultEnv,
   buildStandbyCreateInit,
 } from './standby-model.js'
 import {
   type StandbyDraftState, type StandbyCoordinate, standbyDraftKey, getStandbyDraft, updateStandbyDraft,
-  beginStandbySend, clearStandbyDraft, unanchored,
+  beginStandbySend, clearStandbyDraft, topicById, unanchored,
 } from './standby-drafts.js'
+import {
+  newStandbyRequestId, standbyReferences, validStandbyInit, type StandbyPendingRequest, type StandbySubmission,
+} from './standby-request.js'
 
 export interface StandbySendDeps {
   action?: ConversationDraftAction
   assertIndependent: (conversationId: number) => Promise<void>
+  assertTarget?: (nodeId?: string) => void
   isProviderActive: (pluginId: string) => boolean
+  isPluginId?: (key: string) => boolean
   isScopeAvailable: (scope: DraftScope) => boolean
   create: (init: ConversationInit) => Promise<ConversationSummary>
   patchThinkingLevel: (conversationId: number, thinkingLevel: string) => Promise<unknown>
   upload: (conversationId: number, file: File) => Promise<PublicArtifactMetadata>
-  submit: (conversationId: number, payload: Pick<SubmitInputPayload, 'text' | 'model' | 'thinkingLevel' | 'meta' | 'attachments' | 'references'>) => Promise<unknown>
+  verify: (conversationId: number, payload: StandbySubmission) => Promise<ConversationSubmissionResult>
+  submit: (conversationId: number, payload: StandbySubmission) => Promise<ConversationSubmissionResult | void>
   notifyError: (title: string, err: unknown, conversationId?: number) => void
   notifySentInBackground: (conversationId: number) => void
   navigateToConversation: (conversationId: number) => void
+  settleTopic?: (conversationId: number) => boolean
   isStillViewing: () => boolean
+  discardIfClosed?: () => void
   onCreated?: (profileId: string) => void
   onSubmitted?: (submitted: { readonly conversationId: number; readonly text: string; readonly references: ContextReference[] }) => void
 }
@@ -47,21 +56,47 @@ function checkProviders(
   const missing = refs.find(({ provider }) => provider !== CORE_SELECTION_REF_PROVIDER && provider !== CORE_WORKSPACE_REF_PROVIDER
     && provider !== CORE_CONVERSATION_REF_PROVIDER && !deps.isProviderActive(provider))
   if (missing) throw new Error(t('conv.attachment.targetUnavailable', { target: `${missing.label} · ${missing.provider}` }))
-  if (!scope) return
-  if (!deps.isScopeAvailable(scope)) throw new Error(`${t('shell.nav.targetNotReady')} · ${scope.pluginId}`)
-  if (meta && Object.hasOwn(meta, scope.pluginId)) {
-    throw new Error(`${t('shell.nav.invalidTarget')} · draftScope / inputMeta conflict (${scope.pluginId})`)
+  if (scope && (!isDraftScope(scope) || scope.pluginId === CORE_CONVERSATION_GROUPS || !deps.isScopeAvailable(scope))) {
+    throw new Error(`${t('shell.nav.targetNotReady')} · ${scope.pluginId}`)
+  }
+  for (const key of Object.keys(meta ?? {})) {
+    if (key === scope?.pluginId || key === CORE_CONVERSATION_GROUPS) {
+      throw new Error(`${t('shell.nav.invalidTarget')} · draftScope / inputMeta conflict (${key})`)
+    }
+    if ((key.includes(':') || deps.isPluginId?.(key)) && !deps.isProviderActive(key)) throw new Error(`${t('shell.nav.targetNotReady')} · ${key}`)
   }
 }
 
-function settleDraft(key: string, submitted: StandbyDraftState, revision: symbol, refs: ContextReference[]): boolean {
+/** Read synchronously at the HTTP boundary. Never issue a write without its saved request ID. */
+export function standbyRequestOptions(key: string, body: ConversationInit | StandbySubmission) {
+  const { pendingRequest, sending } = getStandbyDraft(key)
+  if (!sending || !pendingRequest || (pendingRequest.kind === 'create' ? pendingRequest.init : pendingRequest.payload) !== body) {
+    throw new Error('Standby request no longer owns the draft')
+  }
+  return { requestId: pendingRequest.requestId }
+}
+
+function confirmedRejection(error: unknown): boolean {
+  if (!(error instanceof CoreRpcError) || error.status < 400 || error.status >= 500) return false
+  // A proxy status or invalid response body cannot prove that the original write was rejected.
+  return ['validation_error', 'invalid_request', 'invalid_input', 'input_blocked', 'node_offline', 'node_draining',
+    'conversation_scope_changed', 'project_membership_conflict', 'conversation_busy', 'pending_ask', 'not_found'].includes(error.code)
+}
+
+// Preserve edit-away-and-back, including across an interrupted submit in this browser session.
+const submittedRevisions = new WeakMap<StandbyPendingRequest, symbol>()
+
+function settleDraft(
+  key: string, revision: symbol | undefined, refs: ContextReference[], files: StandbyDraftState['localFiles'],
+  inputMeta: StandbyDraftState['inputMeta'],
+): boolean {
   const current = getStandbyDraft(key)
   const textUnchanged = textRevision(current) === revision
-  const sentRefs = new Set(refs.map(contextReferenceKey))
-  const references = current.references.filter(ref => !sentRefs.has(contextReferenceKey(ref)))
-  const sentFiles = new Set(submitted.localFiles.map(file => file.key))
+  const references = current.references.filter(ref => !refs.some(sent => sameJsonValue(sent, ref)))
+  const sentFiles = new Set(files.map(file => file.key))
   const localFiles = current.localFiles.filter(file => !sentFiles.has(file.key))
-  if (textUnchanged && !references.length && !localFiles.length) {
+  const metadataUnchanged = sameJsonValue(current.inputMeta ?? {}, inputMeta ?? {})
+  if (textUnchanged && metadataUnchanged && !references.length && !localFiles.length) {
     clearStandbyDraft(key)
     return true
   }
@@ -81,112 +116,185 @@ export async function executeStandbySend(
   profile?: Pick<Profile, 'nodeId' | 'cwd'>,
 ): Promise<StandbySendResult> {
   const { profileId, draftScope: scope } = coordinate
-  const independent = !scope && !coordinate.purpose && profileId === DEFAULT_PROFILE_ID
+  const independent = !scope && !coordinate.purpose
   const key = standbyDraftKey(coordinate)
-  const record = resolveStandbyDraft(getStandbyDraft(key), coordinate)
-  const payload = record.text.trim()
-  const merged = mergeContextReferences([], record.references)
-  const references = merged.references
+  const draft = getStandbyDraft(key)
+  if (draft.sending) return 'busy'
+  const record = resolveStandbyDraft(draft, coordinate)
   const { action } = deps
-  if (payload === '' && (action || (!record.localFiles.length && !record.uploaded.length && !references.length))) return 'invalid'
-  if (record.sending) return 'busy'
-  const envErr = standbyEnvError(record, t)
+  const { pendingRequest: pending } = record
+  const replay = pending?.kind === 'submit' ? pending : undefined
+  const text = replay?.payload.text ?? record.text.trim()
+  if (!replay && !text && (action || (!record.localFiles.length && !record.uploaded.length && !record.references.length))) return 'invalid'
+  const init = buildStandbyCreateInit(profileId, record, modelDefaultEnv, profile)
+  const workspaceChanged = !replay && record.referenceEnvironment && record.referenceEnvironment !== JSON.stringify([init.nodeId, init.cwd])
+  const envErr = workspaceChanged ? t('composer.standby.workspaceChanged') : standbyEnvError(record, t) ?? (!action?.inheritedEnvironment && !validStandbyInit(init) ? t('shell.nav.invalidTarget') : null)
   if (envErr !== null) {
     deps.notifyError(t('composer.standby.fixEnvFirst'), envErr)
     return 'invalid'
   }
-  if (
-    record.conversationId === undefined &&
-    modelPreflight?.known === true &&
-    !record.model && !modelPreflight.baselineModel && !record.nextTurnModel?.trim()
-  ) {
+  if (!pending && record.conversationId === undefined && modelPreflight?.known &&
+      !record.model?.trim() && !modelPreflight.baselineModel?.trim() && !record.nextTurnModel?.trim()) {
     const message = t('composer.standby.noModelSelectedError')
     updateStandbyDraft(key, { error: message })
     deps.notifyError(t('composer.standby.noModelSelectedTitle'), message)
     return 'failed'
   }
+  const revision = textRevision(draft)
   const stale = beginStandbySend(key)
   let conversationId = record.conversationId
-  const finish = (id: number, submitted: StandbyDraftState, revision: symbol): StandbySendResult => {
-    if (stale()) return 'stale'
-    const cleared = settleDraft(key, submitted, revision, references)
-    deps.onSubmitted?.({ conversationId: id, text: payload, references })
-    if (cleared && deps.isStillViewing()) deps.navigateToConversation(id)
-    else deps.notifySentInBackground(id)
-    return 'sent'
-  }
+  let inFlight: StandbyPendingRequest | undefined
   try {
-    const keys = new Set(references.map(contextReferenceKey))
-    if (merged.overflow || record.references.some(ref => ref.quote && !keys.has(contextReferenceKey(ref)))) {
-      throw new Error(t('composer.standby.invalidReferences'))
+    const references = standbyReferences(replay ? replay.payload.references ?? [] : record.references)
+    if (!references) throw new Error(t('composer.standby.invalidReferences'))
+    const scopeKey = scope?.pluginId ?? (independent ? CORE_CONVERSATION_GROUPS : undefined)
+    const membership = { scopeId: scope?.id ?? null }
+    const sourceMeta = replay ? replay.payload.meta : record.inputMeta
+    const inputMeta = sourceMeta && assertJsonSafe(sourceMeta, { requirePlainObject: true })
+    if (replay && scopeKey) {
+      if (!inputMeta || !sameJsonValue(inputMeta[scopeKey], membership)) throw new Error(t('shell.nav.invalidTarget'))
+      delete inputMeta[scopeKey]
     }
-    checkProviders(deps, t, scope, references, record.inputMeta)
-    if (stale()) return 'stale'
+    if ((action && pending) || (replay && replay.conversationId !== conversationId) ||
+        (pending?.kind === 'create' && (conversationId !== undefined || !sameJsonValue(pending.init, init))) ||
+        (conversationId === undefined && record.uploaded.length)) throw new Error(t('shell.nav.invalidTarget'))
+
+    let remaining = record.localFiles
+    let uploaded = record.uploaded
+    const ready = () => {
+      if (stale()) return false
+      const current = getStandbyDraft(key)
+      if (!coordinate.purpose && coordinate.draftId && !isSameResolvedTarget(topicById(key) ?? null, { kind: 'agent', ...coordinate })) {
+        throw new Error(t('shell.nav.invalidTarget'))
+      }
+      deps.assertTarget?.(action?.inheritedEnvironment ? undefined : init.nodeId)
+      checkProviders(deps, t, scope, references, replay ? inputMeta : current.inputMeta)
+      if (current.conversationId !== conversationId) return false
+      if (replay) return true
+      return textRevision(current) === revision && sameJsonValue(references, current.references) && sameJsonValue(current.inputMeta, inputMeta) &&
+        current.localFiles === remaining && current.uploaded === uploaded && current.model === draft.model &&
+        current.thinkingLevel === draft.thinkingLevel && current.nextTurnModel === draft.nextTurnModel &&
+        current.nextTurnThinkingLevel === draft.nextTurnThinkingLevel && current.envCustomized === draft.envCustomized &&
+        current.envNodeId === draft.envNodeId && current.envCwd === draft.envCwd
+    }
+    const finish = (id: number, submittedRevision: symbol | undefined): StandbySendResult => {
+      if (stale()) return 'stale'
+      const cleared = settleDraft(key, submittedRevision, references, action ? record.localFiles : [], inputMeta)
+      deps.onSubmitted?.({ conversationId: id, text, references })
+      if (cleared && !coordinate.purpose && !action && deps.settleTopic) {
+        if (!deps.settleTopic(id)) deps.notifySentInBackground(id)
+      } else if (cleared && deps.isStillViewing()) deps.navigateToConversation(id)
+      else deps.notifySentInBackground(id)
+      return 'sent'
+    }
+    // A committed receipt remains authoritative after a scope, provider or membership change.
+    if (replay) {
+      try {
+        const result = await deps.verify(replay.conversationId, replay.payload)
+        if (stale()) return 'stale'
+        if (coordinate.purpose && result.status === 'handled') {
+          updateStandbyDraft(key, { pendingRequest: undefined, submitRequestId: undefined })
+          throw new Error(t('composer.standby.inputHandled'))
+        }
+        return finish(replay.conversationId, submittedRevisions.get(replay) ?? ((replay.draftText ?? text) === draft.text ? revision : undefined))
+      } catch (err) {
+        if (stale()) return 'stale'
+        if (err instanceof CoreRpcError && err.code === 'not_found' && err.status === 404) {
+          updateStandbyDraft(key, unanchored(getStandbyDraft(key)))
+        }
+        if (!(err instanceof CoreRpcError && err.status === 404 && err.code === 'request_id_missing')) throw err
+        // The original request may never have arrived. Only the original key can claim it.
+      }
+    }
+    if (!ready()) return 'stale'
     if (action) {
       const { model, thinkingLevel, nextTurnModel, nextTurnThinkingLevel } = record
       const environment = action.inheritedEnvironment ? undefined : resolveStandbyDefaultEnv(record, profile, modelDefaultEnv)
-      const submitted = getStandbyDraft(key)
-      const revision = textRevision(submitted)
       const id = await action.submit({
-        text: payload, profileId, ...environment,
+        text, profileId, ...environment,
         ...(references.length && { references }), ...(model && { model }), ...(thinkingLevel && { thinkingLevel }),
         ...(nextTurnModel && { nextTurnModel }), ...(nextTurnThinkingLevel && { nextTurnThinkingLevel }),
       }, record.localFiles.map(item => item.file))
-      return finish(id, submitted, revision)
+      return finish(id, revision)
     }
     if (conversationId === undefined) {
-      const created = await deps.create(buildStandbyCreateInit(profileId, record, modelDefaultEnv, profile))
+      const request = pending?.kind === 'create' ? pending : { kind: 'create' as const, requestId: newStandbyRequestId(), submitRequestId: newStandbyRequestId(), init }
+      updateStandbyDraft(key, { pendingRequest: request, uneditedPrefill: undefined })
       if (stale()) return 'stale'
+      inFlight = request
+      const created = await deps.create(request.init)
+      if (stale()) return 'stale'
+      inFlight = undefined
       conversationId = created.id
-      updateStandbyDraft(key, { conversationId })
+      updateStandbyDraft(key, { conversationId, pendingRequest: undefined, submitRequestId: request.submitRequestId })
+      if (stale()) return 'stale'
       deps.onCreated?.(created.profileId)
     }
+    const id = conversationId
+    // Recheck mutable ownership and providers immediately before each write, including retries.
     if (stale()) return 'stale'
-    if (record.thinkingLevel && !record.thinkingLevelSynced) {
-      if (independent) await deps.assertIndependent(conversationId)
+    if (!replay && record.thinkingLevel && !record.thinkingLevelSynced) {
+      if (independent) await deps.assertIndependent(id)
+      if (!ready()) return 'stale'
+      await deps.patchThinkingLevel(id, record.thinkingLevel)
       if (stale()) return 'stale'
-      await deps.patchThinkingLevel(conversationId, record.thinkingLevel)
-      if (stale()) return 'stale'
-      updateStandbyDraft(key, { thinkingLevelSynced: true })
+      updateStandbyDraft(key, { thinkingLevelSynced: getStandbyDraft(key).thinkingLevel === record.thinkingLevel })
     }
-    // A different window may have attached the conversation during the previous upload.
-    for (const local of record.localFiles) {
-      if (independent) await deps.assertIndependent(conversationId)
+    for (const local of replay ? [] : record.localFiles) {
+      if (independent) await deps.assertIndependent(id)
+      if (!ready()) return 'stale'
+      const meta = await deps.upload(id, local.file)
       if (stale()) return 'stale'
-      const meta = await deps.upload(conversationId, local.file)
-      if (stale()) return 'stale'
+      if (meta?.conversationId !== id || !normalizeDroppedArtifact(meta)) throw new CoreRpcError('invalid_response', 'Invalid upload response', 502)
       const current = getStandbyDraft(key)
-      updateStandbyDraft(key, {
-        localFiles: current.localFiles.filter((i) => i.key !== local.key),
-        uploaded: [...current.uploaded, uploadedAttachment(meta)],
-      })
+      if (current.conversationId !== id || !current.localFiles.includes(local)) return 'stale'
+      const edited = current.localFiles !== remaining || current.uploaded !== uploaded
+      remaining = current.localFiles.filter(item => item !== local)
+      uploaded = [...current.uploaded, uploadedAttachment(meta)]
+      updateStandbyDraft(key, { localFiles: remaining, uploaded })
+      if (edited) return 'stale'
     }
+    if (independent) await deps.assertIndependent(id)
+    if (!ready()) return 'stale'
+    const meta = scopeKey ? { ...inputMeta, [scopeKey]: membership } : inputMeta
+    const request = replay ?? {
+      kind: 'submit' as const, requestId: getStandbyDraft(key).submitRequestId ?? newStandbyRequestId(), conversationId: id,
+      ...(draft.text !== text && { draftText: draft.text }),
+      payload: {
+        ...composerInput({ text, references }, uploaded, { model: record.nextTurnModel, thinkingLevel: record.nextTurnThinkingLevel }),
+        ...(meta && Object.keys(meta).length > 0 && { meta }),
+      },
+    }
+    const submittedRevision = submittedRevisions.get(request) ?? ((request.draftText ?? text) === draft.text ? revision : undefined)
+    if (submittedRevision) submittedRevisions.set(request, submittedRevision)
+    updateStandbyDraft(key, { pendingRequest: request, uneditedPrefill: undefined })
     if (stale()) return 'stale'
-    if (independent) await deps.assertIndependent(conversationId)
+    inFlight = request
+    const result = await deps.submit(id, request.payload)
     if (stale()) return 'stale'
-    const latest = getStandbyDraft(key)
-    // Creation and uploads can outlive the plugin that owns this draft.
-    const latestRefs = latest.references === record.references ? references : mergeContextReferences([], latest.references).references
-    checkProviders(deps, t, scope, latestRefs, latest.inputMeta)
-    if (latest.localFiles.length || latest.text !== record.text || latest.references !== record.references || latest.templateSession !== record.templateSession) return 'stale'
-    const meta = scope ? { ...latest.inputMeta, [scope.pluginId]: { scopeId: scope.id } }
-      : independent ? { ...latest.inputMeta, [CORE_CONVERSATION_GROUPS]: { scopeId: null } } : latest.inputMeta
-    const submitted = textRevision(latest)
-    await deps.submit(conversationId, {
-      ...composerInput({ text: payload, references }, latest.uploaded, { model: latest.nextTurnModel, thinkingLevel: latest.nextTurnThinkingLevel }),
-      ...(meta && Object.keys(meta).length > 0 ? { meta } : {}),
-    })
-    return finish(conversationId, latest, submitted)
+    inFlight = undefined
+    if (coordinate.purpose && result?.status === 'handled') {
+      updateStandbyDraft(key, { pendingRequest: undefined, submitRequestId: undefined })
+      throw new Error(t('composer.standby.inputHandled'))
+    }
+    return finish(id, submittedRevision)
   } catch (err) {
     if (stale()) return 'stale'
-    updateStandbyDraft(key, { error: errorText(err) })
+    // A transport failure, timeout or gateway error says nothing about whether the write committed.
+    const rejected = inFlight && confirmedRejection(err)
+    updateStandbyDraft(key, { error: errorText(err), ...(rejected && { pendingRequest: undefined, submitRequestId: undefined }) })
     if (action) {
       if (!deps.isStillViewing()) deps.notifyError(action.label, err)
       return 'failed'
     }
-    deps.notifyError(t(conversationId !== undefined ? 'composer.standby.sendFailedRetryTitle' : 'composer.standby.createFailedTitle'), err, conversationId)
+    const title = inFlight && !rejected ? t('conv.edit.resultUnknown', { path: '' })
+      : t(conversationId !== undefined ? 'composer.standby.sendFailedRetryTitle' : 'composer.standby.createFailedTitle')
+    deps.notifyError(title, err, conversationId)
     return 'failed'
   } finally {
-    if (!stale()) updateStandbyDraft(key, { sending: false })
+    if (!stale()) {
+      deps.discardIfClosed?.()
+      if (!stale()) updateStandbyDraft(key, { sending: false })
+    }
   }
 }

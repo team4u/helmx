@@ -153,13 +153,14 @@ describe('conversation entry anchor: Store navigation', () => {
 
   test('boot and external URLs apply anchors once; the consumed highlight decays while the hash keeps the anchor', () => {
     const boot = new HelmxExternalStore(parseLocationHash('#/c/42?entry=7'), { uiState: makeUiState() })
+    const plain = new HelmxExternalStore(parseLocationHash('#/c/42'), { uiState: makeUiState() })
     const bootRight = new HelmxExternalStore(parseLocationHash('#/overview?right=c%2F42%3Fentry%3D7'), { uiState: makeUiState() })
     try {
       assert.deepEqual(boot.getSnapshot().highlightedEntry, { conversationId: 42, entryId: 7 })
       assert.deepEqual(boot.getLocationState().primaryTarget, anchored(42, 7))
       assert.deepEqual(bootRight.getSnapshot().highlightedEntry, { conversationId: 42, entryId: 7 })
       assert.deepEqual(bootRight.getSnapshot().rightTarget, anchored(42, 7))
-      assert.equal(new HelmxExternalStore(parseLocationHash('#/c/42'), { uiState: makeUiState() }).getSnapshot().highlightedEntry, null)
+      assert.equal(plain.getSnapshot().highlightedEntry, null)
 
       act(() => boot.navActions.applyExternalLocation(parseLocationHash('#/c/42?entry=8')))
       assert.deepEqual(boot.getSnapshot().highlightedEntry, { conversationId: 42, entryId: 8 })
@@ -182,6 +183,7 @@ describe('conversation entry anchor: Store navigation', () => {
     } finally {
       boot.dispose()
       bootRight.dispose()
+      plain.dispose()
     }
   })
 })

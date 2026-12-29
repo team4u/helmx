@@ -6,6 +6,7 @@ import React, { act, useState } from 'react'
 import type { ConversationSummary, PluginSummary, PluginUiContribution, Profile } from '@helmx/protocol/browser'
 import { UiStateScope, UiStateStore, usePersistedState, type UiStateStorageLike } from '@helmx/ui'
 import { archiveConversationTags } from '../src/conversation/archive-model.js'
+import { beginStandbySend, clearStandbyDraft, getStandbyDraft, resetStandbyDrafts, updateStandbyDraft } from '../src/conversation/agent-standby/standby-drafts.js'
 import { HelmxExternalStore, type AuthSlice, type CatalogSlice } from '../src/lib/helmx-store.js'
 import { HelmxStoreProvider } from '../src/lib/HelmxStoreProvider.js'
 import { emptyLiveState } from '../src/lib/live-state.js'
@@ -108,7 +109,14 @@ function expectStage(store: HelmxExternalStore, count: number, collapsed: boolea
   if (active) assert.equal(nav.rightStage.activeKey, active)
 }
 
+const topic = (digit: string) => ({ kind: 'agent' as const, profileId: 'coder', draftId: digit.repeat(32) })
+const firstTopic = topic('a')
+const secondTopic = topic('b')
+const firstTopicKey = `agent:draft:${firstTopic.draftId}`
+const secondTopicKey = `agent:draft:${secondTopic.draftId}`
+
 function cleanupDom(): void {
+  resetStandbyDrafts()
   resetPluginClientCache(); clearWindowUiStateStorage(); resetHappyDom(); setViewportWidth(1280)
 }
 
@@ -120,6 +128,7 @@ describe('WorkspaceScene pure codec, schema safety, and URL-vs-Scene resolution'
     const targets: ResolvedTarget[] = [
       { kind: 'conversation', conversationId: 42 },
       { kind: 'agent', profileId: 'coder', nodeId: 'remote-1', cwd: '/srv/app' },
+      { ...firstTopic, nodeId: 'remote-1', cwd: '/srv/app' },
       { kind: 'overview', params: { filter: 'active', q: 'a%20b' } },
       { kind: 'screen', pluginId: 'notes', screenId: 'library', params: { note: 'docs/plan.md', mode: 'read' } },
       { kind: 'profiles', tab: 'templates', templateId: 'tpl-1' },
@@ -136,6 +145,7 @@ describe('WorkspaceScene pure codec, schema safety, and URL-vs-Scene resolution'
       { kind: 'artifact', artifactId: 'art-7', conversationId: 9 },
       { kind: 'screen', pluginId: 'notes', screenId: 'library', params: { note: 'a/b.md', tab: 'preview' } },
       { kind: 'overview', params: { scope: 'mine' } },
+      { ...secondTopic, nodeId: 'remote-1', cwd: '/srv/app' },
     ]
     for (const frame of rightFrames) {
       assert.deepEqual(parseRightFrameToken(formatRightFrameToken(frame, { includeScreenParams: true })), frame)
@@ -143,6 +153,20 @@ describe('WorkspaceScene pure codec, schema safety, and URL-vs-Scene resolution'
     assert.equal(formatRightFrameToken(rightFrames[4]!), 'views/notes/library')
   })
 
+  it('isolates main and workbench draft queries and pushes history only for a new draft identity', () => {
+    const location = { primaryTarget: firstTopic, rightFrame: secondTopic, activeModal: null }
+    const hash = formatLocationHash(location)
+    assert.equal(hash, `#/a/coder?draft=${firstTopic.draftId}&right=a%2Fcoder%3Fdraft%3D${secondTopic.draftId}`)
+    assert.deepEqual(parseLocationHash(hash), location)
+    assert.equal(shouldPushLocationHistory(location, { ...location, primaryTarget: topic('c') }), true)
+    assert.equal(shouldPushLocationHistory(location, { ...location, primaryTarget: { ...firstTopic, cwd: '/changed' } }), false)
+    for (const invalid of ['abc', 'G'.repeat(32), 'a'.repeat(33), `${firstTopic.draftId}&draft=${secondTopic.draftId}`]) {
+      const token = `a/coder?draft=${invalid}&cwd=%2Fsame`
+      const intent = { kind: 'agent', profileId: 'coder', cwd: '/same' }
+      assert.deepEqual(parseResolvedTargetToken(token), intent)
+      assert.deepEqual(parseRightFrameToken(token), intent)
+    }
+  })
   it('rejects prototype pollution, invalid/duplicate entries, oversized payloads, and mismatched multi-doc keys', () => {
     assert.equal(parseWorkspaceSceneSnapshot(null), undefined)
     assert.equal(parseWorkspaceSceneSnapshot({ version: 99, tabs: [] }), undefined)
@@ -161,7 +185,7 @@ describe('WorkspaceScene pure codec, schema safety, and URL-vs-Scene resolution'
       ],
       "mru": ["c/1", "nonexistent"],
       "recentlyClosed": [
-        { "key": "agent:coder", "label": "Standby", "targetToken": "a/coder" },
+        { "key": "${firstTopicKey}", "label": "Mismatch", "targetToken": "a/coder?draft=${secondTopic.draftId}" },
         { "key": "c/1", "label": "Already open", "targetToken": "c/1" },
         { "key": "c/2", "label": "Beta", "targetToken": "c/2",
           "right": { "tabs": ["wb@2/files"], "activeKey": "wb:2:files", "mru": ["wb:2:files"], "collapsed": false, "maximized": false } }
@@ -254,11 +278,23 @@ describe('WorkspaceScene pure codec, schema safety, and URL-vs-Scene resolution'
 
 describe('WorkspaceScene store single-source lifecycle & multi-tab companion right stages', () => {
   it('isolates scoped standby tabs and their right frames through hash and session restore', () => {
-    const uiState = makeUiState()
+    const reload = browserTab()
     const agent = { kind: 'agent' as const, profileId: 'coder', nodeId: 'remote-1', cwd: '/same' }
-    const a = { ...agent, draftScope: { pluginId: 'org:team', id: 'x/y?中文#1' } }
-    const b = { ...agent, draftScope: { pluginId: 'org:team', id: 'x%2Fy?中文#1' } }
-    const c = { ...agent, draftScope: { pluginId: 'other', id: a.draftScope.id } }
+    const store = reload('#/c/1')
+    const open = (draftScope: { pluginId: string; id: string }, split: boolean) => {
+      const intent = { ...agent, draftScope }
+      store.actions.openTarget(intent, { tabMode: 'pinned', split })
+      const actual = split ? store.getRightTarget() : store.getPrimaryTarget()
+      assert.ok(actual?.kind === 'agent' && actual.draftId)
+      assert.match(actual.draftId, /^[0-9a-f]{32}$/)
+      const target = { ...intent, draftId: actual.draftId }
+      assert.deepEqual(actual, target)
+      return target
+    }
+    const a = open({ pluginId: 'org:team', id: 'x/y?中文#1' }, false)
+    const b = open({ pluginId: 'org:team', id: 'x%2Fy?中文#1' }, true)
+    const c = open({ pluginId: 'other', id: a.draftScope.id }, true)
+    assert.equal(new Set([a.draftId, b.draftId, c.draftId]).size, 3)
     const loc = { primaryTarget: a, rightFrame: b, activeModal: null }
     const hash = formatLocationHash(loc)
     assert.deepEqual(parseLocationHash(hash), loc)
@@ -268,21 +304,21 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
       assert.equal(parseResolvedTargetToken(bad), null)
       assert.equal(parseRightFrameToken(bad), null)
     }
-    const store = seedAuthenticatedStore('#/c/1', { uiState })
-    store.actions.openTarget(a, { tabMode: 'pinned' })
-    store.actions.openTarget(b, { split: true })
-    store.actions.openTarget(c, { split: true })
-    const firstKey = store.getWorkspaceTabs().strip.activeKey
+    const firstKey = `agent:draft:${a.draftId}`
+    assert.equal(store.getWorkspaceTabs().strip.activeKey, firstKey)
+    expectStage(store, 2, false, `a:draft:${c.draftId}`)
     assert.deepEqual(store.getRightStage().tabs, [b, c])
     store.actions.openTarget(b, { tabMode: 'pinned' })
-    assert.notEqual(store.getWorkspaceTabs().strip.activeKey, firstKey)
+    assert.equal(store.getWorkspaceTabs().strip.activeKey, `agent:draft:${b.draftId}`)
     assert.equal(store.getRightStage().tabs.length, 0)
     store.actions.openTarget(a, { tabMode: 'pinned' })
     assert.deepEqual(store.getRightStage().tabs, [b, c])
     store.dispose()
-    const restored = seedAuthenticatedStore(hash, { uiState })
+    resetStandbyDrafts()
+    const restored = reload(hash)
     assert.deepEqual(restored.getPrimaryTarget(), a)
     assert.deepEqual(restored.getRightTarget(), b)
+    expectStage(restored, 2, false, `a:draft:${b.draftId}`)
     assert.deepEqual(restored.getRightStage().tabs, [b, c])
     assert.deepEqual(restored.getWorkspaceTabs().targetByKey[firstKey], a)
     restored.dispose()
@@ -299,7 +335,7 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
       ['overview', { kind: 'overview', params: { filter: 'running' } },
         { kind: 'screen', pluginId: 'plan', screenId: 'board', params: { lane: 'todo' } }, 'views:plan/board', 'open'],
       ['settings:profiles', { kind: 'profiles', tab: 'templates', templateId: 'tpl-2' }, { kind: 'conversation', conversationId: 1 }, 'c:1', 'open'],
-      ['agent:coder', { kind: 'agent', profileId: 'coder' }, noteScreen('draft-ref.md'), 'views:notes/library', 'open'],
+      [firstTopicKey, firstTopic, noteScreen('draft-ref.md'), 'views:notes/library', 'open'],
     ]
     for (const phase of ['open', 'restore']) {
       for (const [key, target, right, activeKey, mode] of scenarios) {
@@ -367,6 +403,11 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
     storeA.navActions.openTarget({ kind: 'conversation', conversationId: 2 }, { tabMode: 'pinned' })
     storeA.actions.closeWorkspaceTab('c/2')
     storeA.navActions.openTarget({ kind: 'agent', profileId: 'coder' }, { tabMode: 'pinned' })
+    const draft = storeA.getPrimaryTarget()
+    assert.ok(draft.kind === 'agent' && draft.draftId)
+    assert.match(draft.draftId, /^[a-f0-9]{32}$/)
+    const draftKey = `agent:draft:${draft.draftId}`
+    assert.equal(storeA.getWorkspaceTabs().strip.activeKey, draftKey)
     storeA.navActions.openTarget({ kind: 'overview', params: { tab: 'all' } }, { tabMode: 'preview' })
     storeA.actions.activateWorkspaceTab('c/1')
     storeA.dispose()
@@ -374,7 +415,8 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
     const reloadWithRight = reload('#/c/1?right=wb@1/files')
     expectStage(reloadWithRight, 3, false, 'wb:1:files')
     const reloadKeys = reloadWithRight.getWorkspaceTabs().strip.tabs.map((t) => t.key)
-    assert.ok(reloadKeys.includes('overview') && reloadKeys.includes('agent:coder') && reloadKeys.includes('screen:notes/library'))
+    assert.ok(reloadKeys.includes('overview') && reloadKeys.includes(draftKey) && reloadKeys.includes('screen:notes/library'))
+    assert.deepEqual(reloadWithRight.getWorkspaceTabs().targetByKey[draftKey], draft)
     reloadWithRight.actions.activateWorkspaceTab('screen:notes/library')
     assert.deepEqual(reloadWithRight.getPrimaryTarget(), { kind: 'screen', pluginId: 'notes', screenId: 'library', params: { note: 'doc.md' } })
     assert.ok(reloadWithRight.getNavSlice().rightStage.activeKey === 'c:2' && reloadWithRight.getNavSlice().rightCollapsed)
@@ -393,7 +435,8 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
     setViewportWidth(1280)
     const storeTabB = anotherTab('#/c/1')
     const tabBKeys = storeTabB.getWorkspaceTabs().strip.tabs.map((t) => t.key)
-    assert.ok(tabBKeys.includes('c/1') && tabBKeys.includes('screen:notes/library') && !tabBKeys.includes('overview') && !tabBKeys.includes('agent:coder'))
+    assert.ok(tabBKeys.includes('c/1') && tabBKeys.includes('screen:notes/library') && !tabBKeys.includes('overview'))
+    assert.ok(!tabBKeys.some(key => key.startsWith('agent:')))
     assert.equal(storeTabB.getWorkspaceTabs().recentlyClosed[0]?.key, 'c/2')
     storeTabB.dispose()
 
@@ -467,20 +510,155 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
     expectStage(store, 1, true, 'c:2')
   })
 
+  it('restores closed topics, companion frames and independent text only in the same session', () => {
+    const shared = createMemoryUiStateStorage()
+    const reload = browserTab(shared)
+    const writer = reload('#/c/1')
+    writer.actions.pinWorkspaceTab('c/1')
+    writer.actions.openTarget(secondTopic, { split: true })
+    updateStandbyDraft(secondTopic.draftId, { text: 'right draft' })
+    writer.actions.openTarget(firstTopic, { tabMode: 'pinned' })
+    updateStandbyDraft(firstTopic.draftId, { text: 'closed draft', model: 'example/model' })
+    writer.actions.openRightConversation(2)
+    writer.actions.closeWorkspaceTab(firstTopicKey)
+    assert.equal(writer.getWorkspaceTabs().recentlyClosed[0]?.key, firstTopicKey)
+    const hash = formatLocationHash(writer.getLocationState())
+    writer.dispose()
+    resetStandbyDrafts()
+
+    const fresh = browserTab(shared)('#/c/1')
+    assert.deepEqual(fresh.getWorkspaceTabs().strip.tabs.map(t => t.key), ['c/1'])
+    assert.deepEqual(fresh.getWorkspaceTabs().recentlyClosed, [])
+    expectStage(fresh, 0, false)
+    assert.equal(getStandbyDraft(firstTopic.draftId).text, '')
+    assert.equal(getStandbyDraft(secondTopic.draftId).text, '')
+    fresh.dispose()
+
+    const restored = reload(hash)
+    onTestFinished(() => restored.dispose())
+    const closed = restored.getWorkspaceTabs().recentlyClosed[0]
+    assert.equal(closed?.key, firstTopicKey)
+    assert.deepEqual(closed?.target, firstTopic)
+    assert.deepEqual(restored.getRightTarget(), secondTopic)
+    assert.equal(getStandbyDraft(secondTopic.draftId).text, 'right draft')
+    restored.actions.reopenLastClosedWorkspaceTab()
+    assert.deepEqual(restored.getPrimaryTarget(), firstTopic)
+    expectStage(restored, 1, false, 'c:2')
+    assert.equal(getStandbyDraft(firstTopic.draftId).text, 'closed draft')
+    assert.equal(getStandbyDraft(firstTopic.draftId).model, 'example/model')
+    assert.deepEqual(restored.getWorkspaceTabs().recentlyClosed, [])
+  })
+
+  it.each(['before', 'after'])('settles only the submitted background topic %s SSE and keeps its workbench and focus', order => {
+    const store = seedAuthenticatedStore('#/c/1')
+    onTestFinished(() => store.dispose())
+    store.actions.openTarget(firstTopic, { tabMode: 'pinned' })
+    store.actions.openRightConversation(2)
+    beginStandbySend(firstTopic.draftId)
+    store.actions.openTarget(secondTopic, { tabMode: 'pinned' })
+    updateStandbyDraft(secondTopic.draftId, { text: 'still editing' })
+    store.actions.openTarget(noteScreen('active.md'), { split: true })
+    const upsert = () => {
+      store.observeConversationUpsert(9, 1)
+      store.updateLive(s => ({ ...s, conversations: [...s.conversations, makeConv(9, 'Submitted')] }))
+    }
+    if (order === 'after') upsert()
+    const before = store.getLocationState()
+    const focus = store.getFocusedPanel()
+    const tabs = store.getWorkspaceTabs().strip
+    clearStandbyDraft(firstTopic.draftId)
+    assert.equal(store.settleTopicTab(firstTopic, 9), false)
+    assert.deepEqual(store.getLocationState(), before)
+    assert.equal(store.getFocusedPanel(), focus)
+    const after = store.getWorkspaceTabs().strip
+    assert.equal(after.activeKey, secondTopicKey)
+    const replace = (key: string) => key === firstTopicKey ? 'c/9' : key
+    assert.deepEqual(after.tabs.map(t => t.key), tabs.tabs.map(t => replace(t.key)))
+    assert.deepEqual(after.mru, tabs.mru.map(replace))
+    assert.equal(getStandbyDraft(secondTopic.draftId).text, 'still editing')
+    if (order === 'before') upsert()
+    assert.equal(store.getWorkspaceTabs().strip.tabs.find(t => t.key === 'c/9')?.label, 'Submitted')
+    store.actions.activateWorkspaceTab('c/9')
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 9 })
+    expectStage(store, 1, false, 'c:2')
+  })
+
+  it('deduplicates a split request for the current draft but settles a distinct visible draft in place', () => {
+    const store = seedAuthenticatedStore('#/c/1')
+    onTestFinished(() => store.dispose())
+    store.actions.openTarget(firstTopic, { tabMode: 'pinned' })
+    updateStandbyDraft(firstTopic.draftId, { text: 'keep editing' })
+    store.actions.openTarget(firstTopic, { split: true })
+    expectStage(store, 0, false)
+    assert.equal(store.getFocusedPanel(), 'primary')
+    store.actions.openTarget(secondTopic, { split: true })
+    expectStage(store, 1, false, `a:draft:${secondTopic.draftId}`)
+    beginStandbySend(secondTopic.draftId)
+    clearStandbyDraft(secondTopic.draftId)
+    assert.equal(store.settleTopicTab(secondTopic, 9), true)
+    assert.equal(store.pendingHistoryMode, 'replace')
+    assert.deepEqual(store.getPrimaryTarget(), firstTopic)
+    assert.equal(getStandbyDraft(firstTopic.draftId).text, 'keep editing')
+    expectStage(store, 1, false, 'c:9')
+    assert.deepEqual(store.getRightTarget(), { kind: 'conversation', conversationId: 9 })
+  })
+
+  it('reopens a topic closed during submission as its committed conversation with the same workbench', () => {
+    const store = seedAuthenticatedStore('#/c/1')
+    onTestFinished(() => store.dispose())
+    store.actions.openTarget(firstTopic)
+    store.actions.openRightConversation(2)
+    beginStandbySend(firstTopic.draftId)
+    store.actions.closeWorkspaceTab(firstTopicKey)
+    assert.equal(store.getWorkspaceTabs().recentlyClosed[0]?.key, firstTopicKey)
+    store.observeConversationUpsert(9, 1)
+    clearStandbyDraft(firstTopic.draftId)
+    assert.equal(store.settleTopicTab(firstTopic, 9), false)
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
+    assert.deepEqual(store.getWorkspaceTabs().recentlyClosed.map(t => t.key), ['c/9'])
+    store.actions.reopenLastClosedWorkspaceTab()
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 9 })
+    expectStage(store, 1, false, 'c:2')
+  })
+
+  it.each(['parked', 'closed'])('settles a moved draft in a %s workbench without changing the active topic', placement => {
+    const store = seedAuthenticatedStore('#/c/1')
+    onTestFinished(() => store.dispose())
+    store.actions.openTarget(firstTopic, { tabMode: 'pinned' })
+    beginStandbySend(firstTopic.draftId)
+    store.actions.moveWorkspaceTabToRightStage()
+    expectStage(store, 1, false, `a:draft:${firstTopic.draftId}`)
+    store.actions.openTarget(secondTopic, { tabMode: 'pinned' })
+    if (placement === 'closed') {
+      store.actions.closeWorkspaceTab('c/1')
+      assert.equal(store.getWorkspaceTabs().recentlyClosed[0]?.right?.stage.activeKey, `a:draft:${firstTopic.draftId}`)
+    }
+    clearStandbyDraft(firstTopic.draftId)
+    assert.equal(store.settleTopicTab(firstTopic, 9), false)
+    assert.deepEqual(store.getPrimaryTarget(), secondTopic)
+    expectStage(store, 0, false)
+    if (placement === 'closed') {
+      assert.equal(store.getWorkspaceTabs().recentlyClosed[0]?.right?.stage.activeKey, 'c:9')
+      store.actions.reopenLastClosedWorkspaceTab()
+    } else store.actions.activateWorkspaceTab('c/1')
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
+    expectStage(store, 1, false, 'c:9')
+    assert.deepEqual(store.getRightTarget(), { kind: 'conversation', conversationId: 9 })
+  })
+
   it('rekeys a hidden workbench on replacement and restores a standby tab’s own workbench on deletion', () => {
     const store = seedAuthenticatedStore('#/c/1')
     onTestFinished(() => store.dispose())
-    const standby = { kind: 'agent' as const, profileId: 'coder' }
     store.actions.openRightWorkbench({ conversationId: 1, tab: 'artifacts' })
-    store.actions.openTarget(standby, { tabMode: 'pinned' })
+    store.actions.openTarget(firstTopic, { tabMode: 'pinned' })
     store.actions.openRightConversation(2)
     store.actions.activateWorkspaceTab('c/1')
-    store.navActions.applyPrimaryTarget(standby)
+    store.navActions.applyPrimaryTarget(firstTopic)
     expectStage(store, 1, false, 'c:2')
     store.actions.activateWorkspaceTab('c/1')
     store.actions.setRightLocked(true)
-    store.actions.openTarget(standby)
-    store.actions.openTarget(noteScreen('a'), { replaceTarget: standby })
+    store.actions.openTarget(firstTopic)
+    store.actions.openTarget(noteScreen('a'), { replaceTarget: firstTopic })
     store.actions.setRightLocked(false)
     expectStage(store, 1, false, 'c:2')
   })
@@ -506,7 +684,14 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
     onTestFinished(() => store.dispose())
     if (mode === 'remount') store.dispose()
     store.settleHomeLanding(true)
-    assert.deepEqual(store.getPrimaryTarget(), parseLocationHash(expected).primaryTarget)
+    const intent = parseLocationHash(expected).primaryTarget
+    if (intent.kind === 'agent') {
+      const actual = store.getPrimaryTarget()
+      assert.ok(actual.kind === 'agent' && actual.draftId)
+      assert.match(actual.draftId, /^[a-f0-9]{32}$/)
+      assert.deepEqual(actual, { ...intent, draftId: actual.draftId })
+      assert.equal(formatLocationHash(store.getLocationState()), `${expected}?draft=${actual.draftId}`)
+    } else assert.deepEqual(store.getPrimaryTarget(), intent)
     if (!archived) expectStage(store, 1, mode === 'narrow', 'wb:1:artifacts')
     assert.equal(store.pendingHistoryMode, 'replace')
   })

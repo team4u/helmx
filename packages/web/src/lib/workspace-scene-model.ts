@@ -8,7 +8,7 @@ import { isConversationArchived } from '../conversation/archive-model.js'
 import {
   buildWorkspaceTabItem,
   createEmptyWorkspaceTabsState,
-  isPersistableWorkspaceTabKey,
+  isPersistableWorkspaceTabKey, isTopicTabKey,
   isRightStageFramePruned,
   isWorkspaceTabKeyPruned,
   isWorkspaceTargetPruned,
@@ -28,7 +28,6 @@ import {
 import {
   EMPTY_RIGHT_STAGE,
   excludePrimaryTargetFrame,
-  MAX_RIGHT_STAGE_TABS,
   normalizeRightStageState,
   provisionalRightStageFrame,
   pruneRightStageFrames,
@@ -147,7 +146,7 @@ export function hydrateTabRightStage(raw: unknown): RememberedTabRightStage | un
   const frames: RightStageFrame[] = []
   const seen = new Set<string>()
   for (const item of raw['tabs']) {
-    if (frames.length >= MAX_RIGHT_STAGE_TABS) break
+    if (frames.length >= MAX_PERSISTED_WORKSPACE_TABS) break
     if (typeof item !== 'string' || item === '') continue
     const parsedFrame = parseRightFrameToken(item)
     if (!parsedFrame) continue
@@ -200,7 +199,7 @@ export function parseWorkspaceSceneSnapshot(raw: unknown): WorkspaceSceneSnapsho
     const result: PersistedTabScene[] = []
     if (!Array.isArray(entries)) return result
     const valid = (key: string) => !seen.has(key) && (open
-      ? !isPrototypeParamKey(key) && parseWorkspaceTabKeyToTarget(key) !== null
+      ? !isPrototypeParamKey(key) && (isTopicTabKey(key) || parseWorkspaceTabKeyToTarget(key) !== null)
       : isPersistableWorkspaceTabKey(key))
     for (const item of entries) {
       if (result.length >= limit) break
@@ -245,7 +244,7 @@ function fitSnapshotToMaxBytes(snapshot: WorkspaceSceneSnapshot, maxBytes = WORK
 }
 
 const formatEntry = (key: string, label: string, target: ResolvedTarget, right?: PersistedTabRightStage, preview = false): PersistedTabScene => ({
-  key, label: label.trim().slice(0, MAX_LABEL_LENGTH), targetToken: formatResolvedTargetToken(target),
+  key, label: target.kind === 'agent' ? '' : label.trim().slice(0, MAX_LABEL_LENGTH), targetToken: formatResolvedTargetToken(target),
   ...(preview ? { preview: true } : {}),
   ...(right !== undefined ? { right } : {}),
 })
@@ -262,7 +261,7 @@ function sceneWriter(input: SerializeWorkspaceSceneInput) {
     if (tabs.size >= MAX_PERSISTED_WORKSPACE_TABS && local.size >= MAX_PERSISTED_WORKSPACE_TABS) break
     const durable = !fixed && !preview && !key.startsWith('agent:')
     if (tabs.size >= MAX_PERSISTED_WORKSPACE_TABS && !durable) continue
-    if (tabs.has(key) || !parseWorkspaceTabKeyToTarget(key)) continue
+    if (tabs.has(key) || (!isTopicTabKey(key) && !parseWorkspaceTabKeyToTarget(key))) continue
     const target = key === primary ? activePrimaryTarget : resolveWorkspaceTabTarget(workspaceTabs, key)
     if (!target) continue
     const right = key === (rightLockKey ?? primary) && activeRightStage ? activeRightStage : tabRightMemory.get(key)
@@ -280,9 +279,15 @@ function sceneWriter(input: SerializeWorkspaceSceneInput) {
     const included = new Set(keys)
     const mru = normalizeTabMru(workspaceTabs.strip.mru, included, keys)
     const activeKey = resolveActiveKey(primary && included.has(primary) ? primary : workspaceTabs.strip.activeKey, included, mru)
-    const recentlyClosed = closed.filter(entry => !included.has(entry.key)).slice(0, MAX_RECENTLY_CLOSED_WORKSPACE_TABS)
+    const forTier = (entry: PersistedTabScene) => {
+      if (tier === 'session' || !entry.right?.tabs.some(token => token.startsWith('a/'))) return entry
+      const right = parsePersistedTabRightStage({ ...entry.right, tabs: entry.right.tabs.filter(token => !token.startsWith('a/')) })
+      return { ...entry, right }
+    }
+    const recentlyClosed = closed.filter(entry => !included.has(entry.key) && (tier === 'session' || !isTopicTabKey(entry.key)))
+      .slice(0, MAX_RECENTLY_CLOSED_WORKSPACE_TABS).map(forTier)
     return fitSnapshotToMaxBytes({
-      version: 2, activeKey, tabs: keys.map(key => tabs.get(key)!), mru, recentlyClosed,
+      version: 2, activeKey, tabs: keys.map(key => forTier(tabs.get(key)!)), mru, recentlyClosed,
       ...(rightLockKey && included.has(rightLockKey) && tabs.get(rightLockKey)?.right && { rightLockKey }),
     })
   }
@@ -330,7 +335,7 @@ export function hydrateWorkspaceTabsFromScene(snapshot: WorkspaceSceneSnapshot |
       if (conv) conversationBaselines[conv.id] = { completionSeq: conv.completionSeq, updatedAt: conv.updatedAt }
     }
     const baseItem: TabStripItem = catalog
-      ? buildWorkspaceTabItem(entry.key, catalog, entry.key === snapshot.activeKey, entry.label, undefined, snapshot.activeKey)
+      ? buildWorkspaceTabItem(entry.key, catalog, entry.key === snapshot.activeKey, entry.label, undefined, snapshot.activeKey, target)
       : { key: entry.key, label: entry.label || entry.key, title: entry.label || entry.key }
     stripTabs.push({ ...baseItem, fixed: false, preview: entry.preview === true })
   }

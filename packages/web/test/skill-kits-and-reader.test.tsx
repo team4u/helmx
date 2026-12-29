@@ -278,8 +278,9 @@ describe('SkillCenter companion kits & assistant standby sync handoff', () => {
         await actClick(syncBtn)
 
         const nextTarget = store.getPrimaryTarget()
-        assert.deepEqual(nextTarget, { kind: 'agent', profileId: 'assistant' })
-        assert.equal(formatLocationHash({ primaryTarget: nextTarget, rightFrame: null, activeModal: null }), '#/a/assistant')
+        const draftId = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
+        assert.deepEqual(nextTarget, { kind: 'agent', profileId: 'assistant', draftId })
+        assert.equal(formatLocationHash({ primaryTarget: nextTarget, rightFrame: null, activeModal: null }), `#/a/assistant?draft=${draftId}`)
 
         const draft = getStandbyDraft(standbyDraftKey({ panel: 'primary', profileId: 'assistant' }))
         assert.deepEqual([draft.text, draft.sending, draft.conversationId], ['请检查并同步 review-suite 的伴生套件。调用 core:skills.read、builtin:skill-kits.status 和 builtin:skill-kits.record 时使用作用域 {"nodeId":"local"}。', false, undefined])

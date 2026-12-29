@@ -10,13 +10,14 @@ import {
 import { ModelPickerControl } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import type { ModelCatalogDefaults } from '../lib/api.js'
-import { useNodes } from '../lib/store-context.js'
+import { standbyWriteScope } from './agent-standby/conversation-draft-scope.js'
+import { useHelmxExternalStore, useNodes } from '../lib/store-context.js'
 import { isImeComposing } from '../lib/ime.js'
 import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import { ComposerEnvFields } from './ComposerEnvFields.js'
 import type { EnvDraft } from './composer-model.js'
-import { getStandbyDraft, updateStandbyDraft, type StandbyDraftState } from './agent-standby/standby-drafts.js'
+import { getStandbyDraft, topicById, updateStandbyDraft, type StandbyDraftState } from './agent-standby/standby-drafts.js'
 import {
   resolveStandbyEffectiveModel, resolveStandbyThinkingLevel, standbyEnvError, type StandbyDefaultEnv,
 } from './agent-standby/standby-model.js'
@@ -47,6 +48,7 @@ export function StandbyModelPicker({
   const displayModel = useModelDisplay()
   const { t } = useWebLocale()
   const { adapter, tier, levels, thinking, shortcut, patch, pending: patching } = useComposerModelPicker(draft.conversationId, isSplit)
+  const store = useHelmxExternalStore()
   const pickerDisabled = disabled || patching
 
   const anchoredModel = anchoredConversation?.model || undefined
@@ -86,7 +88,8 @@ export function StandbyModelPicker({
     draftPatch: Partial<StandbyDraftState>,
     failKey: 'composer.model.switchFailed' | 'composer.model.restoreFailed',
   ): Promise<void> => {
-    await patch(patchBody, failKey, () => {
+    const expectedScope = draft.conversationId && standbyWriteScope(store, draft.conversationId, topicById(draftKey)?.draftScope)
+    await patch({ ...patchBody, ...(expectedScope && { expectedScope }) }, failKey, () => {
       if (getStandbyDraft(draftKey).conversationId !== draft.conversationId) return
       updateStandbyDraft(draftKey, {
         ...draftPatch, thinkingLevelSynced: draft.conversationId === undefined ? undefined : true,

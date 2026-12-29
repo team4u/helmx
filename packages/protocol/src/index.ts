@@ -5,6 +5,7 @@
 
 export * from './shared-exports.js'
 export { CONVERSATION_DTO_SCHEMAS, CONVERSATION_READ_OUTPUT_SCHEMAS } from './conversation-schemas.js'
+export { conversationGroupScopeSchema } from './conversation-tree-schemas.js'
 export * from './pipe-process.js'
 export * from './scoped-fs.js'
 export * from './binary-mime.js'

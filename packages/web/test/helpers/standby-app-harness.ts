@@ -34,11 +34,12 @@ type ModelsCatalogOverride = { models: Array<{ provider: string; modelId: string
 
 const initialState = () => ({
   conversations: [...initialConversations] as ConversationSummary[], nextId: 9,
+  requests: [] as Array<{ operation: 'create' | 'submit'; requestId: unknown }>,
   createCalls: [] as Array<Record<string, unknown>>, submitCalls: [] as Array<{ id: number; body: Record<string, unknown> }>,
   patchCalls: [] as Array<{ id: number; body: Record<string, unknown> }>, uploadCalls: [] as Array<{ id: number; name: string }>,
   uploadStarted: false, createGate: undefined as Gate | undefined, submitGate: undefined as Gate | undefined,
   uploadGate: undefined as Gate | undefined, assetsGate: undefined as Gate | undefined, actionGate: undefined as Gate | undefined,
-  createFailures: 0, submitFailures: 0, inputHandled: false, uploadFailures: 0, profilesFail: false, resetCalls: [] as number[],
+  createFailures: 0, submitFailures: 0, lostSubmission: false, inputHandled: false, uploadFailures: 0, profilesFail: false, resetCalls: [] as number[],
   profiles: undefined as Profile[] | undefined, skills: [] as SkillSummary[],
   plugins: [] as PluginSummary[], ui: [] as PluginUiContribution[], actions: [] as ActionManifest[],
   docs: {} as Record<string, unknown>, actionCalls: [] as Array<{ pluginId: string; actionId: string; body: Record<string, unknown> }>,
@@ -57,7 +58,7 @@ const feed = conversationFeed(() => ({
 }))
 export const sendStandbySseEvent = (event: unknown): void => { feed.emit?.(++eventSeq, event) }
 const parseBody = (init?: RequestInit): Record<string, unknown> => JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
-const failJson = (code: string, message: string) => jsonResponse({ error: { code, message } }, 500)
+const failJson = (code: string, message: string, status = 500) => jsonResponse({ error: { code, message } }, status)
 
 export function installStandbyFetch(): void {
   restoreFetch?.()
@@ -96,23 +97,26 @@ export function installStandbyFetch(): void {
       return jsonResponse(standbyState.actionResponse?.(pluginId, actionId, body) ?? { ok: true })
     }
     if (url === '/api/conversations' && method === 'POST') {
-      const body = parseBody(init)
+      const { requestId, ...body } = parseBody(init)
+      standbyState.requests.push({ operation: 'create', requestId })
       standbyState.createCalls.push(body)
       if (standbyState.createGate) await standbyState.createGate.promise
-      if (standbyState.createFailures > 0) { standbyState.createFailures--; return failJson('internal_error', 'create failed') }
+      if (standbyState.createFailures > 0) { standbyState.createFailures--; return failJson('invalid_request', 'create failed', 400) }
       const created = summary(standbyState.nextId++, { profileId: String(body.profileId ?? 'assistant') })
       standbyState.conversations = [created, ...standbyState.conversations]
       sendStandbySseEvent({ type: 'conversation.upsert', conversation: created })
       return jsonResponse(created)
     }
     if ((hit = m(/^\/api\/conversations\/(\d+)\/input$/))) {
-      const body = parseBody(init)
+      const { requestId, ...body } = parseBody(init)
+      standbyState.requests.push({ operation: 'submit', requestId })
       if (standbyState.submitGate) await standbyState.submitGate.promise
       standbyState.submitCalls.push({ id: Number(hit[1]), body })
-      if (standbyState.submitFailures > 0) { standbyState.submitFailures--; return failJson('internal_error', 'submit failed') }
+      if (standbyState.lostSubmission) throw new TypeError('offline')
+      if (standbyState.submitFailures > 0) { standbyState.submitFailures--; return failJson('invalid_input', 'submit failed', 400) }
       return jsonResponse(standbyState.inputHandled ? { status: 'handled' } : { status: 'accepted', submissionId: 1 })
     }
-    if ((hit = m(/^\/api\/conversations\/(\d+)\/artifacts$/))) {
+    if ((hit = m(/^\/api\/conversations\/(\d+)\/artifacts\?expectedScope=independent$/))) {
       const [id, name] = [Number(hit[1]), decodeURIComponent(new Headers(init?.headers).get('X-Artifact-Filename') ?? 'attachment.bin')]
       standbyState.uploadStarted = true
       if (standbyState.uploadGate) await standbyState.uploadGate.promise
@@ -178,7 +182,7 @@ export async function mountStandbyPane(primaryTarget: ResolvedTarget = { kind: '
     models: toModels(cat), modelDefaults: cat.defaultModel !== undefined ? { defaultModel: cat.defaultModel } : {},
     skills: standbyState.skills, plugins: standbyState.plugins,
     uiContributions: standbyState.ui, actions: standbyState.actions,
-    pluginDocs: { ...standbyState.docs }, nodes: [{ id: 'local', kind: 'local', online: true }, { id: 'remote-1', kind: 'byom', online: true }],
+    pluginDocs: { ...standbyState.docs }, nodes: [{ id: 'local', kind: 'local', online: true }, { id: 'remote-1', kind: 'byom', online: true }, { id: 'remote-2', kind: 'byom', online: true }],
     conversations: standbyState.conversations, primaryTarget, focusedPanel: 'primary', ...overrides,
   }))
   const Host = (): React.ReactNode => {

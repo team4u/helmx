@@ -53,16 +53,21 @@ function cleanup(): void {
   resetStandbyDrafts(); resetHappyDom()
 }
 
-async function mountStandby(store: ReturnType<typeof makeTestStore>, profileId = 'assistant', opts: { isSplit?: boolean; panelWrap?: boolean } = {}) {
+async function mountStandby(store: ReturnType<typeof makeTestStore>, opts: { isSplit?: boolean; panelWrap?: boolean } = {}) {
   if (!mediaMock) setTouch(false)
-  const pane = e(HostStoreProviders, { value: store }, e(AgentStandbyPane, { profileId, isSplit: opts.isSplit }))
+  function Pane() {
+    const { primaryTarget, rightTarget } = useLocationTargets()
+    const target = opts.isSplit ? rightTarget : primaryTarget
+    return target?.kind === 'agent' ? e(AgentStandbyPane, { ...target, isSplit: opts.isSplit }) : null
+  }
+  const pane = e(HostStoreProviders, { value: store }, e(Pane))
   mounted = await mountDomRoot(opts.panelWrap ? e('div', { 'data-helmx-panel': opts.isSplit ? 'split' : 'primary' }, pane) : pane)
   return mounted
 }
 
 async function mountSplit(profileId: string, focusedPanel: 'primary' | 'split', primaryTarget: TestStoreOverrides['primaryTarget'] = { kind: 'conversation', conversationId: 1 }) {
   const store = makeStandbyStore({ primaryTarget, rightTarget: { kind: 'agent', profileId }, focusedPanel })
-  const root = await mountStandby(store, profileId, { isSplit: true, panelWrap: true })
+  const root = await mountStandby(store, { isSplit: true, panelWrap: true })
   return { ...root, store }
 }
 
@@ -79,7 +84,7 @@ async function openPickerAndPick(host: HTMLElement, profileId: string) {
 function DualPanelStage({ showPrimarySearch = false }: { showPrimarySearch?: boolean }) {
   const { primaryTarget, rightTarget, rightOpen } = useLocationTargets()
   const pane = (t: typeof primaryTarget, isSplit: boolean) =>
-    t.kind === 'agent' ? e(AgentStandbyPane, { profileId: t.profileId, nodeId: t.nodeId, cwd: t.cwd, ...(isSplit ? { isSplit: true } : {}) }) : null
+    t.kind === 'agent' ? e(AgentStandbyPane, { ...t, isSplit }) : null
   return e('div', null,
     e('div', { 'data-helmx-panel': 'primary' }, showPrimarySearch ? e('input', { type: 'text', 'data-testid': 'primary-search' }) : null, pane(primaryTarget, false)),
     rightOpen && rightTarget?.kind === 'agent' ? e('div', { 'data-helmx-panel': 'split' }, pane(rightTarget, true)) : null,
@@ -108,7 +113,7 @@ describe('standby-pane UX', () => {
     }
 
     setTouch(true)
-    requestStandbyFocus({ panel: 'primary', profileId: 'assistant', explicit: true })
+    requestStandbyFocus({ panel: 'primary', profileId: 'assistant', draftId: keyOf('primary', 'assistant'), explicit: true })
     await expectFocus(await waitForComposerEditor((await mountStandby(makeStandbyStore())).host))
     assert.equal(getStandbyFocusRequest(), null)
     cleanup()
@@ -164,7 +169,7 @@ describe('standby-pane UX', () => {
     assert.ok(q('.agent-standby-profile-popover') === null && document.activeElement === lockedPm)
   })
 
-  test('central StandbyProfilePicker: static single/locked, popover metadata, replace + draft migration, and occupied-target guard', async () => {
+  test('central StandbyProfilePicker: static single/locked, popover metadata, stable draft identity and independent drafts for the same role', async () => {
     for (const setup of [
       () => mountStandby(makeStandbyStore({ profiles: [{ id: 'assistant', name: 'Assistant' }] })),
       () => { updateStandbyDraft(keyOf('primary', 'assistant'), { text: 'retry text', conversationId: 99 }); return mountStandby(makeStandbyStore()) },
@@ -175,7 +180,7 @@ describe('standby-pane UX', () => {
       cleanup()
     }
 
-    const [aKey, cKey] = [keyOf('primary', 'assistant'), keyOf('primary', 'coder')]
+    const aKey = keyOf('primary', 'assistant')
     updateStandbyDraft(aKey, { text: 'migrate me', model: 'openai/gpt-5' })
     setStandbyDraftInputMeta(aKey, 'builtin:plan', { mode: 'planning' })
     const store = makeStandbyStore({ profiles: [{ id: 'assistant', name: 'Assistant' }, { id: 'coder', name: 'Coder', nodeId: 'remote-1', cwd: '/remote/repo', model: 'openai/gpt-5' }] })
@@ -195,18 +200,22 @@ describe('standby-pane UX', () => {
 
     await actClick(byId('coder')); await flushMacrotask(0)
     assert.ok(q('.agent-standby-profile-popover') === null)
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'coder' })
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'coder', draftId: aKey })
     assert.equal(store.pendingHistoryMode, 'replace')
-    assert.deepEqual([getStandbyDraft(aKey).text, getStandbyDraft(cKey).text, getStandbyDraft(cKey).inputMeta, getStandbyDraft(cKey).model, store.getNotices().length], ['', 'migrate me', { 'builtin:plan': { mode: 'planning' } }, undefined, 0])
+    assert.equal(store.getWorkspaceTabs().strip.activeKey, `agent:draft:${aKey}`)
+    const draft = getStandbyDraft(aKey)
+    assert.deepEqual([draft.text, draft.inputMeta, draft.model, store.getNotices().length], ['migrate me', { 'builtin:plan': { mode: 'planning' } }, 'openai/gpt-5', 0])
     await expectFocus(await waitForComposerEditor(root.host))
     cleanup()
 
-    updateStandbyDraft(aKey, { text: 'assistant draft' }); updateStandbyDraft(cKey, { text: 'coder existing draft' })
+    const [original, existing] = [keyOf('primary', 'assistant'), keyOf('primary', 'coder')]
+    updateStandbyDraft(original, { text: 'assistant draft' })
+    updateStandbyDraft(existing, { text: 'coder existing draft' })
     const occStore = makeStandbyStore()
     await openPickerAndPick((await mountStandby(occStore)).host, 'coder')
-    assert.deepEqual(occStore.getPrimaryTarget(), { kind: 'agent', profileId: 'coder' })
-    assert.deepEqual([getStandbyDraft(aKey).text, getStandbyDraft(cKey).text], ['assistant draft', 'coder existing draft'])
-    assert.ok(occStore.getNotices().length === 1 && occStore.getNotices()[0]?.level === 'warning' && /Target profile already has an unsent draft/.test(occStore.getNotices()[0]?.title ?? ''))
+    assert.deepEqual(occStore.getPrimaryTarget(), { kind: 'agent', profileId: 'coder', draftId: original })
+    assert.deepEqual([getStandbyDraft(original).text, getStandbyDraft(existing).text], ['assistant draft', 'coder existing draft'])
+    assert.equal(occStore.getNotices().length, 0)
   })
 
   test('StandbyProfilePicker search, keyboard nav, Escape return-focus, coarse touch guard, and split switching', async () => {
@@ -216,6 +225,7 @@ describe('standby-pane UX', () => {
       { id: 'ops', name: 'Ops', nodeId: 'prod-1' }, { id: 'writer', name: 'Writer', tags: ['docs'] },
     ]
     const store = makeStandbyStore({ profiles: sixProfiles })
+    const draftId = keyOf('primary', 'assistant')
     const root = await mountStandby(store)
     const pm = await waitForComposerEditor(root.host)
     const trigger = q<HTMLButtonElement>('button.agent-standby-profile-trigger', root.host)!
@@ -240,13 +250,14 @@ describe('standby-pane UX', () => {
     const opts = qa('.agent-standby-profile-item')
     assert.equal(opts.length, 6)
     await actKey(s2, 'ArrowDown'); await actKey(s2, 'Enter'); await flushMacrotask(0)
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: opts[1]!.getAttribute('data-profile-id')! })
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: opts[1]!.getAttribute('data-profile-id')!, draftId })
     assert.equal(store.pendingHistoryMode, 'replace')
     cleanup()
 
     // Coarse touch viewport
     setTouch(true)
     const touchStore = makeStandbyStore({ profiles: sixProfiles })
+    const touchId = keyOf('primary', 'assistant')
     const touchRoot = await mountStandby(touchStore)
     const touchPm = await waitForComposerEditor(touchRoot.host)
     await actClick(q<HTMLButtonElement>('button.agent-standby-profile-trigger', touchRoot.host)!); await flushRaf()
@@ -255,32 +266,32 @@ describe('standby-pane UX', () => {
     await actKey(tSearch, 'Escape'); await flushRaf()
     assert.ok(document.activeElement !== touchPm)
     await openPickerAndPick(touchRoot.host, 'coder'); await flushRaf()
-    assert.deepEqual(touchStore.getPrimaryTarget(), { kind: 'agent', profileId: 'coder' })
+    assert.deepEqual(touchStore.getPrimaryTarget(), { kind: 'agent', profileId: 'coder', draftId: touchId })
     await expectFocus(await waitForComposerEditor(touchRoot.host))
     cleanup()
 
-    // Split switching: within split, collapse to primary, occupied primary guard
-    const [saKey, scKey, pcKey] = [keyOf('split', 'assistant'), keyOf('split', 'coder'), keyOf('primary', 'coder')]
-    async function switchSplit(text: string, primary?: TestStoreOverrides['primaryTarget'], existing?: string) {
-      if (existing) updateStandbyDraft(pcKey, { text: existing })
-      updateStandbyDraft(saKey, { text })
-      const { host, store } = await mountSplit('assistant', 'split', primary)
+    // The split retains its own draft even if the primary already has the selected role.
+    for (const existing of [undefined, '', 'existing primary draft']) {
+      const splitId = keyOf('split', 'assistant')
+      updateStandbyDraft(splitId, { text: 'split draft' })
+      const primary = existing === undefined ? undefined : { kind: 'agent' as const, profileId: 'coder', draftId: keyOf('primary', 'coder') }
+      if (primary) updateStandbyDraft(primary.draftId, { text: existing })
+      const { host, store: split } = await mountSplit('assistant', 'split', primary)
       await openPickerAndPick(host, 'coder')
-      return store
+      const switched = { kind: 'agent', profileId: 'coder', draftId: splitId }
+      assert.deepEqual(split.getRightTarget(), switched)
+      assert.deepEqual(split.getRightStage().tabs, [switched])
+      assert.equal(split.getRightStage().activeKey, `a:draft:${splitId}`)
+      assert.equal(split.pendingHistoryMode, 'replace')
+      assert.equal(split.getFocusedPanel(), 'split')
+      assert.equal(getStandbyDraft(splitId).text, 'split draft')
+      assert.equal(split.getNotices().length, 0)
+      if (primary) {
+        assert.deepEqual(split.getPrimaryTarget(), primary)
+        assert.equal(getStandbyDraft(primary.draftId).text, existing)
+      }
+      cleanup()
     }
-    const sp1 = await switchSplit('split draft')
-    assert.deepEqual(sp1.getRightTarget(), { kind: 'agent', profileId: 'coder' })
-    assert.deepEqual(sp1.getRightStage().tabs.map((f) => (f.kind === 'agent' ? `a:${f.profileId}` : f.kind)), ['a:coder'])
-    assert.deepEqual([sp1.pendingHistoryMode, getStandbyDraft(scKey).text, getStandbyDraft(saKey).text], ['replace', 'split draft', ''])
-    cleanup()
-
-    const coder = { kind: 'agent' as const, profileId: 'coder' }
-    const sp2 = await switchSplit('carry to primary', coder)
-    assert.deepEqual([getStandbyDraft(pcKey).text, getStandbyDraft(saKey).text, sp2.getRightStage().tabs.length, sp2.getFocusedPanel()], ['carry to primary', '', 0, 'primary'])
-    cleanup()
-
-    const sp3 = await switchSplit('split draft kept safe', coder, 'existing primary draft')
-    assert.deepEqual([getStandbyDraft(pcKey).text, getStandbyDraft(saKey).text, sp3.getRightStage().tabs.length, sp3.getNotices().some((n) => n.level === 'warning')], ['existing primary draft', 'split draft kept safe', 1, true])
   })
 
   test('StandbyEnvBar focus, caret="end" focus preservation, and .helmx-md-host--hidden focus recovery', async () => {
@@ -310,10 +321,10 @@ describe('standby-pane UX', () => {
     const draftKey = keyOf('primary', 'assistant')
     const initialDraft = '[Vault Overview](topics/overview.md)\n'
     updateStandbyDraft(draftKey, { text: initialDraft })
-    requestStandbyFocus({ panel: 'primary', profileId: 'assistant', explicit: true, caret: 'end' })
+    requestStandbyFocus({ panel: 'primary', profileId: 'assistant', draftId: draftKey, explicit: true, caret: 'end' })
     const pm = await waitForComposerEditor((await mountStandby(makeStandbyStore())).host)
     await expectFocus(pm)
-    await act(async () => { updateStandbyDraft(draftKey, { text: `${initialDraft}[Linked Guide](topics/linked.md)\n` }); requestStandbyFocus({ panel: 'primary', profileId: 'assistant', explicit: true, caret: 'end' }) })
+    await act(async () => { updateStandbyDraft(draftKey, { text: `${initialDraft}[Linked Guide](topics/linked.md)\n` }); requestStandbyFocus({ panel: 'primary', profileId: 'assistant', draftId: draftKey, explicit: true, caret: 'end' }) })
     await flushRaf()
     assert.ok(document.activeElement === pm && (pm.textContent ?? '').includes('Linked Guide'))
     await act(async () => { appendComposerText(pm, 'TAIL') })
@@ -326,7 +337,7 @@ describe('standby-pane UX', () => {
     try {
       await expectFocus(await waitForComposerEditor((await mountStandby(makeStandbyStore())).host))
       cleanup()
-      setTouch(true); requestStandbyFocus({ panel: 'primary', profileId: 'assistant', explicit: true })
+      setTouch(true); requestStandbyFocus({ panel: 'primary', profileId: 'assistant', draftId: keyOf('primary', 'assistant'), explicit: true })
       await expectFocus(await waitForComposerEditor((await mountStandby(makeStandbyStore())).host))
       assert.equal(getStandbyFocusRequest(), null)
     } finally { HTMLElement.prototype.focus = origFocus }
@@ -372,7 +383,7 @@ describe('standby-pane UX', () => {
   test('desktop environment popover allows browsing in the nested directory dialog and restores defaults', async () => {
     const restore = stubFetch(() => Promise.resolve(jsonOk({ nodeId: 'remote-1', path: '/srv/app', parent: '/srv', entries: [], truncated: false })))
     try {
-      const { host } = await mountStandby(makeStandbyStore(), 'coder')
+      const { host } = await mountStandby(makeStandbyStore({ primaryTarget: { kind: 'agent', profileId: 'coder' } }))
       await waitForComposerEditor(host)
       await actClick(q('.agent-standby-env-bar', host)!)
       const field = q<HTMLInputElement>('input.composer-env-cwd-input')!
@@ -394,7 +405,7 @@ describe('standby-pane UX', () => {
     const restore = stubFetch(() => Promise.resolve(jsonOk({ nodeId: 'remote-1', path: '/remote/work', home: '/remote', parent: '/', entries: [], truncated: false })))
     try {
       const store = makeStandbyStore({ primaryTarget: { kind: 'agent', profileId: 'coder' } })
-      const { host } = await mountStandby(store, 'coder')
+      const { host } = await mountStandby(store)
       await actClick(q('.agent-standby-profile-trigger', host)!)
       const search = q<HTMLInputElement>('.helmx-mobile-sheet input')!
       assert.ok(search && document.activeElement !== search)
@@ -420,29 +431,32 @@ describe('standby-pane UX', () => {
     } finally { restore() }
   })
 
-  test('references chips, empty-body split send with replaceTarget, and @ completion reference capsule', async () => {
+  test('references chips, empty-body split send replacing only the original draft, and @ completion reference capsule', async () => {
     const splitKey = keyOf('split', 'assistant')
     const overviewRef = { provider: 'core:workspace', id: 'topics/overview.md', label: 'Vault Overview', hint: 'topics/overview.md', icon: 'file-text' }
     const linkedRef = { provider: 'plugin:docs', id: 'topics/linked.md', label: 'Linked Guide', hint: 'Docs · topics/linked.md', icon: 'book-open', target: 'screen:plugin:docs/view?path=topics%2Flinked.md' }
     updateStandbyDraft(splitKey, { references: [overviewRef, linkedRef] })
 
-    const openCalls: Array<{ target: unknown; opts: unknown }> = []
+    const previewCalls: Array<{ target: unknown; opts: unknown }> = []
     const splitStore = makeStandbyStore({
       plugins: [makePlugin({ id: 'plugin:docs' })],
       uiContributions: [{ pluginId: 'plugin:docs', surface: 'screen', spec: { id: 'view', label: 'Docs', client: { module: 'index.tsx', export: 'View' } } }],
       primaryTarget: { kind: 'conversation', conversationId: 1 }, rightTarget: { kind: 'agent', profileId: 'assistant' }, focusedPanel: 'split',
     })
-    stubStoreActions(splitStore, { openTarget: ((target: unknown, opts: unknown) => { openCalls.push({ target, opts }) }) as typeof splitStore.actions.openTarget })
+    const openTarget = splitStore.actions.openTarget
+    stubStoreActions(splitStore, { openTarget: (target, opts) => {
+      if (target === linkedRef.target) previewCalls.push({ target, opts })
+      else openTarget(target, opts)
+    } })
 
-    const root = await mountStandby(splitStore, 'assistant', { isSplit: true })
+    const root = await mountStandby(splitStore, { isSplit: true })
     await waitForComposerEditor(root.host)
     const chips = qa('.composer-attachments .composer-file-ref-chip', root.host)
     assert.deepEqual(chips.map((c) => q('.composer-file-ref-label', c)?.textContent), ['Vault Overview', 'Linked Guide'])
     assert.equal(chips[1]?.getAttribute('title'), 'Linked Guide — Docs · topics/linked.md')
 
     await actClick(q<HTMLButtonElement>('button.composer-file-ref-preview', chips[1]!)!)
-    assert.deepEqual(openCalls[0], { target: linkedRef.target, opts: { split: true } })
-    openCalls.length = 0
+    assert.deepEqual(previewCalls, [{ target: linkedRef.target, opts: { split: true } }])
 
     const sendBtn = q<HTMLButtonElement>('button.btn-send', root.host)!
     assert.equal(sendBtn.disabled, false)
@@ -459,9 +473,13 @@ describe('standby-pane UX', () => {
     try {
       await act(async () => { updateStandbyDraft(splitKey, { references: [overviewRef] }) })
       await actClick(sendBtn)
-      await waitForCondition(() => openCalls.length === 1)
+      await waitForCondition(() => splitStore.getRightTarget()?.kind === 'conversation')
       assert.deepEqual(submitted[0], { text: '', references: [overviewRef], meta: { [CORE_CONVERSATION_GROUPS]: { scopeId: null } } })
-      assert.deepEqual(openCalls[0], { target: { kind: 'conversation', conversationId: 99 }, opts: { history: 'replace', tabMode: 'pinned', split: true, replaceTarget: { kind: 'agent', profileId: 'assistant' } } })
+      assert.deepEqual(splitStore.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
+      assert.deepEqual(splitStore.getRightStage().tabs, [{ kind: 'conversation', conversationId: 99 }])
+      assert.equal(splitStore.getRightStage().previewKey, undefined)
+      assert.equal(splitStore.pendingHistoryMode, 'replace')
+      assert.equal(getStandbyDraft(splitKey).references.length, 0)
     } finally { restore(); conversationsApi.create = origCreate; conversationsApi.submitInput = origSubmit }
     cleanup()
 
@@ -544,7 +562,7 @@ describe('standby-pane UX', () => {
     assert.equal(q('.remote-node-tag', coderItem)?.textContent, '@remote-1')
     cleanup()
 
-    const pinned = await mountStandby(makeStandbyStore(), 'coder')
+    const pinned = await mountStandby(makeStandbyStore({ primaryTarget: { kind: 'agent', profileId: 'coder' } }))
     assert.equal(q('.agent-standby-node', pinned.host)?.textContent, 'remote-1')
     cleanup()
   })

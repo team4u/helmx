@@ -2,7 +2,7 @@ import type { PluginClientNavigationPort, WorkbenchNavigation } from '@helmx/plu
 import { isPluginSummaryActive } from '@helmx/protocol/browser'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import { getComposerDirtySummary, subscribeComposerDirty } from '../conversation/composer-dirty.js'
-import { isStandbyDraftDirty, standbyDraftKey, subscribeDirtyStandbyDrafts } from '../conversation/agent-standby/standby-drafts.js'
+import { isStandbyDraftDirty, subscribeDirtyStandbyDrafts } from '../conversation/agent-standby/standby-drafts.js'
 import { workbenchVisibility, WORKBENCH_ARTIFACTS_TAB_ID } from '../conversation/workbench-model.js'
 import { hasAnyOpenOverlay } from '../shell/shortcuts-model.js'
 import type { HelmxExternalStore, HelmxZustandState } from './helmx-store.js'
@@ -31,7 +31,7 @@ function rightStageDirty({ nav, rightTabMeta }: HelmxZustandState): boolean {
   const dirty = getComposerDirtySummary()
   return nav.rightStage.tabs.some(frame => rightTabMeta.get(rightStageFrameKey(frame))?.dirty
     || (frame.kind === 'conversation' && dirty.conversationIds.includes(frame.conversationId))
-    || (frame.kind === 'agent' && isStandbyDraftDirty(standbyDraftKey({ ...frame, panel: 'split' }))))
+    || (frame.kind === 'agent' && frame.draftId && isStandbyDraftDirty(frame.draftId)))
 }
 
 export function canCompareConversations(state: HelmxZustandState, inline = isInlineRightStageViewport()): boolean {

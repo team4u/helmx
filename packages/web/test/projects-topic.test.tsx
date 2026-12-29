@@ -18,7 +18,6 @@ const overview = { kind: 'overview' as const, params: { fixed: '1', scope: `grou
 const docKey = `${pluginId}/directory`
 const group = { id: projectId, label: 'Alpha', profileId: 'assistant', nodeId: 'remote-1', cwd: '/project' }
 const coordinate = { panel: 'primary' as const, profileId: 'assistant', nodeId: 'remote-1', cwd: '/project', draftScope: { pluginId, id: projectId } }
-const ordinary = standbyDraftKey(coordinate)
 afterEach(() => resetStandbyHarness(true))
 
 function setup() {
@@ -26,6 +25,7 @@ function setup() {
   return makeTestStore({
     primaryTarget: overview, conversations: [makeConversation(1, { title: 'Planning' })], profiles: DEFAULT_STANDBY_PROFILES,
     models: [{ id: 'test/model', provider: 'test', modelId: 'model', available: true, thinkingLevels: ['off'] }], modelDefaults: { defaultModel: 'test/model' },
+    nodes: [{ id: 'remote-1', kind: 'byom', online: true }],
     plugins: [makePlugin({ id: pluginId })],
     pluginDocs: { [docKey]: { revision: 1, groups: [group], byConversation: {} } },
     uiContributions: [
@@ -41,6 +41,7 @@ function linkMember(store: ReturnType<typeof setup>, id: number) {
 
 test('an empty project opens the scoped editor and preserves its draft when another member appears', async () => {
   const store = setup()
+  const ordinary = standbyDraftKey(coordinate)
   await withOverviewStoreRoot(store, page, async ({ host }) => {
     await actType(await waitForComposerEditor(host), 'keep this new topic')
     assert.equal(getStandbyDraft(ordinary).text, 'keep this new topic')
@@ -55,6 +56,7 @@ test('an empty project opens the scoped editor and preserves its draft when anot
 
 test('a project topic uses the default profile and project workspace and retries without creating a second conversation', async () => {
   const store = setup()
+  const ordinary = standbyDraftKey(coordinate)
   await withOverviewStoreRoot(store, page, async ({ host }) => {
     await actType(await waitForComposerEditor(host), 'coordinate')
     assert.equal(state.createCalls.length, 0)

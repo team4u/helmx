@@ -201,7 +201,7 @@ function buildFreshConvMeta(fields: Pick<ConvMeta,
   }
 }
 
-export async function createConversation(ctx: ConversationCtx, init: ConversationInit = {}): Promise<ConversationSummary> {
+export async function createConversation(ctx: ConversationCtx, init: ConversationInit = {}, creationKey?: string): Promise<ConversationSummary> {
   ctx.assertWritable()
   if (init.ownedBy !== undefined && init.ownedBy !== 'human' && init.ownedBy !== 'helmx') {
     throw new HelmxError('validation_error', `invalid conversation ownership: expected 'human' | 'helmx', got ${String(init.ownedBy)}`, 400, { ownedBy: init.ownedBy })
@@ -239,8 +239,9 @@ export async function createConversation(ctx: ConversationCtx, init: Conversatio
     ownedBy: effectiveOwnedBy, nodeId, cwd: effectiveCwd, model: effectiveDetails?.canonicalRef ?? '',
     thinkingLevel: effectiveThinking ?? '', modelOverride: frozenModelOverride, thinkingLevelOverride: clampedTierThinkingOverride,
   })
-  if (parentConversationId === undefined) ctx.store.upsertConv(convMeta)
-  else await ctx.commitChildRegistration(parentConversationId, id, () => ctx.store.upsertConv(convMeta))
+  const register = () => ctx.store.upsertConv(convMeta, creationKey)
+  if (parentConversationId === undefined) register()
+  else await ctx.commitChildRegistration(parentConversationId, id, register)
   await ctx.store.flushPublic()
   ctx.setEffectiveModelRef(id, effectiveDetails?.rawRef)
   return ctx.tracker.withObservation(id, () => publishUpsert(ctx, id), { finishRegistration: true })

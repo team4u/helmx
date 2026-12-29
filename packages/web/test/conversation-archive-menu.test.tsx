@@ -3,6 +3,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
+import { standbyDraftKey } from '../src/conversation/agent-standby/standby-drafts.js'
 import { afterEach, beforeEach, describe, test } from 'vitest'
 import { Fragment, act, createElement as e, type ReactNode } from 'react'
 import type { ConversationSummary, ConversationTreeQuery } from '@helmx/protocol'
@@ -149,7 +150,9 @@ describe('conversation-archive-menu', () => {
     { id: 3, env: { nodeId: 'remote-node', cwd: '/remote/work' }, hash: '#/a/assistant?node=remote-node&cwd=%2Fremote%2Fwork' },
   ]
   const expectStandby = ({ env, hash }: typeof primaryCases[number]) => {
-    assert.deepEqual(observed?.primary, { kind: 'agent', profileId: 'assistant', ...env })
+    const draftId = standbyDraftKey({ panel: 'primary', profileId: 'assistant', ...env })
+    hash = hash.replace('?', `?draft=${draftId}&`)
+    assert.deepEqual(observed?.primary, { kind: 'agent', profileId: 'assistant', ...env, draftId })
     assert.deepEqual(historyLog.at(-1), { method: 'replace', hash })
     assert.equal(window.location.hash, hash)
   }
@@ -173,7 +176,7 @@ describe('conversation-archive-menu', () => {
     assert.equal(patchRequests[0]?.url, '/api/conversations/2')
     assert.deepEqual(observed?.primary, { kind: 'conversation', conversationId: 1 })
     if (stacked) assert.deepEqual(observed?.rightStage.tabs, [{ kind: 'workbench', tab: 'artifacts' }])
-    else assert.deepEqual(observed?.split, { kind: 'agent', profileId: 'assistant', cwd: '/tmp' })
+    else assert.deepEqual(observed?.split, { kind: 'agent', profileId: 'assistant', cwd: '/tmp', draftId: standbyDraftKey({ panel: 'split', profileId: 'assistant', cwd: '/tmp' }) })
   })
 
   test('恢复已归档会话不导航', async () => {

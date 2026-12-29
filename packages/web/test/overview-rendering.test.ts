@@ -313,11 +313,12 @@ test('手机总览从分屏新建项目会话，聚焦该范围并保留前一�
     store.actions.openTarget({ kind: 'overview', params: { scope: 'groups:demo:teams/roster/a' } }, { split: true })
     await withOverview(store, async ({ container }) => {
       await actClick(container.querySelector<HTMLButtonElement>('.overview-scoped-newtopic-btn')!)
-      assert.deepEqual(store.getRightTarget(), { ...old, nodeId: 'remote', cwd: '/work/tools' })
+      assert.deepEqual(store.getRightTarget(), { ...old, nodeId: 'remote', cwd: '/work/tools', draftId: standbyDraftKey({ panel: 'split', ...{ ...old, nodeId: 'remote', cwd: '/work/tools' } }) })
       assert.equal(getStandbyFocusRequest()?.panel, 'split')
       assert.deepEqual(getStandbyFocusRequest()?.draftScope, old.draftScope)
-      await runAct(async () => { await store.getNotices().at(-1)!.action!.onAction() })
-      assert.deepEqual(store.getRightTarget(), old)
+      const draftId = standbyDraftKey({ panel: 'split', ...old })
+      await runAct(async () => store.actions.activateRightTab(`a:draft:${draftId}`))
+      assert.deepEqual(store.getRightTarget(), { ...old, draftId })
     }, true)
   } finally { media.restore(); resetStandbyDrafts() }
 })
@@ -521,7 +522,7 @@ test('保活总览恢复后继续提交切走前未完成的搜索', async () =>
     () => withMountedRoot(view(true), async ({ container, rerender }) => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
       try {
-        await actType(container.querySelector('.overview-search-box input'), '#2')
+        await actType(container.querySelector<HTMLInputElement>('.overview-search-box input'), '#2')
         await rerender(view(false))
         await runAct(() => { vi.advanceTimersByTime(500) })
         assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview' })
@@ -764,7 +765,7 @@ test('ConversationOverview：数据就绪门控、空态清除、紧凑卡片与
     assert.deepEqual([splitStore.getNavSlice().rightTarget, splitStore.getNavSlice().primaryTarget], [{ kind: 'overview' }, { kind: 'conversation', conversationId: 99 }])
     await closePreview()
     await actClick(container.querySelector<HTMLButtonElement>('.overview-newtopic-btn')!)
-    assert.deepEqual(splitStore.getNavSlice().rightTarget, { kind: 'agent', profileId: 'assistant' })
+    assert.deepEqual(splitStore.getNavSlice().rightTarget, { kind: 'agent', profileId: 'assistant', draftId: standbyDraftKey({ panel: 'split', profileId: 'assistant' }) })
   }, true)
 })
 
