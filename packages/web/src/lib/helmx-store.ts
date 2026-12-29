@@ -202,6 +202,12 @@ export class HelmxExternalStore {
     this.conversationQueryFloor = -1
   }
 
+  conversationDeletionCheck(id: number): () => boolean {
+    const snapshot = this.conversationSnapshot?.cursor
+    return () => this.isConversationKnownDeleted(id) || (this.conversationSnapshot?.cursor !== snapshot &&
+      this.conversationSnapshot?.completeIds?.has(id) === false && !this.getConversationSummary(id))
+  }
+
   isConversationKnownDeleted(id: number): boolean {
     return this.conversationDeletions.has(id)
   }

@@ -21,8 +21,8 @@ export interface RecoverableComposerDraft extends ComposerDraftScope {
 
 /** Closing an editor permits recovery. Deleting the conversation or leaving the account invalidates it. */
 export function createDraftInvalidationCheck(store: HelmxExternalStore | null, id: number, epoch = getAuthTokenEpoch()) {
-  const listed = !!store?.getConversationSummary(id)
-  return () => getAuthTokenEpoch() !== epoch || (listed && !store?.getConversationSummary(id))
+  const deleted = store?.conversationDeletionCheck(id)
+  return () => getAuthTokenEpoch() !== epoch || deleted?.() === true
 }
 
 const recoverableDrafts = createStore<ReadonlyMap<number, readonly RecoverableComposerDraft[]>>(() => new Map())

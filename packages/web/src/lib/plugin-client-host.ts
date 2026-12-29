@@ -168,7 +168,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
       const id = options?.askId
       const draft = options?.draft
       if (draft) {
-        if (link?.kind !== 'conversation' || id !== undefined || (!draft.text.trim() && !draft.references?.length) || !store.getConversationSummary(link.conversationId)) {
+        if (link?.kind !== 'conversation' || id !== undefined || (!draft.text.trim() && !draft.references?.length) || !getConversationSummaryState(link.conversationId)?.summary) {
           throw new Error('A draft requires an existing conversation target and text or references')
         }
         const membership = readComposerGroups(store, link.conversationId)

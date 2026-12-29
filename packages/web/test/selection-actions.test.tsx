@@ -12,6 +12,8 @@ import {
 } from '../src/conversation/agent-standby/standby-drafts.js'
 import { useConversationMenuItems } from '../src/ui/use-conversation-menu-items.js'
 import { Composer } from '../src/conversation/Composer.js'
+import { createPluginClientHostPort } from '../src/lib/plugin-client-host.js'
+import { getRecoverableDraft, resetRecoverableDrafts } from '../src/conversation/composer-recovery.js'
 import { ConversationSelection, ConversationSelectionBar } from '../src/conversation/ConversationSelection.js'
 import { TimelineFixture } from './helpers/timeline-fixture.js'
 import { createBuiltinHostHarness, importBuiltinClientModule } from './helpers/builtin-clients.js'
@@ -513,6 +515,8 @@ test('a sparse discussion picker pages into independent history and only verifie
   const rows = [conversation, cold, makeConversation(43, { title: 'Consultation', ownedBy: 'helmx', tags: ['consult'] })]
   h.port.subscribeConversationWorkingSet = () => assert.fail('Discovery must use the scoped query')
   h.port.queryConversationTrees = h.store.actions.queryConversationTrees
+  const host = createPluginClientHostPort(h.store)
+  h.port.openTarget = host.openTarget
   const ids: number[][] = []
   const groups: (string | undefined)[] = []
   await withFetchJson({
@@ -545,7 +549,9 @@ test('a sparse discussion picker pages into independent history and only verifie
     assert.match(dialog().textContent!, /Earlier run #42/)
     await click('打开会话')
     assert.equal(h.logs.actions.filter(a => a.input.targetConversationId === 42).length, 2)
-    assert.deepEqual(h.logs.screens, ['conversation:42'])
+    assert.deepEqual(h.store.getPrimaryTarget(), { kind: 'conversation', conversationId: 42 })
+    assert.equal(getRecoverableDraft(42)?.kind, 'prefill')
+    resetRecoverableDrafts(42)
     assert.deepEqual(h.logs.submissions, [])
   }))
 })

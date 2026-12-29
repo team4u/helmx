@@ -541,6 +541,15 @@ async function startPending(step: 'upload' | 'submit') {
   return { h, finish, api }
 }
 
+test.each(['sparse', 'complete'] as const)('a failed send respects %s snapshot coverage after an editor closes', async conversationCoverage => {
+  const { h, finish } = await startPending('submit')
+  h.unmount()
+  h.store.observeConversationSnapshot({ bootId: 'boot', seq: 7, conversationCoverage }, [])
+  h.store.updateLive(state => ({ ...state, conversations: [] }))
+  await finish(new Error('unavailable'))
+  assert.equal(getRecoverableDraft(1)?.text, conversationCoverage === 'sparse' ? 'first' : undefined)
+})
+
 test('quoted handoff merges once with an existing draft and removes only the selected excerpt', async () => {
   const { createPluginClientHostPort } = await import('../src/lib/plugin-client-host.js')
   const api = stubApi()
@@ -612,6 +621,7 @@ test.each([
   if (reason === 'logout') h.store.prepareLogoutHistoryReset()
   else {
     h.store.updateLive(state => applyEventFrame({ ...state, seq: 0 }, { seq: 1, event: { type: 'conversation.deleted', conversationId: 1 } }))
+    h.store.observeConversationDeletion(1, 1)
     h.store.pruneDeletedConversation(1)
     assert.equal(h.store.getConversationSummary(1), undefined)
   }
@@ -920,7 +930,10 @@ test.each(['logout', 'delete'])('a late timeline withdrawal cannot recreate a dr
   timeline.unmount()
   h.unmount()
   if (reason === 'logout') h.store.prepareLogoutHistoryReset()
-  else h.store.updateLive(state => applyEventFrame({ ...state, seq: 0 }, { seq: 1, event: { type: 'conversation.deleted', conversationId: 1 } }))
+  else {
+    h.store.updateLive(state => applyEventFrame({ ...state, seq: 0 }, { seq: 1, event: { type: 'conversation.deleted', conversationId: 1 } }))
+    h.store.observeConversationDeletion(1, 1)
+  }
   gate.resolve({ status: 'withdrawn' })
   await pending
   assert.equal(getRecoverableDraft(1), null)
