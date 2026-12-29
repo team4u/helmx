@@ -4,17 +4,17 @@
 
 ## 角色记忆与项目记忆
 
-项目中的顶层会话同时读取当前角色和当前项目的 L0 与 L1 目录。两个来源分别标注，项目段落使用 `memory.project.*`。每个来源最多注入 4,000 字符的 L0 和 32 条主题摘要。ACP 在 `session_open` 使用同样的边界。同一项目的不同角色共享项目文件、候选、开关和整理结果，各自的角色记忆相互独立。
+顶层会话（包括个人空间 `personal`）同时读取当前角色和当前项目的 L0 与 L1 目录。两个来源分别标注，项目段落使用 `memory.project.*`。每个来源最多注入 4,000 字符的 L0 和 32 条主题摘要。ACP 在 `session_open` 使用同样的边界。同一项目的不同角色共享项目文件、候选、开关和整理结果，各自的角色记忆相互独立。
 
 | 操作 | 默认目标 | 指定目标 |
 | --- | --- | --- |
-| `update_memory` | 项目会话写项目，独立会话写角色 | `scope: "project"` 写当前项目。只有明确的通用偏好才用 `scope: "profile"` 写当前角色 |
-| `get`、`set`、`delete`、`configure`、`search`、`dream`、`dream_status` | 当前角色。无会话且无参数的 `dream_status` 列出角色 | 传 `projectId`（UUID）或 `profileId`，两者互斥且优先于 `scope`。也可传 `scope: "project"` 解析当前会话。`allProfiles` 只搜索角色 |
+| `update_memory` | 当前项目，含个人空间 | `scope: "project"` 写当前项目。只有明确的通用偏好才用 `scope: "profile"` 写当前角色 |
+| `get`、`set`、`delete`、`configure`、`search`、`dream`、`dream_status` | 当前角色。无会话且无参数的 `dream_status` 列出角色 | 传 `projectId`（如 `personal`）或 `profileId`，两者互斥且优先于 `scope`。也可传 `scope: "project"` 解析当前会话。`allProfiles` 只搜索角色 |
 | `dream_configure` | 无 `projectId` 时配置全局调度 | `{ projectId, enabled }` 只控制该项目的自动整理，沿用全局时间和时区 |
 
 `update_memory` 与 Action 共用目标解析、保存和删除逻辑。项目会话用 Action 更改角色记忆时须传 `scope: "profile"` 或 `profileId`。删除主题和单独切换开关时，显式选择的目标不受本轮项目引用影响，主题名只用于定位。各入口保存内容时均检查正文、主题名和摘要的归属，`configure` 同时提交正文时也走保存检查。会话中推断目标时仍会检查本轮输入和引用，显式选择角色也不能把本轮项目要求改写成角色偏好。
 
-`update_memory` 在执行过程中显示为可折叠的普通工具行「更新记忆」。`presentationMeta.summary` 显示角色或项目范围和文件位置，例如「项目 · memory/release.md」。摘要不包含主题描述或正文。点击工具行打开 `MemoryUpdateDetail`，可核对本次写入的对象、文件和结果。项目插件启用时，点击「查看项目记忆」可跳到对应项目的资料页。
+`update_memory` 在执行过程中显示为可折叠的普通工具行「更新记忆」。`presentationMeta.summary` 显示角色或项目范围和文件位置，例如「项目 · memory/release.md」。摘要不包含主题描述或正文。点击工具行打开 `MemoryUpdateDetail`，可核对本次写入的对象、文件和结果。点击「查看项目记忆」可跳到对应项目的资料页。
 
 项目动作以 `projectId` 取代 `profileId`。`dream_status` 返回单元素 `projects` 数组，`running` 仅列出该项目。`globalEnabled` 表示全局开关，`projects[0].autoEnabled` 表示项目开关，`config.enabled` 是两者的交集，暂停时省略 `nextRunAt`。暂停自动整理仍可采集候选和手动执行。`projects[0].enabled` 是独立的记忆总开关，关闭后停止该项目的注入、写入、采集与整理，保留数据供管理读取。项目记忆关闭时，默认写入会报 `memory_disabled_for_project`，不会改写角色。
 
@@ -22,9 +22,9 @@
 
 `@项目` 只提供查阅线索。自动整理按真实会话归属筛选，跳过包含其他项目引用、跨项目交接或混合来源的输入。对于未使用 `@` 的讨论，系统检查已知项目名、编号以及「这个项目」等明确指向。单独出现「项目」「Projects」等通用词不再触发拦截。整理模型还会判断内容的适用范围，省略主语或使用别称时仍可能误判。要把约定保存到其他项目，请明确说出项目和要保存的内容，助手可通过 `builtin:memory.set` 指定 `projectId`。仅引用项目不会自动保存。
 
-Projects 提供 `helmx.project-context`。Memory 在 `turn_settled` 采集前确定项目，之后会话移动不迁移已有候选。项目回合仅进入项目候选池。整理时选用项目当前最近更新的顶层人类会话获取模型，无可用会话时保留候选。Projects 停用期间，已确认无归属的会话继续使用角色记忆。项目成员或无法确认归属的会话跳过采集，默认工具写入报 `project_context_unavailable`。从未安装 Projects 的宿主仍按角色工作。
+Projects 提供 `helmx.project-context`。Memory 在 `turn_settled` 采集前确定项目，符合条件的输入只进入该项目的候选池。移动会话后，原项目的记忆和候选留在原处。整理时选用项目最近更新的顶层人类会话获取模型，无可用会话时保留候选。无法确认归属时跳过采集，默认写入报 `project_context_unavailable`。
 
-项目文件与候选位于 Memory 插件数据目录 `projects/<projectId>/`，开关和最近一次结果按项目 ID 存在 `projects` KV 命名空间。收到 `project.deleted` 后，在该项目的写锁内再次检查项目是否存在，再清理文件与状态。插件服务对账及 Projects 能力恢复时也会检查遗留记录，覆盖 Memory 停用期间发生的删除。能力不可用时保留项目数据。
+项目文件与候选位于 Memory 插件数据目录 `projects/<projectId>/`，开关和最近一次结果按项目 ID 存在 `projects` KV 命名空间。收到 `project.deleted` 后，在该项目的写锁内再次检查项目是否存在，再清理文件与状态。删除项目会把会话转到个人空间。若删除时 Memory 已停用，重新启用后对账清理原项目的记忆和候选。
 
 ## 记忆如何影响行为
 
@@ -58,22 +58,21 @@ Projects 提供 `helmx.project-context`。Memory 在 `turn_settled` 采集前确
 ```bash
 # 读取当前会话角色的 L0 MEMORY.md 与 L1 主题目录（传 --topic 读单篇主题）
 helmx memory get --current --json
-helmx memory get --current --topic deploy-topology --json
 
-# 读取当前项目，或按项目 UUID 查看状态与暂停自动整理
-helmx memory get --current --scope project --json
+# 读取当前项目的专题，或按项目 ID 查看状态与暂停自动整理
+helmx memory get --current --scope project --topic deploy-topology --json
 helmx memory dream_status --project-id "$PROJECT_ID" --json
 helmx memory dream_configure --project-id "$PROJECT_ID" --enabled false
 
 # 写入 L0 主记忆或 L1 主题记忆
 helmx memory set --profile-id assistant --text "- 偏好先给结论再展开细节" --mode append
-helmx memory set --current --topic deploy-topology --description "生产集群与节点拓扑" --text "# Deploy\n- Hub: 3202"
+helmx memory set --current --scope project --topic deploy-topology --description "生产集群与节点拓扑" --text "# Deploy\n- Hub: 3202"
 
 # 在主记忆与所有主题中按多词 AND 检索，或删除不再需要的主题
-helmx memory search --current --query "3202" --json
+helmx memory search --current --scope project --query "3202" --json
 # 跨全部角色检索（每条结果带 profileId；hasMore 为 true 时增大 --limit）
 helmx memory search --all-profiles --query "端口 3202" --limit 50 --json
-helmx memory delete --current --topic deploy-topology
+helmx memory delete --current --scope project --topic deploy-topology
 
 # 立即触发一次 Dream 自动整理（不设 30s 超时限制）与查看/调整全局调度
 helmx memory dream --current
@@ -108,7 +107,7 @@ helmx memory dream_configure --enabled true --hour 4 --timezone Asia/Shanghai
 
 1. **纯 `turn_settled` 单源有界采集**：
    - 仅监听标准 `turn_settled` 钩子（`outcome === 'completed'`、顶层 `ownedBy === 'human'`）：抽取并去噪脱敏人类输入（`<= 1,500` 字符，保留 Markdown 标题/列表/加粗要点与中文短纠偏，过滤纯寒暄确认词），并附带头尾有界的 `assistantText`（`<= 800` 字符）**仅作只读指代消歧上下文**（严禁单凭助手总结或任务产出生成记忆）。
-   - 过滤纯确认、纯标点和命令，不按字数丢弃「撤回」「仅这次」「不要记」等短输入。先脱敏再取首尾，保留长输入末尾的限定。「改成周六」这类省略主语的角色偏好修订只在同轮有前文或上一轮候选仍可核实时采集。跨项目讨论、跳过的回合和重启会断开指代。超出每批 `20,000` 字符预算时按时间顺序连续分批，边界处尽量将短修订与同一会话的上一条一起送出。
+   - 过滤纯确认、纯标点和命令，不按字数丢弃「撤回」「仅这次」「不要记」等短输入。先脱敏再取首尾，保留长输入末尾的限定。「改成周六」这类省略主语的偏好修订只在同轮有前文或上一轮候选仍可核实时采集。跨项目讨论、跳过的回合和重启会断开指代。超出每批 `20,000` 字符预算时按时间顺序连续分批，边界处尽量将短修订与同一会话的上一条一起送出。
    - 不采集 `pi.compaction` 短期工作态交接摘要，避免将半截任务进度灌入长期记忆或在中途写回记忆击穿活跃会话的 Prompt Cache。
    - 角色候选池落盘 `<dataDir>/plugins/builtin%3Amemory/dream/<profileId>/candidates.json`（上限 `64` 条、`14` 天 TTL，满池按新近优先裁剪）；文件损坏时显式报 `500 dream_candidates_corrupt` 且不清空原文件。
    - **主动编辑与候选失效**。清空主记忆、删除专题、替换后旧正文不再完整保留，或改变已有专题摘要时，在同一把 `MEMORY.md` 锁内先清空该范围的待整理摘录，记录输入截止时间 `discardThrough`。编辑失败时恢复候选。截止时间及以前提交的输入即使稍后结算也不再采集。混合新旧输入时只保留符合条件的新输入，省略共用的标题和回复。系统无法将整轮摘录精确对应到一条规则，因此也可能丢弃同一范围内尚未整理的其他偏好。新建、纯追加以及其他角色和项目不受影响。该机制适用于插件写入，直接编辑磁盘文件不产生这一记录。
@@ -129,7 +128,7 @@ helmx memory dream_configure --enabled true --hour 4 --timezone Asia/Shanghai
 
 | 工具名 | 适用范围 | 说明 |
 | :--- | :--- | :--- |
-| `update_memory` | 仅顶层会话且目标记忆开启 | 入参 `{ scope?, target?, mode: 'append' \| 'replace' \| 'delete', description?, text? }`。省略 `target` 写 `MEMORY.md`；传主题 slug 写或删 L1 主题。子会话调用报 `403 memory_session_not_eligible`；关闭记忆报 `403 memory_disabled_for_profile` |
+| `update_memory` | 仅顶层会话且目标记忆开启 | 入参 `{ scope?, target?, mode: 'append' \| 'replace' \| 'delete', description?, text? }`。省略 `target` 写 `MEMORY.md`；传主题 slug 写或删 L1 主题。子会话调用报 `403 memory_session_not_eligible`；按目标范围分别报告 `memory_disabled_for_project` 或 `memory_disabled_for_profile` |
 
 ### 插件动作（`ctx.action`）
 

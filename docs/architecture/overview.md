@@ -15,7 +15,7 @@
 Helmx 是一个极简持久微内核个人助理与多智能体确定性编排系统，工程设计遵循三条核心原则：
 
 1. **第一性原理与极简实现**：先确认问题域与最小抽象，再编写实现；当扩展点变得笨重时优先审视边界划分，而不是在主干叠加特判补丁。
-2. **机制与策略分离**：微内核只提供高可靠的通用运行时原语（持久化对话状态机、跨节点抽象、插件宿主与安全校验），所有产品化工作流、协作语义、界面面板与渠道适配都由可独立启停的插件承担。
+2. **机制与策略分离**：微内核只提供高可靠的通用运行时原语（持久化对话状态机、跨节点抽象、插件宿主与安全校验），所有产品化工作流、协作语义、界面面板与渠道适配都由插件承担，Hub 统一指定必需插件。
 3. **单一真源与破坏性契约演进**：配置、路由、Action Schema 与核心状态均以单一规范定义为准，不保留向后兼容层、双写路径或静默降级通道；契约更新时全仓源码与测试同步收敛到最新定义。
 
 ---
@@ -144,7 +144,14 @@ flowchart LR
 
 ## 4. 组合根 `createHelmx()` 与内置插件生态
 
-组合根 [app.ts](../../packages/hub/src/app.ts) 在启动阶段装配内核与全部内置插件，所有内置插件在架构上均属于**可停用**的可选策略模块；插件清单与分组以 [../plugins/overview.md](../plugins/overview.md) 的总览表为唯一真源，此处不复述。
+仅 [Hub 组合根](../../packages/hub/src/app.ts)可在注册内置插件时指定 `required`。目前只有 [Projects](../plugins/projects.md) 必需。清单、外部安装包和用户配置均不能改变该标记。宿主拒绝停用、强制停用或卸载必需插件，正常关闭仍统一释放资源。其他插件可按需启停，见[插件总览](../plugins/overview.md)。
+
+### 角色、项目与会话
+
+- Profile 是平台服务。内核通过 `ProfileReader` 读取身份、提示词及能力限制。角色资源仅含文件和引用。`restrictToCwd` 以会话实际节点与目录为准。
+- 宿主接收通用 `ConversationInit` 的 `scope?: { pluginId: string, id: string }` 和 `workspaceId?: string`。`workspaceId` 与显式 `nodeId`、`cwd` 互斥。Projects 解析项目、默认角色和工作区。内核不硬编码插件 ID 或默认项目。
+- 各入口共用服务端初始化流程。Projects 先建立默认项目「个人空间」（`personal`），再登记首次会话 `#1`，已有墓碑时不重建。恢复任务前完成中断的项目删除并校验已有会话归属。必需插件缺失、初始化失败或归属无效时，Hub 报出插件、阶段和原因，停止启动。
+- 每个顶层会话恰属一个项目。根会话的持久 `sessionDoc` 是归属的唯一真源。子会话沿执行父链读取归属，侧栏、搜索与活动统计据此派生。顶层分叉按提交时来源根的项目单独登记，保留 `forkedFrom`，之后可分别移动。项目归属与 `ownedBy` 各自独立。
 
 ### 启动阶段与停用保障
 1. **三阶段确定性激活**：
@@ -198,7 +205,7 @@ flowchart TB
 1. **边界强校验与零静默降级**：所有 HTTP、RPC 与工具入参都在入口经过 Schema 严格校验；当目标节点离线（`409 node_offline`）、处于排空拒新态（`node_draining`）或能力不支持时，系统必须返回带诊断上下文的明确错误，**绝不悄悄回退到本机执行或编造 mock 结果**。
 2. **全平权协作与诚实边界（`ownedBy: 'human' | 'helmx'`）**：
    - `ownedBy: 'human' | 'helmx'` 仅承担 Web 前后台降噪分类与内部后台 GC 例程（`triggers` / `workflow` / `swarm` / `spawn` 等 `*Guarded` 端口）的防误删核验，**不构成 Agent 与人类之间的通信或写权限墙**；
-   - Agent（`run_action`）、`process` Token（`helmx` CLI / HTTP）与插件（内置与外部）均可自由操作 `human` 与 `helmx` 会话、宿主治理接口及跨会话 `asks.answer` / `asks.cancel`，人类亦可在 Web 端无缝介入任意 `helmx` / 子代理会话；`conversations.fork` 保持同级（`parentConversationId: undefined`）并暴露只读 `forkedFrom`（`ConversationForkSource`）分叉血缘（`core:conversations.fork` / `ctx.host` / `process` Token 缺省继承源会话 `ownedBy`，人类 HTTP 缺省 `'human'`，均支持显式传入 `ownedBy`）；
+   - Agent（`run_action`）、`process` Token（`helmx` CLI / HTTP）与插件（内置与外部）均可自由操作 `human` 与 `helmx` 会话、宿主治理接口及跨会话 `asks.answer` / `asks.cancel`，人类亦可在 Web 端无缝介入任意 `helmx` / 子代理会话；`conversations.fork` 创建顶层会话（`parentConversationId: undefined`）并暴露只读 `forkedFrom`（`ConversationForkSource`）分叉血缘（`core:conversations.fork` / `ctx.host` / `process` Token 缺省继承源会话 `ownedBy`，人类 HTTP 缺省 `'human'`，均支持显式传入 `ownedBy`）；
    - **内核强制的真实边界**：① 来源诚实——Agent / `process` Token 的 `send` 锁定 `origin: 'agent'`，外部人类聊天终端经 `ctx.humanChannel(spec)` 投递 `origin: 'human'` 并由宿主盖章不可伪造的 `input.channel`；② 防自毁自批——`run_action` 与 HTTP `process` Token 对当前自身会话的破坏性操作（`continue`/`abort`/`reset`/`delete`/`bulk_delete`）与自批自身 `AskDoc`（`asks.answer`）一律返回 **`409 self_mutation_forbidden`**；③ 只读 Plan Mode 守卫（`CONVERSATION_ACTION_GUARD_CAPABILITY_ID`）照常拦截非幂等写动作；④ `credentials.*` 保持 `action: false` 防止明文密钥进入 LLM 工具上下文。
 3. **CAS 乐观锁与凭据边界**：`AskDoc` 审批携带会话 `expectedStateSeq` 执行 CAS 提交，会话状态序号越过挂起卡的有效水位后，迟到答复返回 `409 ask_state_conflict`，原请求结算为 `superseded`；`SecretStash` 保证已登记凭据与受管令牌不落盘、不进入模型上下文、SSE 流与插件 HTTP 响应体。
 

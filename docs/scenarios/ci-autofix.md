@@ -11,7 +11,7 @@
 
 ### 1. 建一个专门修 CI 的助手
 
-「设置 → 角色」里点「新建角色」。ID 填 `ci-fixer`，默认节点和工作目录选仓库所在的节点与目录（点「浏览」选）。系统提示词写清它的规矩：
+「设置 → 角色」里点「新建角色」。ID 填 `ci-fixer`，用系统提示词规定修复步骤。
 
 ```markdown
 你是这个仓库的 CI 修复助手。收到 CI 失败事件后按顺序做：
@@ -26,18 +26,19 @@
 拿不准、要改依赖版本或涉及配置变更时，停下来问我。
 ```
 
-保存后，在这个角色的详情里确认「长期记忆」是打开的，第 6 步才写得进去。
+在仓库所属[项目](../plugins/projects.md)新建话题，选 `ci-fixer` 和仓库工作区，发消息请它只核对仓库位置。记下会话编号，并在项目资料里开启项目记忆，供第 6 步使用。
 
 ### 2. 建一个接收 CI 通知的入口
 
-打开左侧「触发器管理」，切到「Webhook 端点」页签，新建一个：
+用密码管理器生成随机密钥。在 Bash 里运行下面的命令，把 `12` 换成上一步的会话编号。每次 CI 失败都投递到该会话，沿用它的项目、角色和执行环境。
 
-- ID 填 `ci-failed`。
-- 模式选专用：每次失败都进同一条后台会话，它记得以前同类故障是怎么修的。
-- 角色选 `ci-fixer`。
-- 密钥填一串足够长的随机值，密码管理器生成即可。
+```bash
+read -rs -p 'Webhook secret: ' webhookSecret
+helmx webhook create --id ci-failed --target-conversation-id 12 --secret "$webhookSecret"
+unset webhookSecret
+```
 
-保存。密钥只在创建时由你经手，不会出现在任何对话里，列表里只显示一个已设置密钥的标记。把它填到 GitHub 仓库的 Settings → Secrets and variables → Actions，命名 `HELMX_WEBHOOK_SECRET`；再加一个变量 `HELMX_HUB_URL`，值是 Hub 的公网地址。
+在 GitHub 仓库的 Settings → Secrets and variables → Actions 中，将同一密钥保存为 `HELMX_WEBHOOK_SECRET`，再添加变量 `HELMX_HUB_URL`，值为 Hub 的公网地址。
 
 ### 3. 让 CI 失败时通知 Helmx
 
@@ -95,7 +96,7 @@ jobs:
 
 ### 4. 演练一次，不等真的挂
 
-在 GitHub 上打开这个工作流，点 Run workflow，填一个真实的 run ID。回到 Helmx，打开「会话总览」，切到「自动化会话」，能看到 `ci-fixer` 的会话开始工作：读日志、取得工作树、修改、跑测试，最后停在一张等你确认的卡片上。
+在 GitHub 上打开这个工作流，点 Run workflow，填一个真实的 run ID。回到 Helmx，打开指定的 `ci-fixer` 会话，查看它如何读日志、取得工作树、修改、跑测试，最后停在一张等你确认的卡片上。
 
 ### 5. 你只做一件事：确认
 
@@ -105,7 +106,7 @@ jobs:
 
 ## 做完之后
 
-- CI 再失败时，「会话总览」的「需处理」里多一条 `ci-fixer` 的会话，带着一张等你确认的卡片。
+- CI 再失败时，「会话总览」的「需处理」里会显示这条 `ci-fixer` 会话，带着一张等你确认的卡片。
 - 确认后仓库里多一个修复提交，CI 重跑转绿。
 - 遇到过的故障类型，下次它修得更快。
 
@@ -113,7 +114,7 @@ jobs:
 
 ## 背后是谁在配合
 
-触发器（签名 Webhook）、角色（固定目录和规矩）、受管工作树、提问卡片、改动面板、主题记忆。手册：[Cron 与 Webhook](../plugins/triggers.md) · [受管工作树](../plugins/worktree.md)
+触发器（签名 Webhook）、项目工作区、角色（修复规矩）、受管工作树、提问卡片、改动面板、主题记忆。手册：[Cron 与 Webhook](../plugins/triggers.md) · [受管工作树](../plugins/worktree.md)
 
 ## 容易卡住的地方
 
