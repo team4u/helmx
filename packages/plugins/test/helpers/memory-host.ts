@@ -4,6 +4,7 @@ import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { ProfileService } from '@helmx/platform'
 import { createProfileFileHost } from '@helmx/platform/testing'
 import type { ConversationInput, ConversationSummary, PluginDefinition } from '@helmx/protocol'
+import { PROJECT_CONTEXT_CAPABILITY_ID, PROJECTS_PLUGIN_ID, type Project, type ProjectContextCapability } from '../../src/projects/contracts.js'
 import { createMemoryPlugin, MemoryStore } from '../../src/memory.js'
 import { makeConversationSummary, openPluginHostHarness, createTempDir, type MemoryDocStore, type OpenPluginHostHarnessOptions } from './plugin-test-env.js'
 
@@ -39,7 +40,6 @@ export async function openMemoryHost(t: TestContext, options: {
     },
   })
   let { host } = harness
-  // Missing membership storage and confirmed non-membership are distinct Dream inputs.
   if (options.withoutSessionDocs || options.currentInputs) {
     host = new PluginHost({
       dataDir, host: harness.backend, docs: harness.docs, kv: harness.kv, buildProvider: createPluginBuildProvider(),
@@ -48,7 +48,18 @@ export async function openMemoryHost(t: TestContext, options: {
     })
     t.onTestFinished(() => host.dispose().catch(() => {}))
   }
+  const directory = new Map<string, Project>([['personal', { id: 'personal', name: '个人空间', createdAt: 1, updatedAt: 1, resources: [] }]])
+  const membership = new Map<number, string>()
+  await host.register({
+    id: PROJECTS_PLUGIN_ID,
+    definePlugin(ctx) {
+      ctx.provide<ProjectContextCapability>(PROJECT_CONTEXT_CAPABILITY_ID, {
+        get: id => directory.get(id), list: () => [...directory.values()],
+        resolve: id => directory.get(membership.get(id) ?? 'personal'),
+      })
+    },
+  })
   await host.register(createMemoryPlugin(options.pluginOptions))
   for (const plugin of options.extraPlugins ?? []) await host.register(plugin)
-  return { ...harness, host, profiles, store, notifications }
+  return { ...harness, host, profiles, store, notifications, directory, membership }
 }

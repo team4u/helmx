@@ -17,7 +17,8 @@ let History: ComponentType<{ targetConversationId: number }>
 beforeAll(async () => { History = (await loadCollaborationClient('history.tsx')).MessageHistory as typeof History })
 afterEach(() => { resetPluginClientCache(); resetHappyDom() })
 
-const message = { messageId: 'a'.repeat(32), sourceConversationId: 1, targetConversationId: 2, sourceEntryId: 12,
+const personal = { pluginId: 'builtin:projects', id: 'personal' }
+const message = { sourceScope: personal, targetScope: personal, replyScope: personal, messageId: 'a'.repeat(32), sourceConversationId: 1, targetConversationId: 2, sourceEntryId: 12,
   title: 'Release notes', text: 'Check the mobile layout', createdAt: 100, delivery: 'delivered', waiting: true, replyConversationId: 1 }
 function fixture() {
   const state = { message, unavailable: [] as string[] }
@@ -87,8 +88,9 @@ async function relatedStore() {
   const store = makeTestStore({
     conversations: [...conversations, makeConversation(3, { tags: ['helmx:archived'] })],
     conversationDetails: { 2: { ...conversations[1]!, entries: [] } }, rightTarget: { kind: 'conversation', conversationId: 2 },
-    plugins: [makePlugin({ id: pluginId, clientHashes: { 'topics.tsx': 'seeded' } })],
-    pluginDocs: { [`${pluginId}/revision`]: { generation: 'one', revision: 1 }, [`${pluginId}/scope-directory`]: null },
+    plugins: [makePlugin({ id: pluginId, clientHashes: { 'topics.tsx': 'seeded' } }), makePlugin({ id: personal.pluginId })],
+    pluginDocs: { [`${pluginId}/revision`]: { generation: 'one', revision: 1 }, [`${pluginId}/scope-directory`]: { pluginId: personal.pluginId, doc: 'groups' },
+      [`${personal.pluginId}/groups`]: { defaultGroupId: personal.id, groups: [{ id: personal.id, label: 'Personal' }], revision: 1, byConversation: { 1: personal.id, 2: personal.id, 3: personal.id } } },
     uiContributions: [{ pluginId, surface: 'plugin.slot', spec: { id: 'threads', target: CONVERSATION_THREADS_SLOT,
       scope: { topLevelOnly: true }, client: { module: 'topics.tsx', export: 'TopicView' } } }],
     actionOverrides: { invokePluginAction: async (plugin, action, input, id) => {

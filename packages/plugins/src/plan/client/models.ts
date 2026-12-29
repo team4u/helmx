@@ -123,6 +123,10 @@ export function parseHandoffDraft(raw: unknown): PlanHandoffDraft | undefined {
   const sourceConversationId = isPosInt(raw['sourceConversationId']) ? raw['sourceConversationId'] : undefined
   const profileId = nonEmpty(raw['profileId'])
   const nodeId = nonEmpty(raw['nodeId'])
+  const scope = raw['scope']
+  if (!isPlainObject(scope)) return undefined
+  const pluginId = nonEmpty(scope['pluginId']), id = nonEmpty(scope['id'])
+  if (!pluginId || !id) return undefined
   const kind = typeof raw['kind'] === 'string' && HANDOFF_KINDS.has(raw['kind']) ? (raw['kind'] as PlanHandoffKind) : undefined
   const goal = typeof raw['goal'] === 'string' ? raw['goal'] : undefined
   const title = nonEmpty(raw['title'])
@@ -133,7 +137,7 @@ export function parseHandoffDraft(raw: unknown): PlanHandoffDraft | undefined {
   if (needsConfirmation({ kind, goal }) && draft.trim() === '') return undefined
   const profileName = nonEmpty(raw['profileName'])
   return {
-    sourceConversationId, profileId, ...(profileName ? { profileName } : {}), nodeId, cwd: raw['cwd'], kind, goal, title, draft,
+    sourceConversationId, scope: { pluginId, id }, profileId, ...(profileName ? { profileName } : {}), nodeId, cwd: raw['cwd'], kind, goal, title, draft,
     sources: parseHandoffSources(raw['sources']),
   }
 }

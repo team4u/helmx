@@ -32,27 +32,28 @@ export type Envelope = Omit<Message, 'waiting' | 'replyMessageId' | 'executions'
   endedAt?: number
   replyVersion?: number
   environment?: { profileId: string; nodeId: string; cwd: string; worktreeOrigin?: WorktreeOrigin; model?: string; thinkingLevel?: string }
-  creation?: { bindingPending?: true; projectDefaults?: string }
+  creation?: { projectDefaults: string }
   // Kept only until admission. Binary parts must be resupplied if staging was interrupted.
   options?: Partial<SendInput>
   needsFiles?: true
   attachmentNames?: string[]
 }
-export type Draft = Omit<Envelope, 'targetConversationId'>
+export type Draft = Omit<Envelope, 'targetConversationId' | 'targetScope'>
+type ReservationDraft = Draft & Pick<Envelope, 'targetScope'>
 export function route(row: MessageReceipt) {
   const { messageId, rootMessageId, sourceConversationId, targetConversationId, intent, replyTo } = row
   return { messageId, rootMessageId, sourceConversationId, targetConversationId, intent, ...(replyTo && { replyTo }) }
 }
 export function receipt(row: Envelope): MessageReceipt {
   const { requireReply, delivery, createdAt } = row
-  return { ...route(row), requireReply, delivery, createdAt, ...pickDefinedFields(row, 'sourceScope', 'targetScope', 'sourceEntryId', 'sentByConversationId',
+  return { ...route(row), requireReply, delivery, createdAt, sourceScope: row.sourceScope, targetScope: row.targetScope, ...pickDefinedFields(row, 'sourceEntryId', 'sentByConversationId',
     'inputId', 'submissionId', 'error', 'replyConversationId', 'replyScope', 'handoffVersion', 'stoppedWaiting', 'worktreeId') }
 }
 export const isReply = (row: Envelope) => row.intent === 'result' || row.intent === 'blocked'
 export const chronological = (a: Envelope, b: Envelope) => a.createdAt - b.createdAt || b.messageId.localeCompare(a.messageId)
 export type MessageStore = ReturnType<typeof createMessageStore>
 export function createMessageStore(ctx: HelmxPluginContext, changed: () => void) {
-  type Reservation = { draft: Draft; tag: string; init: ConversationInit }
+  type Reservation = { draft: ReservationDraft; tag: string; init: ConversationInit }
   const kv = ctx.kv<Envelope | Reservation>('messages')
   const records = new Map<string, Envelope>()
   const byReply = new Map<string, Set<string>>()
@@ -113,11 +114,11 @@ export function createMessageStore(ctx: HelmxPluginContext, changed: () => void)
     if (peers.length > 1) throw conflict(`Multiple peers reserved for ${draft.messageId}`)
     const peer = peers[0]
     if (!peer) { kv.delete(draft.messageId); return }
-    const row = { ...draft, targetConversationId: peer.id, environment: { profileId: init.profileId!, nodeId: init.nodeId!, cwd: init.cwd ?? peer.cwd } }
+    const row = { ...draft, targetConversationId: peer.id, environment: { profileId: init.profileId ?? peer.profileId, nodeId: init.nodeId ?? peer.nodeId ?? 'local', cwd: init.cwd ?? peer.cwd, ...(init.model && { model: peer.model }) } }
     kv.set(row.messageId, row)
     index(row)
   }
-  async function reserve(draft: Draft, init: ConversationInit, check: () => void) {
+  async function reserve(draft: ReservationDraft, init: ConversationInit, check: () => void) {
     const reservation = { draft, init, tag: `collaboration-${randomUUID()}` }
     kv.set(draft.messageId, reservation)
     await kv.flush()

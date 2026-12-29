@@ -27,7 +27,7 @@ export function registerMessageService(ctx: HelmxPluginContext, store: MessageSt
   }
   async function check(messageId: string, interrupted?: string) {
     const row = store.records.get(messageId)
-    if (!row || !store.waiting(row) || store.answer(row) || !row.replyConversationId || row.delivery !== 'delivered') return
+    if (!row || !store.waiting(row) || store.answer(row) || !row.replyConversationId || !row.replyScope || row.delivery !== 'delivered') return
     const target = directory.get(row.targetConversationId)
     if (target) {
       if (!directory.visible(row) || isAwaitingAnswer(target)) return
@@ -47,7 +47,7 @@ export function registerMessageService(ctx: HelmxPluginContext, store: MessageSt
     // A mixed or interrupted turn may include private, unrelated text. Only relay the fact.
     await store.save({ messageId: id, rootMessageId: row.rootMessageId, replyTo: row.messageId, intent: 'blocked', automatic: true,
       createdAt: store.nextTime(), sourceConversationId: row.targetConversationId, targetConversationId: row.replyConversationId,
-      ...(row.targetScope && { sourceScope: row.targetScope }), ...(row.replyScope && { targetScope: row.replyScope }),
+      sourceScope: row.targetScope, targetScope: row.replyScope,
       fingerprint: id, replyVersion: row.handoffVersion, text, requireReply: false, delivery: 'pending' })
     await delivery.flush(row.replyConversationId)
   }

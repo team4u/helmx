@@ -5,18 +5,19 @@ import { join } from 'node:path'
 import { test, type TestContext } from 'vitest'
 import { fauxAssistantMessage, type FauxResponseFactory } from '@earendil-works/pi-ai/providers/faux'
 import type { ConversationInput, ConversationSummary, HelmxPluginContext } from '@helmx/protocol'
-import { COLLABORATION_PLUGIN_ID, COLLABORATION_SCOPE_CAPABILITY_ID, type CollaborationScope, type ScopeProvider } from '../src/collaboration/contracts.js'
+import { COLLABORATION_PLUGIN_ID, type CollaborationScope } from '../src/collaboration/contracts.js'
 import { registerMessages } from '../src/collaboration/messages.js'
 import type { MessageReceipt, MessagePage } from '../src/collaboration/message-contracts.js'
 import { resolvePeer } from '../src/collaboration/message-target.js'
 import { createProjectsPlugin, PROJECTS_PLUGIN_ID } from '../src/projects.js'
 import { createWorktreePlugin, WORKTREE_PLUGIN_ID } from '../src/worktree.js'
+import { DEFAULT_PROJECT_ID } from '../src/projects/navigation.js'
 import { assertRejectsCode, createGitTemplate, deferred, fauxToolMsg, openMinimalRuntime, sameRealPath, createTempDir, waitFor } from './helpers/plugin-test-env.js'
 
 const messages = { id: COLLABORATION_PLUGIN_ID, definePlugin(ctx: HelmxPluginContext) { registerMessages(ctx, () => {}) } }
 
-test('独立会话保留派工和追加的执行记录，只有发起方验收后的答复产生未读', async t => {
-  const { kernel: { plugins, conversations }, faux } = await openMinimalRuntime([messages], { t })
+test('个人空间会话保留派工和追加的执行记录，只有发起方验收后的答复产生未读', async t => {
+  const { kernel: { plugins, conversations }, faux } = await openMinimalRuntime([messages, createProjectsPlugin()], { t })
   const { id: source } = await conversations.createConversation({ title: '发起方' })
   const send = (input: object) => plugins.invokeAction(COLLABORATION_PLUGIN_ID, 'send', { sourceConversationId: source, ...input },
     {}, { surface: 'http', authKind: 'user' }) as Promise<MessageReceipt>
@@ -51,20 +52,18 @@ test('独立会话保留派工和追加的执行记录，只有发起方验收�
   assert.ok(!reviewed.quiet && !reviewed.quietCompletion)
 })
 
-test('Projects 停用时的独立委托在 Collaboration 停用期间迁入项目，恢复后不再允许写入', async t => {
+test('委托在 Collaboration 停用期间迁入项目，恢复后不再允许写入', async t => {
   const { kernel: { plugins, conversations }, faux } = await openMinimalRuntime([messages, createProjectsPlugin()], { t })
   const source = await conversations.createConversation({})
   const target = await conversations.createConversation({})
-  await plugins.disable(PROJECTS_PLUGIN_ID)
   faux.setResponses([fauxAssistantMessage('Checking')])
   const { messageId } = await plugins.invokeAction(COLLABORATION_PLUGIN_ID, 'send', {
     targetConversationId: target.id, text: 'Review', requestId: 'review',
   }, { conversationId: source.id }) as MessageReceipt
   await conversations.waitForIdle(target.id)
   await plugins.disable(COLLABORATION_PLUGIN_ID)
-  await plugins.enable(PROJECTS_PLUGIN_ID)
   const project = await plugins.invokeAction(PROJECTS_PLUGIN_ID, 'create', { name: 'Review' }) as { id: string }
-  await plugins.invokeAction(PROJECTS_PLUGIN_ID, 'attach', { projectId: project.id, conversationId: target.id })
+  await plugins.invokeAction(PROJECTS_PLUGIN_ID, 'move', { fromProjectId: DEFAULT_PROJECT_ID, projectId: project.id, conversationId: target.id })
   await plugins.enable(COLLABORATION_PLUGIN_ID)
   await assertRejectsCode(() => plugins.invokeAction(COLLABORATION_PLUGIN_ID, 'send', {
     replyTo: messageId, requestId: 'edit', intent: 'append', text: 'fix',
@@ -76,11 +75,11 @@ test('Projects 停用时的独立委托在 Collaboration 停用期间迁入项�
 async function setup(t: TestContext) {
   let ctx!: HelmxPluginContext
   const { kernel } = await openMinimalRuntime([
-    createWorktreePlugin(), { id: 'test:message-target', definePlugin(context) { ctx = context } },
+    createWorktreePlugin(), createProjectsPlugin(), { id: 'test:message-target', definePlugin(context) { ctx = context } },
   ], { t })
-  const scope: CollaborationScope = { id: 'example', workspaces: [] }
+  const scope: CollaborationScope = { id: DEFAULT_PROJECT_ID, workspaces: [] }
   const peer = (source: ConversationSummary, existing?: ConversationSummary, env: { nodeId?: string; cwd?: string } = {}, project?: CollaborationScope) => resolvePeer(
-    ctx, project, source, { text: 'review', ...env }, existing, init => ctx.host.createConversation(init),
+    ctx, { pluginId: PROJECTS_PLUGIN_ID, id: scope.id }, project ?? scope, source, { text: 'review', ...env }, existing, init => ctx.host.createConversation(init),
   )
   return { kernel, scope, peer }
 }
@@ -101,36 +100,34 @@ test('受管 Profile 在插件停用后不能用于新委托或继续已有目�
   assert.equal(kernel.conversations.listConversations().length, before)
 })
 
-test('同 Profile 新目标按默认节点、目录解析，缺省目录时从受管树回到主仓，已有目标保留实际环境', async t => {
+test('新目标使用项目默认工作区和角色，复用会话保持实际环境', async t => {
   const root = createTempDir(t, 'helmx-peer-target-')
-  const git = createGitTemplate()
-  t.onTestFinished(() => git.cleanup())
-  const repo = git.cloneTo(join(root, 'repo'))
-  const { kernel, scope, peer } = await setup(t)
-  const { conversations, profiles, plugins } = kernel
-  const profile = { id: 'worker', name: 'Worker' }
-  await profiles.save({ ...profile, cwd: root, nodeId: 'local' })
-  const { id } = await conversations.createConversation({ profileId: profile.id, cwd: repo })
-  await plugins.invokeAction(WORKTREE_PLUGIN_ID, 'worktree_attach_current', {}, { conversationId: id })
-  const source = conversations.getConversation(id)
-  assert.ok(!sameRealPath(source.cwd, repo))
-  assert.ok(sameRealPath((await peer(source)).cwd, root))
-  await profiles.save({ ...profile, nodeId: 'offline', cwd: '/remote' })
-  await assertRejectsCode(() => peer(source), 'node_offline', 409)
-  scope.workspaces = [{ id: 'workspace', nodeId: 'local', cwd: root }]
-  scope.defaultWorkspaceId = 'workspace'
-  const existing = await peer(source, undefined, {}, scope)
-  assert.ok(sameRealPath(existing.cwd, root))
-  delete scope.defaultWorkspaceId
-  assert.equal(await peer(source, existing), existing)
-  await profiles.save(profile)
-  assert.ok(sameRealPath((await peer(source)).cwd, repo))
-  scope.defaultWorkspaceId = 'workspace'
-  scope.defaultProfileId = profile.id
-  assert.ok(sameRealPath((await peer(source, undefined, { nodeId: 'local' }, scope)).cwd, repo))
-  assert.ok(sameRealPath((await peer(source, undefined, { cwd: repo }, scope)).cwd, repo))
-  await assertRejectsCode(() => peer(source, undefined, { nodeId: 'other' }, scope), 'validation_error', 400)
-  assert.equal(conversations.getConversation(id).cwd, source.cwd)
+  const repo = join(root, 'source')
+  mkdirSync(repo)
+  const { kernel: { conversations, profiles, plugins }, faux } = await openMinimalRuntime([messages, createProjectsPlugin()], { t })
+  await profiles.save({ id: 'worker', name: 'Worker' })
+  const workspace = { kind: 'workspace', id: 'repo', name: 'Repository', nodeId: 'local', cwd: root }
+  const project = await plugins.invokeAction(PROJECTS_PLUGIN_ID, 'create', {
+    name: 'Work', defaultProfileId: 'worker', defaultWorkspaceId: workspace.id, resources: [workspace],
+  }) as { id: string }
+  const scope = { pluginId: PROJECTS_PLUGIN_ID, id: project.id }
+  const source = await conversations.createConversation({ scope, cwd: repo, profileId: 'assistant' })
+  const send = (input: object) => plugins.invokeAction(COLLABORATION_PLUGIN_ID, 'send', { text: 'Review', ...input }, { conversationId: source.id }) as Promise<MessageReceipt>
+  faux.setResponses([fauxAssistantMessage('Received'), fauxAssistantMessage('Checked')])
+  const first = await send({ requestId: 'new' })
+  await conversations.waitForIdle(first.targetConversationId)
+  const worker = conversations.getConversation(first.targetConversationId)
+  assert.deepEqual(first.targetScope, scope)
+  assert.equal(worker.profileId, 'worker')
+  assert.ok(sameRealPath(worker.cwd, root))
+  const existing = await conversations.createConversation({ scope, profileId: 'assistant', cwd: repo })
+  await send({ requestId: 'existing', targetConversationId: existing.id })
+  await conversations.waitForIdle(existing.id)
+  assert.equal(conversations.getConversation(existing.id).profileId, 'assistant')
+  assert.ok(sameRealPath(conversations.getConversation(existing.id).cwd, repo))
+  await assertRejectsCode(() => send({ requestId: 'unknown', workspaceId: 'missing' }), 'validation_error')
+  await assertRejectsCode(() => send({ requestId: 'conflict', workspaceId: 'repo', cwd: repo }), 'validation_error')
+  await assertRejectsCode(() => send({ requestId: 'offline', nodeId: 'other' }), 'node_offline', 409)
 })
 
 async function workFixture(t: TestContext, mode: 'existing' | 'attached' | 'isolated' | 'configured' = 'existing') {
@@ -140,12 +137,12 @@ async function workFixture(t: TestContext, mode: 'existing' | 'attached' | 'isol
   const repo = git.cloneTo(join(root, 'repo'))
   const cwd = join(repo, 'sub')
   mkdirSync(cwd)
-  const { kernel: { conversations, plugins, profiles }, faux } = await openMinimalRuntime([createWorktreePlugin(), messages], {
+  const { kernel: { conversations, plugins, profiles }, faux } = await openMinimalRuntime([createWorktreePlugin(), createProjectsPlugin(), messages], {
     t, fauxOptions: { models: [{ id: 'faux-1', reasoning: true }, { id: 'faux-2', reasoning: true }] },
   })
   const source = await conversations.createConversation({ cwd })
   const attach = (conversationId: number) => plugins.invokeAction(WORKTREE_PLUGIN_ID, 'worktree_attach_current', {}, { conversationId })
-  const existing = mode === 'configured' ? undefined : await conversations.createConversation({ cwd })
+  const existing = mode === 'configured' || mode === 'isolated' ? undefined : await conversations.createConversation({ cwd })
   if (existing && mode === 'attached') await attach(existing.id)
   faux.setResponses([fauxAssistantMessage('Started')])
   const { messageId, worktreeId, targetConversationId: id } = await plugins.invokeAction(COLLABORATION_PLUGIN_ID, 'send', {
@@ -330,21 +327,8 @@ test.for(['角色变更', '节点变更', '插件停用'])('受管树内%s时拒
   await assertNotDelivered()
 })
 
-test('真实内核在范围插件复启后唤醒发件箱，只向发起会话投递一次', async t => {
-  const providerId = 'test:scope'
-  const group: CollaborationScope = { id: 'team', workspaces: [] }
-  const { kernel: { plugins, conversations }, faux } = await openMinimalRuntime([{
-    id: providerId, definePlugin(ctx) {
-      ctx.provide<ScopeProvider>(COLLABORATION_SCOPE_CAPABILITY_ID, {
-        get: () => group, rootScopeId: () => group.id, resolve: () => group, directoryDoc: 'directory',
-        exclusive: fn => fn(), async attach() { assert.fail('send must reuse the existing conversation') },
-      })
-    },
-  }, {
-    id: COLLABORATION_PLUGIN_ID, definePlugin(ctx) {
-      registerMessages(ctx, () => {})
-    },
-  }], { t })
+test('真实内核在协作插件复启后只向发起会话投递一次', async t => {
+  const { kernel: { plugins, conversations }, faux } = await openMinimalRuntime([messages, createProjectsPlugin()], { t })
   const source = await conversations.createConversation({})
   const peer = await conversations.createConversation({})
   const next = await conversations.createConversation({})
@@ -353,12 +337,12 @@ test('真实内核在范围插件复启后唤醒发件箱，只向发起会话�
     sourceConversationId: source.id, targetConversationId: peer.id, text: 'Check the release', requestId: 'check',
   }) as MessageReceipt
   await conversations.waitForIdle(peer.id)
-  await plugins.disable(providerId)
+  await plugins.disable(COLLABORATION_PLUGIN_ID)
+  await plugins.enable(COLLABORATION_PLUGIN_ID)
   const report = () => plugins.invokeAction(COLLABORATION_PLUGIN_ID, 'send', {
     replyTo: messageId, sourceConversationId: peer.id, intent: 'result', text: 'Verified', requestId: 'result',
   }) as Promise<MessageReceipt>
-  assert.equal((await report()).delivery, 'pending')
-  await plugins.enable(providerId)
+  assert.equal((await report()).delivery, 'delivered')
   const inputs = async (id: number) => (await conversations.getConversationDetail(id)).entries.filter(e => e.kind === 'helmx.input')
   await waitFor(async () => (await inputs(source.id)).length > 0)
   await conversations.waitForIdle(source.id)

@@ -6,6 +6,7 @@ import {
   HelmxError, MODEL_THINKING_LEVELS, escapeXml, isJsonObject, isPluginSummaryActive, isProfileOwnerActive,
   s, type Infer, type PluginActionContext, type ConversationEntry, type ConversationSummary, type HelmxPluginContext, type Profile,
 } from '@helmx/protocol'
+import { rootBinding, sameScope, scopeSchema } from '../collaboration/contracts.js'
 import { textBlocks } from '../conversation-text.js'
 import { resolveConversationTarget } from '../shared-helpers.js'
 import {
@@ -25,7 +26,7 @@ import type { PlanStateManager } from './state.js'
 const utf8Encoder = new TextEncoder()
 const utf8Decoder = new TextDecoder()
 
-export interface ResolvedHandoffTarget { profile: Profile; nodeId: string; cwd: string }
+export interface ResolvedHandoffTarget { scope: PlanHandoffDraft['scope']; profile: Profile; nodeId: string; cwd: string; assertCurrent(): void }
 
 export const conversationIdProp = s.optional(s.integer({ minimum: 1, description: 'Target conversation ID (defaults to current conversation context)' }))
 export const handoffDraftSchema = s.object({
@@ -35,7 +36,8 @@ export const handoffDraftSchema = s.object({
   args: s.optional(s.string({ maxLength: PLAN_HANDOFF_ARGS_MAX_CHARS, description: 'Optional slash-command argument text ("[@<profileId>] <goal>")' })),
 })
 export const handoffSchema = s.extend(handoffDraftSchema, {
-  draft: s.optional(s.string({ minLength: 1, maxLength: PLAN_HANDOFF_MAX_BYTES, description: `Confirmed opening message from handoff_draft (possibly edited); sent verbatim as the first message (${PLAN_HANDOFF_MAX_BYTES} UTF-8 bytes max, same bound as the draft output). Requires expectedNodeId and expectedCwd` })),
+  expectedScope: s.optional(scopeSchema),
+  draft: s.optional(s.string({ minLength: 1, maxLength: PLAN_HANDOFF_MAX_BYTES, description: `Confirmed opening message from handoff_draft (possibly edited); sent verbatim as the first message (${PLAN_HANDOFF_MAX_BYTES} UTF-8 bytes max, same bound as the draft output). Requires expectedScope, expectedNodeId and expectedCwd` })),
   expectedNodeId: s.optional(s.string({ minLength: 1, maxLength: 128, description: 'nodeId from handoff_draft (required with draft; give together with expectedCwd); 409 handoff_target_changed if the target now resolves elsewhere' })),
   expectedCwd: s.optional(s.string({ minLength: 1, maxLength: 4_096, description: 'cwd from handoff_draft (required with draft; give together with expectedNodeId); 409 handoff_target_changed if the target now resolves elsewhere' })),
   title: s.optional(s.string({ minLength: 1, maxLength: PLAN_TITLE_MAX_CHARS, description: `Optional title for the new conversation (1-${PLAN_TITLE_MAX_CHARS} characters; defaults to the goal or the source conversation)` })),
@@ -93,12 +95,29 @@ export async function resolveAndCheckHandoffTarget(
   targetProfileId: string,
   options: { enforceSourceCwdScope: boolean },
 ): Promise<ResolvedHandoffTarget> {
+  const binding = rootBinding(ctx, sourceConversationId)
+  if (!binding || binding.group.archived) throw new HelmxError('handoff_target_changed', 'Source project unavailable', 409)
+  const { group, scope } = binding
+  const workspace = group.workspaces.find(w => w.id === group.defaultWorkspaceId)
+  if (group.defaultWorkspaceId && !workspace) throw new HelmxError('workspace_unavailable', 'Default workspace unavailable', 409)
+  const source = ctx.host.getConversation(sourceConversationId)
+  const assertCurrent = () => {
+    const current = rootBinding(ctx, sourceConversationId)
+    const conversation = ctx.host.getConversation(sourceConversationId)
+    const location = current?.group.workspaces.find(w => w.id === current.group.defaultWorkspaceId)
+    if (!current || current.group.archived || !sameScope(current.scope, scope) || current.group.defaultWorkspaceId !== workspace?.id ||
+      location?.nodeId !== workspace?.nodeId || location?.cwd !== workspace?.cwd || conversation.profileId !== source.profileId ||
+      conversation.nodeId !== source.nodeId || conversation.cwd !== source.cwd) {
+      throw new HelmxError('handoff_target_changed', 'Source or destination changed. Regenerate the draft before sending.', 409)
+    }
+  }
   const profile = await validateTargetProfile(ctx, targetProfileId)
   let target: { nodeId: string; sourceCwd: string; parentCwd: string | undefined }
   try {
     target = await ctx.host.resolveSpawnTarget({
       parentConversationId: sourceConversationId,
       profileId: profile.id,
+      ...(workspace && { requestNodeId: workspace.nodeId, requestCwd: workspace.cwd }),
       fork: false,
       ...(options.enforceSourceCwdScope ? {} : { ignoreParentCwdScope: true }),
     })
@@ -119,7 +138,7 @@ export async function resolveAndCheckHandoffTarget(
       { nodeId: target.nodeId, profileId: profile.id },
     )
   }
-  return { profile, nodeId: target.nodeId, cwd: target.sourceCwd }
+  return { scope, profile, nodeId: target.nodeId, cwd: target.sourceCwd, assertCurrent }
 }
 
 interface ApprovedPlanPrompt {
@@ -291,14 +310,19 @@ async function createAndSubmitHandoffConversation<T extends { prompt: string }>(
   { ctx, resolved, model, thinkingLevel }: Pick<ResolvedHandoffRequest, 'ctx' | 'resolved' | 'model' | 'thinkingLevel'>,
   title: string, prepare: () => Promise<T>,
 ) {
+  resolved.assertCurrent()
   const targetConv = await ctx.host.createConversation({
-    title, profileId: resolved.profile.id, ownedBy: 'human', nodeId: resolved.nodeId, cwd: resolved.cwd,
+    title, scope: resolved.scope, profileId: resolved.profile.id, ownedBy: 'human', nodeId: resolved.nodeId, cwd: resolved.cwd,
     ...(model ? { model } : {}),
   })
   try {
-    if (thinkingLevel !== undefined) await ctx.host.updateConversation(targetConv.id, { thinkingLevel })
+    const target = thinkingLevel !== undefined ? await ctx.host.updateConversation(targetConv.id, { thinkingLevel }) : targetConv
     const prepared = await prepare()
-    await ctx.host.invokeAction('core:conversations', 'send', { conversationId: targetConv.id, text: prepared.prompt })
+    resolved.assertCurrent()
+    await ctx.host.invokeAction('core:conversations', 'send', {
+      conversationId: target.id, expectedStateSeq: target.stateChangeSeq, text: prepared.prompt,
+      meta: { [resolved.scope.pluginId]: { scopeId: resolved.scope.id } },
+    })
     return { conversation: targetConv, ...prepared }
   } catch (err) {
     try { await ctx.host.invokeAction('core:conversations', 'delete', { conversationId: targetConv.id }) } catch { /* best-effort rollback */ }
@@ -679,6 +703,7 @@ export async function buildHandoffDraft(request: ResolvedHandoffRequest): Promis
   const profileName = resolved.profile.name?.trim()
   const base = {
     sourceConversationId: sourceConv.id,
+    scope: resolved.scope,
     profileId: resolved.profile.id,
     ...(profileName ? { profileName: redact(profileName) } : {}),
     nodeId: resolved.nodeId,
@@ -718,15 +743,13 @@ export function validateConfirmedHandoffDraft(rawDraft: string, redact: (text: s
   return safe
 }
 
-/**
- * A handoff may only land on the exact `(nodeId, cwd)` its caller prepared for: anchors are mandatory for a confirmed
- * draft and, whenever given, must still match the freshly resolved target (a profile whose node/cwd was edited in the
- * meantime gets an explicit `409` instead of silently receiving content prepared for another environment).
- */
+/** A confirmed draft pins the source project even when two projects share a checkout. */
 export function assertHandoffTargetAnchor(
-  input: Pick<StandaloneHandoffInput, 'draft' | 'expectedNodeId' | 'expectedCwd'>,
-  resolved: ResolvedHandoffTarget,
+  input: Pick<StandaloneHandoffInput, 'draft' | 'expectedNodeId' | 'expectedCwd' | 'expectedScope'>,
+  resolved: Pick<ResolvedHandoffTarget, 'profile' | 'scope' | 'nodeId' | 'cwd'>,
 ): void {
+  if (input.draft !== undefined && !input.expectedScope) throw new HelmxError('validation_error', 'Submitting a confirmed handoff draft requires expectedScope, expectedNodeId and expectedCwd from handoff_draft', 400)
+  if (input.expectedScope && !sameScope(input.expectedScope, resolved.scope)) throw new HelmxError('handoff_target_changed', 'Source project changed. Regenerate the draft before sending.', 409)
   const expectedNodeId = trimmedOpt(input.expectedNodeId)
   const expectedCwd = trimmedOpt(input.expectedCwd)
   if (input.draft === undefined && expectedNodeId === undefined && expectedCwd === undefined) return

@@ -30,7 +30,7 @@ export function registerMessages(ctx: HelmxPluginContext, changed: () => void) {
   ctx.provide(DISPATCH_TOOLS_CAPABILITY_ID, roleDispatchTools({ collaboration_send: { parameter: 'profileId', purpose: 'new conversation for an authorized independent request' } }))
   ctx.action<SendInput, MessageReceipt>({
     id: 'send', acceptsFiles: true, exposeToPrompt: false, exposeAsTool: { name: 'collaboration_send' }, scope: { topLevelOnly: true },
-    description: 'Message a peer or create one if targetConversationId is omitted. Delegate only when authorized. Use a stable requestId. request and append expect a reply by default. For append, result, blocked or ack cite replyTo (messageId). Results wake the sender automatically for quiet review. Use expectedScope (null if independent) to share materials. targetScope selects a project.',
+    description: 'Message a peer or create one if targetConversationId is omitted. Delegate only when authorized. Use a stable requestId. request and append expect a reply by default. For append, result, blocked or ack cite replyTo (messageId). Results wake the sender automatically for quiet review. Pin the source project with expectedScope when sharing materials. New peers default to the source project. targetScope selects a project.',
     inputSchema: sendInput, outputSchema: messageReceipt,
     presentationMetaSchema: s.object({ ...routeFields, renderer: s.literal('collaboration:message') }),
     projectPresentationMeta: (_, out) => ({ renderer: 'collaboration:message', ...route(out) }),
@@ -78,7 +78,7 @@ export function registerMessages(ctx: HelmxPluginContext, changed: () => void) {
     handler: (input, context) => runtime.exclusive(() => command(id, input, context)),
   })
   for (const id of ['handoff', 'takeover'] as const) ctx.action<HandoffInput, MessageReceipt>({
-    id, description: `Explicit ${id} of reply routing for one request. Pin its current recipient, handoff version and destination project (null if independent).`,
+    id, description: `Explicit ${id} of reply routing for one request. Pin its current recipient, handoff version and destination project.`,
     inputSchema: handoffInput, outputSchema: messageReceipt, exposeToPrompt: false, scope: { topLevelOnly: true },
     handler: (input, context) => runtime.exclusive(async () => {
       const actor = memberId(input.conversationId, context)
@@ -90,7 +90,7 @@ export function registerMessages(ctx: HelmxPluginContext, changed: () => void) {
       }
       if (!row.requireReply || row.stoppedWaiting || isReply(row) || target === row.targetConversationId || target === row.replyConversationId ||
         row.delivery === 'withdrawn' || row.delivery === 'failed') throw conflict('Select an active request and a different recipient')
-      if (id === 'handoff' && !directory.allowed(actor, row.replyScope) || !directory.allowed(target, input.targetScope ?? undefined) || !directory.visible(row)) throw scopeChanged()
+      if (id === 'handoff' && !directory.allowed(actor, row.replyScope) || !directory.allowed(target, input.targetScope) || !directory.visible(row)) throw scopeChanged()
       topLevel(ctx, target)
       const pending = store.replies(row).filter(r => r.delivery === 'pending' || r.delivery === 'queued')
       for (const reply of pending) {
@@ -103,17 +103,15 @@ export function registerMessages(ctx: HelmxPluginContext, changed: () => void) {
       }
       // A lost admission response can turn into a confirmed receipt in the loop above.
       if (store.answer(row)?.delivery === 'delivered') throw conflict('The current recipient already received a reply')
-      if (!directory.allowed(target, input.targetScope ?? undefined) || !directory.visible(row)) throw scopeChanged()
+      if (!directory.allowed(target, input.targetScope) || !directory.visible(row)) throw scopeChanged()
       row.replyConversationId = target
       row.handoffVersion++
-      if (input.targetScope) row.replyScope = input.targetScope
-      else delete row.replyScope
+      row.replyScope = input.targetScope
       const redirected = pending.filter(r => r.delivery === 'pending')
       for (const reply of redirected) {
         delete reply.inputId
         reply.targetConversationId = target
-        if (input.targetScope) reply.targetScope = input.targetScope
-        else delete reply.targetScope
+        reply.targetScope = input.targetScope
         reply.replyVersion = row.handoffVersion
       }
       await store.save(row, ...redirected)

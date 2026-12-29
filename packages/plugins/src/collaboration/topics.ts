@@ -8,11 +8,11 @@ import { createScopeWriter } from '../scope-writes.js'
 import { getConversationOrUndefined, ignoreConversationNotFound } from '../shared-helpers.js'
 import { anchorFields, readEntry } from './anchors.js'
 import { COLLABORATION_SCOPE_CAPABILITY_ID, cid, sameScope, scopeProvider, scopeSchema } from './contracts.js'
-import { discussionReferenceId, discussionSource, discussionTarget, hiddenMembership } from './discussion.js'
+import { discussionReferenceId, discussionSource, discussionTarget } from './discussion.js'
 import { keyOf } from './message-store.js'
 import { caller, memberId, topLevel } from './member.js'
 
-const scope = s.nullable(scopeSchema)
+const scope = scopeSchema
 const targetScope = s.optional(scopeSchema)
 const text = s.string({ pattern: /\S/ })
 const previewLength = 320
@@ -119,7 +119,7 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
     changed()
   }
 
-  // Freeze the verified route after the directory join. It becomes visible only on placement.
+  // Freeze the verified route at input validation. It becomes visible only on placement.
   const pending = ctx.sessionDoc<PendingInput[]>('topic-inputs', [])
   ctx.hook.onInput(({ input, conversationId }) => {
     const refs = input.references?.filter(ref => ref.provider === ctx.pluginId)
@@ -137,7 +137,7 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
 
   function routeKey({ sourceConversationId, scope, targetScope }: Pick<Row, 'sourceConversationId' | 'scope' | 'targetScope'>) {
     const destination = targetScope ?? scope
-    return keyOf(sourceConversationId, scope?.pluginId, scope?.id, destination?.pluginId, destination?.id)
+    return keyOf(sourceConversationId, scope.pluginId, scope.id, destination.pluginId, destination.id)
   }
 
   async function settle(target: number, placements: Placements) {
@@ -243,21 +243,18 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
     const provider = scopeProvider(ctx)
     return endpoints(row).every(id => {
       const scope = id === row.sourceConversationId ? row.scope : row.targetScope ?? row.scope
-      if (scope) {
-        const group = provider?.pluginId === scope.pluginId && provider.impl.get(scope.id)
-        if (!group || group.archived || group.id !== scope.id) return false
-      }
+      const group = provider?.pluginId === scope.pluginId && provider.impl.get(scope.id)
+      if (!group || group.archived || group.id !== scope.id) return false
       const conversation = getConversationOrUndefined(host, id)
       if (!conversation || conversation.parentConversationId !== undefined || isConversationArchived(conversation)) return false
-      if (!provider && hiddenMembership(ctx, id)) return false
-      return provider?.impl.rootScopeId(id) === scope?.id
+      return provider?.impl.rootScopeId(id) === scope.id
     })
   }
-  function memory(scope: DraftScope | null) {
-    if (scope?.pluginId === PROJECTS_PLUGIN_ID) return ctx.consume<ProjectConventions>(PROJECT_CONVENTIONS)[0]?.impl
+  function memory(scope: DraftScope) {
+    if (scope.pluginId === PROJECTS_PLUGIN_ID) return ctx.consume<ProjectConventions>(PROJECT_CONVENTIONS)[0]?.impl
   }
   function view({ receipts: _, ...row }: Row): DiscussionTopic {
-    return { ...row, canRemember: !!row.scope && (!row.targetScope || sameScope(row.scope, row.targetScope)) && !!memory(row.scope)?.enabled(row.scope.id) }
+    return { ...row, canRemember: (!row.targetScope || sameScope(row.scope, row.targetScope)) && !!memory(row.scope)?.enabled(row.scope.id) }
   }
   function preview(row: Row): DiscussionTopic {
     const result = view(row)
@@ -307,7 +304,7 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
           throw new HelmxError('project_memory_unavailable', '跨项目讨论只能带回结论，不能写入项目记忆。', 409)
         }
         const request = keyOf(input.requestId)
-        const fingerprint = keyOf(source, input.text, entryId, remember, expectedCreatedAt, scope?.pluginId, scope?.id, input.targetScope?.pluginId, input.targetScope?.id, input.artifact?.id, input.artifact?.conversationId)
+        const fingerprint = keyOf(source, input.text, entryId, remember, expectedCreatedAt, scope.pluginId, scope.id, input.targetScope?.pluginId, input.targetScope?.id, input.artifact?.id, input.artifact?.conversationId)
         const previous = rows.find(r => r.receipts[request])?.receipts[request]
         if (previous && previous.fingerprint !== fingerprint) throw new HelmxError('request_id_conflict', '同一个 requestId 不能用于不同的结论。', 409)
         const current = row.conclusion?.createdAt ?? null
@@ -325,7 +322,7 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
         if (remember) {
           check()
           const conventions = memory(scope)
-          if (!scope || !conventions) throw new HelmxError('project_memory_unavailable', '当前讨论无法使用项目记忆。', 409)
+          if (!conventions) throw new HelmxError('project_memory_unavailable', '当前讨论无法使用项目记忆。', 409)
           await conventions.append(scope.id, conclusion.text, check)
         }
         try {
@@ -340,7 +337,8 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
           throw new HelmxError('discussion_save_failed', `项目记忆已写入，无法确认结论是否保存，请核对后以相同请求重试。${host.redact(errorMessageOf(error))}`, 409)
         }
       })
-      return owner ? owner.exclusive(run) : run()
+      if (!owner) throw scopeChanged()
+      return owner.exclusive(run)
     },
   })
 

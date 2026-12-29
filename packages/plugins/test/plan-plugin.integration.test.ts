@@ -15,6 +15,7 @@ import { fauxAssistantMessage, fauxToolCall, type FauxResponseStep } from '@eare
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
 import { HelmxError, type AskResponse } from '@helmx/protocol'
 import { openHelmxApp } from './helpers/hub-app-harness.js'
+import { PROJECTS_PLUGIN_ID, createProjectsPlugin } from '../src/projects.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
 import { TIERS_PLUGIN_ID } from '../src/tiers/contracts.js'
 import { TITLE_PLUGIN_ID } from '../src/title/contracts.js'
@@ -423,7 +424,7 @@ test.each(['stale answer', 'concurrent answer', 'late publication'] as const)('d
 
 test('T7 & T9-skill: abort, set_mode/toggle cancelAsk, 409 gates, restart reconcile(), force-disable/re-enable, and managed skill', async () => {
   const dataDir = await makeTempDir('helmx-plan-t7-')
-  const boot = () => openMinimalRuntime([createWorkflowPlugin(), createPlanPlugin()], { dataDir, fauxOptions: { models: [{ id: 'faux-1' }] } })
+  const boot = () => openMinimalRuntime([createProjectsPlugin(), createWorkflowPlugin(), createPlanPlugin()], { dataDir, fauxOptions: { models: [{ id: 'faux-1' }] } })
   let activeRt: Awaited<ReturnType<typeof openMinimalRuntime>> | undefined
   try {
     const rt1 = await boot()
@@ -436,7 +437,7 @@ test('T7 & T9-skill: abort, set_mode/toggle cancelAsk, 409 gates, restart reconc
     for (const tok of ['bash', 'run_action', 'ask_user', PLAN_TOOL_SAVE, PLAN_TOOL_PROPOSE, 'User Review Required', '[MODIFY]', 'Verification Plan', 'previousDraft', 'builtin:plan.get', 'builtin:plan.toggle', 'builtin:plan.set_mode', 'builtin:plan.update_draft']) {
       assert.ok(skillMd.includes(tok), `SKILL.md missing ${tok}`)
     }
-    for (const tok of [PLAN_ACTION_HANDOFF_DRAFT, PLAN_ACTION_HANDOFF, 'expectedNodeId', 'expectedCwd', 'handoff_target_changed', 'handoff_distill_failed', '409 node_offline', '/handoff [@<profileId>] <goal>']) {
+    for (const tok of [PLAN_ACTION_HANDOFF_DRAFT, PLAN_ACTION_HANDOFF, 'expectedScope', 'expectedNodeId', 'expectedCwd', 'handoff_target_changed', 'handoff_distill_failed', '409 node_offline', '/handoff [@<profileId>] <goal>']) {
       assert.ok(skillMd.includes(tok), `SKILL.md missing ${tok}`)
     }
     assert.equal(skillMd.includes('[note]'), false)
@@ -638,16 +639,21 @@ test('cross-profile handoff, standalone handoff, and Profile.restrictToCwd secur
   mkdirSync(projectDir, { recursive: true })
 
   await kernel.profiles.save({ id: 'reviewer', name: 'Reviewer', system: 'Independent code reviewer.' })
-  await kernel.profiles.save({ id: 'remote-offline', name: 'Remote Offline', nodeId: 'offline-node-1', cwd: '/remote/repo', system: 'Remote.' })
-  await kernel.profiles.save({ id: 'restricted-notes', name: 'Restricted Notes', cwd: restrictedDir, restrictToCwd: true, system: 'Restricted.' })
-  await kernel.profiles.save({ id: 'external-coder', name: 'External Coder', cwd: projectDir, system: 'External.' })
+  const project = await kernel.plugins.invokeAction(PROJECTS_PLUGIN_ID, 'create', {
+    name: 'Handoff project', defaultWorkspaceId: 'review', resources: [
+      { kind: 'workspace', id: 'review', name: 'Review', nodeId: 'local', cwd: projectDir },
+    ],
+  }) as { id: string }
+  const scope = { pluginId: PROJECTS_PLUGIN_ID, id: project.id }
+  await kernel.profiles.save({ id: 'restricted-notes', name: 'Restricted Notes', restrictToCwd: true, system: 'Restricted.' })
+  await kernel.profiles.save({ id: 'external-coder', name: 'External Coder', system: 'External.' })
   await kernel.plugins.invokeAction(TIERS_PLUGIN_ID, 'set', { id: 'coder', model: 'faux/coder', description: 'Coder' })
   await kernel.models.setDisabledModels('faux', ['disabled-target'])
   await kernel.plugins.setConfig(PLAN_PLUGIN_ID, { executionModel: '' })
 
   try {
     // 1) Cross-profile plan_propose: fail on disabled model -> retry with tier/coder -> creates top-level human B without resetting A
-    const convA = await kernel.conversations.createConversation({ title: 'Cross-profile source' })
+    const convA = await kernel.conversations.createConversation({ title: 'Cross-profile source', scope })
     const countBefore = kernel.conversations.listConversations({}).length
     const captured: CapturedTurnRequest[] = []
     sharedEnv.faux.setResponses([
@@ -672,17 +678,17 @@ test('cross-profile handoff, standalone handoff, and Profile.restrictToCwd secur
     assert.deepEqual({ profileId: convB.profileId, ownedBy: convB.ownedBy, parent: convB.parentConversationId, model: convB.model }, {
       profileId: 'reviewer', ownedBy: 'human', parent: undefined, model: 'faux/coder',
     })
+    assert.equal((await kernel.plugins.invokeAction(PROJECTS_PLUGIN_ID, 'current', { conversationId: convBId }) as { project: { id: string } }).project.id, scope.id)
     assert.equal((await kernel.conversations.getConversationDetail(convA.id)).entries.some((e) => e.kind === 'pi.reset'), false)
     assert.equal((await kernel.artifacts.list(convA.id))[0]!.name, 'plan-v1.md')
     const reqBText = JSON.stringify(captured.find((r) => r.modelId === 'faux/coder')!.messages)
     assert.ok(reqBText.includes(`conversation:${convA.id}`) && reqBText.includes('plan-v1.md') && reqBText.includes('Audit token verification.') && reqBText.includes('Verify edge cases'))
 
-    // 2) Standalone handoff: node_offline 409; goal-less neutral <upstream_context> with zero assistant-role injection; plan draft verbatim
+    // 2) Standalone handoff: goal-less neutral <upstream_context> with zero assistant-role injection; plan draft verbatim
     const convTurns = await kernel.conversations.createConversation({ title: 'Cache investigation' })
     await playTurn(convTurns.id, 'Why did cache miss spike?', [fauxAssistantMessage('Cache might be stale under load.')])
     const callsBeforeHandoff = sharedEnv.faux.state.callCount
 
-    await assertRejectsCode(() => planAct(kernel, PLAN_ACTION_HANDOFF, { conversationId: convTurns.id, profileId: 'remote-offline' }), 'node_offline', 409)
     const handoffReqs: CapturedTurnRequest[] = []
     sharedEnv.faux.setResponses([captureRequest(handoffReqs, 'Independent review started.')])
     const handoffRes = await planAct<PlanHandoffResult>(kernel, PLAN_ACTION_HANDOFF, { conversationId: convTurns.id, args: '@reviewer' })
@@ -704,8 +710,8 @@ test('cross-profile handoff, standalone handoff, and Profile.restrictToCwd secur
     assert.ok(JSON.stringify(draftReqs[0]!.messages).includes('Migrate atomically.'))
     assert.ok(JSON.stringify(draftReqs[0]!.messages).includes('Plan Draft Handoff v1: Migrate Store'))
 
-    // 3) Profile.restrictToCwd blocks agent/process handoff to outside profile while allowing human /handoff & plan_propose
-    const restrictedConv = await kernel.conversations.createConversation({ title: 'Restricted source', profileId: 'restricted-notes', cwd: restrictedDir })
+    // 3) Profile.restrictToCwd blocks agent/process handoff to an outside workspace while allowing human /handoff & plan_propose
+    const restrictedConv = await kernel.conversations.createConversation({ title: 'Restricted source', profileId: 'restricted-notes', scope, cwd: restrictedDir })
     await playTurn(restrictedConv.id, 'Log bug context', [fauxAssistantMessage('Logged bug context.')])
     const beforeRestricted = kernel.conversations.listConversations({}).length
 
@@ -729,7 +735,7 @@ test('cross-profile handoff, standalone handoff, and Profile.restrictToCwd secur
     await kernel.conversations.waitForIdle(humanRes.conversationId)
     assert.deepEqual({ profileId: humanRes.profileId, cwd: humanRes.cwd }, { profileId: 'external-coder', cwd: projectDir })
 
-    const planSrc = await kernel.conversations.createConversation({ title: 'Restricted plan', profileId: 'restricted-notes', cwd: restrictedDir })
+    const planSrc = await kernel.conversations.createConversation({ title: 'Restricted plan', profileId: 'restricted-notes', scope, cwd: restrictedDir })
     await planAct(kernel, 'set_mode', { conversationId: planSrc.id, mode: 'planning' })
     const propReqs: CapturedTurnRequest[] = []
     sharedEnv.faux.setResponses([
@@ -748,7 +754,7 @@ test('cross-profile handoff, standalone handoff, and Profile.restrictToCwd secur
   } finally {
     await kernel.models.setDisabledModels('faux', [])
     await kernel.plugins.setConfig(PLAN_PLUGIN_ID, { executionModel: '' })
-    for (const id of ['remote-offline', 'restricted-notes', 'external-coder']) await kernel.profiles.delete(id).catch(() => {})
+    for (const id of ['restricted-notes', 'external-coder']) await kernel.profiles.delete(id).catch(() => {})
   }
 })
 
@@ -799,18 +805,20 @@ test('goal-driven handoff: handoff_draft distills around the goal, confirmed dra
     assert.equal(kernel.conversations.listConversations({}).length, countBefore)
 
     // Confirmed draft: verbatim, bound to the prepared (nodeId, cwd); a changed target is refused
-    await kernel.profiles.save({ id: 'reviewer', name: 'Reviewer', cwd: join(sharedEnv.dataDir, 'review-moved'), system: 'Independent code reviewer.' })
+    const other = await kernel.plugins.invokeAction(PROJECTS_PLUGIN_ID, 'create', { name: 'Another project' }) as { id: string }
+    const move = (fromProjectId: string, projectId: string) => kernel.plugins.invokeAction(PROJECTS_PLUGIN_ID, 'move', { conversationId: src.id, fromProjectId, projectId })
+    await move(prepared.scope.id, other.id)
     await assertRejectsCode(
-      () => kernel.plugins.invokeAction(PLAN_PLUGIN_ID, PLAN_ACTION_HANDOFF, { conversationId: src.id, profileId: 'reviewer', draft: prepared.draft, expectedNodeId: prepared.nodeId, expectedCwd: prepared.cwd }),
+      () => kernel.plugins.invokeAction(PLAN_PLUGIN_ID, PLAN_ACTION_HANDOFF, { conversationId: src.id, profileId: 'reviewer', draft: prepared.draft, expectedScope: prepared.scope, expectedNodeId: prepared.nodeId, expectedCwd: prepared.cwd }),
       'handoff_target_changed', 409,
     )
     assert.equal(kernel.conversations.listConversations({}).length, countBefore)
-    await kernel.profiles.save({ id: 'reviewer', name: 'Reviewer', system: 'Independent code reviewer.' })
+    await move(other.id, prepared.scope.id)
     const edited = `${prepared.draft}\n\nEdited: focus on the LRU first.`
     const targetReqs: CapturedTurnRequest[] = []
     sharedEnv.faux.setResponses([captureRequest(targetReqs, 'On it.')])
     const submitted = await kernel.plugins.invokeAction(PLAN_PLUGIN_ID, PLAN_ACTION_HANDOFF, {
-      conversationId: src.id, profileId: prepared.profileId, draft: edited, title: prepared.title, expectedNodeId: prepared.nodeId, expectedCwd: prepared.cwd,
+      conversationId: src.id, profileId: prepared.profileId, draft: edited, title: prepared.title, expectedScope: prepared.scope, expectedNodeId: prepared.nodeId, expectedCwd: prepared.cwd,
     }) as PlanHandoffResult
     await kernel.conversations.waitForIdle(submitted.conversationId)
     const target = kernel.conversations.getConversation(submitted.conversationId)
@@ -843,7 +851,7 @@ test('goal-driven handoff: handoff_draft distills around the goal, confirmed dra
       (ctx) => {
         const lastContent = ctx.messages.filter((m) => m.role === 'toolResult').at(-1)?.content
         try { draftFromTool = toolJson(lastContent) as PlanHandoffDraft } catch { assert.fail(`first tool result was not a draft: ${JSON.stringify(lastContent).slice(0, 1500)}`) }
-        return fauxToolMsg('run_action', { actionId: 'builtin:plan.handoff', input: { profileId: draftFromTool.profileId, draft: draftFromTool.draft, title: draftFromTool.title, expectedNodeId: draftFromTool.nodeId, expectedCwd: draftFromTool.cwd } })
+        return fauxToolMsg('run_action', { actionId: 'builtin:plan.handoff', input: { profileId: draftFromTool.profileId, draft: draftFromTool.draft, title: draftFromTool.title, expectedScope: draftFromTool.scope, expectedNodeId: draftFromTool.nodeId, expectedCwd: draftFromTool.cwd } })
       },
       // The agent's closing request and the new target conversation's first turn share the queue in either order.
       closingStep,

@@ -39,7 +39,10 @@ import {
   MemorySessionDocStore, assertRejectsCode, deferred, makeConversationSummary,
   openPluginHostHarness, waitFor, type OpenPluginHostHarnessOptions,
 } from './helpers/plugin-test-env.js'
+import { COLLABORATION_SCOPE_CAPABILITY_ID, type CollaborationScope, type ScopeProvider } from '../src/collaboration/contracts.js'
 import { mixedSourceEntries } from './notes-evidence-samples.js'
+
+const scope = { pluginId: 'builtin:projects', id: 'personal' }
 
 type CompleteTextCall = { conversationId?: number; model?: string; systemPrompt: string; text: string; maxTokens?: number; signal?: AbortSignal }
 
@@ -61,6 +64,7 @@ type PlanHarnessOptions = Pick<OpenPluginHostHarnessOptions,
 async function openPlanHarness(t: TestContext, options: PlanHarnessOptions = {}) {
   const { registerDisabledPluginId, registerFailedPluginId, completeText: complete, getConversationDetail, ...hostOptions } = options
   const completeTextCalls: CompleteTextCall[] = []
+  const project: CollaborationScope = { id: scope.id, workspaces: [] }
   const h = await openPluginHostHarness(t, {
     prefix: 'helmx-plan-unit-',
     ...hostOptions,
@@ -88,7 +92,12 @@ async function openPlanHarness(t: TestContext, options: PlanHarnessOptions = {})
         await host.disable(depId, { force: true })
       }
     },
-    plugins: [createPlanPlugin()],
+    plugins: [{ id: scope.pluginId, definePlugin(ctx) {
+      ctx.provide<ScopeProvider>(COLLABORATION_SCOPE_CAPABILITY_ID, {
+        defaultScopeId: scope.id, directoryDoc: 'directory', rootScopeId: () => project.id,
+        resolve: () => project, get: id => id === project.id ? project : undefined, exclusive: fn => fn(),
+      })
+    } }, createPlanPlugin()],
   })
   const propose = (summary: string, conversationId = 1, signal?: AbortSignal) =>
     h.host.executeTool(PLAN_TOOL_PROPOSE, { summary }, { conversationId, ...(signal ? { signal } : {}) }) as Promise<PluginToolResultEnvelope>
@@ -100,7 +109,7 @@ async function openPlanHarness(t: TestContext, options: PlanHarnessOptions = {})
   const act = <T = PlanSessionView>(action: string, input: Record<string, unknown> = {}, ctx?: { conversationId?: number; signal?: AbortSignal }) =>
     h.host.invokeAction(PLAN_PLUGIN_ID, action, input, ctx) as Promise<T>
   return {
-    ...h, act, completeTextCalls,
+    ...h, act, completeTextCalls, project,
     mode: (mode: PlanSessionView['mode'], conversationId = 1) => act('set_mode', { conversationId, mode }),
     handoff: (input: Record<string, unknown>, ctx?: { conversationId?: number }) => act<PlanHandoffResult>(PLAN_ACTION_HANDOFF, input, ctx),
     draft: (input: Record<string, unknown>, ctx?: { conversationId?: number; signal?: AbortSignal }) =>
@@ -249,7 +258,7 @@ test('registration: valid UI specs, model configSchema, bilingual labels, Englis
   assert.equal(draftAction?.idempotent, true)
   assert.deepEqual(Object.keys(draftAction!.inputSchema['properties'] ?? {}).sort(), ['args', 'conversationId', 'goal', 'profileId'])
   assert.deepEqual(Object.keys(handoffAction!.inputSchema['properties'] ?? {}).sort(), [
-    'args', 'conversationId', 'draft', 'expectedCwd', 'expectedNodeId', 'goal', 'model', 'profileId', 'thinkingLevel', 'title',
+    'args', 'conversationId', 'draft', 'expectedCwd', 'expectedNodeId', 'expectedScope', 'goal', 'model', 'profileId', 'thinkingLevel', 'title',
   ])
   assert.equal((handoffAction!.inputSchema['properties'] as Record<string, { maxLength?: number }>)['draft']?.maxLength, PLAN_HANDOFF_MAX_BYTES)
   assert.deepEqual(draftAction!.outputSchema, PLAN_HANDOFF_DRAFT_OUTPUT_SCHEMA)
@@ -829,10 +838,10 @@ test('cross-profile approve_handoff and standalone builtin:plan.handoff', async 
     ],
     seedProfiles: [
       { id: 'assistant', name: 'Assistant', system: 'Main' },
-      { id: 'reviewer', name: 'Code Reviewer', cwd: '/repo/review', system: 'Review' },
+      { id: 'reviewer', name: 'Code Reviewer', system: 'Review' },
       { id: 'ghost-role', name: 'Ghost Role', managedByPlugin: 'ext:disabled-owner', system: 'Disabled' },
       { id: 'failed-role', name: 'Failed Role', managedByPlugin: 'ext:failed-owner', system: 'Failed' },
-      { id: 'remote-offline', name: 'Remote Offline', nodeId: 'node-off', cwd: '/remote/work', system: 'Remote' },
+      { id: 'remote-offline', name: 'Remote Offline', system: 'Remote' },
     ],
     onlineNodes: new Set(['local']),
     conversationEntries: entries,
@@ -850,12 +859,11 @@ test('cross-profile approve_handoff and standalone builtin:plan.handoff', async 
     [{ conversationId: 2, goal: 'audit', args: '@reviewer review' }, 'validation_error', 400],
     [{ conversationId: 2, goal: 'x'.repeat(PLAN_HANDOFF_GOAL_MAX_CHARS + 1) }, 'validation_error', 400],
     [{ conversationId: 4, profileId: 'reviewer' }, 'plan_unsupported_conversation', 400],
-    [{ conversationId: 2, profileId: 'remote-offline' }, 'node_offline', 409],
     [{ conversationId: 3, profileId: 'reviewer' }, 'validation_error', 400],
     [{ conversationId: 3, profileId: 'reviewer', goal: 'review the empty thread' }, 'validation_error', 400],
     // A confirmed draft is bound to the environment it was prepared for.
     [{ conversationId: 2, profileId: 'reviewer', draft: 'confirmed text' }, 'validation_error', 400],
-    [{ conversationId: 2, profileId: 'reviewer', draft: 'confirmed text', expectedNodeId: 'local', expectedCwd: '/repo/elsewhere' }, 'handoff_target_changed', 409],
+    [{ conversationId: 2, profileId: 'reviewer', draft: 'confirmed text', expectedScope: scope, expectedNodeId: 'local', expectedCwd: '/repo/elsewhere' }, 'handoff_target_changed', 409],
     [{ conversationId: 2, profileId: 'reviewer', expectedCwd: '/repo/review' }, 'validation_error', 400],
     [{ conversationId: 2, profileId: 'reviewer', expectedNodeId: 'local', expectedCwd: '/repo/elsewhere' }, 'handoff_target_changed', 409],
   ] as const) await assertRejectsCode(() => h.handoff(input as Record<string, unknown>), code, status)
@@ -874,8 +882,11 @@ test('cross-profile approve_handoff and standalone builtin:plan.handoff', async 
   assert.equal(opts.includes('ghost-role') || opts.includes('failed-role'), false)
 
   // Offline node, inactive profile, invalid thinkingLevel, and disabled model all stay planning with 0 artifacts/convs
+  h.project.defaultWorkspaceId = 'remote'
+  h.project.workspaces.push({ id: 'remote', nodeId: 'node-off', cwd: '/remote/work' })
   h.answerAsk(ask.id!, { decision: 'approve_handoff', answers: { executionProfileId: 'remote-offline' } })
   assert.match(String((await p1).output), /offline/i)
+  delete h.project.defaultWorkspaceId
   for (const [answers, errRe, failCreate] of [
     [{ decision: 'approve_handoff', executionProfileId: 'ghost-role' }, /inactive/i, false],
     [{ decision: 'approve_handoff', executionProfileId: 'reviewer', executionThinkingLevel: 'ultra' }, /thinkingLevel/i, false],
@@ -899,9 +910,10 @@ test('cross-profile approve_handoff and standalone builtin:plan.handoff', async 
   assert.equal(resOk.control, undefined)
   assert.equal(h.runtimeModelCalls.length, 0)
   assert.equal(h.createdArtifacts[0]!.name, 'plan-v1.md')
+  assert.deepEqual(h.createdConversations[0]!.init.scope, scope)
   const convB = h.createdConversations[0]!.conversation
   assert.deepEqual({ profileId: convB.profileId, ownedBy: convB.ownedBy, parent: convB.parentConversationId, cwd: convB.cwd, model: convB.model }, {
-    profileId: 'reviewer', ownedBy: 'human', parent: undefined, cwd: '/repo/review', model: 'tier/strong',
+    profileId: 'reviewer', ownedBy: 'human', parent: undefined, cwd: '/repo/app', model: 'tier/strong',
   })
   assert.ok(h.updateCalls.some((u) => u.id === convB.id && u.patch.thinkingLevel === 'high'))
   assert.ok(h.sentInputs[0]!.text.includes('conversation:1') && h.sentInputs[0]!.text.includes('plan-v1.md') && h.sentInputs[0]!.text.includes('[REDACTED]') && !h.sentInputs[0]!.text.includes('SECRET_TOKEN'))
@@ -923,7 +935,7 @@ test('cross-profile approve_handoff and standalone builtin:plan.handoff', async 
   await h.save('Refactor Auth', '## Goal\nMove token parsing to middleware.')
   const resPlan = await h.handoff({ conversationId: 1, profileId: 'reviewer', model: 'tier/strong', thinkingLevel: 'medium' })
   assert.deepEqual({ profileId: resPlan.profileId, nodeId: resPlan.nodeId, cwd: resPlan.cwd, src: resPlan.sourceConversationId }, {
-    profileId: 'reviewer', nodeId: 'local', cwd: '/repo/review', src: 1,
+    profileId: 'reviewer', nodeId: 'local', cwd: '/repo/app', src: 1,
   })
   assert.match(h.sentInputs.at(-1)!.text, /Plan Draft Handoff v\d+: Refactor Auth/)
   assert.ok(h.sentInputs.at(-1)!.text.includes('Move token parsing to middleware.') && h.sentInputs.at(-1)!.text.includes('core:conversations.grep'))
@@ -963,7 +975,7 @@ const goalEntries = (): ConversationEntry[] => [
 ]
 const goalProfiles = (): Profile[] => [
   { id: 'assistant', name: 'Assistant', system: 'Main' },
-  { id: 'reviewer', name: 'Code Reviewer', cwd: '/repo/review', system: 'Review' },
+  { id: 'reviewer', name: 'Code Reviewer', system: 'Review' },
 ]
 const briefingFor = (citations: string): string => `## Goal\nVerify the cache fix.\n\n## Corrections\nTTL was dropped for an LRU ${citations}`
 
@@ -1024,7 +1036,7 @@ test('handoff_draft: goal-driven distillation is citable, bounded, redacted, and
   assert.deepEqual(
     { src: res.sourceConversationId, profileId: res.profileId, profileName: res.profileName, nodeId: res.nodeId, cwd: res.cwd, kind: res.kind, goal: res.goal, title: res.title, sources: res.sources },
     {
-      src: 1, profileId: 'reviewer', profileName: 'Code Reviewer', nodeId: 'local', cwd: '/repo/review', kind: 'goal', goal: 'Verify the cache fix',
+      src: 1, profileId: 'reviewer', profileName: 'Code Reviewer', nodeId: 'local', cwd: '/repo/main', kind: 'goal', goal: 'Verify the cache fix',
       title: 'Handoff: Verify the cache fix',
       sources: [{ entryId: 1, role: 'user' }, { entryId: 2, role: 'assistant' }, { entryId: 4, role: 'tool' }, { entryId: 5, role: 'user' }, { entryId: 6, role: 'assistant' }],
     },
@@ -1052,7 +1064,9 @@ test('handoff_draft: goal-driven distillation is citable, bounded, redacted, and
   const selfRes = await h.draft({ conversationId: 1, goal: 'Verify the cache fix' })
   assert.deepEqual({ profileId: selfRes.profileId, kind: selfRes.kind, cwd: selfRes.cwd }, { profileId: 'assistant', kind: 'goal', cwd: '/repo/main' })
   await assertRejectsCode(() => h.draft({ conversationId: 1, goal: 'other', args: '@reviewer Verify' }), 'validation_error', 400)
-  const off = await openGoalHarness(t, { completeText: async () => 'unused', profiles: [{ id: 'assistant', name: 'Assistant', system: 'Main' }, { id: 'remote', name: 'Remote', nodeId: 'node-off', cwd: '/remote', system: 'R' }], onlineNodes: new Set(['local']) })
+  const off = await openGoalHarness(t, { completeText: async () => 'unused', profiles: [{ id: 'assistant', name: 'Assistant', system: 'Main' }, { id: 'remote', name: 'Remote', system: 'R' }], onlineNodes: new Set(['local']) })
+  off.project.defaultWorkspaceId = 'offline'
+  off.project.workspaces.push({ id: 'offline', nodeId: 'node-off', cwd: '/remote' })
   await assertRejectsCode(() => off.draft({ conversationId: 1, profileId: 'remote', goal: 'Verify' }), 'node_offline', 409)
   assert.equal(off.completeTextCalls.length, 0)
   assert.equal(h.completeTextCalls.length, 2)
@@ -1117,20 +1131,39 @@ test('handoff_draft: model failures are explicit and leave no residue; citations
   assert.equal(h3.completeTextCalls.at(-1)?.signal, ac.signal)
 })
 
+test('handoff refuses to send a briefing when the source changes project during distillation', async t => {
+  const entered = deferred<void>()
+  const release = deferred<void>()
+  const h = await openGoalHarness(t, { completeText: async () => {
+    entered.resolve()
+    await release.promise
+    return briefingFor('[conversation:1#5]')
+  } })
+  const pending = h.handoff({ conversationId: 1, args: '@reviewer Verify' })
+  await entered.promise
+  h.project.id = 'moved'
+  release.resolve()
+  await assertRejectsCode(() => pending, 'handoff_target_changed', 409)
+  assert.deepEqual(h.createdConversations, [])
+  assert.deepEqual(h.sentInputs, [])
+})
+
 test('handoff: a confirmed draft is sent verbatim to the prepared environment; direct goal handoff distills before creating', async (t) => {
   const h = await openGoalHarness(t, { completeText: async () => briefingFor('[conversation:1#5] [conversation:1#6]') })
   const prepared = await h.draft({ conversationId: 1, args: '@reviewer Verify the cache fix' })
   assert.equal(h.completeTextCalls.length, 1)
 
-  // Cross-node: an online remote profile resolves to its own node/cwd and the confirmed draft lands there verbatim
+  // Cross-node: an online project workspace resolves to its own node/cwd and the confirmed draft lands there verbatim
   const remote = await openGoalHarness(t, {
     completeText: async () => briefingFor('[conversation:1#6]'),
-    profiles: [{ id: 'assistant', name: 'Assistant', system: 'Main' }, { id: 'remote-on', name: 'Remote Coder', nodeId: 'node-on', cwd: '/remote/work', system: 'R' }],
+    profiles: [{ id: 'assistant', name: 'Assistant', system: 'Main' }, { id: 'remote-on', name: 'Remote Coder', system: 'R' }],
     onlineNodes: new Set(['local', 'node-on']),
   })
+  remote.project.defaultWorkspaceId = 'remote'
+  remote.project.workspaces.push({ id: 'remote', nodeId: 'node-on', cwd: '/remote/work' })
   const remoteDraft = await remote.draft({ conversationId: 1, args: '@remote-on Verify the cache fix' })
   assert.deepEqual({ profileId: remoteDraft.profileId, nodeId: remoteDraft.nodeId, cwd: remoteDraft.cwd }, { profileId: 'remote-on', nodeId: 'node-on', cwd: '/remote/work' })
-  const remoteRes = await remote.handoff({ conversationId: 1, profileId: 'remote-on', draft: remoteDraft.draft, title: remoteDraft.title, expectedNodeId: 'node-on', expectedCwd: '/remote/work' })
+  const remoteRes = await remote.handoff({ conversationId: 1, profileId: 'remote-on', draft: remoteDraft.draft, title: remoteDraft.title, expectedScope: remoteDraft.scope, expectedNodeId: 'node-on', expectedCwd: '/remote/work' })
   assert.deepEqual({ nodeId: remoteRes.nodeId, cwd: remoteRes.cwd, init: remote.createdConversations[0]!.init.nodeId, sent: remote.sentInputs[0]!.text === remoteDraft.draft }, {
     nodeId: 'node-on', cwd: '/remote/work', init: 'node-on', sent: true,
   })
@@ -1138,11 +1171,16 @@ test('handoff: a confirmed draft is sent verbatim to the prepared environment; d
 
   // Confirmed draft: verbatim (edited) text, prepared title, no second model call, model/thinkingLevel applied to the new conversation
   const edited = `${prepared.draft}\n\n**Edited by user**: focus on the LRU first.\n\n    indented code stays indented`
+  h.project.id = 'moved'
+  await assertRejectsCode(() => h.handoff({ conversationId: 1, profileId: prepared.profileId, draft: edited,
+    expectedScope: prepared.scope, expectedNodeId: prepared.nodeId, expectedCwd: prepared.cwd }), 'handoff_target_changed', 409)
+  assert.equal(h.createdConversations.length, 0)
+  h.project.id = scope.id
   const res = await h.handoff({
-    conversationId: 1, profileId: prepared.profileId, draft: edited, title: prepared.title, expectedNodeId: prepared.nodeId, expectedCwd: prepared.cwd,
+    conversationId: 1, profileId: prepared.profileId, draft: edited, title: prepared.title, expectedScope: prepared.scope, expectedNodeId: prepared.nodeId, expectedCwd: prepared.cwd,
     model: 'tier/strong', thinkingLevel: 'high',
   })
-  assert.deepEqual({ profileId: res.profileId, nodeId: res.nodeId, cwd: res.cwd, src: res.sourceConversationId }, { profileId: 'reviewer', nodeId: 'local', cwd: '/repo/review', src: 1 })
+  assert.deepEqual({ profileId: res.profileId, nodeId: res.nodeId, cwd: res.cwd, src: res.sourceConversationId }, { profileId: 'reviewer', nodeId: 'local', cwd: '/repo/main', src: 1 })
   assert.equal(h.sentInputs.at(-1)!.text, edited)
   assert.equal(h.createdConversations.at(-1)!.conversation.title, 'Handoff: Verify the cache fix')
   assert.equal(h.createdConversations.at(-1)!.init.model, 'tier/strong')
@@ -1154,7 +1192,7 @@ test('handoff: a confirmed draft is sent verbatim to the prepared environment; d
     [{ draft: '   ' }, 'validation_error'],
     [{ draft: 'x'.repeat(PLAN_HANDOFF_MAX_BYTES + 1) }, 'validation_error'],
   ] as const) {
-    await assertRejectsCode(() => h.handoff({ conversationId: 1, profileId: 'reviewer', expectedNodeId: 'local', expectedCwd: '/repo/review', ...input }), code, 400)
+    await assertRejectsCode(() => h.handoff({ conversationId: 1, profileId: 'reviewer', expectedNodeId: 'local', expectedCwd: '/repo/main', expectedScope: prepared.scope, ...input }), code, 400)
   }
   assert.equal(h.createdConversations.length, 1)
 
@@ -1189,15 +1227,15 @@ test('handoff goal helpers: citation extraction, evidence formatting, confirmed-
   assert.equal(ok, '## Goal\nSee [conversation:1#1]')
   assert.throws(() => validateDistilledBriefing('## Goal\nSee [conversation:1#2]', { conversationId: 1, citableEntryIds: new Set([1]), redact }), /not part of the handoff evidence/)
 
-  const target = { profile: { id: 'reviewer', name: 'Reviewer', system: '' }, nodeId: 'local', cwd: '/repo/review' }
+  const target = { scope, profile: { id: 'reviewer', name: 'Reviewer', system: '' }, nodeId: 'local', cwd: '/repo/review' }
   assert.doesNotThrow(() => assertHandoffTargetAnchor({}, target))
-  assert.throws(() => assertHandoffTargetAnchor({ draft: 'x' }, target), /requires expectedNodeId and expectedCwd/)
+  assert.throws(() => assertHandoffTargetAnchor({ draft: 'x' }, target), /requires expectedScope, expectedNodeId and expectedCwd/)
   assert.throws(() => assertHandoffTargetAnchor({ expectedNodeId: 'local' }, target), /must be given together/)
-  assert.doesNotThrow(() => assertHandoffTargetAnchor({ draft: 'x', expectedNodeId: 'local', expectedCwd: '/repo/review' }, target))
+  assert.doesNotThrow(() => assertHandoffTargetAnchor({ draft: 'x', expectedScope: scope, expectedNodeId: 'local', expectedCwd: '/repo/review' }, target))
   // Anchors given without a draft are honoured too (direct pass-through path re-checks the prepared environment).
   assert.throws(() => assertHandoffTargetAnchor({ expectedNodeId: 'local', expectedCwd: '/repo/other' }, target), (err: unknown) => err instanceof HelmxError && err.code === 'handoff_target_changed' && err.status === 409)
   let changedDetails: unknown
-  assert.throws(() => assertHandoffTargetAnchor({ draft: 'x', expectedNodeId: 'local', expectedCwd: '/repo/other' }, target), (err: unknown) => {
+  assert.throws(() => assertHandoffTargetAnchor({ draft: 'x', expectedScope: scope, expectedNodeId: 'local', expectedCwd: '/repo/other' }, target), (err: unknown) => {
     changedDetails = (err as HelmxError).details
     return err instanceof HelmxError && err.code === 'handoff_target_changed' && err.status === 409
   })

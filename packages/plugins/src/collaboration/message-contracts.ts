@@ -24,7 +24,7 @@ const delivery = s.enum(['pending', 'queued', 'delivered', 'failed', 'withdrawn'
 const version = s.integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })
 export const routeFields = { messageId, sourceConversationId: cid, targetConversationId: cid, intent, replyTo: s.optional(messageId), rootMessageId: messageId }
 export const messageReceipt = s.object({
-  ...routeFields, sourceScope: scope, targetScope: scope, sourceEntryId: conversationId, sentByConversationId: conversationId,
+  ...routeFields, sourceScope: scopeSchema, targetScope: scopeSchema, sourceEntryId: conversationId, sentByConversationId: conversationId,
   requireReply: s.boolean(), delivery, createdAt: cid, inputId: s.optional(s.string()), submissionId: conversationId, error: s.optional(s.string()),
   replyConversationId: conversationId, replyScope: scope, handoffVersion: s.optional(version), stoppedWaiting: s.optional(s.literal(true)),
   worktreeId: s.optional(s.string()),
@@ -43,7 +43,7 @@ export const messageQuery = s.object({
 export const messagePage = s.object({ items: s.array(message), total: s.integer(), unavailable: s.array(s.string()) })
 export const messageCommand = s.object({ messageId, conversationId })
 export const handoffInput = s.object({ messageId, conversationId, expectedHandoffVersion: version, expectedReplyConversationId: cid,
-  targetConversationId: cid, targetScope: s.nullable(scopeSchema) })
+  targetConversationId: cid, targetScope: scopeSchema })
 export const relationQuery = s.object({ conversationId: cid, peerConversationId: conversationId,
   offset: s.optional(version), limit: s.optional(s.integer({ minimum: 0, maximum: 100 })) })
 const relationActivity = s.enum(CONVERSATION_ACTIVITY_BUCKETS.filter(bucket => bucket !== 'unread_done'))

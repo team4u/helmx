@@ -78,7 +78,7 @@ export function usePlanHandoff(conversationId: number): PlanHandoffController {
       // 直通和人工确认都钉住服务端解析的目标，目标变更时只能重新生成。
       const raw = await ctx.callAction(PLAN_ACTION_HANDOFF, {
         conversationId: confirmed ? draft.sourceConversationId : conversationId,
-        profileId: draft.profileId, expectedNodeId: draft.nodeId, expectedCwd: draft.cwd,
+        profileId: draft.profileId, expectedScope: draft.scope, expectedNodeId: draft.nodeId, expectedCwd: draft.cwd,
         ...(confirmed && { draft: operation.text, title: operation.title.trim() }),
       }, { conversationId })
       if (pending.current !== operation) return

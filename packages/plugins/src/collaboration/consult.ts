@@ -111,7 +111,7 @@ export function registerConsult(ctx: HelmxPluginContext) {
     const current = worker(record)
     if (!current || current.id !== peer.id || isConversationArchived(current) || !current.tags.includes(record.tag)
       || keyOf(environment(current)) !== keyOf(record.environment) ||
-      (scope ? provider?.resolve(peer.id)?.id !== scope.id : current.hasGroupMembership)) throw unavailable()
+      provider.rootScopeId(peer.id) !== scope.id) throw unavailable()
     return current
   }
 
@@ -148,8 +148,6 @@ export function registerConsult(ctx: HelmxPluginContext) {
         record.execution = instance.id
         protect(instance.id, key)
         await save(key, record)
-        const { scope, provider } = verify(record)
-        if (scope && provider) await provider.exclusive(() => provider.attach(scope.id, instance.id))
         const selected = target.entryIds && target.targetConversationId ? host.getConversation(target.targetConversationId) : undefined
         await verifyAnswer(record)
         const snapshot = record
@@ -183,7 +181,7 @@ export function registerConsult(ctx: HelmxPluginContext) {
       if (!text) throw new HelmxError('consult_empty', 'No answer was returned.', 502)
       const answer = truncate(text, 32000)
       const result: Advice = {
-        ...pickDefinedFields(record.target, 'targetConversationId'), ...(scope && { targetScope: scope }),
+        ...pickDefinedFields(record.target, 'targetConversationId'), targetScope: scope,
         ...environment(peer),
         materials: record.materials, entryIds: record.target.entryIds ?? [], answer, truncated: answer !== text,
       }
@@ -221,7 +219,7 @@ export function registerConsult(ctx: HelmxPluginContext) {
   }
   ctx.action<ConsultInput, Advice>({
     id: 'consult', scope: { topLevelOnly: true }, exposeToPrompt: false, exposeAsTool: { name: 'collaboration_consult' },
-    description: 'Wait for an answer in a fresh temporary session with normal tools. Use project defaults (targetScope) or a conversation’s role and environment (targetConversationId). No inherited history or authority. Reuse requestId to retrieve the answer, never repeat an uncertain operation.',
+    description: 'Wait for an answer in a fresh temporary session with normal tools. Use the current project by default, another project (targetScope) or a conversation’s role and environment (targetConversationId). No inherited history or authority. Reuse requestId to retrieve the answer, never repeat an uncertain operation.',
     inputSchema: consultInput, outputSchema: adviceSchema,
     presentationMetaSchema: s.object({ text: s.string(), model: s.string() }),
     projectPresentationMeta: (input, out) => ({ text: truncate(host.redact(input.text), 160), model: out.model }),

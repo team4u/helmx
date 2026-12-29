@@ -6,7 +6,7 @@ import { isConsultation } from '../projects/visibility.js'
 import { conversationEnvironment } from '../conversation-state.js'
 import { lastAssistantText, truncate } from '../entry-text.js'
 import { PROJECT_CONTEXT_CAPABILITY_ID, projectIdSchema, type ProjectContextCapability } from '../projects/contracts.js'
-import { cid, hiddenMembership, sameScope, scopeProvider, scopeSchema } from './contracts.js'
+import { cid, rootBinding, sameScope, scopeProvider, scopeSchema } from './contracts.js'
 import { keyOf } from './message-store.js'
 import { assertCanDispatch } from '../contracts.js'
 import { resolvePeer } from './message-target.js'
@@ -23,9 +23,9 @@ export const consultInput = s.object({
   workspaceId: s.optional(projectIdSchema), text: s.string({ pattern: /\S/, maxLength: 4000 }),
   resources: s.optional(s.array(material, { minItems: 1, maxItems: 2, uniqueItems: true })),
   entryIds: s.optional(s.array(cid, { minItems: 1, maxItems: 4, uniqueItems: true, description: 'Explicit original messages from targetConversationId. No other messages are copied.' })),
-}, { anyOf: [{ required: ['targetConversationId'] }, { required: ['targetScope'] }] })
+})
 export const adviceSchema = s.object({
-  targetConversationId: s.optional(cid), targetScope: s.optional(scopeSchema), profileId: s.string(), model: s.string(),
+  targetConversationId: s.optional(cid), targetScope: scopeSchema, profileId: s.string(), model: s.string(),
   nodeId: s.string(), cwd: s.string(), materials: s.array(s.extend(material, { truncated: s.boolean() })),
   entryIds: s.array(cid), answer: s.string({ pattern: /\S/ }), truncated: s.boolean(),
 })
@@ -41,11 +41,9 @@ export function environment(c: ConversationSummary) {
 function endpoint(ctx: HelmxPluginContext, id: number) {
   const conversation = topLevel(ctx, id)
   if (isConsultation(conversation)) throw new HelmxError('consult_cycle', 'Consultations cannot consult each other.', 409)
-  const provider = scopeProvider(ctx)
-  const group = provider?.impl.resolve(id)
-  if (isConversationArchived(conversation) || group?.archived || (!group && hiddenMembership(ctx, id))) throw unavailable()
-  return { conversation, scope: provider && group ? { pluginId: provider.pluginId, id: group.id } : undefined,
-    environment: environment(conversation) }
+  const binding = rootBinding(ctx, id)
+  if (isConversationArchived(conversation) || !binding || binding.group.archived) throw unavailable()
+  return { conversation, scope: binding.scope, environment: environment(conversation) }
 }
 
 // Changes to the target's live turn do not invalidate an independent consultation.
@@ -56,12 +54,12 @@ export function route(ctx: HelmxPluginContext, source: number, input: Target) {
   const origin = endpoint(ctx, source)
   const peer = id ? endpoint(ctx, id) : undefined
   if (peer && targetScope && !sameScope(peer.scope, targetScope)) throw unavailable()
-  const scope = peer ? peer.scope : targetScope
-  const provider = scope && scopeProvider(ctx, scope.pluginId)?.impl
-  const group = scope && provider?.get(scope.id)
-  if (scope && (!group || group.archived)) throw unavailable()
+  const scope = peer?.scope ?? targetScope ?? origin.scope
+  const provider = scopeProvider(ctx, scope.pluginId)?.impl
+  const group = provider?.get(scope.id)
+  if (!provider || !group || group.archived) throw unavailable()
   const anchor = keyOf(origin.scope, origin.environment.profileId, scope, peer && peer.environment.profileId)
-  const placement = keyOf(origin.environment.nodeId, origin.environment.cwd, group, peer && peer.environment.nodeId, peer && peer.environment.cwd)
+  const placement = keyOf(origin.environment.nodeId, origin.environment.cwd, peer ? peer.environment : group, peer?.conversation.thinkingLevel)
   return { origin, peer, scope, provider, group, anchor, placement }
 }
 
@@ -78,7 +76,7 @@ export async function createPeer(ctx: HelmxPluginContext, destination: ReturnTyp
   const { origin, peer, group } = destination
   // Use the actual target checkout for an addressed conversation. A project uses its own defaults.
   const fields = peer ? peer.environment : { targetScope: input.targetScope, workspaceId: input.workspaceId }
-  return resolvePeer(ctx, group, origin.conversation, { ...fields, text: input.text }, undefined,
+  return resolvePeer(ctx, destination.scope, group, origin.conversation, { ...fields, text: input.text }, undefined,
     init => ctx.host.createConversation({ ...init, ownedBy: 'helmx', title: 'Consult', tags: ['consult', tag] }), signal, actor)
 }
 
@@ -90,10 +88,10 @@ function excerpt(entry: ConversationEntry, redact: (text: string) => string) {
   if (text.trim()) return { entryId: entry.id, speaker: human ? 'human' : 'assistant', text: truncate(redact(text), 1200) }
 }
 
-async function readMaterials(ctx: HelmxPluginContext, source: number, scope: DraftScope | undefined, resources: ConsultInput['resources'], signal?: AbortSignal) {
+async function readMaterials(ctx: HelmxPluginContext, source: number, scope: DraftScope, resources: ConsultInput['resources'], signal?: AbortSignal) {
   if (!resources) return []
-  const provider = ctx.consume<ProjectContextCapability>(PROJECT_CONTEXT_CAPABILITY_ID).find(p => p.pluginId === scope?.pluginId)
-  if (!provider || !scope) throw unavailable()
+  const provider = ctx.consume<ProjectContextCapability>(PROJECT_CONTEXT_CAPABILITY_ID).find(p => p.pluginId === scope.pluginId)
+  if (!provider) throw unavailable()
   // Use the caller's scope for every read. A more privileged peer must not enlarge the caller's filesystem access.
   return Promise.all(resources.map(async spec => {
     const result = await ctx.host.invokeAction(provider.pluginId, 'read_resource', {
@@ -119,7 +117,7 @@ export async function selectedMessages(ctx: HelmxPluginContext, target: Target) 
   }))
 }
 
-export async function prepareQuestion(ctx: HelmxPluginContext, source: number, scope: DraftScope | undefined, input: ConsultInput, signal: AbortSignal) {
+export async function prepareQuestion(ctx: HelmxPluginContext, source: number, scope: DraftScope, input: ConsultInput, signal: AbortSignal) {
   const [messages, materials] = await Promise.all([
     selectedMessages(ctx, input), readMaterials(ctx, source, scope, input.resources, signal),
   ])

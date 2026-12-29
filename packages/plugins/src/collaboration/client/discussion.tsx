@@ -25,7 +25,7 @@ function isSuggestion(value: unknown): value is DiscussionSuggestion {
   const meta = value as Partial<DiscussionProposal>
   return isPosInt(meta.conversationId)
     && Object.keys(meta).every(k => ['conversationId', 'suggestions', 'expectedScope'].includes(k))
-    && (!('expectedScope' in meta) || meta.expectedScope === null || isScope(meta.expectedScope))
+    && (!('expectedScope' in meta) || isScope(meta.expectedScope))
     && Array.isArray(meta.suggestions) && meta.suggestions.length >= 1 && meta.suggestions.length <= 5
     && meta.suggestions.every(item => item && typeof item === 'object'
       && Object.keys(item).every(k => ['title', 'description', 'draft', 'targetConversationId', 'targetScope'].includes(k))
@@ -47,7 +47,7 @@ function readProposal({ conversationId, presentationMeta, input, result }: ToolV
   const { conversationId: source, suggestions, scope } = raw as Partial<DiscussionProposal>
   const proposal = { conversationId: source, suggestions }
   if (!isSuggestion(proposal) || source !== conversationId) return
-  if (scope !== null && !isScope(scope)) return
+  if (!isScope(scope)) return
   if (!presentationMeta || input !== undefined) {
     const args = input && typeof input === 'object' && 'input' in input ? input.input : input
     if (!isSuggestion(args) || args.conversationId !== source || args.suggestions.length !== proposal.suggestions.length
@@ -90,23 +90,8 @@ function SuggestionRow(props: RowProps) {
   if (binding.status !== 'ready') return <TimelineRow title={label} detail={detail} icon="message-square" summary={binding.error ?? t('Checking membership…', '正在核对归属…')}
     actions={binding.error && <TimelineRowAction><Button variant="inline" size="xs" onClick={binding.retry}>{t('Retry', '重试')}</Button></TimelineRowAction>} />
   const directory = binding.data
-  if (directory && (!proposal.scope || proposal.scope.pluginId === directory.pluginId)) return <DirectoryRow {...props} directory={directory} />
-  if (!proposal.scope) return <StandaloneDiscussion {...props} />
+  if (directory && proposal.scope.pluginId === directory.pluginId) return <DirectoryRow {...props} directory={directory} />
   return <TimelineRow title={label} detail={detail} icon="message-square" summary={t('Unavailable here', '当前会话不可用')} />
-}
-
-function StandaloneDiscussion(props: RowProps) {
-  const { conversationId, suggestions } = props.proposal
-  const { byId } = useConversationSummaries([conversationId, ...suggestions.flatMap(item => item.targetConversationId ? [item.targetConversationId] : [])])
-  const members: GroupMembershipLookup = id => {
-    const state = byId.get(id)
-    const summary = state?.summary
-    return summary && !state?.loadError && summary.parentConversationId === undefined && !summary.hasGroupMembership ? null : undefined
-  }
-  const t = useText()
-  if (members(conversationId) !== null) return <TimelineRow title={t('Discussion suggestions', '讨论建议')} icon="message-square" detail={props.detail}
-    summary={t('Checking membership…', '正在核对归属…')} />
-  return <DiscussionActions {...props} members={members} />
 }
 
 function DirectoryRow({ directory, ...props }: RowProps & { directory: ScopeDirectory }) {
@@ -116,9 +101,9 @@ function DirectoryRow({ directory, ...props }: RowProps & { directory: ScopeDire
   const { conversationId, scope } = proposal
   const membership = useDirectoryMembership(directory.pluginId, directory.doc, status === 'ready' ? data : undefined,
     [conversationId, ...proposal.suggestions.flatMap(item => item.targetConversationId ? [item.targetConversationId] : [])])
-  const group = data?.groups.find(g => g.id === scope?.id)
+  const group = data?.groups.find(g => g.id === scope.id)
   const problem = status === 'loading' || membership.pending ? t('Checking membership…', '正在核对归属…')
-    : error || membership.error || (!data || membership.get(conversationId) !== (scope?.id ?? null) || (scope && !group) ? t('Membership changed', '会话归属已变更')
+    : error || membership.error || (!data || membership.get(conversationId) !== scope.id || !group ? t('Membership changed', '会话归属已变更')
       : group?.archived ? t('Archived', '已归档') : undefined)
   if (problem) return <TimelineRow title={t('Discussion suggestions', '讨论建议')} icon="message-square" detail={detail} summary={problem} actions={(error || membership.error) && <TimelineRowAction>
     <Button variant="inline" size="xs" onClick={error ? retry : membership.retry}>{t('Retry', '重试')}</Button>
@@ -134,26 +119,25 @@ function DiscussionActions({ discuss, entryId, callId, proposal, detail, group, 
   const { conversationId, scope, suggestions } = proposal
   const targets = suggestions.map(item => {
     const id = item.targetConversationId
-    const canResume = !item.targetScope && id !== undefined && members?.(id) === (scope?.id ?? null)
+    const canResume = !item.targetScope && id !== undefined && members?.(id) === scope.id
     return { item, canResume, summaryId: canResume && binding ? id : undefined }
   })
   const summaryIds = targets.flatMap(({ summaryId }) => summaryId === undefined ? [] : [summaryId])
-  if (group?.profileId === undefined) summaryIds.push(conversationId)
   const { byId } = useConversationSummaries(summaryIds)
   const check = useEnvironmentCheck()
-  const profileId = group?.profileId ?? byId.get(conversationId)?.summary?.profileId
+  const profileId = group?.profileId ?? binding?.defaultProfileId
   const selected = useRef<Topic | undefined>(undefined)
   // One action serializes choices across the group. Its callback sees current membership and node availability.
   const action = usePluginAction<DiscussionDestination>({ notifyError: true, onSuccess: result => {
     const choice = selected.current
     const item = result.suggestions[0]
     if (result.conversationId !== conversationId || !choice || !item || result.suggestions.length !== 1 || !sameTopic(item, choice)) return
-    if (result.scope?.pluginId !== scope?.pluginId || result.scope?.id !== scope?.id || result.scope === undefined) {
+    if (!sameScope(scope, result.scope)) {
       ctx.notify(t('Membership changed', '会话归属已变更'), 'warning')
       return
     }
     if (item.targetConversationId !== undefined) {
-      if (members?.(item.targetConversationId) === (scope?.id ?? null)) jump(`conversation:${item.targetConversationId}`)
+      if (members?.(item.targetConversationId) === scope.id) jump(`conversation:${item.targetConversationId}`)
       return
     }
     if (result.reference.provider !== ctx.pluginId || !new RegExp(`^conversation:${conversationId}(?:\\?entry=[1-9][0-9]*)?$`).test(result.reference.target ?? '')) {
@@ -168,8 +152,7 @@ function DiscussionActions({ discuss, entryId, callId, proposal, detail, group, 
     if (issue) { ctx.notify(issue, 'error'); return }
     try {
       ctx.openAgentStandby(result.profileId, {
-        ...(split && { split }), ...(result.scope && { draftScope: result.scope }),
-        ...(result.nodeId && { nodeId: result.nodeId, cwd: result.cwd }),
+        ...(split && { split }), draftScope: result.scope,
         appendText: item.draft, references: [result.reference], onlyIfEmpty: true,
       })
     } catch (error) { ctx.notify(formatErrorMessage(error), 'error') }
@@ -190,7 +173,7 @@ function DiscussionActions({ discuss, entryId, callId, proposal, detail, group, 
         const choice = { ...item }
         if (!resume) delete choice.targetConversationId
         selected.current = choice
-        void action.run('suggest_discussion', { conversationId, ...(!resume && { sourceCallId: callId, ...(entryId && { sourceEntryId: entryId }) }), suggestions: [choice] }, { key: `${index}/${resume ? 'resume' : 'new'}` })
+        void action.run('suggest_discussion', { conversationId, expectedScope: scope, ...(!resume && { sourceCallId: callId, ...(entryId && { sourceEntryId: entryId }) }), suggestions: [choice] }, { key: `${index}/${resume ? 'resume' : 'new'}` })
           .finally(() => { selected.current = undefined })
       }} />)}
   </div>

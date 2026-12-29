@@ -10,10 +10,10 @@ import { useRootSummary, useText } from './model.ts'
 
 type Props = {
   task: Message; ownerIssue?: string; pending: boolean; error?: string; clearError: () => void
-  submit: (id: number, scope: DraftScope | null) => void; close: () => void
+  submit: (id: number, scope: DraftScope) => void; close: () => void
 }
 
-type OwnerOption = { id: number; scope: DraftScope | null; value: string; label: string }
+type OwnerOption = { id: number; scope: DraftScope; value: string; label: string }
 type Candidate = HandoffCandidatePage['items'][number]
 
 export function MessageHandoff({ task, ownerIssue, pending, error, clearError, submit, close }: Props) {
@@ -39,15 +39,15 @@ export function MessageHandoff({ task, ownerIssue, pending, error, clearError, s
   const summary = selected?.summary
   const revision = JSON.stringify([selection?.value, selected?.missing, summary?.title, summary?.profileId, summary?.tags,
     summary?.parentConversationId, summary?.ownedBy, binding?.pluginId, groupId, group?.label, group?.archived])
-  const verification = usePluginQuery<HandoffCandidatePage>('handoff_candidates', selectionInput, { enabled: !!selection && (!binding || groupId !== undefined), revision })
+  const verification = usePluginQuery<HandoffCandidatePage>('handoff_candidates', selectionInput, { enabled: !!selection, revision })
   const recheck = usePluginAction<HandoffCandidatePage>()
   const busy = pending || recheck.pending
   const ownerTitle = useRootSummary(task.replyConversationId, c => c.title)
   const workerTitle = useRootSummary(task.targetConversationId, c => c.title)
   const describe = (id: number, title?: string) => [`#${id}`, title].filter(Boolean).join(' · ')
   const option = ({ id, title, profileId, scope, projectLabel }: Candidate): OwnerOption => {
-    const label = [`#${id}`, title, profileId, projectLabel ?? t('Independent', '独立会话')].filter(Boolean).join(' · ')
-    return { id, scope, value: JSON.stringify([id, scope?.pluginId, scope?.id, label]), label }
+    const label = [`#${id}`, title, profileId, projectLabel].filter(Boolean).join(' · ')
+    return { id, scope, value: JSON.stringify([id, scope.pluginId, scope.id, label]), label }
   }
   const options = rows.map(option)
   const verified = verification.ready ? verification.data?.items[0] : undefined

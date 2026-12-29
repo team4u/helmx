@@ -23,7 +23,8 @@ afterEach(() => resetHappyDom())
 const root = makeConversation(1, { title: 'First question' })
 const props = { conversation: root, mobile: false, isSplit: false }
 const scope = { pluginId: 'builtin:groups', id: 'alpha' }
-const directory = { revision: 1, groups: [{ id: 'alpha', label: 'Design' }], byConversation: { 1: 'alpha', 2: 'alpha', 3: 'alpha', 4: 'alpha', 5: 'alpha' } }
+const personal = { ...scope, id: 'personal' }
+const directory = { defaultGroupId: personal.id, revision: 1, groups: [{ id: 'personal', label: 'Personal' }, { id: 'alpha', label: 'Design' }], byConversation: { 1: 'alpha', 2: 'alpha', 3: 'alpha', 4: 'alpha', 5: 'alpha' } }
 const topic = { sourceConversationId: 1, targetConversationId: 2, createdAt: 100, scope, canRemember: true }
 const returned = { ...topic, sourceEntryId: 8, conclusion: { text: 'Tablet approved', entryId: 72, remembered: true, createdAt: 107 } }
 const incoming = { ...topic, sourceConversationId: 3, targetConversationId: 1, sourceEntryId: 5 }
@@ -279,9 +280,8 @@ test('discussion anchors deduplicate entries and calls without loading message h
   })
 })
 
-test('standalone manual text omits provenance, dismissal asks before closing and changing the draft gives a new request ID', async () => {
-  const h = fixture([{ ...incoming, scope: null, canRemember: false }])
-  h.publishDoc('scope-directory', null)
+test('manual text omits provenance, dismissal asks before closing and changing the draft gives a new request ID', async () => {
+  const h = fixture([{ ...incoming, canRemember: false }])
   h.state.fail = true
   await h.withMount(<UiStateProvider store={h.store.uiState}><View {...props} mode="header" /></UiStateProvider>, async ({ container }) => {
     await actClick(buttonByText(container, '带回'))
@@ -297,7 +297,7 @@ test('standalone manual text omits provenance, dismissal asks before closing and
     const writes = h.logs.actions.filter(a => a.actionId === 'bring_back').map(a => a.input)
     assert.equal(writes.length, 2)
     assert.notEqual(writes[0]?.requestId, writes[1]?.requestId)
-    assert.equal(writes[0]?.scope, null)
+    assert.deepEqual(writes[0]?.scope, scope)
     assert.equal(writes[0]?.entryId, undefined)
     assert.equal(writes[0]?.remember, false)
   })
@@ -583,16 +583,16 @@ test('late originals cannot overwrite a hand-written draft or a newly selected a
   })
 })
 
-test('a project topic from a standalone assistant offers an explicit return with the exact destination and no memory option', async () => {
-  const h = fixture([{ ...incoming, scope: null, targetScope: scope, canRemember: false }])
-  h.publishDoc('groups', { ...directory, byConversation: { 1: 'alpha' } }, scope.pluginId)
+test('a project topic from a personal assistant offers an explicit return with the exact destination and no memory option', async () => {
+  const h = fixture([{ ...incoming, scope: personal, targetScope: scope, canRemember: false }])
+  h.publishDoc('groups', { ...directory, byConversation: { 1: 'alpha', 3: personal.id } }, scope.pluginId)
   await h.withMount(<UiStateProvider store={h.store.uiState}><View {...props} mode="header" /></UiStateProvider>, async ({ container }) => {
     await actClick(buttonByText(container, '带回'))
     assert.ok(!dialog().querySelector('[role="checkbox"]'))
     await actType(text(), 'Explicit conclusion')
     await actClick(buttonByText(dialog(), '确认带回'))
     const write = h.logs.actions.find(a => a.actionId === 'bring_back')!.input
-    assert.deepEqual([write.scope, write.targetScope, write.remember, write.text], [null, scope, false, 'Explicit conclusion'])
+    assert.deepEqual([write.scope, write.targetScope, write.remember, write.text], [personal, scope, false, 'Explicit conclusion'])
     assert.deepEqual(h.logs.submissions, [])
   })
 })
