@@ -98,12 +98,12 @@ const reportId = 'c'.repeat(32)
 const evidence = [{ conversationId: 3, entryId: 25, artifactId: 'audit', runId: 'run-42' }]
 const current = { ...task, revision: 2, reportId, summary: 'Rechecked on tablet', kind: 'result', delivery: 'delivered', evidence }
 function historyFixture() {
-  const state = { notification: undefined as { id: string; reason: string; error: string } | undefined, phase: 'review', ownerVersion: 0, stopping: false, ownerConversationId: 1 as number | undefined, revision: 2, reports: [current], fail: false,
+  const state = { notification: undefined as { id: string; reason: string; error: string } | undefined, phase: 'review', ownerVersion: 0, withdrawing: false, stopping: false, ownerConversationId: 1 as number | undefined, revision: 2, reports: [current], fail: false,
     closed: false, delay: undefined as Promise<void> | undefined, unavailable: [] as string[] }
   const h: ReturnType<typeof createBuiltinHostHarness> = createBuiltinHostHarness({ pluginId, conversations: [makeConversation(1), makeConversation(2), makeConversation(3)],
     docs: { revision: { revision: 1 }, 'scope-directory': null }, onAction: (_, action, input) => {
       const { ownerConversationId, ownerVersion, phase, revision, reports } = state
-      const operations = phase === 'completed' ? [] : phase === 'uncertain' ? state.stopping ? ['takeover', 'cancel'] : ['cancel']
+      const operations = state.withdrawing ? ['stop_waiting'] : phase === 'completed' ? [] : phase === 'uncertain' ? state.stopping ? ['takeover', 'cancel'] : ['cancel']
         : ['takeover', 'accept', ...(phase === 'paused' ? ['resume'] : ['amend', 'pause']), 'cancel']
       const work = { ...task, operations, workId: task.workId, title: task.text, summary: 'Audit', phase, revision, ownerConversationId, ownerVersion,
         reportId, next: 'owner', updatedAt: 40 }
@@ -213,6 +213,18 @@ for (const [operation, label, viewer, phase] of [
     const { requestId, ...write } = h.writes()[0]!
     assert.ok(requestId)
     assert.deepEqual(write, { workId: task.workId, conversationId: viewer, operation, expectedOwnerVersion: 0, expectedRevision: 2 })
+  })
+})
+
+test('reopened withdrawal retries the same command as project history', async () => {
+  const h = historyFixture()
+  h.state.phase = 'uncertain'
+  h.state.withdrawing = true
+  await h.withMount(h.view(), async () => {
+    await h.open()
+    await choose('Stop waiting for report')
+    await actClick(buttonByText(confirm(), 'Stop waiting for report'))
+    assert.equal(h.writes()[0]?.requestId, `stop-${task.workId}-2-0`)
   })
 })
 

@@ -108,7 +108,9 @@ export function WorkInfo({ task, receiptId, children, ...props }: Pick<DetailPro
       {ownerId && <div>{t(`Owner #${ownerId} needs to check the cause and decide how to continue.`, `由负责人 #${ownerId} 核查原因，决定如何继续。`)}</div>}
     </Callout>}
     {ownerIssue && <Badge tone="warn">{ownerIssue}</Badge>}
-    {task.phase === 'uncertain' && <Callout title={t('Needs verification', '待核实')}><div>{task.summary}</div>{task.operations?.includes('takeover')
+    {task.phase === 'uncertain' && <Callout title={t('Needs verification', '待核实')}><div>{task.summary}</div>{task.operations.length === 1 && task.operations.includes('stop_waiting')
+      ? t('Retry Stop waiting for report to check the original withdrawal.', '再次选择「停止等待回报」可核对原撤回请求。')
+      : task.operations.includes('takeover')
       ? t('Stopping is unconfirmed. A new owner can retry the stop.', '停止结果待核实，交接后可由新负责人重试停止。')
       : t('Verify the last operation before a handoff. It may already have taken effect.', '上次操作可能已生效，请先核实结果再交接。')}</Callout>}
     <WorkWarning unavailable={task.unavailable} />

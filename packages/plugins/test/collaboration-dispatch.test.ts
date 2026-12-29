@@ -213,6 +213,10 @@ dispatchTest('a live submission cannot claim an effect approval addressed to a d
   assert.equal((await read()).ask, undefined)
   await h.dispatchEvent('ask.upsert', { type: 'ask.upsert', ask: { ...ask, id: 'native', ownerPluginId: undefined } })
   assert.deepEqual((await read()).ask, { conversationId: 2, askId: 'native' })
+  assert.ok((await read()).operations.includes('stop_waiting'))
+  await h.work('update', { workId, operation: 'stop_waiting', expectedOwnerVersion: 0, expectedRevision: 1, requestId: 'stop' })
+  assert.equal(h.conversations.get(2)?.runSubmissionId, 1)
+  assert.equal(h.conversations.get(2)?.pendingAskCount, 1)
 })
 
 dispatchTest('dispatch links a verified source entry and cannot be replayed at another anchor', async ({ h, f }) => {
@@ -1381,6 +1385,24 @@ dispatchTest('验收时重新核实在途执行、审批和执行目录，不能
   assert.equal((await h.accept(workId, reportId)).phase, 'completed')
 })
 
+for (const mode of ['automatic', 'manual', 'shared']) dispatchTest(`停止等待在清理跟进时中断，恢复后按原归属结算 ${mode}`, async ({ h, f }) => {
+  if (mode === 'manual') f.tracking.set(2, 'open')
+  const { workId } = await h.dispatch()
+  if (mode === 'shared') await h.dispatch({ ...request, requestId: 'other' })
+  const input = { workId, operation: 'stop_waiting', requestId: 'stop', expectedRevision: 1, expectedOwnerVersion: 0 }
+  const interrupted = vi.spyOn(f.tracking, 'delete').mockImplementationOnce(() => { throw new Error('tracking interrupted') })
+  if (mode === 'automatic') await assert.rejects(h.work('update', input), /tracking interrupted/)
+  else await h.work('update', input)
+  interrupted.mockRestore()
+  const next = await f.restart(h)
+  assert.equal(f.tracking.get(2), mode === 'automatic' ? undefined : 'open')
+  assert.equal((await next.work('update', input)).stoppedWaiting, true)
+  assert.equal((await next.detail(workId)).changes.length, 1)
+  f.tracking.set(2, 'open')
+  await f.restart(next)
+  assert.equal(f.tracking.get(2), 'open')
+})
+
 async function queuedDispatch(h: DispatchHost, f: DispatchFixture) {
   f.options.after = async ({ id, opts }) => {
     const key = `${id}/${opts.requestId}`
@@ -1440,7 +1462,7 @@ dispatchTest('停止等待在回执暂不可查时保留意图，只有原命令
   assert.equal(pending.phase, 'uncertain')
   assert.match(pending.summary, /lookup failed/)
   assert.deepEqual(pending.changes, [])
-  assert.deepEqual(pending.operations, [])
+  assert.deepEqual(pending.operations, ['stop_waiting'])
   await assertRejectsCode(() => next.work('update', { ...input, operation: 'cancel' }), 'request_id_conflict')
   await assertRejectsCode(() => next.takeover(workId, 3, 1), 'work_conflict')
   f.options.failLookup = false

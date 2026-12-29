@@ -5,7 +5,7 @@ import { Button, Callout, ConfirmDialog, EmptyState, IconButton, List, ListRow, 
 import type { WorkDetail, WorkSummary } from '../work-contracts.ts'
 import { deliveryLabel, useConversationLink, usePeerSummary, useRootSummary, useText } from './model.ts'
 import { WorkDetails, WorkWarning } from './work-detail.tsx'
-import { phaseStatus, workMeta, type WorkPage } from './work-model.ts'
+import { phaseStatus, stopRequestId, workMeta, type WorkPage } from './work-model.ts'
 import { useSharedQuery, type QueryRevision } from './work-query.ts'
 import { useAttentionTarget } from './use-attention-target.ts'
 import type { Directory } from './topic-model.ts'
@@ -177,7 +177,7 @@ function Requests({ conversationId, scope, directory, directoryDoc, revision, ju
       description={t('Stop waiting for a report and withdraw this request if still queued. Running work will continue.', '停止等待回报，并撤回仍在排队的委托。已经开始的工作会继续。')}
       onConfirm={() => { void action.run('work_update', {
         workId: selected.workId, conversationId: selected.ownerConversationId, expectedRevision: selected.revision, expectedOwnerVersion: selected.ownerVersion,
-        operation: 'stop_waiting', requestId: `stop-${selected.workId}-${selected.revision}-${selected.ownerVersion}`,
+        operation: 'stop_waiting', requestId: stopRequestId(selected),
       }, { conversationId: selected.ownerConversationId }); setClosing(undefined) }}>
       {workMeta(selected, t)}
     </ConfirmDialog>}

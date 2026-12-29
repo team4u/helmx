@@ -4,7 +4,7 @@ import { truncateText, usePluginAction } from '@helmx/plugin-client'
 import { Button, Callout, ConfirmDialog, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Field, IconButton, ModalDialog, Stack, Textarea } from '@helmx/ui'
 import type { WorkDetail, WorkSummary } from '../work-contracts.ts'
 import { useText } from './model.ts'
-import { canReviewWork, currentReport, workMeta } from './work-model.ts'
+import { canReviewWork, currentReport, stopRequestId, workMeta } from './work-model.ts'
 import { WorkHandoff } from './work-handoff.tsx'
 
 type Operation = WorkSummary['operations'][number]
@@ -51,7 +51,7 @@ export function WorkActions({ item, conversationId, ready, refresh, ownerIssue, 
       ...(operation === 'takeover' && { expectedOwnerConversationId: owner ?? null, expectedOwnerScope }),
       ...(operation === 'amend' && { text: text.trim() }), ...(operation === 'accept' && { reportId: report!.reportId }) }
     const body = JSON.stringify(input)
-    if (body !== request.current?.body) request.current = { body, id: `work-${crypto.getRandomValues(new Uint32Array(4)).join('-')}` }
+    if (body !== request.current?.body) request.current = { body, id: operation === 'stop_waiting' ? stopRequestId(item) : `work-${crypto.getRandomValues(new Uint32Array(4)).join('-')}` }
     void action.run('work_update', { ...input, requestId: request.current.id }, { conversationId: actor })
   }
   const submit = () => send(conversationId)

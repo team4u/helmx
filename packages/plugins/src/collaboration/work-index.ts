@@ -130,7 +130,8 @@ export function createWorkIndex(
   }
   // State-level choices shared by history and timeline. The caller, report and live dependencies are checked again at commit.
   function operations(task: Work, owner: number | undefined, phase: WorkPhase, hasRuns: boolean): WorkSummary['operations'] {
-    if (!unfinished(task) || !options.allowed(task) || task.stopping?.stopWaiting || options.executing(task.workId)) return []
+    if (!unfinished(task) || !options.allowed(task) || options.executing(task.workId)) return []
+    if (task.stopping?.stopWaiting) return owner ? ['stop_waiting'] : []
     const choices: WorkSummary['operations'] = []
     if (canTransfer(task, owner)) choices.push('takeover')
     if (task.stopping) {
@@ -143,8 +144,7 @@ export function createWorkIndex(
       if (!task.wake && !task.pausedBy) choices.push(task.paused ? 'resume' : 'amend')
       if (!task.paused) choices.push('pause')
     }
-    if (owner && !task.local && active(task) && !task.waiting && !ledger.hasChildren(task)
-      && (phase !== 'waiting' || options.approval(task.workId))) choices.push('stop_waiting')
+    if (owner && !task.local && active(task) && !task.waiting && !ledger.hasChildren(task)) choices.push('stop_waiting')
     if (owner) choices.push('cancel')
     return choices
   }

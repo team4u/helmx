@@ -46,6 +46,11 @@ export function currentReport(task: WorkDetail) {
     && r.sourceConversationId === task.sourceConversationId && r.targetConversationId === task.targetConversationId)
 }
 
+// Withdrawal must be resumable from either view after reload, even if the first response was lost.
+export function stopRequestId(item: WorkSummary) {
+  return `stop-${item.workId}-${item.revision}-${item.ownerVersion}`
+}
+
 export function canReviewWork(item: WorkSummary, conversationId: number) {
   return item.ownerConversationId === conversationId && item.operations.includes('accept') && !!item.reportId && item.delivery !== 'pending'
 }

@@ -30,7 +30,8 @@ export function createDispatchLifecycle(ctx: HelmxPluginContext, ledger: WorkLed
     const id = task.targetConversationId
     if (!exists(id) || task.local) return
     const previous = followUps.get(id)
-    const state = [...ledger.byTarget.get(id) ?? []].some(t => !t.local && unfinished(t)) ? 'open' : task.state === 'closed' ? null : 'resolved'
+    const open = [...ledger.byTarget.get(id) ?? []].some(t => !t.local && unfinished(t.workId === task.workId ? task : t))
+    const state = open ? 'open' : task.state === 'closed' ? null : 'resolved'
     // Opening is an admission event. Replaying it would undo manual untracking or resolution.
     const automatic = state === 'open' ? admitted : task.autoTracked && previous === 'open'
     if (automatic && previous !== state) await followUps.set(id, state)
@@ -68,9 +69,12 @@ export function createDispatchLifecycle(ctx: HelmxPluginContext, ledger: WorkLed
   async function closeTask(task: Work, recovering = false) {
     if (task.state === 'closed') return
     const command = task.stopping?.stopWaiting
+    const next: Work = { ...task, state: 'closed' }
     try {
       if (command) await effects.cancelPending(task.workId)
       if (task.submissionId) await work.withdraw(task, false)
+      // Keep the durable stop intent until the automatic follow-up has been settled.
+      if (command) await track(next)
     } catch (error) {
       if (!command) throw error
       const stopping = { revision: task.revision, stopWaiting: command, error: dispatchDiagnostic(ctx, error) }
@@ -79,7 +83,6 @@ export function createDispatchLifecycle(ctx: HelmxPluginContext, ledger: WorkLed
       if (!recovering) throw error
       return
     }
-    const next: Work = { ...task, state: 'closed' }
     if (command) {
       next.lastCommand = command
       next.stoppedWaiting = true
@@ -89,7 +92,7 @@ export function createDispatchLifecycle(ctx: HelmxPluginContext, ledger: WorkLed
     await endExecution(next)
     ledger.unwatch(task)
     clearProgress(task.workId)
-    await track(task)
+    if (!command) await track(task)
     await drain(task)
     changed(task.workId)
   }
