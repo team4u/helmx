@@ -60,6 +60,8 @@ import {
   rekeyRightStageDocFrames,
   rightStageFrameKey,
   setRememberedTabRightStage,
+  trimRememberedStages,
+  MAX_REMEMBERED_TAB_RIGHT_STAGES,
   type RememberedTabRightStage,
   type RightStageFrame,
   type RightStageState,
@@ -167,7 +169,7 @@ export class StoreWorkspaceTabsController {
     this.disposed = true
     for (const unsubscribe of this.unsubscribes.splice(0)) unsubscribe()
     // A StrictMode remount can still settle the original home landing.
-    this.clearCatalogTracking()
+    if (!this.state.homeLandingPending) this.clearCatalogTracking()
   }
 
   private tabKeyOf = (target: ResolvedTarget, panel?: FocusedPanel): string => targetToWorkspaceTabKey(target, this.screens, panel)
@@ -289,7 +291,7 @@ export class StoreWorkspaceTabsController {
     const protectedKeys = dirtyRightKeys(this.state)
     const sourceExists = this.workspace.strip.tabs.some(tab => tab.key === source)
     if (sourceExists) {
-      setRememberedTabRightStage(owner.memory, source, nav.rightStage, collapsed, nav.rightMaximized, undefined, protectedKeys)
+      setRememberedTabRightStage(owner.memory, source, nav.rightStage, collapsed, nav.rightMaximized)
     }
     this.rightMemoryChanged = true
     const restored = restoreRememberedRightStage(remembered, nav.primaryTarget, isInlineRightStageViewport(), { screens: this.screens, protectedKeys })
@@ -313,6 +315,15 @@ export class StoreWorkspaceTabsController {
       if (collision.kind === 'all-duplicate') this.store.patchNav({ rightCollapsed: true })
     }
     const current = this.state
+    // Only the final parked layouts count. Landing, reopen and close can all
+    // change the live owner or remove a layout within this batch.
+    const { memory } = this.tabs.owner
+    const ownerPending = current.homeLandingPending || (!current.nav.rightLocked && current.nav.primaryTarget.kind === 'assistant')
+    if (!ownerPending && memory.size > MAX_REMEMBERED_TAB_RIGHT_STAGES) {
+      const size = memory.size
+      trimRememberedStages(memory, dirtyRightKeys(current))
+      this.rightMemoryChanged ||= memory.size !== size
+    }
     const framesChanged = this.rightMemoryChanged || current.nav.rightStage !== previous.nav.rightStage || current.rightTabMeta !== previous.rightTabMeta
     const patch: Partial<HelmxZustandState> = {}
     if (framesChanged) {
@@ -342,8 +353,10 @@ export class StoreWorkspaceTabsController {
     return normalizeTabMru(state.strip.mru, keys, keys).map((key) => resolveWorkspaceTabTarget(state, key)).filter((target) => target !== null)
   }
 
-  resolveHomeLandingCandidate = (spaceInput: SpaceTargetInput, inlineDesktop: boolean): HomeLandingSceneCandidate | null =>
-    resolveHomeLandingFromScene(this.bootSceneSnapshot, this.buildCatalog(), spaceInput, { inlineDesktop })
+  resolveHomeLandingCandidate = (spaceInput: SpaceTargetInput, inlineDesktop: boolean): HomeLandingSceneCandidate | null => {
+    const home = resolveHomeLandingFromScene(this.bootSceneSnapshot, this.buildCatalog(), spaceInput, { inlineDesktop, memory: this.tabs.owner.memory })
+    return home && this.workspace.targetByKey[home.tabKey] ? home : null
+  }
 
   openRightFrame = (stage: RightStageState, frame: RightStageFrame, mode?: RightStageTabMode, replaceKey?: string): RightStageState => {
     if (frame.kind === 'screen' || frame.kind === 'agent') this.tabs.catalog.protectNavigation(frame)
@@ -956,7 +969,7 @@ export class StoreWorkspaceTabsController {
       if (!reopened || this.revealRightDraft(reopened.target)) return
       if (reopened.right?.stage.tabs.length) {
         const { stage, collapsed, maximized } = reopened.right
-        setRememberedTabRightStage(this.tabs.owner.memory, reopened.key, stage, collapsed, maximized, undefined, dirtyRightKeys(this.state))
+        setRememberedTabRightStage(this.tabs.owner.memory, reopened.key, stage, collapsed, maximized)
         this.rightMemoryChanged = true
       }
       this.setWorkspaceTabs(next)

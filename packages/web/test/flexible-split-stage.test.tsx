@@ -5,7 +5,7 @@ import * as React from 'react'
 import { act } from 'react'
 import { UiStateStore } from '@helmx/ui'
 import type { ConversationSummary, PluginUiContribution } from '@helmx/protocol/browser'
-import { loadWorkspaceScene, resolveBootSceneFromUrl, resolveHomeLandingFromScene } from '../src/lib/workspace-scene-model.js'
+import { hydrateTabRightMemoryFromScene, loadWorkspaceScene, resolveBootSceneFromUrl, resolveHomeLandingFromScene } from '../src/lib/workspace-scene-model.js'
 import { parseLocationHash } from '../src/lib/url-hash-model.js'
 import { createMemoryUiStateStorage, makeTestStore, type TestStoreOverrides } from './helpers/store.js'
 import { actClick, actKey, actType, flushMicrotasks, queryByText, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
@@ -54,7 +54,7 @@ const resolveHomeFrom = (snapshot: NonNullable<ReturnType<typeof loadWorkspaceSc
     snapshot,
     { conversations: SAMPLE_CONVERSATIONS, background: new Map(), plugins: [], pluginsLoaded: false, groupedUi: store.getGroupedUi(), profiles: [], profilesReady: true, locale: 'en', t: (k) => k },
     { conversations: SAMPLE_CONVERSATIONS, profiles: [], plugins: [], assetsLoaded: true, grouped: store.getGroupedUi() },
-    { inlineDesktop: true },
+    { inlineDesktop: true, memory: hydrateTabRightMemoryFromScene(snapshot) },
   )
 
 test('rightLocked keeps right stage across primary switches, auto-collapses on duplicate primary & restores, persists in WorkspaceScene, and moves tabs to right', () => {

@@ -21,7 +21,7 @@ import {
   parseLocationHash, parseResolvedTargetToken, parseRightFrameToken, shouldPushLocationHistory,
 } from '../src/lib/url-hash-model.js'
 import {
-  hydrateWorkspaceTabsFromScene, loadWorkspaceScene, parseWorkspaceSceneSnapshot, resolveBootSceneFromUrl, resolveHomeLandingFromScene,
+  hydrateTabRightMemoryFromScene, hydrateWorkspaceTabsFromScene, loadWorkspaceScene, parseWorkspaceSceneSnapshot, resolveBootSceneFromUrl, resolveHomeLandingFromScene,
   saveWorkspaceScene, serializeWorkspaceSceneSnapshot, WORKSPACE_SCENE_ADDRESS, WORKSPACE_SCENE_MAX_BYTES,
 } from '../src/lib/workspace-scene-model.js'
 import { createEmptyWorkspaceTabsState, type WorkspaceTabsCatalog } from '../src/shell/workspace-tabs-model.js'
@@ -259,9 +259,10 @@ describe('WorkspaceScene pure codec, schema safety, and URL-vs-Scene resolution'
 
     const catalog = makeCatalog()
     const spaceInput = { conversations: catalog.conversations as ConversationSummary[], profiles: PROFILES, plugins: PLUGINS, assetsLoaded: true, grouped: GROUPED_UI }
-    const desktopLanding = resolveHomeLandingFromScene(snapshot, catalog, spaceInput, { inlineDesktop: true })!
+    const memory = hydrateTabRightMemoryFromScene(snapshot)
+    const desktopLanding = resolveHomeLandingFromScene(snapshot, catalog, spaceInput, { inlineDesktop: true, memory })!
     assert.ok(desktopLanding.tabKey === 'c/1' && desktopLanding.rightStage.tabs.length === 2 && !desktopLanding.rightCollapsed && desktopLanding.rightMaximized)
-    const narrowLanding = resolveHomeLandingFromScene(snapshot, catalog, spaceInput, { inlineDesktop: false })!
+    const narrowLanding = resolveHomeLandingFromScene(snapshot, catalog, spaceInput, { inlineDesktop: false, memory })!
     assert.ok(narrowLanding.rightStage.tabs.length === 2 && narrowLanding.rightCollapsed && !narrowLanding.rightMaximized)
 
     const partialCatalog = makeCatalog({ conversations: [] })
@@ -269,11 +270,11 @@ describe('WorkspaceScene pure codec, schema safety, and URL-vs-Scene resolution'
     assert.deepEqual(hydrateWorkspaceTabsFromScene(snapshot, {
       ...partialCatalog, missingConversations: new Set([1]),
     }).strip.tabs, [])
-    assert.equal(resolveHomeLandingFromScene(snapshot, partialCatalog, { ...spaceInput, conversations: [] }, { inlineDesktop: true }), null)
+    assert.equal(resolveHomeLandingFromScene(snapshot, partialCatalog, { ...spaceInput, conversations: [] }, { inlineDesktop: true, memory }), null)
 
     const archivedCatalog = makeCatalog({ conversations: [makeConv(1, 'Alpha', { tags: archiveConversationTags([]) }), makeConv(2, 'Beta')] })
     assert.equal(resolveHomeLandingFromScene(snapshot, archivedCatalog,
-      { ...spaceInput, conversations: archivedCatalog.conversations as ConversationSummary[] }, { inlineDesktop: true }), null)
+      { ...spaceInput, conversations: archivedCatalog.conversations as ConversationSummary[] }, { inlineDesktop: true, memory }), null)
   })
 })
 
@@ -720,6 +721,155 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
     }
     nav.closeRightStage()
     expectStage(store, 0, false)
+  })
+
+  function fillWorkbenches(count: number, options: { protectOldest?: boolean; closed?: number } = {}) {
+    setViewportWidth(1280)
+    const conversations = Array.from({ length: count }, (_, i) => makeConv(i + 1, String(i + 1)))
+    const store = seedAuthenticatedStore('#/c/1', { conversations })
+    onTestFinished(() => store.dispose())
+    for (const { id } of conversations) {
+      store.actions.openTarget({ kind: 'conversation', conversationId: id }, { tabMode: 'pinned' })
+      if (options.closed && id === count) break
+      store.actions.openRightWorkbench({ tab: 'artifacts' })
+      if (id === options.closed) store.actions.closeWorkspaceTab(`c/${id}`)
+      if (id === 1) {
+        store.actions.openRightConversation(2)
+        if (options.protectOldest) store.setWorkspaceTabDynamicMeta('wb:1:artifacts', { dirty: true }, 'split')
+      }
+    }
+    return store
+  }
+
+  const routes = ['activate', 'history', 'promote', 'fallback', 'unlock', 'close']
+  const handoffs = [40, 41].flatMap(count => routes.map(route => ({ count, route })))
+  it.each(handoffs)('takes the oldest workbench on $route with $count owners', ({ count, route }) => {
+    const store = fillWorkbenches(count)
+    const sourceKey = `c/${count}`
+    const { actions, navActions } = store
+    const source = store.getRightStage()
+    switch (route) {
+      case 'activate': actions.activateWorkspaceTab('c/1'); break
+      case 'history': navActions.applyExternalLocation(parseLocationHash('#/c/1?right=wb%401%2Fartifacts')); break
+      case 'promote': actions.openRightConversation(1); actions.promoteRightTargetToPrimary(); break
+      case 'fallback': navActions.applyPrimaryTarget({ kind: 'conversation', conversationId: 1 }); break
+      case 'unlock':
+        actions.setRightLocked(true)
+        actions.activateWorkspaceTab('c/1')
+        assert.equal(store.getRightStageOwnerKey(), sourceKey)
+        assert.deepEqual(store.getRightStage(), source)
+        actions.setRightLocked(false)
+        break
+      case 'close': actions.reorderWorkspaceTab(sourceKey, 0); actions.closeWorkspaceTab(sourceKey); break
+    }
+    assert.equal(store.getRightStageOwnerKey(), 'c/1')
+    const mru = ['c:2', 'wb:1:artifacts']
+    if (route === 'history') mru.reverse()
+    assert.deepEqual(store.getRightStage().mru, mru)
+    expectStage(store, 2, false, mru[0])
+    if (route === 'close') actions.reopenLastClosedWorkspaceTab()
+    else if (route === 'history') navActions.applyExternalLocation(parseLocationHash(`#/${sourceKey}?right=wb@${count}/artifacts`))
+    else actions.activateWorkspaceTab(sourceKey)
+    assert.equal(store.getRightStageOwnerKey(), sourceKey)
+    assert.deepEqual(store.getRightStage(), source)
+    assert.equal(loadWorkspaceScene(store.uiState)?.tabs.filter(tab => tab.right).length, count)
+  })
+
+  it.each([false, true])('evicts only the oldest unprotected workbench on real overflow (dirty=%s)', dirty => {
+    const store = fillWorkbenches(42, { protectOldest: dirty })
+    const saved = loadWorkspaceScene(store.uiState)!
+    assert.deepEqual(saved.tabs.filter(tab => !tab.right).map(tab => tab.key), [dirty ? 'c/2' : 'c/1'])
+    store.actions.activateWorkspaceTab(dirty ? 'c/1' : 'c/2')
+    expectStage(store, dirty ? 2 : 1, false, dirty ? 'c:2' : 'wb:2:artifacts')
+  })
+
+  it.each(['unlocked', 'locked', 'pruned'])('settles the bare home before evicting background workbenches (%s)', mode => {
+    const writer = fillWorkbenches(41)
+    const snapshot = loadWorkspaceScene(writer.uiState)!
+    if (mode !== 'unlocked') snapshot.rightLockKey = 'c/40'
+    const uiState = makeUiState()
+    uiState.set(WORKSPACE_SCENE_ADDRESS, snapshot, { tier: 'session' })
+    const conversations = writer.getConversationWorkingSet().filter(c => mode !== 'pruned' || c.id !== 40)
+    const store = seedAuthenticatedStore('#/', { uiState, needsHomeLanding: true, conversations })
+    onTestFinished(() => store.dispose())
+    store.settleHomeLanding(true)
+    assert.equal(store.getRightStageOwnerKey(), mode === 'locked' ? 'c/40' : 'c/41')
+    assert.equal(loadWorkspaceScene(uiState)?.tabs.filter(tab => tab.right).length, conversations.length)
+    if (mode === 'locked') store.actions.setRightLocked(false)
+    expectStage(store, 1, false, 'wb:41:artifacts')
+    store.actions.activateWorkspaceTab('c/1')
+    expectStage(store, 2, false, 'c:2')
+  })
+
+  it.each(['cold', 'offline'])('keeps the oldest layout until the %s assistant shortcut resolves', mode => {
+    const writer = fillWorkbenches(41)
+    const conversations = writer.getConversationWorkingSet().map(c => c.id === 1 ? { ...c, profileId: 'assistant' } : c)
+    const store = seedAuthenticatedStore(mode === 'cold' ? '#/assistant' : '#/c/41', { uiState: writer.uiState, conversations })
+    onTestFinished(() => store.dispose())
+    if (mode === 'offline') {
+      store.setSseConnected(false)
+      store.navActions.applyExternalLocation(parseLocationHash('#/assistant'))
+      assert.deepEqual(store.getPrimaryTarget(), { kind: 'assistant' })
+      store.setSseConnected(true)
+    }
+    assert.equal(store.getRightStageOwnerKey(), 'c/1')
+    expectStage(store, 2, true, 'c:2')
+    assert.equal(loadWorkspaceScene(store.uiState)?.tabs.filter(tab => tab.right).length, 41)
+  })
+
+  it('trims real overflow once the assistant resolves outside the restored tabs', () => {
+    const writer = fillWorkbenches(41)
+    const conversations = [...writer.getConversationWorkingSet(), makeConv(42, 'Assistant', { profileId: 'assistant' })]
+    const store = seedAuthenticatedStore('#/assistant', { uiState: writer.uiState, conversations })
+    onTestFinished(() => store.dispose())
+    assert.equal(store.getRightStageOwnerKey(), 'c/42')
+    const saved = loadWorkspaceScene(store.uiState)!
+    assert.equal(saved.tabs.filter(tab => tab.right).length, 40)
+    assert.ok(saved.tabs.some(tab => tab.key === 'c/1' && !tab.right))
+  })
+
+  it.each([true, false])('does not revive a soft-pruned home layout or its lock (locked=%s)', locked => {
+    const writer = fillWorkbenches(41)
+    const snapshot = loadWorkspaceScene(writer.uiState)!
+    if (locked) snapshot.rightLockKey = 'c/40'
+    const right = snapshot.tabs.find(t => t.key === (locked ? 'c/40' : 'c/41'))!.right!
+    right.tabs = [formatRightFrameToken({ ...firstTopic, profileId: 'gone' })]
+    right.activeKey = `a:draft:${firstTopic.draftId}`
+    const uiState = makeUiState()
+    uiState.set(WORKSPACE_SCENE_ADDRESS, snapshot, { tier: 'session' })
+    const store = seedAuthenticatedStore('#/', { uiState, needsHomeLanding: true, conversations: writer.getConversationWorkingSet() })
+    onTestFinished(() => store.dispose())
+    store.settleHomeLanding(true)
+    assert.equal(store.getNavSlice().rightLockKey, null)
+    expectStage(store, locked ? 1 : 0, false, locked ? 'wb:41:artifacts' : undefined)
+    assert.equal(loadWorkspaceScene(uiState)?.tabs.filter(tab => tab.right).length, 40)
+  })
+
+  it('keeps the profiles layout when a deleted landing tab falls back to the assistant', () => {
+    const writer = fillWorkbenches(41)
+    const snapshot = loadWorkspaceScene(writer.uiState)!
+    Object.assign(snapshot.tabs.find(t => t.key === 'c/2')!, { key: 'settings:profiles', targetToken: 'settings/profiles' })
+    const conversations = writer.getConversationWorkingSet().filter(c => c.id !== 41).map(c => c.id === 1 ? { ...c, profileId: 'assistant' } : c)
+    const uiState = makeUiState()
+    uiState.set(WORKSPACE_SCENE_ADDRESS, snapshot, { tier: 'session' })
+    const store = seedAuthenticatedStore('#/', { uiState, needsHomeLanding: true, conversations })
+    onTestFinished(() => store.dispose())
+    store.settleHomeLanding(true)
+    assert.equal(store.getRightStageOwnerKey(), 'c/1')
+    assert.equal(loadWorkspaceScene(uiState)?.tabs.filter(tab => tab.right).length, 40)
+    store.actions.activateWorkspaceTab('settings:profiles')
+    expectStage(store, 1, false, 'wb:2:artifacts')
+  })
+
+  it('restores a closed tab over an empty layout without displacing any of the 40 background workbenches', () => {
+    const store = fillWorkbenches(42, { closed: 2 })
+    expectStage(store, 0, false)
+    assert.equal(loadWorkspaceScene(store.uiState)?.tabs.filter(tab => tab.right).length, 40)
+    store.actions.reopenLastClosedWorkspaceTab()
+    expectStage(store, 1, false, 'wb:2:artifacts')
+    assert.equal(loadWorkspaceScene(store.uiState)?.tabs.filter(tab => tab.right).length, 41)
+    store.actions.activateWorkspaceTab('c/1')
+    expectStage(store, 2, false, 'c:2')
   })
 
   it('keeps the live owner outside the 40 parked workbenches on refresh and transfer', () => {
