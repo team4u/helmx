@@ -117,14 +117,13 @@ export function transitionPrimary(
     return next.memory
   }
   const forget = (key: string) => { if (next.memory.has(key)) editMemory().delete(key) }
-  const park = (entry = currentPlacement(nav)) => {
-    if (entry?.stage.tabs.length) setRememberedTabRightStage(editMemory(), outgoing, entry.stage, entry.collapsed, entry.maximized, undefined, protectedKeys)
-    else forget(outgoing)
-  }
-  const take = () => {
-    const entry = next.memory.get(incoming)
+  // Only parked layouts belong in memory once ownership changes.
+  const exchange = (leaving = currentPlacement(nav)) => {
+    const arriving = next.memory.get(incoming)
     forget(incoming)
-    return rightLayout(restoreRememberedRightStage(entry, target, inline, facts))
+    if (leaving?.stage.tabs.length) setRememberedTabRightStage(editMemory(), outgoing, leaving.stage, leaving.collapsed, leaving.maximized)
+    else forget(outgoing)
+    return arriving
   }
   function select(): RightLayout | undefined {
     if (landing) {
@@ -147,14 +146,13 @@ export function transitionPrimary(
         patch.rightMaximized = false
         return
       }
-      park({ stage, collapsed: false, maximized: false })
-      return take()
+      const saved = exchange({ stage, collapsed: false, maximized: false })
+      return rightLayout(restoreRememberedRightStage(saved, target, inline, facts))
     }
     if (external) {
-      if (!same && !locked) park()
-      const base = same || locked ? live : next.memory.get(incoming)?.stage ?? EMPTY_RIGHT_STAGE
+      const base = same || locked ? live : exchange()?.stage ?? EMPTY_RIGHT_STAGE
       const stage = locked ? base : excludePrimaryTargetFrame(base, target, facts)
-      if (!locked) forget(incoming)
+      if (same && !locked) forget(incoming)
       next.autoCollapsed = false
       return rightLayout(selectLocationFrame(stage, target, external.rightFrame, false, screens, protectedKeys), nav.rightLockKey)
     }
@@ -174,8 +172,7 @@ export function transitionPrimary(
       if (!same) forget(outgoing)
       return
     }
-    park()
-    return take()
+    return rightLayout(restoreRememberedRightStage(exchange(), target, inline, facts))
   }
   const layout = select()
   if (layout) Object.assign(patch, layout)
@@ -208,7 +205,7 @@ export function transferToRight(
     // Take the receiving layout out of the LRU before parking the moved tab's own layout.
     const saved = memory.get(tabs.strip.activeKey)
     memory.delete(tabs.strip.activeKey)
-    setRememberedTabRightStage(memory, key, nav.rightStage, nav.rightCollapsed, nav.rightMaximized, undefined, protectedKeys)
+    setRememberedTabRightStage(memory, key, nav.rightStage, nav.rightCollapsed, nav.rightMaximized)
     stage = excludePrimaryTargetFrame(saved?.stage ?? EMPTY_RIGHT_STAGE, primary, { screens, protectedKeys })
   }
   patch.rightStage = openRightStageTab(stage, frame, { mode: 'pinned', protectedKeys })

@@ -14,7 +14,7 @@ import {
   mapRememberedStages, pruneRightStageFrames, rekeyRightStageDocFrames, removeConversationFromRightStage,
   reorderRightStageTab, replaceActiveRightWorkbenchTab, replaceRightFrameParams, replaceRightStageTab,
   resolveRightWorkbenchConversationId, rightStageActiveAsResolvedTarget, rightStageFrameAsResolvedTarget,
-  rightStageFrameKey, setRememberedTabRightStage, shouldPushRightStageFrameHistory,
+  rightStageFrameKey, setRememberedTabRightStage, shouldPushRightStageFrameHistory, trimRememberedStages,
   type RememberedTabRightStage, type RightStageState, type RightStageWindow,
 } from '../src/lib/right-stage-model.js'
 import { hydrateTabRightStage, serializeTabRightStage } from '../src/lib/workspace-scene-model.js'
@@ -177,20 +177,21 @@ test('历史策略、伴随记忆 LRU、主目标去重与插件裁剪', () => {
   remembered = openRightStageTab(remembered, { kind: 'file', conversationId: 1, path: 'README.md' }, { mode: 'preview' })
   assert.equal(MAX_REMEMBERED_TAB_RIGHT_STAGES, 40)
   const mem = new Map<string, RememberedTabRightStage>()
-  setRememberedTabRightStage(mem, 'c/1', remembered, true, true, 2)
-  setRememberedTabRightStage(mem, 'screen:builtin:notes/library', openRightStageTab(EMPTY_RIGHT_STAGE, { kind: 'conversation', conversationId: 22 }), false, true, 2)
+  setRememberedTabRightStage(mem, 'c/1', remembered, true, true)
+  setRememberedTabRightStage(mem, 'screen:builtin:notes/library', openRightStageTab(EMPTY_RIGHT_STAGE, { kind: 'conversation', conversationId: 22 }), false, true)
 
   const r1 = mem.get('c/1')
   assert.ok(r1?.collapsed && !r1.maximized && r1.stage.tabs.length === 3 && r1.stage.previewKey === 'file:1:README.md')
 
-  setRememberedTabRightStage(mem, 'settings:models', openRightStageTab(EMPTY_RIGHT_STAGE, { kind: 'workbench', conversationId: 4, tab: 'files' }), false, true, 2, ['file:1:README.md'])
+  setRememberedTabRightStage(mem, 'settings:models', openRightStageTab(EMPTY_RIGHT_STAGE, { kind: 'workbench', conversationId: 4, tab: 'files' }), false, true)
+  trimRememberedStages(mem, ['file:1:README.md'], 2)
   assert.ok(!mem.has('screen:builtin:notes/library') && mem.has('c/1') && mem.get('settings:models')?.maximized)
 
   mapRememberedStages(mem, stage => removeConversationFromRightStage(stage, 2), key => key === 'c/2')
   const afterPrune = mem.get('c/1')
   assert.equal(afterPrune?.collapsed, true)
   assert.deepEqual(keysOf(afterPrune!.stage), ['wb:1:artifacts', 'file:1:README.md'])
-  setRememberedTabRightStage(mem, 'c/1', EMPTY_RIGHT_STAGE, false, false, 2)
+  setRememberedTabRightStage(mem, 'c/1', EMPTY_RIGHT_STAGE)
   assert.equal(mem.get('c/1'), undefined)
 
   // Duplicate & exclude checks across all 5 primary kinds. Expected keys come

@@ -722,6 +722,95 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
     expectStage(store, 0, false)
   })
 
+  function fillWorkbenches(count: number, options: { protectOldest?: boolean; closed?: number } = {}) {
+    setViewportWidth(1280)
+    const conversations = Array.from({ length: count }, (_, i) => makeConv(i + 1, String(i + 1)))
+    const store = seedAuthenticatedStore('#/c/1', { conversations })
+    onTestFinished(() => store.dispose())
+    for (const { id } of conversations) {
+      store.actions.openTarget({ kind: 'conversation', conversationId: id }, { tabMode: 'pinned' })
+      if (options.closed && id === count) break
+      store.actions.openRightWorkbench({ tab: 'artifacts' })
+      if (id === options.closed) store.actions.closeWorkspaceTab(`c/${id}`)
+      if (id === 1) {
+        store.actions.openRightConversation(2)
+        if (options.protectOldest) store.setWorkspaceTabDynamicMeta('wb:1:artifacts', { dirty: true }, 'split')
+      }
+    }
+    return store
+  }
+
+  const routes = ['activate', 'history', 'promote', 'fallback', 'unlock', 'close']
+  const handoffs = [40, 41].flatMap(count => routes.map(route => ({ count, route })))
+  it.each(handoffs)('takes the oldest workbench on $route with $count owners', ({ count, route }) => {
+    const store = fillWorkbenches(count)
+    const sourceKey = `c/${count}`
+    const { actions, navActions } = store
+    const source = store.getRightStage()
+    switch (route) {
+      case 'activate': actions.activateWorkspaceTab('c/1'); break
+      case 'history': navActions.applyExternalLocation(parseLocationHash('#/c/1?right=wb%401%2Fartifacts')); break
+      case 'promote': actions.openRightConversation(1); actions.promoteRightTargetToPrimary(); break
+      case 'fallback': navActions.applyPrimaryTarget({ kind: 'conversation', conversationId: 1 }); break
+      case 'unlock':
+        actions.setRightLocked(true)
+        actions.activateWorkspaceTab('c/1')
+        assert.equal(store.getRightStageOwnerKey(), sourceKey)
+        assert.deepEqual(store.getRightStage(), source)
+        actions.setRightLocked(false)
+        break
+      case 'close': actions.reorderWorkspaceTab(sourceKey, 0); actions.closeWorkspaceTab(sourceKey); break
+    }
+    assert.equal(store.getRightStageOwnerKey(), 'c/1')
+    const mru = ['c:2', 'wb:1:artifacts']
+    if (route === 'history') mru.reverse()
+    assert.deepEqual(store.getRightStage().mru, mru)
+    expectStage(store, 2, false, mru[0])
+    if (route === 'close') actions.reopenLastClosedWorkspaceTab()
+    else if (route === 'history') navActions.applyExternalLocation(parseLocationHash(`#/${sourceKey}?right=wb@${count}/artifacts`))
+    else actions.activateWorkspaceTab(sourceKey)
+    assert.equal(store.getRightStageOwnerKey(), sourceKey)
+    assert.deepEqual(store.getRightStage(), source)
+    assert.equal(loadWorkspaceScene(store.uiState)?.tabs.filter(tab => tab.right).length, count)
+  })
+
+  it.each([false, true])('evicts only the oldest unprotected workbench on real overflow (dirty=%s)', dirty => {
+    const store = fillWorkbenches(42, { protectOldest: dirty })
+    const saved = loadWorkspaceScene(store.uiState)!
+    assert.deepEqual(saved.tabs.filter(tab => !tab.right).map(tab => tab.key), [dirty ? 'c/2' : 'c/1'])
+    store.actions.activateWorkspaceTab(dirty ? 'c/1' : 'c/2')
+    expectStage(store, dirty ? 2 : 1, false, dirty ? 'c:2' : 'wb:2:artifacts')
+  })
+
+  it.each(['unlocked', 'locked', 'pruned'])('settles the bare home before evicting background workbenches (%s)', mode => {
+    const writer = fillWorkbenches(41)
+    const snapshot = loadWorkspaceScene(writer.uiState)!
+    if (mode !== 'unlocked') snapshot.rightLockKey = 'c/40'
+    const uiState = makeUiState()
+    uiState.set(WORKSPACE_SCENE_ADDRESS, snapshot, { tier: 'session' })
+    const conversations = writer.getConversationWorkingSet().filter(c => mode !== 'pruned' || c.id !== 40)
+    const store = seedAuthenticatedStore('#/', { uiState, needsHomeLanding: true, conversations })
+    onTestFinished(() => store.dispose())
+    store.settleHomeLanding(true)
+    assert.equal(store.getRightStageOwnerKey(), mode === 'locked' ? 'c/40' : 'c/41')
+    assert.equal(loadWorkspaceScene(uiState)?.tabs.filter(tab => tab.right).length, conversations.length)
+    if (mode === 'locked') store.actions.setRightLocked(false)
+    expectStage(store, 1, false, 'wb:41:artifacts')
+    store.actions.activateWorkspaceTab('c/1')
+    expectStage(store, 2, false, 'c:2')
+  })
+
+  it('restores a closed tab over an empty layout without displacing any of the 40 background workbenches', () => {
+    const store = fillWorkbenches(42, { closed: 2 })
+    expectStage(store, 0, false)
+    assert.equal(loadWorkspaceScene(store.uiState)?.tabs.filter(tab => tab.right).length, 40)
+    store.actions.reopenLastClosedWorkspaceTab()
+    expectStage(store, 1, false, 'wb:2:artifacts')
+    assert.equal(loadWorkspaceScene(store.uiState)?.tabs.filter(tab => tab.right).length, 41)
+    store.actions.activateWorkspaceTab('c/1')
+    expectStage(store, 2, false, 'c:2')
+  })
+
   it('keeps the live owner outside the 40 parked workbenches on refresh and transfer', () => {
     setViewportWidth(1280)
     const tabs = Array.from({ length: 41 }, (_, i) => ({

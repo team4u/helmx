@@ -550,12 +550,15 @@ export function setRememberedTabRightStage(
   stage: RightStageState,
   collapsed = false,
   maximized = false,
-  maxEntries = MAX_REMEMBERED_TAB_RIGHT_STAGES,
-  protectedKeys: readonly string[] = [],
 ): void {
   memory.delete(tabKey)
   if (stage.tabs.length === 0) return
   memory.set(tabKey, { stage: withoutRightStageEntryAnchors(stage), collapsed, maximized: !collapsed && maximized })
+}
+
+export function trimRememberedStages(
+  memory: Map<string, RememberedTabRightStage>, protectedKeys: readonly string[], maxEntries = MAX_REMEMBERED_TAB_RIGHT_STAGES,
+): void {
   for (const [key, entry] of memory) {
     if (memory.size <= maxEntries) break
     if (!entry.stage.tabs.some((frame) => protectedKeys.includes(rightStageFrameKey(frame)))) memory.delete(key)

@@ -34,6 +34,7 @@ import {
   restoreRememberedRightStage,
   rightStageFrameKey,
   setRememberedTabRightStage,
+  trimRememberedStages,
   withoutRightStageEntryAnchors,
   type RememberedTabRightStage,
   type RightStageFrame,
@@ -311,13 +312,14 @@ export function saveWorkspaceScene(uiState: UiStateStore, input: SerializeWorksp
 export function hydrateTabRightMemoryFromScene(snapshot: WorkspaceSceneSnapshot | undefined, liveKey?: string): Map<string, RememberedTabRightStage> {
   const memory = new Map<string, RememberedTabRightStage>()
   if (!snapshot) return memory
-  const remember = (key: string, right?: PersistedTabRightStage) => {
-    const entry = hydrateTabRightStage(right)
-    if (entry) setRememberedTabRightStage(memory, key, entry.stage, entry.collapsed, entry.maximized)
-  }
   const byKey = new Map(snapshot.tabs.filter(tab => tab.key !== liveKey).map(tab => [tab.key, tab.right]))
   const order = normalizeTabMru(snapshot.mru, new Set(byKey.keys()), byKey.keys())
-  for (const key of order.reverse()) remember(key, byKey.get(key))
+  for (const key of order.reverse()) {
+    const entry = hydrateTabRightStage(byKey.get(key))
+    if (entry) setRememberedTabRightStage(memory, key, entry.stage, entry.collapsed, entry.maximized)
+  }
+  // Bare home still has to validate its owner against the catalog before trimming.
+  if (liveKey !== undefined) trimRememberedStages(memory, [])
   return memory
 }
 
