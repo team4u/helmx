@@ -94,7 +94,7 @@ describe('omnibox-modal', () => {
     await unmount()
   })
 
-  test('keyword search merges bounded history with the working set and can undo a cold restore after closing', async () => {
+  test.each(['en', 'zh-CN'] as const)('keyword search merges bounded history with the working set and can undo a cold restore after closing (%s)', async locale => {
     let archived = makeConv(42, { title: 'Design archive', tags: ['review', ARCHIVED_TAG], stateChangeSeq: 5 })
     const silent = makeConv(43, { title: 'Design draft' })
     const local = makeConv(1, { title: 'Design live' })
@@ -130,7 +130,7 @@ describe('omnibox-modal', () => {
       }
       return emptySearch('design')
     })
-    const store = makeTestStore({ conversations: [local], primaryTarget: { kind: 'overview' } })
+    const store = makeTestStore({ locale, conversations: [local], primaryTarget: { kind: 'overview' } })
     await mountModal(store, { initialScope: 'conversations', onClose: () => { closeCount++ } })
     assert.equal(queries.length, 0)
     await actType(getInput(), 'design')
@@ -142,14 +142,15 @@ describe('omnibox-modal', () => {
     assert.deepEqual(queries.map(query => [query.get('limit'), query.get('cursor')]), [['32', null], ['98', 'more']])
 
     await actPointerDown(rowById('conv:42')?.querySelector('.omnibox-row-more-btn'))
-    await actClick([...document.querySelectorAll('[role="menuitem"]')].find(item => item.textContent?.includes('Restore')))
+    const restoreLabel = locale === 'en' ? 'Restore' : '恢复'
+    await actClick([...document.querySelectorAll('[role="menuitem"]')].find(item => item.textContent?.trim() === restoreLabel))
     await waitForCondition(() => patches.length === 1)
     archived = { ...archived, tags: ['review', 'added'], stateChangeSeq: archived.stateChangeSeq + 1 }
     await actClick(rowById('conv:43'))
     assert.equal(closeCount, 1)
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 43 })
     await unmount()
-    await store.getSnapshot().notices.find(notice => notice.action?.label === 'Undo')?.action?.onAction()
+    await store.getSnapshot().notices.find(notice => notice.action?.label === (locale === 'en' ? 'Undo' : '撤销'))?.action?.onAction()
     assert.deepEqual(patches, [{ tags: ['review'], expectedStateSeq: 5 }, { tags: ['review', 'added', ARCHIVED_TAG], expectedStateSeq: 7 }])
     assert.equal(summaryReads, 1)
     assert.deepEqual(store.getConversationWorkingSet(), [local])
@@ -977,8 +978,18 @@ describe('omnibox-modal', () => {
 
     await actKey(renIn, 'r', { code: 'KeyR', altKey: true })
     const rIn2 = document.querySelector<HTMLInputElement>('.omnibox-rename-form input')!
+    const form = rIn2.closest('form')!
+    const saveTitle = form.querySelector<HTMLButtonElement>('button[type="submit"]')!
+    const submit = () => act(async () => { form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
+    assert.equal(rIn2.getAttribute('aria-label'), 'Rename conversation')
+    assert.equal(saveTitle.disabled, true)
+    await actType(rIn2, '  Beta Thread  ')
+    assert.equal(saveTitle.disabled, true)
+    await submit()
+    assert.ok(form.isConnected && patches.length === 0)
     await actType(rIn2, 'Beta Renamed')
-    await act(async () => { rIn2.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
+    assert.equal(saveTitle.disabled, false)
+    await submit()
     assert.deepEqual(patches[0]?.body, { title: 'Beta Renamed' })
     assert.match(document.querySelector('.palette-status-notice [role="status"]')?.textContent ?? '', /Conversation renamed/)
     assert.deepEqual(qaStore.getNotices(), [])

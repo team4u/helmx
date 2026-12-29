@@ -56,12 +56,12 @@ const optionByText = (root: ParentNode, text: string, exact = false): HTMLElemen
 
 test('PluginDetailDialog：SSR 元信息、能力清单、open=false、无图标、右屏按钮与故障态契约', () => {
   const html = renderDrawerHtml({ plugin: makePlugin() })
-  assertMatches(html, [/class="[^"]*helmx-modal[^"]*"/, /role="dialog"/, /工作流引擎/, /builtin:workflow/, /v1\.2\.0/, /subagent/, /cleanup_worktree/, /run/, /inspect/, /before_turn/, /turn_settled/, /Enabled/, /Disable plugin/])
+  assertMatches(html, [/class="[^"]*helmx-modal[^"]*"/, /role="dialog"/, /工作流引擎/, /builtin:workflow/, /v1\.2\.0/, /subagent/, /cleanup_worktree/, /run/, /inspect/, /before_turn/, /turn_settled/, /Enabled/, />Disable</])
   assert.doesNotMatch(html, EMOJI_RE)
 
   const requiredHtml = renderDrawerHtml({ plugin: makePlugin({ required: true }) })
   assertMatches(requiredHtml, [/System required/, /Enabled/, /cleanup_worktree/])
-  assert.doesNotMatch(requiredHtml, /Disable plugin|Enable plugin|Force disable|Uninstall plugin/)
+  assert.doesNotMatch(requiredHtml, />Disable<|>Enable<|Force disable|>Uninstall</)
 
   const closedHtml = renderDrawerHtml({ open: false })
   assert.doesNotMatch(closedHtml, /class="[^"]*helmx-modal[^"]*"|工作流引擎/)
@@ -80,7 +80,7 @@ test('PluginDetailDialog：SSR 元信息、能力清单、open=false、无图标
   assert.doesNotMatch(okHtml, /故障阶段：|<span>Error<\/span>/)
 
   const depBrokenHtml = renderDrawerHtml({ plugin: makePlugin({ id: 'ext:dep-broken', name: '依赖故障插件', enabled: true, status: 'failed', hooks: [], actions: [], tools: [], error: { code: 'plugin_dependency_not_enabled', message: 'Dependency base was force-disabled', stage: 'enable' } }) })
-  assertMatches(depBrokenHtml, [/badge badge-err/, /<span>Error<\/span>/, /plugin_dependency_not_enabled/, /Dependency base was force-disabled/, /Disable plugin/])
+  assertMatches(depBrokenHtml, [/badge badge-err/, /<span>Error<\/span>/, /plugin_dependency_not_enabled/, /Dependency base was force-disabled/, />Disable</])
   assert.doesNotMatch(depBrokenHtml, /badge badge-ok/)
 })
 
@@ -98,13 +98,13 @@ test('PluginDetailDialog：关闭/Escape、settings.panel 挂载、启停 409 �
 
   let toggledPlugin: PluginSummary | null = null
   await withApiStubs({ getConfig: emptyConfig }, () => withMountedRoot(drawerEl({ plugin: makePlugin({ enabled: false }), onToggleEnabled: async (p) => { toggledPlugin = p } }), async ({ rerender, container }) => {
-    const enableBtn = buttonByText(container, 'Enable plugin')!
+    const enableBtn = buttonByText(container, /^Enable$/)!
     assert.equal(enableBtn.disabled, false)
     await actClick(enableBtn)
     assert.equal((toggledPlugin as PluginSummary | null)?.id, 'builtin:workflow')
 
     await rerender(drawerEl({ plugin: makePlugin({ enabled: true }), onToggleEnabled: async () => { throw new ApiClientError('plugin_has_live_tasks', 'Plugin has live tasks', 409) } }))
-    await actClick(buttonByText(container, 'Disable plugin')!)
+    await actClick(buttonByText(container, /^Disable$/)!)
     const callout = container.querySelector('.callout-error')!
     assertMatches(callout.textContent ?? '', [/plugin_has_live_tasks/, /Wait for them to finish or abort them, then retry/])
     assert.ok(container.querySelector('.callout-warn') === null && !container.textContent?.includes('Force disable'))
@@ -120,7 +120,7 @@ test('PluginDetailDialog：关闭/Escape、settings.panel 挂载、启停 409 �
       if (failInUse) throw new ApiClientError('plugin_in_use', '插件存在关联资源', 409, { pluginId: p.id, usages: [{ kind: 'profile_runtime', id: 'coder', label: '角色 "coder" 绑定了运行时 herdr' }, { kind: 'cron_job', id: 'nightly', label: 'Cron 定时任务 "nightly"（每晚 02:00）' }] })
     },
   }), async ({ container }) => {
-    const disableBtn = buttonByText(container, 'Disable plugin')!
+    const disableBtn = buttonByText(container, /^Disable$/)!
     await actClick(disableBtn)
     const callout = container.querySelector('.callout-warn')!
     assertMatches(callout.textContent ?? '', [/Plugin resource confirmation/, /角色 "coder" 绑定了运行时 herdr/, /Cron 定时任务 "nightly"/])
@@ -150,20 +150,20 @@ test('PluginDetailDialog：关闭/Escape、settings.panel 挂载、启停 409 �
   }
   await withApiStubs({ getConfig: emptyConfig }, () => withMountedRoot(drawerEl({ plugin: pluginA, onToggleEnabled }), async ({ rerender, container }) => {
     const renderFor = (p: PluginSummary) => rerender(drawerEl({ plugin: p, onToggleEnabled }))
-    await actClick(buttonByText(container, 'Disable plugin')!)
+    await actClick(buttonByText(container, /^Disable$/)!)
     assert.match(container.querySelector('.callout-warn')?.textContent ?? '', /Usage for ext:alpha/)
     await renderFor(pluginB)
     assert.ok(container.querySelector('.callout-warn') === null && container.querySelector('.callout-error') === null)
 
     await renderFor(pluginA); mode = 'deferred'
-    await actClick(buttonByText(container, 'Disable plugin')!)
+    await actClick(buttonByText(container, /^Disable$/)!)
     await renderFor(pluginB)
     lateGate!.reject(new ApiClientError('plugin_in_use', 'late alpha', 409, { pluginId: pluginA.id, usages: [{ kind: 'cron_job', id: 'late-a', label: 'Late usage from Alpha' }] }))
     await flushMicrotasks()
     assert.ok(container.querySelector('.callout-warn') === null)
 
     mode = 'sync'; await renderFor(pluginA)
-    await actClick(buttonByText(container, 'Disable plugin')!)
+    await actClick(buttonByText(container, /^Disable$/)!)
     assert.ok(container.querySelector('.callout-warn') !== null)
     await renderFor({ ...pluginA, version: '2.0.0' }); mode = 'allow'
     await actClick(buttonByText(container, 'Force disable')!)
@@ -323,7 +323,7 @@ test('PluginDetailDialog & PluginConfigForm：动态加载/保存、configGenera
   assertMatches(enField, [/API key/, /Provider credential\./]); assert.ok(!enField.includes('接口密钥'))
 
   const zhDrawer = renderDrawerHtml({ plugin: makePlugin({ id: 'external:broken', name: { en: 'Broken Plugin', 'zh-CN': '损坏插件' }, description: undefined, enabled: false, status: 'failed', tools: [], actions: [], hooks: [], error: { code: 'plugin_load_failed', message: 'missing entry', stage: 'load' } }) }, makeTestStore({ locale: 'zh-CN' }))
-  assertMatches(zhDrawer, [/损坏插件/, /当前状态/, /异常/, /启用插件/, /插件加载或启用失败/, /故障阶段：模块加载（load） · 错误码：/, /能力清单/, /无声明工具/, /无声明动作/, /无拦截钩子/, /配置项/])
+  assertMatches(zhDrawer, [/损坏插件/, /当前状态/, /异常/, />启用</, /插件加载或启用失败/, /故障阶段：模块加载（load） · 错误码：/, /能力清单/, /无声明工具/, /无声明动作/, /无拦截钩子/, /配置项/])
   assert.doesNotMatch(zhDrawer, /Current status|Capabilities/)
 
   assertMatches(renderFormHtml({ pluginId: 'test:zh-form', locale: 'zh-CN', onSaved: () => {}, config: { values: { endpoint: 'http://localhost', apiKey: '******', enabled: true }, sources: { endpoint: 'default', apiKey: 'configured' }, schema: configSchema({ endpoint: { type: 'string', 'x-helmx': { title: { en: 'Endpoint', 'zh-CN': '端点' } } }, apiKey: { type: 'string', 'x-helmx': { title: { en: 'API key', 'zh-CN': '密钥' }, secret: true } }, enabled: { type: 'boolean', 'x-helmx': { title: { en: 'Enabled', 'zh-CN': '启用' } } } }) } }), [/默认/, /已配置/, /已配置（留空保持不变）/, /清除/, /保存/, /aria-checked="true"/])
@@ -682,7 +682,7 @@ test('Direction 11：快测与重载共享同一清单代次——doctor 在途�
     assert.deepEqual(providerLinks(), ['Models: V1'])
 
     // Reload while doctor is in flight: the manifest sequence re-reads the new registration and the entry moves to V2.
-    await actClick(buttonByText(container, 'Reload plugin'))
+    await actClick(buttonByText(container, /^Reload$/))
     await waitForCondition(() => providerLinks()[0] === 'Models: V2')
     assert.equal(manifestCalls, 3)
 
@@ -691,7 +691,7 @@ test('Direction 11：快测与重载共享同一清单代次——doctor 在途�
     await waitForCondition(() => container.querySelector('.plugin-install-doctor') !== null)
     assert.deepEqual(providerLinks(), ['Models: V2'])
     assert.doesNotMatch(container.textContent ?? '', /Models: V1/)
-    assert.equal(buttonByText(container, 'Reload plugin').disabled, false)
+    assert.equal(buttonByText(container, /^Reload$/).disabled, false)
   }))
 })
 

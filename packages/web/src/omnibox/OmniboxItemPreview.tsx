@@ -207,7 +207,7 @@ export function OmniboxItemPreview({
         )}
         {item.secondaryAction && <Button type="button" variant="secondary" size="sm" onClick={() => onExecute(item, { secondary: true })}>{item.secondaryAction.label}</Button>}
         {canRename && <Button type="button" variant="ghost" size="sm" onClick={() => onStartRename(item)}>{t('common.rename')}</Button>}
-        {canArchive && <Button type="button" variant="ghost" size="sm" onClick={() => onToggleArchive(item)}>{t(archived ? 'modals.omnibox.action.restore' : 'modals.omnibox.action.archive')}</Button>}
+        {canArchive && <Button type="button" variant="ghost" size="sm" onClick={() => onToggleArchive(item)}>{t(archived ? 'common.restore' : 'common.archive')}</Button>}
         {canCloseTab && <Button type="button" variant="ghost" size="sm" onClick={() => onCloseTab(item.workspaceTabKey!)}>{t('common.close')}</Button>}
       </div>
     </aside>

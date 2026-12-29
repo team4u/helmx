@@ -144,7 +144,7 @@ export function NodeDetailDialog({
         footer={
           <Stack direction="horizontal" gap="sm" align="center" justify="between" className="flex-1">
             <div>
-              {canDelete && <Button variant="danger" size="sm" icon="trash-2" disabled={deleting} onClick={() => patchView({ confirmDeleteOpen: true })}>{t(deleting ? 'nodes.drawer.deleting' : 'nodes.drawer.delete')}</Button>}
+              {canDelete && <Button variant="danger" size="sm" icon="trash-2" disabled={deleting} onClick={() => patchView({ confirmDeleteOpen: true })}>{t(deleting ? 'ui.editor.deleting' : 'common.delete')}</Button>}
             </div>
             <Button variant="ghost" size="sm" disabled={deleting} onClick={onClose}>{t('common.close')}</Button>
           </Stack>
@@ -277,7 +277,7 @@ export function NodeDetailDialog({
           open={view.confirmDeleteOpen} inline={inline}
           onOpenChange={(next) => { if (!next && !deleting) patchView({ confirmDeleteOpen: false }) }}
           title={t('nodes.drawer.deleteConfirm.title')} description={t('nodes.drawer.deleteConfirm.body', { name: displayName, id: node.id })}
-          confirmText={t(deleting ? 'nodes.drawer.deleting' : 'nodes.drawer.deleteConfirm.confirm')}
+          confirmText={t(deleting ? 'ui.editor.deleting' : 'common.delete')}
           cancelText={t('common.cancel')} danger pending={deleting}
           onConfirm={() => {
             if (!canDelete || deleting) return

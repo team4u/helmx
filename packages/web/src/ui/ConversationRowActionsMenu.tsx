@@ -110,7 +110,7 @@ export function ConversationRowActionsMenu({
 
   const menuLabel = t(hostArchiveAction === null ? 'conv.row.pluginActions' : 'conv.row.actions')
   const menuAriaLabel = t('conv.row.menuAria', { id: conversation.id, label: menuLabel })
-  const pinLabel = t(conversation.pinned ? 'shell.sidebar.unpinConversation' : 'shell.sidebar.pinConversation')
+  const pinLabel = t(conversation.pinned ? 'common.unpin' : 'common.pin')
   const rowItem = (label: string, icon: HelmxIconName, opts: { title?: string; disabled?: boolean; spin?: boolean; danger?: boolean; onSelect: () => void }) => (
     <DropdownMenuItem className={opts.danger ? 'popover-item popover-item-danger' : undefined} danger={opts.danger} disabled={opts.disabled} title={opts.title ?? label} onSelect={opts.onSelect}>
       <span className="pane-more-item-label"><HelmxIcon name={icon} size={13} className={opts.spin ? 'spin-slow' : undefined} />{label}</span>
@@ -130,7 +130,7 @@ export function ConversationRowActionsMenu({
       {canPin && rowItem(pinLabel, pinning ? 'loader' : conversation.pinned ? 'pin-off' : 'pin', { disabled: pinning, spin: pinning, onSelect: () => void runHostPinAction() })}
       {canRename && rowItem(t('common.rename'), 'edit-3', { onSelect: () => { suppressCloseFocusRestoreRef.current = true; closeMenus(); onRequestRename?.() } })}
       {hostArchiveAction !== null && rowItem(
-        t(hostArchiveAction === 'archive' ? 'conv.pane.archiveConversation' : 'conv.pane.restoreConversation'),
+        t(hostArchiveAction === 'archive' ? 'common.archive' : 'common.restore'),
         archiving ? 'loader' : hostArchiveAction === 'archive' ? 'archive' : 'rotate-ccw',
         { disabled: archiving, spin: archiving, title: t(hostArchiveAction === 'archive' ? 'conv.row.archiveTitle' : 'conv.row.restoreTitle'), onSelect: () => void runHostArchiveAction() },
       )}
@@ -141,7 +141,7 @@ export function ConversationRowActionsMenu({
       {canDelete && (
         <>
           {(hasHostItems || (prependItems?.length ?? 0) > 0 || menuGroups.length > 0) && <DropdownMenuSeparator />}
-          {rowItem(t('conv.pane.deleteConversation'), 'trash-2', { danger: true, disabled: deleting, title: t('common.irreversibleAction'), onSelect: () => { if (!inScope()) return; suppressCloseFocusRestoreRef.current = true; setDeleteConfirmOpen(true) } })}
+          {rowItem(t('common.delete'), 'trash-2', { danger: true, disabled: deleting, title: t('common.irreversibleAction'), onSelect: () => { if (!inScope()) return; suppressCloseFocusRestoreRef.current = true; setDeleteConfirmOpen(true) } })}
         </>
       )}
     </>
@@ -154,7 +154,7 @@ export function ConversationRowActionsMenu({
           <IconButton ref={triggerRef} variant="ghost" size="xs" tabIndex={triggerTabIndex} icon={<HelmxIcon name="more" size={13} />} label={menuLabel} aria-label={menuAriaLabel} onClick={(e) => e.stopPropagation()} />
         </DropdownMenuTrigger>
         <DropdownMenuPortal>
-          <DropdownMenuContent className="pane-more-popover conversation-menu-content" align="end" sideOffset={4} onCloseAutoFocus={handleCloseAutoFocus}>{menuItems}</DropdownMenuContent>
+          <DropdownMenuContent className="pane-more-popover conversation-menu-content" aria-label={menuAriaLabel} align="end" sideOffset={4} onCloseAutoFocus={handleCloseAutoFocus}>{menuItems}</DropdownMenuContent>
         </DropdownMenuPortal>
       </DropdownMenu>
       {contextMenu !== undefined && (
@@ -164,7 +164,7 @@ export function ConversationRowActionsMenu({
         <ConfirmDialog
           open={deleteConfirmOpen} onOpenChange={setDeleteConfirmOpen}
           title={t('conv.pane.deleteConfirmTitle', { id: conversation.id })} description={t('common.irreversibleAction')}
-          confirmText={t('conv.pane.deleteConversation')} danger onCancel={() => setDeleteConfirmOpen(false)}
+          confirmText={t('common.delete')} danger onCancel={() => setDeleteConfirmOpen(false)}
           onConfirm={() => {
             if (deletingRef.current || !inScope()) return
             deletingRef.current = true; setDeleteConfirmOpen(false)

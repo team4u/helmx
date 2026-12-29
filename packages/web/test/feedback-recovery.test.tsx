@@ -187,7 +187,7 @@ test('single & batch archive Undo: live tag merge, CAS expectedStateSeq, no focu
   }, async () => {
     const store = makeTestStore({ conversations: [conv1] })
     await withStoreRoot(store, e(React.Fragment, null, e(ConversationRowActionsMenu, { conversation: conv1 }), e(ToastOverlay)), async ({ host }) => {
-      await openRowMenuAndClick(host, 'Archive conversation')
+      await openRowMenuAndClick(host, 'Archive')
       assert.deepEqual(calls1[0], { id: 1, body: { tags: ['important', ARCHIVED_TAG], expectedStateSeq: 3 } })
       assert.notEqual(document.querySelector('.toast-overlay')?.contains(document.activeElement), true)
 
@@ -210,7 +210,7 @@ test('single & batch archive Undo: live tag merge, CAS expectedStateSeq, no focu
   }, async () => {
     const store = makeTestStore({ conversations: [delConv] })
     await withStoreRoot(store, e(React.Fragment, null, e(ConversationRowActionsMenu, { conversation: delConv }), e(ToastOverlay)), async ({ host }) => {
-      await openRowMenuAndClick(host, 'Archive conversation')
+      await openRowMenuAndClick(host, 'Archive')
       await setConvs(store, [])
       await actClick(mustQuery<HTMLButtonElement>(document, '.toast-custom-action-btn')); await flushMicrotasks()
       assert.ok(calls2.length === 1 && store.getNotices().some((n) => n.level === 'warning' && n.title === 'Cannot undo'))
@@ -364,11 +364,11 @@ test('computeDeletionImpact, ConversationConfirmDialogs, and ConversationRowActi
   const gate = deferred<{ ok: true }>()
   await withApiStubs(conversationsApi, { remove: ((id: number) => { removeCalls.push(id); return gate.promise }) as typeof conversationsApi.remove }, async () => {
     await withStoreRoot(store, e(React.Fragment, null, e(ConversationRowActionsMenu, { conversation: c1, enableDelete: true }), e(ToastOverlay)), async ({ host }) => {
-      await openRowMenuAndClick(host, 'Delete conversation')
+      await openRowMenuAndClick(host, 'Delete')
       const dialog = getByRole(document, 'alertdialog')
       const impact = mustQuery<HTMLElement>(dialog, '.delete-impact-summary').textContent ?? ''
       for (const s of ['Target: #1 Root task', 'Cascade deletes 1 derived sub-conversation(s)', '1 active run(s) will be aborted', 'workspace files on disk are kept']) assert.ok(impact.includes(s))
-      await actClick(buttonByText(dialog, 'Delete conversation')!); await flushMicrotasks()
+      await actClick(buttonByText(dialog, /^Delete$/)!); await flushMicrotasks()
       assert.deepEqual(removeCalls, [1])
       await act(async () => { gate.resolve({ ok: true }); await flushMicrotasks() })
       const feedback = mustQuery<HTMLElement>(host, '.toast-item')

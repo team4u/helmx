@@ -351,11 +351,11 @@ test('ModelCenter keeps the current navigation when a custom gateway mutation se
     await actType(container.querySelector<HTMLInputElement>('#model-drawer-base-url'), 'https://example.com/v1')
     await actType(container.querySelector<HTMLTextAreaElement>('#model-drawer-custom-models'), 'test-model')
     for (const [action, pending, count, next, message] of [
-      ['Create gateway', pendingCreate, 1, gateway.id, /test-gateway/],
+      ['Create', pendingCreate, 1, gateway.id, /test-gateway/],
       ['Delete gateway', pendingDelete, 2, 'openai', /existing-gateway/],
     ] as const) {
       await actClick(buttonByText(container, action))
-      if (action === 'Delete gateway') await actClick(buttonByText(container, 'Confirm deletion'))
+      if (action === 'Delete gateway') await actClick(buttonByText(container.querySelector('[role="alertdialog"]')!, /^Delete$/))
       assert.equal(writes, count)
       const target = { kind: 'models', providerId: next } as const
       await act(async () => { store.actions.openTarget(target) })

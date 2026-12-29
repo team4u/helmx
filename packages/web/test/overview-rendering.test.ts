@@ -1163,7 +1163,7 @@ test('总览同树命中可独立打开，标题路径、工作台、菜单和�
     assert.ok(trigger.getAttribute('aria-label')?.includes('4'))
     await openDropdownTrigger(trigger)
     const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
-    assert.ok(!items.some(el => /Archive|Pin conversation/.test(el.textContent ?? '')))
+    assert.ok(!items.some(el => /^(Archive|Pin)$/.test(el.textContent?.trim() ?? '')))
     await clickMenuItem(items.find(el => el.textContent?.includes('Open in workbench'))!)
     assert.deepEqual(store.getRightTarget(), { kind: 'conversation', conversationId: 4 })
     await runAct(() => (document.activeElement as HTMLElement | null)?.blur())

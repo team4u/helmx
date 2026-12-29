@@ -53,7 +53,8 @@ test('SidebarConversationList: root row menu, shared ··· state, delete dialog
 
         assert.equal((await rightClick(rootRow)).defaultPrevented, true)
         assert.equal(rootRow.getAttribute('data-context-menu-open'), 'true')
-        for (const l of ['Open in workbench', 'Archive conversation', 'Delete conversation']) assert.ok(menuLabels().includes(l))
+        assert.equal(getByRole(document.body, 'menu').getAttribute('aria-label'), 'Conversation actions · #1')
+        for (const l of ['Open in workbench', 'Archive', 'Delete']) assert.ok(menuLabels().includes(l))
         await dismissMenu()
         assert.ok(rootRow.getAttribute('data-context-menu-open') === null && document.activeElement === rootBtn)
 
@@ -61,11 +62,11 @@ test('SidebarConversationList: root row menu, shared ··· state, delete dialog
         await rightClick(rootRow, { clientX: 120, clientY: 80 })
         assert.ok(menuCount() === 1 && rootRow.getAttribute('data-context-menu-open') === 'true')
 
-        await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Delete conversation' })); await flushMacrotask(0)
+        await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Delete' })); await flushMacrotask(0)
         const dialog = document.body.querySelector<HTMLElement>('[role="alertdialog"]')!
         assert.ok(dialog && document.activeElement !== rootBtn)
         assert.ok(!(await rightClick(dialog, { clientX: 200, clientY: 200 })).defaultPrevented && menuCount() === 0)
-        await actClick(buttonByText(dialog, /^Delete conversation$/))
+        await actClick(buttonByText(dialog, /^Delete$/))
         await overviewSettle(); assert.deepEqual(stub.deletes, [1])
       },
     )
@@ -85,10 +86,10 @@ test('SidebarConversationList: root row menu, shared ··· state, delete dialog
     await withSidebarList([conv({ id: 5, title: '待归档会话', createdAt: 9000, updatedAt: 9000 })], async ({ container }) => {
       const rootRow = container.querySelector<HTMLButtonElement>('button.sidebar-overview-open[title="待归档会话"]')!.closest<HTMLElement>('.nav-item.sidebar-overview-item')!
       await rightClick(rootRow, { clientX: 60, clientY: 50 })
-      await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Archive conversation' })); await flushMacrotask(0)
+      await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Archive' })); await flushMacrotask(0)
       assert.ok(patches.length === 1 && patches[0]?.tags?.includes(ARCHIVED_TAG))
       await actPointerDown(rootRow.querySelector('.nav-item-row-actions button[aria-haspopup="menu"]')); await flushMicrotasks()
-      assert.equal(getByRole(document.body, 'menuitem', { name: 'Archive conversation' }).getAttribute('aria-disabled'), 'true')
+      assert.equal(getByRole(document.body, 'menuitem', { name: 'Archive' }).getAttribute('aria-disabled'), 'true')
       await act(async () => patchGate.resolve(jsonOk({ id: 5, tags: [ARCHIVED_TAG] })))
       await overviewSettle(); await flushMacrotask(0); assert.equal(menuCount(), 0)
     })
@@ -127,18 +128,18 @@ test('ConversationOverview card right-click & ConversationRowActionsMenu zero-ac
 
     assert.equal((await rightClick(humanCard, { clientX: 150, clientY: 120 })).defaultPrevented, true)
     assert.equal(humanCard.getAttribute('data-context-menu-open'), 'true')
-    for (const l of ['Open in workbench', 'Archive conversation', 'Delete conversation']) assert.ok(menuLabels().includes(l))
+    for (const l of ['Open in workbench', 'Archive', 'Delete']) assert.ok(menuLabels().includes(l))
     await dismissMenu()
     assert.ok(humanCard.getAttribute('data-context-menu-open') === null && document.activeElement === humanOpen)
 
     await rightClick(humanCard, { clientX: 150, clientY: 120 })
-    await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Archive conversation' }))
+    await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Archive' }))
     await overviewSettle()
     assert.ok(stub.patches.length === 1 && stub.patches[0]?.id === 1 && stub.patches[0]?.tags?.includes(ARCHIVED_TAG))
 
     await rightClick(helmxCard, { clientX: 300, clientY: 120 })
-    assert.ok(menuLabels().includes('Open in workbench') && !menuLabels().includes('Archive conversation') && menuLabels().includes('Delete conversation'))
-    await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Delete conversation' })); await flushMacrotask(0)
+    assert.ok(menuLabels().includes('Open in workbench') && !menuLabels().includes('Archive') && menuLabels().includes('Delete'))
+    await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Delete' })); await flushMacrotask(0)
     const dialog = document.body.querySelector<HTMLElement>('[role="alertdialog"]')!
     assert.ok(dialog && document.activeElement !== helmxCard.querySelector('.overview-card-open'))
     await actClick(buttonByText(dialog, /^Cancel$/)); await flushMacrotask(0)

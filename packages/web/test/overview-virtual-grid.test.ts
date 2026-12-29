@@ -133,7 +133,7 @@ test('总览滚动不卸载焦点卡、右键菜单及后续删除确认框', as
       await scroll(2500)
       assert.ok(!first!.isConnected && !other!.isConnected && focused!.isConnected && menuTrigger!.isConnected)
       assert.ok(document.querySelector('[role="menu"]'))
-      await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Delete conversation' }))
+      await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Delete' }))
       await waitForCondition(() => !!document.querySelector('[role="alertdialog"]'))
       const dialog = document.querySelector('[role="alertdialog"]')!
       await scroll(4000)

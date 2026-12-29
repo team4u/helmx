@@ -187,7 +187,7 @@ test('NodeCard, NodeDetailDialog & NodeCenter SSR: states, unreported tools hone
   assertHas(renderHtml(drawerEl({ isNew: true })), ['Connect a new compute node', 'Node ID', 'Issue access token'])
   for (const [props, expected] of [[{ node: nodes[0]! }, false], [{ node: null, isNew: true }, false], [{ node: nodes[1]! }, true]] as const) {
     const html = renderHtml(drawerEl(props), { locale: 'en', nodes: nodes as never })
-    assert.ok(html.includes('Delete node') === expected && !EMOJI_RE.test(html))
+    assert.ok(html.includes('>Delete<') === expected && !EMOJI_RE.test(html))
   }
 
   const exhaustedNode: NodeInfo = { ...nodes[2]!, autoUpgrade: { status: 'failed', targetVersion: '0.6.0', attempts: 3, updatedAt: 1, exhausted: true, reason: 'Node mac upgrade failed (unknown): spawn npm ENOENT' } }
@@ -366,14 +366,15 @@ test('NodeDetailDialog: Hub address chips, custom URL/ID validation, tools filte
         assert.equal(refreshCount, 1)
 
         const confirmDelete = async () => {
-          await actClick(buttonMatching(container, /^Delete node$/)!)
-          await actClick(container.querySelector<HTMLButtonElement>('[role="alertdialog"] button.btn-danger')!)
+          await actClick(buttonMatching(container, /^Delete$/)!)
+          await actClick(buttonMatching(container.querySelector('[role="alertdialog"]')!, /^Delete$/)!)
         }
-        const deleteBtn = buttonMatching(container, /^Delete node$/)!
+        const deleteBtn = buttonMatching(container, /^Delete$/)!
         assert.ok(deleteBtn.classList.contains('btn-danger') && deleteBtn.classList.contains('btn-sm') && !deleteBtn.classList.contains('text-err'))
         await actClick(deleteBtn)
         const dialog = container.querySelector('[role="alertdialog"]')!
         assert.ok(dialog !== null && dialog.textContent?.includes(failedNode.id) && removedCalls.length === 0)
+        assert.match(dialog.textContent ?? '', /Delete compute node.*access token will be revoked/)
         await actClick(buttonMatching(dialog, /^Cancel$/)!)
         assert.ok(container.querySelector('[role="alertdialog"]') === null && removedCalls.length === 0)
 

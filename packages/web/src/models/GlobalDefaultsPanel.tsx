@@ -193,7 +193,7 @@ export function GlobalDefaultsPanel({ defaultModelInfo, onSaved, searchQuery = '
           </Card>
         )}
       </Stack>
-      <EditorActions sticky saving={saving} saveDisabled={!dirty || staleRows} onSave={handleSave} saveLabel={t(saving ? 'models.saving' : 'common.save')}
+      <EditorActions sticky saving={saving} saveDisabled={!dirty || staleRows} onSave={handleSave} saveLabel={t(saving ? 'ui.editor.saving' : 'common.save')}
         onCancel={hasDraft ? cancel : undefined} cancelLabel={t('common.cancel')}
         leading={staleRows ? <StatusCallout tone="warn">{t('models.defaults.changedExternally')}</StatusCallout> : saveError && <StatusCallout tone="err" breakWord remediation={resolveModelErrorRemediation(saveError, t)} onRetry={handleSave} retryLabel={t('common.retry')} retryDisabled={!dirty || saving}>{saveError}</StatusCallout>} />
     </>

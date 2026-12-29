@@ -149,16 +149,19 @@ test('ModelDetailDialog DOM: filtered bulk toggles, expand/collapse, chip badges
       await actType(container.querySelector<HTMLInputElement>('#model-drawer-custom-id')!, 'local-vllm')
       await actType(container.querySelector<HTMLInputElement>('#model-drawer-base-url')!, 'http://127.0.0.1:8000/v1')
       await actType(container.querySelector<HTMLTextAreaElement>('#model-drawer-custom-models')!, 'qwen-72b\nllama-3')
-      await actClick(buttonByText(container, 'Create gateway')!)
+      await actClick(buttonByText(container, /^Create$/)!)
       assert.deepEqual(created, [{ id: 'local-vllm', label: undefined, protocol: 'openai', baseUrl: 'http://127.0.0.1:8000/v1', models: ['qwen-72b', 'llama-3'], apiKey: undefined }])
 
       await rerender(drawerEl({ provider: makeProvider({ id: 'local-vllm', name: 'Local vLLM', custom: true, protocol: 'openai', baseUrl: 'http://127.0.0.1:8000/v1', gatewayModels: ['qwen-72b'], models: [{ id: 'qwen-72b', name: 'qwen-72b', enabled: true }] }), onDeleteCustomGateway: async (id) => { deleted.push(id) } }))
-      const delBtn = buttonByText(container, 'Delete gateway')!
+      assert.ok(buttonByText(container, /^Delete credentials$/))
+      const delBtn = buttonByText(container, /^Delete gateway$/)
       const saveBtn = buttonByText(container, /^Save$/)!
       assert.ok(delBtn.classList.contains('btn-danger') && delBtn.classList.contains('btn-sm') && !delBtn.classList.contains('text-err') && saveBtn.classList.contains('btn-primary') && saveBtn.classList.contains('btn-sm'))
       await actClick(delBtn)
       assert.equal(deleted.length, 0)
-      await actClick(container.querySelector<HTMLButtonElement>('[role="alertdialog"] button.btn-danger')!)
+      const confirm = container.querySelector('[role="alertdialog"]')!
+      assert.match(confirm.textContent ?? '', /Delete custom gateway Local vLLM\? Models exposed by this gateway will no longer be available/)
+      await actClick(buttonByText(confirm, /^Delete$/))
       assert.deepEqual(deleted, ['local-vllm'])
 
       // Keyboard: Escape clears filter without closing; IME Mod+Enter ignored; Ctrl+Enter saves

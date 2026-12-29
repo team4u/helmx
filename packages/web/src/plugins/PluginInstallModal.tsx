@@ -55,7 +55,7 @@ export function PluginInstallModal({ open, onClose, onInstalled, inline = false 
         <>
           <Button variant="ghost" size="sm" disabled={installing} onClick={onClose}>{t('common.cancel')}</Button>
           <Button variant="primary" size="sm" icon="download" pending={installing} disabled={!submittable} onClick={() => void handleInstall()}>
-            {t(installing ? 'plugins.install.installing' : 'plugins.install.submit')}
+            {t(installing ? 'plugins.install.installing' : 'plugins.package.action.install')}
           </Button>
         </>
       }

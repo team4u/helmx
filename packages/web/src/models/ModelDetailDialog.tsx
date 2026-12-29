@@ -291,7 +291,7 @@ function ProviderEditor({
               label: t(canDeleteCredential ? 'models.credentials.delete' : 'models.custom.deleteAction'),
               onClick: () => setConfirmDialog(canDeleteCredential ? 'credential' : 'gateway'),
             } : undefined}
-            saveLabel={t(pending.has('saving') ? 'models.saving' : isNewCustom ? 'models.custom.createAction' : 'common.save')}
+            saveLabel={t(pending.has('saving') ? 'ui.editor.saving' : isNewCustom ? 'common.create' : 'common.save')}
             onCancel={requestClose} cancelLabel={t('common.cancel')}
             leading={<>
               {canDeleteCredential && canDeleteGateway && <Button variant="danger" size="sm" icon="trash-2" onClick={() => setConfirmDialog('gateway')} disabled={busy}>{t('models.custom.deleteAction')}</Button>}
@@ -457,7 +457,7 @@ function ProviderEditor({
         open={confirmDialog === 'gateway' || confirmDialog === 'credential'} onOpenChange={(next) => { if (!next) setConfirmDialog('none') }}
         title={t(confirmDialog === 'gateway' ? 'models.custom.deleteConfirmTitle' : 'models.confirm.title')}
         description={t(confirmDialog === 'gateway' ? 'models.custom.deleteConfirmBody' : 'models.confirm.body', { name: provider?.name ?? provider?.id ?? t('models.confirm.thisProvider') })}
-        confirmText={t('common.confirmDeletion')} cancelText={t('common.cancel')} danger inline={inline} pending={pending.has('deleting')}
+        confirmText={t('common.delete')} cancelText={t('common.cancel')} danger inline={inline} pending={pending.has('deleting')}
         onConfirm={handleConfirmDelete} onCancel={() => setConfirmDialog('none')}
       />
     </>
