@@ -253,9 +253,9 @@ export function ProjectConversationDetails({ project, revision, selectedId, clos
   const t = useText()
   const changes = usePluginDoc<{ revision: number }>('revision', 'builtin:collaboration')
   const projectChanges = useProjectQueryRevision(project.id)
-  const detailRevision = `${revision}/${changes?.revision}/${projectChanges.revision}`
+  const workRevision = `${revision}/${changes?.revision}`
   const detail = usePluginQuery<ProjectActivity>('activity', { projectId: project.id, rootId: selectedId }, {
-    revision: detailRevision, enabled: isPosInt(selectedId),
+    revision: `${workRevision}/${projectChanges.revision}`, enabled: isPosInt(selectedId),
   })
   const { byId, latest, reload } = useLatestActivity(detail.data, selectedId)
   const state = byId.get(selectedId)
@@ -263,7 +263,7 @@ export function ProjectConversationDetails({ project, revision, selectedId, clos
   return <>
     {projectChanges.error && <PluginQueryState query={projectChanges} />}
     {state?.loadError && <PluginQueryState query={{ error: state.loadError, retry: reload }} />}
-    {selected ? <ConversationDialog project={project} item={latest(selected)} revision={detailRevision} close={close} saved={saved} />
+    {selected ? <ConversationDialog project={project} item={latest(selected)} revision={workRevision} close={close} saved={saved} />
       : state?.missing || detail.ready || !isPosInt(selectedId)
         ? <Callout tone="warn">{t('Conversation unavailable', '会话不可用')} <Button size="xs" variant="inline" onClick={close}>{t('Close', '关闭')}</Button></Callout>
         : <PluginQueryState query={detail} />}

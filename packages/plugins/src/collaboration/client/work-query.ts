@@ -103,14 +103,15 @@ export function useSharedQuery<T>(action: string, input: object | null, revision
         offset += page.items.length
         if (!query.listeners.size || query.snapshot !== pending) return
         // A conversation rename can change full-text matches without advancing the work ledger.
-        if (page.total !== total || offset < total && !page.items.length || offset > args.limit && all.size !== offset
-          || offset >= total && !executionsUnchanged(started, query.checked, all)) {
+        if (page.total !== total || offset < total && !page.items.length || offset > args.limit && all.size !== offset) {
           if (restart) return load(false)
           throw new Error('Work changed while loading. Retry the query.')
         }
         if (offset >= total) break
         page = await callAction(action, { ...args, offset }, { intent: 'query' }) as WorkPage
       }
+      // Each observed transition invalidates the snapshot independently of pagination errors.
+      if (!executionsUnchanged(started, query.checked, all)) return load()
       query.ids = new Set(all.keys())
       return { total: all.size, items: [...all.values()], unavailable: [...unavailable] }
     }

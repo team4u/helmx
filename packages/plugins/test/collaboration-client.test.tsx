@@ -216,6 +216,25 @@ test('a matching work title adds only a details action and loads the selected wo
   })
 })
 
+test('execution start and finish during successive reads settle on the latest work page', async () => {
+  const gates = [deferred(), deferred()]
+  let count = 0
+  const h = fixture([], { async workPage() {
+    const index = count++
+    await gates[index]?.promise
+    return { total: 1, items: [item(index === 2 ? 'latest' : 'old', { workId: 'work' })], unavailable: [] }
+  } })
+  await dom.withMountedRoot(h.view(), async () => {
+    for (const [i, gate] of gates.entries()) {
+      await React.act(async () => h.docs.set(`${pluginId}/revision`, { generation: 'first', revision: 1, recent: [], executions: { revision: i + 1, recent: ['work'] } }))
+      await React.act(async () => { gate.resolve() })
+    }
+    assert.equal(count, 3)
+    assert.ok(h.row('latest'))
+    assert.equal(h.calls.filter(a => a === 'topics').length, 1)
+  })
+})
+
 test('execution changes invalidate matching related work without reloading topics or unrelated work', async () => {
   const h = fixture([item('related')])
   const publish = (revision: number, ...recent: string[]) => React.act(async () => {

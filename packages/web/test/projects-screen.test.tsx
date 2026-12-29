@@ -1304,6 +1304,25 @@ test('a pending membership refresh removes stale project commands and a late res
 })
 
 
+test('project activity and work execution notifications refresh only the selected assignment once', async () => {
+  const h = await mountPage({ ...detail, dialog: 'conversation-4' })
+  h.state.results = [{ workId: 'review', scope: { pluginId, id: 'alpha' }, sourceConversationId: 1, targetConversationId: 4,
+    revision: 1, phase: 'active', title: 'Review code', text: 'Check details', reports: [], changes: [], operations: [], unavailable: [] }]
+  const reads = () => h.logs.actions.filter(a => a.actionId === 'work_detail').length
+  const notify = async (revision: number, workId: string) => {
+    await act(async () => h.publishDoc('revision', { revision: 1, executions: { revision, recent: [workId] } }, collaborationId))
+    await h.invalidateProject()
+  }
+  await click('Work details', dialog())
+  assert.equal(reads(), 1)
+  await notify(1, 'other')
+  assert.equal(reads(), 1)
+  await notify(2, 'review')
+  assert.equal(reads(), 2)
+  await h.revise()
+  assert.equal(reads(), 3)
+})
+
 test('request history retains a transferred sender number without linking outside the project', async () => {
   const h = await mountPage({ ...detail, dialog: 'conversation-4' })
   assert.deepEqual(h.last('activity'), { ...detail, rootId: 4 })
