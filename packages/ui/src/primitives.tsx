@@ -255,7 +255,7 @@ export function Screen(props: ScreenProps): ReactNode {
     if (topbarMode || !hosted || setBeforeTabClose === undefined) return
     if (hasBeforeTabClose) {
       registeredBeforeCloseRef.current = true
-      setBeforeTabClose(() => beforeTabCloseRef.current?.() ?? true)
+      setBeforeTabClose(reason => beforeTabCloseRef.current?.(reason) ?? true)
     } else if (registeredBeforeCloseRef.current) {
       registeredBeforeCloseRef.current = false
       setBeforeTabClose(null)

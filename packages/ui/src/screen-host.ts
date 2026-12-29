@@ -12,7 +12,8 @@ export interface ScreenTabMetaUpdate {
   readonly statusLabel?: string
 }
 
-export type ScreenBeforeTabCloseHandler = () => boolean | Promise<boolean>
+/** Explicit replacement checks the source editor. A completed rename may rebind it in place. */
+export type ScreenBeforeTabCloseHandler = (reason?: 'replace') => boolean | Promise<boolean>
 
 export interface ScreenHostState {
   readonly hosted: boolean

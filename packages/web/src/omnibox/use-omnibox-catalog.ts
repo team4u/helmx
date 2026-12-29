@@ -341,7 +341,7 @@ export function useOmniboxCatalog({
       close()
       void openWorkspaceFileVerified(
         { conversationId: intent.conversationId, path: intent.path, ...(intent.startLine !== undefined ? { startLine: intent.startLine } : {}), ...(intent.endLine !== undefined ? { endLine: intent.endLine } : {}), ...(forceSplit ? { mode: 'pinned' as const } : {}) },
-        { openFilePreview: actions.openFilePreview, pushNotice: actions.pushNotice, t },
+        { openFilePreview: actions.openFilePreview, pushNotice: actions.pushNotice, t, getConversationSummary: externalStore?.getConversationSummary },
       )
       return
     }

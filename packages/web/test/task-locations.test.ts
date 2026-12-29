@@ -36,6 +36,12 @@ test('activity reuses an open document and preserves distinct page links', () =>
   store.actions.openTarget(page('first'))
   locateActivity(store, { type: 'navigate', target: page('second') })
   expect(store.getPrimaryTarget()).toEqual(page('second'))
+  store.actions.openTarget(page('first'), { split: true })
+  store.actions.closeTarget(page('first'))
+  expect(store.getRightOpen()).toBe(false)
+  expect(store.getPrimaryTarget()).toEqual(page('second'))
+  store.actions.closeTarget(doc('a', 'different selection'))
+  expect(store.getWorkspaceTabs().strip.tabs.map(tab => tab.key)).not.toContain('screen:notes/library?note=a')
 })
 
 test('prefer the current split to a standalone conversation unless the user selects that tab', () => {

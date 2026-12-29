@@ -1,5 +1,6 @@
 import { encodeNavigationSegment as encodeSegment, parsePositiveSafeInt, isPlainObject, isPrototypeParamKey, type DraftScope } from '@helmx/protocol/browser'
-import type { ResolvedTarget } from './types.js'
+import { screenDocumentQuery } from './screen-document-key.js'
+import type { FocusedPanel, ResolvedTarget } from './types.js'
 
 export const decodeSegment = (value: string): string | null => {
   try { const d = decodeURIComponent(value); return d === '' ? null : d } catch { return null }
@@ -53,6 +54,48 @@ export function parseAgentSlot(raw: string): AgentTarget | null {
 export function overviewTabKey({ params }: Extract<ResolvedTarget, { kind: 'overview' }>) {
   return params?.fixed === '1' && params.scope?.startsWith('groups:')
     ? `overview?scope=${encodeURIComponent(params.scope)}&fixed=1` : 'overview'
+}
+
+export type ScreenCatalog = readonly { pluginId: string; spec: { id?: string; workspaceTabs?: Parameters<typeof screenDocumentQuery>[1] } }[]
+export const screenBaseKey = (pluginId: string, screenId: string): `screen:${string}` => `screen:${pluginId}/${screenId}`
+
+function documentQuery(target: Extract<ResolvedTarget, { kind: 'screen' }>, screens?: ScreenCatalog) {
+  const spec = screens?.find(e => e.pluginId === target.pluginId && e.spec.id === target.screenId)?.spec.workspaceTabs
+  return screenDocumentQuery(target, spec)
+}
+
+// The two strips have distinct persisted addresses. Only the address prefix depends on placement.
+export function targetToWorkspaceTabKey(target: ResolvedTarget, screens?: ScreenCatalog, panel: FocusedPanel = 'primary'): string {
+  const split = panel === 'split'
+  switch (target.kind) {
+    case 'conversation': return `${split ? 'c:' : 'c/'}${target.conversationId}`
+    case 'agent': return `${split ? 'a:' : 'agent:'}${draftSlot(target)}`
+    case 'assistant': return 'assistant'
+    case 'overview': return overviewTabKey(target)
+    case 'screen': {
+      const base = split ? `views:${target.pluginId}/${target.screenId}` : screenBaseKey(target.pluginId, target.screenId)
+      const query = documentQuery(target, screens)
+      return query === undefined ? base : `${base}?${query}`
+    }
+    default: return `settings:${target.kind}`
+  }
+}
+
+// A document owns one editor across routes. Directory pages and filtered overviews
+// can share a strip slot while still showing different content side by side.
+export function workspaceContentKey(target: ResolvedTarget, screens?: ScreenCatalog): string {
+  if (target.kind === 'agent' && target.draftId) return `agent:draft:${target.draftId}`
+  const base = formatTargetValue(target)
+  if (target.kind === 'agent') return JSON.stringify([base, target.nodeId, target.cwd])
+  if (target.kind === 'skills') return JSON.stringify([base, target.nodeId])
+  if (target.kind === 'screen' || target.kind === 'overview') {
+    const document = target.kind === 'screen' && documentQuery(target, screens)
+    if (document) return `${base}?${document}`
+    const query = new URLSearchParams(target.params)
+    query.sort()
+    if (query.size) return `${base}?${query}`
+  }
+  return base
 }
 
 export function parseTargetValue(raw: string): ResolvedTarget | null {

@@ -1,5 +1,5 @@
 import type { ActiveModal, FocusedPanel } from '../lib/types.js'
-import { useMemo, useSyncExternalStore } from 'react'
+import { useId, useMemo, useSyncExternalStore } from 'react'
 import type { DraftScope } from '@helmx/protocol/browser'
 import { isElementVisibleInDocument, useIsomorphicLayoutEffect, isCoarseTouchViewport } from '@helmx/ui'
 import { createStore } from 'zustand/vanilla'
@@ -31,7 +31,7 @@ interface StandbyEditor {
   focus: () => boolean
 }
 
-const editors = createStore<readonly StandbyEditor[]>(() => [])
+const editors = createStore<readonly (StandbyEditor & { instance: string })[]>(() => [])
 const focusRequest = createStore<StandbyFocusRequest | null>(() => null)
 let nextFocusSeq = 0
 
@@ -50,7 +50,8 @@ export const useStandbyFocusRequest = (): StandbyFocusRequest | null =>
 
 // A visible full page takes precedence over an embed. Activity disconnects the registration on hide.
 export function useOtherStandbyEditor({ host, topicSlot, key, panel, embedded, focus }: StandbyEditor, active: boolean): StandbyEditor | null {
-  const editor = useMemo(() => ({ host, topicSlot, key, panel, embedded, focus }), [host, topicSlot, key, panel, embedded, focus])
+  const instance = useId()
+  const editor = useMemo(() => ({ host, topicSlot, key, panel, embedded, focus, instance }), [host, topicSlot, key, panel, embedded, focus, instance])
   useIsomorphicLayoutEffect(() => {
     if (!active) return
     editors.setState(current => [...current, editor].sort((a, b) =>
@@ -58,7 +59,8 @@ export function useOtherStandbyEditor({ host, topicSlot, key, panel, embedded, f
     return () => editors.setState(current => current.filter(entry => entry !== editor), true)
   }, [active, editor])
   const owner = useSyncExternalStore(editors.subscribe, () => editors.getState().find(entry => entry.host === host && entry.key === key), () => undefined)
-  return owner && owner !== editor ? owner : null
+  // A portal can change panels before its previous layout registration is released.
+  return owner && owner.instance !== instance ? owner : null
 }
 
 // A project can host another draft with the same role. The caller checks its ID before focusing.

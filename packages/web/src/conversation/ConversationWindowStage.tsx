@@ -1,4 +1,5 @@
 import { memo, useLayoutEffect, useMemo, useState } from 'react'
+import { workspaceContentKey } from '../lib/target-path-model.js'
 import { EditorSlot } from '../shell/WorkspaceEditors.js'
 import { useAuthenticated, useHelmxExternalStore } from '../lib/store-context.js'
 import { useRetainedConversationSummaries } from '../lib/store/use-retained-conversation-summaries.js'
@@ -13,7 +14,7 @@ import {
 export interface ConversationWindowStageProps { activeConversationId: number | null; limit?: number }
 
 const ConversationWindowFrame = memo(function ConversationWindowFrame({ conversationId, visible }: { conversationId: number; visible: boolean }) {
-  return <EditorSlot name={`c:${conversationId}`} panel="primary" active visible={visible}>
+  return <EditorSlot name={workspaceContentKey({ kind: 'conversation', conversationId })} panel="primary" active visible={visible}>
     <ConversationEditor panel="primary" conversationId={conversationId} visible={visible} />
   </EditorSlot>
 })

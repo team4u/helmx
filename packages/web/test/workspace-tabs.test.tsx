@@ -1981,7 +1981,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     assert.deepEqual([reStore.getNavSlice().rightStage.tabs.map(rightStageFrameKey), reStore.getNavSlice().rightStage.previewKey], [['file:1:README.md', 'wb:1:artifacts', 'c:2'], 'file:1:README.md'])
   })
 
-  test('fresh navigation survives rekey and initial directory hydration, then follows real deletions', () => {
+  test.each([false, true])('fresh navigation survives rekey and initial directory hydration, then follows real deletions (split=%s)', split => {
     const store = chatStore([1], { plugins: [mkPlugin('ext:term')], uiContributions: [] })
     const uiContributions = makeMultiDocUi('ext:term', 'workspace', 'Terminals', {
       titleParam: 'id', itemStatus: { doc: 'summary', keyParam: 'id', pruneMissing: true },
@@ -1992,7 +1992,17 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       ...live, uiContributions, pluginDocs: { 'ext:term/summary': { items } },
     }))
     try {
-      store.actions.openTarget(target)
+      store.actions.openTarget(target, { split })
+      if (split) {
+        assert.equal(store.getRightStage().activeKey, 'views:ext:term/workspace')
+        updateDirectory([])
+        assert.equal(store.getRightStage().activeKey, 'views:ext:term/workspace?id=late')
+        updateDirectory([{ id: 'late', title: 'Late terminal' }])
+        assert.deepEqual(store.getRightTarget(), target)
+        updateDirectory([])
+        assert.equal(store.getRightOpen(), false)
+        return
+      }
       assert.equal(stripOf(store).activeKey, 'screen:ext:term/workspace')
       updateDirectory([])
       assert.equal(stripOf(store).activeKey, key)
@@ -2008,6 +2018,35 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       assert.ok(store.getNotices().at(-1)?.title.includes('Late terminal'))
       updateDirectory([])
       assert.equal(store.getNotices().length, before + 1)
+    } finally { store.dispose() }
+  })
+
+  test.each([false, true])('replaceTarget checks the source guard and ignores stale approvals (split=%s)', async split => {
+    const pluginId = 'ext:docs'
+    const store = chatStore([1], { plugins: [mkPlugin(pluginId)], uiContributions: makeMultiDocUi(pluginId, 'docs', 'Documents', { titleParam: 'id' }) })
+    const source = screenT(pluginId, 'docs', { id: 'a' })
+    const panel = split ? 'split' : 'primary'
+    const active = () => split ? store.getRightStage().activeKey : stripOf(store).activeKey
+    const replace = () => store.actions.openTarget(screenT(pluginId, 'docs', { id: 'b' }), { split, replaceTarget: source })
+    try {
+      store.actions.openTarget(source, { split })
+      const key = active()
+      const approval = deferred<boolean>()
+      let calls = 0
+      store.setWorkspaceTabDynamicMeta(key, { dirty: true }, panel)
+      store.registerWorkspaceTabCloseGuard(key, () => ++calls === 1 ? false : approval.promise, panel)
+      replace()
+      assert.equal(active(), key)
+      replace()
+      replace()
+      assert.equal(calls, 2)
+      store.navActions.editorChanged(panel, key)
+      approval.resolve(true)
+      await flushMacrotask()
+      assert.equal(active(), key)
+      store.registerWorkspaceTabCloseGuard(key, () => true, panel)
+      replace()
+      assert.equal(active(), key.replace('id=a', 'id=b'))
     } finally { store.dispose() }
   })
 

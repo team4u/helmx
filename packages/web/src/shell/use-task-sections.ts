@@ -3,7 +3,8 @@ import type { ConversationSummary } from '@helmx/protocol/browser'
 import type { HelmxIconName, TabStripItem, TabSwitcherGroup } from '@helmx/ui'
 import { buildRightStageTabStripItems } from '../conversation/right-stage-view-model.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { collectRightStageConversationFrameIds, isDuplicateOfPrimaryTarget, type RightStageScreenCatalog, type RightStageState } from '../lib/right-stage-model.js'
+import { workspaceContentKey } from '../lib/target-path-model.js'
+import { collectRightStageConversationFrameIds, canPromoteRightFrame, type RightStageScreenCatalog, type RightStageState } from '../lib/right-stage-model.js'
 import {
   useConversationBackgroundSlice, useGroupedUi, useHelmxSelector, usePrimaryTarget,
   useRightStage, useRightTabMeta, useWorkspaceTabs,
@@ -69,10 +70,13 @@ export function buildOpenSections(
   labels: { open: string; right: string },
   tabs = workspace.strip.tabs,
 ): TaskSections {
-  const targets = tabs.map(tab => resolveWorkspaceTabTarget(workspace, tab.key))
+  const targets = new Set(tabs.map(tab => {
+    const target = resolveWorkspaceTabTarget(workspace, tab.key)
+    return target && workspaceContentKey(target, screens)
+  }))
   const extra: TaskItem[] = []
   for (const [index, frame] of right.tabs.entries()) {
-    if (targets.some(target => target && isDuplicateOfPrimaryTarget(frame, target, screens))) continue
+    if (canPromoteRightFrame(frame) && targets.has(workspaceContentKey(frame, screens))) continue
     const item = rightItems[index]!
     // Keep the original key for close and pin, including primary-relative workbench tabs.
     extra.push({ ...item, key: `right:${item.key}`, rightTabKey: item.key, subtitle: item.subtitle ?? (item.title !== item.label ? item.title : labels.right) })

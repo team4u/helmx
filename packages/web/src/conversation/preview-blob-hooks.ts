@@ -4,7 +4,7 @@
  */
 import { pickDefinedFields } from '@helmx/protocol/browser'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject, type SyntheticEvent } from 'react'
-import type { PublicArtifactMetadata } from '@helmx/protocol/browser'
+import type { ConversationSummary, PublicArtifactMetadata } from '@helmx/protocol/browser'
 import {
   findOutlineReadingIndex,
   getOutlineReadingLine,
@@ -19,7 +19,7 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { ApiClientError, artifactsApi, conversationsApi, type WorkspaceFileFetchResult } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
 import type { FilePreviewRequest } from '../lib/preview-model.js'
-import { useConversationArtifacts, useConversationSummary, useStoreActions } from '../lib/store-context.js'
+import { useConversationArtifacts, useConversationSummary, useHelmxExternalStore, useStoreActions } from '../lib/store-context.js'
 import type { HelmxStoreValue } from '../lib/types.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { decodePreviewText, htmlPreviewType, isMarkdown, looksLikeText, shouldDecodeText } from './artifact-preview-text.js'
@@ -405,6 +405,7 @@ export interface OpenWorkspaceFileDeps {
   readonly pushNotice: HelmxStoreValue['pushNotice']
   readonly t: WebMessageTranslator
   readonly isCurrent?: () => boolean
+  readonly getConversationSummary: ((id: number) => ConversationSummary | undefined) | undefined
 }
 export interface WorkspaceFileOpener {
   readonly openingKey: string | null
@@ -413,18 +414,25 @@ export interface WorkspaceFileOpener {
 export const workspaceFileRequestKey = (req: Pick<OpenWorkspaceFileRequest, 'conversationId' | 'path'>): string =>
   `${req.conversationId}:${req.path}`
 
+const workspaceScope = (summary?: ConversationSummary) => JSON.stringify([summary?.nodeId ?? 'local', summary?.cwd, summary?.profileId])
+
 export async function openWorkspaceFileVerified(
   req: OpenWorkspaceFileRequest,
   deps: OpenWorkspaceFileDeps,
   signal?: AbortSignal,
 ): Promise<{ ok: true; path: string } | { ok: false }> {
   try {
+    const scope = workspaceScope(deps.getConversationSummary?.(req.conversationId))
     const result = await conversationsApi.fetchWorkspaceFile(req.conversationId, req.path, {
       inline: true, scope: 'node', ...(signal !== undefined ? { signal } : {}),
     })
     if (signal?.aborted || deps.isCurrent?.() === false) return { ok: false }
     const canonicalPath = result.insideCwd === true && result.workspacePath !== undefined ? result.workspacePath : result.resolvedPath ?? req.path
-    primeWorkspaceFilePrefetch(deps.openFilePreview, workspaceFileRequestKey({ ...req, path: canonicalPath }), result)
+    if (scope !== workspaceScope(deps.getConversationSummary?.(req.conversationId))) {
+      deps.pushNotice({ type: 'notification', level: 'warning', title: deps.t('conv.workspaceFile.contextChanged') })
+      return { ok: false }
+    }
+    primeWorkspaceFilePrefetch(deps.openFilePreview, `${scope}:${workspaceFileRequestKey({ ...req, path: canonicalPath })}`, result)
     deps.openFilePreview({
       conversationId: req.conversationId, path: canonicalPath,
       ...pickDefinedFields(req, 'startLine', 'endLine', 'mode', 'source', 'onPromote', 'position'),
@@ -446,6 +454,7 @@ export function useWorkspaceFileOpener(): WorkspaceFileOpener {
   const { openFilePreview, pushNotice } = useStoreActions()
   const { t } = useWebLocale()
   const [openingKey, setOpeningKey] = useState<string | null>(null)
+  const getConversationSummary = useHelmxExternalStore()?.getConversationSummary
   const inFlightKeysRef = useRef<Set<string>>(new Set())
 
   const openFile = useCallback(async (req: OpenWorkspaceFileRequest): Promise<void> => {
@@ -454,12 +463,12 @@ export function useWorkspaceFileOpener(): WorkspaceFileOpener {
     inFlightKeysRef.current.add(key)
     setOpeningKey(key)
     try {
-      await openWorkspaceFileVerified(req, { openFilePreview, pushNotice, t })
+      await openWorkspaceFileVerified(req, { openFilePreview, pushNotice, t, getConversationSummary })
     } finally {
       inFlightKeysRef.current.delete(key)
       setOpeningKey((cur) => (cur === key ? null : cur))
     }
-  }, [openFilePreview, pushNotice, t])
+  }, [openFilePreview, pushNotice, t, getConversationSummary])
 
   return { openingKey, openFile }
 }
@@ -519,10 +528,10 @@ export function useWorkspaceFilePreview({
   const { openFilePreview } = useStoreActions()
   const isActive = active !== false
   const watchedSummary = useConversationSummary(conversationId)
-  const workspace = JSON.stringify([watchedSummary?.nodeId ?? 'local', watchedSummary?.cwd, watchedSummary?.profileId])
+  const workspace = workspaceScope(watchedSummary)
   const resetKey = `${workspace}:${workspaceFileRequestKey({ conversationId, path })}`
   const { state, refreshing, refreshError, revalidate } = usePreviewBlob(resetKey, async (signal) =>
-    consumeWorkspaceFilePrefetch(openFilePreview, workspaceFileRequestKey({ conversationId, path })) ??
+    consumeWorkspaceFilePrefetch(openFilePreview, resetKey) ??
     conversationsApi.fetchWorkspaceFile(conversationId, path, { inline: true, scope: 'node', signal }),
   )
   const keepAliveBoundary = useKeepAliveBoundary()

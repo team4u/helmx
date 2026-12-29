@@ -10,7 +10,7 @@ import {
 import type { HelmxIconName, ScreenTabMetaUpdate, TabStripItem } from '@helmx/ui'
 import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
 import {
-  activeRightStageFrame, DEFAULT_WORKBENCH_TAB, normalizeWorkbenchTab,
+  activeRightStageFrame, DEFAULT_WORKBENCH_TAB, normalizeWorkbenchTab, parsePluginWorkbenchTab,
   rightStageFrameKey, type RightStageState,
 } from '../lib/right-stage-model.js'
 import type { GroupedUiSpecs, RightStageFrame } from '../lib/types.js'
@@ -39,15 +39,9 @@ function meaningfulConversationTitle(title: string | undefined): string | undefi
 }
 
 export function resolveRightWorkbenchTabMeta(tab: string, groupedUi: Pick<GroupedUiSpecs, 'workbenchPanels'>): ResolvedWorkbenchPanelMeta {
-  if (tab.startsWith('plugin:')) {
-    const rest = tab.slice('plugin:'.length)
-    const slash = rest.lastIndexOf('/')
-    if (slash > 0 && slash < rest.length - 1) {
-      const match = groupedUi.workbenchPanels.find((e) => e.pluginId === rest.slice(0, slash) && e.spec.id === rest.slice(slash + 1))
-      if (match !== undefined) return { layout: match.spec.layout ?? 'padded', preferredWidth: match.spec.preferredWidth ?? 'compact', spec: match.spec }
-    }
-  }
-  return { layout: 'padded', preferredWidth: 'compact' }
+  const panel = parsePluginWorkbenchTab(tab)
+  const spec = panel ? groupedUi.workbenchPanels.find(e => e.pluginId === panel.pluginId && e.spec.id === panel.panelId)?.spec : undefined
+  return { layout: spec?.layout ?? 'padded', preferredWidth: spec?.preferredWidth ?? 'compact', ...(spec && { spec }) }
 }
 
 export function resolveInitialRightStageRatio(stage: RightStageState, groupedUi: Pick<GroupedUiSpecs, 'workbenchPanels'>): number {

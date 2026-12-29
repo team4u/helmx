@@ -4,7 +4,7 @@ import {
   normalizeRightStageFrame, normalizeWorkbenchTab, shouldPushRightStageFrameHistory,
   type RightStageFrame,
 } from './right-stage-model.js'
-import { decodeSegment, draftSlot, isDraftId, formatTargetValue, overviewTabKey, parseTargetValue } from './target-path-model.js'
+import { decodeSegment, isDraftId, formatTargetValue, targetToWorkspaceTabKey, parseTargetValue } from './target-path-model.js'
 import { isPrototypeParamKey, isSameResolvedTarget, SCREEN_PARAM_KEY_PATTERN, type ActiveModal, type ResolvedTarget } from './types.js'
 
 export const SYMMETRIC_BACK_FALLBACK_MS = 120
@@ -279,20 +279,14 @@ export function isSameLocationState(a: WorkspaceLocationState, b: WorkspaceLocat
   return (ma === null) === (mb === null) && (!ma || !mb || isSamePersistedModal(ma, mb))
 }
 
-function primarySlotKey(target: ResolvedTarget): string {
-  switch (target.kind) {
-    case 'agent': return `a/${draftSlot(target)}`
-    case 'conversation': case 'screen': case 'assistant': return formatTargetValue(target)
-    case 'overview': return overviewTabKey(target)
-    default: return `settings/${target.kind}`
-  }
-}
+// Hash segments are escaped independently, even for a deep link whose plugin is unknown.
+const historySlot = (target: ResolvedTarget) => target.kind === 'screen' ? formatTargetValue(target) : targetToWorkspaceTabKey(target)
 
 export function shouldPushLocationHistory(prev: WorkspaceLocationState, next: WorkspaceLocationState): boolean {
   if (
     isOpeningCenterDrawer(prev.primaryTarget, next.primaryTarget) ||
     isSkillsScopeChanged(prev.primaryTarget, next.primaryTarget) ||
-    (!isSameResolvedTarget(prev.primaryTarget, next.primaryTarget) && primarySlotKey(prev.primaryTarget) !== primarySlotKey(next.primaryTarget)) ||
+    (!isSameResolvedTarget(prev.primaryTarget, next.primaryTarget) && historySlot(prev.primaryTarget) !== historySlot(next.primaryTarget)) ||
     shouldPushRightStageFrameHistory(prev.rightFrame, next.rightFrame)
   ) return true
   const pm = persistedModal(prev.activeModal)

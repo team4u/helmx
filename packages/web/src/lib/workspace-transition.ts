@@ -19,6 +19,20 @@ type Placement = RememberedTabRightStage
 export const rightStageOwnerKey = (nav: Pick<NavSlice, 'rightLockKey' | 'primaryTarget'>, screens: Screens): string =>
   nav.rightLockKey ?? targetToWorkspaceTabKey(nav.primaryTarget, screens)
 
+/** Slot addresses alone cannot distinguish two routes of a single-document screen. */
+export function locateWorkspaceContent(
+  { nav, workspaceTabs, groupedUi: { screens } }: { nav: NavSlice; workspaceTabs: WorkspaceTabsControllerState; groupedUi: { screens: Screens } },
+  target: ResolvedTarget,
+) {
+  const key = targetToWorkspaceTabKey(target, screens)
+  const main = workspaceTabs.targetByKey[key]
+  const right = nav.rightStage.tabs.find(frame => isDuplicateOfPrimaryTarget(frame, target, screens))
+  return {
+    primary: main && isDuplicateOfPrimaryTarget(main, target, screens) ? key : undefined,
+    split: right && rightStageFrameKey(right),
+  }
+}
+
 export interface RightLayout {
   readonly rightStage: RightStageState
   readonly rightCollapsed: boolean
@@ -179,7 +193,6 @@ export function transferToRight(
   if (!moved) return
   const frame = annotateRightStageFrame(moved, screens)
   const memory = new Map(owner.memory)
-  memory.delete(key)
   const patch: NavigationChange = { rightCollapsed: false, rightMaximized: false, focusedPanel: 'split' }
   const tabs = detachWorkspaceTab(state, key, catalog, dynamicMetaByKey)
   if (tabs === state || !tabs.strip.activeKey) return
@@ -190,12 +203,14 @@ export function transferToRight(
     patch.workbenchParams = null
   }
   let stage = nav.rightStage
-  if ((active && !nav.rightLocked) || key === nav.rightLockKey) {
+  if (key === rightStageOwnerKey(nav, screens)) {
     patch.rightLockKey = null
+    // Take the receiving layout out of the LRU before parking the moved tab's own layout.
     const saved = memory.get(tabs.strip.activeKey)
     memory.delete(tabs.strip.activeKey)
+    setRememberedTabRightStage(memory, key, nav.rightStage, nav.rightCollapsed, nav.rightMaximized, undefined, protectedKeys)
     stage = excludePrimaryTargetFrame(saved?.stage ?? EMPTY_RIGHT_STAGE, primary, { screens, protectedKeys })
   }
   patch.rightStage = openRightStageTab(stage, frame, { mode: 'pinned', protectedKeys })
-  return { tabs, patch, next: { ...owner, memory, autoCollapsed: !active && owner.autoCollapsed } }
+  return { tabs, patch, next: { memory, autoCollapsed: false } }
 }

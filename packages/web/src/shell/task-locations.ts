@@ -1,8 +1,7 @@
 import type { HelmxExternalStore } from '../lib/helmx-store.js'
-import { isDuplicateOfPrimaryTarget, rightStageFrameKey } from '../lib/right-stage-model.js'
+import { locateWorkspaceContent } from '../lib/workspace-transition.js'
 import { isInlineRightStageViewport } from '../lib/types.js'
 import type { OmniboxIntent } from '../omnibox/types.js'
-import { resolveWorkspaceTabTarget, targetToWorkspaceTabKey } from './workspace-tabs-model.js'
 
 export function activateTaskTab(store: HelmxExternalStore, key: string, panel: 'primary' | 'split') {
   const { actions } = store
@@ -20,18 +19,11 @@ export function activateTaskTab(store: HelmxExternalStore, key: string, panel: '
 export function locateActivity(store: HelmxExternalStore, intent: OmniboxIntent) {
   if (intent.type === 'activate-tab') return activateTaskTab(store, intent.tabKey, 'primary')
   if (intent.type !== 'navigate') return
-  const { nav, workspaceTabs, groupedUi } = store.getState()
+  const { nav } = store.getState()
   const { target } = intent
-  const right = nav.rightStage.tabs.find(frame => isDuplicateOfPrimaryTarget(frame, target, groupedUi.screens))
-  if (right) return activateTaskTab(store, rightStageFrameKey(right), 'split')
-
-  // A document can already be open at a different selection. Independent screen links must keep their parameters.
-  const key = targetToWorkspaceTabKey(target, groupedUi.screens)
-  const current = resolveWorkspaceTabTarget(workspaceTabs, key)
-  if ((current?.kind === 'screen' || current?.kind === 'conversation') &&
-      workspaceTabs.strip.tabs.some(tab => tab.key === key) && isDuplicateOfPrimaryTarget(current, target, groupedUi.screens)) {
-    return activateTaskTab(store, key, 'primary')
-  }
+  const { primary, split } = locateWorkspaceContent(store.getState(), target)
+  if (split) return activateTaskTab(store, split, 'split')
+  if (primary) return activateTaskTab(store, primary, 'primary')
   if (nav.rightMaximized) store.actions.setRightMaximized(false)
   store.actions.openTarget(target, { tabMode: 'pinned' })
 }
