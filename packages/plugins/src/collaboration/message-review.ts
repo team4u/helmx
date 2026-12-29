@@ -10,10 +10,12 @@ const publication = s.object({ messageIds: s.array(messageId, { minItems: 1, max
 type Publication = Infer<typeof publication> & { inputs: string[] }
 export function registerReview(ctx: HelmxPluginContext, store: MessageStore, directory: MessageDirectory, running: () => boolean) {
   const requests = ctx.sessionDoc<Publication | null>('message-publication', null, { public: false, durable: true })
+  const sameInputs = (request: Publication, inputs: QuietReplyInputs) =>
+    inputs.length === request.inputs.length && inputs.every((input, i) => input.id === request.inputs[i])
   // Recheck the exact consumed inputs even on continuation. A new requirement, an
   // outstanding approval or a handoff can invalidate an earlier publication request.
   function eligible(actor: number, inputs: QuietReplyInputs, request = requests.get(actor)) {
-    if (!request || !running() || inputs.length !== request.inputs.length || inputs.some((i, n) => i.id !== request.inputs[n])) return
+    if (!request || !running() || !sameInputs(request, inputs)) return
     const owners: Envelope[] = []
     for (const id of request.messageIds) {
       const reply = store.records.get(id)
@@ -39,31 +41,53 @@ export function registerReview(ctx: HelmxPluginContext, store: MessageStore, dir
     if (errors.length || owners.some(owner => runs(owner).some(run => run.status === 'running' || run.childConversationIds?.some(id => directory.get(id)?.pendingAskCount)))) return
     return request
   }
-  function naturalReply(actor: number, inputs: QuietReplyInputs) {
+  function naturalReply(inputs: QuietReplyInputs) {
     const messageIds: string[] = []
     for (const { id, meta } of inputs) {
       const keys = meta?.renderer === 'collaboration:batch' && Array.isArray(meta.messageIds) ? meta.messageIds
         : meta?.renderer === 'collaboration:message' ? [meta.messageId] : []
-      if (!keys.length) return false
+      if (!keys.length) return
       for (const key of keys) {
         const row = typeof key === 'string' && store.records.get(key)
-        if (!row || !isReply(row) || row.inputId !== id || !row.replyTo) return false
+        if (!row || !isReply(row) || row.inputId !== id || !row.replyTo) return
         const owner = store.records.get(row.replyTo)
         if (owner && store.superseded(owner)) continue
-        if (row.intent !== 'result') return false
+        if (row.intent !== 'result') return
         messageIds.push(row.messageId)
       }
     }
-    return messageIds.length > 0 && !!eligible(actor, inputs, { messageIds, inputs: inputs.map(i => i.id) })
+    if (messageIds.length) return { messageIds, inputs: inputs.map(i => i.id) }
+  }
+  function publicationFor(actor: number, inputs: QuietReplyInputs) {
+    // A failed explicit decision must also veto implicit publication after a restart.
+    const explicit = requests.get(actor)
+    if (explicit && sameInputs(explicit, inputs)) return eligible(actor, inputs, explicit)
+    const implicit = naturalReply(inputs)
+    return implicit && eligible(actor, inputs, implicit)
   }
   ctx.provide<QuietReplyCapability>(QUIET_REPLY_CAPABILITY_ID, {
     source(inputs) {
-      for (const { meta } of inputs) {
-        if (meta?.renderer === 'collaboration:batch') return '协作回复'
-        if (meta?.renderer === 'collaboration:message' && typeof meta.sourceConversationId === 'number' && ['result', 'blocked'].includes(String(meta.intent))) return `协作回复 · #${meta.sourceConversationId}`
+      const first = inputs[0]
+      const key = first?.meta?.renderer === 'collaboration:batch' && Array.isArray(first.meta.messageIds)
+        ? first.meta.messageIds[0] : first?.meta?.messageId
+      const row = typeof key === 'string' && store.records.get(key)
+      if (!row || row.inputId !== first?.id) return
+      // A batch may contain superseded replies or only one explicitly published decision.
+      const publication = publicationFor(row.targetConversationId, inputs)
+      if (!publication) return
+      const ids = publication.messageIds
+      const single = ids.length === 1 ? store.records.get(ids[0]!) : undefined
+      const root = single && store.records.get(single.rootMessageId)
+      const title = root && directory.visible(root) && directory.participates(root, row.targetConversationId) && root.title?.trim()
+      const blocked = ids.some(id => store.records.get(id)?.intent === 'blocked')
+      const label = blocked ? '协作受阻' : '协作回复'
+      return {
+        label: single ? `${label} · #${single.sourceConversationId}` : `${label} · ${ids.length}`,
+        detail: { renderer: blocked ? 'collaboration:blocked' : 'collaboration:reply', ids,
+          ...(single && { summary: title || `#${single.sourceConversationId}`, ...single.report }) },
       }
     },
-    publish: (id, inputs) => !!eligible(id, inputs) || naturalReply(id, inputs),
+    publish: (id, inputs) => !!publicationFor(id, inputs),
     resolve: (id, inputs) => eligible(id, inputs)?.text,
   })
   ctx.action({

@@ -29,12 +29,11 @@ export function RequestList({ actor, peer, revision, outlet, page, setPage, sele
   } : null, revision)
   const title = t(`Requests · ${count}`, `请求 · ${count}`)
   const rows = query.ready ? query.data?.requests : undefined
-  const unread = peer.unreadCount
   function row(item: RelationRequest) {
     const { activity, resultMessageId, attentionConversationId, rootMessageId, latestMessageId } = item
-    const light = activity === 'needs_attention' ? item.failed ? 'failed' : 'blocked' : activity === 'running' ? 'working' : activity === 'unread_done' ? 'done' : undefined
+    const light = activity === 'needs_attention' ? item.failed ? 'failed' : 'blocked' : activity === 'running' ? 'working' : undefined
     const label = light === 'failed' ? t('Error', '出错') : light === 'blocked' ? t('Needs attention', '需处理')
-      : light === 'working' ? t('Running', '进行中') : t('Completed', '已完成')
+      : t('Running', '进行中')
     const original = () => {
       if (item.sourceEntryId) preview(item.sourceConversationId, item.sourceEntryId)
       else if (item.targetEntryId) preview(item.targetConversationId, item.targetEntryId)
@@ -45,13 +44,13 @@ export function RequestList({ actor, peer, revision, outlet, page, setPage, sele
       trailing={<>
         <Button size="xs" variant="inline" onClick={original}>{t('Original', '原问题')}</Button>
         {attentionConversationId && <Button size="xs" variant="inline" onClick={() => preview(attentionConversationId)}>{t('Review', '去处理')}</Button>}
-        {resultMessageId && <Button size="xs" variant="inline" onClick={() => select(resultMessageId)}>{item.unread ? t('Unread result', '未读结果') : t('Result', '查看结果')}</Button>}
+        {resultMessageId && <Button size="xs" variant="inline" onClick={() => select(resultMessageId)}>{t('Result', '查看结果')}</Button>}
       </>} status={light && <StatusLight tone={light} label={label} title={label} />} />
   }
   return createPortal(<PluginScope>
     <div className="collab-requests">
       <Button size="xs" variant="ghost" aria-expanded={expanded} icon={expanded ? 'chevron-up' : 'chevron-down'} onClick={() => setPage(expanded ? undefined : 0)}>
-        {title}{!!unread && t(` · ${unread} unread`, ` · ${unread} 未读`)}
+        {title}
       </Button>
       {expanded && <>
         <PluginQueryState query={query} />

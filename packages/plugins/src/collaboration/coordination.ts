@@ -4,7 +4,8 @@ import { compactOneLine } from '../search-utils.js'
 import { sameScope, scopeProvider, type ConversationReport, type Collaboration } from './contracts.js'
 import { memberId, topLevel } from './member.js'
 import { messagePage, messageQuery, type MessagePage, type MessageQuery } from './message-contracts.js'
-import { canReadResult, type MessageDirectory } from './message-scope.js'
+import { inputKey } from './message-delivery.js'
+import type { MessageDirectory } from './message-scope.js'
 import { chronological, diagnostic, isReply, receipt, type Envelope, type MessageStore } from './message-store.js'
 
 // An execution may have been continued or steered. Only the recorded input and its
@@ -25,7 +26,9 @@ function indexExecutions(runs: readonly ConversationExecution[]) {
     if (source.upstreamExecutionId) add(downstream, source.upstreamExecutionId, run)
   }
   return (row: Envelope) => {
-    const direct = row.inputId && byInput.get(`${row.targetConversationId}:${row.inputId}`)
+    // A shared review input identifies the batch, never an individual report's executions.
+    if (!row.inputId || row.inputId !== inputKey(row)) return []
+    const direct = byInput.get(`${row.targetConversationId}:${row.inputId}`)
     if (!direct) return []
     const result = new Map(direct.map(run => [run.id, run]))
     for (const id of result.keys()) for (const child of downstream.get(id) ?? []) result.set(child.id, child)
@@ -98,7 +101,6 @@ export function createCoordination(ctx: HelmxPluginContext, store: MessageStore,
       const reply = store.answer(row)
       return { ...receipt(row), text: row.text, ...pickDefinedFields(row, 'title', 'references', 'attachments', 'evidence', 'automatic', 'targetEntryId', 'worktreeBoundAt'),
         waiting: store.waiting(row), ...(reply && directory.visible(reply) && { replyMessageId: reply.messageId }),
-        ...(id && row.resultRead === false && canReadResult(store, directory, row, id) && { unread: true as const }),
         ...(executions.length && { executions: redactJsonValue(executions, text => ctx.host.redact(text), { stripUndefined: 'plain' }) as ConversationExecution[] }) }
     })
     return { items, total: rows.length, unavailable }

@@ -111,7 +111,7 @@ function setupHookBridge(opts: {
     }) as unknown as PluginHost,
     prepareToolResult: (convId, res, prepareOpts) => prepareToolResultWith(artifacts, opts.redact, convId, res, prepareOpts),
     safeSummary: () => undefined,
-    replySource: () => 'background',
+    replySource: () => ({ label: 'background' }),
     quietReply: () => undefined,
     currentRunInputs: () => [],
     redact: opts.redact,

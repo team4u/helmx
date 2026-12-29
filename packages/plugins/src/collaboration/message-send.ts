@@ -243,6 +243,12 @@ export function createSender(ctx: HelmxPluginContext, store: MessageStore, direc
       const duplicate = previous && previous.intent === intent && previous.text === draft.text && keyOf(previous.evidence) === keyOf(draft.evidence)
       const row: Envelope = { ...draft, targetConversationId: target, ...(request.replyScope && { targetScope: request.replyScope }), replyVersion: request.handoffVersion }
       if (intent === 'ack' || request.stoppedWaiting || !request.requireReply || duplicate || previous?.intent === 'result') row.delivery = 'stored'
+      // Only the run consuming this request can supply a model and elapsed time for its report.
+      if (row.delivery === 'pending' && context.conversationId === id && source.status === 'working' && source.model &&
+          context.turnInputs?.some(input => input.id === request.inputId)) {
+        row.report = { model: source.model, thinkingLevel: source.thinkingLevel,
+          ...(source.runStartedAt !== undefined && source.runStartedAt <= row.createdAt && { durationMs: row.createdAt - source.runStartedAt }) }
+      }
       await store.save(row)
       return retry(row, context)
     }

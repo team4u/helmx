@@ -48,29 +48,35 @@ test('successful send details verify the message and sender before offering a so
   })
 })
 
-test.each([1, 2])('timeline acknowledges a deliberately selected single result, never the whole batch (%i)', async count => {
+test.each([1, 2])('published report resolves only the referenced results on demand (%i)', async count => {
   const ids = [messageId, 'b'.repeat(32)].slice(0, count)
   const h = createBuiltinHostHarness({ pluginId, conversationId: 2, conversations: [makeConversation(1), makeConversation(2)],
     docs: { revision: { generation: 'one', revision: 1 } },
-    onAction: (_, action, input) => action === 'messages'
-      ? { items: [{ ...message, messageId: input.messageId, intent: 'result', unread: true }], total: 1, unavailable: [] }
-      : { read: true, messageId: input.messageId },
+    onAction: (_, action, input) => {
+      assert.equal(action, 'messages')
+      return { items: [{ ...message, messageId: input.messageId, intent: 'result' }], total: 1, unavailable: [] }
+    },
   })
-  const meta = count === 1 ? { renderer: 'collaboration:message', messageId, intent: 'result' } : { renderer: 'collaboration:batch', messageIds: ids }
-  const entry = { id: 4, kind: 'helmx.input', data: { id: 'incoming', origin: 'agent', text: 'Reply', meta } }
+  const entry = { id: 4, kind: 'pi.assistant', replySource: { label: 'Reply', detail: { renderer: 'collaboration:reply', ids } } }
   await h.withMount(<Message entry={entry} conversationId={2} />, async ({ container }) => {
     assert.equal(h.logs.actions.length, 0)
     await actClick(mustQuery(container, 'button[aria-haspopup="dialog"]'))
-    assert.equal(h.logs.actions.filter(a => a.actionId === 'messages').length, count)
-    assert.deepEqual(h.logs.actions.filter(a => a.actionId === 'mark_result_read').map(a => a.input), count === 1 ? [{ conversationId: 2, messageId }] : [])
+    assert.deepEqual(h.logs.actions.map(a => a.input), ids.map(messageId => ({ conversationId: 2, messageId })))
+    const detail = mustQuery(document, '.helmx-timeline-detail[role="dialog"]')
+    assert.equal(detail.textContent?.match(/Verified content/g)?.length, count)
+    assert.doesNotMatch(detail.textContent!, /Recipient #2/)
+    await actClick(buttonByText(detail, 'Source #1'))
+    assert.deepEqual(h.logs.previews, [[1, 14]])
   })
 })
 
 test.each(['incoming', 'other'])('incoming details match the delivered input ID %s and recipient', async id => {
   const h = fixture()
-  const entry = { id: 4, kind: 'helmx.input', data: { id, origin: 'agent', text: 'Incoming text', meta: { renderer: 'collaboration:message', messageId } } }
+  const entry = { id: 4, kind: 'helmx.input', data: { id, origin: 'agent', text: '[request from #1, message abc]',
+    meta: { renderer: 'collaboration:message', messageId, requireReply: true, sourceConversationId: 1, summary: 'Review build' } } }
   await h.withMount(<Message entry={entry} conversationId={2} />, async ({ container }) => {
-    assert.match(container.textContent!, /Incoming text/)
+    assert.match(container.textContent!, /Assignment.*Review build.*#1/)
+    assert.doesNotMatch(container.textContent!, /request from/)
     assert.equal(h.logs.actions.length, 0)
     await actClick(mustQuery(container, 'button[aria-haspopup="dialog"]'))
     const detail = mustQuery(document, '.helmx-timeline-detail[role="dialog"]')

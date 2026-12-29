@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useSyncExternalStore, type ReactNode } from 'react'
 import type { TimelineRendererProps } from '@helmx/protocol/browser'
 import { Button, CopyButton, KvGrid, Stack, TimelineDetailRow, ToolDetailSection, ToolDetailText } from '@helmx/ui'
-import { MarkdownView, usePluginClientHost, usePluginContext, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
+import { MarkdownView, useConversationPreview, usePluginClientHost, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
 import { BTW_COPY, btwJoinSelectedCountLabel } from './copy.ts'
 import { parseBtwJoinReportEntry, type BtwJoinReportView } from './models.ts'
 
@@ -24,7 +24,7 @@ function JoinDetail({ view, conversationId, close }: { view: BtwJoinReportView; 
   const text = [note, ...turns.flatMap(turn => [turn.question, turn.answer])].filter(Boolean).join('\n\n')
   return <Stack gap="md" className="selectable">
     <ToolDetailSection actions={<>
-      {btwConversationId && <OpenSource id={btwConversationId} close={close} />}
+      {btwConversationId && <OpenSource id={btwConversationId} entryId={turns[0]?.id} close={close} />}
       {text && <CopyButton text={text} />}
     </>}>
       {items.length > 0 && <KvGrid items={items} />}
@@ -36,12 +36,12 @@ function JoinDetail({ view, conversationId, close }: { view: BtwJoinReportView; 
   </Stack>
 }
 
-function OpenSource({ id, close }: { id: number; close: () => void }) {
+function OpenSource({ id, entryId, close }: { id: number; entryId?: number; close: () => void }) {
   const host = usePluginClientHost()
-  const ctx = usePluginContext()
+  const preview = useConversationPreview()
   const t = usePluginTranslator()
   const subscribe = useCallback((notify: () => void) => host.subscribeConversationSummary(id, notify), [host, id])
   const exists = () => host.getConversationSummary(id)?.id === id
   if (!useSyncExternalStore(subscribe, exists, exists)) return null
-  return <Button size="sm" onClick={() => { close(); ctx.openConversationInSplit(id) }}>{t(BTW_COPY.joinCardOpenSource)}</Button>
+  return <Button size="sm" onClick={() => { close(); preview(id, entryId) }}>{t(BTW_COPY.joinCardOpenSource)}</Button>
 }

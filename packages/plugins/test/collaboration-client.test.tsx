@@ -12,6 +12,7 @@ import type { HandoffCandidatePage } from '../src/collaboration/handoff-candidat
 
 ensureHappyDom()
 const { MessageHistory } = await import('../src/collaboration/client/history.tsx')
+const { CollaborationMessage } = await import('../src/collaboration/client/timeline.tsx')
 const { TopicView } = await import('../src/collaboration/client/topics.tsx')
 const { MessageHandoff } = await import('../src/collaboration/client/handoff.tsx')
 const dom = createReactDomHarness({ react: React, act: fn => React.act(fn), loadCreateRoot: async () => (await import('react-dom/client')).createRoot })
@@ -31,6 +32,7 @@ const request = (text: string): Message => ({
 
 type CandidateQuery = { currentOwnerId?: number; candidateId?: number; q?: string; after?: HandoffCandidatePage['next'] }
 function fixture(items: ConversationRelation[], options: {
+  messages?: Message[]
   topics?: DiscussionTopic[]; byConversation?: Record<number, string>; peer?: ConversationSummary; noDirectory?: boolean; coldSummaries?: boolean
   ownerCandidates?: (query: CandidateQuery) => HandoffCandidatePage | Promise<HandoffCandidatePage>
 } = {}) {
@@ -45,6 +47,7 @@ function fixture(items: ConversationRelation[], options: {
   const summaryState = new WeakMap<ConversationSummary, { summary: ConversationSummary }>()
   const host = createProxyMock<PluginClientHostPort>({
     getAuthenticated: () => true,
+    markdown: { view: ({ text }: { text: string }) => <article>{text}</article>, codeBlock: () => null },
     getConversationWorkingSet: options.coldSummaries ? () => empty : conversations.get,
     subscribeConversationWorkingSet: options.coldSummaries ? () => assert.fail('Related conversations must subscribe by conversation ID') : conversations.subscribe,
     getConversationSummary: (id: number) => options.coldSummaries ? undefined : conversations.get().find(summary => summary.id === id),
@@ -66,7 +69,7 @@ function fixture(items: ConversationRelation[], options: {
     if (id === 'artifacts') return { items: [], total: 0 }
     if (id === 'topics') return { topics: options.topics ?? [] }
     if (id === 'relations') return { items }
-    if (id === 'messages') return { items: [{ ...request('Review this change'), attachments: ['recipient-file'] }], total: 1, unavailable: [] }
+    if (id === 'messages') return { items: options.messages ?? [{ ...request('Review this change'), attachments: ['recipient-file'] }], total: 1, unavailable: [] }
     if (id === 'handoff_candidates' && options.ownerCandidates) return options.ownerCandidates(input as CandidateQuery)
     assert.fail(`Unexpected action ${id}`)
   } })
@@ -214,6 +217,32 @@ test('header merges discussion and message peers without loading message bodies 
   await dom.withMountedRoot(h.view('header'), async () => {
     assert.deepEqual(h.header(), { related: [2], completions: [] })
     assert.deepEqual(h.calls.toSorted(), ['relations', 'topics'])
+  })
+})
+
+test('协作时间线按公开消息 ID 打开详情，隐藏投递协议与无关回复', async () => {
+  const report: Message = { ...request('Verified result'), intent: 'result', sourceConversationId: 2, targetConversationId: 1, waiting: false, requireReply: false }
+  const other = { ...report, messageId: 'b'.repeat(32), text: 'Not selected' }
+  const h = fixture([], { messages: [other, report] })
+  const render = (ids: string[]) => h.wrap(<CollaborationMessage conversationId={1} entry={{ kind: 'pi.assistant', id: 3,
+    replySource: { label: 'Reply', detail: { renderer: 'collaboration:reply', ids, summary: 'Verify build' } } }} />)
+  await dom.withMountedRoot(render([report.messageId]), async ({ host }) => {
+    assert.deepEqual(h.calls, [])
+    assert.match(host.textContent!, /Collaboration reply.*Verify build/)
+    await dom.actClick(host.querySelector('button'))
+    assert.deepEqual(h.calls, ['messages'])
+    assert.match(document.body.textContent!, /Verified result/)
+    assert.doesNotMatch(document.body.textContent!, /Not selected/)
+    assert.ok(buttonByText(document.body, 'Source #2'))
+  })
+  await dom.withMountedRoot(render([report.messageId, other.messageId]), async ({ host }) => {
+    await dom.actClick(host.querySelector('button'))
+    assert.match(document.body.textContent!, /Verified result.*Not selected/)
+  })
+  await dom.withMountedRoot(h.wrap(<CollaborationMessage conversationId={2} entry={{ kind: 'helmx.input', id: 4,
+    data: { text: '[request from #1, message abc]', meta: { requireReply: true, sourceConversationId: 1, summary: 'Review build' } } }} />), async ({ host }) => {
+    assert.match(host.textContent!, /Assignment.*Review build.*#1/)
+    assert.doesNotMatch(host.textContent!, /request from/)
   })
 })
 

@@ -107,6 +107,29 @@ test('宿主派发、排队预览与 coalesceAdjacent 纯模型契约', () => {
   assert.notEqual(resolveContainmentClass(firstCard, { releasedEntryIds: new Set(), containerWidthPx: 800 }, true), '')
 })
 
+test('已发布答复保留正文和独立的来源详情，停用插件后仍能阅读结论', async () => {
+  const plugin = makePlugin({ id: 'ext:reports', status: 'active', clientHashes: { 'index.tsx': 'seeded' } })
+  const uiContributions = [makeRendererUi(plugin.id, 'source', 'ext:source', 'Source', { kinds: ['pi.assistant'] })]
+  const replySource = { label: 'Source #2', detail: { renderer: 'ext:source', ids: ['selected'] } }
+  const entries = [{ id: 9, kind: 'pi.assistant', replySource, model: [{ role: 'assistant', content: [{ type: 'text', text: 'Final answer' }] }] }]
+  seedPluginClientModule(plugin.id, 'index.tsx', {
+    Source: ({ entry }: { entry: ConversationEntry }) => <TimelineDetailRow title="Report">{entry.replySource?.detail?.ids.join()}</TimelineDetailRow>,
+  })
+  try {
+    await withTimeline({ entries, storeOpts: { uiContributions, plugins: [plugin] } }, async ({ host, store }) => {
+      const row = mustQuery(host, '.msg-ai-block button[aria-haspopup="dialog"]')
+      assert.match(host.textContent!, /Report.*Final answer/)
+      await actClick(row)
+      const dialog = mustQuery(document.body, '[role="dialog"]')
+      assert.match(dialog.textContent!, /selected/)
+      await actKey(dialog, 'Escape')
+      act(() => { store.updateLive(prev => ({ ...prev, uiContributions: [] })) })
+      assert.match(host.textContent!, /Source #2.*Final answer/)
+      assert.doesNotMatch(host.textContent!, /Report/)
+    })
+  } finally { resetPluginClientCache() }
+})
+
 test('排队智能体消息只显示一级摘要，详情保留全文和复制，用户输入保留气泡', async () => {
   const text = `后台子代理任务已结算。\n\n${'x'.repeat(700)}\notherRunningTasks`
   await withMockClipboard(async ({ copied }) => {

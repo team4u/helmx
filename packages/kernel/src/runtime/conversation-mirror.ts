@@ -68,7 +68,7 @@ export class ConversationMirror {
   settledRuns?: Set<number>
   lastEntryId?: number
   lastSettledRun: number | undefined
-  lastSettlementQuiet = false
+  lastSettlementFlag: 'quiet' | 'quietCompletion' | undefined
   replyGuard?: QuietReplyGuard
   replyRequested = false
   settledInflight = 0
@@ -256,6 +256,7 @@ export function inputOf(entry: { kind?: string; data?: unknown } | undefined, pr
   return omitUndefined({
     id, text,
     quiet: origin === 'agent' && entry.data.quiet === true ? true as const : undefined,
+    quietCompletion: origin === 'agent' && entry.data.quietCompletion === true ? true as const : undefined,
     origin: preview ? publicInputOrigin(origin) : (origin ?? 'human') as InputOrigin,
     createdAt: preview ? (typeof createdAt === 'number' && Number.isFinite(createdAt) ? createdAt : previewAt) : (createdAt ?? Date.now()) as number,
     whenBusy: !preview && typeof whenBusy === 'string' ? whenBusy as WhenBusy : undefined,

@@ -8,7 +8,7 @@ import {
   Badge, Button, Callout, EmptyState, ModalDialog, IconButton, KvGrid, List, ListRow, ScreenSection,
   Stack, StatusLight, Switch, Tooltip, formatDurationMs, formatStopwatchMs, formatTime, resolveConversationTiming,
 } from '@helmx/ui'
-import { PluginQueryState, useConversationSummaries, usePluginContext, usePluginLocale, usePluginTranslator, useSharedNowMs } from '@helmx/plugin-client'
+import { PluginQueryState, useConversationPreview, useConversationSummaries, usePluginContext, usePluginLocale, usePluginTranslator, useSharedNowMs } from '@helmx/plugin-client'
 import {
   encodeTriggerSelection, formatTriggerTargetSummary, triggerDeleteKey, triggerRunStatusLabel, TRIGGER_NOTIFY_COPY,
   type CronJobRow, type TriggerDetailSelection, type WebhookRow,
@@ -122,7 +122,7 @@ export function TriggerDetailDialog({
   const { byId } = useConversationSummaries(targetConversationId === undefined ? [] : [targetConversationId])
   const targetConversation = targetConversationId === undefined ? undefined : byId.get(targetConversationId)?.summary
   const nowMs = useSharedNowMs(!!targetConversation && isTimingActive(targetConversation))
-  const peekConversation = (id: number): void => ctx.openConversationInSplit(id)
+  const peekConversation = useConversationPreview()
   const openConversation = (id: number): void => ctx.openScreen(`conversation:${id}`)
   const deleteTarget: TriggerDetailSelection | undefined = cronJob
     ? { kind: 'cron', id: cronJob.id }

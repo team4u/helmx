@@ -165,8 +165,8 @@ test('card: 子会话导航、具名任务与 MarkdownView 渲染（subagent/wor
     assert.equal(row.querySelector('.helmx-timeline-row-summary')?.textContent, '#7')
     assert.ok(!row.querySelector('.helmx-model-badge, .helmx-timeline-row-trailing'))
     await openDetails(ui.container)
-    await actClick(findButtonByText(findDetail()!, 'Open subagent conversation #7'))
-    assert.deepEqual(h.log.drawers, [7])
+    await actClick(findButtonByText(findDetail()!, 'Preview subagent conversation #7'))
+    assert.deepEqual([h.log.previews, h.log.drawers], [[7], []])
     assert.ok(findDetail() === null)
   })
 
@@ -234,8 +234,8 @@ test('子代理收到纠偏后只显示来源，详情保留原文、跳转、Ma
       await actClick(findButtonByText(detail, '复制纠偏内容'))
       assert.deepEqual(copied, ['先跑 `pnpm test:unit` 验证'])
     })
-    await actClick(findButtonByText(detail, '打开父会话 #12'))
-    assert.deepEqual(h.log.drawers, [12])
+    await actClick(findButtonByText(detail, '预览父会话 #12'))
+    assert.deepEqual(h.log.previews, [12])
     assert.ok(!findDetail())
   })
 
@@ -245,9 +245,9 @@ test('子代理收到纠偏后只显示来源，详情保留原文、跳转、Ma
   await h.withMounted(e(SubagentSteerCard, { entry: ancestorEntry, conversationId: 42 }), async ({ container }) => {
     assert.match(assertSingleRow(container).textContent ?? '', /来自 #9/)
     await openDetails(container)
-    assert.ok(findButtonByText(findDetail()!, '打开父会话 #12'))
-    await actClick(findButtonByText(findDetail()!, '打开来源会话 #9'))
-    assert.deepEqual(h.log.drawers, [12, 9])
+    assert.ok(findButtonByText(findDetail()!, '预览父会话 #12'))
+    await actClick(findButtonByText(findDetail()!, '预览来源会话 #9'))
+    assert.deepEqual([h.log.previews, h.log.drawers], [[12, 9], []])
     assert.ok(!findDetail())
   })
 

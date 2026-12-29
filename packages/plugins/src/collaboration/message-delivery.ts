@@ -49,15 +49,18 @@ export function createDelivery(ctx: HelmxPluginContext, store: MessageStore, dir
     const batch = rows.length > 1
     const messageIds = rows.map(r => r.messageId)
     const requestId = batch ? `collaboration:batch:${keyOf(id, messageIds)}` : inputKey(row)
-    const meta = batch ? { renderer: 'collaboration:batch', messageIds } : { renderer: 'collaboration:message', ...route(row) }
+    const meta = batch ? { renderer: 'collaboration:batch', messageIds } : {
+      renderer: 'collaboration:message', ...route(row), requireReply: row.requireReply,
+      ...(!quiet && { summary: compactOneLine(row.title ?? row.text, 120) }),
+    }
     const text = batch ? `${review}\n${JSON.stringify(rows.map(r => ({ ...route(r), text: compactOneLine(r.text, 300) })))}` : body(row)
     // Keep the decision with this admission attempt, even if its receipt is recovered after another append.
     // A retry without a receipt gets a fresh decision. Readers still require confirmed placement.
     for (const item of rows) {
       if (item.intent !== 'result') continue
       const owner = store.resolve(item.replyTo!)
-      delete item.resultRead
-      if (owner.requireReply && owner.delivery === 'delivered' && !await supersededAtAdmission(owner)) item.resultRead = false
+      if (await supersededAtAdmission(owner)) item.supersededAtAdmission = true
+      else delete item.supersededAtAdmission
     }
     for (const item of rows) {
       item.inputId = requestId
@@ -71,7 +74,8 @@ export function createDelivery(ctx: HelmxPluginContext, store: MessageStore, dir
     try {
       await deliverToPeer(host, target, text, {
         ...omitUndefined({ attachments: row.attachments, references: row.references, model: row.options?.nextTurnModel, thinkingLevel: row.options?.nextTurnThinkingLevel }),
-        requestId, meta, ...(quiet && { quiet: true }), whenBusy: quiet ? 'reject' : row.options?.whenBusy ?? 'followUp',
+        requestId, meta, ...(quiet ? { quiet: true } : { quietCompletion: true }),
+        whenBusy: quiet ? 'reject' : row.options?.whenBusy ?? 'followUp',
         ...(!row.creation && { preserveTitle: true }), assertBeforeCommit: checkCommit,
       })
     } catch (error) {

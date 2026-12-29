@@ -10,7 +10,7 @@ import { useConversationQuery, type ConversationQuery } from '../lib/store/use-c
 import { conversationScopeKey } from '../overview/conversation-groups.js'
 import { useDirectoryMembers } from '../overview/use-conversation-grouping.js'
 import { RelatedConversations } from './RelatedConversations.js'
-import { hasUnreadMessage, peerInScope, useRelationOutlets } from './related-conversations.js'
+import { peerInScope, useRelationOutlets } from './related-conversations.js'
 import { useActivityCopy } from './activity-copy.js'
 import type { ActivityItem } from './activity-model.js'
 import { ConversationActivityContext, useConversationActivity, type ConversationActivity } from '../overview/use-conversation-activity.js'
@@ -75,7 +75,7 @@ function ChangesDialog({ viewer, close }: { viewer: ConversationActivity; close:
     if (fork && include(fork)) rows.push({ conversationId: fork.id, updatedAt: fork.updatedAt, source: true })
     return rows
   }, [registered, sources, conversation, forkId])
-  const changeIds = useMemo(() => new Set(relations.filter(row => !row.restricted && (row.activity === 'needs_attention' || hasUnreadMessage(row))).map(row => row.conversationId)), [relations])
+  const changeIds = useMemo(() => new Set(relations.filter(row => !row.restricted && row.activity === 'needs_attention').map(row => row.conversationId)), [relations])
   const broad = useActivity(sources, undefined, undefined, changeIds)
   const relatedIds = useMemo(() => new Set(relations.filter(row => !row.restricted).map(row => row.conversationId)), [relations])
   const completed = useMemo(() => new Map(relations.flatMap(row => row.completionSeq && row.completionSeq === sources.byRoot.get(row.conversationId)?.root.completionSeq

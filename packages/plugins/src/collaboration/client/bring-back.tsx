@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ConversationDetail, ConversationEntry, ConversationSummary } from '@helmx/protocol/browser'
-import { asRecord, formatErrorMessage, isPosInt, PluginQueryState, truncateText, useConversation, usePluginAction } from '@helmx/plugin-client'
+import { asRecord, formatErrorMessage, isPosInt, PluginQueryState, truncateText, useConversation, useConversationPreview, usePluginAction } from '@helmx/plugin-client'
 import { Button, Callout, Checkbox, ConfirmDialog, Field, ModalDialog, Select, Stack, Textarea, usePersistedState } from '@helmx/ui'
 import { useConversationLink, useText } from './model.ts'
 import { useConclusion } from './use-conclusion.ts'
@@ -93,6 +93,7 @@ type EditorProps = Props & { active: Inbound; choose: (key: string) => void; clo
 export function Editor({ active, conversation, inbound, mobile, ready, refresh, group, choose, close }: EditorProps) {
   const t = useText()
   const jump = useConversationLink()
+  const preview = useConversationPreview()
   const { peer, relation: topic } = active
   const { id } = conversation
   const { conclusion, canRemember } = topic
@@ -183,15 +184,15 @@ export function Editor({ active, conversation, inbound, mobile, ready, refresh, 
     if (!saved && draft) setConfirm('close')
     else close()
   }
-  const go = (conversationId: number, entry?: number) => {
+  const openOriginal = () => {
     close()
-    jump(`conversation:${conversationId}${entry ? `?entry=${entry}` : ''}`)
+    jump(`conversation:${peer.id}${topic.sourceEntryId ? `?entry=${topic.sourceEntryId}` : ''}`)
   }
   const title = saved ? t('Conclusion brought back', '已带回结论') : conclusion ? t('Revise conclusion', '修订结论') : t('Bring back a conclusion', '带回结论')
   const destination = `${peer.title} #${peer.id}`
   const footer = saved ? <>
     <Button size="sm" variant="ghost" onClick={close}>{t('Close', '关闭')}</Button>
-    <Button size="sm" variant="primary" onClick={() => go(peer.id, topic.sourceEntryId)}>{t('Open original conversation', '打开原会话')}</Button>
+    <Button size="sm" variant="primary" onClick={openOriginal}>{t('Open original conversation', '打开原会话')}</Button>
   </> : <>
     <Button size="sm" variant="ghost" disabled={busy} onClick={close}>{draft ? t('Keep draft', '保留草稿') : t('Cancel', '再想想')}</Button>
     <Button size="sm" icon="corner-up-left" variant="primary" pending={busy} disabled={!canSubmit} onClick={submit}>
@@ -209,8 +210,8 @@ export function Editor({ active, conversation, inbound, mobile, ready, refresh, 
         meta: b.relation.conclusion ? t('Brought back', '已带回') : undefined }))} onChange={e => choose(e.target.value)} />
     </Field>
     <Stack direction="horizontal" wrap gap="sm">
-      <Button size="sm" variant="inline" disabled={busy} onClick={() => go(peer.id, topic.sourceEntryId)}>{t('Check original conversation', '核对原会话')}</Button>
-      {value.entryId && <Button size="sm" variant="inline" disabled={busy} onClick={() => go(id, value.entryId)}>{t('View original reply', '查看回答原文')}</Button>}
+      <Button size="sm" variant="inline" disabled={busy} onClick={() => { close(); preview(peer.id, topic.sourceEntryId) }}>{t('Check original conversation', '核对原会话')}</Button>
+      {value.entryId && <Button size="sm" variant="inline" disabled={busy} onClick={() => { close(); preview(id, value.entryId) }}>{t('View original reply', '查看回答原文')}</Button>}
     </Stack>
     {loadError && <Callout tone="err">{loadError} <Button size="xs" onClick={reload}>{t('Retry', '重试')}</Button></Callout>}
     {(latestMissing || !options.length) && <Button size="sm" disabled={busy} pending={latest.pending} onClick={loadLatest}>{t('Load recent replies', '加载最新回答')}</Button>}

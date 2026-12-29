@@ -54,8 +54,7 @@ export function nativeToolSummary(tool: ToolTrace, mode: ToolLineMode = 'full'):
 
 export function toolLinePresentation(tool: ToolTrace, locale: HelmxLocale, mode: ToolLineMode = 'full') {
   const error = isToolFailed(tool)
-  const { outcome, summary, badge } = toolLineFields(tool)
-  const title = outcome ?? tool.toolView?.spec.title
+  const { title, summary, badge } = toolLineFields(tool)
   return {
     title: title ? publicLine(resolveLocalizedText(title, locale)) : tool.toolName,
     summary: summary ? publicLine(resolveLocalizedText(summary, locale)) : nativeToolSummary(tool, mode),

@@ -1,5 +1,5 @@
 import { isQuiet } from '../lib/quiet-turn.js'
-import { isJsonObject, parseInputOrigin, type ConversationEntry, type ConversationInputChannel, type InputOrigin } from '@helmx/protocol/browser'
+import { agentInputSummary, isJsonObject, parseInputOrigin, type ConversationEntry, type ConversationInputChannel, type InputOrigin } from '@helmx/protocol/browser'
 import { shouldDecodeText } from '../conversation/artifact-preview-text.js'
 import { extractUserMessageText, parseInputChannel, triggerInputContent } from '../conversation/timeline-input.js'
 import { coreRpc } from '../lib/api.js'
@@ -107,7 +107,7 @@ export function extractOmniboxPreviewTurns(entries: ReadonlyArray<ConversationEn
       const role = parseInputOrigin(data?.origin) ?? 'input'
       const raw = typeof data?.text === 'string' ? data.text : extractUserMessageText(entry)
       const trigger = role === 'trigger' ? triggerInputContent(raw) : undefined
-      const clean = (trigger?.text ?? raw).trim()
+      const clean = (agentInputSummary(data) ?? trigger?.text ?? raw).trim()
       const channel = role === 'human' ? parseInputChannel(data?.channel) : undefined
       if (clean !== '') out.unshift({ id: entry.id, role, text: clean.slice(0, isLatest ? 1600 : 400), channel, sourceLabel: trigger?.source })
     } else if (entry.kind === 'pi.assistant' && Array.isArray(entry.model)) {

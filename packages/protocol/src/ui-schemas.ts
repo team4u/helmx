@@ -97,16 +97,16 @@ const WorkbenchBadgeSchema = s.object({
   byConversationField: field.optNonEmpty,
 })
 
-const GroupLabel: Schema<LocalizedText> = s.union([field.nonWhitespace, s.object({ en: field.optNonWhitespace, 'zh-CN': field.optNonWhitespace }, { minProperties: 1 })])
+const LocalizedLabel: Schema<LocalizedText> = s.union([field.nonWhitespace, s.object({ en: field.optNonWhitespace, 'zh-CN': field.optNonWhitespace }, { minProperties: 1 })])
 const ConversationGroupsSchema = s.object({
   doc: CompleterDocName,
   /** A row of this public durable sessionDoc denotes membership. Delete it on detach. */
   membershipDoc: s.optional(CompleterDocName),
   /** Read the group ID from this field in the membership session document. */
   membershipField: s.optional(CompleterDocName),
-  label: GroupLabel, groupParam: ScreenParamKey,
+  label: LocalizedLabel, groupParam: ScreenParamKey,
   homeParams: s.optional(ScreenParamsSchema),
-  links: s.optional(s.array(s.object({ label: GroupLabel, icon: SearchKeyword, params: s.optional(ScreenParamsSchema), activeOnly: s.optional(s.boolean()) }), { minItems: 1, maxItems: 8 })),
+  links: s.optional(s.array(s.object({ label: LocalizedLabel, icon: SearchKeyword, params: s.optional(ScreenParamsSchema), activeOnly: s.optional(s.boolean()) }), { minItems: 1, maxItems: 8 })),
 }, { not: { required: ['membershipField'], not: { required: ['membershipDoc'] } } })
 
 const SidebarBadgeSchema = s.object({
@@ -117,9 +117,13 @@ const SidebarBadgeSchema = s.object({
   summaryField: field.optNonEmpty,
 })
 
-const MetadataField = s.optional(field.pattern(/^(?!(?:__proto__|constructor|prototype)$)[A-Za-z_][A-Za-z0-9_-]{0,63}$/))
+const FieldName = field.pattern(/^(?!(?:__proto__|constructor|prototype)$)[A-Za-z_][A-Za-z0-9_-]{0,63}$/)
+const MetadataField = s.optional(FieldName)
 const ToolLineSource = s.object({
   source: s.enum(['input', 'meta']),
+  titleBy: s.optional(s.array(s.object({
+    field: FieldName, equals: s.union([field.nonWhitespace, field.bool]), title: LocalizedLabel,
+  }), { minItems: 1, maxItems: 16 })),
   summary: MetadataField,
   model: MetadataField,
   thinkingLevel: MetadataField,

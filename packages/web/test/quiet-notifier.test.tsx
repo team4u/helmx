@@ -498,8 +498,8 @@ test('sparse reconnect settles only after reading the omitted participants and p
 test('an internal run may publish before settling, only publicly delivered replies notify the browser', async () => {
   await withQuietEnv({}, async ({ notifications, mount }) => {
     const quiet = (id: number, status: ConversationSummary['status']) => ({ ...conv(id, status), quiet: true as const })
-    const h = await mount({ conversations: [quiet(1, 'working'), quiet(2, 'working')] })
-    await h.set([quiet(1, 'idle'), conv(2, 'done')])
+    const h = await mount({ conversations: [quiet(1, 'working'), conv(3, 'working', { unread: true }), quiet(2, 'working')] })
+    await h.set([quiet(1, 'idle'), conv(3, 'done', { unread: true, quietCompletion: true }), conv(2, 'done')])
     await waitForCondition(() => notifications.some(n => n.options.tag === 'helmx-conv-2'))
     assert.deepEqual(notifications.map(n => [n.title, n.options.tag]), [[COMPLETED, 'helmx-conv-2']])
   })

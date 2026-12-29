@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import {
-  ExecutionRows, GroupActivity, isPosInt, PluginQueryState, PluginSlot, questionLabel, useConversation, useConversationSummaries, usePluginAction,
+  ExecutionRows, GroupActivity, isPosInt, PluginQueryState, PluginSlot, questionLabel, useConversation, useConversationPreview, useConversationSummaries, usePluginAction,
   usePluginDoc, usePluginLocale, usePluginQuery, usePluginTranslator,
   type GroupAttentionItem,
 } from '@helmx/plugin-client'
@@ -95,6 +95,7 @@ function ConversationDialog({ project, item, close, saved, revision }: {
 }) {
   const t = useText()
   const openLink = useProjectLink()
+  const preview = useConversationPreview()
   const [detach, setDetach] = useState(false)
   const action = usePluginAction({ onSuccess: saved })
   const { conversation: c, targetConversationId, report, executions } = item
@@ -123,7 +124,7 @@ function ConversationDialog({ project, item, close, saved, revision }: {
       {(item.bucket === 'needs_attention' || targetConversationId !== c.id) && <Button size="sm" onClick={() => jump(target(targetConversationId))}>
         {t(`Review #${targetConversationId}`, `前往处理 #${targetConversationId}`)}</Button>}
       {report && <Callout tone={report.kind === 'blocked' ? 'warn' : 'info'}>{report.summary} {report.entryId &&
-        <Button variant="inline" size="xs" onClick={() => jump(target(c.id, report.entryId))}>{t('View source', '查看原文')}</Button>}</Callout>}
+        <Button variant="inline" size="xs" onClick={() => { close(); preview(c.id, report.entryId) }}>{t('View source', '查看原文')}</Button>}</Callout>}
       <PluginSlot name="builtin:collaboration/requests" conversationId={c.id} slotProps={{
         scope: { pluginId: 'builtin:projects', id: project.id }, directoryDoc: 'directory', targetConversationId: c.id, jump, revision, saved,
       }} />

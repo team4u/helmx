@@ -1,4 +1,3 @@
-import { isQuiet } from './quiet-turn.js'
 import {
   applyConversationLiveDelta,
   collectBackgroundBadgePanels,
@@ -204,10 +203,12 @@ const queueOnlyLive = (live: ConversationLive): ConversationLive => ({
 
 function withAuthoritativeSummaryFlags(
   detail: ConversationDetail,
-  summary: Pick<ConversationSummary, 'runtimeModelOverride' | 'effectiveModelRef'>,
+  summary: Pick<ConversationSummary, 'runtimeModelOverride' | 'effectiveModelRef' | 'quiet' | 'quietCompletion'>,
 ): ConversationDetail {
   let next = detail
-  if ('quiet' in next && !isQuiet(summary)) { const { quiet: _, ...rest } = next; next = rest }
+  for (const flag of ['quiet', 'quietCompletion'] as const) {
+    if (flag in next && summary[flag] !== true) { const { [flag]: _, ...rest } = next; next = rest }
+  }
   if (summary.runtimeModelOverride === true) { if (next.runtimeModelOverride !== true) next = { ...next, runtimeModelOverride: true } }
   else if (Object.hasOwn(next, 'runtimeModelOverride')) { const { runtimeModelOverride: _, ...rest } = next; next = rest }
   if (typeof summary.effectiveModelRef === 'string' && summary.effectiveModelRef !== '') {

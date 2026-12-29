@@ -40,6 +40,8 @@ test('复用未命名会话时，消息标题和首条投递正文都不改变�
   assert.equal(record?.text, '核对最新的构建日志')
   const first = (await conversations.getConversationDetail(id)).entries.find(e => e.kind === 'helmx.input')
   assert.ok(first && record?.targetEntryId === first.id)
+  const page = await conversations.getConversationDetail(id, { view: 'outline' })
+  assert.equal(page.outline?.[0]?.question, '检查构建')
 })
 
 test('同一输入换请求号重复派给忙碌的会话，只排队一次且不等待对方完成', async t => {
@@ -279,14 +281,34 @@ async function reviewFixture(t: TestContext) {
   return { ...env, visible, reply, row }
 }
 
+test('派工回合发送汇报时记录任务、模型和截至发送的用时', async t => {
+  const { source, target, plugins, conversations, call, faux } = await fixture(t)
+  const title = '核对构建设置'
+  faux.setResponses([async () => {
+    const [request] = (await call<MessagePage>('messages', { intent: 'request' }, target)).items
+    return fauxToolMsg('collaboration_send', { replyTo: request!.messageId, intent: 'result', requestId: 'report', text: '核对完成' })
+  }, fauxAssistantMessage('完成'), fauxAssistantMessage('完成')])
+  await plugins.invokeAction(work, 'send', { requestId: 'build', targetConversationId: target, title, text: '核对设置' },
+    { conversationId: source }, { surface: 'http', authKind: 'user' })
+  await conversations.waitForIdle(target)
+  await conversations.waitForIdle(source)
+  const report = (await conversations.getConversationDetail(source, { view: 'dialogue' })).entries.at(-1)?.replySource?.detail
+  assert.equal(report?.summary, title)
+  assert.equal(report?.model, conversations.getConversation(target).model)
+  assert.ok(report?.durationMs !== undefined && report.durationMs >= 0)
+})
+
 test('复核结果直接输出一次用户结论，内部证据、工具和重复回执保持静默', async t => {
-  const { source, visible, reply, faux, row } = await reviewFixture(t)
+  const { source, visible, reply, faux, row, conversations } = await reviewFixture(t)
   faux.setResponses([
     fauxToolMsg('run_action', { actionId: `${work}.messages`, input: { conversationId: source, messageId: row.messageId } }),
     fauxAssistantMessage('核实后确认构建设置正确。'),
   ])
   const result = await reply()
   assert.equal(result.delivery, 'delivered')
+  const page = await conversations.getConversationDetail(source, { view: 'dialogue', turns: 1 })
+  assert.deepEqual(page.entries.at(-1)?.replySource?.detail?.ids, [result.messageId])
+  assert.doesNotMatch(JSON.stringify(page.entries), /内部回报原文|Quiet review/)
   assert.deepEqual(await visible(), ['核实后确认构建设置正确。'])
   assert.deepEqual(await reply(), result)
   assert.deepEqual(await visible(), ['核实后确认构建设置正确。'])
@@ -303,18 +325,18 @@ test('静默复核期间用户插话独立排队，不把内部复核或下一�
     assert.equal(conversations.getConversation(source).quiet, true)
     const review = await card()
     assert.equal(review.items[0]?.activity, 'running')
-    assert.equal(review.requests?.[0]?.unread, true)
+    assert.ok(review.requests?.[0]?.resultMessageId)
     const human = await conversations.submitInput(source, '下一问', { whenBusy: 'steer' })
     assert.equal(human.status, 'accepted')
     assert.equal((await conversations.readQueuedInput(source, human.submissionId))?.mode, 'followUp')
   } finally { resume.resolve() }
-  await delivered
+  const receipt = await delivered
   await conversations.waitForIdle(source)
   assert.deepEqual(await visible(), ['构建验证通过。', '这是下一问的回答。'])
   const result = (await card()).requests?.[0]
-  assert.equal(result?.activity, 'unread_done')
-  await call('mark_result_read', { conversationId: source, messageId: result?.resultMessageId })
-  assert.equal((await card()).items[0]?.activity, 'idle')
+  assert.equal(result?.activity, 'idle')
+  assert.equal(result?.resultMessageId, receipt.messageId)
+  assert.equal(conversations.getConversation(source).unread, true)
 })
 
 test('忙时积压的独立结果合并复核，主会话普通对话和最终结论各出现一次', async t => {
@@ -339,6 +361,34 @@ test('忙时积压的独立结果合并复核，主会话普通对话和最终�
   const replies = (await call<MessagePage>('messages', { intent: 'result' }, source)).items
   assert.equal(replies.length, 2)
   assert.equal(replies[0]?.inputId, replies[1]?.inputId)
+  const report = (await conversations.getConversationDetail(source, { view: 'dialogue', turns: 1 })).entries.at(-1)
+  assert.deepEqual(new Set(report?.replySource?.detail?.ids), new Set(replies.map(m => m.messageId)))
+})
+
+test('合批后显式选择的阻塞被追加取代，不借用另一条结果发布内部说明', async t => {
+  const { source, target, plugins, conversations, visible, call, faux, row } = await reviewFixture(t)
+  faux.setResponses([fauxAssistantMessage('收到')])
+  const other = await plugins.invokeAction(work, 'send', { targetConversationId: target, text: '独立测试', requestId: 'tests' },
+    { conversationId: source }, { surface: 'http', authKind: 'user' }) as MessageReceipt
+  await conversations.waitForIdle(target)
+  const entered = deferred(), release = deferred()
+  let blocked: MessageReceipt
+  faux.setResponses([
+    async () => { entered.resolve(); await release.promise; return fauxAssistantMessage('普通答复') },
+    () => fauxToolMsg('run_action', { actionId: `${work}.publish_reply`, input: { messageIds: [blocked.messageId], needsUser: true } }),
+    fauxToolMsg('collaboration_send', { intent: 'append', replyTo: row.messageId, text: '重新核验', requestId: 'fix' }),
+    fauxAssistantMessage('内部返工说明'), fauxAssistantMessage('内部返工说明'),
+  ])
+  await conversations.submitInput(source, '另一件事')
+  await entered.promise
+  try {
+    blocked = await call<MessageReceipt>('send', { intent: 'blocked', replyTo: row.messageId, text: '需核对', requestId: 'blocked' }, target)
+    await call('send', { intent: 'result', replyTo: other.messageId, text: '测试通过', requestId: 'result' }, target)
+  } finally { release.resolve() }
+  await waitFor(async () => (await call<MessagePage>('messages', { intent: 'append' }, source)).items[0]?.delivery === 'delivered')
+  await conversations.waitForIdle(source)
+  await conversations.waitForIdle(target)
+  assert.deepEqual(await visible(), ['普通答复'])
 })
 
 test.for(['separate', 'batch'] as const)('追加先回复，旧回复迟到时只公开一次新结论 (%s)', async (mode, t) => {
@@ -367,6 +417,9 @@ test.for(['separate', 'batch'] as const)('追加先回复，旧回复迟到时�
   }
   await conversations.waitForIdle(source)
   assert.deepEqual(await visible(), expected)
+  const report = (await conversations.getConversationDetail(source, { view: 'dialogue', turns: 1 })).entries.at(-1)
+  const results = (await call<MessagePage>('messages', { replyTo: next.messageId, intent: 'result' }, source)).items
+  assert.deepEqual(report?.replySource?.detail?.ids, [results[0]!.messageId])
 })
 
 test('复核期间发起追加，不公开内部返工说明，新要求收到回复后再汇报', async t => {
@@ -387,9 +440,11 @@ test('复核期间发起追加，不公开内部返工说明，新要求收到�
 
 test('阻塞默认静默，需要用户决定时只公开一次明确的问题', async t => {
   const first = await reviewFixture(t)
+  assert.equal(first.conversations.getConversation(first.source).unread, true)
   first.faux.setResponses([fauxAssistantMessage('正在检查阻塞')])
   await first.reply('blocked')
   assert.deepEqual(await first.visible(), [])
+  assert.equal(first.conversations.getConversation(first.source).unread, true)
   await assertRejectsCode(() => first.call('publish_reply', { messageIds: [first.row.messageId] }, first.source), 'message_conflict')
   const next = await reviewFixture(t)
   next.faux.setResponses([async () => {
@@ -416,7 +471,8 @@ test('静默决定在生成失败后可重启续跑，发布权限不传给其�
   await next.waitForIdle(source)
   const dialogue = async () => (await next.getConversationDetail(source, { view: 'dialogue', turns: 2 })).entries
   const page = await dialogue()
-  assert.equal(page.at(-1)?.replySource?.label, `协作回复 · #${target}`)
+  assert.equal(page.at(-1)?.replySource?.label, `协作受阻 · #${target}`)
+  assert.equal(page.at(-1)?.replySource?.detail?.renderer, 'collaboration:blocked')
   assert.match(JSON.stringify(page.at(-1)), /请选择环境/)
   await restarted.kernel.plugins.invokeAction(work, 'send', { requestId: 'other', replyTo: row.messageId, intent: 'blocked', text: '另一次临时阻塞' }, { conversationId: target })
   await next.waitForIdle(source)

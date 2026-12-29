@@ -15,7 +15,7 @@ import {
   type GuardedMutationExpectation,
   type ForkInitializerCapability,
   type PluginContextResolver,
-  type PluginUiContribution, type QuietReplyInputs,
+  type PluginUiContribution, type QuietReplyInputs, type QuietReplySource,
 } from '@helmx/protocol'
 import type { ProfileReader } from '../../platform-ports.js'
 import type { ArtifactService as SvcArtifactService, SecretStash } from '../../services/index.js'
@@ -37,7 +37,7 @@ export interface ConversationServiceOptions {
   readonly contentProtection?: () => import('@helmx/protocol').ContentProtection | undefined
   readonly harness: Harness
   readonly storage: Pick<Storage, 'scanConversations' | 'scanTasks' | 'submissionByRequest' | 'submission'>
-  readonly replySource: (inputs: QuietReplyInputs) => string
+  readonly replySource: (inputs: QuietReplyInputs) => QuietReplySource
   readonly listUi: () => PluginUiContribution[]
   readonly store: HelmxStore
   readonly tracker: ConversationTracker

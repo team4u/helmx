@@ -294,7 +294,9 @@ test('collectScreenItemStatusDocs & resolveScreenItemActivitySnapshot project de
 })
 
 test('quiet success suppresses only its own completion, including a quiet child or retained unread flag', () => {
-  const root = { ...conv({ id: 1, status: 'done', unread: true }), quiet: true as const }
+  const root = conv({ id: 1, status: 'done', unread: true, quietCompletion: true })
+  assert.equal(complete(1, [1], [conv({ id: 1, status: 'done', unread: true, quiet: true })]), null)
+  assert.equal(complete(1, [1], [conv({ id: 1, status: 'idle', quietCompletion: true })]), null)
   const child = { ...conv({ id: 2, parentConversationId: 1 }), quiet: true as const }
   assert.equal(complete(1, [1], [root]), null)
   assert.equal(complete(1, [2], [conv({ id: 1 }), child]), null)

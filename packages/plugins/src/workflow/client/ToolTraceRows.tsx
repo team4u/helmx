@@ -1,7 +1,7 @@
 import { useMemo, type ReactNode } from 'react'
 import type { TimelineRendererProps } from '@helmx/protocol/browser'
 import { Badge, Button, Callout, CopyButton, KvGrid, ModelBadge, TimelineDetailRow, ToolDetailSection, formatCompactTimestamp, formatDurationMs } from '@helmx/ui'
-import { MarkdownView, usePluginContext, WorktreeAction } from '@helmx/plugin-client'
+import { MarkdownView, useConversationPreview, usePluginContext, WorktreeAction } from '@helmx/plugin-client'
 import { COPY, reportNodeCount, runStatusLabel, steerSource, traceOpenParentLabel, traceOpenSourceLabel } from './copy.js'
 import { DetailBlock, ExternalExecutionSlot, MarkdownOrCode } from './ExecutionPrimitives.js'
 import { useT } from './hooks.js'
@@ -98,6 +98,7 @@ export function BackgroundReportCard(props: TimelineRendererProps): ReactNode {
 
 export function SubagentSteerCard(props: TimelineRendererProps): ReactNode {
   const ctx = usePluginContext(), { locale, t } = useT()
+  const preview = useConversationPreview()
   const view = useMemo(() => parseSubagentSteerEntry(props.entry), [props.entry])
   const parentId = view.invalid ? undefined : view.parentConversationId
   const sourceId = view.invalid ? undefined : view.callerConversationId ?? parentId
@@ -113,8 +114,8 @@ export function SubagentSteerCard(props: TimelineRendererProps): ReactNode {
           guidance text={view.invalid ? view.rawText : view.guidance} createdAt={view.createdAt}
           diagnostic={view.invalid ? t(COPY.steerInvalidCallout) : undefined}
           links={<>
-            {sourceId && sourceId !== parentId ? <Button size="sm" onClick={() => { close(); ctx.openConversationInSplit(sourceId) }}>{traceOpenSourceLabel(sourceId, locale)}</Button> : null}
-            {parentId ? <Button size="sm" onClick={() => { close(); ctx.openConversationInSplit(parentId) }}>{traceOpenParentLabel(parentId, locale)}</Button> : null}
+            {sourceId && sourceId !== parentId ? <Button size="sm" onClick={() => { close(); preview(sourceId) }}>{traceOpenSourceLabel(sourceId, locale)}</Button> : null}
+            {parentId ? <Button size="sm" onClick={() => { close(); preview(parentId) }}>{traceOpenParentLabel(parentId, locale)}</Button> : null}
           </>}
         >
           {!view.invalid ? <>

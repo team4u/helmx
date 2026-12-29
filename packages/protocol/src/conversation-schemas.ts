@@ -8,7 +8,14 @@ const BoundedNonWhitespace = s.string({ pattern: /\S/.source, maxLength: 256 })
 const attachmentRef = openObject({ id: field.nonWhitespace, name: field.nonEmpty, mimeType: field.nonEmpty, size: field.safeNonNegInt })
 
 // A published background answer is its own reading anchor, never an editable input.
-const replySource = s.optional(s.object({ label: BoundedNonWhitespace }))
+const replySource = s.optional(s.object({
+  label: BoundedNonWhitespace,
+  // Project only public references. The renderer resolves their bodies under the current conversation scope.
+  detail: s.optional(s.object({
+    renderer: BoundedNonWhitespace, ids: s.array(BoundedNonWhitespace, { minItems: 1, maxItems: 16, uniqueItems: true }),
+    summary: s.optional(BoundedNonWhitespace), model: field.optNonWhitespace, thinkingLevel: field.optStr, durationMs: field.optNonNegInt,
+  })),
+}))
 const entry = s.object({
   id: field.safePosInt,
   kind: field.str,
@@ -30,6 +37,7 @@ const entry = s.object({
 /** Validated runtime shapes of the conversation DTOs. */
 export const CONVERSATION_DTO_SCHEMAS = Object.freeze({
   entry,
+  replySource,
   attachmentRef,
   contextReference: contextReferenceSchema,
   input: openObject({
@@ -38,6 +46,7 @@ export const CONVERSATION_DTO_SCHEMAS = Object.freeze({
     origin: field.choice(['human', 'agent', 'trigger'] as const),
     /** Host-stamped on internal agent reports only. */
     quiet: s.optional(s.literal(true)),
+    quietCompletion: s.optional(s.literal(true)),
     whenBusy: s.optional(field.choice(['steer', 'followUp', 'reject'] as const)),
     whenPendingAsk: s.optional(field.choice(['supersede', 'reject'] as const)),
     createdAt: field.safeNonNegInt,
@@ -87,6 +96,8 @@ export const CONVERSATION_DTO_SCHEMAS = Object.freeze({
     })),
     /** Transient hint for the current run or its latest successful settlement. */
     quiet: s.optional(s.literal(true)),
+    /** The latest visible turn settled without a user-facing completion alert. */
+    quietCompletion: s.optional(s.literal(true)),
     unread: field.bool,
     pinned: field.bool,
     pendingAskCount: field.safeNonNegInt,

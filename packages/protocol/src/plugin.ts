@@ -19,6 +19,7 @@ import type {
 import type {
   ConversationDetail,
   ConversationDetailOptions,
+  ConversationEntry,
   ConversationForkOptions,
   ConversationInit,
   ConversationInput,
@@ -251,10 +252,11 @@ export interface ProvidedCapability<T = unknown> {
 /** A public conclusion for a successful quiet turn without an explicit model reply. */
 export const QUIET_REPLY_CAPABILITY_ID = 'helmx.quiet-reply' as const
 export type QuietReplyInputs = readonly Pick<ConversationInput, 'id' | 'meta'>[]
+export type QuietReplySource = NonNullable<ConversationEntry['replySource']>
 export type QuietReplyGuard = (inputs: QuietReplyInputs) => boolean
 export interface QuietReplyCapability {
-  /** Public, plain-text attribution derived solely from the delivery metadata. Also used for history. */
-  source?(inputs: QuietReplyInputs): string | undefined
+  /** Public attribution for this answer. Include only references the reviewer actually chose to publish. */
+  source?(inputs: QuietReplyInputs): QuietReplySource | undefined
   /** Recheck a durable request to publish the model's final text, including on continuation. */
   publish?(conversationId: number, inputs: QuietReplyInputs): boolean
   resolve(conversationId: number, inputs: QuietReplyInputs): string | undefined
@@ -504,8 +506,10 @@ export interface HelmxAgentReportOptions extends PluginInputContent {
   preserveTitle?: boolean
   /** Synchronously recheck a live route after hooks, before admitting a new report. Never serialized. */
   assertBeforeCommit?: () => undefined
-  /** Internal wake-up. Only successful turns consisting entirely of quiet agent inputs settle quietly. */
+  /** Private wake-up with isolated queuing. Only a published reply is visible. */
   quiet?: boolean
+  /** Suppress unread and completion alerts for internal-only turns without hiding activity or changing admission. */
+  quietCompletion?: boolean
   requestId: string
   whenBusy?: WhenBusy
   whenPendingAsk?: 'reject'

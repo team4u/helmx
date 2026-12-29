@@ -1,12 +1,12 @@
 import {
-  CONVERSATION_ACTIVITY_BUCKETS, HelmxError, conversationActivityBucket, isConversationArchived, pickDefinedFields, summarizeConversationActivity,
+  CONVERSATION_ACTIVITY_BUCKETS, HelmxError, isConversationArchived, pickDefinedFields, summarizeConversationActivity,
   type ConversationSummary, type HelmxPluginContext,
 } from '@helmx/protocol'
 import { compactOneLine } from '../search-utils.js'
 import { sameScope } from './contracts.js'
 import { sample } from './coordination.js'
 import type { RelationPage, RelationQuery, RelationRequest } from './message-contracts.js'
-import { canReadResult, createMessageDirectory, sharedRequest } from './message-scope.js'
+import { createMessageDirectory, sharedRequest } from './message-scope.js'
 import { chronological, type Envelope, type MessageStore } from './message-store.js'
 
 type Item = RelationPage['items'][number]
@@ -54,7 +54,7 @@ export function readRelations(ctx: HelmxPluginContext, store: MessageStore, acto
       const reply = store.answer(row)
       if (reply?.delivery !== 'delivered' || !sameScope(reply.sourceScope, reply.targetScope) || !directory.visible(reply) ||
         reply.targetConversationId !== id && reply.targetConversationId !== item.conversationId) continue
-      if (reply.intent === 'result' && reply.resultRead === undefined) continue
+      if (reply.supersededAtAdmission) continue
       answers.set(row.messageId, reply)
       inputs.push(reply)
     }
@@ -69,8 +69,8 @@ export function readRelations(ctx: HelmxPluginContext, store: MessageStore, acto
     const current = rows.findLast(r => r.requireReply) ?? rows.at(-1)!
     const placed = rows.findLast(r => r.requireReply && r.delivery === 'delivered')
     let latest = rows.at(-1)!
-    let unread: Envelope | undefined, result: Envelope | undefined
-    let waiting = false, unreadCount = 0
+    let result: Envelope | undefined
+    let waiting = false
     const members = new Map<number, ConversationSummary>()
     let running = false
     function observe(row: Envelope) {
@@ -94,12 +94,7 @@ export function readRelations(ctx: HelmxPluginContext, store: MessageStore, acto
       observe(reply)
       // A result for an earlier requirement cannot resolve or hide a failed append.
       if (latest.delivery !== 'failed' && chronological(latest, reply) < 0) latest = reply
-      if (reply.intent !== 'result') continue
-      result = reply
-      if (!reply.resultRead && canReadResult(store, directory, reply, id)) {
-        unread = reply
-        unreadCount++
-      }
+      if (reply.intent === 'result') result = reply
     }
     // Never pass a target's unrelated status into activity aggregation.
     const targetConversationId = first.targetConversationId
@@ -107,9 +102,10 @@ export function readRelations(ctx: HelmxPluginContext, store: MessageStore, acto
     const tree = active.length ? summarizeConversationActivity(active[0]!, active, () => false) : undefined
     const blocked = !current.stoppedWaiting && answers.get(current.messageId)?.intent === 'blocked'
     const failed = !!tree?.hasError || latest.delivery === 'failed' || !!(blocked && answers.get(current.messageId)?.automatic)
-    const activity = conversationActivityBucket({ hasWaiting: !!tree?.hasWaiting, hasError: failed, hasMachineActive: running || !!tree?.hasMachineActive }, !!unread, blocked)
+    const activity: RelationRequest['activity'] = tree?.hasWaiting || failed || blocked ? 'needs_attention'
+      : running || tree?.hasMachineActive ? 'running' : 'idle'
     const attentionConversationId = tree?.hasWaiting || tree?.hasError ? tree.targetConversationId : targetConversationId
-    return { first, latest, waiting, unreadCount, result: unread ?? result, activity, failed, attentionConversationId }
+    return { first, latest, waiting, result, activity, failed, attentionConversationId }
   }
 
   const expanded: ReturnType<typeof summarize>[] = []
@@ -119,10 +115,8 @@ export function readRelations(ctx: HelmxPluginContext, store: MessageStore, acto
     if (item.restricted) continue
     item.activity = 'idle'
     item.requestCount = roots.size
-    item.unreadCount = 0
     for (const rows of roots.values()) {
       const request = summarize(rows)
-      item.unreadCount += request.unreadCount
       if (request.failed) item.failed = true
       if (CONVERSATION_ACTIVITY_BUCKETS.indexOf(request.activity) < CONVERSATION_ACTIVITY_BUCKETS.indexOf(item.activity)) item.activity = request.activity
       item.updatedAt = Math.max(item.updatedAt, request.latest.createdAt)
@@ -133,11 +127,11 @@ export function readRelations(ctx: HelmxPluginContext, store: MessageStore, acto
   if (!peerConversationId) return { items }
   expanded.sort((a, b) => chronological(b.latest, a.latest))
   const requests = expanded.slice(offset, offset + limit).map<RelationRequest>(request => {
-    const { first, latest, waiting, activity, failed, attentionConversationId, result, unreadCount } = request
+    const { first, latest, waiting, activity, failed, attentionConversationId, result } = request
     return {
       rootMessageId: first.rootMessageId, title: first.title ?? compactOneLine(first.text, 120) ?? first.messageId,
       sourceConversationId: first.sourceConversationId, targetConversationId: first.targetConversationId, ...pickDefinedFields(first, 'sourceEntryId', 'targetEntryId'),
-      waiting, unread: unreadCount > 0, ...(result && { resultMessageId: result.messageId }), latestMessageId: latest.messageId, updatedAt: latest.createdAt,
+      waiting, ...(result && { resultMessageId: result.messageId }), latestMessageId: latest.messageId, updatedAt: latest.createdAt,
       activity, ...(failed && { failed: true }), ...(activity === 'needs_attention' && { attentionConversationId }),
     }
   })
