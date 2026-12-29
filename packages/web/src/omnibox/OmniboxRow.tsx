@@ -76,7 +76,7 @@ export function OmniboxRow({
   const leadingIcon = item.icon ?? (item.conv !== undefined || isMessage ? 'message-square' : 'arrow-right')
   const convBg = item.conv !== undefined ? background.get(item.conv.id) : undefined
   const hasActLight = item.activity !== undefined
-  const hasConvLight = !hasActLight && item.conv !== undefined && hasConversationStatusLight({ conv: item.conv, background: convBg })
+  const hasConvLight = !hasActLight && !item.workspaceTabStatusTone && item.conv !== undefined && hasConversationStatusLight({ conv: item.conv, background: convBg })
   const hasTabLight = !hasActLight && !hasConvLight && item.workspaceTabStatusTone !== undefined
   const hasTabDirty = !hasActLight && !hasConvLight && !hasTabLight && item.workspaceTabDirty === true
   const canCloseTab = item.workspaceTabClosable === true && item.workspaceTabKey !== undefined && onCloseTab !== undefined

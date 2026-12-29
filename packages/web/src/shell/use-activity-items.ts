@@ -19,14 +19,14 @@ export function useActivityItems(globalActivity: GlobalActivitySummary, showFeed
   useEffect(() => {
     setOptimisticallyDismissedIds((prev) => {
       if (prev.size === 0) return prev
-      const liveIds = new Set(rawActivityItems.map((i) => i.id))
+      const liveIds = new Set(rawActivityItems.filter(item => resolveOmniboxItemDismissAction(item)).map(item => item.id))
       const next = new Set([...prev].filter((id) => liveIds.has(id)))
       return next.size === prev.size ? prev : next
     })
   }, [rawActivityItems])
 
   const activityItems = useMemo(
-    () => (optimisticallyDismissedIds.size === 0 ? rawActivityItems : rawActivityItems.filter((i) => !optimisticallyDismissedIds.has(i.id))),
+    () => (optimisticallyDismissedIds.size === 0 ? rawActivityItems : rawActivityItems.filter(i => !optimisticallyDismissedIds.has(i.id) || !resolveOmniboxItemDismissAction(i))),
     [rawActivityItems, optimisticallyDismissedIds],
   )
   const mutateDismissed = (ids: ReadonlyArray<string>, add: boolean) => {

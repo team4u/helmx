@@ -580,7 +580,7 @@ test('mobile project shortcuts count the same roots as the scoped overview and n
   onTestFinished(mockMatchMedia(query => /max-width|coarse/.test(query), { innerWidth: 375 }).restore)
   const { store, targets, members } = mobileOverview(true, input => {
     assert.deepEqual(input, { projectId: 'alpha', rootId: 3 })
-    return { items: [{ conversation: conversations[2], bucket: 'attention', targetConversationId: 3,
+    return { items: [{ conversation: conversations[2], bucket: 'needs_attention', targetConversationId: 3,
       report: { kind: 'blocked', summary: 'The invoice rules need clarification' } }], total: 1, unavailable: [] }
   })
   const scope = { pluginId, id: alpha.id }

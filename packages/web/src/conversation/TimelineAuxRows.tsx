@@ -297,7 +297,7 @@ export function QueuedIdleNotice({ count, onContinueTurn }: { count: number; onC
 export function TimelineLiveWaitingRow({ conversation, isWorking }: { conversation: ConversationSummary; isWorking: boolean }) {
   return (
     <div className="msg-ai-block msg-live-waiting">
-      <TimedTurnIndicator status="generating" conversation={isWorking ? conversation : undefined} />
+      <TimedTurnIndicator status={isWorking && conversation.quiet ? 'running' : 'generating'} conversation={isWorking ? conversation : undefined} />
     </div>
   )
 }

@@ -2,7 +2,7 @@ import { conversationActivityBucket, projectWorkbenchBackgroundBadges, summarize
 import type { StatusLightTone } from '@helmx/ui'
 import { conversationIndex } from '../lib/conversation-index.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
-import { conversationStatusTooltip, conversationSubtreeIds, type ConversationBackgroundActivity, type ConversationBackgroundIndex } from './conversation-status-model.js'
+import { conversationTone, conversationStatusTooltip, conversationSubtreeIds, type ConversationBackgroundActivity, type ConversationBackgroundIndex } from './conversation-status-model.js'
 
 const SUMMARY_SEPARATOR = ' · '
 
@@ -59,13 +59,17 @@ export function summarizeConversationBackgroundActivity(input: {
   return result
 }
 
-export function resolveAggregateConversationStatus(
-  conv: Pick<ConversationSummary, 'status'> & { pendingAskCount?: number },
-  aggregate?: StatusAggregateCounts,
-): ConversationSummary['status'] {
-  if (conv.status === 'error' || (aggregate?.errorCount ?? 0) > 0) return 'error'
-  if (aggregate?.needsAttention || conv.status === 'blocked' || (conv.pendingAskCount ?? 0) > 0 || (aggregate?.waitingCount ?? 0) > 0) return 'blocked'
-  return (aggregate?.activeCount ?? 0) > 0 ? 'working' : conv.status
+function conversationSignals({ conv, aggregate, background, showDone = true }: ResolveConversationStatusLightInput) {
+  const hasError = conv.status === 'error' || !!aggregate?.errorCount
+  const hasWaiting = conv.status === 'blocked' || !!conv.pendingAskCount || !!aggregate?.waitingCount
+  const running = conv.status === 'working' || !!aggregate?.activeCount
+  const hasMachineActive = running || !!background?.active || !!conv.contextUsage?.compacting
+  const bucket = conversationActivityBucket({ hasError, hasWaiting, hasMachineActive }, showDone && conv.status === 'done' && !!conv.unread, aggregate?.needsAttention)
+  return { bucket, hasError, running }
+}
+
+export function canMarkResultRead(input: ResolveConversationStatusLightInput) {
+  return conversationSignals(input).bucket === 'unread_done'
 }
 
 export function conversationSubtreeStatus(
@@ -99,28 +103,21 @@ export function conversationSubtreeStatus(
 }
 
 export function resolveConversationStatusLight(input: ResolveConversationStatusLightInput): ResolvedConversationStatusLight {
-  const showDone = (input.showDone ?? true) && input.conv.unread === true
-  const status = resolveAggregateConversationStatus(input.conv, input.aggregate)
+  const { bucket, hasError, running } = conversationSignals(input)
+  const tone = conversationTone(bucket, hasError)
+  const backgroundActive = bucket === 'running' && !running
   const compacting = input.conv.contextUsage?.compacting === true
-  const isExclusive = status === 'error' || status === 'blocked' || status === 'working'
-  const backgroundActive = !isExclusive && (input.background?.active === true || compacting)
-  const bucket = conversationActivityBucket({ hasError: status === 'error', hasWaiting: status === 'blocked', hasMachineActive: status === 'working' || backgroundActive }, status === 'done' && showDone)
-  const tone = bucket === 'needs_attention' ? status === 'error' ? 'failed' : 'blocked' : bucket === 'running' ? 'working' : bucket === 'unread_done' ? 'done' : null
   if (tone === null) return { tone: null, background: false, tooltip: '' }
 
   const parts = input.background?.active && input.background.summary.trim() ? input.background.summary.trim().split(SUMMARY_SEPARATOR) : []
   if (compacting && input.t) appendUniqueFragment(parts, input.t('shell.background.compacting'))
+  const status = tone === 'failed' ? 'error' : backgroundActive ? input.conv.status : tone
   const tooltip = !input.t ? '' : input.aggregate?.needsAttention && status === 'blocked' ? input.t('status.needsAttention')
     : backgroundAwareStatusTooltip({ status, lastError: input.conv.lastError, backgroundActive, backgroundSummary: parts.join(SUMMARY_SEPARATOR), t: input.t })
   return { tone, background: backgroundActive, tooltip }
 }
 
-export const hasConversationStatusLight = (input: {
-  conv: Pick<ConversationSummary, 'status'> & { unread?: boolean; pendingAskCount?: number; contextUsage?: ConversationSummary['contextUsage'] }
-  background?: ConversationBackgroundActivity
-  showDone?: boolean
-  aggregate?: StatusAggregateCounts
-}): boolean => resolveConversationStatusLight(input).tone !== null
+export const hasConversationStatusLight = (input: ResolveConversationStatusLightInput) => conversationSignals(input).bucket !== 'idle'
 
 export function backgroundAwareStatusTooltip(input: {
   status: ConversationSummary['status']

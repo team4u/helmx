@@ -55,6 +55,10 @@ export function* conversationTrackingCandidates(docs: Iterable<unknown>): Genera
       const id = parseCanonicalId(key)
       if (id !== undefined) yield id
     }
+    if (isPlainObject(doc.attentionScopes)) for (const key of Object.keys(doc.attentionScopes)) {
+      const id = parseCanonicalId(key)
+      if (id !== undefined) yield id
+    }
     if (!Array.isArray(doc.work)) continue
     for (const work of doc.work) {
       if (!isWork(work) || work.phase === 'completed' || work.phase === 'cancelled') continue
@@ -104,14 +108,15 @@ export function projectConversationTracking({ docs, directories, byId, scope, on
     if (!isPlainObject(doc) || !isPlainObject(doc.byConversation)) { complete = false; continue }
     if (doc.history !== undefined && !readConversationTrackingHistory(doc)) complete = false
     available.push(doc)
-    const scopes = isPlainObject(doc.attentionScopes) ? doc.attentionScopes : undefined
     for (const [key, value] of Object.entries(doc.byConversation)) {
       const id = parseCanonicalId(key)
       if (id === undefined) continue
       // A conversation remains open while any provider follows it.
       if (value === 'open' || (value === 'resolved' && !tracking.has(id))) tracking.set(id, value)
-      const requests = scopes?.[key]
-      if (!Array.isArray(requests)) continue
+    }
+    if (isPlainObject(doc.attentionScopes)) for (const [key, requests] of Object.entries(doc.attentionScopes)) {
+      const id = parseCanonicalId(key)
+      if (id === undefined || !Array.isArray(requests)) continue
       if (requests.some(request => {
         if (request === null) return !scope?.group
         if (!isScope(request) || (scope && scope.group?.id !== request.id)) return false

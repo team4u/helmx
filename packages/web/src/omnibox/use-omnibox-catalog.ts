@@ -34,7 +34,7 @@ import { useActivityItems } from '../shell/use-activity-items.js'
 import { useWorkspaceTabClose, useWorkspaceTabHistory } from '../shell/use-group-tab-items.js'
 import { useGlobalActivity } from '../shell/use-global-activity.js'
 import { collectOpenWorkspaceConversationIds } from '../shell/use-task-sections.js'
-import { parseWorkspaceTabKeyToTarget, resolveWorkspaceTabTarget } from '../shell/workspace-tabs-model.js'
+import { parseWorkspaceTabKeyToTarget, resolveConversationTabStatus, resolveWorkspaceTabTarget } from '../shell/workspace-tabs-model.js'
 import { MAX_OMNIBOX_CLOSED_TABS } from '../shell/workspace-tabs-omnibox.js'
 import { collectOmniboxDomainCatalog } from './domain-registry.js'
 import { loadFrecencyEntries, recordFrecencyUse, type FrecencyEntry } from './frecency.js'
@@ -281,7 +281,7 @@ export function useOmniboxCatalog({
   const asyncFileItems = useMemo(() => buildAsyncWorkspaceFileItems(workspaceFiles, activeConversation, t), [workspaceFiles, activeConversation, t])
   const asyncSuggestItems = useMemo(() => buildAsyncPluginResourceItems(suggestItems, [], plugins, locale, groupedUi.screens), [suggestItems, plugins, locale, groupedUi.screens])
 
-  const view = useMemo(() => buildOmniboxView({
+  const ranked = useMemo(() => buildOmniboxView({
     query, scope, contextOnly, expanded, activeSurface,
     ...domainCatalog,
     conversationItems: [...domainCatalog.conversationItems, ...buildLocalConversationItems(historyMatches, t)],
@@ -297,6 +297,15 @@ export function useOmniboxCatalog({
     formatActivityOverviewLabel: () => t('shell.activity.openOverview'),
     formatActivityMarkAllReadLabel: () => t('shell.activity.markAllDoneRead'),
   }, parsed), [query, parsed, scope, contextOnly, expanded, activeSurface, domainCatalog, historyMatches, activityItems, asyncPluginItems, asyncFileItems, asyncMessageItems, asyncSuggestItems, frecencyEntries, t])
+
+  const view = useMemo(() => {
+    const sections = ranked.sections.map(section => ({ ...section, items: section.items.map(item => {
+      if (!item.conv || item.activity) return item
+      const { statusTone, statusLabel } = resolveConversationTabStatus(item.conv, false, background, conversations, t, workspaceTabs.trackedAttention)
+      return { ...item, workspaceTabStatusTone: statusTone, workspaceTabStatusLabel: statusLabel }
+    }) }))
+    return { ...ranked, sections, rows: sections.flatMap(section => section.items) }
+  }, [ranked, background, conversations, t, workspaceTabs.trackedAttention])
 
   const runPluginSecondaryAction = useCallback(async (intent: OmniboxPluginActionIntent): Promise<void> => {
     try {

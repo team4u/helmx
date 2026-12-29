@@ -16,7 +16,7 @@ import { isSameResolvedTarget, type QualifiedUiSpec, type ResolvedTarget } from 
 import { dedupeStrings } from '../omnibox/item-helpers.js'
 import type { OmniboxItem } from '../omnibox/types.js'
 import { collectAttentionTrees, composeHonestTreeSummary, composeSignalCounts, resolveViewedAttentionBucket, unviewedTreeTone, type AttentionTreeAggregate } from './attention-model.js'
-import { ACTIVITY_PRIORITY, collectEnabledPluginIds, type ConversationBackgroundIndex } from './conversation-status-model.js'
+import { ACTIVITY_PRIORITY, collectEnabledPluginIds, conversationTone, type ConversationBackgroundIndex } from './conversation-status-model.js'
 import { collectExcludedScreenItemIds, collectScreenActivityDocs, resolveScreenActivityItems, screenMarkReadAction, type ResolvedScreenActivityItem, type ScreenActivityDocRef } from './screen-status-model.js'
 import { targetToWorkspaceTabKey, type ConversationTabStatus, type WorkspaceTabsControllerState } from './workspace-tabs-model.js'
 import { buildStatusSearchAliases } from './workspace-tabs-omnibox.js'
@@ -166,12 +166,7 @@ export function buildGlobalActivitySummary(
     if (bucket === null) continue
     const { root, members } = agg
     if (root.ownedBy === 'helmx' && bucket !== 'needs_attention') continue
-    const statusTone: ActiveActivityStatusTone =
-      bucket === 'needs_attention'
-        ? agg.hasError ? 'failed' : 'blocked'
-        : bucket === 'unread_done'
-          ? 'done'
-          : 'working'
+    const statusTone = conversationTone(bucket, agg.hasError)!
     const isViewed = unviewedTreeTone(agg, background, viewedConvs) === null
     const maxUpdatedAt = members.reduce((latest, member) => member.updatedAt > latest ? member.updatedAt : latest, root.updatedAt)
     const detail = agg.workLabel ?? composeHonestTreeSummary({ ...agg, t })

@@ -88,7 +88,7 @@ export function resolveOmniboxItemDismissAction(item: OmniboxItem | undefined): 
   }
   if (item.conv !== undefined) {
     if (item.conv.status === 'error') return clearConvError([item.conv.id])
-    if (item.conv.unread === true && item.conv.status === 'done') return markConvRead(item.conv.id)
+    if ((!item.workspaceTabStatusTone || item.workspaceTabStatusTone === 'done') && item.conv.unread && item.conv.status === 'done') return markConvRead(item.conv.id)
   }
   return null
 }

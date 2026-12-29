@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef } from 'react'
-import type { ConversationSummary } from '@helmx/protocol/browser'
+import { CoreRpcError, type ConversationSummary } from '@helmx/protocol/browser'
 import { createWebTranslator } from '../i18n/catalog.js'
 import { conversationsApi } from './api.js'
-import { conversationSubtreeStatus, resolveConversationStatusLight } from '../shell/background-activity-model.js'
+import { canMarkResultRead, conversationSubtreeStatus } from '../shell/background-activity-model.js'
 import { isPageActive } from './browser-notification.js'
 import { activeRightStageFrame } from './right-stage-model.js'
 import { errorText } from './error-text.js'
@@ -60,9 +60,9 @@ export function useUnreadSync({
         return
       }
       const state = store.getState()
-      if (summary.status !== 'done' || state.conversationBackground.pendingBadgeDocs.size) return
+      if (summary.status !== 'done') return
       const tree = conversationSubtreeStatus(summary, state.live.conversations, state.conversationBackground.snapshot.byConversation, state.workspaceTabs.trackedAttention)
-      if (resolveConversationStatusLight(tree).tone !== 'done') return
+      if (!canMarkResultRead(tree)) return
       if (!store.getAuthenticated() || !isPageActive() || unreadClearInFlight.current.has(id)) return
       if (clearedSeq !== undefined && summary.stateChangeSeq <= clearedSeq) return
       const epoch = store.requests.sessionEpoch
@@ -94,6 +94,12 @@ export function useUnreadSync({
         .catch((err: unknown) => {
           if (epoch !== store.requests.sessionEpoch) return
           unreadClearInFlight.current.delete(id)
+          // A new execution may have started between the visible frame and the write.
+          if (err instanceof CoreRpcError && (err.code === 'conversation_result_not_ready' || err.code === 'state_seq_conflict')) {
+            const latest = store.getConversationSummary(id)
+            if (latest && latest.stateChangeSeq > requestedSeq && visibleConversationIds().includes(id)) clearUnread(id, latest)
+            return
+          }
           store.pushNotice({
             type: 'notification',
             level: 'error',

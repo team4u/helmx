@@ -331,7 +331,7 @@ export function ConversationTimeline({
                 </>
               ) : items.map(renderItem)}
               {!tailTrimmed && renderRelated?.()}
-              {(isWorking && !isQuiet(conversation) && !hasLiveTurn) || (!tailTrimmed && sendingPending && !isWorking) ? <TimelineLiveWaitingRow conversation={conversation} isWorking={isWorking} /> : null}
+              {(isWorking && !hasLiveTurn) || (!tailTrimmed && sendingPending && !isWorking) ? <TimelineLiveWaitingRow conversation={conversation} isWorking={isWorking} /> : null}
               {tailTrimmed ? (
                 <div className="context-divider" data-timeline-newer-gap="true">
                   <span className="context-divider-label">
