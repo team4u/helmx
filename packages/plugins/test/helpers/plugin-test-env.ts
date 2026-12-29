@@ -289,8 +289,9 @@ export async function openMinimalRuntime(
       model: options.model ?? 'faux/faux-1',
       models, providers: options.providers,
       autoResume: options.autoResume ?? false,
+    }, async host => {
+      for (const plugin of plugins) await host.register(plugin)
     })
-    for (const plugin of plugins) await runtime.plugins.register(plugin)
     await options.beforeStart?.(runtime)
     if (options.autoStart !== false) await runtime.start()
   } catch (error) {

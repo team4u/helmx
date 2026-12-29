@@ -92,11 +92,6 @@ export function conversationTreeBackground(host: DirectoryHost) {
 
 function resolveScope(scope: string | undefined, { directories, unavailableDirectories }: ReturnType<typeof conversationTreeDirectories>): (id: number) => boolean {
   if (!scope) return () => true
-  if (scope === 'independent') {
-    if (unavailableDirectories.size) throw new HelmxError('conversation_directory_unavailable', 'A public conversation directory is unavailable', 409)
-    const all = [...directories.values()]
-    return id => !all.some(d => d.byConversation.has(id))
-  }
   const separator = scope.indexOf('/', scope.indexOf('/') + 1)
   const key = scope.slice(0, separator), groupId = scope.slice(separator + 1)
   if (unavailableDirectories.has(key)) throw new HelmxError('conversation_directory_unavailable', 'The selected conversation directory is unavailable', 409)
@@ -115,7 +110,6 @@ export interface ConversationTreeSource {
   parents: Iterable<{ id: number; parentConversationId: number }>
   meta(id: number): RootMeta | undefined
   read(id: number): ConversationSummary
-  hasGroupMembership(id: number): boolean
   hasActivity(meta: RootMeta): boolean
 }
 
@@ -256,7 +250,7 @@ function cardConversation(c: ConversationSummary, redact: Redact): ConversationT
   return {
     ...selectionRoot(c, c.status, redact), title: redact(c.title), profileId: redact(c.profileId), nodeId: redact(c.nodeId || 'local'), cwd: redact(c.cwd),
     model: redact(c.model), thinkingLevel: redact(c.thinkingLevel), parentConversationId: c.parentConversationId,
-    hasGroupMembership: c.hasGroupMembership, quiet: c.quiet, pendingAskCount: c.pendingAskCount, pendingAskSince: c.pendingAskSince,
+    hasGroupMembership: c.hasGroupMembership, inDefaultGroup: c.inDefaultGroup, quiet: c.quiet, pendingAskCount: c.pendingAskCount, pendingAskSince: c.pendingAskSince,
     completionSeq: c.completionSeq, failureTaskId: c.failureTaskId, lastEntryId: c.lastEntryId,
     runStartedAt: c.runStartedAt, runDurationMs: c.runDurationMs, createdAt: c.createdAt, updatedAt: c.updatedAt,
     doing: isConversationRunning(c) && !c.quiet && c.doing !== undefined ? redact(c.doing) : undefined,
@@ -507,7 +501,7 @@ export function indexConversationTreeQuery(query: Query, snapshot: QuerySnapshot
   for (const root of search.ordered) {
     const branch = branches.get(root.id), archived = root.tags.includes(ARCHIVED_TAG), automated = root.ownedBy === 'helmx'
     if (root.parentConversationId !== undefined && (!branch || query.rootsOnly || archived) || archived && automated) continue
-    if (hidden.has(root.profileId) || !acceptsRoot(root.id) || query.scope === 'independent' && conversations.hasGroupMembership(root.id)) continue
+    if (hidden.has(root.profileId) || !acceptsRoot(root.id)) continue
     if (needProject && previousCwd !== root.cwd) {
       previousCwd = root.cwd
       project = normalizeProjectPathKey(redact(root.cwd))

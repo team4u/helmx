@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { JsonConfigFile } from '@helmx/env-io'
 import { CredentialService } from '@helmx/platform'
 import { HelmxPluginConfigStore } from '../src/runtime/plugin-config-store.js'
-import { CORE_CONVERSATION_GROUPS, HelmxError } from '@helmx/protocol'
+import { HelmxError } from '@helmx/protocol'
 import { pluginDataDirName } from '../src/plugins/plugin-dir-name.js'
 import { createBarrier, deferred, useTempDir } from './helpers.js'
 import { MemorySessionDocStore, MemoryToggleStore, servicePlugin, makeInput, makeTestPlugin, openTestPluginHost } from './helpers/plugin-fixture.js'
@@ -489,7 +489,7 @@ test.for([true, false])('hot enable protects both membership directories while s
   const updates = () => eventPayloads.filter(e => e.type === 'conversation.upsert').map(e => (e.payload as { id: number }).id)
   try {
     for (const conversationId of [1, 2]) {
-      assert.throws(() => host.guardInputScopes(conversationId, { [CORE_CONVERSATION_GROUPS]: { scopeId: null } }), { code: 'input_blocked' })
+      assert.throws(() => host.guardInputScopes(conversationId, { [id]: { scopeId: 'team' } }), { code: 'input_blocked' })
     }
     assert.deepEqual(updates(), [1])
   } finally {

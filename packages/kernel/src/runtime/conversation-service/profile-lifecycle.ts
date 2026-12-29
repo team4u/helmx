@@ -7,6 +7,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { LiveDoc, type AgentChange, type Conversation } from '@earendil-works/pi-durable'
 import type { ModelThinkingLevel } from '@earendil-works/pi-ai'
 import {
+  assertDirectoryOnEnv,
   errorMessageOf,
   pickDefinedFields,
   HelmxError, MODEL_TIER_PREFIX, NODE_ID_PATTERN, assertProfileId, isPlainObject, isValidNodeId, parseModelTierRef,
@@ -212,7 +213,14 @@ export async function createConversation(ctx: ConversationCtx, init: Conversatio
   const { parentConversationId } = init
   if (parentConversationId !== undefined) assertPositiveInt(parentConversationId, 'parentConversationId')
   const parentMeta = parentConversationId === undefined ? undefined : ctx.requireAttachableParent(parentConversationId)
-  const profileId = init.profileId ?? 'assistant'
+  if (parentMeta && (init.scope !== undefined || init.workspaceId !== undefined)) {
+    throw new HelmxError('validation_error', 'Child conversations inherit their root scope. Specify execution coordinates directly.', 400)
+  }
+  const plan = parentMeta ? undefined : ctx.initializeConversation(init)
+  if (plan && init.cwd === undefined && init.nodeId === undefined) {
+    init = { ...init, nodeId: plan.nodeId, cwd: plan.cwd }
+  }
+  const profileId = init.profileId ?? plan?.profileId ?? 'assistant'
   const profile = await readProfile(ctx, profileId)
   if (!profile) throw new HelmxError('validation_error', `profile not found: ${profileId} (create profiles/${profileId} first)`, 400)
   const effectiveOwnedBy: ConversationOwnership = init.ownedBy ?? (parentMeta?.ownedBy === 'helmx' ? 'helmx' : 'human')
@@ -226,6 +234,10 @@ export async function createConversation(ctx: ConversationCtx, init: Conversatio
   }
   const nodeId = init.nodeId ?? profile.nodeId ?? parentMeta?.nodeId ?? 'local'
   const effectiveCwd = resolveInitialCwd(ctx, init, nodeId, profile, parentMeta)
+  if (plan && (init.cwd !== undefined || nodeId !== 'local')) {
+    if (!ctx.envFabric.isOnline(nodeId)) throw new HelmxError('node_offline', `Node ${nodeId} is offline`, 409, { nodeId })
+    await assertDirectoryOnEnv(ctx.envFabric.envFor(nodeId, effectiveCwd), nodeId, effectiveCwd, BACKGROUND_CONTEXT, { redact: text => ctx.stash.redact(text) })
+  }
   const clampedTierThinkingOverride = initTierThinking !== undefined ? clampThinkingLevelForModel(ctx.registry.models, effectiveRef, initTierThinking) : undefined
   const effectiveThinking = await resolveEffectiveThinkingLevel(ctx, clampedTierThinkingOverride, profileId, effectiveRef, initTierThinking ?? effectiveDetails?.tierThinkingLevel)
   const sdkThinking = asSdkThinkingLevel(effectiveThinking)
@@ -239,10 +251,12 @@ export async function createConversation(ctx: ConversationCtx, init: Conversatio
     ownedBy: effectiveOwnedBy, nodeId, cwd: effectiveCwd, model: effectiveDetails?.canonicalRef ?? '',
     thinkingLevel: effectiveThinking ?? '', modelOverride: frozenModelOverride, thinkingLevelOverride: clampedTierThinkingOverride,
   })
-  const register = () => ctx.store.upsertConv(convMeta, creationKey)
-  if (parentConversationId === undefined) register()
-  else await ctx.commitChildRegistration(parentConversationId, id, register)
+  await ctx.commitChildRegistration(parentConversationId, id, () => {
+    plan?.validate()
+    ctx.store.upsertConv(convMeta, creationKey, plan?.membership)
+  })
   await ctx.store.flushPublic()
+  plan?.committed()
   ctx.setEffectiveModelRef(id, effectiveDetails?.rawRef)
   return ctx.tracker.withObservation(id, () => publishUpsert(ctx, id), { finishRegistration: true })
 }
@@ -710,6 +724,7 @@ export async function forkConversation(
   } else {
     entryId = await resolveCleanForkAnchor(ctx.harness, id)
   }
+  const plan = explicitParentId === undefined ? ctx.initializeConversation({}, id) : undefined
   const forked = await sourceConv.fork(
     asEntryId(entryId),
     { ownership: { kind: 'ownerless' }, ...(effectiveCwd !== sourceMeta.cwd ? { agent: { cwd: effectiveCwd } } : {}) },
@@ -719,18 +734,16 @@ export async function forkConversation(
   const baseTitle = sourceMeta.title !== '' ? sourceMeta.title : `conversation ${id}`
   const title = opts?.title !== undefined && opts.title.trim() !== '' ? ctx.stash.redact(opts.title.trim()) : `${baseTitle} (fork)`
   await ctx.commitChildRegistration(explicitParentId, newId, () => {
+    plan?.validate()
     ctx.recordForkSource(newId, id, entryId)
     ctx.store.upsertConv(buildFreshConvMeta({
       id: newId, title: ctx.capture(undefined, title), profileId: sourceMeta.profileId, tags: [], parentConversationId: explicitParentId,
       ownedBy: effectiveOwnedBy, nodeId: sourceNodeId, cwd: effectiveCwd, model: sourceMeta.model,
       thinkingLevel: sourceMeta.thinkingLevel, modelOverride: forkedModelOverride, thinkingLevelOverride: sourceMeta.thinkingLevelOverride,
-    }))
-    // Do not yield between exposing the new mirror row and initializing its session documents.
-    if (explicitParentId === undefined) {
-      ctx.initializeFork({ sourceConversationId: id, targetConversationId: newId })
-    }
+    }), undefined, plan?.membership)
   }, id)
   await ctx.store.flushPublic()
+  plan?.committed()
   await alignConversationModel(ctx, newId)
   if (opts?.inheritPromptPrefix === true) ctx.onForkPromptPrefix?.(newId, id)
   return ctx.tracker.withObservation(newId, () => publishUpsert(ctx, newId), { finishRegistration: true })

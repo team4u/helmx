@@ -16,6 +16,7 @@ import {
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import type { EnvFabric, EnvOptionsComposer } from '@helmx/envfabric'
 import { DEFAULT_PROFILE_ID, HelmxError, type ContentProtection, type PluginBuildProvider, type PluginManagementProvider } from '@helmx/protocol'
+import type { PluginHost } from '../plugins/plugin-host.js'
 import type { PlatformChangeEvent, PlatformFactory, PlatformServices } from '../platform-ports.js'
 import { ENCRYPTED_SESSION_DOC_PREFIX, encryptedSessionDocBinding, resetHandoffDigest } from '../plugins/encrypted-session-doc.js'
 import { ensureDataDir, resolveDataDir, SecretStash } from '../services/index.js'
@@ -322,6 +323,7 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
 }
 
 export async function ensureInitialConversation(deps: {
+  initialize: () => ReturnType<PluginHost['initializeConversation']>
   harness: Harness
   store: HelmxStore
   tracker: ConversationTracker
@@ -354,6 +356,8 @@ export async function ensureInitialConversation(deps: {
   const id = root.id as number
   if (deps.store.isDeleted(id)) return false
   if (!deps.store.getConv(id)) {
+    const plan = deps.initialize()
+    plan?.validate()
     const now = Date.now()
     deps.store.upsertConv({
       id,
@@ -365,8 +369,9 @@ export async function ensureInitialConversation(deps: {
       model: resolved?.canonicalRef ?? '',
       thinkingLevel: thinking ?? '',
       ...initialConversationState(now),
-    })
+    }, undefined, plan?.membership)
     await deps.store.flushPublic()
+    plan?.committed()
     await deps.tracker.observe(id)
   }
   return deferredTierAlignment

@@ -9,7 +9,6 @@ import {
   conversationWorkingSetTargets,
   errorMessageOf,
   FORK_CWD_RESOLVER_CAPABILITY_ID,
-  FORK_INITIALIZER_CAPABILITY_ID,
   QUIET_REPLY_CAPABILITY_ID,
   redactJsonValue, type QuietReplyCapability, type QuietReplyInputs, type QuietReplySource,
   HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
@@ -20,7 +19,6 @@ import {
   type ConversationSummary,
   type ConversationTreeQuery,
   type ForkCwdResolverCapability,
-  type ForkInitializerCapability,
   type ModelsChangedEvent,
   type PluginContextResolver,
   type TurnSettledPayload,
@@ -414,15 +412,8 @@ export function assembleRuntimeServices(
         hookBridge.clearPromptPrefix(id)
         late.agentSpawn.get().deleteConversationSessions(id)
       },
-      initializeFork(input) {
-        for (const { impl, pluginId } of runtime.plugins.consumeCapability<ForkInitializerCapability>(FORK_INITIALIZER_CAPABILITY_ID)) {
-          const result: unknown = impl.initializeFork(input)
-          if (result !== undefined) {
-            if (result instanceof Promise) void result.catch(() => {})
-            throw new HelmxError('invalid_fork_initializer', `Fork initializer from ${pluginId} must return synchronously without a value`, 500)
-          }
-        }
-      },
+      initializeConversation: (init, sourceId) => runtime.plugins.initializeConversation(init, sourceId),
+      inDefaultGroup: id => runtime.plugins.inDefaultGroup(id),
       onForkPromptPrefix: (targetId, sourceId) => hookBridge.freezePromptPrefixFrom(targetId, sourceId),
       onConversationContextCleared: (id) => hookBridge.clearPromptPrefix(id),
       management: ownership,

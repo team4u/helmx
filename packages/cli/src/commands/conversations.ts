@@ -252,8 +252,18 @@ export const conversations = {
     },
   },
   'conversations.create': {
-    extraFlags: [{ name: 'tags', type: 'string', help: 'JSON array or comma-separated' }],
-    validateInput: bindTags,
+    extraFlags: [
+      { name: 'tags', type: 'string', help: 'JSON array or comma-separated' },
+      { name: 'project', type: 'string', help: 'Create in this project (exclusive with --scope)' },
+    ],
+    validateInput: (input, ctx) => {
+      const project = flagValue<string>(ctx.flags, 'project')
+      if (project !== undefined) {
+        if (input.scope !== undefined) throw new CliError('--project and --scope are mutually exclusive', 'conflicting_flags')
+        input.scope = { pluginId: 'builtin:projects', id: project }
+      }
+      return bindTags(input, ctx)
+    },
     formatHuman: printConversationRecord,
   },
   'conversations.send': {

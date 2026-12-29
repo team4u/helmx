@@ -15,7 +15,7 @@ const ARTIFACTS_PUT_COMMAND: CommandSpec = {
     CURRENT_CONVERSATION_FLAG,
     { name: 'name', type: 'string', help: 'custom artifact name (defaults to local filename)' },
     { name: 'mime-type', type: 'string', help: 'explicit MIME type' },
-    { name: 'expected-scope', type: 'string', help: 'require the root conversation to match independent or groups:<plugin>/<doc>/<group>' },
+    { name: 'expected-scope', type: 'string', help: 'require the root conversation to match groups:<plugin>/<doc>/<group>' },
   ],
   positional: '<filePath> [id]',
   async run(ctx: CommandContext) {
