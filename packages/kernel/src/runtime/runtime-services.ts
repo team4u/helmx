@@ -4,8 +4,7 @@
 import { JsonConfigFile } from '@helmx/env-io'
 import { tokenAuthenticator } from '@helmx/envfabric'
 import {
-  conversationActivityBucket, hasUnreadConversationResult, projectConversationTracking, summarizeConversationActivity,
-  conversationTrackingCandidates,
+  conversationActivityBucket, hasUnreadConversationResult, summarizeConversationActivity,
   conversationWorkingSetTargets,
   errorMessageOf,
   FORK_CWD_RESOLVER_CAPABILITY_ID,
@@ -35,7 +34,7 @@ import { helmxInputText } from './conversation-detail.js'
 import { requireConv } from './conversation-require.js'
 import { ConversationService } from './conversation-service.js'
 import {
-  ConversationTreeQueryCache, conversationTreeBackground, conversationTreeDirectories, conversationTreeTracking, conversationTreeTrackingDocs, indexConversationTreeQuery,
+  ConversationTreeQueryCache, conversationTreeBackground, conversationTreeDirectories, indexConversationTreeQuery,
   prepareConversationTreeQuery, readConversationTreeQuery,
 } from './conversation-tree-query.js'
 import { ConversationTracker } from './conversations.js'
@@ -140,7 +139,6 @@ export function assembleRuntimeServices(
       const conversationLives = late.tracker.get().listLiveViews()
       const required = [
         ...pendingAsks.map(ask => ask.conversationId), ...conversationLives.map(live => live.conversationId),
-        ...conversationTrackingCandidates(conversationTreeTrackingDocs(runtime.plugins)),
       ]
       return {
         seq: store.eventSeqNow, conversationCoverage: 'sparse', pendingAsks, conversationLives,
@@ -435,20 +433,14 @@ export function assembleRuntimeServices(
       },
       ownershipOf,
       assertResultReady(id, ids) {
-        const plugins = pluginHost()
         const read = (id: number) => late.conversations.get().getConversation(id)
         const root = read(id)
         const members = ids.map(member => member === id ? root : read(member))
-        const background = conversationTreeBackground(plugins)
+        const background = conversationTreeBackground(pluginHost())
         const active = new Set(members.filter(c => c.contextUsage?.compacting || background(c)).map(c => c.id))
         const facts = summarizeConversationActivity(root, members, member => active.has(member))
-        const { attention } = projectConversationTracking({
-          docs: conversationTreeTrackingDocs(plugins),
-          directories: [...conversationTreeDirectories(plugins, 'en', redact).directories.values()],
-          byId: { has: key => !!store.getConv(key), get: key => store.getConv(key) && read(key) },
-        })
         // The ask index is updated before the public flush advances the summary tracker.
-        if (ids.some(member => asks.pendingCount(member) > 0) || conversationActivityBucket(facts, hasUnreadConversationResult(root), attention.has(id)) !== 'unread_done') {
+        if (ids.some(member => asks.pendingCount(member) > 0) || conversationActivityBucket(facts, hasUnreadConversationResult(root)) !== 'unread_done') {
           throw new HelmxError('conversation_result_not_ready', 'Only a completed conversation result can be marked read', 409, { conversationId: id })
         }
       },
@@ -550,7 +542,7 @@ export function assembleRuntimeServices(
     const cache = prepared.bucket === 'archived' ? archiveQueries : activeQueries
     const plugins = pluginHost()
     const revision = () => JSON.stringify([
-      store.conversationQueryRevision, conversationActivityRevision, pluginPrefixEpoch, profilesSvc.mutationEpoch,
+      store.conversationQueryRevision, store.askQueryRevision, conversationActivityRevision, pluginPrefixEpoch, profilesSvc.mutationEpoch,
       plugins.conversationProjectionRevision, stashService.redactionRevision, plugins.activePluginIds(),
     ])
     let index = cache.get(prepared, revision())
@@ -563,12 +555,11 @@ export function assembleRuntimeServices(
       if (index) break
       const activePlugins = new Set(plugins.activePluginIds())
       const directories = conversationTreeDirectories(plugins, input.locale ?? 'en', redact)
-      const trackingHistory = conversationTreeTracking(plugins)
       const pluginBackground = conversationTreeBackground(plugins)
       const pendingAskConversationIds = new Set(asks.listAsks('pending').map(ask => ask.conversationId))
       index = indexConversationTreeQuery(prepared, {
         conversations: conversations.conversationTreeSource(), profiles, activePlugins, directories,
-        trackingDocs: trackingHistory.docs, trackingHistory, pendingAskConversationIds, pluginBackground, redact,
+        pendingAskConversationIds, pluginBackground, redact,
       })
       cache.set(prepared.digest, index)
     }

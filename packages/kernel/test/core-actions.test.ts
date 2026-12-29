@@ -19,7 +19,6 @@ import {
   CORE_CLI_COMMAND_PATHS,
   HelmxError,
   MAX_CONVERSATION_LIST_FUZZY_QUERY_LENGTH,
-  OVERVIEW_CARD_META_SLOT,
   validateOrThrow,
   type ActionManifest,
   type AskResult,
@@ -34,7 +33,7 @@ import {
   type HumanChannelHandle,
   type JsonSchema,
 } from '@helmx/protocol'
-import { createPluginBuildProvider, createPluginManagement } from '@helmx/plugin-build'
+import { createPluginManagement } from '@helmx/plugin-build'
 import { createHubHandler, handleApi } from '@helmx/hub-http'
 import { actionCliCommand } from '../src/runtime/action-prompts.js'
 import { indexConversationTreeQuery, prepareConversationTreeQuery, readConversationTreeQuery } from '../src/runtime/conversation-tree-query.js'
@@ -275,18 +274,18 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
   })
 
   it('reads a bounded recent idle root page within a public directory before projecting summaries', async (t) => {
-    const k = await openTestRuntime(t, { buildProvider: createPluginBuildProvider(), prefix: 'helmx-quiet-recent-' })
-    const olderCreation = await k.conversations.createConversation({ title: 'Updated most recently' })
-    const tiedCreation = await k.conversations.createConversation({ title: 'Newer creation' })
-    const resolved = await k.conversations.createConversation({ title: 'Resolved' })
-    const following = await k.conversations.createConversation({ title: 'Following' })
+    const k = await useCoreRuntime(t)
+    const olderCreation = await k.conversations.createConversation({ title: 'Recently updated' })
+    const newerTie = await k.conversations.createConversation({ title: 'Newer creation' })
+    const olderTie = await k.conversations.createConversation({ title: 'Older creation' })
+    const latest = await k.conversations.createConversation({ title: 'Latest' })
     const pinned = await k.conversations.createConversation({ title: 'Pinned' })
     await k.conversations.updateConversation(pinned.id, { pinned: true })
     const archived = await k.conversations.createConversation({ title: 'Archived', tags: [ARCHIVED_TAG] })
     const automated = await k.conversations.createConversation({ title: 'Automated', ownedBy: 'helmx' })
     const child = await k.conversations.createConversation({ parentConversationId: olderCreation.id })
     const independent = await k.conversations.createConversation({ title: 'Outside' })
-    const roots = [olderCreation, tiedCreation, resolved, following, pinned, archived, automated, child]
+    const roots = [olderCreation, newerTie, olderTie, latest, pinned, archived, automated, child]
     const baseTime = Date.now()
     for (const [index, conv] of [...roots, independent].entries()) {
       const meta = k['store'].getConv(conv.id)!
@@ -294,37 +293,28 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
         updatedAt: baseTime + [200, 100, 100, 300, 300, 300, 300, 50, 400][index]! })
     }
     const pluginId = 'ext:quiet-recent'
-    const clientRoot = join(k.dataDir, 'quiet-recent-client')
-    mkdirSync(clientRoot)
-    writeFileSync(join(clientRoot, 'index.tsx'), 'export function Tracking() { return null }\n')
     await k.plugins.register(makeTestPlugin(pluginId, ctx => {
       ctx.doc('directory', { revision: 1, groups: [{ id: 'project', label: 'Project' }],
         byConversation: Object.fromEntries(roots.map(root => [root.id, 'project'])) }, { public: true })
-      const history = ctx.sessionDoc<string | null>('history', null, { public: true })
-      history.set(resolved.id, 'resolved')
-      ctx.doc('tracking', { byConversation: { [following.id]: 'open' },
-        history: { sessionDoc: 'history', action: 'lookup', generation: 'initial', revision: 1 } }, { public: true })
       ctx.ui.sidebarItem({ id: 'directory', label: 'Directory', target: `screen:${pluginId}/directory`,
         conversationGroups: { doc: 'directory', groupParam: 'group', label: 'Group' } })
-      ctx.ui.slot({ id: 'tracking', target: OVERVIEW_CARD_META_SLOT, trackingDoc: 'tracking', client: { module: 'index.tsx', export: 'Tracking' } })
-    }, { clientRoot }))
+    }))
     const read = vi.spyOn(k.conversations, 'getConversation')
     t.onTestFinished(() => { read.mockRestore() })
     const request = { recentIdle: true, scope: `groups:${pluginId}/directory/project`, limit: 2 } as const
     const query = (input: ConversationTreeQuery): Promise<ConversationTreeQueryResult> => expectApi(k, 'POST', '/api/conversations/query', input)
     const first = await query(request)
-    assert.deepEqual(first.page?.rows.map(row => row.root.id), [following.id, olderCreation.id])
-    assert.deepEqual(read.mock.calls, [[following.id], [olderCreation.id]])
+    assert.deepEqual(first.page?.rows.map(row => row.root.id), [latest.id, olderCreation.id])
+    assert.deepEqual(read.mock.calls, [[latest.id], [olderCreation.id]])
     assert.equal(first.page?.nextCursor, undefined)
     assert.deepEqual(await postOk(k, 'conversations', 'query', request), first)
     const allQuiet = await query({ ...request, limit: 8 })
-    assert.deepEqual(allQuiet.page?.rows.map(row => row.root.id), [following.id, olderCreation.id, tiedCreation.id, resolved.id])
-    assert.equal(allQuiet.page?.rows.at(-1)?.tracking, 'resolved')
-    const tracked = await query({ q: `#${resolved.id}`, scope: request.scope })
-    assert.equal(tracked.groups[0]?.key, 'bucket:idle')
-    assert.equal(tracked.page?.rows[0]?.tracking, 'resolved')
+    assert.deepEqual(allQuiet.page?.rows.map(row => row.root.id), [latest.id, olderCreation.id, newerTie.id, olderTie.id])
+    const idle = await query({ bucket: 'idle', scope: request.scope })
+    assert.equal(idle.counts.idle, 5)
+    assert.deepEqual(idle.page?.rows.map(row => row.root.id), [pinned.id, latest.id, newerTie.id, olderTie.id, olderCreation.id])
     assert.equal((await query({ ...request, scope: 'independent' })).page?.rows[0]?.root.id, independent.id)
-    await apiErr(k, 'POST', '/api/conversations/query', 400, 'validation_error', { ...request, q: 'following' })
+    await apiErr(k, 'POST', '/api/conversations/query', 400, 'validation_error', { ...request, q: 'latest' })
   })
 
   it('reuses archive group indexes across pages and refreshes only when relevant data changes', async (t) => {
@@ -653,7 +643,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.equal(hit.page?.rows[0]?.childMatch?.id, archiveChild.id)
     assert.equal((await query({ bucket: 'archived', q: `#${archiveChild.id}`, rootsOnly: true })).counts.archived, 0)
     assert.equal((await query({ bucket: 'archived', q: `#${archive.id}`, rootsOnly: true })).page?.rows[0]?.root.id, archive.id)
-    assert.deepEqual(hit.coverage, { activity: 'native', tracking: 'public', unavailableDirectories: [] })
+    assert.deepEqual(hit.coverage, { activity: 'native', unavailableDirectories: [] })
     moveArchiveToLinkedGroup()
     assert.equal((await query({ bucket: 'archived', scope: `${directoryKey}/old`, q: `#${archiveChild.id}` })).counts.archived, 0)
     assert.equal((await query({ bucket: 'archived', scope: `${directoryKey}/nested/group`, q: `#${archiveChild.id}` })).counts.archived, 1)
@@ -840,7 +830,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     await apiErr(k, 'POST', '/api/plugins/group-memberships', 409, 'conversation_directory_unavailable', { pluginId, name, conversationIds: [root.id] })
   })
 
-  it('selects direct roots from metadata and reads only active members for tree facts and tracking', () => {
+  it('selects direct roots from metadata and reads only active members for tree facts', () => {
     const rows = [makeConversationSummary({ id: 1 }), makeConversationSummary({ id: 2, parentConversationId: 1 }),
       makeConversationSummary({ id: 3, status: 'error', lastError: 'failed' })]
     const source = conversationTreeFixture(rows)
@@ -850,7 +840,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const index = indexConversationTreeQuery(prepared, {
       conversations: { ...source, read }, profiles: [], activePlugins: new Set(), redact,
       directories: { directories: new Map(), unavailableDirectories: new Set() },
-      trackingDocs: [{ byConversation: {}, attentionScopes: { 1: [null] } }],
+      pendingAskConversationIds: new Set([1]),
     })
     const result = readConversationTreeQuery(input, prepared, index, { bootId: 'test', seq: 1, read, redact })
     assert.deepEqual(read.mock.calls, [[3]])
@@ -861,6 +851,8 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const k = await useCoreRuntime(t)
     const child = await k.conversations.createConversation({ title: 'review', parentConversationId: 1 })
     await k.conversations.updateConversation(1, { unread: true })
+    const query = () => k.queryConversationTrees({})
+    assert.equal((await query()).counts.unread_done, 1)
     const gate = deferred<void>()
     const flush = k['store'].flushPublic.bind(k['store'])
     const paused = vi.spyOn(k['store'], 'flushPublic').mockImplementationOnce(async () => { await gate.promise; await flush() })
@@ -868,6 +860,14 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     try {
       await waitFor(() => k.asks.pendingCount(child.id) === 1)
       assert.equal(k.conversations.getConversation(child.id).pendingAskCount, 0)
+      const pending = await query()
+      assert.equal(pending.counts.needs_attention, 1)
+      assert.equal(pending.counts.unread_done, 0)
+      const row = pending.page!.rows[0]!
+      assert.equal(row.hasWaiting, true)
+      assert.equal(row.waitingConversationId, child.id)
+      assert.equal(row.targetConversationId, child.id)
+      assert.deepEqual(row.attentionIds, [child.id])
       await apiErr(k, 'PATCH', '/api/conversations/1', 409, 'conversation_result_not_ready', { unread: false })
       assert.equal(k.conversations.getConversation(1).unread, true)
     } finally {
@@ -877,52 +877,44 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       await k.asks.cancelAsk('pending-review')
       await approval
     }
+    assert.equal((await query()).counts.unread_done, 1)
     await expectApi(k, 'PATCH', '/api/conversations/1', { unread: false })
   })
 
-  it('reclassifies cached roots when public workbench activity and tracking docs change', async (t) => {
-    const k = await openTestRuntime(t, { buildProvider: createPluginBuildProvider(), prefix: 'helmx-overview-facts-' })
-    const root = await k.conversations.createConversation({ title: 'tracked overview root' })
-    const child = await k.conversations.createConversation({ title: 'tracked overview child', parentConversationId: root.id })
+  it('reclassifies cached roots when public workbench activity changes', async (t) => {
+    const k = await useCoreRuntime(t)
+    const root = await k.conversations.createConversation({ title: 'overview root' })
+    const child = await k.conversations.createConversation({ title: 'overview child', parentConversationId: root.id })
     await k.conversations.updateConversation(root.id, { unread: true })
-    const clientRoot = join(k.dataDir, 'overview-client')
-    mkdirSync(clientRoot)
-    writeFileSync(join(clientRoot, 'index.tsx'), 'export function Badge() { return null }\n')
     let setBadge!: (tone: 'accent' | 'neutral') => void
-    let setAttention!: () => void
     await k.plugins.register(makeTestPlugin('ext:overview-facts', ctx => {
       const badge = ctx.doc('progress', { sessions: { [child.id]: { count: 0, tone: 'neutral' as string } } }, { public: true })
-      const tracking = ctx.doc('tracking', {
-        byConversation: { [root.id]: 'open' }, attentionScopes: {} as Record<number, null[]>,
-      }, { public: true })
       setBadge = tone => badge.set({ sessions: { [child.id]: { count: 0, tone } } })
-      setAttention = () => tracking.update(value => ({ ...value, attentionScopes: { [root.id]: [null] } }))
       ctx.ui.workbenchPanel({ id: 'progress', label: 'Progress', badge: { doc: 'progress', byConversationField: 'sessions' } })
-      ctx.ui.slot({ id: 'tracking', target: OVERVIEW_CARD_META_SLOT, trackingDoc: 'tracking', client: { module: 'index.tsx', export: 'Badge' } })
-    }, { clientRoot }))
+    }))
     const query = (input: ConversationTreeQuery): Promise<ConversationTreeQueryResult> => expectApi(k, 'POST', '/api/conversations/query', input)
     const request = { q: `#${root.id}`, rootsOnly: true }
-    const following = await query(request)
-    assert.equal(following.coverage.tracking, 'public')
-    assert.equal(following.groups[0]?.key, 'bucket:unread_done')
+    const unread = await query(request)
+    assert.equal(unread.groups[0]?.key, 'bucket:unread_done')
     setBadge('accent')
     const running = await query(request)
     assert.equal(running.counts.running, 1)
     assert.equal(running.page?.rows[0]?.backgroundActive, true)
     assert.equal(running.page?.rows[0]?.activeSourceId, child.id)
     assert.equal(running.page?.rows[0]?.activeDescendantCount, 1)
-    assert.notEqual(running.rowsRevision, following.rowsRevision)
-    const markRead = { unread: false, expectedStateSeq: following.page!.rows[0]!.root.stateChangeSeq }
+    assert.notEqual(running.rowsRevision, unread.rowsRevision)
+    const markRead = { unread: false, expectedStateSeq: unread.page!.rows[0]!.root.stateChangeSeq }
     await apiErr(k, 'PATCH', `/api/conversations/${root.id}`, 409, 'conversation_result_not_ready', markRead)
     assert.ok(k.conversations.getConversation(root.id).unread)
-    setAttention()
-    assert.equal((await query(request)).counts.needs_attention, 1)
+    const hits = await query({ q: 'overview', anchorRowId: child.id, limit: 1 })
+    assert.equal(hits.counts.running, 2)
+    assert.equal(hits.page?.rows[0]?.childMatch?.id, child.id)
+    assert.equal(hits.page?.rows[0]?.childBackgroundActive, true)
     setBadge('neutral')
-    const blocked = await query(request)
-    assert.equal(blocked.counts.needs_attention, 1)
-    assert.equal(blocked.page?.rows[0]?.trackedAttention, true)
     await apiErr(k, 'POST', '/api/conversations/query', 409, 'conversation_query_rows_changed', { ...request, rowsRevision: running.rowsRevision })
-    await apiErr(k, 'PATCH', `/api/conversations/${root.id}`, 409, 'conversation_result_not_ready', markRead)
+    assert.equal((await query(request)).groups[0]?.key, 'bucket:unread_done')
+    setBadge('accent')
+    assert.equal((await query(request)).counts.running, 1)
     await k.plugins.disable('ext:overview-facts')
     assert.equal((await query(request)).groups[0]?.key, 'bucket:unread_done')
     await expectApi(k, 'PATCH', `/api/conversations/${root.id}`, markRead)

@@ -11,7 +11,6 @@ export { conversationTreeFixture } from './testing/conversation-tree-source.js';
 export {
   conversationTreeBackground,
   conversationTreeDirectories,
-  conversationTreeTrackingDocs,
   indexConversationTreeQuery,
   prepareConversationTreeQuery,
   readConversationTreeQuery,

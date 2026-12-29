@@ -291,12 +291,6 @@ export class PluginDocRegistry {
   hasPublicDoc(pluginId: string, name: string): boolean { return this.publicDoc(pluginId, name)?.kind === 'doc' }
   hasPublicSessionDoc(pluginId: string, name: string): boolean { return this.publicDoc(pluginId, name)?.kind === 'sessionDoc' }
 
-  /** Internal projection over IDs already validated by a synchronous conversation scan. */
-  publicSessionProjection(pluginId: string, name: string): ((conversationId: number) => unknown) | undefined {
-    const doc = this.publicDoc(pluginId, name)
-    if (doc?.kind === 'sessionDoc') return doc.read
-  }
-
   listPublicDocDescriptors(pluginId: string): PluginManifestDoc[] {
     return [...(this.docs.get(pluginId)?.entries() ?? [])]
       .filter(([, d]) => d.isPublic)
