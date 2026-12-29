@@ -13,7 +13,7 @@ async function openRemoteNotes(t: TestContext) {
   const remote: SimulatedRemoteNodeSpec = {
     nodeId: 'remote', platform: process.platform === 'win32' ? 'win32' : 'linux', online: true, connectedAt: 100,
   }
-  const beforeProfile = vi.fn<() => Promise<void> | void>()
+  const beforeConfig = vi.fn<() => Promise<void> | void>()
   const beforeNode = vi.fn<() => Promise<void> | void>()
   const beforeScan = vi.fn<(signal?: AbortSignal) => Promise<void> | void>()
   const plugin = createNotesPlugin()
@@ -28,7 +28,7 @@ async function openRemoteNotes(t: TestContext) {
     async beforeStart(k) {
       await k.nodes.issueNodeToken(remote.nodeId)
       k.onEvent('node.changed', beforeNode)
-      k.onEvent('profile.changed', beforeProfile)
+      k.onEvent('plugin.changed', beforeConfig)
     },
   })
   await kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'add_vault', { id: 'external', nodeId: remote.nodeId, path: dir })
@@ -56,13 +56,11 @@ async function openRemoteNotes(t: TestContext) {
     return kernel.emitHostEvent('node.changed', { type: 'node.changed', node, removed })
   }
   const setDefault = async (cwd: string) => {
-    const profile = await kernel.profiles.get(NOTES_PROFILE_ID)
-    assert.ok(profile)
     const before = rev()
-    await kernel.profiles.save({ ...profile, nodeId: remote.nodeId, cwd })
+    await kernel.plugins.setConfig(NOTES_PLUGIN_ID, { vaultNodeId: remote.nodeId, vaultDir: cwd })
     await waitFor(() => rev() > before)
   }
-  return { kernel, service, emit, rev, scans, roots, beforeNode, beforeScan, beforeProfile, setDefault }
+  return { kernel, service, emit, rev, scans, roots, beforeNode, beforeScan, beforeConfig, setDefault }
 }
 
 test('Notes ignores heartbeats on an already connected node and after each connection change', async t => {
@@ -105,33 +103,28 @@ function pause<T = void>() {
 }
 
 for (const { stop, name } of [
-  { stop: 'service', name: 'Notes stops a pending node change before it can access the vault after profile lookup' },
-  { stop: 'hub', name: 'Notes ignores node events during Hub shutdown, including a profile lookup already in flight' },
+  { stop: 'service', name: 'Notes stops a pending node change during a remote scan' },
+  { stop: 'hub', name: 'Notes ignores node events during Hub shutdown, including a scan already in flight' },
 ]) test(name, async t => {
-  const { kernel, service, emit, rev, scans } = await openRemoteNotes(t)
-  const profile = stop === 'service' ? await kernel.profiles.get(NOTES_PROFILE_ID) : undefined
+  const { kernel, service, emit, rev, scans, beforeScan } = await openRemoteNotes(t)
   const gate = pause()
-  const get = vi.spyOn(kernel.profiles, 'get').mockImplementationOnce(async () => {
-    await gate.wait()
-    return profile
-  })
-  t.onTestFinished(() => get.mockRestore())
+  beforeScan.mockImplementationOnce(() => gate.wait())
   const before = rev()
-  const change = emit(stop === 'service' ? 200 : null)
+  const change = emit(200)
   await gate.started
   if (stop === 'hub') {
     const closing = vi.spyOn(kernel, 'isClosing', 'get').mockReturnValue(true)
     t.onTestFinished(() => closing.mockRestore())
     gate.resume()
     await change
-    await emit(200)
+    await emit(300)
   } else {
     const queued = emit(300)
     const stopping = service.stop()
     gate.resume()
     await Promise.all([change, queued, stopping])
   }
-  assert.deepEqual({ scans, rev: rev(), reads: get.mock.calls.length }, { scans: [], rev: before, reads: 1 })
+  assert.deepEqual({ scans, rev: rev() }, { scans: ['remote'], rev: before })
   if (stop === 'hub') return
   await service.start()
   await kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'index', { vault: 'external' })
@@ -226,7 +219,7 @@ test('Notes ignores a delayed heartbeat from the previous connection but accepts
   assert.deepEqual({ scans, rev: rev() }, { scans: ['remote', 'remote', 'remote'], rev: before + 5 })
 })
 
-test('Notes initializes a new default cwd on an already online node without a reconnect', async t => {
+test('Notes initializes a new default Vault directory on an already online node without a reconnect', async t => {
   const { kernel, emit, roots, setDefault } = await openRemoteNotes(t)
   const base = await openNotesTestDir(t)
   const cwd = path.join(base, 'new')
@@ -272,8 +265,8 @@ test('Notes does not let a reconnect waiting on mkdir overwrite the replacement 
   assert.equal(roots.filter(root => root === b).length, 1)
 })
 
-test('Notes skips a queued default scan when the profile changes during the external scan', async t => {
-  const { kernel, emit, roots, rev, setDefault, beforeScan, beforeProfile } = await openRemoteNotes(t)
+test('Notes skips a queued default scan when the default Vault changes during the external scan', async t => {
+  const { kernel, emit, roots, rev, setDefault, beforeScan, beforeConfig } = await openRemoteNotes(t)
   const a = await openNotesTestDir(t)
   const b = await openNotesTestDir(t)
   await setDefault(a)
@@ -283,13 +276,11 @@ test('Notes skips a queued default scan when the profile changes during the exte
   beforeScan.mockImplementationOnce(() => gate.wait())
   const change = emit(200)
   await gate.started
-  // Saving persists the new coordinates before all profile.changed listeners have run.
+  // Saving persists the new coordinates before all plugin.changed listeners have run.
   const deliver = deferred<void>()
-  beforeProfile.mockImplementationOnce(() => deliver.promise)
+  beforeConfig.mockImplementationOnce(() => deliver.promise)
   try {
-    const profile = await kernel.profiles.get(NOTES_PROFILE_ID)
-    assert.ok(profile)
-    await kernel.profiles.save({ ...profile, cwd: b })
+    await kernel.plugins.setConfig(NOTES_PLUGIN_ID, { vaultNodeId: 'remote', vaultDir: b })
   } finally {
     gate.resume()
     await change

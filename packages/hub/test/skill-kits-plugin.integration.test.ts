@@ -153,7 +153,12 @@ test('conversation skill inspection, workflow save, and embedded kits resolve th
 
   const env = await openHubTestEnv({ transport: 'http', prefix: 'helmx-ancestor-kit-hub-', externalSkillRoots: [] })
   t.onTestFinished(() => env.close())
-  const conversation = await env.kernel.conversations.createConversation({ cwd, title: 'Ancestor Skill' })
+  const { id } = await env.kernel.plugins.invokeAction('builtin:projects', 'create', {
+    name: 'Skill project', resources: [{ id: 'nested', name: 'Nested', kind: 'workspace', nodeId: 'local', cwd }],
+  }) as { id: string }
+  const location = { scope: { pluginId: 'builtin:projects', id }, workspaceId: 'nested' }
+  const conversation = await env.kernel.conversations.createConversation({ ...location, title: 'Ancestor Skill' })
+  assert.equal(conversation.cwd, cwd)
   const listed = await env.call<ScopedSkillCatalog>('GET', `/api/skills/scoped/catalog?conversationId=${conversation.id}`)
   assert.equal(listed.status, 200)
   const ancestorRoot = listed.body.skills.find(({ id }) => id === 'ancestor-kit')?.sourceRoot
@@ -198,7 +203,7 @@ test('conversation skill inspection, workflow save, and embedded kits resolve th
   assert.equal(readFileSync(join(cwd, 'demo', 'SKILL.md'), 'utf8'), exported.files['SKILL.md'])
 
   await env.kernel.profiles.save({ id: 'restricted-kit', restrictToCwd: true })
-  const restricted = await env.kernel.conversations.createConversation({ profileId: 'restricted-kit', cwd, title: 'Restricted' })
+  const restricted = await env.kernel.conversations.createConversation({ ...location, profileId: 'restricted-kit', title: 'Restricted' })
   const hidden = await env.call<ScopedSkillCatalog>('GET', `/api/skills/scoped/catalog?conversationId=${restricted.id}`)
   assert.equal(hidden.status, 200)
   assert.ok(!hidden.body.skills.some(({ id }) => id === 'ancestor-kit'))

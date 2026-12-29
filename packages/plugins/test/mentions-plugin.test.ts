@@ -23,7 +23,7 @@ import {
   ARTIFACT_MAX_RESOLVE_READ_BYTES, ARTIFACT_MENTIONS_COMPLETER_ID, CONVERSATION_AT_MENTIONS_COMPLETER_ID,
   IGNORED_WORKSPACE_DIRS, MENTIONS_CATALOG_SECTION_ID, MENTIONS_COMPLETER_ID, MENTIONS_PLUGIN_ID,
   PROFILE_SUMMARY_MAX_CODEPOINTS, WORKSPACE_FILES_COMPLETER_ID, artifactCompletionIcon,
-  createMentionsPlugin, createWorkspaceFileCache, describeHint, describePosition, extractSystemSummary,
+  createMentionsPlugin, createWorkspaceFileCache, extractSystemSummary,
   formatArtifactByteSize, isArtifactTextMime, isCollaborationCandidate,
   normalizeWorkspaceRelPath, parseArtifactReferenceId, posixBasename, rankAndFilterArtifacts,
   rankWorkspaceFiles, renderProfileCatalogSection, scanWorkspaceFiles, toArtifactCompletionItem,
@@ -94,12 +94,9 @@ test('pure helpers: extractSystemSummary, catalog rendering, workspace-files ran
     [{ ...base, managedByPlugin: 'ext:m' }, new Set(['ext:m']), true],
     [base, new Set<string>(), true],
   ] as const) assert.equal(isCollaborationCandidate(p, 'assistant', active), exp)
-  assert.equal(describePosition(toCatalogEntry(base)), undefined)
-  assert.equal(describePosition(toCatalogEntry({ id: 'ops', name: 'Ops', nodeId: 'node-a', cwd: '/top' } as Profile)), 'node-a · /top')
-  assert.equal(describePosition(toCatalogEntry({ id: 'n', name: 'N', nodeId: 'node-b' } as Profile)), 'node-b · 继承当前会话目录')
-  assert.ok(describeHint({ id: 'p', name: 'P', summary: undefined }).includes('继承当前会话节点与目录'))
-  const sec = renderProfileCatalogSection([{ id: 'coder', name: 'C&A<>"', summary: '专&注<迁移>' }, { id: 'ops', name: 'Ops', nodeId: 'node-a', cwd: '/ws' }], [{ name: 'subagent' }])
-  for (const s of ['id="coder" name="C&amp;A&lt;&gt;&quot;"', '专&amp;注&lt;迁移&gt;', 'at="node-a · /ws"', '不自动读取对方 SYSTEM/MEMORY 全文', '没有自动文件同步']) assert.ok(sec.includes(s))
+  assert.deepEqual(toCatalogEntry(base), { id: 'coder', name: 'Coder' })
+  const sec = renderProfileCatalogSection([{ id: 'coder', name: 'C&A<>"', summary: '专&注<迁移>' }, { id: 'ops', name: 'Ops' }], [{ name: 'subagent' }])
+  for (const s of ['id="coder" name="C&amp;A&lt;&gt;&quot;"', '专&amp;注&lt;迁移&gt;', 'mention="@ops"', '不自动读取对方 SYSTEM/MEMORY 全文', '没有自动文件同步']) assert.ok(sec.includes(s))
   assert.ok(!/\p{Extended_Pictographic}/u.test(sec) && renderProfileCatalogSection([{ id: 'x', name: 'X' }], []).includes('本回合无派工工具'))
 
   // Workspace files helpers & cache
@@ -281,16 +278,14 @@ test('list_workspace_files & scanWorkspaceFiles: local scan, cache, remote hones
   env.conversations.set(11, makeConversationSummary({ id: 11, nodeId: 'remote-win', cwd: 'C:\\repo\\app' }))
   env.conversations.set(12, makeConversationSummary({ id: 12, nodeId: 'remote-legacy', cwd: '/srv' }))
   env.conversations.set(13, makeConversationSummary({ id: 13, nodeId: 'remote-legacy-cause', cwd: '/srv' }))
-  await env.seedProfile({ id: 'standby-no-cwd', name: 'NoCwd' })
-  await env.seedProfile({ id: 'standby-cwd', name: 'Cwd', cwd: wsB })
+  await env.seedProfile({ id: 'standby', name: 'NoCwd' })
 
   const resA = await invokeMentions<{ items: Array<{ id: string }> }>(env.host, 'list_workspace_files', { query: '', conversationId: 2 }, { conversationId: 1 })
   assert.deepEqual(resA.items.map((i) => i.id), ['README.md', 'package.json', 'docs/guide.mdx', 'src/mentions.ts', 'src/mentions/catalog.ts'])
   assert.equal(scanCalls, 1)
   assert.deepEqual((await invokeMentions<{ items: Array<{ id: string }> }>(env.host, 'list_workspace_files', { query: 'mentions' }, { conversationId: 1 })).items.map((i) => i.id), ['src/mentions.ts', 'src/mentions/catalog.ts'])
   assert.equal(scanCalls, 1) // cached
-  assert.deepEqual((await invokeMentions<{ items: Array<{ id: string }> }>(env.host, 'list_workspace_files', { profileId: 'standby-no-cwd' })).items, [])
-  assert.deepEqual((await invokeMentions<{ items: Array<{ id: string }> }>(env.host, 'list_workspace_files', { profileId: 'standby-cwd' })).items.map((i) => i.id), ['only-b.ts'])
+  assert.deepEqual((await invokeMentions<{ items: Array<{ id: string }> }>(env.host, 'list_workspace_files', { profileId: 'standby' })).items, [])
   assert.deepEqual(await scanWorkspaceFiles((n, r, o, s) => fabric.execution.scanTree(n, r, o, s), 'local', wsA, { maxFiles: 2 }), ['README.md', 'package.json'])
 
   // Remote node honesty & 501 whitelist redaction
@@ -352,7 +347,7 @@ test('list_artifacts & HELMX_CONTEXT_RESOLVER_CAPABILITY_ID (artifact:* and prof
       return { metadata: meta, bytes: bytesById.get(aid) ?? new Uint8Array() }
     },
   })
-  await env.seedProfile({ id: 'reviewer', name: '代码评审', nodeId: 'gpu-1', cwd: '/srv/repo' }, `# Rev\n安全审计 (${marker})。`)
+  await env.seedProfile({ id: 'reviewer', name: '代码评审' }, `# Rev\n安全审计 (${marker})。`)
   await env.seedProfile({ id: 'managed-bot', name: 'Bot', managedByPlugin: 'plugin:managed' }, '托管。')
   env.conversations.set(2, makeConversationSummary({ id: 2, parentConversationId: 1 }))
   env.conversations.set(3, makeConversationSummary({ id: 3, forkedFrom: { conversationId: 1, entryId: 1 } }))
@@ -408,7 +403,7 @@ test('list_artifacts & HELMX_CONTEXT_RESOLVER_CAPABILITY_ID (artifact:* and prof
 
   // profile:<id> resolution: metadata, redaction, self-ref, disabled dispatch, disabled owner, invalid IDs, tight budget, abort
   const pRev = await resolve('profile:reviewer')
-  assert.ok(pRev.content.includes('Explicitly Mentioned Role: @reviewer') && pRev.content.includes('gpu-1 · /srv/repo') && pRev.content.includes('[REDACTED]') && !pRev.content.includes(marker) && pRev.content.includes('agentType="reviewer"') && pRev.content.includes('do NOT impersonate'))
+  assert.ok(pRev.content.includes('Explicitly Mentioned Role: @reviewer') && pRev.content.includes('Summary: 安全审计') && pRev.content.includes('[REDACTED]') && !pRev.content.includes(marker) && pRev.content.includes('agentType="reviewer"') && pRev.content.includes('do NOT impersonate'))
   assert.ok((await resolve('profile:assistant')).content.includes('own active profile'))
   await env.host.disable('builtin:workflow')
   assert.ok((await resolve('profile:reviewer')).content.includes('No dispatch plugin is currently active'))

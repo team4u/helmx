@@ -34,7 +34,8 @@ test('E2E cross-track: skill-kits.export (bundle) -> load_skill folding -> insta
   assert.ok(enRes.status === 200 && enRes.body.find((p) => p.id === 'calc-kit-plug')?.enabled === true)
 
   assert.equal((await producer.call('POST', '/api/profiles', {
-    id: 'kit-reviewer', name: 'Kit Reviewer', nodeId: 'local', cwd: join(workDir, 'private-workspace'),
+    id: 'kit-reviewer', name: 'Kit Reviewer',
+    resources: [{ id: 'private', name: 'Private', kind: 'file', nodeId: 'local', path: join(workDir, 'private.md') }],
     model: 'faux/faux-1', thinkingLevel: 'medium', system: 'Review code carefully.\n', skills: ['reviewer-kit'], restrictToCwd: true,
   })).status, 201)
   writeTree(join(producer.dataDir, 'profiles', 'kit-reviewer'), { 'MEMORY.md': '# Private L3 Memory\nNever export me.\n' })
@@ -52,7 +53,7 @@ test('E2E cross-track: skill-kits.export (bundle) -> load_skill folding -> insta
   }
   assert.equal(keys.some((k) => k.endsWith('.gz') || k.endsWith('MEMORY.md') || k.startsWith('helmx/plugins/calc-kit-plug/node_modules/') || k === 'helmx/plugins/calc-kit-plug/package.json'), false)
   const profJson = JSON.parse(files['helmx/profiles/kit-reviewer/profile.json']!) as Record<string, unknown>
-  assert.deepEqual([profJson.nodeId, profJson.cwd, profJson.model, profJson.modelHint], [undefined, undefined, undefined, 'faux/faux-1'])
+  assert.deepEqual([profJson.resources, profJson.model, profJson.modelHint], [undefined, undefined, 'faux/faux-1'])
 
   // 2. Consumer Hub
   const consumer = await openHubTestEnv({ transport: 'handler', prefix: 'helmx-kit-consumer-' })
@@ -85,7 +86,7 @@ test('E2E cross-track: skill-kits.export (bundle) -> load_skill folding -> insta
   const cliRes = await consumer.call<string>('GET', '/api/plugins/calc-kit-plug/client.mjs?module=index.tsx')
   assert.ok(cliRes.status === 200 && cliRes.raw.includes('kit-panel-ready'))
 
-  assert.equal((await consumer.call('POST', '/api/profiles', { ...kit.profiles[0]!.upstream!, cwd: join(workDir, 'consumer-workspace') })).status, 201)
+  assert.equal((await consumer.call('POST', '/api/profiles', kit.profiles[0]!.upstream!)).status, 201)
   const tpl = kit.templates[0]!.upstream!
   assert.equal((await consumer.call('PUT', `/api/templates/${tpl.id}`, { label: tpl.label, prompt: tpl.prompt })).status, 200)
   const rec = await consumer.call<{ ok: boolean; skillId: string }>('POST', '/api/actions/builtin%3Askill-kits/record', { input: { id: 'reviewer-kit' } })

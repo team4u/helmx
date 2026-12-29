@@ -21,6 +21,8 @@ Use `builtin:triggers` to schedule recurring prompts or directly run saved workf
 
 For conversation targets, triggers default to **automated sessions** (`ownedBy: 'helmx'`, tagged `trigger` + `cron:<id>` / `webhook:<id>` + `trigger:isolated` / `trigger:dedicated`) so scheduled runs never interrupt or clutter human conversations:
 
+New automated conversations start in the default project and use its default workspace when configured. Delivery to an existing conversation preserves its current project and execution environment.
+
 - **`mode: "isolated"` (default)**: creates a fresh automated conversation per run under `profileId` (default `assistant`) and automatically prunes older settled runs beyond `keepLast` (default `10`, range `1..100`; active, blocked, and errored runs are never auto-deleted).
 - **`mode: "dedicated"`**: reuses one persistent automated conversation dedicated to that trigger (`whenBusy: "followUp"`), ideal for stateful monitoring that remembers prior checks.
 - **`targetConversationId: <id>`**: mutually exclusive with `mode` / `profileId` / `keepLast`; delivers into an explicit existing conversation with `whenBusy: "followUp"` (never interrupts an active turn with `steer`; fails loudly if deleted).

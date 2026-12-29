@@ -267,7 +267,7 @@ describe('worktree_attach_current / worktree_detach_current (real kernel + faux 
     const dirtyConv = await kernel.conversations.createConversation({ title: 'dirty', profileId: 'assistant', cwd: dirtyRepo })
     await assertHelmxReject(() => attach(kernel, dirtyConv.id), 'worktree_dirty_source', (e) => assert.ok(e.status === 409 && e.message.includes('git add / git commit 或 git stash')))
 
-    await kernel.profiles.save({ id: 'pinned-role', name: 'Pinned', restrictToCwd: true, cwd: repoDir })
+    await kernel.profiles.save({ id: 'pinned-role', name: 'Pinned', restrictToCwd: true })
     const pinnedConv = await kernel.conversations.createConversation({ title: 'pinned', profileId: 'pinned-role', cwd: repoDir })
     await assertHelmxReject(() => attach(kernel, pinnedConv.id), 'path_outside_workspace', (e) => assert.ok(e.status === 403 && (e.details as { profileId?: string }).profileId === 'pinned-role'))
 

@@ -54,7 +54,7 @@ const CATALOG_HOOK_PRIORITY = -100
 export * from './mentions/artifacts.js'
 export * from './mentions/profiles.js'
 export {
-  PROFILE_SUMMARY_MAX_CODEPOINTS, describeHint, describePosition, extractSystemSummary, isCollaborationCandidate,
+  PROFILE_SUMMARY_MAX_CODEPOINTS, extractSystemSummary, isCollaborationCandidate,
   renderProfileCatalogSection, toCatalogEntry, truncateCodePoints, type ProfileCatalogEntry, type RoleDispatchTool,
 } from './mentions/catalog.js'
 export * from './mentions/workspace-files.js'
@@ -193,17 +193,21 @@ export function createMentionsPlugin(): PluginDefinition {
       completion({
         id: 'list_workspace_files',
         visibility: 'public',
-        description: 'List workspace files for the current conversation or a standby profile with an explicit cwd as @ context reference completion items (--current / --conversation-id / --profile-id pick the context)',
+        description: 'List @ completion items from the conversation working directory (--current or --conversation-id)',
         inputSchema: s.object(scopedFields(
           'Optional space-tokenized filter matched case-insensitively against file names and relative paths',
-          'Explicit target profile (used when no conversation context exists, e.g. standby draft mode; returns an empty list if the profile has no explicit cwd)',
+          'Standby profile. Returns no files until a conversation supplies the execution environment.',
         )), outputSchema: output(plainRefSchema),
       },
       { id: WORKSPACE_FILES_COMPLETER_ID, label: { en: 'Workspace Files', 'zh-CN': '工作区文件' }, icon: 'file-code', priority: 60, purpose: 'workspace-files' },
       async (input, convId, signal) => {
-        const target = convId !== undefined ? ctx.host.getConversation(convId) : await requireProfile(input.profileId)
+        if (convId === undefined) {
+          await requireProfile(input.profileId)
+          return { items: [] }
+        }
+        const target = ctx.host.getConversation(convId)
         const targetNodeId = target.nodeId?.trim() || 'local'
-        const targetCwd = convId !== undefined ? target.cwd!.trim() : (target.cwd ?? '').trim()
+        const targetCwd = target.cwd.trim()
         if (targetCwd === '') return { items: [] }
         if (targetNodeId !== 'local' && !ctx.host.nodeIpc.isOnline(targetNodeId)) {
           throw new HelmxError('node_offline', `Target node '${targetNodeId}' is offline; cannot list workspace files`, 409, { nodeId: targetNodeId })

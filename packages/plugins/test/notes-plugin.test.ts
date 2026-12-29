@@ -115,7 +115,7 @@ test('bootstrap, restart preservation, anti-preemption, onTurnSettled & two-phas
   const rt1 = await openMinimalRuntime([createNotesPlugin()], { dataDir })
   try {
     const profile = (await rt1.kernel.profiles.get(NOTES_PROFILE_ID))!
-    assert.ok(profile.name === 'Notes' && profile.nodeId === 'local' && profile.restrictToCwd !== true && profile.managedByPlugin === NOTES_PLUGIN_ID && sameRealPath(profile.cwd!, expectedVaultDir))
+    assert.ok(profile.name === 'Notes' && profile.restrictToCwd !== true && profile.managedByPlugin === NOTES_PLUGIN_ID)
     for (const sub of NOTES_VAULT_SUBDIRS) assert.equal(existsSync(path.join(expectedVaultDir, sub)), true)
     const skillMd = await rt1.kernel.skills.readFile(NOTES_SKILL_ID, 'SKILL.md')
     assert.ok(parseSkillFrontmatter(skillMd).managedByPlugin === NOTES_PLUGIN_ID && skillMd.includes('### 原始记录') && !skillMd.includes('`glob`') && skillMd.includes('notes_edit_overlap'))
@@ -123,21 +123,22 @@ test('bootstrap, restart preservation, anti-preemption, onTurnSettled & two-phas
 
     const customVaultDir = path.join(dataDir, 'my-custom-vault')
     await mkdir(customVaultDir, { recursive: true })
-    await rt1.kernel.profiles.save({ ...profile, model: 'faux/faux-1', cwd: customVaultDir, starters: [{ label: '自定义', prompt: '记录：{{内容}}' }], system: '用户自定义。' })
+    await rt1.kernel.plugins.setConfig(NOTES_PLUGIN_ID, { vaultDir: customVaultDir })
+    await rt1.kernel.profiles.save({ ...profile, model: 'faux/faux-1', starters: [{ label: '自定义', prompt: '记录：{{内容}}' }], system: '用户自定义。' })
   } finally { await rt1.close() }
 
   const rt2 = await openMinimalRuntime([createNotesPlugin()], { dataDir })
   try {
     const after = (await rt2.kernel.profiles.get(NOTES_PROFILE_ID))!
-    assert.ok(after.model === 'faux/faux-1' && sameRealPath(after.cwd!, path.join(dataDir, 'my-custom-vault')) && (await rt2.kernel.profiles.getSystem(NOTES_PROFILE_ID)) === '用户自定义。')
+    const { vaults } = await rt2.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'vaults', {}) as NotesVaultsResult
+    assert.ok(sameRealPath(vaults[0]!.path, path.join(dataDir, 'my-custom-vault')))
+    assert.ok(after.model === 'faux/faux-1' && (await rt2.kernel.profiles.getSystem(NOTES_PROFILE_ID)) === '用户自定义。')
   } finally { await rt2.close() }
 
   // Anti-preemption: pre-existing user `notes` profile must never be overwritten
   const customDir = await openNotesTestDir(t, 'helmx-notes-custom-')
-  const customCwd = path.join(customDir, 'existing-user-notes')
-  await mkdir(customCwd, { recursive: true })
   const preRt = await openMinimalRuntime([], { dataDir: customDir })
-  await preRt.kernel.profiles.save({ id: NOTES_PROFILE_ID, name: 'My Own Notes', nodeId: 'local', cwd: customCwd, system: '私有提示词。' })
+  await preRt.kernel.profiles.save({ id: NOTES_PROFILE_ID, name: 'My Own Notes', system: '私有提示词。' })
   await preRt.close()
 
   const notifs: Array<{ level?: string; body?: string }> = []
@@ -148,7 +149,7 @@ test('bootstrap, restart preservation, anti-preemption, onTurnSettled & two-phas
   })
   try {
     const p = (await rtPre.kernel.profiles.get(NOTES_PROFILE_ID))!
-    assert.ok(p.name === 'My Own Notes' && p.managedByPlugin === undefined && sameRealPath(p.cwd!, customCwd) && notifs.some((n) => n.level === 'warning' && (n.body ?? '').includes(NOTES_PROFILE_ID)))
+    assert.ok(p.name === 'My Own Notes' && p.managedByPlugin === undefined && (await rtPre.kernel.profiles.getSystem(NOTES_PROFILE_ID)) === '私有提示词。' && notifs.some((n) => n.level === 'warning' && (n.body ?? '').includes(NOTES_PROFILE_ID)))
   } finally { unsub?.(); await rtPre.close() }
 
   // onTurnSettled meta.rev + liveTasks & inUse two-phase disable guard
@@ -160,7 +161,9 @@ test('bootstrap, restart preservation, anti-preemption, onTurnSettled & two-phas
   await h.kernel.conversations.waitForIdle(aConv.id)
   assert.equal(h.readRev(), rev0)
 
-  const nConv = await h.kernel.conversations.createConversation({ profileId: NOTES_PROFILE_ID, title: 'capture' })
+  const nConv = await h.kernel.conversations.createConversation({ profileId: NOTES_PROFILE_ID, title: 'capture', cwd: h.dataDir })
+  assert.equal(nConv.cwd, h.dataDir)
+  assert.ok(sameRealPath((await h.invoke('index')).vaultDir, h.vaultDir))
   h.faux.setResponses([fauxAssistantMessage('saved')])
   await h.kernel.conversations.submitInput(nConv.id, '记一下')
   await h.kernel.conversations.waitForIdle(nConv.id)
@@ -326,15 +329,15 @@ test('public actions, Vault CRUD/CAS/redaction/symlinks, config fallback, and HT
   assert.deepEqual(delSpec.retainedAssets, [{ path: uploaded.path, reason: 'referenced_by_other_notes', referencedBy: ['topics/other.md'] }])
   assert.equal((await h.invoke('delete_asset', { path: uploaded.path, force: true })).deleted, true)
 
-  // Config vaultDir fallback & offline remote node 409
+  // Config vaultDir override & offline remote node 409
   const cfgDir = path.join(h.dataDir, 'configured-vault')
   await writeTestFiles(cfgDir, { 'topics/cfg.md': '# Configured\n' })
-  const { cwd: _c, ...profNoCwd } = (await h.kernel.profiles.get(NOTES_PROFILE_ID))!
-  await h.kernel.profiles.save(profNoCwd)
   await h.kernel.plugins.setConfig(NOTES_PLUGIN_ID, { vaultDir: cfgDir })
   assert.ok((await h.invoke('index')).notes.some((n) => n.path === 'topics/cfg.md'))
 
-  await h.kernel.profiles.save({ ...profNoCwd, nodeId: 'remote-gpu-1', cwd: '/srv/remote-notes' })
+  await h.kernel.plugins.setConfig(NOTES_PLUGIN_ID, { vaultNodeId: 'remote-gpu-1', vaultDir: null })
+  await assertRejectsCode(() => h.invoke('index'), 'validation_error', 400)
+  await h.kernel.plugins.setConfig(NOTES_PLUGIN_ID, { vaultNodeId: 'remote-gpu-1', vaultDir: '/srv/remote-notes' })
   for (const [act, input] of [['index', {}], ['read', { path: 'topics/design.md' }], ['create', { title: 'R' }], ['list_assets', {}], ['import_asset', { sourcePath: importSrc }], ['delete_asset', { path: uploaded.path }]] as const) {
     await assertRejectsCode(() => h.invoke(act, { ...input }), 'node_offline', 409)
   }
@@ -384,7 +387,7 @@ test('multi-vault, restrictToCwd, complete_notes, Phase 2 Knowledge Hub (FTS5/ba
   assert.equal(existsSync(path.join(workDir, 'images/photo.png')), true)
 
   // restrictToCwd guard (including symlinks)
-  await h.kernel.profiles.save({ id: 'strict-agent', name: 'Strict', nodeId: 'local', cwd: restrictedCwd, restrictToCwd: true })
+  await h.kernel.profiles.save({ id: 'strict-agent', name: 'Strict', restrictToCwd: true })
   const strictConv = await h.kernel.conversations.createConversation({ profileId: 'strict-agent', nodeId: 'local', cwd: restrictedCwd })
   await symlink(path.join(extRoot, 'outside.png'), path.join(restrictedCwd, 'escape-file.png'))
   for (const [act, input] of [['add_vault', { path: path.join(extRoot, 'missing-out') }], ['import_asset', { sourcePath: path.join(extRoot, 'outside.png') }], ['import_asset', { sourcePath: path.join(restrictedCwd, 'escape-file.png') }]] as const) {
@@ -558,7 +561,7 @@ test('remote-node E2E (POSIX & Windows, offline 409, FTS5 preserve, reconnect sy
     await assertRejectsCode(() => invoke('add_vault', { nodeId: 'remote-box', path: path.join(posixDir, 'topics') }), 'notes_vault_overlap', 409)
 
     // Agent parity & sandboxed profile cross-node guard
-    await kernel.profiles.save({ id: 'sandboxed', name: 'S', nodeId: 'local', cwd: sandboxCwd, restrictToCwd: true })
+    await kernel.profiles.save({ id: 'sandboxed', name: 'S', restrictToCwd: true })
     const sConv = await kernel.conversations.createConversation({ profileId: 'sandboxed', nodeId: 'local', cwd: sandboxCwd })
     await assertRejectsCode(() => invoke('add_vault', { nodeId: 'remote-box', path: posixDir, id: 'blocked' }, { conversationId: sConv.id }), 'path_outside_workspace', 403)
     assert.equal((await invoke('add_vault', { path: path.join(sandboxCwd, 'inside'), id: 'ok-in' }, { conversationId: sConv.id })).id, 'ok-in')
@@ -598,17 +601,16 @@ test('remote-node E2E (POSIX & Windows, offline 409, FTS5 preserve, reconnect sy
     sim.setOnline('remote-box', true)
     await waitFor(async () => (await searchProvider.search({ query: 'Reconnected Sync', limit: 10 }, new AbortController().signal)).some((i) => i.title === 'Reconnected Sync Note'), { timeoutMs: 5_000, intervalMs: 25 })
 
-    const np = (await kernel.profiles.get(NOTES_PROFILE_ID))!
     const remoteRoot = path.join(root, 'default-remote')
     await mkdir(remoteRoot)
-    await kernel.profiles.save({ ...np, nodeId: 'remote-box', cwd: remoteRoot + path.sep })
+    await kernel.plugins.setConfig(NOTES_PLUGIN_ID, { vaultNodeId: 'remote-box', vaultDir: remoteRoot + path.sep })
     const listed = (await invoke('vaults')).vaults[0]!
     const indexed = await invoke('index')
     assert.deepEqual([listed.nodeId, listed.path], [indexed.nodeId, indexed.vaultDir])
     assert.equal(listed.path, remoteRoot)
 
-    // Non-blocking boot when default profile points to offline node
-    await kernel.profiles.save({ ...np, nodeId: 'offline-boot-box', cwd: '/srv/offline' })
+    // Non-blocking boot when default Vault is on an offline node
+    await kernel.plugins.setConfig(NOTES_PLUGIN_ID, { vaultNodeId: 'offline-boot-box', vaultDir: '/srv/offline' })
   } finally { await kernel.close() }
 
   const boot0 = Date.now()
@@ -634,7 +636,7 @@ test('nested Git history, onTurnSettled index reconciliation and agent_turn capt
   assert.deepEqual({ isOwnRepo: nHist.isOwnRepo, count: nHist.entries.length }, { isOwnRepo: false, count: 1 })
 
   // Dual-track reconcile: direct kernel write/edit/delete in notes turn syncs FTS5/backlinks
-  const notesConv = await h.kernel.conversations.createConversation({ profileId: NOTES_PROFILE_ID, title: 'direct tools' })
+  const notesConv = await h.kernel.conversations.createConversation({ profileId: NOTES_PROFILE_ID, title: 'direct tools', cwd: h.vaultDir })
   h.faux.setResponses([
     fauxAssistantMessage([
       fauxToolCall('write', { path: 'topics/Direct.md', content: 'directturnftstoken\n' }),

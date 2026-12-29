@@ -162,6 +162,12 @@ test('rerunFromRunId 全新重跑（可无限次重跑、重读最新脚本、�
   const cloned = await svc.savePreset({ name: '从运行克隆', fromRunId: r2.id })
   assert.deepEqual([cloned.preset.workflowName, cloned.preset.cwd, cloned.preset.args], ['echo-args', '/srv/work', { mode: 'fast' }])
 
+  await assertRejectsCode(() => svc.run({ preset: presetRes.preset.id, nodeId: 'remote' }), 'validation_error', 400)
+  await assertRejectsCode(() => svc.run({ rerunFromRunId: r1.id, nodeId: 'remote' }), 'validation_error', 400)
+  await assertRejectsCode(() => svc.savePreset({ fromRunId: r1.id, name: 'remote', nodeId: 'remote' }), 'validation_error', 400)
+  const remote = await runAndWait(svc, { preset: presetRes.preset.id, nodeId: 'remote', cwd: '/remote/work' })
+  assert.deepEqual([remote.nodeId, remote.cwd], ['remote', '/remote/work'])
+
   const secretRun = await runAndWait(svc, { name: 'echo-args', args: { apiKey: 'MY_LIVE_SECRET', env: 'prod' } })
   const inspectedSecret = svc.getRun(secretRun.id)
   assert.equal(inspectedSecret.argsRedacted, true)

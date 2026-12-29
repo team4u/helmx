@@ -243,7 +243,7 @@ test('plugin publishes only an internal launch capability and tracks concurrent 
   const release = deferred()
   const backend = new WorkflowPluginBackendStub({ initialConversations: [] })
   backend.skills.ensureSkill = async () => {}
-  backend.profiles.get = async (id) => ({ id, name: id, nodeId: 'edited-default', cwd: '/profile/default' })
+  backend.profiles.get = async (id) => ({ id, name: id })
   const coordinates: unknown[] = []
   backend.execEnv = async (req) => {
     coordinates.push([req?.nodeId, req?.cwd])

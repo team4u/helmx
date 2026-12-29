@@ -173,7 +173,6 @@ export function createWorkerHandlers(
     const profileRecord = await ctx.host.profiles.get(targetProfile)
     if (!profileRecord) throw new HelmxError('validation_error', `Profile 不存在：${targetProfile}`, 400, { profileId: targetProfile })
 
-    const profileNodeId = profileRecord.nodeId
     const requestedNodeId = input.nodeId === undefined ? undefined : assertWorkerNodeId(input.nodeId)
     const requestedCwd = input.cwd === undefined ? undefined : assertWorkerCwd(input.cwd)
     const model = input.model?.trim() || undefined, effort = input.effort?.trim() || undefined
@@ -220,9 +219,8 @@ export function createWorkerHandlers(
         const coordNodeId = activeCoord?.nodeId ?? 'local'
 
         // Apply generic ModelCatalogEntry.{defaultNodeId, defaultCwd} when caller omits nodeId/cwd (same-node cwd guard).
-        const forkSameProfile = sourceConvId !== undefined && activeBase?.profileId === targetProfile
         const effectiveRequestedNodeId = requestedNodeId ?? resolvedModel?.defaultNodeId
-        const predictedNodeId = effectiveRequestedNodeId ?? (forkSameProfile ? (activeBase?.nodeId ?? profileNodeId ?? 'local') : (profileNodeId ?? activeBase?.nodeId ?? 'local'))
+        const predictedNodeId = effectiveRequestedNodeId ?? activeBase?.nodeId ?? 'local'
         const effectiveRequestedCwd = requestedCwd ?? (resolvedModel?.defaultCwd !== undefined && predictedNodeId === (resolvedModel?.defaultNodeId ?? 'local') ? resolvedModel.defaultCwd : undefined)
 
         if (coordRestricted) assertRestrictedNodeMatch(coordinatorConversationId, coordNodeId, predictedNodeId, effectiveRequestedNodeId)

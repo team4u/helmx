@@ -21,6 +21,8 @@ import {
   BTW_PLUGIN_ID, BTW_SESSION_DOC, BTW_SLOT_ID, BTW_TAG, type BtwAskInput, type BtwAskResult, type BtwDismissOutput,
   type BtwJoinOutput, type BtwKeepOutput, type BtwKvRecord, type BtwSessionState, type BtwStopOutput, type BtwTurnsOutput,
 } from '../src/btw.js'
+import { createProjectsPlugin } from '../src/projects.js'
+import { DEFAULT_PROJECT_ID, PROJECTS_PLUGIN_ID } from '../src/projects/contracts.js'
 import { createPlanPlugin, PLAN_PLUGIN_ID } from '../src/plan.js'
 import {
   assertRejectsCode, cleanupDir, deferred, fauxToolMsg, makeFauxProvider, makeTempDir, useTempDir, waitFor,
@@ -100,7 +102,7 @@ beforeAll(async () => {
 afterAll(async () => { await env?.close() })
 
 test('ordinary side-question follow-ups require host tools until promotion', async t => {
-  const { kernel, faux } = await openHelmxApp({ t, builtinFactories: [createBtwPlugin] })
+  const { kernel, faux } = await openHelmxApp({ t, builtinFactories: [createProjectsPlugin, createBtwPlugin] })
   const { conversations } = kernel
   const external = makeFauxProvider({ provider: 'remote', models: [{ id: 'agent' }] })
   await kernel.plugins.register({ id: 'test:remote', definePlugin(ctx) {
@@ -395,7 +397,7 @@ test('draft uploads and references reach the side conversation, and first-turn o
       recordSettings,
     ])
     const result = await askBtw(kernel, parent.id, 'Check draft', {
-      keepOpen: true, expectedScope: null, attachments: [upload.id], references,
+      keepOpen: true, expectedScope: { pluginId: PROJECTS_PLUGIN_ID, id: DEFAULT_PROJECT_ID }, attachments: [upload.id], references,
       ...(cross ? { profileId: 'draft-peer', model: 'faux/faux-1' } : {}),
       thinkingLevel: 'low', nextTurnModel: 'faux/faux-alt', nextTurnThinkingLevel: 'high',
     })
@@ -487,18 +489,16 @@ test('project /btw rebuilds its own prefix and routes default update_memory to t
   const { plugins, conversations } = kernel
   const projects = (action: string, input: object) => plugins.invokeAction('builtin:projects', action, input)
   const { id: projectId } = await projects('create', { name: 'btw-isolation' }) as { id: string }
-  const parent = await conversations.createConversation({ title: 'Project parent' })
-  const target = { projectId, conversationId: parent.id }
+  const parent = await conversations.createConversation({ title: 'Project parent', scope: { pluginId: PROJECTS_PLUGIN_ID, id: projectId } })
   const memory = async (scope: object) => (await plugins.invokeAction('builtin:memory', 'get', scope) as { content: string }).content
   const profile = { profileId: parent.profileId }
   const ask = (question: string) => askBtw(kernel, parent.id, question, { keepOpen: true })
-  await projects('attach', target)
   await plugins.invokeAction('builtin:memory', 'set', { projectId, text: 'initial project facts' })
   faux.setResponses([
     fauxAssistantMessage('Ready.'),
     fauxToolMsg('update_memory', { mode: 'replace', text: 'side project facts' }), fauxAssistantMessage('Updated.'),
     fauxToolMsg('update_memory', { mode: 'replace', text: 'kept project facts' }), fauxAssistantMessage('Updated again.'),
-    fauxAssistantMessage('Detached.'),
+    fauxAssistantMessage('Moved.'),
   ])
   await seedTurn(kernel, parent.id, 'Set up project history')
   const before = await memory(profile)
@@ -517,10 +517,12 @@ test('project /btw rebuilds its own prefix and routes default update_memory to t
   assert.equal(await memory({ projectId }), 'kept project facts')
   assert.equal(await memory(profile), before)
 
-  await projects('detach', target)
-  const detached = await ask('What context applies now?')
-  const after = turnContexts.find(c => c.conversationId === detached.btwConversationId)!
-  assert.ok(!after.sections.some(s => s.id === 'projects.context' || s.id.startsWith('memory.project.')))
+  await projects('move', { conversationId: parent.id, fromProjectId: projectId, projectId: DEFAULT_PROJECT_ID })
+  const moved = await ask('What context applies now?')
+  const after = turnContexts.find(c => c.conversationId === moved.btwConversationId)!
+  assert.ok(contextHash(after) && contextHash(after) !== contextHash(original))
+  assert.partialDeepStrictEqual(await projects('current', { conversationId: moved.btwConversationId }), { project: { id: DEFAULT_PROJECT_ID } })
+  assert.partialDeepStrictEqual(await projects('current', { conversationId: id }), { project: { id: projectId } })
   await btwInvoke(kernel, BTW_ACTION_DISMISS, { conversationId: parent.id })
 })
 
@@ -528,8 +530,7 @@ test('project /btw covers empty history and cross-profile peers, and preserves e
   const { kernel, faux } = env
   const { plugins, conversations } = kernel
   const { id: projectId } = await plugins.invokeAction('builtin:projects', 'create', { name: 'btw-empty' }) as { id: string }
-  const { id: conversationId } = await conversations.createConversation({ title: 'Empty project parent' })
-  await plugins.invokeAction('builtin:projects', 'attach', { projectId, conversationId })
+  const { id: conversationId } = await conversations.createConversation({ title: 'Empty project parent', scope: { pluginId: PROJECTS_PLUGIN_ID, id: projectId } })
   await conversations.updateConversation(conversationId, { thinkingLevel: 'medium' })
   const ask = () => askBtw(kernel, conversationId, 'Context?', { keepOpen: true })
   faux.setResponses([fauxAssistantMessage('Ready.')])
@@ -607,7 +608,7 @@ test('cross-profile /btw @reviewer, selective join, and pi.reset isolation', asy
 test('Hub restart hydration: idle survival, pre-fork join guard, expired/keepOpen:false reap, in-flight resume, and force-disable orphan cleanup', async (t) => {
   // Part 1: Idle keepOpen survival, pre-fork leak guard, expired & keepOpen:false reap, force-disable orphan cleanup
   const dir1 = useTempDir(t, 'helmx-btw-restart-idle-')
-  const open = (dataDir: string, autoStart = true) => openHelmxApp({ t, dataDir, autoStart, builtinFactories: [createPlanPlugin, createBtwPlugin] })
+  const open = (dataDir: string, autoStart = true) => openHelmxApp({ t, dataDir, autoStart, builtinFactories: [createProjectsPlugin, createPlanPlugin, createBtwPlugin] })
   const b1 = await open(dir1)
   const hold = deferred<string>(); let holdEntered = false
   await b1.kernel.plugins.register({

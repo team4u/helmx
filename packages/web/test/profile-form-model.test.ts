@@ -1,15 +1,14 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import type { NodeInfo, Profile } from '@helmx/protocol'
-import { createWebTranslator } from '../src/i18n/catalog.js'
+import type { Profile } from '@helmx/protocol'
 import { buildProfileSavePayload } from '../src/profiles/profile-center-model.js'
 import {
-  buildProfileNodeSelectOptions, createInitialForm, isProfileFormDirty,
+  createInitialForm, isProfileFormDirty,
   mergeHydratedDetailPreservingEdits, toStarterFormItems, type ProfileFormState,
 } from '../src/profiles/profile-detail/profile-form-model.js'
 
 const makeProfile = (partial: Partial<Profile> = {}): Profile => ({
-  id: 'coder', name: 'Coder', defaultModel: 'openai/gpt', nodeId: 'local', cwd: '/w',
+  id: 'coder', name: 'Coder', defaultModel: 'openai/gpt',
   system: 'be terse', skills: ['git-commit', 'memory'], starters: [{ label: 'Run', prompt: 'run it' }],
   ...partial,
 } as Profile)
@@ -47,42 +46,8 @@ test('isProfileFormDirty & mergeHydratedDetailPreservingEdits: new/edit dirty de
   assert.equal(mergeHydratedDetailPreservingEdits({ ...base, system: 'custom', systemEdited: true }, base, hydrated).system, 'custom')
 })
 
-test('nodeId tri-state round-trip (undefined / local / remote) and buildProfileNodeSelectOptions', () => {
-  const inheritProfile = makeProfile({ nodeId: undefined })
-  const inheritForm = createInitialForm(inheritProfile, false)
-  assert.equal(inheritForm.nodeId, '')
-  const inheritPayload = buildProfileSavePayload({ id: inheritForm.id, name: inheritForm.name, nodeId: inheritForm.nodeId, source: inheritProfile, isNew: false })
-  assert.equal('nodeId' in inheritPayload, false)
-  assert.equal(createInitialForm(inheritPayload, false).nodeId, '')
-
-  const localPinned = makeProfile({ nodeId: 'local' })
-  const localForm = createInitialForm(localPinned, false)
-  assert.equal(localForm.nodeId, 'local')
-  assert.equal(buildProfileSavePayload({ id: localForm.id, name: localForm.name, nodeId: localForm.nodeId, source: localPinned, isNew: false }).nodeId, 'local')
-
-  const resetToInherit: ProfileFormState = { ...localForm, nodeId: '' }
-  assert.equal(isProfileFormDirty(resetToInherit, localForm, false), true)
-  assert.equal('nodeId' in buildProfileSavePayload({ id: resetToInherit.id, name: resetToInherit.name, nodeId: resetToInherit.nodeId, source: localPinned, isNew: false }), false)
-
-  const remotePinned = makeProfile({ nodeId: 'gpu-1' })
-  const remoteForm = createInitialForm(remotePinned, false)
-  assert.equal(remoteForm.nodeId, 'gpu-1')
-  assert.equal(buildProfileSavePayload({ id: remoteForm.id, name: remoteForm.name, nodeId: remoteForm.nodeId, source: remotePinned, isNew: false }).nodeId, 'gpu-1')
-  assert.equal(isProfileFormDirty({ ...inheritForm, nodeId: 'local' }, inheritForm, false), true)
-
-  const cold = buildProfileNodeSelectOptions({ nodes: [], selectedNodeId: '', t: createWebTranslator('en') })
-  assert.deepEqual(cold.map((o) => o.value), ['', 'local'])
-  assert.equal(cold[0]!.label, 'Inherit caller node (defaults to local)')
-
-  const nodes: NodeInfo[] = [{ id: 'local', kind: 'local', online: true }, { id: 'gpu-1', kind: 'byom', online: true }]
-  const populated = buildProfileNodeSelectOptions({ nodes, selectedNodeId: 'ghost-node', t: createWebTranslator('zh-CN') })
-  assert.deepEqual(populated.map((o) => o.value), ['', 'local', 'gpu-1', 'ghost-node'])
-  assert.equal(populated[0]!.label, '继承调用方节点（默认本机）')
-})
-
-test('profile resources hydrate, preserve edits and clear explicitly without changing the default environment', () => {
+test('profile resources hydrate, preserve edits and clear explicitly while retaining guardrails', () => {
   const resources: NonNullable<Profile['resources']> = [
-    { kind: 'workspace', id: 'src', name: 'Source', nodeId: 'build', cwd: '/build/src' },
     { kind: 'file', id: 'plan', name: 'Plan', nodeId: 'local', path: '/work/plan.md' },
     { kind: 'reference', id: 'doc', name: 'Doc', reference: { provider: 'builtin:notes', id: 'doc.md', label: 'Document', hint: 'doc.md' } },
   ]
@@ -97,6 +62,6 @@ test('profile resources hydrate, preserve edits and clear explicitly without cha
   assert.ok(isProfileFormDirty(cleared, detail, false))
   assert.deepEqual(mergeHydratedDetailPreservingEdits(cleared, detail, detail).resources, [])
   const saved = buildProfileSavePayload({ ...detail, isNew: true })
-  assert.deepEqual([saved.resources, saved.nodeId, saved.cwd, saved.restrictToCwd], [resources, 'local', '/w', true])
+  assert.deepEqual([saved.resources, saved.restrictToCwd], [resources, true])
   assert.deepEqual(buildProfileSavePayload({ ...cleared, isNew: false }).resources, [])
 })

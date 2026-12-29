@@ -74,7 +74,7 @@ export function WorkflowTargetFields({ nodeId, onNodeIdChange, profileId, onProf
     <div className="wf-target-fields flex-col gap-2">
       <div className="wf-target-grid">
         <Field label={t(COPY.libTargetNodeLabel)}>
-          <Select size={selectSize} inline={inline} value={nodeId} options={nodeOptions} placeholder={nodesLoading ? t(COPY.libNodeLoadingPlaceholder) : undefined} onChange={(e) => onNodeIdChange(e.target.value)} />
+          <Select size={selectSize} inline={inline} value={nodeId} options={nodeOptions} placeholder={nodesLoading ? t(COPY.libNodeLoadingPlaceholder) : undefined} onChange={(e) => { onNodeIdChange(e.target.value); onCwdChange('') }} />
         </Field>
         <Field label={t(COPY.libTargetProfileLabel)}>
           <Select size={selectSize} inline={inline} value={profileId} options={profileOptions} placeholder={t(COPY.libProfileDefaultOption)} onChange={(e) => onProfileIdChange(e.target.value)} />

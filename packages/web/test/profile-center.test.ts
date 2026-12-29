@@ -4,13 +4,13 @@ import { standbyDraftKey } from '../src/conversation/agent-standby/standby-draft
 import { test, afterEach } from 'vitest'
 import React, { act, type ComponentProps } from 'react'
 import { formatModelDisplay, PROFILE_DETAIL_SECTION_SLOT, type Profile, type SkillSummary } from '@helmx/protocol'
-import type { ConversationSummary, NodeInfo, PluginUiContribution } from '@helmx/protocol/browser'
+import type { ConversationSummary, PluginUiContribution } from '@helmx/protocol/browser'
 import { actClick, actType, buttonByText, ensureHappyDom } from './helpers/dom-harness.js'
 import { withFetchStub } from './helpers/fetch-stub.js'
 import { deferred, makeConversation, makePlugin } from './helpers/fixtures.js'
 import { assertHas as assertMatches, EMOJI_RE, renderHtml, withTestStore } from './helpers/center-harness.js'
 import {
-  buildProfileCategoryCounts, filterProfiles, formatProfileLocation,
+  buildProfileCategoryCounts, filterProfiles,
   isProfileManagingPluginDisabled, isSystemProfile, profileIdValid,
   resolveEffectiveProfileModel, resolveProfileModel,
 } from '../src/profiles/profile-center-model.js'
@@ -64,7 +64,7 @@ const makeConv = (id: number, overrides: Partial<ConversationSummary> = {}): Con
 
 // 1. Pure model unit tests
 
-test('profile-center-model: system detection, tabs, model resolution, filtering, counts, IDs, tiers, location, and managing-plugin gate', () => {
+test('profile-center-model: system detection, tabs, model resolution, filtering, counts, IDs, tiers, and managing-plugin gate', () => {
   assert.deepEqual(
     [
       isSystemProfile(mockProfiles[0]), isSystemProfile(mockProfiles[1]), isSystemProfile(mockProfiles[4]),
@@ -117,9 +117,6 @@ test('profile-center-model: system detection, tabs, model resolution, filtering,
   assert.deepEqual(resolveEffectiveProfileModel({ id: 'worker', name: 'Worker', model: 'faux/plain', defaultModel: 'faux/plain', thinkingLevel: 'low' }, null, tierCatalog), { model: 'faux/plain', thinkingLevel: 'high', source: 'bound' })
   assert.deepEqual(resolveEffectiveProfileModel({ ...mockProfiles[3], model: 'tier/scout', defaultModel: 'tier/scout', thinkingLevel: 'high' }, null), { model: 'tier/scout', thinkingLevel: undefined, source: 'bound' })
 
-  assert.deepEqual(formatProfileLocation({ id: 'x', nodeId: 'gpu-1', cwd: '/srv/app' }), { nodeId: 'gpu-1', isRemoteNode: true, isPinnedNode: true, cwd: '/srv/app' })
-  assert.deepEqual(formatProfileLocation({ id: 'x', nodeId: 'local' }), { nodeId: 'local', isRemoteNode: false, isPinnedNode: true, cwd: undefined })
-  assert.deepEqual(formatProfileLocation({ id: 'x' }), { nodeId: 'local', isRemoteNode: false, isPinnedNode: false, cwd: undefined })
 
   assert.equal(isProfileManagingPluginDisabled({ id: 'coder', name: 'Coder' }, [makePlugin({ id: 'builtin:herdr', name: 'Herdr', enabled: false })]), false)
   assert.equal(isProfileManagingPluginDisabled({ id: 'herdr-worker', managedByPlugin: 'builtin:herdr' }, [makePlugin({ id: 'builtin:herdr', name: 'Herdr', enabled: false })]), true)
@@ -130,7 +127,7 @@ test('profile-center-model: system detection, tabs, model resolution, filtering,
 
 // 2. ProfileCard SSR & interactive tests
 
-test('ProfileCard: SSR badges/short-model/node-inherit, Conversation stopPropagation, and live locale switch', async () => {
+test('ProfileCard: SSR badges/short-model, Conversation stopPropagation, and live locale switch', async () => {
   const sysHtml = renderCardHtml(e(ProfileCard, { profile: mockProfiles[0], selected: true, onSelect: () => {} }))
   assertMatches(sysHtml, [
     /class="[^"]*helmx-select-card[^"]*is-selected[^"]*"/, 'SuperAgent 中枢', 'superagent', '系统全局总控与中枢协调路由',
@@ -154,13 +151,8 @@ test('ProfileCard: SSR badges/short-model/node-inherit, Conversation stopPropaga
   assert.doesNotMatch(longHtml, />openrouter\/accounts\/fireworks\/models\//)
   assert.match(renderCardHtml(e(ProfileCard, { profile: { id: 'plain', name: '普通角色' }, defaultModelInfo: null, onSelect: () => {} })), /class="profile-card-pill-label">Follow global default<\/span>/)
 
-  assert.match(renderCardHtml(e(ProfileCard, { profile: { id: 'borrowable', name: 'Borrowable' }, onSelect: () => {} })), /Inherit node · default working directory/)
-  const pinnedLocalHtml = renderCardHtml(e(ProfileCard, { profile: { id: 'local-only', name: 'Local Only', nodeId: 'local' }, onSelect: () => {} }))
-  assert.match(pinnedLocalHtml, /local · default working directory/)
-  assert.doesNotMatch(pinnedLocalHtml, /Inherit node/)
-
   let selectCalls = 0
-  const remoteProfile: Profile = { id: 'remote-dev', name: '远程研发助手', description: '在 GPU 节点运行', nodeId: 'gpu-node-1', cwd: '/data/workspace/helmx', skills: ['helmx-cli'] }
+  const remoteProfile: Profile = { id: 'remote-dev', name: '远程研发助手', description: '远程研发协作', skills: ['helmx-cli'] }
   await withTestStore(
     e(ProfileCard, { profile: remoteProfile, defaultModelInfo: { defaultModel: 'anthropic/claude-3-7-sonnet', defaultThinkingLevel: 'high' }, onSelect: () => { selectCalls++ } }),
     {}, async ({ host, store, rerender }) => {
@@ -168,7 +160,7 @@ test('ProfileCard: SSR badges/short-model/node-inherit, Conversation stopPropaga
       assert.equal(modelLabel?.textContent, 'claude-3-7-sonnet')
       assert.equal(host.querySelector('.profile-card-pills .profile-card-pill-suffix')?.textContent, '· high')
       assert.equal(modelLabel?.closest('.badge')?.getAttribute('title'), 'Inherits global default model: anthropic/claude-3-7-sonnet (thinking level: high)')
-      assertMatches(host.textContent ?? '', ['Global default', 'gpu-node-1 · /data/workspace/helmx'])
+      assertMatches(host.textContent ?? '', ['Global default', '远程研发协作'])
       assert.equal(host.querySelectorAll('[style]').length, 0)
       assert.doesNotMatch(host.innerHTML, EMOJI_RE)
 
@@ -197,7 +189,7 @@ test('ProfileCard: SSR badges/short-model/node-inherit, Conversation stopPropaga
 
 // 3. ProfileDetailDialog, ProfileCenter & TemplateDetailDialog SSR tests
 
-test('ProfileDetailDialog: SSR edit/system/new, ModelPickerControl, node binding, restrictToCwd, and PluginSlot injection', () => {
+test('ProfileDetailDialog: SSR edit/system/new, ModelPickerControl, restrictToCwd, and PluginSlot injection', () => {
   const baseStore = { models: mockModels, skills: mockSkills }
   const editHtml = renderHtml(drawerEl({}), baseStore)
   assertMatches(editHtml, [
@@ -231,15 +223,7 @@ test('ProfileDetailDialog: SSR edit/system/new, ModelPickerControl, node binding
   assert.match(unboundModelHtml, /Follow system default/)
   assert.doesNotMatch(unboundModelHtml.split('System prompt (SYSTEM.md)')[0] ?? '', /segmented-control-btn/)
 
-  const nodeStore = { ...baseStore, nodes: [{ id: 'local', kind: 'local', online: true }, { id: 'dev-box', kind: 'byom', online: true }, { id: 'standby-box', kind: 'byom', online: false }] as NodeInfo[] }
-  assertMatches(renderHtml(drawerEl({ profile: { ...mockProfiles[3], nodeId: 'dev-box' } }), nodeStore), ['Default node', 'dev-box'])
-  assert.match(renderHtml(drawerEl({ profile: { ...mockProfiles[3], nodeId: 'ghost-node' } }), nodeStore), /ghost-node \(unknown node\)/)
-  const unboundNodeHtml = renderHtml(drawerEl({ profile: mockProfiles[3] }), nodeStore)
-  assertMatches(unboundNodeHtml, ['Inherit caller node (defaults to local)', 'Unset inherits the caller'])
-  assert.doesNotMatch(unboundNodeHtml, /Unknown node/)
-  assert.doesNotMatch(unboundNodeHtml, EMOJI_RE)
-
-  const cwdHtml = renderHtml(drawerEl({ profile: { id: 'restricted-worker', name: '受限工作角色', cwd: '/srv/work', restrictToCwd: true, tags: [] } }), baseStore)
+  const cwdHtml = renderHtml(drawerEl({ profile: { id: 'restricted-worker', name: '受限工作角色', restrictToCwd: true, tags: [] } }), baseStore)
   assertMatches(cwdHtml, ['Restrict to working directory', 'profile-form-restrict-cwd', 'guardrail, not a sandbox'])
   assert.doesNotMatch(cwdHtml, EMOJI_RE)
 
@@ -334,7 +318,7 @@ test('ProfileDetailDialog: per-model thinking default, SSE refresh preservation,
         await act(async () => { firstGet.resolve(new Response(JSON.stringify(baseProfile), { status: 200 })); await Promise.resolve() })
         const nameInput = mounted.container.querySelector<HTMLInputElement>('#profile-form-name')!
         await actType(nameInput, '编辑后名称')
-        await mounted.rerender(drawerEl({ profile: { ...baseProfile, cwd: '/sse/updated' } }))
+        await mounted.rerender(drawerEl({ profile: { ...baseProfile, restrictToCwd: true } }))
         assert.equal(nameInput.value, '编辑后名称')
 
         await actClick(buttonByText(mounted.container, 'Save profile')!)
@@ -353,18 +337,16 @@ test('ProfileDetailDialog: zh-CN switch, override chain, settings search, and du
   await withTestStore(drawerEl({}), {
     locale: 'en', profiles: [...mockProfiles, { id: 'existing-id', name: 'Existing' }],
     models: mockModels, skills: mockSkills,
-    nodes: [{ id: 'local', kind: 'local', online: true }, { id: 'gpu-offline', kind: 'byom', online: false }],
     modelDefaults: { defaultModel: 'openai/gpt-4o', defaultThinkingLevel: 'medium' },
     primaryTarget: { kind: 'profiles', profileId: 'code-reviewer' },
   }, async ({ host, store, rerender }) => {
     await act(async () => { store.setLocale('zh-CN') })
-    assertMatches(host.textContent ?? '', ['继承调用方节点（默认本机）'])
+    assertMatches(host.textContent ?? '', ['角色资料'])
     assert.doesNotMatch(host.textContent ?? '', EMOJI_RE)
 
-    // Direction 9: override chain, relative cwd & offline node hints, toggleable settings search, duplicate ID guard
     await act(async () => { store.setLocale('en') })
-    await rerender(drawerEl({ profile: { id: 'assistant', name: 'Assistant', nodeId: 'gpu-offline', cwd: 'relative/path' }, isNew: false }))
-    assertMatches(host.textContent ?? '', ['Effective model & override chain', 'openai/gpt-4o', 'Relative path detected', 'Node "gpu-offline" is currently offline'])
+    await rerender(drawerEl({ profile: { id: 'assistant', name: 'Assistant' }, isNew: false }))
+    assertMatches(host.textContent ?? '', ['Effective model & override chain', 'openai/gpt-4o'])
 
     assert.ok(host.querySelector('.center-dialog-search') === null)
     await actClick(buttonByText(host, 'Search settings')!)

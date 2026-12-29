@@ -65,7 +65,7 @@ test('builtin:notes.import: artifact import, relative/absolute sourcePath, restr
   assert.equal(await readFile(path.join(extVaultDir, 'specs/API Spec.md'), 'utf8'), '# Relative Spec\n\nBody.\n')
 
   // Profile.restrictToCwd
-  await h.kernel.profiles.save({ id: 'sandboxed', name: 'S', nodeId: 'local', restrictToCwd: true, cwd: workDir })
+  await h.kernel.profiles.save({ id: 'sandboxed', name: 'S', restrictToCwd: true })
   const rConv = await h.kernel.conversations.createConversation({ profileId: 'sandboxed', cwd: workDir })
   await assertRejectsCode(() => h.invoke('import', { sourcePath: path.join(outsideDir, 'outside.md') }, { conversationId: rConv.id }), 'path_outside_workspace', 403)
   assert.equal((await h.invoke('import', { sourcePath: 'docs/spec.md' }, { conversationId: rConv.id })).title, 'spec')

@@ -40,12 +40,12 @@ test('Profile persistence rejects unknown fields (runtime & memory) at HTTP and 
   })
 })
 
-test('Profile rename preserves execution config without touching MEMORY.md; clearing nodeId removes it on disk', async () => {
+test('Profile rename preserves the managing plugin and guardrails without touching MEMORY.md', async () => {
   await withTempProfileDir('helmx-profile-binding-', async (dir, svc) => {
     const memoryStore = new MemoryStore(createProfileFileHost(dir, svc))
     const initial = await svc.save({
       id: 'coder', name: '代码工人', managedByPlugin: 'community:reporter',
-      model: 'zhipu/glm-4.6', nodeId: 'gpu-node', cwd: '/srv/work', tags: ['worker'], system: '# SYSTEM\n基础提示词',
+      model: 'zhipu/glm-4.6', restrictToCwd: true, tags: ['worker'], system: '# SYSTEM\n基础提示词',
     })
     assert.equal(initial.id, 'coder')
     await memoryStore.updateMemory('coder', '# MEMORY\n旧记忆', 'replace')
@@ -55,30 +55,20 @@ test('Profile rename preserves execution config without touching MEMORY.md; clea
 
     const payload = buildProfileSavePayload({
       id: detail.id, name: '重构工人', model: detail.model, thinkingLevel: detail.thinkingLevel,
-      nodeId: detail.nodeId, cwd: detail.cwd, restrictToCwd: detail.restrictToCwd,
+      restrictToCwd: detail.restrictToCwd,
       skills: detail.skills, starters: detail.starters, source: detail, isNew: false, includeSystem: false,
     })
     assert.deepEqual(
-      [payload.name, payload.managedByPlugin, payload.model, payload.nodeId, payload.cwd, payload.tags, 'system' in payload, 'memory' in payload],
-      ['重构工人', 'community:reporter', 'zhipu/glm-4.6', 'gpu-node', '/srv/work', ['worker'], false, false],
+      [payload.name, payload.managedByPlugin, payload.model, payload.restrictToCwd, payload.tags, 'system' in payload, 'memory' in payload],
+      ['重构工人', 'community:reporter', 'zhipu/glm-4.6', true, ['worker'], false, false],
     )
 
     await svc.save(parseProfileCreate({ ...payload, id: 'coder' }))
     const after = await detailOf(svc, 'coder')
     assert.deepEqual(
-      [after.name, after.managedByPlugin, after.model, after.nodeId, after.cwd, after.tags, after.system],
-      ['重构工人', 'community:reporter', 'zhipu/glm-4.6', 'gpu-node', '/srv/work', ['worker'], '# SYSTEM\n基础提示词'],
+      [after.name, after.managedByPlugin, after.model, after.restrictToCwd, after.tags, after.system],
+      ['重构工人', 'community:reporter', 'zhipu/glm-4.6', true, ['worker'], '# SYSTEM\n基础提示词'],
     )
     assert.equal(await memoryStore.getMemory('coder'), '# MEMORY\n旧记忆\n新事实：用户偏好极简界面')
-
-    // Clearing nodeId omits it from payload and deletes it on disk
-    const ops: Profile = { id: 'ops', name: '运维', nodeId: 'gpu-node', tags: ['worker'], system: '' }
-    await svc.save(ops)
-    assert.equal((await svc.get('ops'))?.nodeId, 'gpu-node')
-    const cleared = buildProfileSavePayload({ id: ops.id, name: ops.name, nodeId: '  ', source: ops, isNew: false })
-    assert.deepEqual(['nodeId' in cleared, cleared.name], [false, '运维'])
-    await svc.save({ ...cleared, id: 'ops' })
-    const afterOps = await svc.get('ops')
-    assert.deepEqual([afterOps?.nodeId, afterOps?.name], [undefined, '运维'])
   })
 })

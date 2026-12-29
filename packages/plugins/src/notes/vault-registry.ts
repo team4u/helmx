@@ -25,7 +25,7 @@ import { normalizeVaultIdParam, readVaultSources, resolveVaultPathShape, validat
 
 const DEFAULT_VAULT_LABEL = 'Default Vault'
 
-export type VaultRegistryHost = Pick<HelmxHostApi, 'profiles' | 'nodeIpc' | 'executionEnv' | 'scopedFs'>
+export type VaultRegistryHost = Pick<HelmxHostApi, 'nodeIpc' | 'executionEnv' | 'scopedFs'>
 export interface VaultRegistryDeps {
   readonly dataDir: string
   readonly host: VaultRegistryHost
@@ -39,9 +39,7 @@ export interface VaultRegistry {
   isNodeOnline(nodeId: string): boolean
   assertNodeOnline(nodeId: string): void
   verifyNodeRegisteredAndOnline(nodeId: string): void
-  resolveDefaultVaultDir(): Promise<string>
   resolveDefaultVaultCoordinates(): Promise<{ nodeId: string; vaultDir: string }>
-  ensureLocalVaultSubdirs(vaultDir: string): Promise<void>
   ensureDefaultVaultSubdirsIfOnline(nodeId: string, vaultDir: string, signal?: AbortSignal): Promise<void>
   resolveVaultTarget(rawVault?: string): Promise<ResolvedVaultTarget>
   probeVaultExistsWhenOnline(nodeId: string, vaultDir: string, signal?: AbortSignal): Promise<{ online: boolean; exists: boolean }>
@@ -72,37 +70,16 @@ export function createVaultRegistry(deps: VaultRegistryDeps): VaultRegistry {
     assertNodeOnline(nodeId)
   }
 
-  const resolveDefaultVaultDir = async (): Promise<string> => {
-    const configured = typeof getConfig().vaultDir === 'string' ? getConfig().vaultDir!.trim() : ''
-    if (configured) {
-      if (!path.isAbsolute(configured)) {
-        throw new HelmxError('validation_error', `Configured vaultDir must be an absolute path: '${configured}'`, 400, { vaultDir: configured })
-      }
-      return path.resolve(configured)
+  const resolveDefaultVaultCoordinates = async (): Promise<{ nodeId: string; vaultDir: string }> => {
+    const { vaultNodeId: nodeId = 'local', vaultDir } = getConfig()
+    const configured = vaultDir?.trim()
+    if (!configured) {
+      if (nodeId !== 'local') throw new HelmxError('validation_error', `Configure an absolute vaultDir for Notes on '${nodeId}'`, 400, { nodeId })
+      // ctx.dataDir is <dataDir>/plugins/<pluginId>.
+      return { nodeId, vaultDir: path.resolve(dataDir, '..', '..', 'notes') }
     }
-    if (path.basename(path.dirname(dataDir)) === 'plugins') return path.resolve(dataDir, '..', '..', 'notes')
-    try {
-      const profileDir = await host.profiles.directory(NOTES_PROFILE_ID)
-      if (path.basename(path.dirname(profileDir)) === 'profiles') return path.resolve(profileDir, '..', '..', 'notes')
-    } catch {}
-    return path.join(dataDir, 'notes')
-  }
-
-  const resolveDefaultVaultCoordinates = async (listing = false): Promise<{ nodeId: string; vaultDir: string }> => {
-    const profile = await host.profiles.get(NOTES_PROFILE_ID)
-    const nodeId = profile?.nodeId?.trim() || 'local'
-    const profileCwd = profile?.cwd?.trim()
-    if (nodeId !== 'local') {
-      if (!profileCwd) {
-        if (listing) return { nodeId, vaultDir: '' }
-        throw new HelmxError('validation_error', `Notes profile '${NOTES_PROFILE_ID}' on remote node '${nodeId}' has no cwd configured`, 400, {
-          nodeId, profileId: NOTES_PROFILE_ID,
-        })
-      }
-      const { normalizedPath } = validateAbsoluteDirPathForNode(profileCwd, nodeId, host.nodeIpc.nodePlatform?.(nodeId))
-      return { nodeId, vaultDir: normalizedPath }
-    }
-    return { nodeId: 'local', vaultDir: profileCwd ? path.resolve(profileCwd) : await resolveDefaultVaultDir() }
+    const platform = nodeId === 'local' ? process.platform : host.nodeIpc.nodePlatform?.(nodeId)
+    return { nodeId, vaultDir: validateAbsoluteDirPathForNode(configured, nodeId, platform).normalizedPath }
   }
 
   const ensureLocalVaultSubdirs = async (vaultDir: string): Promise<void> => {
@@ -141,9 +118,7 @@ export function createVaultRegistry(deps: VaultRegistryDeps): VaultRegistry {
     isNodeOnline,
     assertNodeOnline,
     verifyNodeRegisteredAndOnline,
-    resolveDefaultVaultDir,
     resolveDefaultVaultCoordinates,
-    ensureLocalVaultSubdirs,
     ensureDefaultVaultSubdirsIfOnline,
     async resolveVaultTarget(rawVault) {
       const vaultId = normalizeVaultIdParam(rawVault)
@@ -159,7 +134,7 @@ export function createVaultRegistry(deps: VaultRegistryDeps): VaultRegistry {
     },
     probeVaultExistsWhenOnline,
     async listAllVaults(signal) {
-      const { nodeId: defaultNodeId, vaultDir: defaultPath } = await resolveDefaultVaultCoordinates(true)
+      const { nodeId: defaultNodeId, vaultDir: defaultPath } = await resolveDefaultVaultCoordinates()
       const entries = [
         { id: NOTES_DEFAULT_VAULT_ID, label: DEFAULT_VAULT_LABEL, nodeId: defaultNodeId, path: defaultPath, isDefault: true },
         ...readVaultSources(sourcesDoc.get()).map((s) => ({ id: s.id, label: s.label, nodeId: s.nodeId, path: s.path, isDefault: false })),
@@ -169,21 +144,15 @@ export function createVaultRegistry(deps: VaultRegistryDeps): VaultRegistry {
   }
 }
 
-export async function bootstrapNotesProfile(deps: {
-  readonly host: Pick<HelmxHostApi, 'profiles' | 'emitEvent'>
-  readonly registry: Pick<VaultRegistry, 'resolveDefaultVaultDir' | 'ensureLocalVaultSubdirs' | 'ensureDefaultVaultSubdirsIfOnline' | 'isNodeOnline'>
-}): Promise<void> {
-  const { host, registry } = deps
-  const defaultVaultDir = await registry.resolveDefaultVaultDir()
+export async function bootstrapNotes(host: Pick<HelmxHostApi, 'profiles' | 'emitEvent'>, registry: VaultRegistry, signal: AbortSignal): Promise<void> {
+  const { nodeId, vaultDir } = await registry.resolveDefaultVaultCoordinates()
+  await registry.ensureDefaultVaultSubdirsIfOnline(nodeId, vaultDir, signal)
   const existing = await host.profiles.get(NOTES_PROFILE_ID)
 
   if (!existing) {
-    await registry.ensureLocalVaultSubdirs(defaultVaultDir)
     await host.profiles.save({
       id: NOTES_PROFILE_ID,
       name: DEFAULT_NOTES_PROFILE_NAME,
-      nodeId: 'local',
-      cwd: defaultVaultDir,
       managedByPlugin: NOTES_PLUGIN_ID,
       starters: DEFAULT_NOTES_STARTERS.map((s) => ({ ...s })),
       system: DEFAULT_NOTES_SYSTEM_MD,
@@ -191,18 +160,7 @@ export async function bootstrapNotesProfile(deps: {
     return
   }
 
-  if (existing.managedByPlugin === NOTES_PLUGIN_ID) {
-    const existingNodeId = existing.nodeId?.trim() || 'local'
-    const effectiveCwd = existing.cwd?.trim()
-    if (existingNodeId === 'local') {
-      if (!effectiveCwd || path.resolve(effectiveCwd) === path.resolve(defaultVaultDir)) {
-        await registry.ensureLocalVaultSubdirs(defaultVaultDir)
-      }
-    } else if (effectiveCwd && registry.isNodeOnline(existingNodeId)) {
-      await registry.ensureDefaultVaultSubdirsIfOnline(existingNodeId, effectiveCwd).catch(() => undefined)
-    }
-    return
-  }
+  if (existing.managedByPlugin === NOTES_PLUGIN_ID) return
 
   const warningBody = `A custom profile named '${NOTES_PROFILE_ID}' already exists (not managed by ${NOTES_PLUGIN_ID}); builtin:notes kept your existing profile untouched.`
   console.warn(`[builtin:notes] ${warningBody}`)

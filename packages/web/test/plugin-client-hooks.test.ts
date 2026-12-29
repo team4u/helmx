@@ -23,7 +23,18 @@ import { HostStoreProviders } from './helpers/host-store.js'
 import { rightStageFrameKey } from '../src/lib/right-stage-model.js'
 import { ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
 import { createBuiltinHostHarness, withPluginProbe } from './helpers/builtin-clients.js'
-import { makeAsk, makeConversation, makeSpyHost } from './helpers/fixtures.js'
+import { makeAsk, makeConversation, makePlugin, makeSpyHost } from './helpers/fixtures.js'
+
+function projectCatalog(...ids: string[]): Parameters<typeof makeTestStore>[0] {
+  return {
+    plugins: [makePlugin({ id: 'team', enabled: true })],
+    uiContributions: [
+      { pluginId: 'team', surface: 'screen', spec: { id: 'list', label: 'Projects', client: { module: 'index.tsx', export: 'List' } } },
+      { pluginId: 'team', surface: 'sidebar.item', spec: { id: 'team-nav', label: 'Teams', target: 'screen:team/list', conversationGroups: { doc: 'groups', label: 'Team', groupParam: 'team' } } },
+    ],
+    pluginDocs: { 'team/groups': { revision: 1, defaultGroupId: ids[0], groups: ids.map(id => ({ id, label: id })), byConversation: {} } },
+  }
+}
 
 const e = React.createElement
 ensureHappyDom()
@@ -175,7 +186,7 @@ test('openConversationInSplit 与 openTarget：右舞台标签组联动、宽/�
 test('openAgentStandby scopes plugin prefill, resolves duplicate split to primary and honors the narrow-screen panel', () => {
   const target = { kind: 'agent' as const, profileId: 'coder', cwd: '/base', draftScope: { pluginId: 'team', id: 'a' } }
   const b = { ...target, draftScope: { pluginId: 'team', id: 'b' } }
-  const store = makeTestStore({ primaryTarget: target, rightTarget: null })
+  const store = makeTestStore({ ...projectCatalog('a', 'b'), primaryTarget: target, rightTarget: null })
   const ctx = createPluginClientContext(createPluginClientHostPort(store), 'team', undefined)
   const primaryKey = standbyDraftKey({ panel: 'primary', ...target })
   const reference = { provider: 'docs', id: 'guide', label: 'Guide' }
@@ -190,7 +201,7 @@ test('openAgentStandby scopes plugin prefill, resolves duplicate split to primar
   assert.deepEqual(getStandbyDraft(primaryKey).references, [reference])
   assert.equal(standbyDraftKey({ panel: 'split', ...target }), primaryKey)
   assert.equal(getStandbyDraft(standbyDraftKey({ panel: 'split', ...b })).text, 'beta')
-  const narrow = makeTestStore({ rightTarget: null })
+  const narrow = makeTestStore({ ...projectCatalog('a', 'b'), rightTarget: null })
   withMatchMedia(true, () => createPluginClientHostPort(narrow).openAgentStandby('coder', { ...b, split: true, appendText: 'mobile' }))
   assert.deepEqual(narrow.getPrimaryTarget(), { ...b, draftId: standbyDraftKey({ panel: 'primary', ...b }) })
   assert.equal(getStandbyDraft(standbyDraftKey({ panel: 'primary', ...b })).text, 'beta\nmobile')
@@ -202,6 +213,7 @@ test('openAgentStandby scopes plugin prefill, resolves duplicate split to primar
 test('a reload restores multiple project drafts without mounting their editors', () => {
   const sessionStorage = createMemoryUiStateStorage()
   const createStore = () => makeTestStore({
+    ...projectCatalog('alpha'),
     uiState: new UiStateStore({ sessionStorage, localStorage: null, autoBindUnload: false }),
     profiles: [{ id: 'coder' }], conversations: [summary(1, 'idle')],
   })
@@ -239,26 +251,29 @@ test('a reload restores multiple project drafts without mounting their editors',
   assert.equal(getStandbyDraft(key(next)).text, 'suggestion')
 })
 
-test('plugin prefill waits for model defaults before choosing a restored draft but accepts a fixed directory', () => {
-  const store = makeTestStore({ profiles: [{ id: 'coder', cwd: '/work' }], assetsLoaded: false })
+test('plugin prefill keeps explicit and project-default drafts separate when their directories coincide', () => {
+  const store = makeTestStore({ ...projectCatalog('home'), profiles: [{ id: 'coder' }] })
   const port = createPluginClientHostPort(store)
-  const first = standbyDraftKey({ panel: 'primary', profileId: 'coder' })
-  updateStandbyDraft(first, { text: 'AAA', model: 'faux/alternate' })
-  const fixed = standbyDraftKey({ panel: 'primary', profileId: 'coder', cwd: '/other' })
+  const draftScope = { pluginId: 'team', id: 'home' }
+  const target = { panel: 'primary' as const, profileId: 'coder', draftScope }
+  const first = standbyDraftKey(target)
+  updateStandbyDraft(first, { text: 'AAA' })
+  const fixed = standbyDraftKey({ ...target, cwd: '/other' })
   updateStandbyDraft(fixed, { text: 'BBB' })
-  assert.equal(port.openAgentStandby('coder', { appendText: 'extra' }), false)
-  assert.equal(port.openAgentStandby('coder', { cwd: '/other', appendText: 'fixed' }), true)
-  store.patchCatalog({ assetsLoaded: true, models: [{ id: 'faux/alternate', provider: 'faux', modelId: 'alternate', defaultCwd: '/other', available: true, thinkingLevels: ['off'] }] })
-  assert.equal(port.openAgentStandby('coder', { cwd: '/other', appendText: 'ambiguous' }), false)
   assert.equal(port.openAgentStandby('coder', { appendText: 'extra' }), true)
-  assert.equal(getStandbyDraft(first).text, 'AAA')
-  assert.equal(getStandbyDraft(fixed).text, 'BBB\nfixed')
-  const target = store.getPrimaryTarget()
-  assert.ok(target.kind === 'agent' && target.draftId && getStandbyDraft(target.draftId).text === 'extra')
+  assert.equal(port.openAgentStandby('coder', { cwd: '/other', appendText: 'fixed' }), true)
+  store.updateLive(s => ({ ...s, pluginDocs: { 'team/groups': {
+    revision: 2, defaultGroupId: 'home', groups: [{ id: 'home', label: 'Home', nodeId: 'local', cwd: '/other' }], byConversation: {},
+  } } }))
+  assert.equal(port.openAgentStandby('coder', { cwd: '/other', appendText: 'pinned' }), true)
+  assert.equal(port.openAgentStandby('coder', { appendText: 'project' }), true)
+  assert.equal(port.openAgentStandby('coder', { draftScope: { pluginId: 'team', id: 'missing' }, appendText: 'missing' }), false)
+  assert.equal(getStandbyDraft(first).text, 'AAA\nextra\nproject')
+  assert.equal(getStandbyDraft(fixed).text, 'BBB\nfixed\npinned')
 })
 
 test('插件跨目录预填只写入目标项目目录，左右栏共享同一稿件，恢复同范围的纯附件草稿不重放预填', () => {
-  const store = makeTestStore()
+  const store = makeTestStore(projectCatalog('one/two'))
   const old = { kind: 'agent' as const, profileId: 'coder', draftScope: { pluginId: 'team', id: 'one/two' }, cwd: '/first' }
   const next = { ...old, cwd: '/next' }
   const oldKey = standbyDraftKey({ ...old, panel: 'split' })
@@ -380,7 +395,7 @@ test('openAgentStandby：分屏/窄屏退化、幂等草稿与引用、replaceTa
 })
 
 test('opt-in standby prefill keeps saved, attached, in-flight and anchored drafts untouched', () => {
-  const store = makeTestStore()
+  const store = makeTestStore(projectCatalog('saved', 'empty', ...Array.from({ length: 6 }, (_, index) => `case-${index}`)))
   const calls = spyOpenTarget(store)
   const ctx = createPluginClientContext(createPluginClientHostPort(store), 'team', 1)
   const options = { onlyIfEmpty: true, appendText: 'Which constraints matter?', references: [{ provider: 'core:conversation', id: '1', label: 'Source' }] }

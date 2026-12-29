@@ -1,6 +1,5 @@
 .screen-pane .helmx-select-card { min-height: 136px; }
 .screen-pane .helmx-select-card > .helmx-card-footer { box-sizing: border-box; min-height: calc(var(--control-h-xs) + var(--space-2) + 1px); }
-.profile-card-location > svg { flex-shrink: 0; margin-top: 2px; }
 .profile-card-pills { max-width: 100%; }
 .profile-card-pill-inner { display: inline-flex; align-items: center; gap: 3px; min-width: 0; max-width: 100%; }
 .profile-card-pill-label { flex: 0 1 auto; min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }

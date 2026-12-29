@@ -7,8 +7,6 @@ export interface ProfileCatalogEntry {
   id: string
   name: string
   summary?: string
-  nodeId?: string
-  cwd?: string
 }
 
 export const isCollaborationCandidate = (
@@ -16,7 +14,7 @@ export const isCollaborationCandidate = (
 ): boolean => profile.id !== currentProfileId && isProfileOwnerActive(profile.managedByPlugin, enabledPluginIds)
 
 export const toCatalogEntry = (profile: Profile): ProfileCatalogEntry => ({
-  id: profile.id, name: profile.name ?? profile.id, summary: undefined, nodeId: profile.nodeId, cwd: profile.cwd,
+  id: profile.id, name: profile.name ?? profile.id,
 })
 
 export const activeOwners = (plugins: readonly PluginSummary[]) => new Set(plugins.filter(isPluginSummaryActive).map(p => p.id))
@@ -65,16 +63,6 @@ export function extractSystemSummary(systemMd: string): string | undefined {
   return paragraph.length === 0 ? undefined : truncateCodePoints(paragraph.join(' '), PROFILE_SUMMARY_MAX_CODEPOINTS)
 }
 
-export function describePosition(entry: Pick<ProfileCatalogEntry, 'nodeId' | 'cwd'>): string | undefined {
-  if (entry.nodeId === undefined && entry.cwd === undefined) return undefined
-  return `${entry.nodeId ?? '继承当前会话节点'} · ${entry.cwd ?? '继承当前会话目录'}`
-}
-
-export function describeHint(entry: ProfileCatalogEntry): string {
-  const head = describePosition(entry) ?? '继承当前会话节点与目录'
-  return entry.summary !== undefined ? `${head} · ${entry.summary}` : head
-}
-
 export interface RoleDispatchTool {
   name: string
   target?: NonNullable<DispatchToolsCapability['roleTargets']>[string]
@@ -91,9 +79,7 @@ export function renderProfileCatalogSection(
   tools: readonly RoleDispatchTool[],
 ): string {
   const lines = entries.map((entry) => {
-    const pos = describePosition(entry)
-    const atAttr = pos !== undefined ? ` at="${escapeXml(pos)}"` : ''
-    return `<profile id="${escapeXml(entry.id)}" name="${escapeXml(entry.name)}" mention="@${escapeXml(entry.id)}"${atAttr}>${entry.summary !== undefined ? escapeXml(entry.summary) : ''}</profile>`
+    return `<profile id="${escapeXml(entry.id)}" name="${escapeXml(entry.name)}" mention="@${escapeXml(entry.id)}">${entry.summary !== undefined ? escapeXml(entry.summary) : ''}</profile>`
   })
   return [
     '<available_profiles>',
@@ -103,7 +89,7 @@ export function renderProfileCatalogSection(
     ...(tools.length ? [] : ['本回合无派工工具']),
     '- 按用户意图选择工具，点名本身不授权执行。不自动读取对方 SYSTEM/MEMORY 全文或本会话全部历史，仅转述必要且可分享的信息。',
     '- 勿用子代理替代整会话交接：若用户要求把当前对话 handoff / 交接给另一角色独立接管，先通过 load_skill 加载对应交接技能，或在受限时提示用户直接使用斜杠交接命令。',
-    '- 不同 node/cwd 没有自动文件同步（执行位置见 at，缺省继承当前会话）；受限会话（restrictToCwd）下子代理不得越出当前会话节点与工作目录。',
+    '- 不同 node/cwd 没有自动文件同步。子会话默认继承父会话的执行环境。受限会话（restrictToCwd）下子代理不得越出当前会话节点与工作目录。',
     '</available_profiles>',
   ].join('\n')
 }

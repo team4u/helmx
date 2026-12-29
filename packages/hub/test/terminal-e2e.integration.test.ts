@@ -461,23 +461,34 @@ test('builtin:terminal full-stack E2E (POSIX tmux): local+remote node, WS ticket
 // 2. recent_workspaces scope guard
 // ===========================================================================
 
-test('builtin:terminal recent_workspaces aggregates terminals and profiles (excluding conversations) while enforcing Profile.restrictToCwd', async (t) => {
-  const env = await openHubTestEnv({ prefix: 'helmx-term-workspaces-', builtinFactories: [createTerminalPlugin] })
+test('builtin:terminal recent_workspaces aggregates terminals and projects (excluding conversations) while enforcing Profile.restrictToCwd', async (t) => {
+  const env = await openHubTestEnv({ prefix: 'helmx-term-workspaces-' })
   const [dirA, dirB, dirConvOnly] = await Promise.all([makeTempDir('helmx-ws-a-'), makeTempDir('helmx-ws-b-'), makeTempDir('helmx-ws-conv-only-')])
   t.onTestFinished(async () => { await Promise.all([cleanupDir(dirA), cleanupDir(dirB), cleanupDir(dirConvOnly)]); await env.close() })
 
-  await env.kernel.profiles.save({ id: 'ws-profile-a', name: 'A', nodeId: 'local', cwd: dirA, restrictToCwd: true })
-  await env.kernel.profiles.save({ id: 'ws-profile-b', name: 'B', nodeId: 'local', cwd: dirB })
-  const convA = await env.kernel.conversations.createConversation({ title: 'Conv A', profileId: 'ws-profile-a', nodeId: 'local', cwd: dirA })
-  await env.kernel.conversations.createConversation({ title: 'Conv Only', profileId: 'ws-profile-b', nodeId: 'local', cwd: dirConvOnly })
+  const projects = (action: string, input: object) => env.kernel.plugins.invokeAction('builtin:projects', action, input)
+  const workspace = (id: string, cwd: string) => ({ id, name: id, kind: 'workspace', nodeId: 'local', cwd })
+  const { id } = await projects('create', {
+    name: 'Workspaces', defaultWorkspaceId: 'a', resources: [workspace('a', dirA), workspace('b', dirB)],
+  }) as { id: string }
+  await projects('create', { name: 'Shared', resources: [workspace('shared', dirA)] })
+  await env.kernel.profiles.save({ id: 'ws-profile-a', name: 'A', restrictToCwd: true })
+  const convA = await env.kernel.conversations.createConversation({ title: 'Conv A', profileId: 'ws-profile-a', scope: { pluginId: 'builtin:projects', id } })
+  assert.equal(convA.cwd, dirA)
+  await env.kernel.conversations.createConversation({ title: 'Conv Only', cwd: dirConvOnly })
 
   const globalRes = await termAction<TerminalRecentWorkspacesResult>(env.kernel, 'recent_workspaces', { limit: 20 })
   const globalCwds = new Set(globalRes.items.map((i) => i.cwd))
   assert.deepEqual([globalCwds.has(dirA), globalCwds.has(dirB), globalCwds.has(dirConvOnly)], [true, true, false])
-  assert.deepEqual(globalRes.items.find((i) => i.cwd === dirA)?.sources, ['profile'])
+  assert.deepEqual(globalRes.items.filter(i => i.cwd === dirA).map(i => i.sources), [['project']])
+  const remote = await termAction<TerminalRecentWorkspacesResult>(env.kernel, 'recent_workspaces', { nodeId: 'other' })
+  assert.deepEqual(remote.items, [])
 
   const scopedCwds = new Set((await termAction<TerminalRecentWorkspacesResult>(env.kernel, 'recent_workspaces', { limit: 20 }, { conversationId: convA.id })).items.map((i) => i.cwd))
   assert.deepEqual([scopedCwds.has(dirA), scopedCwds.has(dirB)], [true, false])
+  await projects('archive', { projectId: id })
+  const remaining = await termAction<TerminalRecentWorkspacesResult>(env.kernel, 'recent_workspaces', {})
+  assert.deepEqual(remaining.items.map(item => item.cwd), [dirA])
 })
 
 // ===========================================================================
@@ -532,7 +543,7 @@ test('builtin:terminal native Windows E2E (psmux): Junction escape, UTF-8 $PID, 
   assert.ok(caps.managedBinDir?.toLowerCase().startsWith(`${nodeDataDir.toLowerCase()}\\`) && psmuxPath !== undefined)
 
   // Stage 1: Junction escape -> 403
-  await kernel.profiles.save({ id: 'scoped-win', name: 'Scoped Win', tags: [], skills: [], nodeId: 'remote-e2e', cwd: scopedDir, restrictToCwd: true })
+  await kernel.profiles.save({ id: 'scoped-win', name: 'Scoped Win', tags: [], skills: [], restrictToCwd: true })
   const scopedConv = await kernel.conversations.createConversation({ title: 'scoped win', profileId: 'scoped-win', nodeId: 'remote-e2e', cwd: scopedDir })
   createJunction(junctionPath, outsideDir)
   await assert.rejects(termAction(kernel, 'create', { nodeId: 'remote-e2e', cwd: junctionPath, presetId: 'shell', title: 'Junction' }, { conversationId: scopedConv.id }), isErr('path_outside_workspace', 403))
