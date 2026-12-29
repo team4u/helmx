@@ -33,7 +33,7 @@ export function createDispatchLifecycle(ctx: HelmxPluginContext, ledger: WorkLed
     const open = [...ledger.byTarget.get(id) ?? []].some(t => !t.local && unfinished(t.workId === task.workId ? task : t))
     const state = open ? 'open' : task.state === 'closed' ? null : 'resolved'
     // Opening is an admission event. Replaying it would undo manual untracking or resolution.
-    const automatic = state === 'open' ? admitted : task.autoTracked && previous === 'open'
+    const automatic = state === 'open' ? admitted : previous === 'open'
     if (automatic && previous !== state) await followUps.set(id, state)
   }
 
@@ -101,8 +101,6 @@ export function createDispatchLifecycle(ctx: HelmxPluginContext, ledger: WorkLed
     const submission = await ledger.submissionFor(task)
     if (!submission) return false
     if (submission.unplaced) { await closeTask(task); return true }
-    const others = ledger.outstanding(task.targetConversationId)
-    task.autoTracked ??= followUps.get(task.targetConversationId) !== 'open' || others.some(t => t.autoTracked)
     task.state = 'pending'
     delete task.attachmentIds
     delete task.creation

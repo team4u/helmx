@@ -18,6 +18,8 @@ const query = { visibility: 'public', exposeToPrompt: false, readOnly: true, ide
 
 export function registerTracking(ctx: HelmxPluginContext, changed: () => void) {
   const doc = ctx.sessionDoc<Tracking | null>(SESSION_DOC, null, { public: true, durable: true })
+  // Ownership belongs to the current follow-up, not to any assignment that once opened it.
+  const automatic = ctx.sessionDoc<boolean>('automatic-follow-up', false, { durable: true, public: false })
   const get = (id: number) => ignoreConversationNotFound(() => doc.get(id)) ?? undefined
   const history = { sessionDoc: SESSION_DOC, action: HISTORY_ACTION, generation: randomUUID(), revision: 0 }
   const projection = ctx.doc<ConversationTrackingDoc>(TRACKING_DOC, { byConversation: {}, history }, { public: true, durable: false })
@@ -55,24 +57,30 @@ export function registerTracking(ctx: HelmxPluginContext, changed: () => void) {
     },
     stop() { unsubscribe() },
   })
-  async function set(id: number, tracking: Tracking | null) {
+  async function set(id: number, tracking: Tracking | null, manual = false) {
     topLevel(ctx, id)
-    if (doc.get(id) === tracking) return
+    const current = doc.get(id)
+    const owned = automatic.get(id)
+    if (!manual && current === 'open' && !owned) return
+    if (owned && manual) automatic.delete(id)
+    if (current === tracking) return automatic.flush()
+    if (!manual && tracking === 'open') automatic.set(id, true)
     if (tracking === null) doc.delete(id)
     else doc.set(id, tracking)
+    if (!manual && owned && tracking !== 'open') automatic.delete(id)
     if (tracking === 'open') open.add(id)
     else open.delete(id)
     history.revision++
     publish()
     changed()
-    await doc.flush()
+    await Promise.all([doc.flush(), automatic.flush()])
   }
 
   ctx.action({
     id: 'track', visibility: 'public', exposeToPrompt: false, inputSchema: record, outputSchema: record,
     description: 'Mark a top-level conversation open or resolved, or clear its follow-up with null. Does not change execution status.',
     handler: async (input: Infer<typeof record>, context) => {
-      await set(memberId(input.conversationId, context), input.tracking)
+      await set(memberId(input.conversationId, context), input.tracking, true)
       return input
     },
   })

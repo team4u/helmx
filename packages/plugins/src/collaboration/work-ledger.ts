@@ -47,7 +47,6 @@ export type Work = Pick<WorkDetail,
   state: 'preparing' | 'sending' | 'failed' | 'pending' | 'closed'
   environment: { profileId: string; nodeId: string; cwd: string; worktreeOrigin?: WorktreeOrigin; model?: string; thinkingLevel?: string }
   attachmentIds?: string[]
-  autoTracked?: boolean
   reports: Report[]
 }
 type Row = Omit<Work, 'reports'>

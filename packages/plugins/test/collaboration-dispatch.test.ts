@@ -10,6 +10,7 @@ import { createSerialQueue } from '../src/shared-helpers.js'
 import {
   COLLABORATION_PLUGIN_ID, COLLABORATION_SCOPE_CAPABILITY_ID, type CollaborationScope, type ScopeProvider, type Tracking,
 } from '../src/collaboration/contracts.js'
+import { registerTracking } from '../src/collaboration/tracking.js'
 import { createLedger } from '../src/collaboration/work-ledger.js'
 import { registerCoordination, type DispatchReceipt, type ReportOutput } from '../src/collaboration/dispatch.js'
 import { WORK_EFFECT_CAPABILITY_ID, type WorkEffectProvider } from '../src/collaboration/work-effect.js'
@@ -28,7 +29,7 @@ function fixture(t: Pick<TestContext, 'onTestFinished'>) {
   }
   const members = new Map([1, 2, 3, 4].map(id => [id, group]))
   const groups = new Map([[group.id, group]])
-  const tracking = new Map<number, Tracking>()
+  let tracking!: ReturnType<typeof registerTracking>
   const kv = new MemoryKvStore({ defaultListLimit: 1 })
   const sessionDocs = new MemorySessionDocStore()
   const submissions = new Map<string, ConversationSubmissionInfo>()
@@ -88,6 +89,7 @@ function fixture(t: Pick<TestContext, 'onTestFinished'>) {
       } satisfies PluginDefinition] : []), {
         id: COLLABORATION_PLUGIN_ID, version: '1.0.0', definePlugin(ctx) {
           ledger = createLedger(ctx)
+          tracking = registerTracking(ctx, () => {})
           coordination = registerCoordination({ ...ctx, host: {
             ...ctx.host,
             async invokeAction(plugin, action, input, context) {
@@ -117,10 +119,7 @@ function fixture(t: Pick<TestContext, 'onTestFinished'>) {
               submissions.set(key, { id: sent.length, requestId: opts.requestId, status: 'placed' })
               await options.after(delivery)
             },
-          } }, {
-            get: id => tracking.get(id),
-            async set(id, value) { if (value) tracking.set(id, value); else tracking.delete(id) },
-          }, ledger, ids => { revisions.push(...(Array.isArray(ids) ? ids : [ids])) })
+          } }, tracking, ledger, ids => { revisions.push(...(Array.isArray(ids) ? ids : [ids])) })
         },
       }],
     })
@@ -132,6 +131,7 @@ function fixture(t: Pick<TestContext, 'onTestFinished'>) {
     const detail = (workId = ledger.records.keys().next().value!) => invoke('work_detail', { range: 'global', workId }) as Promise<WorkDetail>
     return {
       ...h, coordination, detail, ledger,
+      track: (conversationId: number, tracking: Tracking | null) => invoke('track', { conversationId, tracking }),
       takeover: (workId: string, conversationId: number, expectedOwnerConversationId: number | null, requestId = 'transfer', expectedOwnerVersion = 0) =>
         h.host.invokeAction(COLLABORATION_PLUGIN_ID, 'work_update', {
           workId, operation: 'takeover', conversationId, expectedOwnerConversationId, expectedOwnerVersion, expectedRevision: 1, requestId,
@@ -164,7 +164,7 @@ function fixture(t: Pick<TestContext, 'onTestFinished'>) {
     await previous.host.dispose()
     return boot(withScope)
   }
-  return { boot, restart, group, groups, members, tracking, store, submissions, sent, options, kv, worktrees, drain: queue.drain }
+  return { boot, restart, group, groups, members, get tracking() { return tracking }, store, submissions, sent, options, kv, worktrees, drain: queue.drain }
 }
 
 type DispatchFixture = ReturnType<typeof fixture>
@@ -753,7 +753,7 @@ dispatchTest('重试时拒绝更换过角色或目录的目标，首次投递失
 })
 
 dispatchTest('一条委托完成不隐藏其他阻塞，用户可以关闭未完成请求并保留手动跟进', async ({ f, h }) => {
-  f.tracking.set(2, 'open')
+  await h.track(2, 'open')
   const first = await h.dispatch(), second = await h.dispatch({ ...request, requestId: 'also', text: 'two' })
   await h.report(first.workId, 'Need help', { kind: 'blocked' })
   const done = await h.report(second.workId, 'Done')
@@ -1072,8 +1072,8 @@ dispatchTest('an unrelated input cannot settle a request by copying its metadata
 dispatchTest('reactivation respects manual follow-up edits and revokes stale capability references', async ({ f, h }) => {
   await h.dispatch()
   const second = await h.dispatch({ ...request, requestId: 'another', targetConversationId: 3 })
-  f.tracking.delete(2)
-  f.tracking.set(3, 'resolved')
+  await h.track(2, null)
+  await h.track(3, 'resolved')
   const prior = h.coordination
   await h.host.disable(COLLABORATION_PLUGIN_ID)
   await h.host.enable(COLLABORATION_PLUGIN_ID)
@@ -1386,20 +1386,42 @@ dispatchTest('验收时重新核实在途执行、审批和执行目录，不能
 })
 
 for (const mode of ['automatic', 'manual', 'shared']) dispatchTest(`停止等待在清理跟进时中断，恢复后按原归属结算 ${mode}`, async ({ h, f }) => {
-  if (mode === 'manual') f.tracking.set(2, 'open')
+  if (mode === 'manual') await h.track(2, 'open')
   const { workId } = await h.dispatch()
   if (mode === 'shared') await h.dispatch({ ...request, requestId: 'other' })
   const input = { workId, operation: 'stop_waiting', requestId: 'stop', expectedRevision: 1, expectedOwnerVersion: 0 }
-  const interrupted = vi.spyOn(f.tracking, 'delete').mockImplementationOnce(() => { throw new Error('tracking interrupted') })
-  if (mode === 'automatic') await assert.rejects(h.work('update', input), /tracking interrupted/)
-  else await h.work('update', input)
-  interrupted.mockRestore()
+  if (mode === 'automatic') {
+    const interrupted = vi.spyOn(f.tracking, 'set').mockImplementationOnce(() => { throw new Error('tracking interrupted') })
+    await assert.rejects(h.work('update', input), /tracking interrupted/)
+    interrupted.mockRestore()
+  } else await h.work('update', input)
   const next = await f.restart(h)
   assert.equal(f.tracking.get(2), mode === 'automatic' ? undefined : 'open')
   assert.equal((await next.work('update', input)).stoppedWaiting, true)
   assert.equal((await next.detail(workId)).changes.length, 1)
-  f.tracking.set(2, 'open')
+  await next.track(2, 'open')
   await f.restart(next)
+  assert.equal(f.tracking.get(2), 'open')
+})
+
+dispatchTest('撤回后关闭落盘前中断，恢复期间重新设置的手动跟进不随旧命令清除', async ({ h, f }) => {
+  const { workId } = await h.dispatch()
+  const input = { workId, operation: 'stop_waiting', requestId: 'stop', expectedRevision: 1, expectedOwnerVersion: 0 }
+  const save = h.ledger.save
+  vi.spyOn(h.ledger, 'save').mockImplementation(task => {
+    if (task.state === 'closed') throw new Error('interrupted before close')
+    return save(task)
+  })
+  await assert.rejects(h.work('update', input), /interrupted before close/)
+  assert.equal(f.tracking.get(2), undefined)
+  f.options.failLookup = true
+  const next = await f.restart(h)
+  assert.equal((await next.detail(workId)).phase, 'uncertain')
+  await next.track(2, 'open')
+  f.options.failLookup = false
+  const recovered = await f.restart(next)
+  assert.equal((await recovered.work('update', input)).stoppedWaiting, true)
+  assert.equal((await recovered.detail(workId)).changes.length, 1)
   assert.equal(f.tracking.get(2), 'open')
 })
 
@@ -1449,7 +1471,8 @@ for (const placed of [false, true]) dispatchTest(`停止等待撤回响应丢失
   await assertRejectsCode(() => next.work('update', { ...input, text: 'other' }), 'request_id_conflict')
   assert.equal(calls, 1)
   if (placed) assert.equal(next.conversations.get(2)!.runSubmissionId, receipt.id)
-  assert.equal(f.tracking.size, 0)
+  assert.equal(f.tracking.get(2), undefined)
+  assert.equal(f.tracking.get(3), undefined)
 })
 
 dispatchTest('停止等待在回执暂不可查时保留意图，只有原命令可继续撤回', async ({ h, f }) => {
@@ -2238,7 +2261,8 @@ dispatchTest('停用期间迁出的暂停和待验收子工作在目录恢复后
   const resumed = await f.restart(unavailable)
   assert.deepEqual(await states(resumed), ['cancelled', 'cancelled'])
   assert.equal((await resumed.accept(workId, result.reportId)).phase, 'completed')
-  assert.equal(f.tracking.size, 0)
+  assert.equal(f.tracking.get(2), undefined)
+  assert.equal(f.tracking.get(3), undefined)
   assert.deepEqual(f.sent.map(d => d.id), [2, 3, 1])
 })
 
