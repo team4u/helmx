@@ -58,7 +58,7 @@ function DeliveryDetails({ task, conversationId, ready, refresh }: Pick<DetailPr
   const t = useText()
   const retry = usePluginAction<WorkSummary>({ onSuccess: refresh })
   const { notification, deliveryIssues, workId, revision: expectedRevision } = task
-  const participant = conversationId === task.ownerConversationId || conversationId === task.targetConversationId
+  const participant = !task.unavailable.includes(workId) && (conversationId === task.ownerConversationId || conversationId === task.targetConversationId)
   const outcomes = {
     queued: t('Queued', '已入队'), pending: t('Pending', '等待投递'), delivered: t('Delivered', '已送达'), acknowledged: t('Confirmed by worker', '执行方已确认'),
     withdrawn: t('Withdrawn', '已撤回'), stored: t('Stored', '已留存'),

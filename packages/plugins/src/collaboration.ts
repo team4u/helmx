@@ -107,7 +107,8 @@ export function createCollaborationPlugin(): PluginDefinition {
       let updateWork: (() => void) | undefined
       const changed = (id: string | string[] = '') => {
         updateWork?.()
-        const ids = Array.isArray(id) ? id : [id]
+        const ids = [...ledger.changedParents, ...Array.isArray(id) ? id : [id]]
+        ledger.changedParents.clear()
         if (ids.length) revision.update(doc => ({
           generation: doc.generation, revision: doc.revision + ids.length, recent: doc.recent.concat(ids).slice(-64),
         }))

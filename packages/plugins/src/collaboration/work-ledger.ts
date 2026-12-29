@@ -113,6 +113,18 @@ export function createLedger(ctx: HelmxPluginContext) {
   const open = new Set<Work>()
   const records = new Map<string, Work>()
   const dependents = new Map<string, Set<Work>>()
+  const changedParents = new Set<string>()
+  function updateParent(task: Work, pending: boolean) {
+    const id = task.parentWorkId
+    if (!id) return
+    const children = dependents.get(id) ?? new Set<Work>()
+    const hadChildren = children.size > 0
+    if (pending) children.add(task)
+    else children.delete(task)
+    if (children.size) dependents.set(id, children)
+    else dependents.delete(id)
+    if (hadChildren !== !!children.size) changedParents.add(id)
+  }
   const byTarget = new Map<number, Set<Work>>()
   const latestCompletion = new Map<number, Work>()
   // Even archived revisions determine the next arrival time after eviction or restart.
@@ -132,13 +144,7 @@ export function createLedger(ctx: HelmxPluginContext) {
       task.completion.seq >= (latestCompletion.get(task.targetConversationId)?.completion?.seq ?? 0)) latestCompletion.set(task.targetConversationId, task)
     if (task.wake) wakes.add(task)
     else wakes.delete(task)
-    if (task.parentWorkId) {
-      const children = dependents.get(task.parentWorkId) ?? new Set()
-      if (unfinished(task)) children.add(task)
-      else children.delete(task)
-      if (children.size) dependents.set(task.parentWorkId, children)
-      else dependents.delete(task.parentWorkId)
-    }
+    updateParent(task, unfinished(task))
     if (unfinished(task)) open.add(task)
     else open.delete(task)
     let peers = byTarget.get(task.targetConversationId)
@@ -196,6 +202,7 @@ export function createLedger(ctx: HelmxPluginContext) {
       if ('tag' in value) recoverCreation(value)
       else index({ ...value, reports: [] })
     }
+    changedParents.clear()
     for (const { key, value } of entries(reports)) {
       const task = records.get(value.workId)
       if (!task) { reports.delete(key); continue }
@@ -287,11 +294,7 @@ export function createLedger(ctx: HelmxPluginContext) {
       tasks.delete(task.workId)
       removed.push(task.workId)
       records.delete(task.workId)
-      if (task.parentWorkId) {
-        const children = dependents.get(task.parentWorkId)
-        children?.delete(task)
-        if (!children?.size) dependents.delete(task.parentWorkId)
-      }
+      updateParent(task, false)
       lastReportAt.delete(task.workId)
       outbox.delete(task)
       unwatch(task)
@@ -306,7 +309,7 @@ export function createLedger(ctx: HelmxPluginContext) {
   return {
     children: (task: Work) => [...dependents.get(task.workId) ?? []],
     hasChildren: (task: Work) => dependents.has(task.workId),
-    prepare, open, wakes, history, changes, deliveryIssues, command: (key: string) => commands.get(key), findReport, records,
+    prepare, open, wakes, changedParents, history, changes, deliveryIssues, command: (key: string) => commands.get(key), findReport, records,
     amendment(task: Work) {
       const key = task.requirement?.key
       if (!key) return

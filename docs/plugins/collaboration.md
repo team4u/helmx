@@ -202,7 +202,7 @@
 
 同一工作会话可接收多次委托。只有原本独立且仍独立的会话之间，或仍在同一原始范围内的会话之间，才显示实时进度。委托详情将委托的 `submissionId` 与宿主当前回合的唯一输入 `runSubmissionId` 核对，无需加载对方的聊天记录。混合输入、跨范围或目录停用时只显示委托和明确回报。回报行不会跟随工作会话后续的状态、错误或问题变化。
 
-`work_detail` 的 `independent: true` 表示发起时目录已确认双方都是独立会话。`turnEnded: true` 表示委托所在回合已执行完毕，读过会话后仍然保留。完整查询返回的 `ask` 与 `work` 使用同一份待处理请求标识，「关联」中能定位到对应会话的请求。`reports` 中的 `automaticAsk: true` 表示系统根据待答问题生成的阻塞回报。问题解除后若无新回报，工作回到 `active` 状态，保留原有 `reports`。详情与回报共享同一委托的只读查询。临时 `revision` 文档记录最近 64 次变更，跟进操作和其他委托的更新不会触发逐行重查。断线后若遗漏的变更超出窗口，或插件重新激活，时间线会重新核验。
+`work_detail` 的 `independent: true` 表示发起时目录已确认双方都是独立会话。`turnEnded: true` 表示委托所在回合已执行完毕，读过会话后仍然保留。`submissionId` 只关联当前投递，退出该状态后详情以 `lastSubmissionId` 保留上次投递凭据。完整查询返回的 `ask` 与 `work` 使用同一份待处理请求标识，「关联」中能定位到对应会话的请求。`reports` 中的 `automaticAsk: true` 表示系统根据待答问题生成的阻塞回报。问题解除后若无新回报，工作回到 `active` 状态，保留原有 `reports`。详情与回报共享同一委托的只读查询。临时 `revision` 文档记录最近 64 次变更，跟进操作和其他委托的更新不会触发逐行重查。断线后若遗漏的变更超出窗口，或插件重新激活，时间线会重新核验。
 
 ## 最近回报
 
@@ -210,7 +210,7 @@
 
 点一条回报可读完整结果和委托内容。「回报待投递」表示仍在等待投递，详情会显示已记录的原因。「回报已保存」表示仅留存记录。「已送达」显示实际收件会话编号。可以打开目标会话，回报附有经核验的 `entryId` 时还可查看原文。仅当委托明确关联的受管工作树仍有效且改动检视可用时，详情才提供「查看改动」。该入口展示关联工作树的当前改动，无法还原回报时的快照。
 
-`work` 默认优先列出待处理工作。按创建时间倒序查看历史用 `includeClosed: true` 和 `orderBy: "createdAt"`。按最近回报查看用 `orderBy: "resultAt"`，包含待投递和已验收的当前版结果。`scope`、`workId`、`sourceConversationId`、`targetConversationId` 和 `ownerConversationId` 可以组合筛选。系统在计数前核对执行会话和负责人当前的归属。打开项目回报时，向 `work_detail` 传入相同的 `scope`、`targetConversationId`、`workId` 和 `resultOnly: true`。项目失效时查询报 `work_scope_unavailable`。在全局历史中仍可查阅原始证据，范围无法核验的工作在 `unavailable` 中标出，不能修改。
+`work` 默认优先列出待处理工作。按创建时间倒序查看历史用 `includeClosed: true` 和 `orderBy: "createdAt"`。按最近回报查看用 `orderBy: "resultAt"`，包含待投递和已验收的当前版结果。`scope`、`workId`、`sourceConversationId`、`targetConversationId` 和 `ownerConversationId` 可以组合筛选。系统在计数前核对执行会话和负责人当前的归属。打开项目回报时，向 `work_detail` 传入相同的 `scope`、`targetConversationId`、`workId` 和 `resultOnly: true`。项目失效时当前工作与最近回报查询报 `work_scope_unavailable`。在全局历史或显式指定原项目 `scope` 的历史中仍可查阅原始证据。项目目录插件须可用才能按项目查询。范围无法核验的工作在 `unavailable` 中标出，历史视图不提供修改操作。
 
 `limit: 0` 只查总数。结果按 `reportAt` 降序，同一时间按 `workId` 升序。将最后一项的 `reportAt` 和 `workId` 填入 `afterResult` 的 `createdAt` 和 `workId`，省略 `offset`。此时 `total` 表示游标之后的命中数。
 

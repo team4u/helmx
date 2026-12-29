@@ -53,7 +53,7 @@ const summaryFields = {
 export const workSummary = s.object(summaryFields)
 export const workDetail = s.object({
   ...summaryFields, text: s.string(), worktreeId: s.optional(s.string()), independent: s.optional(s.literal(true)),
-  turnEnded: s.optional(s.literal(true)), error: s.optional(s.string()),
+  lastSubmissionId: s.optional(cid), turnEnded: s.optional(s.literal(true)), error: s.optional(s.string()),
   changes: s.array(workChange), deliveryIssues: s.array(deliveryIssue),
   decision: s.optional(s.object({ actor: cid, reportId: workId, revision: cid, at: cid, reason: s.string() })),
   reports: s.array(s.object({ ...reportFields, createdAt: cid, summary: s.string(), automaticAsk: s.optional(s.literal(true)) })),

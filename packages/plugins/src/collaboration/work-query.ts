@@ -29,8 +29,10 @@ export function registerWorkQueries(ctx: HelmxPluginContext, ledger: WorkLedger,
     if (input.scope && range !== 'project') throw new HelmxError('validation_error', 'scope requires the project range', 400)
     const provider = range === 'project' ? scopeProvider(ctx, input.scope?.pluginId) : undefined
     const group = input.scope ? provider?.impl.get(input.scope.id) : id === undefined ? undefined : provider?.impl.resolve(id)
-    if (range === 'project' && !group) throw new HelmxError('work_scope_unavailable', 'Project unavailable', 409)
-    const scope = provider && group && { pluginId: provider.pluginId, id: group.id }
+    const history = !results && (includeClosed || workId || phase === 'completed' || phase === 'cancelled')
+    const historicalScope = history && provider && input.scope
+    if (range === 'project' && !group && !historicalScope) throw new HelmxError('work_scope_unavailable', 'Project unavailable', 409)
+    const scope = input.scope ?? (provider && group && { pluginId: provider.pluginId, id: group.id })
     const members = new Map<string, boolean>()
     function validEndpoint(cid: number, origin?: DraftScope, source = false) {
       const key = JSON.stringify([origin?.pluginId, origin?.id, cid, source])
@@ -70,17 +72,27 @@ export function registerWorkQueries(ctx: HelmxPluginContext, ledger: WorkLedger,
         if (t.state === 'closed' || report?.kind !== 'result') continue
         if (afterResult && (report.createdAt > afterResult.createdAt || (report.createdAt === afterResult.createdAt && t.workId <= afterResult.workId))) continue
         if (!validEndpoint(t.targetConversationId, t.scope ?? t.targetScope) || !validEndpoint(assignedOwner(t), assignedScope(t), true)) continue
-      } else if (!index.allowed(t)) {
-        unavailable.push(t.workId)
-        // Explicit global history keeps evidence readable after a move. No scoped links or writes are granted.
-        if (range !== 'global' || !(includeClosed || workId)) continue
       }
-      // A former source remains provenance after handoff, not a route back into a different project.
-      if (t.takeover && scope && !sameScope(t.scope ?? t.targetScope, scope) && !sameScope(assignedScope(t), scope)
-        && !validEndpoint(t.sourceConversationId, t.sourceScope, true)) continue
+      // Historical membership preserves evidence even after a move. Current results still require live membership.
+      const formerSource = t.takeover && scope && !sameScope(t.scope ?? t.targetScope, scope) && !sameScope(assignedScope(t), scope)
+        && !validEndpoint(t.sourceConversationId, t.sourceScope, true)
+      if (formerSource || (!results && (!index.allowed(t) || (scope && !group)))) {
+        if (results) continue
+        unavailable.push(t.workId)
+        if (!history || range === 'related') continue
+      }
       if (matches(t)) rows.push(t)
     }
     return rows
+  }
+
+  function summaries(rows: Work[], unavailable: string[]) {
+    const items = index.summaries(rows, unavailable)
+    if (unavailable.length) {
+      const excluded = new Set(unavailable)
+      for (const item of items) if (excluded.has(item.workId)) item.operations = []
+    }
+    return items
   }
 
   function query(id: number | undefined, input: WorkQuery = {}) {
@@ -93,7 +105,7 @@ export function registerWorkQueries(ctx: HelmxPluginContext, ledger: WorkLedger,
       rows.sort((a, b) => timestamp(b) - timestamp(a) || compareCodeUnit(a.workId, b.workId))
     }
     const paged = orderBy && !phase
-    const items = index.summaries(paged ? rows.slice(offset, offset + limit) : rows, unavailable).filter(x => !phase || x.phase === phase)
+    const items = summaries(paged ? rows.slice(offset, offset + limit) : rows, unavailable).filter(x => !phase || x.phase === phase)
     if (!orderBy) items.sort((a, b) => Number(!a.ask) - Number(!b.ask) || priority[a.phase] - priority[b.phase]
       || b.updatedAt - a.updatedAt || compareCodeUnit(a.workId, b.workId))
     return { items: paged ? items : items.slice(offset, offset + limit), total: paged ? rows.length : items.length, unavailable }
@@ -112,10 +124,11 @@ export function registerWorkQueries(ctx: HelmxPluginContext, ledger: WorkLedger,
       const unavailable: string[] = []
       const [task] = select(viewer(input, context), { ...input, ...(resultOnly && { orderBy: 'resultAt' }) }, unavailable)
       if (!task) throw new HelmxError('not_found', 'Work unavailable in this range', 404)
-      const [summary] = index.summaries([task], unavailable)
+      const [summary] = summaries([task], unavailable)
       const history = ledger.history(task)
       return {
-        ...summary!, unavailable, text: task.text, ...pickDefinedFields(task, 'independent', 'worktreeId', 'submissionId', 'turnEnded', 'error', 'decision'),
+        ...summary!, unavailable, text: task.text, ...pickDefinedFields(task, 'independent', 'worktreeId', 'turnEnded', 'error', 'decision'),
+        ...(task.submissionId && !summary?.submissionId && { lastSubmissionId: task.submissionId }),
         reports: history.map(r => ({ ...reportHistory(r), ...(r.askKey && { automaticAsk: true as const }) })),
         changes: ledger.changes(task), deliveryIssues: ledger.deliveryIssues(task, history),
       }

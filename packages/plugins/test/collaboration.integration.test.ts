@@ -446,6 +446,10 @@ test('协作 revision 区分跟进与委托更新，回报重放不重复发布�
   const { request } = await dispatch()
   assert.equal(changes().recent.at(-1), request.workId)
   await report(request.workId)
+  const { workId } = request
+  const summary = (await call<WorkPage>('work', { workId }, source)).items[0]!
+  const { text, reports, changes: edits, deliveryIssues, unavailable, decision, independent, worktreeId, lastSubmissionId, turnEnded, error, ...shared } = await call<WorkDetail>('work_detail', { workId }, source)
+  assert.deepEqual(shared, summary)
   const delivered = changes()
   assert.equal(delivered.recent.at(-1), request.workId)
   assert.equal(delivered.generation, initial.generation)
@@ -851,11 +855,13 @@ test('请求发布后发生交接，原负责人的待决说明不再公开', as
 })
 
 test('内部子工作独立验收，显式发布也不能把过程变成用户消息', async t => {
-  const { source, target, call, conversations, faux } = await fixture(t)
+  const { source, target, call, conversations, faux, plugins } = await fixture(t)
+  const revision = () => plugins.getPublicDoc(work, 'revision').value as CollaborationRevision
   const parent = await call<{ workId: string }>('work_create', { title: '准备发布', text: '准备发布', requestId: 'prepare' }, source)
   faux.setResponses([fauxAssistantMessage('收到')])
   const { workId } = await call<DispatchReceipt>('dispatch', { targetConversationId: target, parentWorkId: parent.workId, text: '内部核查' }, source)
   await conversations.waitForIdle(target)
+  const before = revision()
   faux.setResponses([async () => {
     const detail = await call<WorkDetail>('work_detail', { workId }, source)
     return reviewChange(workId, 'accept', { reportId: detail.reportId! })
@@ -863,6 +869,8 @@ test('内部子工作独立验收，显式发布也不能把过程变成用户�
   await call('report', { workId, revision: 1, kind: 'result', summary: '内部回执' }, target)
   await conversations.waitForIdle(source)
   assert.equal((await call<WorkPage>('work', { workId }, source)).items[0]?.phase, 'completed')
+  const after = revision()
+  assert.ok(after.recent.slice(before.revision - after.revision).includes(parent.workId))
   assert.deepEqual((await conversations.getConversationDetail(source, { view: 'dialogue' })).entries, [])
   assert.equal(conversations.getConversation(source).unread, false)
 })

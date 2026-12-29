@@ -835,7 +835,11 @@ dispatchTest('显式跨范围委托仅投递文本和必要身份，回原会话
   f.members.clear()
   f.store.get = () => undefined
   const again = await f.restart(h)
-  await assertRejectsCode(() => again.list({ scope }), 'work_scope_unavailable')
+  const historical = await again.list({ scope })
+  assert.equal(historical.total, 2)
+  assert.equal(historical.unavailable.length, 2)
+  assert.ok(historical.items.every(item => !item.operations.length))
+  await assertRejectsCode(() => again.query({ scope }), 'work_scope_unavailable')
   assert.equal((await again.list()).total, 2)
   assert.equal(f.tracking.get(2), 'resolved')
   assert.equal(again.coordination.latest(2)?.summary, 'verified')
@@ -896,7 +900,13 @@ dispatchTest('最近回报先核验原范围和当前目标，再计数分页，
   }
   assert.equal((await h.list({ orderBy: 'resultAt', workId: moved.workId })).total, 0)
   assert.equal((await h.list({ orderBy: 'resultAt', workId: direct.workId })).total, 1)
-  assert.equal((await h.list({ scope })).total, 2)
+  const historical = await h.list({ scope })
+  assert.equal(historical.total, 3)
+  assert.deepEqual(historical.unavailable, [moved.workId])
+  const detail = await h.host.invokeAction(COLLABORATION_PLUGIN_ID, 'work_detail', { scope, workId: moved.workId }) as WorkDetail
+  assert.deepEqual(detail.operations, [])
+  assert.deepEqual(detail.unavailable, [moved.workId])
+  assert.equal(detail.reports.length, 2)
   await assertRejectsCode(() => h.list({ scope: { ...scope, pluginId: 'other' } }), 'work_scope_unavailable')
   await h.host.disable(scope.pluginId)
   await assertRejectsCode(() => h.list(query), 'work_scope_unavailable')
@@ -2439,7 +2449,8 @@ dispatchTest('修订已入队但响应丢失时先等输入落入会话，再按
   f.options.after = async () => {}
   assert.equal((await report()).delivery, 'delivered')
   const task = await h.detail()
-  assert.equal(task.submissionId, receipt.id)
+  assert.equal(task.submissionId, undefined)
+  assert.equal(task.lastSubmissionId, receipt.id)
   assert.equal(task.deliveryIssues?.[0]?.outcome, 'delivered')
   assert.equal(f.sent.length, 3)
 })
