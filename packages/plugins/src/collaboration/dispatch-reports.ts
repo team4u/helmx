@@ -101,7 +101,6 @@ export function createDispatchReports(ctx: HelmxPluginContext, ledger: WorkLedge
     }
     if (askKey) ledger.asking.add(task)
     else ledger.asking.delete(task)
-    await lifecycle.track(task)
     changed(task.workId)
     await lifecycle.drain(task)
     return reportView(report)

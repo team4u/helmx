@@ -272,7 +272,8 @@ test('真实 Worktree 委托创建独立顶层会话，重试仍只向发起方�
   assert.ok(delegated.worktreeId && peer.cwd !== repo && peer.status !== 'error')
   assert.equal(peer.parentConversationId, undefined)
   assert.equal(peer.ownedBy, 'human')
-  assert.equal(plugins.getPublicSessionDoc(collaboration, 'tracking', peerId).value, 'open')
+  assert.equal(plugins.getPublicSessionDoc(collaboration, 'tracking', peerId).value, null)
+  await work('track', { conversationId: peerId, tracking: 'open' }, peerId)
   const report = { revision: 1, workId, kind: 'result', summary: 'Verified release', requestId: 'report-test' }
   faux.setResponses([fauxAssistantMessage('Read')])
   const receipt = await work<ReportOutput>('report', report, peerId)
@@ -288,7 +289,7 @@ test('真实 Worktree 委托创建独立顶层会话，重试仍只向发起方�
   assert.equal(data.origin, 'agent')
   assert.equal(data.meta.renderer, 'collaboration:report')
   assert.match(data.text, /Verified release/)
-  assert.equal(plugins.getPublicSessionDoc(collaboration, 'tracking', peerId).value, 'resolved')
+  assert.equal(plugins.getPublicSessionDoc(collaboration, 'tracking', peerId).value, 'open')
   await plugins.invokeAction('builtin:worktree', 'worktree_detach_current', { cleanup: true, deleteBranch: true }, { conversationId: peerId })
 })
 

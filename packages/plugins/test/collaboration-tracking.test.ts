@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { CONVERSATION_TRACKING_LOOKUP_LIMIT, type ConversationTrackingDoc } from '@helmx/protocol'
-import { COLLABORATION_PLUGIN_ID as pluginId, type FollowUps } from '../src/collaboration/contracts.js'
+import { COLLABORATION_PLUGIN_ID as pluginId } from '../src/collaboration/contracts.js'
 import { registerTracking, TRACKING_DOC } from '../src/collaboration/tracking.js'
 import { assertRejectsCode, makeConversationSummary, MemorySessionDocStore, openPluginHostHarness } from './helpers/plugin-test-env.js'
 
 async function setup(t: Parameters<typeof openPluginHostHarness>[0]) {
-  let follow!: FollowUps
+  let follow!: ReturnType<typeof registerTracking>
   let revision = 0
   const { host } = await openPluginHostHarness(t, {
     plugins: [{ id: pluginId, definePlugin(ctx) { follow = registerTracking(ctx, () => { revision++ }) } }],
@@ -17,17 +17,17 @@ async function setup(t: Parameters<typeof openPluginHostHarness>[0]) {
   return { host, act, follow, revision: () => revision, read: (id: number) => host.getPublicSessionDoc(pluginId, 'tracking', id).value }
 }
 
-test('tracking is independent of execution, scoped to top-level conversations and shared with dispatch', async t => {
+test('manual tracking is idempotent, independent of execution and scoped to top-level conversations', async t => {
   const h = await setup(t)
   const open = { conversationId: 1, tracking: 'open' }
   const resolved = { conversationId: 2, tracking: 'resolved' }
   assert.equal(h.read(1), null)
   assert.deepEqual(await h.act('track', open), open)
-  await h.follow.set(1, 'open')
+  await h.act('track', open)
   assert.equal(h.revision(), 1)
   assert.equal(h.follow.get(1), 'open')
   assert.deepEqual(await h.act('tracking', {}, 1), open)
-  await h.follow.set(2, 'resolved')
+  await h.act('track', resolved)
   assert.equal(h.read(2), 'resolved')
   assert.deepEqual(await h.act('tracking', { conversationId: 2 }, 1), resolved)
   assert.deepEqual(await h.act('list_tracking', { limit: 1, offset: 1 }), { total: 2, items: [resolved] })
@@ -40,10 +40,6 @@ test('tracking is independent of execution, scoped to top-level conversations an
   assert.deepEqual(await h.act('tracking_by_ids', { conversationIds: [2, 999, 3, 1, 2] }), {
     items: [resolved, { conversationId: 1, tracking: null }],
   })
-  await h.follow.set(1, 'open')
-  await h.act('track', open)
-  await h.follow.set(1, null)
-  assert.equal(h.read(1), 'open')
   for (const action of h.host.listActions().filter(a => a.pluginId === pluginId)) {
     assert.equal(action.visibility, 'public')
     assert.equal(action.readOnly === true, action.id !== 'track')
@@ -62,7 +58,7 @@ test('invalid inputs, child conversations and missing conversations cannot chang
   for (const conversationIds of [[], [0], Array(CONVERSATION_TRACKING_LOOKUP_LIMIT + 1).fill(1)]) {
     await assertRejectsCode(() => h.act('tracking_by_ids', { conversationIds }), 'validation_error')
   }
-  await assertRejectsCode(() => h.follow.set(999, 'open'), 'not_found')
+  await assertRejectsCode(() => h.act('track', { conversationId: 999, tracking: 'open' }), 'not_found')
   assert.equal(h.follow.get(999), undefined)
   assert.equal(h.revision(), 0)
 })
