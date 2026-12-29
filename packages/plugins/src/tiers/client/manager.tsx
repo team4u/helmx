@@ -27,7 +27,8 @@ function SaveTemplateDialog(props: {
   const [overwrite, setOverwrite] = useState<TierTemplateView>()
   const [tiers] = useState(props.doc.tiers)
   const stale = JSON.stringify(orderedTiers(tiers)) !== JSON.stringify(orderedTiers(props.doc.tiers))
-  const requestClose = () => form.name || form.id || form.description ? setDiscard(true) : props.onClose()
+  const dirty = !!(form.name || form.id || form.description)
+  const requestClose = () => dirty ? setDiscard(true) : props.onClose()
 
   const submit = (): void => {
     if (props.pending || stale) return
@@ -50,7 +51,7 @@ function SaveTemplateDialog(props: {
 
   return <>
     <ModalDialog
-      open inline={props.inline} dirty={!!(form.name || form.id || form.description)} onClose={requestClose} size="md" initialFocus="first-field" onSubmit={submit}
+      open inline={props.inline} dirty={dirty} onClose={requestClose} size="md" initialFocus="first-field" onSubmit={submit}
       title={t(C.templateSaveTitle)} description={tiersTemplateCountSummary(Object.keys(tiers).length, locale)}
       closeDisabled={props.pending} closeLabel={t(C.close)}
       footer={

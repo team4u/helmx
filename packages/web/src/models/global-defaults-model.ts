@@ -24,7 +24,8 @@ export function parseDefaultsEdits(value: unknown): DefaultsEdits | undefined {
     if (!Array.isArray(rows)) return
     let previous = -1
     for (const row of rows) {
-      if (!isChoice(row) || !('key' in row) || typeof row.key !== 'number' || !Number.isSafeInteger(row.key) || row.key <= previous) return
+      if (!isChoice(row) || (rowsBase === undefined && row.model !== '')) return
+      if (!('key' in row) || typeof row.key !== 'number' || !Number.isSafeInteger(row.key) || row.key <= previous) return
       previous = row.key
     }
   }

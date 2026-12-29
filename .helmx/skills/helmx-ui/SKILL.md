@@ -92,7 +92,7 @@ Choose strictly by placement and cardinality. `TabsVariant` is `'underline' | 's
 3. Use `Stack gap="md"` with `Field` labels above controls. Group by user goal in `Card variant="subtle"`. Use `ScreenSection` for lists or disclosure. Avoid nested cards.
 4. Keep add, edit, remove and default selection together. Put Add at the right of the group title. Keep separate save scopes independent.
 5. Show frequent controls first. Collapse long, infrequent options. Retain drafts and flag unsaved changes. Confirm irreversible actions at the bottom.
-6. Keep order across desktop, mobile and workbench. Disable unchanged saves and conflicting actions during writes. Preserve edits on errors and refresh. Guard close or retain drafts.
+6. Keep order across desktop, mobile and workbench. Disable unchanged saves and conflicting actions during writes. Preserve edits on errors and refresh. Pass `dirty` to `ModalDialog` and confirm discard in `onClose`, or retain drafts. Set `closeDisabled` during writes.
 
 ### Choose a layout
 

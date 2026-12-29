@@ -72,8 +72,12 @@ test('plugins init: all three templates pass real standalone tsc --noEmit outsid
   const origIndex = await fsp.readFile(path.join(dirs.app, 'index.ts'), 'utf8')
 
   await fsp.writeFile(path.join(dirs.app, 'client/modal-probe.tsx'), `
-import { ModalDialog, type ModalDialogProps } from '@helmx/ui'
-const props: ModalDialogProps = { open: true, title: 'Dialog', onClose() {}, children: 'Content' }
+import { EditorActions, ModalDialog, type ModalDialogProps } from '@helmx/ui'
+import type { EditorSectionProps, ModelProviderDetailSlotProps, ProfileDetailSlotProps } from '@helmx/protocol/browser'
+export function register(section: EditorSectionProps | ModelProviderDetailSlotProps | ProfileDetailSlotProps) {
+  return section.registerEditSection?.('dirty')
+}
+const props: ModalDialogProps = { open: true, title: 'Dialog', dirty: true, closeDisabled: false, onClose() {}, children: 'Content', footer: <EditorActions onSave={() => {}} /> }
 export const modal = <ModalDialog {...props} onOpenAutoFocus={event => event.preventDefault()}
   onCloseAutoFocus={event => event.preventDefault()} onEscapeKeyDown={event => event.key} />
 // @ts-expect-error The keyboard callback must keep its event type in the offline SDK.

@@ -262,8 +262,10 @@ test('ModelCenter: GlobalDefaultsPanel saves compactionModel/ThinkingLevel; cust
         assertMatches(m.container.querySelector('#model-defaults-compaction-model')!.textContent ?? '', ['gpt-4o-mini', 'low'])
         assert.ok(buttonByText(m.container, /^Save$/)?.disabled)
         await actClick(m.container.querySelector<HTMLButtonElement>('button[aria-label="Remove this entry"]')!)
+        await actClick(m.container.querySelector<HTMLButtonElement>('#model-defaults-compaction-model')!)
+        await actClick(buttonByText(document.querySelector<HTMLElement>('.composer-model-popover')!, /^medium$/))
         await actClick(buttonByText(m.container, /^Save$/)!)
-        assert.deepEqual(putBodies, [{ model: 'anthropic/claude-3-7-sonnet', thinkingLevel: 'high', compactionModel: 'openai/gpt-4o-mini', compactionThinkingLevel: 'low', modelThinkingLevels: {} }])
+        assert.deepEqual(putBodies, [{ compactionModel: 'openai/gpt-4o-mini', compactionThinkingLevel: 'medium', modelThinkingLevels: {} }])
       })
     },
   )
