@@ -441,7 +441,7 @@ export function buildEngineHost(
         }
       }
       const target = run.conversationId === undefined ? header : effectiveParent ?? {}
-      const loaded = await core.resolveSource(ref, run.conversationId, target, { signal: run.abort.signal })
+      const loaded = await core.resolveSource(ref, run.conversationId, target, { signal: run.abort.signal, nested: true })
       return compactObj({ ok: true as const, script: loaded.script, path: loaded.scriptPath })
     } catch (error) {
       return { ok: false, message: errorMessageOf(error) }

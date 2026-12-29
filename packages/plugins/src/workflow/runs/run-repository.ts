@@ -577,9 +577,13 @@ export class RunRepository {
     this.hydrated = true
   }
 
-  listHeaders(): RunHeader[] {
+  headerValues(): Iterable<RunHeader> {
     this.ensureHydrated()
-    return [...this.headers.values()].sort((a, b) => b.createdAt - a.createdAt)
+    return this.headers.values()
+  }
+
+  listHeaders(): RunHeader[] {
+    return [...this.headerValues()].sort((a, b) => b.createdAt - a.createdAt)
   }
 
   findActiveCron(id: string, live: ReadonlyMap<string, ActiveRun>): string | undefined {
