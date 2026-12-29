@@ -36,7 +36,6 @@ const slots = [
   slot(memoryId, 'p', 'builtin:projects/memory', 'index.tsx', 'ProjectMemorySection'),
   slot(collaborationId, 'tracking', 'builtin:collaboration/tracking', 'tracking.tsx', 'TrackingActions'),
   slot(collaborationId, 'requests', 'builtin:collaboration/requests', 'history.tsx', 'MessageHistory'),
-  slot(collaborationId, 'results', 'builtin:collaboration/results', 'results.tsx', 'RecentResults'),
 ]
 const registry = (enabled: boolean) => ({
   plugins: [note.provider, collaborationId, memoryId].map(id => makePlugin({
@@ -127,7 +126,7 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
   let members: Record<string, string> = { 1: 'alpha', 2: 'alpha', 7: 'other' }
   const membershipListeners = new Set<() => void>()
   const errors: Partial<Record<string, Error>> = {}
-  const state = { project: initial, items: basicItems, assigned: true, failure: '', unavailable: [] as string[], results: [] as object[], cold: [] as typeof conversation[] }
+  const state = { project: initial, items: basicItems, assigned: true, failure: '', unavailable: [] as string[], workDetail: undefined as { workId: string } | undefined, cold: [] as typeof conversation[] }
   const seed = [conversation, review, makeConversation(7, { title: 'Transferred' }), makeConversation(8, { title: 'Unassigned' })]
   const candidates = new Map(seed.map(c => [c.id, c]))
   let summaries: ProjectSummary[] = [{ projectId: 'alpha', count: 2, running: 0, recent: conversation, waiting: review }]
@@ -171,14 +170,13 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
         case 'current': return state.assigned ? { project: state.project, membership: member } : { project: null, membership: null }
         case 'attach': state.assigned = true; return {}
         case 'messages': {
-          const rows = args.intent === 'result' ? state.results : args.conversationId === 4 ? [
+          const rows = args.conversationId === 4 ? [
             { messageId: 'b'.repeat(32), title: 'Review code', text: 'Check the release', sourceConversationId: 1, targetConversationId: 4, createdAt: 40 },
           ] : []
           const items = rows.filter(row => (!args.messageId || 'messageId' in row && row.messageId === args.messageId)
             && (!args.q || 'title' in row && String(row.title).includes(String(args.q))))
           return { total: items.length, items: items.slice(0, Number(args.limit ?? 10)), unavailable: [] }
         }
-        case 'artifacts': return { total: 0, items: [] }
         case 'file_conversation': return { conversationId: args.resourceId === 'readme' ? 1 : null }
         case 'activity': {
           const items = args.rootId ? state.items.filter(i => i.conversation.id === args.rootId) : state.items
@@ -308,6 +306,7 @@ test('opening project resources leaves the locked right stage intact', async () 
   h.ctx.openScreen = createPluginClientHostPort(store).openTarget
   const before = store.getRightStage()
   await mountPage(detail, h)
+  assert.deepEqual(h.logs.actions.map(action => action.actionId), ['get'])
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'screen', pluginId, screenId: 'projects', params: detail })
   assert.ok(store.getNavSlice().rightLocked)
   assert.deepEqual(store.getRightStage(), before)
@@ -1005,10 +1004,9 @@ test('workbench shows shared resources and compares anchored history results onl
   }
   await h.withMount(<Panel conversation={conversation} primaryConversationId={conversation.id} />, async ({ container }) => {
     assert.ok(!h.last('activity') && !container.querySelector('[data-conversation-id]'))
-    assert.deepEqual(h.last('messages'), { scope: { pluginId, id: 'alpha' }, range: 'project', intent: 'result', limit: 0 })
+    assert.deepEqual(h.logs.actions.map(action => action.actionId), ['current'])
     assert.match(container.textContent!, /Working directories/)
     assert.match(container.textContent!, /Reference materials/)
-    assert.match(container.textContent!, /Recent artifacts/)
     assert.doesNotMatch(container.textContent!, /Memory for alpha/)
     assert.ok(!container.querySelector('input'))
     await click('View all conversations')
@@ -1030,7 +1028,7 @@ test('workbench shows shared resources and compares anchored history results onl
     assert.equal(input.value, '')
     await actKey(input, 'Escape')
     assert.ok(document.activeElement === labeled('Search project history'))
-    assert.match(container.textContent!, /Recent artifacts/)
+    assert.match(container.textContent!, /Reference materials/)
     assert.ok(!h.last('activity'))
   })
 })
@@ -1082,7 +1080,7 @@ test('workbench links an unassigned conversation and keeps settings, linking and
     assert.equal(h.logs.actions.filter(a => a.actionId === 'current').length, 2)
     await h.revise({ byConversation: { 1: 'alpha' } })
     assert.deepEqual(h.last('attach'), { projectId: project.id, conversationId: 1 })
-    assert.match(container.textContent!, /最近成果/)
+    assert.match(container.textContent!, /管理资料/)
     const { flushMacrotask } = await import('./helpers/dom-harness.js')
     for (const label of ['项目设置', '关联已有会话', '项目会话详情']) {
       await projectAction(label, '项目操作')
@@ -1148,7 +1146,7 @@ test('mobile overview dismisses its sheet on navigation and hands details off to
   })
 })
 
-test('pending preview shows the actual question, progress and report of attention items without promoting tool errors', async () => {
+test('pending preview shows the actual question, progress and blocker without promoting tool errors', async () => {
   const h = setup()
   const questions = [makeAsk({ conversationId: 9, kind: 'question', title: 'Clarifying Questions',
     inputSchema: { type: 'object', properties: { q1: { type: 'string', title: 'Which branch should we merge?' } } } })]
@@ -1156,11 +1154,11 @@ test('pending preview shows the actual question, progress and report of attentio
   h.port.getConversationPendingAsks = id => id === 9 ? questions : getAsks(id)
   h.port.loadConversationDetail = async () => { assert.fail('The preview must not fetch conversation details') }
   h.state.items = [initialItems[1]!, item(makeConversation(3, { title: 'Build', profileId: 'editor', status: 'working', doing: 'Checking types', lastError: 'Tool failed' }), 'needs_attention'),
-    { ...initialItems[3]!, bucket: 'needs_attention', report: { kind: 'result', summary: 'Shipped the fix', createdAt: 9 } }]
+    { ...initialItems[3]!, bucket: 'needs_attention', report: { kind: 'blocked', summary: 'Missing credentials', createdAt: 9 } }]
   const { container } = await mountPage({}, h, <ReferencePreview reference={projectReference} onClose={navigate => navigate?.()} />)
   assert.match(container.textContent!, /Which branch should we merge\?/)
   assert.match(container.textContent!, /Checking types · editor/)
-  assert.match(container.textContent!, /Shipped the fix/)
+  assert.match(container.textContent!, /Missing credentials/)
   assert.doesNotMatch(container.textContent!, /Tool failed/)
   assert.equal(container.querySelectorAll('[aria-label="Needs attention"] [data-conversation-id]').length, 3)
   await click('Answer')
@@ -1181,12 +1179,14 @@ test('project activity keeps quiet execution visible and hides internal content'
   h.setConversationSummary(run)
   const attention = { ...item(makeConversation(3, { title: 'Check', quiet: true, status: 'blocked', doing: 'Internal wait' }), 'needs_attention'),
     report: { kind: 'result' as const, summary: 'Last report', createdAt: 1 } }
-  h.state.items = [item(run, 'running'), attention]
+  h.state.items = [item(run, 'running'), attention, { ...item(makeConversation(8, { title: 'Previous topic' }), 'idle'),
+    report: { kind: 'result', summary: 'Previous outcome', createdAt: 1 } }]
   const { container } = await mountPage({}, h, <ReferencePreview reference={projectReference} onClose={() => {}} />)
   const recent = () => mustQuery(container, '[aria-label="Recent topics"]').textContent!
   assert.match(recent(), /Running.*Checking types/)
-  assert.match(container.textContent!, /Last report/)
-  assert.doesNotMatch(container.textContent!, /Internal wait/)
+  assert.match(recent(), /Previous topic/)
+  assert.doesNotMatch(recent(), /Previous outcome/)
+  assert.doesNotMatch(container.textContent!, /Internal wait|Last report/)
   h.state.items = [item(wake, 'running'), attention]
   await h.updateConversation(wake)
   assert.doesNotMatch(recent(), /Internal review|Checking types/)
@@ -1269,10 +1269,10 @@ test('workbench membership events hide project resources even before a directory
   const removed = { connected: true, hasValue: true, deleted: true, value: null }
   h.port.getSessionDocState = () => h.state.assigned ? assigned : removed
   await h.withMount(<Panel conversation={conversation} />, async ({ container }) => {
-    assert.match(container.textContent!, /Recent artifacts/)
+    assert.match(container.textContent!, /Manage resources/)
     h.state.assigned = false
     await act(async () => { for (const listener of listeners) listener() })
-    assert.doesNotMatch(container.textContent!, /Recent artifacts/)
+    assert.doesNotMatch(container.textContent!, /Manage resources/)
     assert.match(container.textContent!, /Link this conversation to a project/)
   })
   assert.equal(listeners.size, 0)
@@ -1319,27 +1319,6 @@ test('project conversation details search message history in the selected scope 
   assert.match(dialog().textContent!, /Check the release/)
   await click('Back to history', dialog())
   assert.equal(mustQuery<HTMLInputElement>(dialog(), 'input[aria-label="Message history"]').value, 'Review')
-})
-
-test('project resources open result messages, retain the screen route and preview cited evidence', async () => {
-  const h = setup()
-  const messageId = 'abc1'.repeat(8)
-  h.state.results = [{ messageId, sourceConversationId: 2, targetConversationId: 1, title: 'Tests passed', text: 'Ran unit tests',
-    createdAt: 90, intent: 'result', evidence: [{ conversationId: 2, entryId: 17 }] }]
-  const { container, setParams } = await mountPage(detail, h, <SplitProjects />)
-  await click('Recent results 1', container)
-  assert.deepEqual(h.logs.paramUpdates.at(-1), { patch: { dialog: 'results-all' }, push: true })
-  await click(/Tests passed/, dialog())
-  assert.equal(h.last('messages')?.messageId, messageId)
-  assert.match(dialog().textContent!, /Ran unit tests/)
-  await click(/Evidence #2/, dialog())
-  assert.deepEqual(h.logs.previews, [[2, 17]])
-  assert.deepEqual(h.logs.paramUpdates.at(-1)?.patch, { dialog: undefined })
-  await setParams({ ...detail, dialog: 'results-all' })
-  assert.match(dialog().textContent!, /Tests passed/)
-  await setParams(detail)
-  assert.ok(!document.querySelector('[role="dialog"]'))
-  assert.match(container.textContent!, /Memory for alpha/)
 })
 
 function enableGroupActivity(h: ReturnType<typeof setup>) {
@@ -1473,11 +1452,10 @@ test('project reference preview reads the referenced project and closes before e
 
   assert.deepEqual(h.last('get'), { projectId: 'alpha' })
   assert.deepEqual(h.last('activity'), { projectId: 'alpha', previewLimit: 3 })
-  assert.deepEqual(h.last('artifacts'), { projectId: 'alpha', offset: 0, limit: 3 })
-  assert.deepEqual(h.logs.actions.map(action => action.actionId), ['get', 'activity', 'artifacts'])
+  assert.deepEqual(h.logs.actions.map(action => action.actionId), ['get', 'activity'])
   assert.deepEqual(h.store.getPrimaryTarget(), source)
   for (const content of ['First draft', 'Default profile', 'design', 'Workspace node', 'build', '/code',
-    'Needs attention 1', 'Running 0', '2 conversations', 'Recent topics', 'Design', 'Project memory', 'Recent artifacts']) {
+    'Needs attention 1', 'Running 0', '2 conversations', 'Recent topics', 'Design', 'Project memory', 'Shared resources']) {
     assert.ok(container.textContent?.includes(content), content)
   }
   assert.ok(container.querySelector('[role="dialog"], input, textarea, [contenteditable], [data-group-composer]') === null)
@@ -1557,11 +1535,10 @@ test('project reference distinguishes a deleted project from an archived project
   assert.doesNotMatch(container.textContent!, /does not exist|New topic|Project settings/)
 })
 
-test('project reference retries the project read and keeps activity and artifact failures local', async () => {
+test('project reference retries the project read and keeps activity failures local', async () => {
   const h = setup()
   h.errors.get = new TypeError('Failed to fetch')
   h.errors.activity = new Error('Activity endpoint unavailable')
-  h.errors.artifacts = new Error('Artifacts endpoint unavailable')
   const { container } = await mountPage({}, h, <ReferencePreview reference={projectReference} onClose={() => {}} />)
   assert.match(container.textContent!, /Could not load the project. Please try again/)
   assert.doesNotMatch(container.textContent!, /Failed to fetch/)
@@ -1570,7 +1547,6 @@ test('project reference retries the project read and keeps activity and artifact
   await click('Retry', container)
   assert.match(container.textContent!, /First draft/)
   assert.match(container.textContent!, /Could not load recent activity/)
-  assert.match(container.textContent!, /Could not load project artifacts/)
   assert.match(container.textContent!, /Open project/)
 
   const activityWarning = [...container.querySelectorAll('[role="alert"]')].find(el => el.textContent === 'Could not load recent activity.')!
@@ -1580,6 +1556,5 @@ test('project reference retries the project read and keeps activity and artifact
   await click('Retry', activityCallout)
   assert.match(container.textContent!, /Some project activity is unavailable/)
   assert.match(container.textContent!, /Recent topics/)
-  assert.match(container.textContent!, /Could not load project artifacts/)
   assert.equal(h.logs.actions.filter(action => action.actionId === 'get').length, 2)
 })

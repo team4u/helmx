@@ -3,7 +3,6 @@ import { parseNavigationTarget, useConversationLink, usePluginDocState } from '@
 import { Button, Callout, KvGrid, PaneToolbar, Stack } from '@helmx/ui'
 import type { ProjectDirectory } from '../contracts.ts'
 import { ProjectReferenceActivity } from './activity.tsx'
-import { ProjectArtifacts } from './artifacts.tsx'
 import { ProjectDetailState, ProjectReadError } from './detail-state.tsx'
 import {
   defaultProjectWorkspace, projectConversationsTarget, projectResourcesTarget, projectsTarget,
@@ -54,6 +53,5 @@ export function ProjectReferencePreview({ reference, onClose, onOpenInWorkbench 
     <ProjectReferenceActivity key={project.id} project={project} revision={`${revision}`}
       navigation={{ open, jump }} />
     <ProjectResourceLinks preview count={project.resources.length} open={() => open(projectResourcesTarget(project.id))} />
-    <ProjectArtifacts compact projectId={project.id} onNavigate={onClose} navigationOptions={pinned} />
   </Stack>
 }

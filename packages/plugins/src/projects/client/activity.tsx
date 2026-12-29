@@ -2,7 +2,7 @@ import { useState } from 'react'
 import {
   ExecutionRows, GroupActivity, isPosInt, PluginQueryState, PluginSlot, questionLabel, useConversation, useConversationSummaries, usePluginAction,
   usePluginDoc, usePluginLocale, usePluginQuery, usePluginTranslator,
-  type GroupAttentionItem, type UseScreenDialogResult,
+  type GroupAttentionItem,
 } from '@helmx/plugin-client'
 import type { ConversationSearchResponse, ConversationSummary, OpenScreenOptions } from '@helmx/protocol/browser'
 import {
@@ -16,19 +16,6 @@ import { ProjectAssignment } from './assignment.tsx'
 import { ProjectReadError } from './detail-state.tsx'
 import { ConversationChoices, ProjectPager } from './shared.tsx'
 import { projectConversationsTarget, useProjectLink, useProjectQueryRevision, useText, type Text } from './project-model.ts'
-
-export function ProjectResults({ projectId, dialog, jump }: {
-  projectId: string; dialog?: UseScreenDialogResult; jump: (target: string) => void
-}) {
-  const route = dialog && {
-    item: dialog.itemId?.startsWith('results-') ? dialog.itemId.slice('results-'.length) : undefined,
-    open: (item: string) => dialog.openItem(`results-${item}`),
-    close: () => dialog.close(),
-  }
-  return <PluginSlot name="builtin:collaboration/results" slotProps={{
-    scope: { pluginId: 'builtin:projects', id: projectId }, directoryDoc: 'directory', jump, route,
-  }} />
-}
 
 const previewLimit = 3
 const bucketLabels = (t: Text) => ({
@@ -167,7 +154,7 @@ function AttentionRow({ root, targetId, askId, multipleProfiles, report, executi
   const review = ask?.kind === 'question' ? t('Answer', '前往回答') : ask?.kind === 'approval' ? t('Review approval', '前往审批') : t('Review', '前往处理')
   const reason = (ask && (questionLabel(ask, locale) ?? translate(ask.title))) || (pending && t('Awaiting a response', '等待回复'))
     || (subject?.status === 'error' && (subject.lastError || t('Conversation failed', '会话出错')))
-    || (report?.kind === 'blocked' && report.summary) || (!subject?.quiet && subject?.doing) || execution || report?.summary
+    || (report?.kind === 'blocked' && report.summary) || (!subject?.quiet && subject?.doing) || execution
   const info = [reason, (multipleProfiles || subject?.profileId !== root.profileId) && subject?.profileId,
     subject?.nodeId && subject.nodeId !== 'local' && subject.nodeId].filter(Boolean).join(' · ')
   const reviewTarget = () => jump(target(targetId), ask && { askId: ask.id })
@@ -200,10 +187,9 @@ export function ProjectProgress({ project, jump, open }: ProgressProps & Activit
   return <GroupActivity groupId={project.id} directoryDoc="directory" attentionLimit={previewLimit}>{counts => {
     const rows = counts?.attention.filter(visibleRequest) ?? []
     return <>
-      <Stack direction="horizontal" gap="xs" align="center" wrap>
-        {counts && <ActivityCounts projectId={project.id} counts={counts} open={open} />}
-        <ProjectResults projectId={project.id} jump={jump} />
-      </Stack>
+      {counts && <Stack direction="horizontal" gap="xs" align="center" wrap>
+        <ActivityCounts projectId={project.id} counts={counts} open={open} />
+      </Stack>}
       {!!rows.length && <List density="compact" label={t('Needs your attention', '需要你处理')}>{rows.map(({ root, target, askId }) =>
         <AttentionRow key={root.id} root={root} jump={jump} targetId={target.id} askId={askId} />)}</List>}
     </>
@@ -283,9 +269,9 @@ export function ProjectReferenceActivity({ project, revision, navigation }: Acti
         })}</List>
       </ScreenSection>}
       {!!topics.length && <ScreenSection rule title={recentTitle}>
-        <List density="compact" label={recentTitle}>{topics.map(({ conversation: c, bucket, report, executions }) =>
+        <List density="compact" label={recentTitle}>{topics.map(({ conversation: c, bucket, executions }) =>
           <ListRow key={c.id} data-conversation-id={c.id} title={c.title || `#${c.id}`} meta={labels[bucket]}
-            description={(!c.quiet && c.doing) || executions[0]?.title || report?.summary} trailing={<span className="text-muted tabular-nums">{formatTime(c.updatedAt)}</span>}
+            description={(!c.quiet && c.doing) || executions[0]?.title} trailing={<span className="text-muted tabular-nums">{formatTime(c.updatedAt)}</span>}
             onSelect={() => jump(target(c.id))} />)}
         </List>
       </ScreenSection>}

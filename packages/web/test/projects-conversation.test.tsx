@@ -141,7 +141,6 @@ function mobileOverview(followUps = false, activity?: (input: unknown) => unknow
   stubStoreActions(store, { invokePluginAction: async (_, id, input) => {
     reads.push(id)
     if (id === 'current') return { project, membership: { projectId: 'alpha', joinedAt: 1 } }
-    if (id === 'artifacts') return { total: 0, items: [] }
     if (id === 'activity' && activity) return activity(input)
     throw new Error(`Unexpected action ${id}`)
   } })
@@ -164,7 +163,7 @@ test('project header counts waiting trees once and opens a single mobile sheet w
     await actClick(overview)
     const sheet = mustQuery<HTMLElement>(document.body, '.helmx-mobile-sheet')
     assert.match(sheet.textContent!, /Alpha/)
-    assert.match(sheet.textContent!, /Recent artifacts/)
+    assert.ok(buttonByText(sheet, 'Manage resources'))
     assert.ok(buttonByText(sheet, 'View all conversations'))
     assert.ok(buttonByText(sheet, 'Needs attention 1'))
     assert.equal(document.querySelectorAll('[role="dialog"]').length, 1)
@@ -215,7 +214,7 @@ test('the project sheet shows three live issues and routes to the requesting des
     assert.ok(buttonByText(sheet(), 'Needs attention 4'))
     assert.deepEqual(rows(), ['2', '3', '7'])
     assert.match(list().textContent!, /Include private notes\?.*Answer.*Allow database changes\?.*Review approval.*Device unavailable/)
-    assert.deepEqual(reads.sort(), ['artifacts', 'current'])
+    assert.deepEqual(reads, ['current'])
     const old = buttonByText(list(), 'Answer')
     await act(async () => store.updateLive(s => ({ ...s, pendingAsks: [{ ...question, id: 'replacement' }, approval] })))
     assert.ok(!old.isConnected)
