@@ -227,9 +227,19 @@ interface ConversationTreeIndex {
 }
 type ReadConversation = (id: number) => ConversationSummary | undefined
 
+const noBackground: ReadonlySet<number> = new Set()
+const noMembers: readonly TreeMember[] = []
 function treeFacts(meta: RootMeta, branch: number[] | undefined, query: Query, snapshot: QuerySnapshot, tracking?: Tracking) {
   const { conversations, pluginBackground, pendingAskConversationIds: asks } = snapshot
   const root = treeMember(conversations, meta), archived = root.tags.includes(ARCHIVED_TAG)
+  const follow = archived ? undefined : tracking?.tracking.get(root.id)
+  const resting = archived ? 'archived' : root.ownedBy !== 'helmx' && root.status === 'done' && root.unread && !query.viewed.has(root.id) ? 'unread_done' : 'quiet'
+  // A lone resting root needs neither a member list nor activity aggregation.
+  if (!branch && root.status === idleStatus(root) && (archived || !root.pendingAskCount && !compacting(root) &&
+    !asks?.has(root.id) && !tracking?.attention.has(root.id) && !tracking?.failures.has(root.id) && !pluginBackground?.(root))) {
+    return { root, members: noMembers, representative: root, background: noBackground, detail: undefined,
+      bucket: resting as ConversationTreeBucket, position: rootPosition(root, resting), tracking: follow }
+  }
   const descendants = root.parentConversationId === undefined ? branch : branch?.filter(id => id !== root.id)
   const members = [root]
   if (descendants) for (const id of descendants) members.push(treeMember(conversations, conversations.meta(id)!))
@@ -251,7 +261,7 @@ function treeFacts(meta: RootMeta, branch: number[] | undefined, query: Query, s
   }
   const facts = summarizeConversationActivity(root, visible, id => background.has(id))
   const native: ConversationTreeBucket = archived ? 'archived' : facts.hasError || facts.hasWaiting ? 'needs_attention' : facts.hasMachineActive ? 'running'
-    : root.ownedBy !== 'helmx' && root.status === 'done' && root.unread && !query.viewed.has(root.id) ? 'unread_done' : 'quiet'
+    : resting
   const attention = archived ? undefined : projectConversationAttention({ root, bucket: native, ...facts }, tracking?.attention, tracking?.failures, facts.hasWaiting ? undefined : pending?.id)
   const bucket = attention?.bucket ?? native
   const activity: Activity | undefined = bucket === 'running' || bucket === 'needs_attention' ? {
@@ -265,8 +275,11 @@ function treeFacts(meta: RootMeta, branch: number[] | undefined, query: Query, s
   }
   const detail = branch || activity || root.status !== idleStatus(root)
     ? { status: root.status, representativeId: representative.id, descendants, activity } : undefined
-  const position: Position = [CONVERSATION_TREE_BUCKETS.indexOf(bucket), Number(!archived && !root.pinned), -root.createdAt, -root.id]
-  return { root, members, representative, background, detail, bucket, position, tracking: archived ? undefined : tracking?.tracking.get(root.id) }
+  return { root, members, representative, background, detail, bucket, position: rootPosition(root, bucket), tracking: follow }
+}
+
+function rootPosition(root: RootMeta, bucket: ConversationTreeBucket): Position {
+  return [CONVERSATION_TREE_BUCKETS.indexOf(bucket), Number(bucket !== 'archived' && !root.pinned), -root.createdAt, -root.id]
 }
 
 function dateGrouping(timeZone: string, now: number) {
@@ -421,8 +434,7 @@ function treeSearch(query: Query, snapshot: QuerySnapshot) {
       const hits = rootsOnly ? [] : members.filter(c => c !== root && matches(c))
       const rank = (c: TreeMember) => attentionRank(c, background.has(c.id))
       hits.sort((a, b) => rank(b) - rank(a) || b.createdAt - a.createdAt || b.id - a.id)
-      if (rootHit) hits.unshift(root)
-      return hits
+      return rootHit ? [root, ...hits] : hits
     },
   }
 }
@@ -558,12 +570,13 @@ export function indexConversationTreeQuery(query: Query, snapshot: QuerySnapshot
   const hidden = new Set(profiles.filter(p => !isProfileOwnerActive(p.managedByPlugin, activePlugins)).map(p => p.id))
   const branches = branchesOf(conversations), search = treeSearch(query, snapshot)
   const recent: Tree[] = []
+  const needProject = query.options || query.groupBy === 'project' || query.project || query.needle && !/^#\d+$/.test(query.needle)
   let previousCwd: string | undefined, project = ''
   for (const root of search.ordered) {
     const branch = branches.get(root.id), archived = root.tags.includes(ARCHIVED_TAG), automated = root.ownedBy === 'helmx'
     if (root.parentConversationId !== undefined && (!branch || query.rootsOnly || archived) || archived && automated) continue
     if (hidden.has(root.profileId) || !acceptsRoot(root.id) || query.scope === 'independent' && conversations.hasGroupMembership(root.id)) continue
-    if (previousCwd !== root.cwd) {
+    if (needProject && previousCwd !== root.cwd) {
       previousCwd = root.cwd
       project = normalizeProjectPathKey(redact(root.cwd))
     }
