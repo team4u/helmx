@@ -14,7 +14,7 @@ import { HelmxStore, summaryOf, type ConvMeta, type ConversationListPosition } f
 import { parseStoredAskSpec } from '../src/runtime/store/ask-repo.js'
 import { SqliteMirrorQueue } from '../src/runtime/store/write-queue.js'
 import { MAX_SEARCH_QUERY_CHARS, MAX_SEARCH_TERMS, buildSearchSnippet } from '../src/runtime/fts-search.js'
-import { assertRejectsCode, deferred, useTempDir } from './helpers.js'
+import { assertRejectsCode, createBarrier, deferred, useTempDir } from './helpers.js'
 import { failNextWrite, openTestStore, withRawDb } from './helpers/store-fixture.js'
 
 const conv = (id: number, over: Partial<ConvMeta> = {}): ConvMeta => ({
@@ -318,14 +318,63 @@ describe('HelmxStore durability layer (real SQLite)', () => {
     assert.deepEqual(search.hits.map((hit) => [hit.conversationId, hit.title, hit.ownedBy]), [[id, updated.title, 'helmx']])
   })
 
+  it('publishes the root and membership together after SQLite commits', async t => {
+    const { store, database, dir } = await openTestStore(t, 'helmx-root-commit-')
+    store.indexFts(8, 1, 'original', 'body')
+    await store.flushPublic()
+    const member = { pluginId: 'test:teams', name: 'member', json: '{"group":"a"}' }
+    const revision = store.conversationQueryRevision
+    const beforeCommit = createBarrier(t)
+    const begin = database.db.transaction.bind(database.db)
+    database.db.transaction = callback => begin(async tx => {
+      const result = await callback(tx)
+      await beforeCommit.wait()
+      return result
+    })
+    const root = conv(8)
+    store.upsertConv(root, undefined, member)
+    root.tags.push('mutated')
+    const flushed = store.flushPublic()
+    try {
+      await Promise.race([beforeCommit.entered, flushed])
+      withRawDb(join(dir, 'state.sqlite'), db => {
+        assert.equal(db.prepare('SELECT title FROM helmx_conversation_fts WHERE conversation_id = 8').get()?.title, 'original')
+      }, true)
+      assert.equal(store.getConv(8), undefined)
+      assert.deepEqual(store.listConvs(), [])
+      assert.deepEqual([...store.scanConvs('updatedAt')], [])
+      assert.equal(store.conversationQueryRevision, revision)
+      assert.equal(store.getPluginSessionDoc(member.pluginId, member.name, 8), undefined)
+      assert.deepEqual(store.listPluginSessionDocConversations(member.pluginId, member.name), [])
+    } finally {
+      beforeCommit.release()
+      await flushed
+    }
+    assert.deepEqual(store.getConv(8)?.tags, ['a'])
+    assert.deepEqual([...store.scanConvs('updatedAt')].map(row => row.id), [8])
+    assert.equal(store.conversationQueryRevision, revision + 1)
+    assert.equal(store.getPluginSessionDoc(member.pluginId, member.name, 8), member.json)
+    assert.deepEqual(store.listPluginSessionDocConversations(member.pluginId, member.name), [8])
+    assert.equal((await store.search(root.title)).hits[0]?.conversationId, 8)
+  })
+
   it('rolls back the root and its initial membership if binding the creation receipt fails', async t => {
     const { store, database, close, reopen } = await openTestStore(t, 'helmx-root-rollback-', { onError: () => {} })
     await database.db.run("INSERT INTO helmx_conversation_requests(request_key, fingerprint, input_id) VALUES ('r', 'f', 'i')")
+    store.indexFts(8, 1, 'original', 'body')
+    await store.flushPublic()
+    const revision = store.conversationQueryRevision
     failNextWrite(database, 'UPDATE helmx_conversation_requests SET conversation_id')
     store.upsertConv(conv(8), 'r', { pluginId: 'test:teams', name: 'member', json: '{"group":"a"}' })
     await assertRejectsCode(() => store.flushPublic(), 'store_flush_failed', 500)
+    assert.equal(store.getConv(8), undefined)
+    assert.deepEqual([...store.scanConvs('id')], [])
+    assert.equal(store.conversationQueryRevision, revision)
+    assert.equal(store.getPluginSessionDoc('test:teams', 'member', 8), undefined)
+    assert.deepEqual(store.listPluginSessionDocConversations('test:teams', 'member'), [])
     await close()
     const restored = await reopen()
+    assert.equal((await restored.store.search('original')).hits[0]?.title, 'original')
     assert.equal(restored.store.getConv(8), undefined)
     assert.equal(restored.store.getPluginSessionDoc('test:teams', 'member', 8), undefined)
     assert.ok(await restored.database.db.get("SELECT 1 FROM helmx_conversation_requests WHERE request_key = 'r' AND conversation_id IS NULL"))

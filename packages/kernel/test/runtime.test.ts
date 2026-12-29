@@ -6,7 +6,9 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { describe, it } from 'vitest'
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
+import { ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable'
 import { FileNotFoundError } from '@helmx/env-io'
 import { HelmxError, type HelmxEventFrame, type HelmxSnapshot } from '@helmx/protocol'
 import { LateBound } from '../src/runtime/late-bound.js'
@@ -242,6 +244,32 @@ describe('KernelRuntime start/close concurrency, FTS rebuild, orphans & node iso
     })
     const k4 = await openTestRuntime(t, { dir })
     assert.ok((await k4.conversations.search('连接池')).hits.some((h) => h.conversationId === convId))
+  })
+
+  it.for(['history', 'membership'])('refuses to recreate missing #1 metadata with only persisted %s', async (evidence, t) => {
+    const dir = useTempDir(t, 'helmx-root-corruption-')
+    await withResource(openRuntime(dir), async kernel => {
+      if (evidence === 'history') {
+        kernel.__faux.setResponses([fauxAssistantMessage('root answer')])
+        await submitAndWait(kernel.conversations, 1, 'root question')
+      }
+    })
+    const membership = '{"group":"original"}'
+    await withResource(openStoreAt(dir), async ({ store, database }) => {
+      const page = await database.storage.scanEntries({ conversationId: ROOT_CONVERSATION_ID }, 1, undefined, BACKGROUND_CONTEXT)
+      assert.equal(page.items.length, evidence === 'history' ? 1 : 0)
+      await database.db.exec(`DELETE FROM helmx_conversations WHERE id = 1;
+        DELETE FROM helmx_conversation_fts; DELETE FROM helmx_fts_map; DELETE FROM helmx_conversation_requests;
+        DELETE FROM helmx_plugin_session_docs`)
+      if (evidence === 'membership') store.putPluginSessionDoc('test:inactive', 'member', 1, membership)
+      await store.flushPublic()
+    })
+    await assertRejectsCode(() => withResource(openRuntime(dir), async () => {}), 'store_data_corrupted', 500)
+    await withResource(openStoreAt(dir), async ({ store }) => {
+      assert.equal(store.getConv(1), undefined)
+      assert.equal(store.isDeleted(1), false)
+      assert.equal(store.getPluginSessionDoc('test:inactive', 'member', 1), evidence === 'membership' ? membership : undefined)
+    })
   })
 
   it('recoverExistingConversations tombstones 0-own-entry unmirrored orphan SDK conversations', async (t) => {
