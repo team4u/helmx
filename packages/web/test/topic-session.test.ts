@@ -158,6 +158,8 @@ test('草稿刷新只恢复本窗口完整内容、模型、环境及会话内�
     payload: { text: 'previous version', attachments: ['art-1'], meta: { team: { scopeId: 'beta' } } } }
   updateStandbyDraft(a.draftId, { text: 'only in session', conversationId: 19, pendingRequest, thinkingLevelSynced: true, uploaded: [upload], model: 'vendor/model',
     envCustomized: true, envNodeId: 'gpu', envCwd: '/work', thinkingLevel: 'high' })
+  store.setSseConnected(false)
+  updateStandbyDraft(a.draftId, { sending: false, error: 'offline' })
   const stop = guardTopicUnload(store.uiState)
   const warn = () => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
   assert.ok(store.uiState.isSaved(address(a.draftId), 'session'))

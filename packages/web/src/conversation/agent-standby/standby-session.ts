@@ -43,7 +43,7 @@ export function restoreTopicSession(store: UiStateStore, location: WorkspaceLoca
     if (!scopeKey.startsWith('standby:')) continue
     const id = scopeKey.slice(8)
     if (!isDraftId(id) || isStandbyDraftDirty(id)) continue
-    const saved = store.get(address(id), undefined, { ...session, parse: savedTopic })
+    const saved = savedTopic(store.get<unknown>(address(id), undefined, session))
     if (!saved) continue
     const { target: token, updatedAt: _, attachments, modelOverride: _preset, ...fields } = saved
     const target = parseResolvedTargetToken(token)
@@ -79,7 +79,12 @@ export function watchTopicSession(store: UiStateStore, allowed: () => boolean) {
   return subscribeStandbyDrafts(({ drafts }, previous) => {
     for (const [id, draft] of drafts) {
       const before = previous.drafts.get(id)
-      if (before !== draft && (!draft.selection || draft.selection === before?.selection)) persist(id, draft)
+      if (before === draft) continue
+      // Losing SSE alongside the HTTP response must not erase the request already saved before dispatch.
+      if (before && draft.pendingRequest && before.pendingRequest === draft.pendingRequest &&
+          before.text === draft.text && before.references === draft.references && before.localFiles === draft.localFiles &&
+          before.uploaded === draft.uploaded && before.inputMeta === draft.inputMeta && before.templateSession === draft.templateSession) continue
+      if (!draft.selection || draft.selection === before?.selection) persist(id, draft)
     }
     if (drafts.size < previous.drafts.size) for (const id of previous.drafts.keys()) if (!drafts.has(id)) persist(id)
   })
