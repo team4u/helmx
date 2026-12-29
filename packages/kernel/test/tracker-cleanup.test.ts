@@ -49,7 +49,7 @@ it('returns a committed fork while draining shutdown and preserves its history a
   assert.equal(trackerOf(recovered).mirrors.has(fork.id), false)
 })
 
-it('leaves 128 cold conversations unobserved at restart and observes before their first mutation', async (t) => {
+it('leaves cold conversations unobserved at restart and observes before their first mutation', async (t) => {
   const dir = useTempDir(t, 'helmx-tracker-cold-')
   const anchors = new Map<number, number>()
   const installSessionDoc = async (k: TestRuntime) => {
@@ -64,8 +64,8 @@ it('leaves 128 cold conversations unobserved at restart and observes before thei
   const resetId = await withResource(openRuntime(dir), async (k) => {
     k.__faux.setResponses([fauxAssistantMessage('coldhistoricanswer')])
     await submitAndWait(k.conversations, 1, 'history before restart')
-    const ids = [1]
-    for (let i = 1; i < 128; i += 1) ids.push((await k.conversations.createConversation()).id)
+    // One cold conversation receives input, the other is reset. Separate tests exercise the LRU limit.
+    const ids = [1, (await k.conversations.createConversation()).id]
     for (const id of ids) {
       const sdk = await requireSdkConversation(harnessOf(k), id)
       const anchor = await sdk.commit(async tx => {
@@ -76,8 +76,8 @@ it('leaves 128 cold conversations unobserved at restart and observes before thei
       anchors.set(id, anchor)
     }
     const mirrors = trackerOf(k).mirrors
-    assert.equal(mirrors.size, 128)
-    assert.equal([...mirrors.values()].filter(m => m.detach !== undefined).length, 128)
+    assert.equal(mirrors.size, ids.length)
+    assert.ok(ids.every(id => mirrors.get(id)?.detach))
     const target = ids.at(-1)!
     const state = await installSessionDoc(k)
     state.set(target, 'prior private context')

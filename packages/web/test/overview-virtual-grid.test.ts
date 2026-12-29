@@ -14,7 +14,8 @@ async function withGrid(
   check: (container: HTMLElement, resize: (width: number) => Promise<void>, measure: (node: HTMLElement) => Promise<void>) => Promise<void>,
 ) {
   const store = typeof group === 'string' ? overviewStore({
-    conversations: Array.from({ length: 300 }, (_, i) => conv({ id: i + 1, nodeId: group === 'node' ? `node-${i + 1}` : 'local' })),
+    // Two pages exceed the 60-item windowing threshold and fill complete two/three-column rows.
+    conversations: Array.from({ length: group === 'node' ? 300 : 72 }, (_, i) => conv({ id: i + 1, nodeId: group === 'node' ? `node-${i + 1}` : 'local' })),
     primaryTarget: { kind: 'overview', params: { group } },
   }) : group
   const style = document.createElement('style')
@@ -28,9 +29,8 @@ async function withGrid(
   try {
     await withOverview(store, async ({ container }) => {
       if (group !== 'node') {
-        const more = () => [...container.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.startsWith('Load more conversations'))
-        for (let index = 0; index < 6 && more(); index++) await actClick(more())
-        assert.ok(!more())
+        await actClick(buttonByText(container, 'Load more conversations'))
+        assert.doesNotMatch(container.textContent ?? '', /Load more conversations/)
       }
       const grid = container.querySelector<HTMLElement>('.overview-sections')!
       const scroller = container.querySelector<HTMLElement>('.screen-host-body')!
@@ -92,22 +92,22 @@ test('总览按实测宽度分排，保留操作区按键、跨窗口单停靠�
     assert.equal(buttons(firstRow()).length, 2)
     await resize(1200)
     assert.equal(buttons(firstRow()).length, 3)
-    assert.ok(buttons(container).length < 90)
+    assert.ok(buttons(container).length < 48)
     await act(async () => buttons(container)[0]!.focus())
     await actKey(document.activeElement, 'ArrowRight')
     assert.ok(document.activeElement?.closest('.overview-card-actions'))
-    await moveFocus('ArrowRight', '#299')
+    await moveFocus('ArrowRight', '#71')
     assert.equal((await actKey(document.activeElement, 'ArrowDown', { altKey: true })).defaultPrevented, false)
-    await moveFocus('ArrowDown', '#296')
+    await moveFocus('ArrowDown', '#68')
     for (const width of [800, 1200]) {
       await resize(width)
-      assert.equal(focusedId(), '#296')
+      assert.equal(focusedId(), '#68')
     }
     await moveFocus('End', '#1')
     assert.ok(container.querySelector<HTMLElement>('.screen-host-body')!.scrollTop > 0)
     await moveFocus('ArrowUp', '#4')
     assert.equal(buttons(container).filter(b => b.tabIndex === 0).length, 1)
-    await moveFocus('Home', '#300')
+    await moveFocus('Home', '#72')
     const toggle = container.querySelector<HTMLButtonElement>('.screen-section-toggle')!
     await act(async () => toggle.focus())
     await actClick(toggle)
@@ -130,13 +130,13 @@ test('总览滚动不卸载焦点卡、右键菜单及后续删除确认框', as
       const [first, focused, menuTrigger, other] = buttons(container)
       await act(async () => focused!.focus())
       await actEvent(menuTrigger!, new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 80, clientY: 50 }))
-      await scroll(9000)
+      await scroll(2500)
       assert.ok(!first!.isConnected && !other!.isConnected && focused!.isConnected && menuTrigger!.isConnected)
       assert.ok(document.querySelector('[role="menu"]'))
       await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Delete conversation' }))
       await waitForCondition(() => !!document.querySelector('[role="alertdialog"]'))
       const dialog = document.querySelector('[role="alertdialog"]')!
-      await scroll(16000)
+      await scroll(4000)
       assert.ok(dialog.isConnected && menuTrigger!.isConnected)
       await actClick(buttonByText(dialog, 'Cancel'))
       assert.deepEqual(stub.deletes, [])
@@ -162,7 +162,7 @@ test('总览以整排实际高度定位下一排，卡片增高和收起后重�
 test('虚拟总览变列和请求结算后仍定位到剩下的请求', async () => {
   const asks = [makeAsk({ id: 'first', createdAt: 1 }), makeAsk({ id: 'next', createdAt: 2 })]
   const blocked = conv({ id: 1, status: 'blocked', pendingAskCount: 2 })
-  const store = overviewStore({ conversations: [blocked, ...Array.from({ length: 300 }, (_, i) => conv({ id: i + 2 }))],
+  const store = overviewStore({ conversations: [blocked, ...Array.from({ length: 72 }, (_, i) => conv({ id: i + 2 }))],
     conversationDetails: { 1: makeConversationDetail(blocked) }, pendingAsks: asks, primaryTarget: { kind: 'overview' } })
   await withGrid(store, async (container, resize) => {
     await resize(400)
@@ -180,19 +180,19 @@ test('虚拟总览变列和请求结算后仍定位到剩下的请求', async ()
 test('同一根下的搜索命中各自占用独立网格位置，首尾和相邻按键按实际会话移动', async () => {
   const store = overviewStore({ primaryTarget: { kind: 'overview', params: { q: 'report' } }, conversations: [
     conv({ id: 1, title: 'Plan' }), conv({ id: 2, parentConversationId: 1, title: 'Review' }),
-    ...Array.from({ length: 300 }, (_, i) => conv({ id: i + 3, parentConversationId: 2, title: `Report ${i}` })),
+    ...Array.from({ length: 72 }, (_, i) => conv({ id: i + 3, parentConversationId: 2, title: `Report ${i}` })),
   ] })
   await withGrid(store, async (container, resize) => {
     await resize(800)
-    assert.ok(buttons(container).length < 90)
+    assert.ok(buttons(container).length < 48)
     await act(async () => buttons(container)[0]!.focus())
-    assert.equal(focusedId(), '#302')
+    assert.equal(focusedId(), '#74')
     await actKey(document.activeElement, 'ArrowRight')
     assert.ok(document.activeElement?.closest('.overview-card-actions'))
-    await moveFocus('ArrowRight', '#301')
+    await moveFocus('ArrowRight', '#73')
     await moveFocus('End', '#3')
     await moveFocus('ArrowUp', '#5')
-    await moveFocus('Home', '#302')
+    await moveFocus('Home', '#74')
     assert.equal(buttons(container).filter(b => b.tabIndex === 0).length, 1)
   })
 })

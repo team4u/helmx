@@ -3,14 +3,12 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { HelmxError } from '@helmx/protocol'
 import { waitFor } from '@helmx/test-kit'
-import { createPlatform } from '../../src/index.js'
+import { createEncryption } from '../../src/encryption.js'
 
 const [operation, dataDir, value, barrierDir] = process.argv.slice(2)
 if (!dataDir || value === undefined || (operation !== 'seal' && operation !== 'open')) throw new Error('Invalid encryption fixture arguments')
 
-const { encryption } = createPlatform({
-  dataDir, externalSkillRoots: [], publish: () => {}, assertWritable: () => {}, addRedaction: () => () => {},
-})
+const encryption = createEncryption(dataDir)
 if (barrierDir !== undefined) {
   await writeFile(join(barrierDir, `${process.pid}.ready`), '')
   await waitFor(() => existsSync(join(barrierDir, 'go')), { timeoutMs: 20_000 })
