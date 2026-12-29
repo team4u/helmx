@@ -507,7 +507,6 @@ function createWebhookRequestHandler(
             requestId: `${triggerRequestPrefix('webhook', id)}${metaAtDispatch.rev}:${auth.timestamp}:${auth.deliveryId}`,
             source: `webhook:${id}`,
             text: host.redact(text),
-            whenBusy: 'followUp',
             createdAt: Date.now(),
           },
           buildTriggerDeliveryTarget({

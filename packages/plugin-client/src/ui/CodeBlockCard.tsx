@@ -113,7 +113,7 @@ function Request({ language, code, conversationId, readOnlyPreview, streaming, s
     sending.current = true
     setState('pending')
     try {
-      await ctx.submitInput(request, { conversationId, whenBusy: 'followUp' })
+      await ctx.submitInput(request, { conversationId })
       setState('sent')
     } catch {
       setState('failed')

@@ -213,8 +213,8 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
 
     const coordSummary = coord.readConversationOrUndefined(group.coordinatorConversationId)
     if (!coordSummary) { await ports.updateGroupMeta(groupId, (d) => { d.coordinatorDetached = true; d.updatedAt = Date.now() }); return }
-    const prevCompletion = lastCoordReportCompletionSeq.get(groupId)
-    if (isStatusActiveRun(coordSummary.status) || (prevCompletion !== undefined && coordSummary.completionSeq <= prevCompletion)) return
+    // Completion guards stall detection. Distinct report ranges can steer the same turn.
+    if (coordSummary.status === 'blocked') return
 
     const fromSeq = anchor?.seq ?? group.coordinatorNotifiedSeq + 1
     const toSeq = anchor ? group.headSeq : group.coordinatorPendingSeq
@@ -249,7 +249,7 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
 
     try {
       await ports.ctx.host.deliverAgentReport(group.coordinatorConversationId, envelope, {
-        whenBusy: 'followUp', requestId,
+        requestId,
         assertBeforeCommit() {
           const live = ports.getGroup(groupId)
           if (live?.status !== 'active' || live.coordinatorDetached || live.inflightReport?.requestId !== requestId) {

@@ -1112,7 +1112,7 @@ test('swarm-unit16: unanswered recovery preserves cursors, retries with distinct
       host: {
         deliverAgentReport: async (id: number, text: string, opts?: { requestId?: string; whenBusy?: string; origin?: unknown; meta?: { renderer?: string } }) => {
           events.push(`deliverAgentReport:${id}:${opts?.requestId ?? ''}`)
-          assert.deepEqual([opts?.origin, opts?.whenBusy, opts?.meta?.renderer], [undefined, 'followUp', 'swarm:board-report'])
+          assert.deepEqual([opts?.origin, opts?.whenBusy, opts?.meta?.renderer], [undefined, undefined, 'swarm:board-report'])
           if (opts?.requestId !== undefined && submissions.has(subKey(id, opts.requestId))) return
           submittedCoords.push({ id, requestId: opts?.requestId, text })
           if (opts?.requestId !== undefined) submissions.set(subKey(id, opts.requestId), { id: `sub-${submittedCoords.length}`, requestId: opts.requestId, status: 'done' })

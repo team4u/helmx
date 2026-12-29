@@ -541,6 +541,7 @@ describe('BtwRunner lifecycle & guards', () => {
     const j1 = await h.runner.join(10, { note: 'Review' })
     assert.ok(j1.joined && !j1.dismissed && h.convs.has(btwId) && h.deliveredReports[0]!.text.includes('Use CAS') && !h.deliveredReports[0]!.text.includes('Fix lock'))
     const j2 = await h.runner.join(btwId, { turnIds: [5, 3], dismiss: true })
+    assert.equal(h.deliveredReports[0]!.opts['whenBusy'], undefined)
     const report = h.deliveredReports[1]!.text
     assert.ok(j2.joined && j2.turnCount === 2 && j2.dismissed && !h.convs.has(btwId))
     assert.ok(report.includes('Check lock ordering') && !report.includes('upstream packet') && report.indexOf('Fix lock') < report.indexOf('Use CAS'))

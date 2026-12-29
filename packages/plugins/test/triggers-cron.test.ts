@@ -193,7 +193,7 @@ test('CRUD/trigger、到点投递、catchUp 重启语义与 dispatch 失败恢�
   assert.deepEqual(await cron(h, 'cron_trigger', { id: 'rep' }), { triggered: true, conversationId: 42 })
   const t0 = h.dispatched[0]!.target
   assert.deepEqual({ src: h.dispatched[0]!.envelope.source, busy: h.dispatched[0]!.envelope.whenBusy, kind: t0.kind, profileId: t0.kind === 'isolated' ? t0.profileId : undefined, keepLast: t0.kind === 'isolated' ? t0.keepLast : undefined }, {
-    src: 'cron:rep', busy: 'followUp', kind: 'isolated', profileId: 'analyst', keepLast: 5,
+    src: 'cron:rep', busy: undefined, kind: 'isolated', profileId: 'analyst', keepLast: 5,
   })
   await expectErr(cron(h, 'cron_trigger', { id: 'nope' }), 'not_found')
   const origDisp = h.dispatchImpl

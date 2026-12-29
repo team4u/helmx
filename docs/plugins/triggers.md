@@ -89,7 +89,7 @@ curl -X POST "http://127.0.0.1:3202/api/plugins/builtin%3Atriggers/routes/webhoo
 
 1. **单次隔离会话（`mode: 'isolated'`，默认）**：每次触发在目标 `profileId`（缺省 `assistant`）下创建全新的 `ownedBy: 'helmx'` 顶层会话（打标 `['trigger', 'cron:<id>' | 'webhook:<id>', 'trigger:isolated']`），以 `whenBusy: 'followUp'` 投递。当回合 `completed` 结算（`turn_settled`）或新触发到来时，通过 `deleteConversationGuarded` 自动清理超出 `keepLast`（默认 `10`，范围 `1..100`）的旧已结算会话——**正在运行（`working`）、等待审批（`blocked` / `pendingAskCount > 0`）、失败（`error`）及 `trigger:dedicated` 会话永不自动删除**。
 2. **专用持续会话（`mode: 'dedicated'`）**：每个触发器固定绑定并复用 1 条专属 `ownedBy: 'helmx'` 会话（打标 `trigger:dedicated`，并发入站单飞创建，原会话被删除时下次自动重建，绝不误用 `trigger:isolated` 会话），以 `whenBusy: 'followUp'` 排队，适合需要跨次保留上下文的持续监控。
-3. **显式注入已有会话（`targetConversationId: <id>`）**：与 `mode` / `profileId` / `keepLast` 互斥；直接向指定会话以 `whenBusy: 'followUp'` 排队投递（不打断人类当前输入），目标不存在显式报 `404 not_found`，绝不静默漂移到其他会话。
+3. **显式注入已有会话（`targetConversationId: <id>`）**：与 `mode` / `profileId` / `keepLast` 互斥。直接向指定会话投递，普通回合忙时默认插话。目标不存在时报 `404 not_found`。
 
 项目会话需要按约定向指定助手汇报时，创建或更新 Cron、Webhook 时可同时提供 `targetConversationId` 和 `replyToConversationId`。前者接收事件，后者是另一条会话的明确回报地址。仅重新提交 `targetConversationId` 即清除回报地址。外部请求正文不能指定或覆盖该地址。配置本身不会发送第二条消息，实际通知由[会话协作](collaboration.md)核对原始事件和收件人后投递。
 

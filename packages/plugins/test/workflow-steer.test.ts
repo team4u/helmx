@@ -305,7 +305,7 @@ describe('workflow 插件 steer 动作（端到端）', () => {
   })
 })
 
-it.for(['native', 'retry', 'parallel'] as const)('真实内核：同一子代理在挂起期间收到追加要求，结算只唤醒父会话一次（%s）', async (mode, t) => {
+it.for(['native', 'retry', 'parallel', 'busy'] as const)('真实内核：同一子代理在挂起期间收到追加要求，结算只唤醒父会话一次（%s）', async (mode, t) => {
   const app = await openWorkflowRuntime({ t, autoStart: true, prefix: 'wf-steer-native-' })
   const parentEntered = deferred<void>(), parentRelease = deferred<void>()
   const { faux } = app
@@ -327,6 +327,7 @@ it.for(['native', 'retry', 'parallel'] as const)('真实内核：同一子代理
       async () => {
         parentEntered.resolve()
         await parentRelease.promise
+        if (mode === 'busy') return fauxToolMsg('hold_for_steer', {})
         return mode === 'native' ? fauxToolMsg('workflow_steer', { runId, text: '改用方案B' }) : fauxAssistantMessage('已通知')
       },
       fauxAssistantMessage('已通知'),
@@ -336,6 +337,10 @@ it.for(['native', 'retry', 'parallel'] as const)('真实内核：同一子代理
     )) as { structuredOutput: { runId: string; execution: { conversationId: number } } }
     const { conversations, plugins } = app.kernel
     await waitFor(() => conversations.getConversation(childId).doing?.startsWith('hold_for_steer:') === true)
+    if (mode === 'busy') {
+      const parent = await conversations.setConversationRuntimeModel(1, { model: conversations.getConversation(1).model, thinkingLevel: 'low' })
+      assert.equal(parent.runtimeModelOverride, true)
+    }
     await conversations.submitInput(1, '改用方案B', { requestId: 'ordinary' })
     await parentEntered.promise
     const correction = (await conversations.getConversationDetail(1)).entries.findLast(e => e.kind === 'helmx.input')!.data as { id: string }
@@ -350,8 +355,10 @@ it.for(['native', 'retry', 'parallel'] as const)('真实内核：同一子代理
       assert.ok(header.kind === 'subagent')
       assert.equal(header.pendingGuidance?.length, 1)
     }
-    parentRelease.resolve()
-    await conversations.waitForIdle(1)
+    if (mode !== 'busy') {
+      parentRelease.resolve()
+      await conversations.waitForIdle(1)
+    }
     const parentSeq = conversations.getConversation(1).completionSeq
     faux.setResponses([
       (ctx) => {
@@ -365,6 +372,12 @@ it.for(['native', 'retry', 'parallel'] as const)('真实内核：同一子代理
     assert.equal(sawSteer, true)
     // The live summary can report completion before the result is persisted and delivered.
     await waitFor(() => !!readPersistedHeader(app.kernel, runId).notifiedAt)
+    if (mode === 'busy') {
+      const receipt = await conversations.getConversationSubmission(1, `helmx:subagent-report:${runId}`)
+      assert.ok(receipt)
+      assert.equal((await conversations.readQueuedInput(1, receipt.id))?.mode, 'steer')
+      parentRelease.resolve()
+    }
     await conversations.waitForIdle(1)
     const run = await inspectRun(app.kernel, runId)
     assert.equal(run.status, 'completed')

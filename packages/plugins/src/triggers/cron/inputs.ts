@@ -32,7 +32,7 @@ const CRON_BASE_INPUT_SCHEMA = s.object({
   replyToConversationId: replyAddress,
   targetConversationId: s.optional(s.integer({
     minimum: 1, maximum: Number.MAX_SAFE_INTEGER,
-    description: 'Explicit existing conversation ID to deliver into with followUp (mutually exclusive with mode/profileId/keepLast)',
+    description: 'Existing conversation ID for direct delivery with default steering (mutually exclusive with mode/profileId/keepLast)',
   })),
   mode: s.optional(s.enum(['isolated', 'dedicated'] as const, {
     description: 'Automated session mode when targetConversationId is omitted (isolated = fresh helmx conversation per run, default; dedicated = one persistent helmx conversation per job)',

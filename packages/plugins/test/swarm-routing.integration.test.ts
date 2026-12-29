@@ -129,14 +129,26 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
       const env = getEnv()
       const { kernel } = env
       let groupId = '', coordId = 0
+      const started = deferred<void>(), release = deferred<void>()
       try {
         ;({ coordId, groupId } = await createSwarmSquad(kernel, env.repoDir, 'Handover Coord', 'Handover Squad'))
         setSwarmRoleResponses(env.faux, {
           coder: [fauxBash('echo step one'), fauxBash('echo step two'), fauxBoardPost(['coordinator'], 'done', 'Shipped after two tool rounds.'), fauxAssistantMessage('Final summary.')],
-          coordinator: [fauxAssistantMessage('Coordinator received the final done report.')],
+          coordinator: [
+            async () => { started.resolve(); await release.promise; return fauxToolMsg('swarm_board_status', {}) },
+            fauxAssistantMessage('Coordinator received the final done report.'),
+          ],
         })
+        await kernel.conversations.submitInput(coordId, 'Review the board while the worker is running.')
+        await started.promise
         const worker = await env.dispatchWorker({ prompt: 'Run two tool steps, then post done.', name: 'coder' }, coordId)
+        await env.waitIdle(worker.workerConversationId)
+        const reports = () => kernel.events.currentSnapshot().conversationLives?.find(l => l.conversationId === coordId)?.queuedInputs
+        await waitFor(() => !!reports()?.length)
+        assert.deepEqual(reports()?.map(q => q.mode), ['steer'])
+        release.resolve()
         await waitSwarmIdle(kernel, worker.workerConversationId, coordId)
+        assert.equal(kernel.conversations.getConversation(coordId).completionSeq, 1)
 
         const posts = await readBoardPosts(kernel, groupId)
         assert.equal(posts.filter((p) => p.from === 'system').length, 0)
@@ -147,6 +159,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
         assert.equal(reportInputs.length, 1)
         assert.match(JSON.stringify(reportInputs[0]!.data ?? ''), /\[done\] @coder/)
       } finally {
+        release.resolve()
         if (groupId && coordId) await env.closeGroup({ groupId }, coordId).catch(() => {})
       }
     })
@@ -358,14 +371,12 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
         // ---- Part 3: Aborted worker with paused wakeup does NOT wedge idle catch-up ----
         const { coordId: coord2Id, groupId: groupId2 } = await newSquad('Catchup Unwedge Coord', 'Catchup Unwedge Squad')
         const fastRelease = deferred<void>()
-        let coord2Calls = 0
         setSwarmRoleResponses(env.faux, {
           slow_aborted: [fauxBash('sleep 30'), fauxAssistantMessage('Should not reach second beat.')],
           fast_done: [async () => { await fastRelease.promise; return fauxBoardPost(['coordinator'], 'done', 'Fast sibling done.') }, fauxAssistantMessage('Fast sibling settled.')],
           coordinator: [
-            () => { coord2Calls += 1; return fauxToolMsg('swarm_abort_worker', { name: 'slow_aborted' }) },
-            () => { coord2Calls += 1; return fauxAssistantMessage('Stopped @slow_aborted, waiting for guidance.') },
-            () => { coord2Calls += 1; return fauxAssistantMessage('Coordinator noted idle catch-up.') },
+            fauxToolMsg('swarm_abort_worker', { name: 'slow_aborted' }),
+            fauxAssistantMessage('Stopped @slow_aborted and noted idle catch-up.'),
           ],
         })
         const slowAborted = await env.dispatchWorker({ groupId: groupId2, name: 'slow_aborted', prompt: 'Run long sleep.' }, coord2Id)
@@ -374,8 +385,9 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
         await env.dispatchWorker({ groupId: groupId2, name: 'fast_done', prompt: 'Finish fast sibling slice.' }, coord2Id)
         fastRelease.resolve()
 
-        await waitFor(() => coord2Calls >= 3 && kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0, { timeoutMs: CHAIN_WAIT_MS })
+        await waitFor(async () => (await getBoardReportEntries(kernel, coord2Id)).length === 2, { timeoutMs: CHAIN_WAIT_MS })
         await waitSwarmIdle(kernel, coord2Id, slowAborted.workerConversationId)
+        assert.equal(kernel.conversations.getConversation(coord2Id).completionSeq, 1)
         const idleCatchup = await findInputData(kernel, coord2Id, (d) => d.id?.startsWith('swarm-report-idle:') === true && d.meta?.['idleCatchup'] === true)
         assert.ok(idleCatchup !== undefined, 'disarmed paused wakeup must NOT wedge idle catch-up report')
         await env.closeGroup({ groupId: groupId2 }, coord2Id)

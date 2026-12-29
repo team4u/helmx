@@ -208,7 +208,7 @@ export function createDeliveryDispatch(options: {
   }
   const dispatchTo = async (event: TriggerPayload, conversationId: number, replyToConversationId?: number): Promise<void> => {
     assertNotClosing(event.source)
-    await host.dispatchTrigger({ ...event, targetConversationId: conversationId, ...(replyToConversationId && { replyToConversationId }), whenBusy: event.whenBusy ?? 'followUp' })
+    await host.dispatchTrigger({ ...event, targetConversationId: conversationId, ...(replyToConversationId && { replyToConversationId }) })
   }
 
   return async (event, target) => {
@@ -219,6 +219,7 @@ export function createDeliveryDispatch(options: {
       return { conversationId: target.conversationId }
     }
 
+    const automation: TriggerPayload = { ...event, whenBusy: event.whenBusy ?? 'followUp' }
     const effectiveProfileId = assertTriggerProfileId(target.profileId ?? DEFAULT_TRIGGER_PROFILE_ID)
     await assertTriggerProfileExists(profiles, effectiveProfileId, 'refusing to deliver to the wrong role')
     assertNotClosing(event.source)
@@ -233,7 +234,7 @@ export function createDeliveryDispatch(options: {
         profileId: effectiveProfileId, tags: [TRIGGER_TAG, sourceTag, TRIGGER_ISOLATED_TAG], ownedBy: 'helmx',
       })
       try {
-        await dispatchTo(event, created.id)
+        await dispatchTo(automation, created.id)
       } catch (err) {
         await host.deleteConversationGuarded?.(created.id, { expectedOwnership: 'helmx' }).catch(() => {})
         throw err
@@ -245,7 +246,7 @@ export function createDeliveryDispatch(options: {
     }
 
     const conversationId = await resolveDedicatedConversation(host, target, effectiveProfileId, dedicatedInflight)
-    await dispatchTo(event, conversationId)
+    await dispatchTo(automation, conversationId)
     return { conversationId }
   }
 }

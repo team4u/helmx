@@ -166,7 +166,7 @@ Swarm 主控汇总和 Workflow 父会话汇报在投递时核对 Work 归属。�
    - `helmx_conversations.owned_by` 缺省为 `'human'`，仅承担 Web 前后台降噪分类与内部后台 GC 核验，**不作为阻断插件或 Agent 操作 `human` 会话的权限墙**。
    - **常规 `ctx.host` 会话端口（内置与外部插件一致）**：
      - `createConversation` 未传 `ownedBy` 时默认 `'human'`；`forkConversation` 未传 `ownedBy` 时默认继承源会话 `ownedBy` 且保持同级（`parentConversationId: undefined`），同步投影只读 `forkedFrom?: { conversationId, entryId? }` 血缘；
-     - `updateConversation`、`setConversationRuntimeModel`、`deliverAgentReport` 与 `markConversationOwnership` 均对内置及外部插件开放。`deliverAgentReport` 锁定 `origin: 'agent'`，必填非空 `requestId` 与 `meta.renderer`，支持附件和引用。`whenBusy` 缺省为 `followUp`，也可选 `steer` 或 `reject`。新提交可通过 `whenPendingAsk: 'reject'`、`expectedStateSeq` 和同步 `assertBeforeCommit` 复核待答状态、水位及路由。
+     - `updateConversation`、`setConversationRuntimeModel`、`deliverAgentReport` 与 `markConversationOwnership` 均对内置及外部插件开放。`deliverAgentReport` 锁定 `origin: 'agent'`，必填非空 `requestId` 与 `meta.renderer`，支持附件和引用。`whenBusy` 沿用普通输入的默认值 `steer`，也可显式指定 `followUp` 或 `reject`。新提交可通过 `whenPendingAsk: 'reject'`、`expectedStateSeq` 和同步 `assertBeforeCommit` 复核待答状态、水位及路由。
    - **后台 GC 守护端口（`*Guarded`）**：`submitInputGuarded`、`updateConversationGuarded`、`abortAgentSubmission`、`abortConversationGuarded`、`deleteConversationGuarded`、`resetConversationGuarded`、`compactConversationGuarded` 保留用于内部自动化回路（如 `triggers` `keepLast` 清理、`workflow` 恢复与级联中止、`swarm` 成员唤醒与清理、`spawn` 中止桥），在会话串行域内、于不可逆 SDK 调用前同步复核存在性、`expectedOwnership`（严禁误删 `'human'` 会话）与可选 `expectedStateSeq` CAS 水位；失配抛 `404` / `409 ownership_conflict` / `409 state_seq_conflict`，绝不执行副作用。
 2. **第一方人类交互渠道（`ctx.humanChannel`）**：
    - 外部聊天终端（微信、飞书、Telegram、Discord 等）通过 `ctx.humanChannel(spec)` 获取 `HumanChannelHandle`，用于代表真实人类向对话投递消息。

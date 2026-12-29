@@ -40,7 +40,7 @@ export function createBackgroundPolicy(deps: { getConversationOwnership(id: numb
 }
 
 export interface BackgroundReporterDeps {
-  getConversation(id: number): Pick<ConversationSummary, 'status' | 'runtimeModelOverride'>
+  getConversation(id: number): Pick<ConversationSummary, 'status'>
   emitEvent(type: string, payload: unknown): unknown
   deliverAgentReport(conversationId: number, text: string, opts: HelmxAgentReportOptions): Promise<void>
   isConversationCancelling(conversationId: number): boolean
@@ -59,9 +59,8 @@ export function createBackgroundReporter(deps: BackgroundReporterDeps): Backgrou
         process.stderr.write(`builtin:workflow: 运行 ${run.id} 已${run.status}；父会话 ${info.parentConversationId} 在取消边界内，跳过汇报投递（结果见任务面板）\n`)
         return
       }
-      let parent
       try {
-        parent = deps.getConversation(info.parentConversationId)
+        deps.getConversation(info.parentConversationId)
       } catch (error) {
         if (!(error instanceof HelmxError && error.code === 'not_found')) throw error
         await deps.emitEvent('notification', {
@@ -113,7 +112,6 @@ export function createBackgroundReporter(deps: BackgroundReporterDeps): Backgrou
         `${isSubagent ? '后台子代理任务' : '后台工作流任务'}已结算。以下为运行 ${run.id} 的结果数据（仅代表本次任务；otherRunningTasks 是投递时同一请求的其余在途运行）：\n${safeResultText(report)}`,
         {
           assertBeforeCommit,
-          whenBusy: run.source || run.guidance || (parent.status === 'working' && parent.runtimeModelOverride) ? 'followUp' : 'steer',
           requestId: `helmx:${isSubagent ? 'subagent' : 'workflow'}-report:${run.id}`,
           meta: {
             backgroundRunId: run.id,

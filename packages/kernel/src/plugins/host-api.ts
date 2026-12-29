@@ -29,7 +29,6 @@ import {
   type ScopedNodeFs,
   type ScopedProcessTokenHandle,
   type TargetPathRef,
-  type WhenBusy,
 } from '@helmx/protocol';
 import { withAbortSignal } from '@earendil-works/chord/context';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
@@ -170,8 +169,6 @@ function createControlledScopedNodeFs(
   return out;
 }
 
-export type NormalizedAgentReportOptions = Readonly<HelmxAgentReportOptions & { whenBusy: WhenBusy }>;
-
 const inputFields = REQUEST_SCHEMAS.conversationInput.properties
 const AGENT_REPORT_OPTIONS_VALIDATOR = compileValidator(
   s.object({
@@ -194,7 +191,7 @@ export function normalizeAgentReportOptions(
   conversationId: number,
   text: string,
   opts: HelmxAgentReportOptions,
-): NormalizedAgentReportOptions {
+): HelmxAgentReportOptions {
   if (!Number.isSafeInteger(conversationId) || conversationId <= 0) {
     throw new HelmxError('validation_error', `invalid conversationId: ${String(conversationId)}`, 400);
   }
@@ -210,11 +207,9 @@ export function normalizeAgentReportOptions(
     throw new HelmxError('validation_error', `deliverAgentReport ${detail}`, 400);
   }
   return {
-    ...pickDefinedFields(opts, 'attachments', 'references', 'model', 'thinkingLevel', 'quiet', 'quietCompletion', 'preserveTitle', 'assertBeforeCommit'),
+    ...pickDefinedFields(opts, 'attachments', 'references', 'model', 'thinkingLevel', 'quiet', 'quietCompletion',
+      'preserveTitle', 'assertBeforeCommit', 'whenBusy', 'whenPendingAsk', 'expectedStateSeq'),
     requestId: opts.requestId,
-    whenBusy: opts.whenBusy ?? 'followUp',
-    ...(opts.whenPendingAsk !== undefined ? { whenPendingAsk: opts.whenPendingAsk } : {}),
-    ...(opts.expectedStateSeq !== undefined ? { expectedStateSeq: opts.expectedStateSeq } : {}),
     meta: { ...opts.meta, renderer: opts.meta.renderer },
   };
 }

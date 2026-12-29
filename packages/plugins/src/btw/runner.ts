@@ -820,7 +820,7 @@ export class BtwRunner {
       }
       const requestId = `btw-join:${session.runId}:${randomUUID()}`
       await this.deps.ctx.host.deliverAgentReport(session.parentConversationId, formatBtwJoinPayload(report), {
-        whenBusy: 'followUp', requestId,
+        requestId,
         meta: {
           renderer: BTW_JOIN_REPORT_RENDERER, ...report, parentProfileId: session.parentProfileId,
           summary: summarizeBtwJoinPreview(report),

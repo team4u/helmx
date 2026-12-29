@@ -280,7 +280,7 @@ it('prepareRecovery 屏障：意外错误上抛可重试恢复；ownership_confl
   assert.deepEqual(host2.guardedAborts, [31, 32])
 })
 
-it('纠偏通知隔离不同父请求与追加输入，无来源的纠偏也排队送达', async () => {
+it('纠偏通知按父请求与追加输入区分并行任务，统一继承宿主忙时策略', async () => {
   const source = { conversationId: 1, requestId: 'original', inputId: 'first' }
   const guidance = { inputId: 'second' }
   const base = {
@@ -299,7 +299,7 @@ it('纠偏通知隔离不同父请求与追加输入，无来源的纠偏也排�
       const { runId, otherRunningTasks, guidance: delivered } = JSON.parse(text.split('\n').slice(1).join('\n'))
       assert.deepEqual(otherRunningTasks.map((task: { runId: string }) => task.runId),
         runId === 'guided' ? ['same'] : runId === 'corrected' ? ['no-source'] : [])
-      assert.equal(opts.whenBusy, runId === 'unknown-run' ? 'steer' : 'followUp')
+      assert.equal(opts.whenBusy, undefined)
       if (runId === 'guided') assert.deepEqual(delivered, guidance)
     },
   })
@@ -337,7 +337,7 @@ it('createBackgroundReporter 契约矩阵与忙时策略：完成或失败正常
       assert.doesNotMatch(call.text, /model|thinkingLevel|durationMs|nodeCount|private|tier\//)
       assert.equal(call.conversationId, 1)
       assert.equal('origin' in call.opts, false)
-      assert.equal(call.opts.whenBusy, 'steer')
+      assert.equal(call.opts.whenBusy, undefined)
       assert.equal(call.opts.requestId, `helmx:${kind}-report:${runId}`)
       assert.equal(call.opts.meta['kind'], `${kind}_report`)
       assert.equal(call.opts.meta['renderer'], 'workflow:background-report')
@@ -360,19 +360,4 @@ it('createBackgroundReporter 契约矩阵与忙时策略：完成或失败正常
     runId: 'wf_ext', name: 'external', status: 'completed', otherRunningTasks: [], execution, agentType: 'acp:worker',
   })
   assert.doesNotMatch(submits.at(-1)!.text, /acp:worker|tier\/requested|private prompt/)
-
-  for (const [idx, c] of ([
-    { parent: { id: 1, status: 'working', runtimeModelOverride: true }, expected: 'followUp' },
-    { parent: { id: 1, status: 'working', runtimeModelOverride: false }, expected: 'steer' },
-    { parent: { id: 1, status: 'working' }, expected: 'steer' },
-    { parent: { id: 1, status: 'idle', runtimeModelOverride: true }, expected: 'steer' },
-  ] as const).entries()) {
-    const busySubmits: Array<{ whenBusy?: string }> = []
-    const r = createBackgroundReporter({
-      getConversation: () => c.parent, emitEvent: () => {}, isConversationCancelling: () => false, listActiveRuns: () => [],
-      deliverAgentReport: async (_cid, _t, opts) => { busySubmits.push({ whenBusy: opts.whenBusy }) },
-    })
-    await r.deliver({ id: `wf_busy_${idx}`, name: 'busy', conversationId: 1, kind: 'subagent', status: 'completed', createdAt: 1, updatedAt: 2, result: { ok: true } }, { parentConversationId: 1, agentType: 'worker' })
-    assert.deepEqual(busySubmits, [{ whenBusy: c.expected }])
-  }
 })

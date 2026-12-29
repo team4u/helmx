@@ -274,6 +274,7 @@ test('公开路由：HTTP 语义、body 限流/UTF-8、关闭态、isolated/dedi
   assert.equal((await callWebhook(h.host, 'direct', '{"replyToConversationId":6}', 'topsecret')).status, 202)
   assert.equal(h.backend.dispatched.at(-1)!.replyToConversationId, 5)
   assert.equal(h.backend.dispatched.at(-1)!.targetConversationId, 7)
+  assert.equal(h.backend.dispatched.at(-1)!.whenBusy, undefined)
   h.backend.closing = true
   assert.equal((await callWebhook(h.host, 'direct', 'payload', 'topsecret')).status, 409)
   h.backend.closing = false
@@ -287,6 +288,7 @@ test('公开路由：HTTP 语义、body 限流/UTF-8、关闭态、isolated/dedi
   assert.ok(dedId >= 100 && h.backend.conversations.get(dedId)!.ownedBy === 'helmx' && h.backend.conversations.get(dedId)!.profileId === 'worker')
   assert.equal((await callWebhook(h.host, 'to-worker', 'p2', 'topsecret')).status, 202)
   assert.equal(h.backend.dispatched.at(-1)!.targetConversationId, dedId)
+  assert.equal(h.backend.dispatched.at(-1)!.whenBusy, 'followUp')
   await h.backend.deleteConversationGuarded(dedId)
   assert.equal((await callWebhook(h.host, 'to-worker', 'p3', 'topsecret')).status, 202)
   const rebuilt = h.backend.getConversation(h.backend.dispatched.at(-1)!.targetConversationId)
