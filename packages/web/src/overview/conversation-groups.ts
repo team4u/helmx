@@ -92,8 +92,8 @@ export function conversationRootFilter(scope?: ConversationScope) {
   if (scope) return ({ id }: Pick<ConversationSummary, 'id'>) => scope.directory.byConversation.get(id)?.id === scope.group.id
 }
 
-export function scopedAgentTarget(profileId: string, scope: ConversationScope) {
-  return { kind: 'agent' as const, profileId, draftScope: { pluginId: scope.directory.pluginId, id: scope.group.id } }
+export function groupDraftScope(scope: ConversationScope) {
+  return { pluginId: scope.directory.pluginId, id: scope.group.id }
 }
 
 export function conversationGroupTarget(directory: ConversationDirectory, groupId?: string, params?: Record<string, string>) {

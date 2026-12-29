@@ -58,7 +58,7 @@ import { useSidebarWindow } from './use-sidebar-window.js'
 import { collectEnabledPluginIds, isProfileVisible } from './conversation-status-model.js'
 import { ElapsedTimer } from './ElapsedTimer.js'
 import { hasActiveTextSelection, hasBlockingOverlay } from './mobile-drawer-gesture.js'
-import { conversationScopeKey, conversationRootFilter, resolveConversationScope, projectOf } from '../overview/conversation-groups.js'
+import { conversationScopeKey, conversationRootFilter, resolveConversationScope, groupDraftScope, projectOf } from '../overview/conversation-groups.js'
 import { ConversationScopeStatus } from '../overview/ConversationScopeStatus.js'
 import { useConversationGrouping, useConversationScopeCheck, useDirectoryMembers } from '../overview/use-conversation-grouping.js'
 import { SidebarFilterChips } from './SidebarFilterChips.js'
@@ -815,7 +815,7 @@ export function SidebarConversationList({ store, viewedConversationIds, onNaviga
   }, [pendingLocate, cardGroups, activeCollapsedKeys, toggleGroupCollapsed, listWindow.apiRef, entries])
 
   const defaultDirectory = directories.find(d => d.defaultGroupId)
-  const topicDraftScope = scope ? { pluginId: scope.directory.pluginId, id: scope.group.id }
+  const topicDraftScope = scope ? groupDraftScope(scope)
     : defaultDirectory && { pluginId: defaultDirectory.pluginId, id: defaultDirectory.defaultGroupId }
   const primaryId = primary.kind === 'conversation' ? primary.conversationId : undefined
   const primaryRoot = primaryId === undefined ? undefined : allCards.find(card => card.tree.members.some(member => member.id === primaryId))?.root.id

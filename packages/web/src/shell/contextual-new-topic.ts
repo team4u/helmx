@@ -9,9 +9,9 @@ import { coreRpc } from '../lib/api.js'
 import { defaultDraftScope, draftGroup } from '../lib/conversation-directory.js'
 import { MAX_ANCESTRY_DEPTH } from '../conversation/ancestry-model.js'
 import type { HelmxExternalStore } from '../lib/helmx-store.js'
-import { agentSlot, agentStandbyTarget } from '../lib/target-path-model.js'
+import { agentSlot, agentStandbyTarget, type AgentTarget } from '../lib/target-path-model.js'
 import { isSameResolvedTarget, type FocusedPanel, type ResolvedTarget } from '../lib/types.js'
-import { readConversationDirectory, resolveConversationScope, scopedAgentTarget, type ConversationScope } from '../overview/conversation-groups.js'
+import { readConversationDirectory, resolveConversationScope, groupDraftScope, type ConversationScope } from '../overview/conversation-groups.js'
 import { openNewTopic } from './new-topic-navigation.js'
 import { resolveNotificationRootId } from './quiet-notify-model.js'
 import { resolveNewTopicTarget } from './shortcuts-model.js'
@@ -34,6 +34,14 @@ export function defaultTopicProfile(store: HelmxExternalStore) {
   return fallback.kind === 'agent' ? fallback.profileId : undefined
 }
 
+export function newTopicPreset(store: HelmxExternalStore, preset: Partial<Omit<AgentTarget, 'kind' | 'draftId'>>, getDoc = store.getPluginDoc) {
+  const { draftScope } = preset
+  const group = draftScope && draftGroup(draftScope, store.getGroupedUi().sidebarItems, getDoc)
+  if (draftScope && (!group || group.archived)) return
+  const profileId = preset.profileId ?? group?.profileId ?? defaultTopicProfile(store)
+  return profileId ? agentStandbyTarget(profileId, draftScope, preset) : { kind: 'profiles' as const }
+}
+
 type TopicMembership = { source: ConversationSummary; rootId: number; memberships: ReadonlyMap<string, string> }
 
 /** Resolve explicit membership from the directory provider. */
@@ -44,16 +52,9 @@ export function contextualTopicTarget(store: HelmxExternalStore, options: TopicO
   const defaultTarget = (preferred?: string): ResolvedTarget | undefined => {
     const scope = defaultDraftScope(items, store.getPluginDoc)
     if (!scope && conversationDraftProviders(store).some(p => p.pointMembership)) return
-    const group = scope && draftGroup(scope, items, store.getPluginDoc)
-    const id = profile ?? preferred ?? group?.profileId ?? defaultTopicProfile(store)
-    return id ? agentStandbyTarget(id, scope) : { kind: 'profiles' }
+    return newTopicPreset(store, { draftScope: scope, profileId: profile ?? preferred })
   }
-  const fromScope = (scope: ConversationScope) => {
-    const group = draftGroup({ pluginId: scope.directory.pluginId, id: scope.group.id }, items, store.getPluginDoc)
-    if (!group || group.archived) return
-    const id = profile ?? group.profileId ?? defaultTopicProfile(store)
-    return id ? scopedAgentTarget(id, { ...scope, group }) : { kind: 'profiles' as const }
-  }
+  const fromScope = (scope: ConversationScope) => newTopicPreset(store, { draftScope: groupDraftScope(scope), profileId: profile })
   if (options.scope) return fromScope(options.scope)
   if (source.kind === 'conversation') {
     const c = store.getConversationSummary(source.conversationId) ?? store.getConversationDetail(source.conversationId) ?? lookup?.source

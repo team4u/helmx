@@ -25,6 +25,7 @@ import type { HelmxStoreActions } from '../../lib/store/types.js'
 import { agentSlot, agentStandbyTarget, type AgentTarget } from '../../lib/target-path-model.js'
 import { isInlineRightStageViewport, isSameResolvedTarget } from '../../lib/types.js'
 import { useIsMobileViewport } from '../../lib/use-media-query.js'
+import { newTopicPreset } from '../../shell/contextual-new-topic.js'
 import { openNewTopic, settleTopicTab } from '../../shell/new-topic-navigation.js'
 import { recordLastCreatedProfile } from '../../profiles/last-created-profile.js'
 import type { AgentStandbyPaneProps } from '../AgentStandbyPane.js'
@@ -460,10 +461,17 @@ export function useStandbyProfileNavigation(input: {
   }
   const setDraftScope: StandbyProfileNavigation['setDraftScope'] = (scope, environment) => {
     if (!scope || locked()) return
-    const next = agentStandbyTarget(profileId, scope, environment)
     const currentScope = draftScope ?? (store && defaultDraftScope(store.getGroupedUi().sidebarItems, store.getPluginDoc))
-    if (scope.pluginId === currentScope?.pluginId && scope.id === currentScope.id) change(next)
-    else openNewTopic({ target: next, panel, openTarget, store })
+    if (scope.pluginId === currentScope?.pluginId && scope.id === currentScope.id) {
+      change(agentStandbyTarget(profileId, scope, environment))
+      return
+    }
+    const next = store && newTopicPreset(store, { draftScope: scope, ...environment })
+    if (!next) {
+      pushNotice({ type: 'notification', level: 'error', title: t('shell.scope.loadFailed') })
+      return
+    }
+    openNewTopic({ target: next, panel, openTarget, store })
   }
   const switchProfile: StandbyProfileNavigation['switchProfile'] = (id, close) => {
     if (id === profileId) { close?.(); return }

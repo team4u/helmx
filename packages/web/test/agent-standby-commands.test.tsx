@@ -282,7 +282,7 @@ describe('agent-standby-commands', () => {
     function ScopeProbe(props: ComposerToolbarSlotProps) {
       return e('div', { 'data-active-scope': props.draftScope?.id ?? 'none' },
         ...[a, b].map((scope) => e('button', {
-          type: 'button', key: scope.id, onClick: () => props.setDraftScope?.(scope, env),
+          type: 'button', key: scope.id, onClick: () => props.setDraftScope?.(scope, props.draftScope?.id === scope.id ? env : undefined),
         }, scope.id)))
     }
     seedTeams()
@@ -293,23 +293,25 @@ describe('agent-standby-commands', () => {
     } })
     const store = await mountStandbyPane()
     const primaryKey = draftIdOf(store.getPrimaryTarget())
-    const betaKey = standbyDraftKey({ panel: 'primary', profileId: 'assistant', ...env, draftScope: b })
+    const betaKey = standbyDraftKey({ panel: 'primary', profileId: 'assistant', draftScope: b })
     const select = async (id: string) => {
       await waitForCondition(() => !!q('[data-active-scope]'))
       await actClick(buttonByText(document, new RegExp(`^${id}$`)))
       await waitForCondition(() => !!q(`[data-active-scope="${id}"]`))
-      return waitForComposerEditor(document, MAIN_SEL)
+      return waitForComposerEditor(document)
     }
     typeText(textarea(), 'plain')
     updateStandbyDraft(betaKey, { text: 'beta draft' })
     const alpha = await select('alpha')
     const alphaKey = draftIdOf(store.getPrimaryTarget())
+    assert.deepEqual(store.getPrimaryTarget(), { ...alphaTarget, profileId: 'coder', draftId: alphaKey })
     assert.equal(alpha.value, '')
     typeText(alpha, 'alpha draft')
     act(() => { updateStandbyDraft(alphaKey, { inputMeta: { other: { keep: true }, team: { scopeId: 'wrong' } } }) })
     assert.equal((await select('beta')).value, 'beta draft')
     assert.equal(getStandbyDraft(primaryKey).text, 'plain')
     const restored = await select('alpha')
+    assert.equal(draftIdOf(store.getPrimaryTarget()), alphaKey)
     assert.equal(restored.value, 'alpha draft')
     await actKey(restored, 'Enter')
     assert.equal(state.createCalls.length, 0)
@@ -336,7 +338,7 @@ describe('agent-standby-commands', () => {
     } finally { lookup.mockRestore() }
     await actKey(restored, 'Enter')
     await waitForCondition(() => store.getPrimaryTarget().kind === 'conversation')
-    assert.deepEqual(state.createCalls, [{ profileId: 'assistant', scope: a, workspaceId: 'repo' }])
+    assert.deepEqual(state.createCalls, [{ profileId: 'coder', scope: a, workspaceId: 'repo' }])
     assert.deepEqual(state.submitCalls[0]?.body, { text: 'alpha draft', meta: { team: { scopeId: 'alpha' }, other: { keep: true } } })
     assert.equal(getStandbyDraft(alphaKey).text, '')
     assert.equal(getStandbyDraft(betaKey).text, 'beta draft')

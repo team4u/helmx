@@ -235,6 +235,19 @@ test('new topic from another group or role does not claim the project editor', a
   assert.ok(document.activeElement !== editor)
 })
 
+test('project editor opens the same default profile and draft as New topic', async () => {
+  const { store, root } = await mountProject()
+  const beta = { ...draftScope, id: 'beta' }
+  await act(async () => startNewTopic(store, { source: { ...project, params: { team: beta.id } } }))
+  const target = store.getPrimaryTarget()
+  assert.ok(target.kind === 'agent' && target.draftId && target.profileId === 'coder')
+  act(() => updateStandbyDraft(target.draftId!, { text: 'shared beta draft' }))
+  await root.rerender(<HostStoreProviders value={store}><GroupComposerHost draftScope={beta} isSplit={false} /></HostStoreProviders>)
+  const editor = await waitForComposerEditor(root.host)
+  assert.equal(editor.closest('[data-draft-id]')?.getAttribute('data-draft-id'), target.draftId)
+  assert.equal(editor.value, 'shared beta draft')
+})
+
 test('new topic reuses an in-progress draft for the same project and role after leaving the project page', async () => {
   const { store } = await mountProject()
   const open = async () => {

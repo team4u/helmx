@@ -14,7 +14,7 @@ import {
   resolveOverviewCardTiming, resolveOverviewDescendantChipAnchor, resolveUnreadFinalResultTarget,
   OVERVIEW_DESCENDANT_LIMIT, OVERVIEW_LONG_RUNNING_THRESHOLD_MS, OVERVIEW_LONG_WAITING_THRESHOLD_MS,
 } from '../src/overview/overview-model.js'
-import { conversationScopeKey, readConversationDirectory, resolveConversationScope, scopedAgentTarget, conversationRootFilter } from '../src/overview/conversation-groups.js'
+import { conversationScopeKey, readConversationDirectory, resolveConversationScope, groupDraftScope, conversationRootFilter } from '../src/overview/conversation-groups.js'
 import { buildNewTopicCandidates } from '../src/shell/sidebar-model.js'
 import { formatLocationHash, hashHasPrimaryTarget, parseLocationHash, shouldPushLocationHistory } from '../src/lib/url-hash-model.js'
 import { spaceForTarget } from '../src/lib/types.js'
@@ -60,7 +60,7 @@ test('conversation grouping validates public documents and keeps same-named grou
   assert.equal(archiveQueryResponse({ q: 'Space A', rootsOnly: true, includeDirectoryMatches: false }, fixture).counts.all, 0)
   const roots = localCards(conversations).map(card => card.root)
   assert.deepEqual(roots.filter(conversationRootFilter(scope)!).map(c => c.id), [1])
-  assert.deepEqual(scopedAgentTarget('coder', scope), { kind: 'agent', profileId: 'coder', draftScope: { pluginId: 'demo', id: 'one/two' } })
+  assert.deepEqual(groupDraftScope(scope), { pluginId: 'demo', id: 'one/two' })
   assert.deepEqual(overviewFilterParamsRepair({ group: directory.key, scope: key }), null)
 })
 
