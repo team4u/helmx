@@ -72,7 +72,7 @@ function tabItem(
   const conv = target?.kind === 'conversation' ? conversationIndex(catalog.conversations).get(target.conversationId) : undefined
   const group = resolveWorkspaceTabGroup(key, catalog)
   const subtitle = open?.subtitle ?? resolveWorkspaceTabSubtitle(key, catalog)
-  const groupedSubtitle = open && resolveWorkspaceTabGroupedSubtitle(key, catalog)
+  const groupedSubtitle = open && (target?.kind === 'agent' ? subtitle : resolveWorkspaceTabGroupedSubtitle(key, catalog))
   const title = open ? label : conv?.title.trim() || label.trim() || key
   const affinity = resolveTabAffinity(target, conv)
   const icon = open ? open.icon : 'rotate-ccw'

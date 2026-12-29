@@ -91,7 +91,7 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
     return () => { vv.removeEventListener('resize', sync); vv.removeEventListener('scroll', sync); modalEl.style.removeProperty('--palette-vvh') }
   }, [modalEl])
 
-  const catalog = useOmniboxCatalog({ inputEl, searchDebounceMs, suggestNow, onClose, scope, contextOnly, expanded, locateConversation })
+  const catalog = useOmniboxCatalog({ inputEl, searchDebounceMs, suggestNow, onClose, scope, contextOnly, expanded, splitMode, locateConversation })
   const { setQuery } = catalog.search
   const {
     search, directSearchPending, directSearchFailed, primaryTarget,
