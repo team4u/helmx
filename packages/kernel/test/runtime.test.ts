@@ -314,11 +314,16 @@ describe('KernelRuntime start/close concurrency, FTS rebuild, orphans & node iso
       await assertRejectsCode(() => kernel.conversations.createConversation(badInit), 'validation_error', 400)
     }
 
+    for (const target of [
+      { parentConversationId: localParent.id, nodeId: 'node-b', cwd: '/node-b/ws' },
+      { parentConversationId: remoteParent.id, nodeId: 'node-a' },
+      { parentConversationId: remoteParent.id, cwd: '/node-a/parent' },
+    ]) {
+      await assertRejectsCode(() => kernel.conversations.createConversation(target), 'node_offline', 409)
+    }
     const checks: Array<[Parameters<typeof kernel.conversations.createConversation>[0], string, string]> = [
       [{ profileId: 'worker' }, 'local', dir],
       [{ profileId: 'worker', parentConversationId: remoteParent.id }, 'node-a', '/node-a/parent'],
-      [{ profileId: 'worker', parentConversationId: localParent.id, nodeId: 'node-b', cwd: '/node-b/ws' }, 'node-b', '/node-b/ws'],
-      [{ parentConversationId: remoteParent.id, nodeId: 'node-a' }, 'node-a', '/node-a/parent'],
       [{ profileId: 'worker', parentConversationId: remoteParent.id, nodeId: 'local' }, 'local', dir],
     ]
     for (const [init, nodeId, cwd] of checks) {

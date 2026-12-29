@@ -194,7 +194,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
 
   it('queries one group in both directions and anchors to exact root or child rows', async (t) => {
     const k = await useCoreRuntime(t)
-    const create = (title: string, parentConversationId?: number) => k.conversations.createConversation({ title, parentConversationId, cwd: '/fixture' })
+    const create = (title: string, parentConversationId?: number) => k.conversations.createConversation({ title, parentConversationId, cwd: parentConversationId === undefined ? '/fixture' : undefined })
     const snapshot = k.events.currentSnapshot()
     const root = await create('query-fixture root')
     const child = await create('query-fixture child', root.id)
@@ -588,6 +588,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const pluginId = 'ext:query-directory'
     const directoryKey = `groups:${pluginId}/index`
     const root = await k.conversations.createConversation({ title: 'query-scope live', cwd: k.dataDir })
+    mkdirSync(join(k.dataDir, 'child'))
     const child = await k.conversations.createConversation({ title: 'query-scope nested', parentConversationId: root.id, cwd: `${k.dataDir}/child`, ownedBy: 'helmx' })
     const automated = await k.conversations.createConversation({ title: 'query-scope background', ownedBy: 'helmx' })
     const archive = await k.conversations.createConversation({ title: 'query-scope archived', tags: [ARCHIVED_TAG] })

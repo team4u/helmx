@@ -429,8 +429,10 @@ describe('real PluginHost integration', () => {
     const kernel = await openTestRuntime(t)
     const pluginId = 'test:teams'
     let hooks = 0, committed = 0
+    let move!: (id: number, group: string) => void
     await kernel.plugins.register(makeTestPlugin(pluginId, ctx => {
       const members = ctx.sessionDoc('member', null as { group: string } | null, { public: true })
+      move = (id, group) => members.set(id, { group })
       ctx.ui.sidebarItem({
         id: 'teams', label: 'Teams', target: `screen:${pluginId}/teams`,
         conversationGroups: { doc: 'directory', membershipDoc: 'member', membershipField: 'group', label: 'Team', groupParam: 'team' },
@@ -457,6 +459,11 @@ describe('real PluginHost integration', () => {
     assert.equal(root.inDefaultGroup, true)
     const child = await kernel.conversations.createConversation({ parentConversationId: root.id })
     assert.equal(child.hasGroupMembership, false)
+    const grandchild = kernel.conversations.createConversation({ parentConversationId: child.id })
+    move(root.id, 'b')
+    await assertRejectsCode(() => grandchild, 'input_blocked', 409)
+    assert.deepEqual(kernel.conversations.listConversations({ parentConversationId: child.id }), [])
+    move(root.id, 'a')
     const send = (scopeId: string) => kernel.conversations.submitInput(root.id, 'test', { meta: { [pluginId]: { scopeId } } })
     await assertRejectsCode(() => send('b'), 'input_blocked', 409)
     assert.equal(hooks, 0)
