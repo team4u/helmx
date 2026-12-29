@@ -4,12 +4,10 @@ import {
   type ConversationSummary, type DraftScope, type HelmxPluginContext, type Infer, type Schema,
 } from '@helmx/protocol'
 import {
-  CONVERSATION_ACTIVITY_CAPABILITY_ID, SWARM_PLUGIN_ID, WORKFLOW_PLUGIN_ID, WORKFLOW_RUNS_DOC,
+  CONVERSATION_ACTIVITY_CAPABILITY_ID, SWARM_PLUGIN_ID, WORKFLOW_PLUGIN_ID,
   type ConversationActivityCapability, type ConversationExecution,
 } from '../contracts.js'
 import { isConsultation } from '../projects/visibility.js'
-import { BOARD_STATE_DOC_NAME } from '../swarm/contracts.js'
-import { WORKFLOW_TASK_SCOPE_DOC } from '../workflow/task-scope.js'
 import { registerConversationArtifacts } from './artifacts.js'
 import { cid, collaboration, trackingSchema } from './contracts.js'
 import { collectTrees, conversationIds, explicitRoots } from './query-scope.js'
@@ -99,15 +97,17 @@ export function watchActivity<K extends number | string>(ctx: HelmxPluginContext
     }
     if (!initial && (changed.size || availabilityChanged)) options.changed(changed, availabilityChanged)
   }
+  const sources = () => new Map(ctx.consume<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID)
+    .map(({ pluginId, impl }) => [pluginId, impl.activityDocs]))
+  let docs = sources()
   refresh(options.scope(), true)
   const offCapability = ctx.onCapabilityChanged(CONVERSATION_ACTIVITY_CAPABILITY_ID, () => {
-    if (!ctx.host.isClosing) refresh(new Set([...previous.keys(), ...options.scope()]))
+    if (ctx.host.isClosing) return
+    docs = sources()
+    refresh(new Set([...previous.keys(), ...options.scope()]))
   })
   const offDoc = ctx.host.onEvent('plugin.session_doc.updated', ({ doc: { pluginId, name, conversationId } }) => {
-    if (pluginId === WORKFLOW_PLUGIN_ID && (name === WORKFLOW_TASK_SCOPE_DOC || name === WORKFLOW_RUNS_DOC) ||
-        pluginId === SWARM_PLUGIN_ID && name === BOARD_STATE_DOC_NAME) {
-      if (options.interested?.(conversationId) !== false) refresh(new Set([conversationId]))
-    }
+    if (docs.get(pluginId)?.includes(name) && options.interested?.(conversationId) !== false) refresh(new Set([conversationId]))
   })
   const offDeleted = ctx.host.onEvent('conversation.deleted', ({ conversationId }) => { previous.delete(conversationId) })
   return () => { offDoc(); offDeleted(); offCapability() }

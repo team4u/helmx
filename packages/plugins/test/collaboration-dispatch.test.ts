@@ -1378,6 +1378,7 @@ dispatchTest('验收时重新核实在途执行、审批和执行目录，不能
   await h.host.register({
     id: 'test:activity', definePlugin(ctx) {
       ctx.provide(CONVERSATION_ACTIVITY_CAPABILITY_ID, {
+        activityDocs: [],
         active() {
           if (state === 'missing') throw new Error('Execution unavailable')
           return state === 'done' ? [] : [{ conversationId: 2, execution: {
@@ -2356,6 +2357,7 @@ dispatchTest('暂停核实期间执行方被删除，重启仍可验收原版成
   await h.host.register({
     id: 'test:activity', definePlugin(ctx) {
       ctx.provide(CONVERSATION_ACTIVITY_CAPABILITY_ID, {
+        activityDocs: [],
         active: () => [], async abortWork() { h.conversations.delete(2) },
       })
     },

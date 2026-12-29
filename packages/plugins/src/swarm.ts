@@ -146,6 +146,7 @@ export function createSwarmPlugin(): PluginDefinition {
         },
       })
       ctx.provide<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID, {
+        activityDocs: [BOARD_STATE_DOC_NAME],
         ownsRun(workId, revision, runId, conversationId) {
           const group = groupsRuntime.getGroup(runId)
           return group !== undefined && group.workId === workId && group.revision === revision &&

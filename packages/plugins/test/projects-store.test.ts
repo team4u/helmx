@@ -8,7 +8,7 @@ import {
 } from '../src/projects/contracts.js'
 import { COLLABORATION_CAPABILITY_ID, COLLABORATION_SCOPE_CAPABILITY_ID, type Collaboration, type ScopeProvider } from '../src/collaboration/contracts.js'
 import { createProjectsPlugin } from '../src/projects.js'
-import { CONVERSATION_ACTIVITY_CAPABILITY_ID, WORKFLOW_PLUGIN_ID, WORKFLOW_RUNS_DOC, type ConversationActivityCapability } from '../src/contracts.js'
+import { CONVERSATION_ACTIVITY_CAPABILITY_ID, type ConversationActivityCapability } from '../src/contracts.js'
 import { createProjectStore, type ProjectStore } from '../src/projects/store.js'
 import type { ProjectListResult } from '../src/projects/actions.js'
 import type { ProjectAttachCandidates } from '../src/projects/conversation-catalog.js'
@@ -202,8 +202,9 @@ test('project list aggregates full member trees and attachment search returns bo
 test('既有后代的后台执行只刷新所属项目，重复投影、普通分叉和版本文档不触发刷新', async t => {
   const running = new Set<number>()
   const h = await openPluginHostHarness(t, {
-    plugins: [{ id: WORKFLOW_PLUGIN_ID, definePlugin(ctx) {
+    plugins: [{ id: 'test:execution', definePlugin(ctx) {
       ctx.provide<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID, {
+        activityDocs: ['jobs'],
         active: ids => [...running].filter(id => ids.has(id)).map(conversationId => ({
           conversationId, execution: { kind: 'workflow', id: String(conversationId), title: 'Test', status: 'running' },
         })),
@@ -221,7 +222,7 @@ test('既有后代的后台执行只刷新所属项目，重复投影、普通�
   const scan = vi.spyOn(h.backend, 'visitConversations')
   const revision = () => h.host.getPublicDoc(pluginId, PROJECT_QUERY_REVISION_DOC).value as ProjectQueryRevision
   const signal = (conversationId: number) => h.dispatchEvent('plugin.session_doc.updated', {
-    doc: { pluginId: WORKFLOW_PLUGIN_ID, name: WORKFLOW_RUNS_DOC, conversationId, value: { runs: [] } },
+    doc: { pluginId: 'test:execution', name: 'jobs', conversationId, value: { runs: [] } },
   })
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   try {

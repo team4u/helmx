@@ -73,6 +73,7 @@ test('quiet turns keep requests, existing unread results and real executions acr
       { id: pluginId, definePlugin: registerConversationQueries },
       { id: WORKFLOW_PLUGIN_ID, definePlugin(ctx) {
         ctx.provide<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID, {
+          activityDocs: [],
           active: () => [
             { conversationId: 1, execution: { kind: 'swarm', id: 'group', title: 'Group', status: 'idle' } },
             { conversationId: 5, execution: { kind: 'workflow', id: 'build', title: 'Build', status: 'running' } },
@@ -106,6 +107,7 @@ test('activity aggregates execution descendants once, excludes forks and keeps f
     plugins: [
       { id: WORKFLOW_PLUGIN_ID, definePlugin(ctx) {
         ctx.provide<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID, {
+          activityDocs: [],
           active(ids) {
             calls.push([...ids].sort((a, b) => a - b))
             return [9, 10].map(id => ({ conversationId: id, execution: { kind: 'workflow', id: String(id), title: 'SECRET', status: 'running' } }))

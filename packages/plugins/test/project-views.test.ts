@@ -58,6 +58,7 @@ async function fixture(t: TestContext) {
       } },
       { id: WORKFLOW_PLUGIN_ID, name: 'Activity', definePlugin(ctx) {
         ctx.provide<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID, {
+          activityDocs: [],
           active(ids) { return ids.has(2) ? [{ conversationId: 2, execution: { kind: 'workflow', id: 'r', title: 'Test', status: 'running' } }] : [] },
         })
       } },
