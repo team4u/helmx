@@ -390,6 +390,7 @@ interface BoardInput {
   nextArchivedBefore?: number
   maxWorkersPerGroup?: number
   resolveMemberLive: (member: GroupMemberState) => MemberLiveSnapshot
+  isBusy?: (member: GroupMemberState, status: MemberLiveSnapshot['liveState']) => boolean
 }
 
 function buildBoard(input: BoardInput, mode: 'status' | 'projection') {
@@ -403,7 +404,7 @@ function buildBoard(input: BoardInput, mode: 'status' | 'projection') {
     const { dispatchKey: _key, dispatchSnapshot: _snapshot, ...state } = m
     const member: BoardViewMember = { ...state, liveState: live.liveState }
     if (active) {
-      if (isStatusActiveRun(live.liveState)) activeWorkingMembers.push(m.name)
+      if (input.isBusy?.(m, live.liveState) ?? isStatusActiveRun(live.liveState)) activeWorkingMembers.push(m.name)
       if (live.model?.trim()) member.model = live.model.trim()
       if (live.thinkingLevel !== undefined) member.thinkingLevel = live.thinkingLevel
       else delete member.thinkingLevel

@@ -85,6 +85,7 @@ export class HelmxStore {
     return this.convRepo.scan(sort, after, conversationIds)
   }
   scanConversationParents(): Iterable<{ id: number; parentConversationId: number }> { return this.convRepo.scanParents() }
+  conversationChildren(id: number) { return this.convRepo.childrenOf(id) }
   getConv(id: number): ConvMeta | undefined { return this.convRepo.get(id) }
   setLastEntryId(id: number, lastEntryId: number): void { this.convRepo.setLastEntryId(id, lastEntryId) }
   setConvOwnership(id: number, owner: ConversationOwnership): boolean {

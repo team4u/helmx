@@ -697,8 +697,9 @@ test('archiving a project while the picker is open discards late workspace resul
 test('mobile project shortcuts count the same roots as the scoped overview and navigate with their filters', async () => {
   onTestFinished(mockMatchMedia(query => /max-width|coarse/.test(query), { innerWidth: 375 }).restore)
   const { store, targets, members } = mobileOverview(true, input => {
+    if (input && typeof input === 'object' && 'rootId' in input && input.rootId === 2) return { items: [{ conversation: conversations[1], bucket: 'needs_attention', targetConversationId: 2 }], total: 1, unavailable: [] }
     assert.deepEqual(input, { projectId: 'alpha', rootId: 3 })
-    return { items: [{ conversation: conversations[2], bucket: 'attention', targetConversationId: 3,
+    return { items: [{ conversation: conversations[2], bucket: 'needs_attention', targetConversationId: 3,
       report: { kind: 'blocked', summary: 'The invoice rules need clarification' } }], total: 1, unavailable: [] }
   })
   const scope = { pluginId, id: alpha.id }
@@ -717,7 +718,7 @@ test('mobile project shortcuts count the same roots as the scoped overview and n
   await withStoreRoot(store, <ConversationPane conversationId={1}/>, async ({ host }) => {
     const overview = mustQuery<HTMLButtonElement>(host, '.project-title-trigger')
     const sheet = () => mustQuery<HTMLElement>(document.body, '.helmx-mobile-sheet')
-    assert.equal(overview.querySelector('.project-attention-count')?.textContent, '1')
+    assert.equal(overview.querySelector('.project-attention-count')?.textContent, '2')
     await actClick(overview)
     assert.match(sheet().textContent!, /The invoice rules need clarification/)
     assert.doesNotMatch(sheet().textContent!, /Answer|Review approval/)
@@ -733,8 +734,8 @@ test('mobile project shortcuts count the same roots as the scoped overview and n
     await actClick(buttonByText(sheet(), 'Review'))
     assert.deepEqual(targets.pop(), ['conversation:3', undefined])
     await actClick(overview)
-    assert.ok(buttonByText(sheet(), 'Running 2'))
-    await actClick(buttonByText(sheet(), 'Needs attention 1'))
+    assert.ok(buttonByText(sheet(), 'Running 1'))
+    await actClick(buttonByText(sheet(), 'Needs attention 2'))
     assert.ok(!document.querySelector('.helmx-mobile-sheet'))
     await actClick(overview)
     await act(async () => store.updateLive(s => ({ ...s, plugins: s.plugins.filter(p => p.id !== collaboration) })))

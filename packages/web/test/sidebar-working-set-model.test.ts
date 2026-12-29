@@ -24,7 +24,7 @@ function liveCards(conversations: ConversationSummary[], overrides: Partial<Para
   return buildSidebarLiveCards({
     trees: collectAttentionTrees({ conversations, background, profiles: BASE_PROFILES, plugins: [] }),
     background, profileLabels: new Map(BASE_PROFILES.map(p => [p.id, p.name])), hiddenProfileIds: new Set(),
-    tracking: new Map(), viewed: new Set(), heldUnreadIds: new Set(), retainedIds: new Set(), queryIds: new Set(), t: enT,
+    viewed: new Set(), heldUnreadIds: new Set(), retainedIds: new Set(), queryIds: new Set(), t: enT,
     ...overrides,
   })
 }
@@ -33,11 +33,11 @@ test('isConversationPinnable, isConversationRenamable, and pinning in quick acce
   assert.ok(isConversationPinnable(conv({ id: 1 })) && !isConversationPinnable(conv({ id: 2, parentConversationId: 1 })) && !isConversationPinnable(conv({ id: 3, ownedBy: 'helmx' })))
   assert.ok(isConversationRenamable(conv({ id: 1 })) && isConversationRenamable(conv({ id: 2, parentConversationId: 1 })) && !isConversationRenamable(conv({ id: 3, ownedBy: 'helmx' })))
 
-  const quietList = Array.from({ length: 11 }, (_, i) =>
+  const idleList = Array.from({ length: 11 }, (_, i) =>
     conv({ id: 100 + i, title: `普通会话 ${i}`, profileId: 'coder', cwd: '/repo/alpha', updatedAt: 50_000 + i * 1000, createdAt: 50_000 + i * 1000 }))
-  const pinnedQuiet = conv({ id: 1, title: '长期置顶项目', profileId: 'coder', cwd: '/repo/alpha', pinned: true, updatedAt: 100, createdAt: 100 })
+  const pinnedIdle = conv({ id: 1, title: '长期置顶项目', profileId: 'coder', cwd: '/repo/alpha', pinned: true, updatedAt: 100, createdAt: 100 })
   const pinnedRunning = conv({ id: 2, title: '置顶进行中', profileId: 'coder', status: 'working', pinned: true, cwd: '/repo/beta', updatedAt: 200, createdAt: 200 })
-  const cards = liveCards([pinnedQuiet, pinnedRunning, ...quietList], { t: zhT })
+  const cards = liveCards([pinnedIdle, pinnedRunning, ...idleList], { t: zhT })
   assert.equal(cards.length, 10)
   assert.ok(cards.every(card => card.profileLabel === '编码专员'))
 
@@ -49,32 +49,27 @@ test('isConversationPinnable, isConversationRenamable, and pinning in quick acce
   assert.equal(statusWs.groups[1]?.cards.length, 8)
 })
 
-test('sidebar promotes pinned and active trees before splitting quiet roots by follow-up', () => {
-  const tracking = new Map<number, 'open' | 'resolved'>([
-    [1, 'resolved'], [2, 'open'], [3, 'resolved'], [4, 'open'], [5, 'resolved'], [6, 'open'], [7, 'resolved'], [8, 'open'],
-  ])
+test('sidebar promotes pinned and active trees and orders idle roots by last update', () => {
   const cards = liveCards([
     conv({ id: 1, pinned: true }), conv({ id: 2, pinned: true, status: 'working' }),
     conv({ id: 3, status: 'blocked' }), conv({ id: 4, status: 'done', unread: true }),
     conv({ id: 5 }), conv({ id: 50, parentConversationId: 5, status: 'working' }),
     conv({ id: 6, updatedAt: 50_000 }), conv({ id: 7 }), conv({ id: 8 }),
     conv({ id: 9 }), conv({ id: 10 }), conv({ id: 11 }), conv({ id: 90, parentConversationId: 9 }),
-  ], { tracking })
-  const input = { cards, tracking, t: (key: string) => key }
-  const ws = buildSidebarGroupedWorkingSet(input)
-  assert.deepEqual(ws.groups.map(g => [g.key, g.cards.map(c => c.root.id)]), [
-    ['pinned', [2, 1]], ['bucket:needs_attention', [3]], ['bucket:unread_done', [4]],
-    ['bucket:running', [5]], ['bucket:following', [6, 8]], ['bucket:quiet', [11, 10, 9, 7]],
   ])
-  assert.deepEqual(ws.groups.slice(-2).map(g => g.label), ['shell.sidebar.following', 'shell.sidebar.recent'])
+  const ws = buildSidebarGroupedWorkingSet({ cards, t: enT })
+  assert.deepEqual(ws.groups.map(g => [g.key, g.cards.map(c => c.root.id)]), [
+    ['pinned', [2, 1]], ['bucket:needs_attention', [3]], ['bucket:running', [5]],
+    ['bucket:unread_done', [4]], ['bucket:idle', [6, 11, 10, 9, 8, 7]],
+  ])
+  assert.equal(ws.groups.at(-1)?.label, 'Recent')
   assert.equal(ws.totalRootCount, 11)
-  assert.deepEqual(ws.groups.slice(0, 5).map(g => tracking.get(g.cards[0]!.root.id)), ['open', 'resolved', 'open', 'resolved', 'open'])
   assert.equal(ws.singleMatchId, undefined)
 })
 
 test('sidebar keeps server root matches while refreshing live display fields and tree activity', () => {
   const root = conv({ id: 5, title: 'Release', profileId: 'coder' })
-  const conversations = [root, conv({ id: 50, title: 'Worker', parentConversationId: 5, status: 'working' }),
+  const conversations = [root, conv({ id: 50, title: 'Worker', parentConversationId: 5, status: 'working', quiet: true, runStartedAt: 1234 }),
     conv({ id: 6, title: 'Release', ownedBy: 'helmx' }), conv({ id: 7, title: 'Release', tags: [ARCHIVED_TAG] })]
   const latest = { ...root, title: 'Updated', stateChangeSeq: root.stateChangeSeq + 1 }
   const find = (query: string, profileId?: string) => {
@@ -90,6 +85,7 @@ test('sidebar keeps server root matches while refreshing live display fields and
   assert.equal(match.singleMatchId, 5)
   assert.equal(match.groups[0]?.key, 'bucket:running')
   assert.equal(match.groups[0]?.cards[0]?.root.title, 'Updated')
+  assert.equal(match.groups[0]?.cards[0]?.runningSince, 1234)
   assert.equal(match.groups[0]?.cards[0]?.summaryText, '1 sub-conversations active')
   assert.equal(find('  ', 'coder').singleMatchId, 5)
   assert.equal(find(' #5 ').singleMatchId, 5)
@@ -97,67 +93,68 @@ test('sidebar keeps server root matches while refreshing live display fields and
   assert.deepEqual(find('Release', 'assistant').groups, [])
 })
 
-test('open blockers outrank unread completions but leave active trees running in overview and sidebar', () => {
+test('scoped blockers outrank running and completed trees in overview and sidebar', () => {
   const conversations = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(id => conv({ id, status: 'done', unread: id <= 4 || id === 9,
     contextUsage: id === 7 ? { tokens: 1, compacting: true } : undefined }))
   conversations.push(conv({ id: 60, parentConversationId: 6, status: 'working' }))
   const doc = { byConversation: { 1: 'open', 2: 'open', 3: 'open', 4: 'open', 5: 'open', 6: 'open', 7: 'open', 8: 'resolved' },
-    attentionScopes: { 1: [null], 2: [null], 3: [null], 4: [null], 6: [null], 7: [null] } }
+    attentionScopes: { 1: [null], 2: [null], 3: [null], 4: [null], 6: [null] } }
   const fixture = { conversations, activePlugins: new Set(['tasks']), pluginDocs: { 'tasks/live': doc }, uiContributions: [
     { pluginId: 'tasks', surface: 'plugin.slot' as const, spec: { id: 'state', target: OVERVIEW_CARD_META_SLOT, trackingDoc: 'live', client: { module: 'work.tsx', export: 'Status' } } },
   ] }
   const overview = archiveQueryResponse({}, fixture)
   assert.equal(archiveQueryResponse({}, { conversations }).counts.unread_done, 5)
-  assert.deepEqual(overview.counts, { all: 10, needs_attention: 4, running: 2, unread_done: 1, quiet: 3, archived: 0 })
+  assert.deepEqual(overview.counts, { all: 10, needs_attention: 5, running: 1, unread_done: 1, idle: 3, archived: 0 })
   const pending = archiveQueryResponse({ bucket: 'needs_attention' }, fixture).page!.rows
-  assert.deepEqual(pending.map(row => row.rowId), [4, 3, 2, 1])
+  assert.deepEqual(pending.map(row => row.rowId), [6, 4, 3, 2, 1])
   assert.ok(pending.every(row => !row.hasWaiting && !row.hasError && row.trackedAttention && row.targetConversationId === row.root.id))
   assert.equal(archiveQueryResponse({ q: '#1' }, fixture).counts.needs_attention, 1)
-  assert.deepEqual(overview.groups.map(g => [g.key, g.count, overviewGroupFromQuery(g, enT)?.trackingGroup]), [
-    ['bucket:needs_attention', 4, undefined], ['bucket:unread_done', 1, undefined], ['bucket:running', 2, undefined],
-    ['bucket:following', 1, 'open'], ['bucket:quiet', 2, undefined],
+  assert.deepEqual(overview.groups.map(g => [overviewGroupFromQuery(g, enT)?.label, g.count]), [
+    ['Needs attention', 5], ['Running', 1], ['Completed', 1], ['Idle', 3],
   ])
-  const { tracking, attention } = projectConversationTracking({ docs: [doc], directories: [] })
+  const { attention } = projectConversationTracking({ docs: [doc], directories: [] })
+  const scope = { pluginId: 'projects', id: 'archived' }
+  const work = { workId: 'queued', title: 'Review', sourceConversationId: 5, targetConversationId: 9, phase: 'review', updatedAt: 1, requiresUser: true, scope }
+  const archived = projectConversationTracking({ docs: [{ byConversation: {}, work: [work] }], byId: new Map(conversations.map(c => [c.id, c])),
+    directories: [{ pluginId: scope.pluginId, byConversation: new Map([[9, { id: scope.id, archived: true }]]) }] })
+  assert.equal(archived.attention.has(9), true)
   const background = new Map([[7, { active: true, summary: 'Compacting' }]])
   const base = liveCards(conversations, { background })
-  const cards = liveCards(conversations, { tracking, attention, background })
-  const sidebar = buildSidebarGroupedWorkingSet({ cards, tracking, t: enT })
+  const cards = liveCards(conversations, { attention, background })
+  const sidebar = buildSidebarGroupedWorkingSet({ cards, t: enT })
   assert.deepEqual(sidebar.groups.map(g => [g.key, g.cards.map(c => c.root.id)]), [
-    ['bucket:needs_attention', [4, 3, 2, 1]], ['bucket:unread_done', [9]], ['bucket:running', [7, 6]],
-    ['bucket:following', [5]], ['bucket:quiet', [10, 8]],
+    ['bucket:needs_attention', [6, 4, 3, 2, 1]], ['bucket:running', [7]],
+    ['bucket:unread_done', [9]], ['bucket:idle', [10, 8, 5]],
   ])
-  const quiet = { groupKey: 'bucket:quiet', limit: 1 }
-  const first = archiveQueryResponse(quiet, fixture).page!
+  const idle = { groupKey: 'bucket:idle', limit: 2 }
+  const first = archiveQueryResponse(idle, fixture).page!
   assert.ok(first.nextCursor)
-  const next = archiveQueryResponse({ ...quiet, after: first.nextCursor }, fixture).page!
-  assert.deepEqual([...first.rows, ...next.rows].map(row => [row.rowId, row.tracking]), [[10, undefined], [8, 'resolved']])
+  const next = archiveQueryResponse({ ...idle, after: first.nextCursor }, fixture).page!
+  assert.deepEqual([...first.rows, ...next.rows].map(row => [row.rowId, row.tracking]), [[10, undefined], [8, 'resolved'], [5, 'open']])
   assert.equal(base.some(c => c.bucket === 'needs_attention'), false)
   assert.deepEqual(liveCards(conversations, { background }), base)
 })
 
-test('quiet caps retain opened roots and nested children, while search and all active sections are complete', () => {
-  const tracking = new Map<number, 'resolved' | 'open'>()
+test('recent caps retain opened roots and nested children, while search and all active sections are complete', () => {
   const conversations = Array.from({ length: 84 }, (_, i) => {
     const id = i + 1
-    if (id <= 12) tracking.set(id, 'resolved')
-    else if (id <= 24) tracking.set(id, 'open')
     return conv({ id, ...(
       id <= 36 ? {} : id <= 48 ? { pinned: true } : id <= 60 ? { status: 'working' as const } :
         id <= 72 ? { status: 'blocked' as const } : { status: 'done' as const, unread: true }) })
   })
   conversations.push(conv({ id: 100, parentConversationId: 25 }), conv({ id: 101, parentConversationId: 100 }))
   const retainedIds = new Set([1, 101, 36])
-  const cards = liveCards(conversations, { tracking, retainedIds })
-  const { groups, searchActive } = buildSidebarGroupedWorkingSet({ cards, tracking, query: '  ', retainedIds, t: zhT })
+  const cards = liveCards(conversations, { retainedIds })
+  const { groups, searchActive } = buildSidebarGroupedWorkingSet({ cards, query: '  ', retainedIds, t: zhT })
   assert.equal(searchActive, false)
-  assert.deepEqual(groups.map(g => g.cards.length), [12, 12, 12, 12, 12, 10])
+  assert.deepEqual(groups.map(g => g.cards.length), [12, 12, 12, 12, 10])
   assert.deepEqual(groups.at(-1)?.cards.map(c => c.root.id), [36, 35, 34, 33, 32, 31, 30, 29, 25, 1])
   const queryIds = new Set(conversations.filter(c => c.parentConversationId === undefined).map(c => c.id))
-  const matches = liveCards(conversations, { tracking, queryIds })
-  const search = buildSidebarGroupedWorkingSet({ cards: matches, tracking, query: '会话', t: zhT })
+  const matches = liveCards(conversations, { queryIds })
+  const search = buildSidebarGroupedWorkingSet({ cards: matches, query: '会话', t: zhT })
   assert.equal(search.totalRootCount, 84)
   assert.equal(search.singleMatchId, undefined)
-  assert.deepEqual(search.groups.map(g => g.cards.length), [12, 12, 12, 12, 12, 24])
+  assert.deepEqual(search.groups.map(g => g.cards.length), [12, 12, 12, 12, 36])
 })
 
 test('project keys preserve drive roots and labels distinguish duplicate basenames', () => {

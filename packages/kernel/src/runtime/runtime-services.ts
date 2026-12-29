@@ -4,6 +4,7 @@
 import { JsonConfigFile } from '@helmx/env-io'
 import { tokenAuthenticator } from '@helmx/envfabric'
 import {
+  conversationActivityBucket, hasUnreadConversationResult, projectConversationTracking, summarizeConversationActivity,
   conversationTrackingCandidates,
   conversationWorkingSetTargets,
   errorMessageOf,
@@ -433,6 +434,24 @@ export function assembleRuntimeServices(
         }
       },
       ownershipOf,
+      assertResultReady(id, ids) {
+        const plugins = pluginHost()
+        const read = (id: number) => late.conversations.get().getConversation(id)
+        const root = read(id)
+        const members = ids.map(member => member === id ? root : read(member))
+        const background = conversationTreeBackground(plugins)
+        const active = new Set(members.filter(c => c.contextUsage?.compacting || background(c)).map(c => c.id))
+        const facts = summarizeConversationActivity(root, members, member => active.has(member))
+        const { attention } = projectConversationTracking({
+          docs: conversationTreeTrackingDocs(plugins),
+          directories: [...conversationTreeDirectories(plugins, 'en', redact).directories.values()],
+          byId: { has: key => !!store.getConv(key), get: key => store.getConv(key) && read(key) },
+        })
+        // The ask index is updated before the public flush advances the summary tracker.
+        if (ids.some(member => asks.pendingCount(member) > 0) || conversationActivityBucket(facts, hasUnreadConversationResult(root), attention.has(id)) !== 'unread_done') {
+          throw new HelmxError('conversation_result_not_ready', 'Only a completed conversation result can be marked read', 409, { conversationId: id })
+        }
+      },
       hasGroupMembership: id => runtime.plugins.hasGroupMembership(id),
       requiresHostTools: id => runtime.plugins.requiresHostTools(id),
       guardInputScopes: (id, meta) => runtime.plugins.guardInputScopes(id, meta),

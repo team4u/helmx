@@ -29,11 +29,13 @@ export function createCoordination(
         }
       })
     },
-    requiresUser(id, scope) {
+    needsAttention(id, scope, executions) {
       assertRunning()
       for (const task of ledger.byTarget.get(id) ?? []) {
         if (!unfinished(task) || (scope && !sameScope(task.scope ?? task.targetScope, scope))) continue
-        if (!directory.recipient(task) && index.view(task).requiresUser) return true
+        if (!directory.allowed(task)) continue
+        const work = index.view(task, executions?.filter(e => e.workId === task.workId))
+        if (work.requiresUser || work.executionFailed) return true
       }
       return false
     },

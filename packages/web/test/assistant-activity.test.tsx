@@ -6,7 +6,7 @@ import { createPortal } from 'react-dom'
 import { afterEach, test, vi } from 'vitest'
 import { ARCHIVED_TAG, CONVERSATION_THREADS_SLOT, OVERVIEW_CARD_META_SLOT, type ConversationThreadsSlotProps } from '@helmx/protocol/browser'
 import { actClick, actKey, actType, buttonByText, ensureHappyDom, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
-import { deferred, makeAsk, makeAssistantEntry, makeEntry, makeConversation, makeConversationDetail, makePlugin, makeTestStore, makeUserEntry } from './helpers/fixtures.js'
+import { deferred, makeAsk, makeAssistantEntry, makeEntry, makeConversation, makeConversationDetail, makePlugin, makeTestStore, makeUserEntry, stubStoreActions } from './helpers/fixtures.js'
 import { waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { withFetchJson } from './helpers/fetch-stub.js'
 import { withOverviewStoreRoot } from './helpers/overview-harness.js'
@@ -28,14 +28,15 @@ const directory = {
   revision: 1, groups: [{ id: 'one', label: 'Alpine' }, { id: 'two', label: 'Canyon' }],
   byConversation: { 1: 'one', 3: 'one', 4: 'two' },
 }
-function setup() {
+function setup(point = false) {
   seedPluginClientModule(pluginId, 'follow.tsx', { Badge: () => null })
   const done = makeConversation(3, { title: 'Audit', status: 'done', unread: true, lastEntryId: 32, stateChangeSeq: 14 })
   const child = makeConversation(2, { parentConversationId: 1, ownedBy: 'helmx', title: 'Review', status: 'blocked', pendingAskCount: 2 })
   return makeTestStore({
     locale: 'zh-CN', profiles: [{ id: 'assistant', name: '个人助手' }, { id: 'coder', name: '编码' }], plugins: [makePlugin({ id: pluginId, clientHashes: { 'follow.tsx': 'seeded' } })],
     uiContributions: [
-      { pluginId, surface: 'sidebar.item', spec: { id: 'teams', label: 'Teams', target: 'screen:team/list', conversationGroups: { doc: 'groups', label: 'Team', groupParam: 'team' } } },
+      { pluginId, surface: 'sidebar.item', spec: { id: 'teams', label: 'Teams', target: 'screen:team/list', conversationGroups: { doc: 'groups', label: 'Team', groupParam: 'team',
+        ...(point && { membershipDoc: 'membership', membershipField: 'teamId' }) } } },
       { pluginId, surface: 'plugin.slot', spec: { id: 'follow', target: OVERVIEW_CARD_META_SLOT, trackingDoc: 'follow', client: { module: 'follow.tsx', export: 'Badge' } } },
     ],
     pluginDocs: {
@@ -429,7 +430,7 @@ test('desktop preview reads without touching the pane, scoped mark read sends CA
     assert.doesNotMatch(dialog.textContent!, /Audit/)
     await actClick(buttonByText(dialog, /整个项目 3/))
     await waitForCondition(() => dialog.textContent!.includes('Found three cases'))
-    assert.match(dialog.textContent!, /Alpine.*需处理.*未读完成.*Found three cases/)
+    assert.match(dialog.textContent!, /Alpine.*需处理.*已完成.*Found three cases/)
     assert.doesNotMatch(dialog.textContent!, /Canyon|Missing types|Another/)
     assert.ok(buttonByText(dialog, '直达结果'))
     assert.equal(patch.mock.calls.length, 0)
@@ -505,6 +506,9 @@ test('work-only peers keep native receipts and requests in scope, an exact exter
     const dialog = mustQuery(document, '[role="dialog"]')
     const card = (id: number) => mustQuery(dialog, `[data-conversation-id="${id}"]`)
     assert.ok(!card(4).querySelector('.conv-activity-line'))
+    assert.ok(!card(4).querySelector('.helmx-status-light, .overview-unread-mark-btn'))
+    assert.doesNotMatch(dialog.textContent!, /Hidden work/)
+    act(() => store.updateLive(s => ({ ...s, conversations: s.conversations.map(c => c.id === 5 ? { ...c, status: 'idle' } : c) })))
     assert.ok(card(4).querySelector('.status-dot-done'))
     assert.ok(card(3).querySelector('.overview-unread-mark-btn'))
     await actClick(buttonByText(dialog, 'Mark all read (2)'))
@@ -519,8 +523,8 @@ test('work-only peers keep native receipts and requests in scope, an exact exter
     assert.ok(card(3).querySelector('[data-request-key="ask:native"]'))
     assert.doesNotMatch(dialog.textContent!, /Hidden work|Unrelated approval/)
     assert.ok(!card(3).querySelector('.overview-unread-mark-btn'))
-    await actClick(buttonByText(dialog, 'Mark all read (1)'))
-    assert.deepEqual(patch.mock.calls, [[4, { unread: false, expectedStateSeq: 19 }]])
+    assert.ok(!card(4).querySelector('.overview-unread-mark-btn'))
+    assert.equal(patch.mock.calls.length, 0)
     act(() => store.updateLive(s => ({ ...s, conversations: s.conversations.map(c => c.id === 4 ? { ...c, completionSeq: 10 } : c) })))
     assert.ok(!card(4).querySelector('.overview-unread-mark-btn, .helmx-status-light'))
     assert.ok(!dialog.querySelector('.overview-mark-all-read-btn'))
@@ -599,7 +603,7 @@ test.each([390, 1280])('overview, sidebar and related share completion eligibili
     check('unread_done')
     assert.equal(patch.mock.calls.length, 0)
     await actClick(buttonByText(dialog, 'Mark read'))
-    check('quiet')
+    check('idle')
     await act(() => update({ status: 'working', runStartedAt: 25 }))
     check('running')
     await act(() => update({ status: 'done', unread: true, completionSeq: 2, stateChangeSeq: 15 }))
@@ -607,7 +611,7 @@ test.each([390, 1280])('overview, sidebar and related share completion eligibili
     await actClick(mustQuery(dialog, '[aria-label="Close"]'))
     await actClick(buttonByText(host, 'Mark all read (1)'))
     await actClick(trigger)
-    check('quiet')
+    check('idle')
     assert.deepEqual(patch.mock.calls, [[2, { unread: false, expectedStateSeq: 10 }], [2, { unread: false, expectedStateSeq: 15 }]])
   }, { tooltip: true })
 })
@@ -628,7 +632,7 @@ test('mixed unread flags only offer the same settled result to related, overview
     await actClick(mustQuery(host, '[aria-label="Related · Global 4"]'))
     const dialog = mustQuery(document, '[role="dialog"]')
     assert.ok(dialog.querySelector('[data-request-key="ask:publish"]'))
-    assert.ok(dialog.querySelector('[data-conversation-id="4"] .status-dot-background'))
+    assert.ok(dialog.querySelector('[data-conversation-id="4"] .status-dot-working'))
     assert.ok(!dialog.querySelector('[data-conversation-id="3"] .status-dot-done'))
     for (const surface of [host, dialog]) {
       assert.equal(surface.querySelectorAll('.overview-unread-mark-btn').length, 1)
@@ -958,7 +962,7 @@ test('overview and related agree on the unread status of a collapsed workbench t
     conversations: [makeConversation(2, { status: 'done', unread: true })] })
   await withOverviewStoreRoot(store, <><ConversationOverview /><ChangesButton /></>, async ({ host }) => {
     await actClick(mustQuery(host, '.conversation-changes-trigger'))
-    assert.ok(!document.querySelector('.overview-mark-all-read-btn,.overview-unread-mark-btn'))
+    for (const root of [host, mustQuery(document, '[role="dialog"]')]) assert.ok(root.querySelector('.overview-mark-all-read-btn,.overview-unread-mark-btn'))
     assert.ok(!store.getNavSlice().rightOpen)
   }, { tooltip: true })
 })
@@ -1009,12 +1013,18 @@ test('a cited result never borrows a previous assistant reply from the same tail
   })
 })
 
-test('queued project receipts stop if the viewer leaves the project while earlier requests are in flight', async () => {
-  const store = setup()
+test.each(['session', 'directory'])('queued %s project receipts stop if the viewer leaves while earlier requests are in flight', async mode => {
+  const store = setup(mode === 'session')
   const done = Array.from({ length: 7 }, (_, i) => makeConversation(i + 2, { status: 'done', unread: true, stateChangeSeq: 11 }))
   const group = { ...directory, byConversation: Object.fromEntries([1, ...done.map(c => c.id)].map(id => [id, 'one'])) }
+  let moved = false
+  const doc = () => mode === 'session' ? { groups: group.groups, membership: 'session', revision: moved ? 2 : 1 }
+    : moved ? { ...group, byConversation: { ...group.byConversation, 1: 'two' } } : group
+  stubStoreActions(store, { readGroupMemberships: async ({ conversationIds }) => ({ items: conversationIds.map(conversationId => ({
+    conversationId, status: 'known', groupId: moved && conversationId === 1 ? 'two' : 'one',
+  })) }) })
   store.updateLive(s => ({ ...s, conversations: [makeConversation(1, { profileId: 'coder' }), ...done], pendingAsks: [],
-    pluginDocs: { 'team/groups': group, 'team/follow': { byConversation: {} } } }))
+    pluginDocs: { 'team/groups': doc(), 'team/follow': { byConversation: {} } } }))
   const release = deferred<void>()
   const patch = vi.spyOn(conversationsApi, 'patch').mockImplementation(async id => {
     await release.promise
@@ -1026,8 +1036,9 @@ test('queued project receipts stop if the viewer leaves the project while earlie
     await actClick(buttonByText(dialog, /整个项目/))
     await actClick(buttonByText(dialog, /全部标已读/))
     assert.equal(patch.mock.calls.length, 6)
+    moved = true
     act(() => store.updateLive(s => ({ ...s, pluginDocs: { ...s.pluginDocs,
-      'team/groups': { ...group, byConversation: { ...group.byConversation, 1: 'two' } },
+      'team/groups': doc(),
     } })))
     await act(async () => release.resolve())
     assert.equal(patch.mock.calls.length, 6)
@@ -1061,7 +1072,7 @@ test('project approvals stay with the worker and a direct assignment cannot hide
     await waitForCondition(() => !!dialog.querySelector('.assistant-relations'))
     await actClick(buttonByText(dialog, /整个项目/))
     assert.ok(dialog.querySelector('[data-conversation-id="1"] [data-request-key="ask:files"]'))
-    await actClick(buttonByText(dialog, /已解决/))
+    assert.ok(buttonByText(dialog, /空闲/))
     assert.ok(buttonByText(mustQuery(dialog, '[data-conversation-id="3"]'), /Check third party/))
     assert.equal(dialog.querySelectorAll('[data-request-key="ask:files"]').length, 1)
   })

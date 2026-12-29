@@ -155,6 +155,10 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
     const existing = inflightWakeups.get(lockKey)
     if (existing) { existing.requestRetry(opts?.fromTurnSettled); return existing.promise }
 
+    const coordinatorId = ports.getGroup(groupId)?.coordinatorConversationId
+    const sync = () => {
+      if (coordinatorId !== undefined && ports.isAlive()) coord.groups.syncCoordinatorProjection(coordinatorId)
+    }
     let requestedFromSettled: boolean | undefined = opts?.fromTurnSettled ?? false
     const promise = coord.track(`board-wakeup:${lockKey}`, () =>
       ports.ctx.host.withFileLock(ports.wakeupLockPath(groupId, memberName), async () => {
@@ -171,10 +175,11 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
       }),
     ).catch((err) => {
       if (!isLifecycleTeardownError(err)) coord.reportError(`协作组 ${groupId} 唤醒任务异常`, err)
-    }).finally(() => { inflightWakeups.delete(lockKey) })
+    }).finally(() => { inflightWakeups.delete(lockKey); sync() })
     const entryRef = { promise, requestRetry: (fromSettled = false) => { requestedFromSettled ||= fromSettled } }
 
     inflightWakeups.set(lockKey, entryRef)
+    sync()
     return promise
   }
 

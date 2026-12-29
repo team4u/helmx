@@ -81,13 +81,9 @@ export function RelatedConversations({ items, relations, actions, include, sourc
     model.cards.flatMap(({ root }) => details.get(root.id)?.visible && root.parentConversationId === undefined ? [root.id] : []))
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>()
   const expandedCards = useExpandedCards('related-expanded-cards')
-  const sections = useMemo(() => {
-    const tracking = { get: (id: number) => trackingWithHistory(model.tracking.get(id), resolved, id) }
-    const sections = conversationSections(model.cards, t, { ...model, tracking, collapsed: collapsed ?? new Set() })
-    if (!collapsed && sections.length > 1) for (const section of sections) section.collapsed = section.key === 'bucket:resolved'
-    return sections
-  }, [model, t, collapsed, resolved])
-  const resolvedCards = useMemo(() => new Set(sections.filter(s => s.group?.trackingGroup === 'resolved').flatMap(s => s.items.map(card => card.root.id))), [sections])
+  const sections = useMemo(() => conversationSections(model.cards, t, { sources: model.sources, collapsed: collapsed ?? new Set() }), [model, t, collapsed])
+  const resolvedCards = useMemo(() => new Set(model.cards.filter(({ root, bucket }) => bucket === 'idle' &&
+    trackingWithHistory(model.tracking.get(root.id), resolved, root.id) === 'resolved').map(({ root }) => root.id)), [model, resolved])
   const previews = usePreviewIds(sections.flatMap(s => s.collapsed ? [] : s.items.filter(c => details.get(c.root.id)?.result).map(c => c.root.id)).slice(0, 4))
   const toggle = (key: string) => setCollapsed(new Set(sections.filter(section => section.key === key ? !section.collapsed : section.collapsed).map(section => section.key)))
   const open = (id: number, entry?: number) => {
@@ -100,7 +96,7 @@ export function RelatedConversations({ items, relations, actions, include, sourc
     <ConversationList key={scopeKey} sections={sections} toggleGroup={toggle} anchorKey={scopeKey ?? String(currentId)}
       viewed={sources.viewed} scopeKey={scopeKey} onTarget={req => open(req.conversationId, req.highlightEntryId)}
       onSplit={id => { actions.onLeave(); host.openConversationInSplit(id) }}
-      embedded={{ ...expandedCards, resolvedTracking: resolved, viewerId: sources.scope?.id, receipt: id => {
+      embedded={{ ...expandedCards, resolvedTracking: resolved, viewerId: sources.scope?.id, directories: sources.directories, receipt: id => {
         const card = details.get(id)
         return !card?.visible && card?.resultShown ? card.root.completionSeq : undefined
       }, preview: actions.onPreview, previewLabel: copy.preview, leave: actions.onLeave, focusedRequest: actions.pinned,

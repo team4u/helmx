@@ -18,7 +18,7 @@ import { conversationStatusTooltip, type ConversationBackgroundIndex } from '../
 import {
   backgroundAwareStatusTooltip,
   resolveConversationStatusLight,
-  resolveConversationSubtreeBackground,
+  conversationSubtreeStatus,
   summarizeConversationBackgroundActivity,
 } from '../src/shell/background-activity-model.js'
 import { aggregateAttentionTree } from '../src/shell/attention-tree-index.js'
@@ -208,8 +208,8 @@ test('standing priority, tooltips, resolveConversationStatusLight, and subtree b
   // Tooltips
   const tooltipCases: Array<[Parameters<typeof backgroundAwareStatusTooltip>[0], string]> = [
     [{ status: 'idle', backgroundActive: false, t: enT }, conversationStatusTooltip('idle', undefined, enT)],
-    [{ status: 'idle', backgroundActive: true, backgroundSummary: '2 Running', t: enT }, 'Idle · background task: 2 Running'],
-    [{ status: 'done', backgroundActive: true, backgroundSummary: '', t: enT }, 'Completed · background task running'],
+    [{ status: 'idle', backgroundActive: true, backgroundSummary: '2 Running', t: enT }, 'Running · background task: 2 Running'],
+    [{ status: 'done', backgroundActive: true, backgroundSummary: '', t: enT }, 'Running'],
     [{ status: 'working', backgroundActive: true, backgroundSummary: '2 Running', t: enT }, 'Running'],
     [{ status: 'blocked', backgroundActive: true, backgroundSummary: '2 Running', t: enT }, 'Awaiting confirmation'],
     [{ status: 'error', lastError: 'model_error: x', backgroundActive: true, t: enT }, 'Error: model_error: x'],
@@ -223,29 +223,25 @@ test('standing priority, tooltips, resolveConversationStatusLight, and subtree b
   assert.equal(resolveConversationStatusLight({ conv: conv({ id: 1, status: 'working', doing: 'Thinking' }), background: { active: true, summary: '2 Running' }, t: enT }).tone, 'working')
   assert.deepEqual(
     resolveConversationStatusLight({ conv: conv({ id: 1, contextUsage: { tokens: 1000, compacting: true } }), background: { active: true, summary: '2 Running' }, t: enT }),
-    { tone: 'background', background: true, tooltip: 'Idle · background task: 2 Running · Compacting context' },
+    { tone: 'working', background: true, tooltip: 'Running · background task: 2 Running · Compacting context' },
   )
   assert.deepEqual(
     resolveConversationStatusLight({ conv: conv({ id: 1, status: 'done', unread: true }), background: { active: true, summary: '1 Running' }, showDone: false, t: enT }),
-    { tone: 'background', background: true, tooltip: 'Completed · background task: 1 Running' },
+    { tone: 'working', background: true, tooltip: 'Running · background task: 1 Running' },
   )
   assert.equal(resolveConversationStatusLight({ conv: conv({ id: 1, status: 'done', unread: true }), showDone: false, t: enT }).tone, null)
 
   assert.deepEqual(
-    resolveConversationSubtreeBackground(
-      1,
-      new Map([[2, { active: true, summary: '1 Running · Compacting context' }], [3, { active: true, summary: '1 Running · 1 Subagent' }]]),
-      [conv({ id: 1 }), conv({ id: 2, parentConversationId: 1 }), conv({ id: 3, parentConversationId: 2 })],
-    ),
+    conversationSubtreeStatus(conv({ id: 1 }), [conv({ id: 1 }), conv({ id: 2, parentConversationId: 1 }), conv({ id: 3, parentConversationId: 2 })], new Map([[2, { active: true, summary: '1 Running · Compacting context' }], [3, { active: true, summary: '1 Running · 1 Subagent' }]])).background,
     { active: true, summary: '1 Running · Compacting context · 1 Subagent' },
   )
   assert.deepEqual(
-    resolveConversationSubtreeBackground(10, new Map([[11, { active: true, summary: 'Loop' }]]), [conv({ id: 10, parentConversationId: 11 }), conv({ id: 11, parentConversationId: 10 })]),
+    conversationSubtreeStatus(conv({ id: 10 }), [conv({ id: 10, parentConversationId: 11 }), conv({ id: 11, parentConversationId: 10 })], new Map([[11, { active: true, summary: 'Loop' }]])).background,
     { active: true, summary: 'Loop' },
   )
 })
 
-test('Sidebar SSR single-light semantics: exclusive states, idle/done background hollow ring, compacting, working set, and disabled/neutral silence', () => {
+test('Sidebar SSR single-light semantics: exclusive states, idle/done background running light, compacting, working set, and disabled/neutral silence', () => {
   const other = conv({ id: 50, title: '别处', profileId: 'coder' })
   const bgTarget = { primaryTarget: { kind: 'conversation' as const, conversationId: 50 } }
 
@@ -262,18 +258,18 @@ test('Sidebar SSR single-light semantics: exclusive states, idle/done background
     assert.ok(html.includes(`class="status-dot ${dotClass}"`) && !html.includes('status-dot-background') && !html.includes('background task') && countLights(html) === 1)
   }
 
-  // Idle and completed rows show one hollow light, including when compaction and background jobs overlap.
+  // Idle and completed rows show one running light, including when compaction and background jobs overlap.
   for (const [fields, count, tooltip] of [
-    [{ title: '主会话' }, 2, 'Idle · background task: 2 Running'],
-    [{ title: '主会话', status: 'done' }, 1, 'Completed · background task: 1 Running'],
-    [{ contextUsage }, 0, 'Idle · background task: Compacting context'],
-    [{ contextUsage, status: 'done' }, 0, 'Completed · background task: Compacting context'],
-    [{ contextUsage }, 2, 'Idle · background task: 2 Running · Compacting context'],
+    [{ title: '主会话' }, 2, 'Running · background task: 2 Running'],
+    [{ title: '主会话', status: 'done' }, 1, 'Running · background task: 1 Running'],
+    [{ contextUsage }, 0, 'Running · background task: Compacting context'],
+    [{ contextUsage, status: 'done' }, 0, 'Running · background task: Compacting context'],
+    [{ contextUsage }, 2, 'Running · background task: 2 Running · Compacting context'],
   ] as const) {
     const html = renderRows([root(fields)], count ? { 1: running(count) } : undefined)
-    assert.ok(html.includes('class="status-dot status-dot-background"') && html.includes(`title="${tooltip}"`), tooltip)
+    assert.ok(html.includes('class="status-dot status-dot-working"') && html.includes(`title="${tooltip}"`), tooltip)
     assert.equal(countLights(html), 1)
-    assert.ok(!html.includes('status-dot-working') && !html.includes('status-dot-done'))
+    assert.ok(!html.includes('status-dot-background') && !html.includes('status-dot-done'))
   }
   const compactWork = renderRows([root({ status: 'working', doing: '生成回答', contextUsage })])
   assert.ok(compactWork.includes('status-dot-working') && !compactWork.includes('status-dot-background') && !compactWork.includes('Compacting context') && countLights(compactWork) === 1)
@@ -287,14 +283,14 @@ test('Sidebar SSR single-light semantics: exclusive states, idle/done background
   const multiRows = renderRows([
     unread, conv({ id: 2, title: '后台话题' }), conv({ id: 3, title: '失败话题', status: 'error', lastError: 'model_error: boom' }),
   ], { 2: running(1) })
-  assert.ok(multiRows.includes('title="Idle · background task: 1 Running"') && multiRows.includes('status-dot-error') && multiRows.includes('status-dot-done') && countLights(multiRows) === 3 && (multiRows.match(/status-dot-background/g) ?? []).length === 1)
+  assert.ok(multiRows.includes('title="Running · background task: 1 Running"') && multiRows.includes('status-dot-error') && multiRows.includes('status-dot-done') && countLights(multiRows) === 3 && (multiRows.match(/status-dot-working/g) ?? []).length === 1)
 
   const rootTrees = renderRows([
     root({ title: '出错话题', status: 'error', lastError: 'model_error: boom' }),
     conv({ id: 2, title: '后台话题', createdAt: 8000, updatedAt: 8000 }),
     conv({ id: 3, title: '阻塞话题', status: 'blocked', createdAt: 7000, updatedAt: 7000 }),
   ], { 2: running(4), 3: running(2) })
-  assert.ok(rootTrees.includes('title="Error: model_error: boom"') && rootTrees.includes('status-dot-blocked') && rootTrees.includes('title="Idle · background task: 4 Running"') && (rootTrees.match(/status-dot-background/g) ?? []).length === 1 && countLights(rootTrees) === 3)
+  assert.ok(rootTrees.includes('title="Error: model_error: boom"') && rootTrees.includes('status-dot-blocked') && rootTrees.includes('title="Running · background task: 4 Running"') && (rootTrees.match(/status-dot-working/g) ?? []).length === 1 && countLights(rootTrees) === 3)
 })
 
 test('trailing status slot, on-demand badge doc fetch, and live compacting update', async () => {
@@ -313,7 +309,7 @@ test('trailing status slot, on-demand badge doc fetch, and live compacting updat
   const html = renderSidebar(store)
   assert.ok(indicatorAfterLabel(findNavRow(html, '当前在跑'), '.status-dot-working'))
   assert.ok(indicatorAfterLabel(findNavRow(html, 'Completed'), '.status-dot-done'))
-  assert.ok(indicatorAfterLabel(findNavRow(html, '后台在跑'), '.status-dot-background'))
+  assert.ok(indicatorAfterLabel(findNavRow(html, '后台在跑'), '.status-dot-working'))
   const idleRow = findNavRow(html, '纯空闲')
   assert.ok(idleRow.querySelector('.sidebar-status-slot') === null && idleRow.querySelector('.nav-item-main .nav-status-slot') === null)
   // 空闲且无补充信息的会话单行：更新时间留在标题行，不再有第二行元信息
@@ -337,15 +333,15 @@ test('trailing status slot, on-demand badge doc fetch, and live compacting updat
   const convIdle = conv({ id: 1, title: '主会话', createdAt: 9000, updatedAt: 9000 })
   const liveStore = sidebarStore({ conversations: [convIdle, conv({ id: 50, profileId: 'coder' })], primaryTarget: { kind: 'conversation', conversationId: 50 }, pluginDocs: {} })
   await withStoreRoot(liveStore, e(Sidebar), async ({ container }) => {
-    assert.ok(container.querySelector('.status-dot-background') === null)
+    assert.ok(container.querySelector('.status-dot-working') === null)
     await act(async () => {
       liveStore.updateLive((prev) => ({
         ...prev,
         conversations: [{ ...convIdle, contextUsage: { tokens: 3000, compacting: true } }, ...prev.conversations.filter((c) => c.id !== 1)],
       }))
     })
-    const light = mustQuery(container, '.status-dot-background').closest('.helmx-status-light-background')!
-    assert.ok(light !== null && light.getAttribute('role') === 'status' && light.getAttribute('title') === 'Idle · background task: Compacting context')
+    const light = mustQuery(container, '.status-dot-working').closest('.helmx-status-light-working')!
+    assert.ok(light !== null && light.getAttribute('role') === 'status' && light.getAttribute('title') === 'Running · background task: Compacting context')
   })
 })
 

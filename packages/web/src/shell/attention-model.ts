@@ -1,9 +1,9 @@
-import { projectConversationAttention, type AskSpec, type ConversationSummary, type HelmxLocale, type ScreenSpec, type SidebarItemBadgeSpec } from '@helmx/protocol/browser'
-import { STATUS_LIGHT_PRIORITY, type StatusLightTone } from '@helmx/ui'
+import { isConversationRunning, projectConversationAttention, type AskSpec, type ConversationSummary, type HelmxLocale, type ScreenSpec, type SidebarItemBadgeSpec } from '@helmx/protocol/browser'
+import { type StatusLightTone } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { activeRightStageFrame } from '../lib/right-stage-model.js'
 import { modalConversationId, type ActiveModal, type QualifiedUiSpec, type ResolvedTarget, type RightStageState } from '../lib/types.js'
-import { isVisibleRun, isWaitingForUser, unreadCompletion, type ConversationBackgroundIndex } from './conversation-status-model.js'
+import { ACTIVITY_PRIORITY, isWaitingForUser, unreadCompletion, type ConversationBackgroundIndex } from './conversation-status-model.js'
 import {
   collectExcludedScreenItemIds,
   collectNavigationDocs,
@@ -61,25 +61,14 @@ export interface MobileNavAttentionIndicator {
 export type ScreenEntriesAttentionIndicator = MobileNavAttentionIndicator
 
 const EMPTY_VIEWED: ReadonlySet<number> = new Set()
-// The rail excludes viewed members before selecting a tree's signal. A background
-// job wins over unread completion within a tree, even though done wins across trees.
-export function unviewedTreeTone({ root, members, trackedAttention, trackedFailure }: AttentionTreeAggregate, background: ConversationBackgroundIndex, viewed: ReadonlySet<number>) {
-  let tone: 'blocked' | 'working' | 'background' | null = null
-  for (const member of members) {
-    if (viewed.has(member.id)) continue
-    if (member.status === 'error') return 'failed'
-    if (isWaitingForUser(member)) tone = 'blocked'
-    else if (isVisibleRun(member) && tone !== 'blocked') tone = 'working'
-    else if (!tone && background.get(member.id)?.active) tone = 'background'
-  }
-  if (trackedFailure && !viewed.has(root.id)) return 'failed'
-  if (trackedAttention && !viewed.has(root.id)) return 'blocked'
-  return tone ?? (unreadCompletion(root, viewed) ? 'done' : null)
-}
-
-// Only promote idle or unread trees. A live execution and native requests keep their own status.
-export function hasTrackedAttention(tree: AttentionTreeAggregate, attention?: ReadonlySet<number>) {
-  return (!tree.bucket || tree.bucket === 'unread_done') && attention?.has(tree.root.id)
+// Viewing a member can silence its signal, never promote an older unread result over a live tree.
+export function unviewedTreeTone(tree: AttentionTreeAggregate, background: ConversationBackgroundIndex, viewed: ReadonlySet<number>) {
+  const { root, members, trackedAttention, trackedFailure } = tree
+  const visible = (c: ConversationSummary) => !viewed.has(c.id)
+  if (trackedFailure && visible(root) || members.some(c => visible(c) && c.status === 'error')) return 'failed'
+  if (trackedAttention && visible(root) || members.some(c => visible(c) && isWaitingForUser(c))) return 'blocked'
+  if (members.some(c => visible(c) && (isConversationRunning(c) || background.get(c.id)?.active))) return 'working'
+  return tree.bucket === 'unread_done' && unreadCompletion(root, viewed) ? 'done' : null
 }
 
 export interface CardScope {
@@ -88,7 +77,7 @@ export interface CardScope {
   asks?: ReadonlyMap<number, readonly AskSpec[]>
 }
 
-/** An ask can arrive before its summary. A scoped follow-up only promotes a resting tree. */
+/** An ask can arrive before its summary. */
 export function projectAttentionTree(tree: AttentionTreeAggregate, { attention, failures, asks }: CardScope): AttentionTreeAggregate {
   const target = !tree.hasWaiting && asks?.size ? tree.members.find(c => asks.get(c.id)?.some(a => a.status === 'pending' && a.conversationId === c.id)) : undefined
   const projection = projectConversationAttention(tree, attention, failures, target?.id)
@@ -112,7 +101,7 @@ export function summarizeAttentionTrees(
     else if (tree.root.ownedBy === 'helmx') continue
     else if (signal === 'done') unreadDoneCount++
     else runningCount++
-    if (!tone || STATUS_LIGHT_PRIORITY[signal] > STATUS_LIGHT_PRIORITY[tone]) tone = signal
+    if (!tone || ACTIVITY_PRIORITY[signal] > ACTIVITY_PRIORITY[tone]) tone = signal
   }
   const totalCount = needsAttentionCount + runningCount + unreadDoneCount
   return { needsAttentionCount, runningCount, unreadDoneCount, totalCount, tone }
@@ -128,7 +117,7 @@ export function composeHonestTreeSummary(input: {
 }): string {
   const { representative: rep, root, t } = input
   if (rep.status === 'error' && rep.lastError?.trim()) return rep.lastError.trim()
-  if (isVisibleRun(root)) return ''
+  if (isConversationRunning(root)) return ''
   if (input.activeDescendantCount > 0) return t('shell.attention.descendantsActive', { count: input.activeDescendantCount })
   if (input.backgroundActive && input.backgroundSummary.trim()) return input.backgroundSummary.trim()
   return ''
@@ -152,8 +141,8 @@ export function collectViewedConversationIds(input: {
 export function composeSignalCounts(t: WebMessageTranslator, needs: number, unread: number, running: number): string {
   return [
     needs > 0 && t('shell.attention.needsCount', { count: needs }),
-    unread > 0 && t('shell.attention.unreadCount', { count: unread }),
     running > 0 && t('shell.attention.runningCount', { count: running }),
+    unread > 0 && t('shell.attention.unreadCount', { count: unread }),
   ].filter(Boolean).join(' · ')
 }
 
@@ -182,7 +171,7 @@ export function buildScreenEntriesAttention(input: {
 
   const consider = (label: string, tone: StatusLightTone | undefined, statusLabel: string | undefined) => {
     if (!tone) return
-    const rank = STATUS_LIGHT_PRIORITY[tone] ?? 0
+    const rank = ACTIVITY_PRIORITY[tone] ?? 0
     if (rank <= 0) return
     if (rank > bestRank) { bestRank = rank; bestTone = tone }
     summaryParts.push(statusLabel ? `${label} · ${statusLabel}` : label)
@@ -216,14 +205,14 @@ export function mergeConversationAndScreenAttention(
   let bestTone: StatusLightTone | null = null
   let bestRank = 0
   const parts: string[] = []
-  if (conv.totalCount > 0 && conv.tone && (STATUS_LIGHT_PRIORITY[conv.tone] ?? 0) > 0) {
+  if (conv.totalCount > 0 && conv.tone && (ACTIVITY_PRIORITY[conv.tone] ?? 0) > 0) {
     bestTone = conv.tone
-    bestRank = STATUS_LIGHT_PRIORITY[conv.tone] ?? 0
+    bestRank = ACTIVITY_PRIORITY[conv.tone] ?? 0
     const s = composeAttentionSummary(conv, t)
     if (s) parts.push(s)
   }
   if (screen.tone) {
-    const r = STATUS_LIGHT_PRIORITY[screen.tone] ?? 0
+    const r = ACTIVITY_PRIORITY[screen.tone] ?? 0
     if (r > bestRank) { bestRank = r; bestTone = screen.tone }
     if (screen.summary) parts.push(screen.summary)
   }

@@ -70,13 +70,13 @@ test('关联卡片按状态和创建时间排序，来源单列且保留折叠�
     conv({ id: 1, status: 'blocked' }), conv({ id: 2, status: 'working' }), conv({ id: 3, status: 'done', unread: true }),
     conv({ id: 4, status: 'idle' }), conv({ id: 5, status: 'done', unread: false }),
   ])
-  assert.deepEqual(ordered.map(c => [c.root.id, c.bucket]), [[1, 'needs_attention'], [3, 'unread_done'], [2, 'running'], [5, 'quiet'], [4, 'quiet']])
+  assert.deepEqual(ordered.map(c => [c.root.id, c.bucket]), [[1, 'needs_attention'], [2, 'running'], [3, 'unread_done'], [5, 'idle'], [4, 'idle']])
   const sections = conversationSections(ordered, enT, {
-    sources: new Set([2]), tracking: new Map([[1, 'open'], [4, 'open'], [5, 'resolved']]), collapsed: new Set(['bucket:resolved']),
+    sources: new Set([2]), collapsed: new Set(['bucket:idle']),
   })
   assert.deepEqual(sections.map(s => [s.key, s.items.map(c => c.root.id), s.collapsed]), [
     ['source', [2], false], ['bucket:needs_attention', [1], false], ['bucket:unread_done', [3], false],
-    ['bucket:following', [4], false], ['bucket:resolved', [5], true],
+    ['bucket:idle', [5, 4], true],
   ])
 })
 
@@ -114,8 +114,8 @@ test('总览按根角色、节点与状态组合查询，计数和筛选选项�
     conv({ id: 3, title: '安静会话', profileId: 'coder', createdAt: 7000, updatedAt: 7000 }),
   ]
   const query = (input: ConversationTreeQuery) => archiveQueryResponse(input, { conversations })
-  assert.deepEqual(query({}).counts, { all: 3, needs_attention: 1, running: 1, unread_done: 0, quiet: 1, archived: 0 })
-  assert.deepEqual(query({ q: '安静' }).counts, { all: 1, needs_attention: 0, running: 0, unread_done: 0, quiet: 1, archived: 0 })
+  assert.deepEqual(query({}).counts, { all: 3, needs_attention: 1, running: 1, unread_done: 0, idle: 1, archived: 0 })
+  assert.deepEqual(query({ q: '安静' }).counts, { all: 1, needs_attention: 0, running: 0, unread_done: 0, idle: 1, archived: 0 })
   for (const [q, ids] of [['重构', [1]], ['REFACTOR', []], ['检索', [2]], ['待审批', [11]], ['#11', [11]], ['2', [2]]] as const) {
     assert.deepEqual(query({ q }).page?.rows.map(row => row.rowId) ?? [], ids)
   }
@@ -128,7 +128,7 @@ test('总览按根角色、节点与状态组合查询，计数和筛选选项�
   const { counts, options } = archiveQueryResponse({ profileId: 'coder' }, {
     conversations, profiles: BASE_PROFILES.map(p => ({ ...p, name: '同名' })),
   })
-  assert.deepEqual(counts, { all: 2, needs_attention: 0, running: 1, unread_done: 0, quiet: 1, archived: 1 })
+  assert.deepEqual(counts, { all: 2, needs_attention: 0, running: 1, unread_done: 0, idle: 1, archived: 1 })
   assert.deepEqual(options!.profiles, [{ id: 'assistant', label: '同名 · @assistant' }, { id: 'coder', label: '同名 · @coder' }])
   assert.deepEqual(options!.nodes, ['local', 'remote-1'])
 })
@@ -218,10 +218,10 @@ test('服务端决定分组和顺序，Web 展示状态、角色和节点名称'
   const conversations = [conv({ id: 1, status: 'blocked' }), conv({ id: 2, profileId: 'coder', nodeId: 'remote-1', status: 'working' }),
     conv({ id: 3, profileId: 'coder', status: 'done', unread: true }), conv({ id: 4 })]
   assert.deepEqual(queryGroups(conversations, {}), [
-    ['bucket:needs_attention', 'Needs attention', [1]], ['bucket:unread_done', 'Unread completed', [3]],
-    ['bucket:running', 'Running', [2]], ['bucket:quiet', 'Idle', [4]],
+    ['bucket:needs_attention', 'Needs attention', [1]], ['bucket:running', 'Running', [2]],
+    ['bucket:unread_done', 'Completed', [3]], ['bucket:idle', 'Idle', [4]],
   ])
-  assert.deepEqual(queryGroups(conversations, { groupBy: 'profile' }), [['profile:assistant', '个人助理', [1, 4]], ['profile:coder', '编码专员', [3, 2]]])
+  assert.deepEqual(queryGroups(conversations, { groupBy: 'profile' }), [['profile:assistant', '个人助理', [1, 4]], ['profile:coder', '编码专员', [2, 3]]])
   assert.deepEqual(queryGroups(conversations, { groupBy: 'node' }), [['node:local', 'Local', [1, 3, 4]], ['node:remote-1', 'remote-1', [2]]])
   assert.deepEqual(queryGroups([], {}), [])
 })
@@ -233,14 +233,14 @@ test('时间观测与错误、未读跳转目标', () => {
     conv({ id: 11, parentConversationId: 1, status: 'blocked', pendingAskCount: 1, pendingAskSince: now - 45_000, createdAt: 1100 }),
     conv({ id: 2, createdAt: 2000 }),
     conv({ id: 21, parentConversationId: 2, status: 'working', runStartedAt: now - 30_000, createdAt: 2100 }),
-    conv({ id: 22, parentConversationId: 2, status: 'working', runStartedAt: now - 70_000, createdAt: 2200 }),
+    conv({ id: 22, parentConversationId: 2, status: 'working', quiet: true, runStartedAt: now - 70_000, createdAt: 2200 }),
     conv({ id: 3, status: 'working', runStartedAt: now - 15_000, createdAt: 3000 }),
     conv({ id: 31, parentConversationId: 3, status: 'working', runStartedAt: now - 90_000, createdAt: 3100 }),
     conv({ id: 4, status: 'done', unread: true, runDurationMs: 125_000, createdAt: 4000 }),
     conv({ id: 5, runDurationMs: 0, createdAt: 5000 }), conv({ id: 6, status: 'working', createdAt: 6000 }),
   ])
   const byId = new Map(timedCards.map((c) => [c.root.id, c]))
-  assert.deepEqual(timedCards.map(c => c.root.id), [1, 4, 6, 3, 2, 5])
+  assert.deepEqual(timedCards.map(c => c.root.id), [1, 6, 3, 2, 4, 5])
   for (const [id, exp] of [[1, { waitingMs: 45_000 }], [2, { runningMs: 70_000 }], [3, { runningMs: 15_000 }], [4, { settledRunMs: 125_000 }], [5, {}], [6, {}]] as const) {
     assert.deepEqual(resolveOverviewCardTiming(byId.get(id)!, now), exp)
   }
@@ -301,7 +301,7 @@ test('筛选选项包含归档和自动化来源，已生效条件可逐项清�
   assert.deepEqual(options!.sources, { human: 1, automated: 1, archived: 1 })
   assert.equal(options!.automatedNeedsAttention, 1)
   assert.deepEqual(options!.nodes, ['local', 'remote-1'])
-  assert.deepEqual(queryGroups(conversations, { source: 'all' }), [['bucket:quiet', 'Idle', [1]], ['partition:automated', undefined, [2]]])
+  assert.deepEqual(queryGroups(conversations, { source: 'all' }), [['bucket:idle', 'Idle', [1]], ['partition:automated', undefined, [2]]])
   const zhT = createWebTranslator('zh-CN')
   const profileOptions = options!.profiles
   assert.deepEqual(buildOverviewActiveFilters({ project: '', profileId: '', nodeId: '', source: 'human', archivedView: false, profileOptions, t: enT }), [])

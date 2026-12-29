@@ -149,7 +149,7 @@ export function buildRightStageTabStripItems({
   rightStage, conversations, background, trackedAttention, activeConversationDetailTitle, primaryConversationId, artifactNames, dirtyTabKeys, dynamicMetaByKey, groupedUi, pluginDocs, locale, t,
 }: {
   rightStage: RightStageState; conversations: ReadonlyArray<ConversationSummary>; background?: ConversationBackgroundIndex
-  trackedAttention?: ReadonlySet<number>
+  trackedAttention?: ReadonlyMap<number, 'blocked' | 'failed'>
   activeConversationDetailTitle?: string; primaryConversationId?: number
   artifactNames?: ReadonlyMap<string, string>; dirtyTabKeys?: ReadonlySet<string>; dynamicMetaByKey?: ReadonlyMap<string, ScreenTabMetaUpdate>
   groupedUi: Pick<GroupedUiSpecs, 'screens' | 'workbenchPanels'> & Partial<Pick<GroupedUiSpecs, 'sidebarItems'>>

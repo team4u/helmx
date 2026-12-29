@@ -17,7 +17,7 @@ export function TurnElapsed({ conversation }: { conversation: ConversationSummar
 }
 
 export function TimedTurnIndicator({ status, conversation }: {
-  status: 'generating' | 'awaitingApproval'
+  status: 'generating' | 'awaitingApproval' | 'running'
   conversation?: ConversationSummary
 }) {
   const timing = useTurnTiming(conversation)
@@ -25,7 +25,7 @@ export function TimedTurnIndicator({ status, conversation }: {
 }
 
 export function TurnLiveIndicator({ status, elapsedMs }: {
-  status: 'generating' | 'awaitingApproval'
+  status: 'generating' | 'awaitingApproval' | 'running'
   elapsedMs?: number
 }) {
   const { t } = useWebLocale()

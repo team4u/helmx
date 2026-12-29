@@ -63,7 +63,6 @@ export function registerWorkActions(
     allowed(task: Work): boolean
     ownerBinding(id: number): Omit<NonNullable<Work['takeover']>, 'version'> | undefined
     handoffEffects(id: string, worker: number, commit: () => Promise<void>): Promise<void>
-    track(task: Work): Promise<void>
     drain(task: Work): Promise<void>
     verifyReports(task: Work): Promise<void>
     uncertain(id: string): boolean
@@ -71,7 +70,7 @@ export function registerWorkActions(
   },
 ) {
   const { host } = ctx
-  const { exclusive, changed, allowed, track, drain } = ports
+  const { exclusive, changed, allowed, drain } = ports
   ctx.provide<WorkBindingCapability>(WORK_BINDING_CAPABILITY_ID, {
     resolve: index.binding,
     settlement(actor, id, revision) {
@@ -282,7 +281,6 @@ export function registerWorkActions(
         if (!cancel) next.pausedBy = t.workId
         next.revision++
         await save(next)
-        await track(child)
         await drain(child)
       }
       await ports.cancelEffect(t.workId)
@@ -473,7 +471,6 @@ export function registerWorkActions(
       await ports.handoffEffects(t.workId, t.targetConversationId, () => save(t))
     } else await save(t)
     const committed = index.resolve(t.workId)
-    await track(committed)
     if (t.decision || t.state === 'closed') changed(t.workId)
     await drain(committed)
     return index.view(committed)
@@ -494,7 +491,7 @@ export function registerWorkActions(
     id: 'work_update',
     exposeToPrompt: false,
     description:
-      'Pin expectedRevision and expectedOwnerVersion. Amend for corrections or rework, accept the exact verified reportId, pause, resume or cancel. stop_waiting withdraws queued assignments and ends follow-up while running work continues. In quiet review include userMessage with the public outcome on accept, or the reason and next step on pause/cancel when user action is needed. Set conversationId to the responsible participant. For takeover set it to the new owner and pass expectedOwnerScope (null if independent). Pin the current owner with expectedOwnerConversationId (null if unassigned). Use a stable requestId.',
+      'Pin expectedRevision and expectedOwnerVersion. Amend for corrections or rework, accept the exact verified reportId, pause, resume or cancel. stop_waiting withdraws queued inputs and stops waiting for reports. Running work continues and manual marks stay unchanged. In quiet review include userMessage with the public outcome on accept, or the reason and next step on pause/cancel when user action is needed. Set conversationId to the responsible participant. For takeover set it to the new owner and pass expectedOwnerScope (null if independent). Pin the current owner with expectedOwnerConversationId (null if unassigned). Use a stable requestId.',
     inputSchema: workUpdate,
     outputSchema: workSummary,
     handler: (input: WorkUpdate, context) => exclusive(() => apply(input, context)),

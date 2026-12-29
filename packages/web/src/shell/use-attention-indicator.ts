@@ -16,10 +16,13 @@ import {
   useLocationTargets,
   usePluginDocsSubset,
   useProfilesSlice,
+  useRightMaximized,
   useRightStage,
   useStoreActions,
   useUiPreferences,
 } from '../lib/store-context.js'
+import { primaryPaneVisible, RIGHT_STAGE_INLINE_MIN_WIDTH } from '../lib/types.js'
+import { useMinWidthMediaQuery } from '../lib/use-media-query.js'
 import type { HelmxZustandState } from '../lib/helmx-store.js'
 import {
   collectAttentionTrees,
@@ -127,7 +130,7 @@ function includeTrackingWorkReferences(docs: Readonly<Record<string, unknown>>, 
     for (const work of doc.work) {
       if (!isPlainObject(work) || work.ask || work.phase === 'completed' || work.phase === 'cancelled' ||
         !(work.requiresUser === true || work.executionFailed === true || work.phase === 'review')) continue
-      if (typeof work.targetConversationId !== 'number' || doc.byConversation[work.targetConversationId] === 'resolved') continue
+      if (typeof work.targetConversationId !== 'number') continue
       for (const id of [work.targetConversationId, work.ownerConversationId]) {
         if (typeof id === 'number' && Number.isSafeInteger(id) && id > 0) ids.add(id)
       }
@@ -216,10 +219,11 @@ export function useActivityBackground() {
   return { background: snapshot.byConversation, pendingBadgeDocs }
 }
 
-export function useReadingTargets(includeCollapsed = false) {
-  const { primaryTarget, rightTarget, rightOpen } = useLocationTargets()
+export function useReadingTargets() {
+  const { primaryTarget: primary, rightTarget, rightOpen } = useLocationTargets()
+  const primaryTarget = primaryPaneVisible(rightOpen, useRightMaximized(), useMinWidthMediaQuery(RIGHT_STAGE_INLINE_MIN_WIDTH)) ? primary : null
   const stage = useRightStage()
-  const rightStage = includeCollapsed || rightOpen ? stage : undefined
+  const rightStage = rightOpen ? stage : undefined
   return useMemo(() => ({ primaryTarget, rightTarget, rightStage }), [primaryTarget, rightTarget, rightStage])
 }
 
@@ -230,7 +234,7 @@ export function useViewedConversations(targets: ReturnType<typeof useReadingTarg
 
 export function useGlobalAttention() {
   const { trees, background } = useActivityTrees()
-  const viewedConversationIds = useViewedConversations(useReadingTargets(true))
+  const viewedConversationIds = useViewedConversations(useReadingTargets())
   const indicator = useMemo(
     () => globalIndicator(trees, background, viewedConversationIds),
     [trees, background, viewedConversationIds],

@@ -7,9 +7,9 @@ export function discussionStatus(facts: ConversationAttention | undefined | null
   if (facts?.hasError) return { label: t('Error', '出错'), tone: 'err', light: 'failed', progress: peer.status === 'error' ? peer.lastError : undefined } as const
   if (facts?.hasWaiting) return { label: t('Waiting for input', '等待处理'), tone: 'warn', light: 'blocked' } as const
   if (facts?.hasRunning) {
-    const root = peer.status === 'working' && !peer.quiet
-    return { label: t('Working', '进行中'), tone: 'accent', light: root ? 'working' : 'background',
-      progress: root && peer.doing !== 'thinking...' ? peer.doing : undefined } as const
+    const root = peer.status === 'working'
+    return { label: t('Working', '进行中'), tone: 'accent', light: 'working',
+      progress: root && !peer.quiet && peer.doing !== 'thinking...' ? peer.doing : undefined } as const
   }
-  if (facts?.hasUnread) return { label: peer.unread ? t('Unread completion', '未读完成') : t('Unread child result', '子会话未读'), tone: 'ok', light: 'done' } as const
+  if (facts?.hasUnread) return { label: peer.unread ? t('Completed', '已完成') : t('Unread child result', '子会话未读'), tone: 'ok', light: 'done' } as const
 }

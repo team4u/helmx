@@ -1,7 +1,7 @@
 import {
-  errorMessageOf,
-  CONVERSATION_DTO_SCHEMAS, HelmxError, isConversationArchived, redactJsonValue, s, summarizeConversationActivity,
-  type DraftScope, type HelmxPluginContext, type Infer, type Schema,
+  CONVERSATION_ACTIVITY_BUCKETS, CONVERSATION_DTO_SCHEMAS, HelmxError, conversationActivityBucket, errorMessageOf,
+  hasUnreadConversationResult, isConversationArchived, pickDefinedFields, redactJsonValue, s, sameJsonValue, summarizeConversationActivity,
+  type ConversationSummary, type DraftScope, type HelmxPluginContext, type Infer, type Schema,
 } from '@helmx/protocol'
 import {
   CONVERSATION_ACTIVITY_CAPABILITY_ID, SWARM_PLUGIN_ID, WORKFLOW_PLUGIN_ID,
@@ -16,11 +16,14 @@ export const activityOptions = s.object({
   offset: s.optional(s.integer({ minimum: 0, maximum: 10000 })),
   limit: s.optional(s.integer({ minimum: 1, maximum: 500 })),
   rootId: s.optional(cid),
-  previewLimit: s.optional(s.integer({ minimum: 1, maximum: 50, description: 'Select this many newest unarchived attention and other unresolved conversations each, before pagination.' })),
+  previewLimit: s.optional(s.integer({ minimum: 1, maximum: 50, description: 'Before pagination, limit unarchived attention items and other unarchived items separately, in activity order.' })),
 })
+// A host summary can carry additional properties. Never forward private turn data from those extensions.
+const quietFields = Object.keys(CONVERSATION_DTO_SCHEMAS.summary.properties).filter(k => k !== 'doing') as (keyof ConversationSummary)[]
+
 export const activityItemSchema = s.object({
   conversation: CONVERSATION_DTO_SCHEMAS.summary,
-  bucket: s.enum(['attention', 'running', 'tracking', 'recent', 'resolved']), targetConversationId: cid,
+  bucket: s.enum(CONVERSATION_ACTIVITY_BUCKETS), targetConversationId: cid,
   tracking: s.optional(trackingSchema),
   report: s.optional(s.object({ kind: s.enum(['result', 'blocked']), summary: s.string(), createdAt: s.number(), entryId: s.optional(cid) })),
   executions: s.array(s.object({ kind: s.enum(['workflow', 'subagent', 'swarm']), id: s.string(), workId:s.optional(s.string()), revision:s.optional(cid), childConversationIds:s.optional(s.array(cid)), title: s.string(), status: s.string(), target: s.optional(s.string()) })),
@@ -56,59 +59,113 @@ function executionsFor(ctx: HelmxPluginContext, ids: ReadonlySet<number>, strict
   return { byConversation, unavailable }
 }
 
+// Shards identify the owner even after its last execution disappears. Progress and board
+// traffic can rewrite them without changing the activity exposed by the capability.
+export function watchActivity<K extends number | string>(ctx: HelmxPluginContext, options: {
+  scope(): ReadonlySet<number>
+  interested?(id: number): boolean
+  key(id: number, execution: ConversationExecution): K | undefined
+  changed(keys: Set<K>, availabilityChanged: boolean): void
+}) {
+  const previous = new Map<number, Map<K, ConversationExecution[]>>()
+  let unavailable: string[] = []
+  function refresh(ids: ReadonlySet<number>, initial = false) {
+    const snapshot = executionsFor(ctx, ids)
+    const availabilityChanged = !sameJsonValue(unavailable, snapshot.unavailable)
+    unavailable = snapshot.unavailable
+    const changed = new Set<K>()
+    for (const id of ids) {
+      const before = previous.get(id), executions = snapshot.byConversation.get(id)
+      if (!before && !executions) continue
+      const after = new Map<K, ConversationExecution[]>()
+      for (const execution of executions ?? []) {
+        const key = options.key(id, execution)
+        if (key === undefined) continue
+        const rows = after.get(key) ?? []
+        rows.push(execution)
+        after.set(key, rows)
+      }
+      let dirty = false
+      for (const key of new Set([...(before?.keys() ?? []), ...after.keys()])) {
+        if (sameJsonValue(before?.get(key), after.get(key))) continue
+        changed.add(key)
+        dirty = true
+      }
+      if (!dirty) continue
+      if (after.size) previous.set(id, structuredClone(after))
+      else previous.delete(id)
+    }
+    if (!initial && (changed.size || availabilityChanged)) options.changed(changed, availabilityChanged)
+  }
+  const sources = () => new Map(ctx.consume<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID)
+    .map(({ pluginId, impl }) => [pluginId, impl.activityDocs]))
+  let docs = sources()
+  refresh(options.scope(), true)
+  const offCapability = ctx.onCapabilityChanged(CONVERSATION_ACTIVITY_CAPABILITY_ID, () => {
+    if (ctx.host.isClosing) return
+    docs = sources()
+    refresh(new Set([...previous.keys(), ...options.scope()]))
+  })
+  const offDoc = ctx.host.onEvent('plugin.session_doc.updated', ({ doc: { pluginId, name, conversationId } }) => {
+    if (docs.get(pluginId)?.includes(name) && options.interested?.(conversationId) !== false) refresh(new Set([conversationId]))
+  })
+  const offDeleted = ctx.host.onEvent('conversation.deleted', ({ conversationId }) => { previous.delete(conversationId) })
+  return () => { offDoc(); offDeleted(); offCapability() }
+}
+
 export function hasExecutions(ctx: HelmxPluginContext, ids: ReadonlySet<number>): boolean {
   return executionsFor(ctx, ids, true).byConversation.size > 0
 }
 
-const rank = { attention: 0, running: 1, tracking: 2, recent: 3, resolved: 4 }
-// In the global feed, recent contains only unread results. Match the conversation lights.
-const globalRank = { attention: 0, recent: 1, running: 2, tracking: 3, resolved: 4 }
+export function activitySnapshot(ctx: HelmxPluginContext, ids: ReadonlySet<number>) {
+  const { byConversation, unavailable } = executionsFor(ctx, ids)
+  const service = collaboration(ctx)
+  function summarize(root: ConversationSummary, members: readonly number[], scope?: DraftScope) {
+    const states = members.map(id => id === root.id ? root : ctx.host.getConversation(id))
+    const running = new Set<number>()
+    for (const c of states) {
+      if (c.contextUsage?.compacting || byConversation.get(c.id)?.some(e => e.status === 'running')) running.add(c.id)
+    }
+    const tree = summarizeConversationActivity(root, states, id => running.has(id))
+    const attention = service?.needsAttention(root.id, scope, byConversation.get(root.id) ?? [])
+    const bucket = conversationActivityBucket(tree, root.ownedBy !== 'helmx' && hasUnreadConversationResult(root), attention)
+    return { bucket, targetConversationId: tree.targetConversationId, states }
+  }
+  return { byConversation, unavailable, service, summarize }
+}
+
 export function readActivity<T extends object>(
   ctx: HelmxPluginContext, { ids, trees, global }: ReturnType<typeof collectTrees>, input: Infer<typeof activityOptions>,
   fieldsFor: (id: number) => T | undefined, scope?: DraftScope,
 ) {
-  const { offset = 0, limit = 100 } = input
-  const { byConversation, unavailable } = executionsFor(ctx, ids)
-  const running = new Set<number>()
-  for (const [id, executions] of byConversation) if (executions.some(e => e.status === 'running')) running.add(id)
-  const service = collaboration(ctx)
-  type Candidate = Pick<ConversationActivityItem, 'bucket' | 'targetConversationId' | 'tracking'> & {
+  const { offset = 0, limit = 100, previewLimit } = input
+  const { byConversation, unavailable, service, summarize } = activitySnapshot(ctx, ids)
+  type Candidate = Pick<ConversationActivityItem, 'bucket' | 'targetConversationId'> & {
     id: number; updatedAt: number; members: number[]; fields: T
   }
   const items: Candidate[] = []
   for (const members of trees) {
     const root = ctx.host.getConversation(members[0])
-    if (input.previewLimit !== undefined && isConversationArchived(root)) continue
+    if (previewLimit !== undefined && isConversationArchived(root)) continue
     const fields = fieldsFor(root.id)
     if (!fields) continue
-    const tracking = service?.tracking(root.id)
-    const states = members.map(id => {
-      const { contextUsage, status, pendingAskCount, updatedAt, quiet } = id === root.id ? root : ctx.host.getConversation(id)
-      if (contextUsage?.compacting) running.add(id)
-      return { id, status, pendingAskCount, updatedAt, quiet }
-    })
+    const { bucket, targetConversationId, states } = summarize(root, members, scope)
     if (global && isConsultation(root) && !states.some(c => c.pendingAskCount > 0)) continue
-    const tree = summarizeConversationActivity(states[0]!, states, id => running.has(id))
-    const userAction = tracking !== 'resolved' && !tree.hasMachineActive && service?.requiresUser(root.id, scope)
-    if (global && root.ownedBy === 'helmx' && !tree.hasWaiting && !tree.hasError && !userAction) continue
-    const unread = global && root.unread && (root.status === 'done' || (root.quiet && root.status === 'working'))
-    const bucket = tree.hasWaiting || tree.hasError || userAction ? 'attention' : tree.hasMachineActive ? 'running' : unread ? 'recent'
-      : tracking === 'resolved' ? 'resolved' : tracking === 'open' ? 'tracking' : 'recent'
-    if (global && !unread && (bucket === 'recent' || bucket === 'resolved')) continue
-    const targetConversationId = !tree.hasWaiting && tree.hasError ? states.find(c => c.status === 'error')!.id : tree.targetConversationId
-    items.push({ id: root.id, updatedAt: root.updatedAt, members, fields, bucket, targetConversationId, tracking })
+    if (global && (bucket === 'idle' || root.ownedBy === 'helmx' && bucket !== 'needs_attention')) continue
+    items.push({ id: root.id, updatedAt: root.updatedAt, members, fields, bucket, targetConversationId })
   }
-  const latest = (a: Candidate, b: Candidate) => b.updatedAt - a.updatedAt || b.id - a.id
-  // Priority paging can otherwise bury the newest conversation under a full page of approvals.
-  const priority = global ? globalRank : rank
-  const rows = input.previewLimit === undefined ? items.sort((a, b) => priority[a.bucket] - priority[b.bucket] || latest(a, b))
-    : items.filter(i => i.bucket === 'attention').sort(latest).slice(0, input.previewLimit)
-      .concat(items.filter(i => i.bucket !== 'attention' && i.bucket !== 'resolved').sort(latest).slice(0, input.previewLimit))
-  const page = rows.slice(offset, offset + limit).map(({ id, members, fields, bucket, targetConversationId, tracking }) => {
+  items.sort((a, b) => CONVERSATION_ACTIVITY_BUCKETS.indexOf(a.bucket) - CONVERSATION_ACTIVITY_BUCKETS.indexOf(b.bucket)
+    || b.updatedAt - a.updatedAt || b.id - a.id)
+  // Keep room for other activity even when requests fill an entire preview.
+  let attention = 0, other = 0
+  const rows = previewLimit === undefined ? items : items.filter(({ bucket }) =>
+    bucket === 'needs_attention' ? attention++ < previewLimit : other++ < previewLimit)
+  const page = rows.slice(offset, offset + limit).map(({ id, members, fields, bucket, targetConversationId }) => {
     const root = ctx.host.getConversation(id)
     const executions = members.flatMap(member => byConversation.get(member) ?? [])
-    return { ...fields, conversation: root.quiet ? { ...root, doing: undefined } : root, bucket, targetConversationId,
-      executions, tracking, report: service?.latest(id, scope) }
+    const conversation = root.quiet ? pickDefinedFields(root, ...quietFields) as ConversationSummary : root
+    return { ...fields, conversation, bucket, targetConversationId,
+      executions, tracking: service?.tracking(id), report: service?.latest(id, scope) }
   })
   const result = redactJsonValue(page, text => ctx.host.redact(text), { stripUndefined: 'plain' }) as typeof page
   return { items: result, unavailable, total: rows.length }
@@ -117,7 +174,7 @@ export function readActivity<T extends object>(
 export function registerConversationQueries(ctx: HelmxPluginContext): void {
   ctx.action<Infer<typeof inputSchema>, ConversationActivity>({
     id: 'activity', idempotent: true, readOnly: true, exposeToPrompt: false, inputSchema, outputSchema,
-    description: 'Find activity even without registered work. Pass range global for unarchived conversations needing attention, running, followed or done and unread. Or pass conversationIds to inspect specific trees including idle ones. Check unavailable sources.',
+    description: 'Find activity with or without registered work. Global lists unarchived conversations needing attention, running or done and unread, in that order. Pass conversationIds for specific trees including idle ones. Manual follow-ups are separate. Check unavailable sources.',
     handler: input => readActivity(ctx, collectTrees(ctx, input.range ?? explicitRoots(ctx, input.conversationIds!), input.rootId), input, () => ({})),
   })
   registerConversationArtifacts(ctx)

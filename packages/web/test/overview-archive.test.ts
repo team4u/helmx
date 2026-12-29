@@ -158,11 +158,11 @@ test('切换普通总览筛选时，旧选择在新卡片页返回前不能提�
   }))
 })
 
-test('运行组的卡片更新保留安静组续页和跨页选择', async () => {
-  const quiet = Array.from({ length: 51 }, (_, index) => conv({ id: index + 1 }))
+test('进行中分组的卡片更新保留空闲组续页和跨页选择', async () => {
+  const idle = Array.from({ length: 51 }, (_, index) => conv({ id: index + 1 }))
   const root = conv({ id: 101, status: 'working' })
   const child = conv({ id: 102, parentConversationId: root.id })
-  const store = overviewStore({ conversations: [...quiet, root, child], primaryTarget: { kind: 'overview' } })
+  const store = overviewStore({ conversations: [...idle, root, child], primaryTarget: { kind: 'overview' } })
   const requests: ConversationTreeQuery[] = []
   await withFetchJson({ 'POST /api/conversations/query': (call: RecordedFetchCall) => {
     requests.push(query(call))
@@ -187,7 +187,7 @@ test('运行组的卡片更新保留安静组续页和跨页选择', async () =>
     })))
     assert.ok(loadMore())
     assert.ok(buttonByText(container, 'Delete (52)'))
-    assert.equal(group(container, 'bucket:quiet').querySelector('.overview-group-batch-check')?.getAttribute('aria-pressed'), 'true')
+    assert.equal(group(container, 'bucket:idle').querySelector('.overview-group-batch-check')?.getAttribute('aria-pressed'), 'true')
   }))
 })
 

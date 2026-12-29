@@ -51,7 +51,7 @@ function setVisibilityAndFocus(initial: { hidden: boolean; focused: boolean }) {
 async function mountProvider(options: MountOpts = {}) {
   if (options.hash !== undefined) window.history.replaceState(null, '', options.hash)
   const patchCalls: Array<{ id: number; body: Record<string, unknown> }> = []
-  const pendingPatches: Array<{ id: number; body: Record<string, unknown>; resolve: (u?: Partial<ConversationSummary>) => void }> = []
+  const pendingPatches: Array<{ id: number; body: Record<string, unknown>; resolve: (u?: Partial<ConversationSummary>) => void; notReady: () => void }> = []
   let manualPatch = options.manualPatch ?? false
   let patchStatus = options.patchStatus ?? 200
   const events = createQueuedEventStreams()
@@ -71,7 +71,8 @@ async function mountProvider(options: MountOpts = {}) {
         const s = storeRef?.conversations.find((c) => c.id === id) ?? makeConv(id)
         return jsonOk({ ...s, unread: false, status: 'idle', stateChangeSeq: s.stateChangeSeq + 1, ...u })
       }
-      if (manualPatch) return new Promise<Response>((resolve) => pendingPatches.push({ id, body, resolve: (u) => resolve(makePatched(u)) }))
+      if (manualPatch) return new Promise<Response>((resolve) => pendingPatches.push({ id, body, resolve: (u) => resolve(makePatched(u)),
+        notReady: () => resolve(jsonOk({ error: { code: 'conversation_result_not_ready', message: 'busy' } }, 409)) }))
       return patchStatus >= 400 ? jsonOk({ error: { message: 'patch rejected' } }, patchStatus) : makePatched()
     }
     if (method === 'GET' && options.onGet) { const handled = await options.onGet(path, init?.signal ?? null); if (handled !== undefined) return handled }
@@ -106,15 +107,73 @@ describe('unread-visibility', () => {
   beforeAll(() => patchSseClientTimings({ idleTimeoutMs: 30_000, reconnectBaseMs: 15, reconnectCapMs: 60, reconnectJitterMs: 5 }))
   afterAll(() => resetSseClientTimings())
 
+  test('keeps unread through quiet and child execution in the visible pane', async () => {
+    await withHarness({ hash: '#/c/1' }, { hidden: false, focused: true }, async (h) => {
+      const root = makeConv(1, { status: 'working', quiet: true, unread: true, stateChangeSeq: 2 })
+      const stream = h.pushSnapshot([root])
+      await h.waitFor(st => st.sseConnected && st.conversations.some(c => c.id === 1))
+      assert.equal(h.patchCalls.length, 0)
+      const child = makeConv(2, { status: 'working', quiet: true, parentConversationId: 1, stateChangeSeq: 3 })
+      stream().send(upsertFrame(2, child))
+      stream().send(upsertFrame(3, { ...root, status: 'done', stateChangeSeq: 4 }))
+      await h.waitFor(st => st.conversations.some(c => c.id === 1 && c.stateChangeSeq === 4))
+      assert.equal(h.patchCalls.length, 0)
+      stream().send(upsertFrame(4, { ...child, status: 'idle', stateChangeSeq: 5 }))
+      await h.waitFor(st => st.conversations.some(c => c.id === 2 && c.status === 'idle'))
+      await h.flush()
+      assert.equal(h.patchCalls.length, 1)
+      assert.deepEqual(h.patchCalls[0], { id: 1, body: { unread: false, expectedStateSeq: 4 } })
+    })
+  })
+
+  test('a child can settle before the rejected read returns without advancing the parent sequence', async () => {
+    await withHarness({ hash: '#/c/1', manualPatch: true }, { hidden: false, focused: true }, async h => {
+      const stream = h.pushSnapshot([makeConv(1, { unread: true, stateChangeSeq: 2 })])
+      await h.waitFor(() => h.pendingPatches.length === 1)
+      const child = makeConv(2, { parentConversationId: 1, status: 'working', stateChangeSeq: 1 })
+      stream().send(upsertFrame(2, child))
+      await h.waitFor(st => st.conversations.some(c => c.id === 2 && c.status === 'working'))
+      stream().send(upsertFrame(3, { ...child, status: 'idle', stateChangeSeq: 2 }))
+      await h.waitFor(st => st.conversations.some(c => c.id === 2 && c.status === 'idle'))
+      assert.equal(h.patchCalls.length, 1)
+      await act(async () => h.pendingPatches.shift()!.notReady())
+      assert.deepEqual(h.patchCalls, Array(2).fill({ id: 1, body: { unread: false, expectedStateSeq: 2 } }))
+      await act(async () => h.pendingPatches.shift()!.notReady())
+      assert.equal(h.patchCalls.length, 2)
+    })
+  })
+
+  test('maximized or overlay right pane keeps the covered primary unread until restored', async () => {
+    const { createViewport } = await import('./helpers/shell-viewport.js')
+    const viewport = createViewport()
+    try {
+      for (const width of [1280, 390]) {
+        viewport.set(width)
+        await withHarness({ hash: '#/c/1' }, { hidden: false, focused: true }, async h => {
+          const stream = h.pushSnapshot([makeConv(1), makeConv(2)])
+          await h.waitFor(st => st.sseConnected && st.conversations.length === 2)
+          await h.open(2, { split: true })
+          if (width === 1280) await act(async () => h.store().setRightMaximized(true))
+          stream().send(upsertFrame(2, makeConv(1, { unread: true, stateChangeSeq: 3 })))
+          await h.waitFor(st => st.conversations.some(c => c.id === 1 && c.stateChangeSeq >= 3))
+          assert.equal(h.patchCalls.length, 0)
+          await act(async () => width === 1280 ? h.store().setRightMaximized(false) : h.store().collapseRightStage())
+          await h.waitFor(() => h.patchCalls.length === 1)
+          assert.equal(h.patchCalls[0]?.id, 1)
+        })
+      }
+    } finally { viewport.restore() }
+  })
+
   test('visible conv auto-clears unread on snapshot/upsert and drawer open clears immediately', async () => {
     await withHarness({ hash: '#/c/1' }, { hidden: false, focused: true }, async (h) => {
       const s = h.pushSnapshot([makeConv(1, { unread: true, stateChangeSeq: 2 })])
       await h.waitFor((st) => st.sseConnected && h.patchCalls.length === 1)
-      assert.deepEqual(h.patchCalls, [{ id: 1, body: { unread: false } }])
+      assert.deepEqual(h.patchCalls, [{ id: 1, body: { unread: false, expectedStateSeq: 2 } }])
       s().send(upsertFrame(2, makeConv(1, { unread: false, stateChangeSeq: 3 })))
       s().send(upsertFrame(3, makeConv(1, { unread: true, stateChangeSeq: 4 })))
       await h.waitFor(() => h.patchCalls.length === 2)
-      assert.deepEqual(h.patchCalls[1], { id: 1, body: { unread: false } })
+      assert.deepEqual(h.patchCalls[1], { id: 1, body: { unread: false, expectedStateSeq: 4 } })
     })
 
     await withHarness({ hash: '#/overview' }, { hidden: false, focused: true }, async (h) => {
@@ -123,7 +182,7 @@ describe('unread-visibility', () => {
       assert.equal(h.patchCalls.length, 0)
       await act(async () => h.store().openRightConversation(7))
       await h.waitFor((st) => h.patchCalls.length === 1 && st.conversations.find((c) => c.id === 7)?.unread === false)
-      assert.deepEqual(h.patchCalls, [{ id: 7, body: { unread: false } }])
+      assert.deepEqual(h.patchCalls, [{ id: 7, body: { unread: false, expectedStateSeq: 4 } }])
     })
   })
 
@@ -157,7 +216,7 @@ describe('unread-visibility', () => {
       assert.equal(h.patchCalls.length, 2)
       await act(async () => { s().send(upsertFrame(3, makeConv(1, { unread: true, stateChangeSeq: 7 }))) })
       await h.waitFor(() => h.patchCalls.length === 3)
-      assert.deepEqual(h.patchCalls[2], { id: 1, body: { unread: false } })
+      assert.deepEqual(h.patchCalls[2], { id: 1, body: { unread: false, expectedStateSeq: 7 } })
       await act(async () => { for (const p of h.pendingPatches.splice(0)) p.resolve() })
     })
   })
@@ -241,7 +300,7 @@ describe('unread-visibility', () => {
       assert.deepEqual(h.store().conversationDetails[1]?.entries.map((e) => e.id), [1, 2])
       assert.equal(h.store().conversationDetails[1]?.nextCursor, null)
 
-      setW(1024); await h.open(2); await h.waitFor((st) => st.conversationDetails[2] !== undefined)
+      await act(async () => setW(1024)); await h.open(2); await h.waitFor((st) => st.conversationDetails[2] !== undefined)
       const dUrl = urls.find((u) => u.startsWith('/api/conversations/2?'))!
       assert.ok(qParam(dUrl, 'turns') === '10' && qParam(dUrl, 'limit') === null)
     })

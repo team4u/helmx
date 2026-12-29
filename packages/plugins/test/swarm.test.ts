@@ -641,6 +641,7 @@ test('swarm-unit11: member timing validation, snapshotMemberTiming solidificatio
       isShutdown: () => false,
       getConfig: () => resolveSwarmConfig({}),
       getDocs: () => ({ boardState: { set: (_id: number, v: unknown) => setCalls.push(v) }, boardBadges: { set: () => {} } }),
+      settlingWorkers: new Map(), groups: { hasInflightWakeup: () => false },
       readConversationOrUndefined: (id: number) => ({ id }),
       writeIndex: () => {},
     }) as never,

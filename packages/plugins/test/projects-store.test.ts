@@ -8,6 +8,7 @@ import {
 } from '../src/projects/contracts.js'
 import { COLLABORATION_CAPABILITY_ID, COLLABORATION_SCOPE_CAPABILITY_ID, type Collaboration, type ScopeProvider } from '../src/collaboration/contracts.js'
 import { createProjectsPlugin } from '../src/projects.js'
+import { CONVERSATION_ACTIVITY_CAPABILITY_ID, type ConversationActivityCapability } from '../src/contracts.js'
 import { createProjectStore, type ProjectStore } from '../src/projects/store.js'
 import type { ProjectListResult } from '../src/projects/actions.js'
 import type { ProjectAttachCandidates } from '../src/projects/conversation-catalog.js'
@@ -27,7 +28,7 @@ async function setup(t: Parameters<typeof openPluginHostHarness>[0], options: Op
   const collaboration: PluginDefinition = {
     id: 'test:collaboration', definePlugin(ctx) {
       ctx.provide<Collaboration>(COLLABORATION_CAPABILITY_ID, {
-          requiresUser: () => false,
+        needsAttention: () => false,
         latest: () => undefined, instruction: () => undefined, tracking: () => undefined,
         pending: id => pending.has(id),
       })
@@ -164,11 +165,14 @@ test('project list aggregates full member trees and attachment search returns bo
   const scope = { projectId: project.id }
   for (const conversationId of [1, 2, 3]) await invoke('attach', { ...scope, conversationId })
   h.conversations.get(4)!.pendingAskCount = 1
+  Object.assign(h.conversations.get(1)!, { status: 'working', quiet: true })
   h.conversations.get(5)!.status = 'working'
   const { summaries } = await invoke<ProjectListResult>('list', { includeActivity: true })
   assert.deepEqual(summaries, [{ projectId: project.id, count: 2, running: 1,
     recent: { id: 1, updatedAt: 50, title: 'Recent topic' }, waiting: { id: 4, title: 'Review consultation' },
   }])
+  h.conversations.get(5)!.status = 'error'
+  assert.equal((await invoke<ProjectListResult>('list', { includeActivity: true })).summaries?.[0]?.running, 0)
   const first = await invoke<ProjectAttachCandidates>('attach_candidates', { ...scope, q: 'workspace/release' })
   assert.equal(first.items.length, 50)
   assert.deepEqual(first.items.map(c => c.id), Array.from({ length: 50 }, (_, i) => i + 10))
@@ -192,6 +196,54 @@ test('project list aggregates full member trees and attachment search returns bo
     await vi.advanceTimersByTimeAsync(200)
     assert.equal(revision().base, 2)
     assert.deepEqual(revision().byProject, {})
+  } finally { vi.useRealTimers() }
+})
+
+test('既有后代的后台执行只刷新所属项目，重复投影、普通分叉和版本文档不触发刷新', async t => {
+  const running = new Set<number>()
+  const h = await openPluginHostHarness(t, {
+    plugins: [{ id: 'test:execution', definePlugin(ctx) {
+      ctx.provide<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID, {
+        activityDocs: ['jobs'],
+        active: ids => [...running].filter(id => ids.has(id)).map(conversationId => ({
+          conversationId, execution: { kind: 'workflow', id: String(conversationId), title: 'Test', status: 'running' },
+        })),
+      })
+    } }, createProjectsPlugin()],
+    seedConversations: [makeConversationSummary({ id: 1 }), makeConversationSummary({ id: 2 }),
+      makeConversationSummary({ id: 3, parentConversationId: 1 }), makeConversationSummary({ id: 4, forkedFrom: { conversationId: 1 } })],
+  })
+  const attach = async (conversationId: number) => {
+    const { id } = await h.host.invokeAction(pluginId, 'create', { name: `P${conversationId}` }) as Project
+    await h.host.invokeAction(pluginId, 'attach', { conversationId, projectId: id })
+    return id
+  }
+  const first = await attach(1), second = await attach(2)
+  const scan = vi.spyOn(h.backend, 'visitConversations')
+  const revision = () => h.host.getPublicDoc(pluginId, PROJECT_QUERY_REVISION_DOC).value as ProjectQueryRevision
+  const signal = (conversationId: number) => h.dispatchEvent('plugin.session_doc.updated', {
+    doc: { pluginId: 'test:execution', name: 'jobs', conversationId, value: { runs: [] } },
+  })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    running.add(3)
+    await signal(3)
+    await signal(1)
+    await vi.advanceTimersByTimeAsync(200)
+    assert.deepEqual(revision().byProject, { [first]: 1 })
+    running.add(4)
+    await signal(4)
+    await signal(3)
+    await h.dispatchEvent('plugin.doc.updated', { doc: h.host.getPublicDoc(pluginId, PROJECT_QUERY_REVISION_DOC) })
+    await vi.advanceTimersByTimeAsync(400)
+    assert.equal(revision().revision, 1)
+    running.delete(3)
+    running.add(2)
+    await signal(3)
+    await signal(2)
+    await vi.advanceTimersByTimeAsync(200)
+    assert.deepEqual(revision().byProject, { [first]: 2, [second]: 2 })
+    assert.equal(scan.mock.calls.length, 0)
   } finally { vi.useRealTimers() }
 })
 
