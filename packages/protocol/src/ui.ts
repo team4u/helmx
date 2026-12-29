@@ -360,6 +360,8 @@ export interface ProfileDetailSlotProps {
   profileId: string
   isNew: boolean
   disabled: boolean
+  /** Register an independently edited draft while dirty. Release it on save, discard or unmount. */
+  registerUnsavedSection?: () => () => void
 }
 
 export interface ConversationMenuItem {

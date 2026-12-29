@@ -113,6 +113,7 @@ describe('Profile & Template MarkdownEditor integrations', () => {
           e(HostStoreProviders, { value: store }, e(ProfileDetailDialog, { profile: listProfile, isNew: false, open: true, inline: true, onClose: () => { closeCalls += 1 } })),
           async ({ host }) => {
             await waitForCondition(() => (host.querySelector('.profile-system-editor .helmx-md-prosemirror')?.textContent ?? '').includes('Verify invariants'))
+            assert.ok(buttonByText(host, /^Save$/).disabled)
             await actClick(buttonByText(host, /^Cancel$/))
             assert.ok(closeCalls === 1 && host.querySelector('[role="alertdialog"]') === null)
 
@@ -187,11 +188,14 @@ describe('Profile & Template MarkdownEditor integrations', () => {
       { profiles: [profile], nodes: [{ id: 'local', kind: 'local', online: true }, { id: 'build', kind: 'byom', online: true }] },
       async ({ host, rerender }) => {
         await flushMicrotasks()
-        await actClick(buttonByText(host, 'Add resource'))
+        await actClick(host.querySelector('button[aria-label="Add resource"]'))
         await actClick(resourceDialog().querySelector('[role="combobox"]'))
         await actClick([...document.querySelectorAll('[role="option"]')].find(el => el.textContent === 'build'))
         const [path, name] = resourceDialog().querySelectorAll('input')
         await actType(path!, '/src/readme.md')
+        await actClick(buttonByText(resourceDialog(), /^Cancel$/))
+        await actClick(buttonByText(document.querySelector('[role="alertdialog"]')!, /^Cancel$/))
+        assert.equal(path!.value, '/src/readme.md')
         await actType(name!, 'doCS')
         assert.ok(buttonByText(resourceDialog(), 'Apply').disabled)
         await actType(name!, '')
@@ -343,9 +347,9 @@ describe('Profile & Template MarkdownEditor integrations', () => {
       await refresh({ prompt: 'new prompt', autoSend: false })
       await waitForCondition(() => promptText() === 'new prompt')
       assert.equal(autoSend()?.getAttribute('aria-checked'), 'false')
-      await actClick(buttonByText(host, /^Save$/))
-      await waitForCondition(() => saved.length === 1)
-      assert.deepEqual([saved[0]!['prompt'], 'autoSend' in saved[0]!], ['new prompt', false])
+      assert.ok(buttonByText(host, /^Save$/).disabled)
+      await actKey(host.querySelector('#template-form-label'), 'Enter', { ctrlKey: true })
+      assert.equal(saved.length, 0)
 
       await actType(host.querySelector<HTMLInputElement>('#template-form-label'), 'Edited title')
       await refresh({ label: 'Sync', prompt: 'third prompt', autoSend: false })
@@ -361,7 +365,7 @@ describe('Profile & Template MarkdownEditor integrations', () => {
 
       await act(async () => { gate.resolve({ id: tpl.id, label: 'Edited title', prompt: 'third prompt' }); await Promise.resolve() })
       await waitForCondition(() => !editorDisabled())
-      assert.deepEqual([saved.length, saved[1]!['prompt'], saved[1]!['label'], promptText(), autoSend()?.getAttribute('aria-checked')], [2, 'third prompt', 'Edited title', 'fourth prompt', 'true'])
+      assert.deepEqual([saved.length, saved[0]!['prompt'], saved[0]!['label'], promptText(), autoSend()?.getAttribute('aria-checked')], [1, 'third prompt', 'Edited title', 'fourth prompt', 'true'])
 
       await actClick(buttonByText(host, /^Cancel$/))
       assert.ok(host.querySelector('[role="alertdialog"]') !== null)
@@ -370,8 +374,9 @@ describe('Profile & Template MarkdownEditor integrations', () => {
 
       await actClick(buttonByText(host, /^Save$/))
       await flushMicrotasks()
-      await waitForCondition(() => saved.length === 3)
-      assert.deepEqual(saved[2]!, { label: 'Edited title', prompt: 'fourth prompt', autoSend: true })
+      await waitForCondition(() => saved.length === 2)
+      assert.ok(buttonByText(host, /^Save$/).disabled)
+      assert.deepEqual(saved[1]!, { label: 'Edited title', prompt: 'fourth prompt', autoSend: true })
       await actClick(buttonByText(host, /^Cancel$/))
       assert.ok(host.querySelector('[role="alertdialog"]') === null)
     })

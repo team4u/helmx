@@ -87,16 +87,12 @@ Choose strictly by placement and cardinality. `TabsVariant` is `'underline' | 's
 
 ### Organizing settings and management
 
-Before adding a menu, tab or page, identify the user task and try it in the existing interface.
-
-1. Open on the everyday task. Give the object a visible Settings action for configuration.
-2. Maintain one settings destination per object. Contextual shortcuts should reveal the relevant section there. Merge adjacent shortcuts that land in the same place.
-3. Keep a few fields inline. Group related settings into named sections on a single scrolling page. Keep the same structure on mobile and in the workbench.
-4. Place related operations together. A user adding a working directory should be able to edit it, remove it and choose it as the default in that same section.
-5. Name groups after user goals. Keep storage, API and plugin boundaries internal. Project instructions and memory can sit side by side while retaining separate ownership and save actions.
-6. Show frequent controls first. Collapse lengthy, infrequent options, retain drafts and indicate unsaved changes when collapsed. Put destructive actions last and confirm irreversible changes.
-
-Use a `ModalDialog` for a temporary task such as editing one list item. Give a collection a dedicated screen when users need to search, filter or batch-manage it independently. Reserve a separate workspace tab or app for work users need to open, revisit or compare on its own.
+1. Default to everyday work. Give each object one visible Settings destination. Deep-link to sections and merge redundant shortcuts.
+2. Try the existing surface first. Edit one object in `ModalDialog`, group settings on one `Screen`, and keep local controls inline. Use separate screens for independent search or bulk management and tabs for independent work.
+3. Use `Stack gap="md"` with `Field` labels above controls. Group by user goal in `Card variant="subtle"`. Use `ScreenSection` for lists or disclosure. Avoid nested cards.
+4. Keep add, edit, remove and default selection together. Put Add at the right of the group title. Keep separate save scopes independent.
+5. Show frequent controls first. Collapse long, infrequent options. Retain drafts and flag unsaved changes. Confirm irreversible actions at the bottom.
+6. Keep order across desktop, mobile and workbench. Disable unchanged saves and conflicting actions during writes. Preserve edits on errors and refresh. Guard close or retain drafts.
 
 ### Choose a layout
 
@@ -139,7 +135,7 @@ Core System Centers, Conversation Overview, and Plugin Screens share ONE `<Scree
 
 1. **Full-Screen Stage (`Screen`)**. Use a 46px topbar and `sm` (28px) toolbar controls. Open temporary details and forms with `<ModalDialog>` and use `useScreenDialog` for Hash-driven Screen details.
    - **Header & mode parity**: Minimal icon-free header (`title`, optional `titleExtra` status `<Badge>`, optional `<MonoId>` `meta`, `belowTitle`, right close; no left icon box). Create shows only `"New <Entity>"`; edit shows entity `title`, status `<Badge>`, and `<MonoId>`.
-   - **Focus, submit & footer**: Read-only dialogs keep `initialFocus="container"`; form dialogs pass `initialFocus="first-field"` and `onSubmit` (`Mod+Enter` + `Esc`, both IME-guarded via `isImeComposingEvent`). Stack `<= 6` fields in `<Stack gap="md">`, group larger forms in `<Card variant="subtle">`; `md (32px)` fields, dirty-state gating on edit, `EditorActions` footer with optional delete on the left and cancel, then save on the right.
+   - **Focus, submit & footer**: Read-only dialogs keep `initialFocus="container"`; form dialogs pass `initialFocus="first-field"` and `onSubmit` (`Mod+Enter` + `Esc`, both IME-guarded via `isImeComposingEvent`). Use `md` fields and an `EditorActions` footer with optional delete on the left and cancel, then save on the right.
 2. **Side & Right-Stage Panels (`workbenchPanel`, `settingsPanel`, drawer `slot`, `>= 1024px` `.helmx-right-pane`)**: Compact panels (`360–540px`, `preferredWidth: 'compact'`) use `sm (28px)` / `xs (22px)` controls, `<PaneToolbar>` for compact headers (`label` names the panel for assistive tech only—the right-stage tab shows it; keep real-count badges and actions, never a repeated title), `<KvGrid>`, `<List density="compact">`, single-column `<Card variant="subtle">`, and `<ExecutionCard>` + `<ModelBadge>` (left `disclosure`, rightmost `status`, `32px` touch targets, zero header/tray Abort buttons—stop lives in a detail dialog or `<ConfirmDialog danger>` expanded footer). Forbid multi-column `<CardGrid>` and `> 3`-column `<DataTable>`. Use `<TabStrip variant="panel">` for right-stage tabs and `Tabs(variant="underline")` + `<TabsList scrollable>` for static sub-pane dividers. Rich `workbenchPanel`s opt into `layout: 'full-bleed'` + `preferredWidth: 'wide'` and adapt via `@container` (no duplicate split-open buttons).
 3. **Timeline Inline Blocks (`toolView`, `timelineRenderer`)**: Use `<ActionCard>` for actionable suggestions after an answer. Pass `detail` separately from `actions`. Single-line status rows use `<TimelineRow>` (never `.trace-row*` markup; `26px` desktop, `32px` touch targets, `--timeline-row-gap`). `title`, `trailing` (elapsed), `status` (left of `navigation`/`actions`), and rightmost `statusLight` stay complete; `summary` ellipsizes; `secondary` hides at `<= 450px` unless `stacked`. `replaceRow` forwards `detail={props.detail}`; a failed call shows only the leading `x` icon with `error` + `errorLabel` (tooltip + accessible name)—no failure badge, red summary, or failed `statusLight`; parents never inherit `data-error`; jumps use `navigation`; buttons wrap in `<TimelineRowAction>` inside `actions`. Recipe: `references/patterns.md` §7.
 4. **Responsive dialogs**. `<ModalDialog>` centers `sm` (440px), `md` (600px) and `lg` (960px) on desktop. At ≤680px it uses the shared `MobileSheet` layout (content height up to 88dvh). Keep a single instance across breakpoints. Pass `sheet` for a compact pane on larger screens. Readers use `allowFullscreen` and `mobilePreview` (suspend at ≤860px, resume at any width). Revoke script permission when an HTML preview goes offscreen. Use `size="fullscreen"` for immersive canvases and `ConfirmDialog` for centered confirmations. Keep management lists on their screen.

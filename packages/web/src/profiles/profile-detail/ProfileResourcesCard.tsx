@@ -11,7 +11,7 @@ export function ProfileResourcesCard({ resources, disabled, onChange }: {
   const [editing, setEditing] = useState<ProfileResource | null>()
   const title = t('profiles.drawer.resources.title')
   return <Card variant="subtle" title={title} actions={
-    <Button size="sm" icon="plus" disabled={disabled} onClick={() => setEditing(null)}>{t('profiles.drawer.resources.add')}</Button>
+    <Button size="sm" icon="plus" aria-label={t('profiles.drawer.resources.add')} disabled={disabled} onClick={() => setEditing(null)}>{t('common.add')}</Button>
   }>
     {resources.length ? <List density="compact" label={title}>
       {resources.map(resource => <ResourceListRow key={resource.id} resource={resource} disabled={disabled} onEdit={() => setEditing(resource)} />)}

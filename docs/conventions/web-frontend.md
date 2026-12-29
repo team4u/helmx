@@ -44,8 +44,8 @@ Web 前端视觉体系以 [`.helmx/skills/helmx-ui/SKILL.md`](../../.helmx/skill
 ### 2.2 控件尺寸、Button 变体与 Z-Index 阶梯
 
 1. **三档密度令牌**（[tokens.css](../../packages/ui/src/tokens.css)）：
-   - **`md`（默认表单与工具栏）**：`--control-h-md: 32px`、`--control-font-md: 13px`
-   - **`sm`（密集工具条与筛选栏）**：`--control-h-sm: 28px`、`--control-font-sm: 12px`
+   - **`md`（标准表单）**：`--control-h-md: 32px`、`--control-font-md: 13px`
+   - **`sm`（工具栏、紧凑面板与编辑操作栏）**：`--control-h-sm: 28px`、`--control-font-sm: 12px`
    - **`xs`（行内标签与轻量触发器）**：`--control-h-xs: 22px`、`--control-font-xs: 11px`
 2. **5 变体 `Button` 与 `ToggleChip`**：`Button` 默认变体为 **`secondary`**；`primary` 严格限定为当前视图最核心的单一主行动，其余操作按需选用 `ghost`、`danger` 或 `inline`（无边框紧凑行内微动作）。行内可切换/多选高亮标签统一使用 `@helmx/ui` 的 **`<ToggleChip>`** + **`<ToggleChipGroup>`**（对齐 `sm 28px` / `xs 22px` / `md 32px` 三档高度，仅以 `--accent` 描边/底色/字色高亮表达选中，严禁渲染冗余勾选框或 `+` 图标，自带语义图标选中时保持原图标）。
 3. **Z-Index 分层**：所有浮层严禁写死任意魔数 `z-index`，统一消费语义令牌：
@@ -65,7 +65,17 @@ Web 前端视觉体系以 [`.helmx/skills/helmx-ui/SKILL.md`](../../.helmx/skill
 
 ### 3.1 页面骨架、工作台与详情弹窗
 
-**设置页的组织方式**见 [helmx-ui §4](../../.helmx/skills/helmx-ui/SKILL.md#organizing-settings-and-management)。少量字段用 `<Stack>` 和 `<Field>` 直接排列，多组配置在同一 `<Screen>` 内按任务分为 `<ScreenSection>`。常用项直接展示，低频长表单可用 `collapsible`，收起时保留草稿并标明未保存状态。用分区标题操作添加条目，用 `<ListRow>` 就地编辑、移除或设为默认。同类编辑操作统一使用 `@helmx/ui` 的 `<EditorActions>`。列表顶栏用加号新建，显式保存用底部的勾选图标和「保存」。页面级操作栏放在 `<Screen>` 末尾并启用 `sticky`，弹窗放入 `footer`。取消放在保存左侧，删除放在栏左端。按需提供操作，避免空占位。独立保存的分区就近放置操作栏，范围有歧义时补上对象名。即时开关、运行命令和独立应用的专用操作保持自身语义。归档、删除等操作放在页尾，不可逆操作用 `<ConfirmDialog danger>` 确认。
+**配置界面**按 [helmx-ui §4](../../.helmx/skills/helmx-ui/SKILL.md#organizing-settings-and-management) 选型。同一操作在桌面、手机和工作台沿用相同的顺序、文案和反馈。
+
+| 场景 | 布局 | 保存行为 |
+|---|---|---|
+| 单个对象 | `ModalDialog` 内编辑，标题只出现一次 | `EditorActions` 放在 `footer`，取消退出编辑 |
+| 独立设置 | `Screen` 内单列滚动，按用户任务分组 | `EditorActions sticky` 位于内容末尾，取消恢复已保存值 |
+| 局部设置 | 放在所属对象或面板内 | 独立提交时在分区末尾保存，即时开关省去操作栏 |
+
+- **字段与分组**。短表单用 `Stack gap="md"`。多组配置各用一个 `Card variant="subtle"`，避免卡片套卡片。标签在控件上方，复用 `Field` 的 `hint`、`error` 和 `HelperText`。列表或按需展开的内容用 `ScreenSection`，收起保留草稿并提示未保存状态。窄屏优先单列，控件组允许换行。
+- **操作**。列表顶栏用 `plus` 新建，分区标题右侧用 `plus` 添加。条目右侧编辑用 `pencil`。设置、更多、关闭分别用 `settings`、`more-horizontal`、`x`。操作栏左侧放 `trash-2` 删除，右侧依次为取消和 `check` 保存。默认文案「保存」，多个独立范围容易混淆时才补充对象名。省略无用操作。归档、删除放到底部，不可逆操作用 `ConfirmDialog danger` 确认。
+- **状态**。未修改时禁用保存，快捷键与点击共用校验。提交中阻止重复提交和冲突操作。成功后只清除已提交的修改并简短反馈，失败时保留输入并就近显示错误。刷新不能覆盖草稿。关闭前确认放弃或保留草稿。运行、安装、阅读和自动保存延续各自的任务语义。
 
 - **唯一主工具栏与紧凑二级工具条分工**：宿主功能页面通过 `<ScreenFrame>` 与 `<Screen>` 承载，插件独立 `screen` 复用 `@helmx/ui` 的 `<Screen>` 与 `<ScreenToolbar>`；每个功能页面只保留一个主工具栏（`<ScreenToolbar>` 仅用于全屏 `<Screen toolbar>` 的左筛右搜条），禁止在内容区再次叠放冗余页面级标题条。所有二级区域、阅读器、预览面、弹窗工具条（`<ModalDialog toolbar>`）与工作台面板统一使用 `@helmx/ui` 的 **`<PaneToolbar start meta actions surface? border? density? label? />`**，禁止各页面手写平行工具条样式或 JS `ResizeObserver`。
 - **文本选区浮动操作栏标准（`<SelectionAskBar>` + `useSelectionAsk`）**：所有只读正文、Markdown / 文件 / 产物预览面及 Git 变更 Diff 视图的划词问 AI 交互统一使用 `@helmx/ui` 的 **`<SelectionAskBar>` + `useSelectionAsk`**（**严禁在正文顶部插入会顶动排版的文档流选区通栏条**）。浮层按钮统一使用 `sm`（28px）`ghost`，间距 2px。会话操作与「问 AI」保留图标和文字，编辑器格式工具仅显示图标并标示激活状态。桌面端以 Quiet Surface 浮层锚定在首个可见选区行片段上方（贴顶自动下翻、按实测尺寸防视口溢出、鼠标拖拽期抑制闪现、祖先滚动自动收起、按下保选区不丢、栈感知 `Esc` 在不误关外层 `<ModalDialog>` 且不抢上层 Popover/Menu/分屏的前提下收起并清选区）；触屏或 `<= 680px` 视口优先在选区下方浮动，空间不足或软键盘打开时停靠底部，提供关闭按钮。

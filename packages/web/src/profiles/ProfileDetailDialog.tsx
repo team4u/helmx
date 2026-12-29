@@ -45,12 +45,18 @@ export function ProfileDetailDialog({
 
   const [saveFeedback, setSaveFeedback] = useState<{ id: string; message: string } | null>(null)
   useEffect(() => { if (!open) setSaveFeedback(null) }, [open])
+  const unsavedSections = useRef(new Set<symbol>())
+  const registerUnsavedSection = React.useCallback(() => {
+    const section = Symbol()
+    unsavedSections.current.add(section)
+    return () => { unsavedSections.current.delete(section) }
+  }, [])
   const editor = useResourceEditor<Profile, ProfileFormState>({
     item: profile, isNew, open, scopeKey: profile?.id ?? '', onClose,
     toDraft: (item, baseline) => createInitialForm(item, isNew, baseline),
     load: { fetch: (item) => profilesApi.get(item.id), merge: mergeHydratedDetailPreservingEdits },
     refresh: mergeHydratedDetailPreservingEdits,
-    isDirty: isProfileFormDirty,
+    isDirty: isProfileFormDirty, hasUnsavedSections: () => unsavedSections.current.size > 0,
     validate: (draft) => validateProfileForm(draft, isNew, t) ?? (isNew && existingProfileIds.includes(draft.id.trim()) ? t('profiles.drawer.error.idDuplicate', { id: draft.id.trim() }) : null),
     save: (draft) => saveProfileForm(draft, isNew),
     settle: settleProfileForm,
@@ -77,13 +83,13 @@ export function ProfileDetailDialog({
   const isSearchingSettings = settingsQuery.trim() !== ''
   const matchedSections = useMemo(() => matchProfileDialogSections(settingsQuery, t), [settingsQuery, t])
   const titleText = isNew ? t('profiles.drawer.newTitle') : form.name || form.id || profile?.name || profile?.id || t('profiles.drawer.titleFallback')
-  const saveDisabled = isNew && (!profileIdValid(form.id.trim()) || Boolean(fieldHints.idError))
+  const saveDisabled = isNew ? !profileIdValid(form.id.trim()) || Boolean(fieldHints.idError) : !editor.isDirty
   const submitProfile = () => { if (!editor.busy && !saveDisabled) void editor.save() }
 
   return (
     <>
       <ModalDialog size="lg"
-        open={open} inline={inline} closeWatcher={false} onClose={editor.requestClose} onSubmit={submitProfile} title={titleText}
+        open={open} inline={inline} closeWatcher={false} closeDisabled={editor.busy} onClose={editor.requestClose} onSubmit={submitProfile} title={titleText}
         onEscapeKeyDown={(e) => { handleEscapeSettings(e); if (!e.defaultPrevented) handleEscapeSkill(e) }}
         titleExtra={
           <>
@@ -98,10 +104,10 @@ export function ProfileDetailDialog({
         aria-label={titleText} closeLabel={t('common.close')} initialFocus={isSystem ? 'container' : 'first-field'}
         footer={<ResourceEditorFooter editor={editor} saveDisabled={saveDisabled} deleteLabel={t('profiles.drawer.delete')} />}
       >
-        {saveFeedback !== null && !editor.busy && !editor.error && saveFeedback.id === (profile?.id ?? form.id.trim()) && (
+        {saveFeedback !== null && !editor.isDirty && !editor.busy && !editor.error && saveFeedback.id === (profile?.id ?? form.id.trim()) && (
           <StatusCallout tone="ok" role="status">{saveFeedback.message}</StatusCallout>
         )}
-        {editor.error !== null && <StatusCallout tone="err" onRetry={!editor.busy ? () => void editor.save() : undefined} retryLabel={t('profiles.drawer.retrySave')}>{editor.error}</StatusCallout>}
+        {editor.error !== null && <StatusCallout tone="err" onRetry={!editor.busy && !saveDisabled ? () => void editor.save() : undefined} retryLabel={t('profiles.drawer.retrySave')}>{editor.error}</StatusCallout>}
 
         {settingsSearchOpen && (
           <div className="center-dialog-search">
@@ -113,16 +119,16 @@ export function ProfileDetailDialog({
         )}
 
         {matchedSections.identity && (
-          <Card variant="subtle" className={isSearchingSettings ? 'center-setting-match' : undefined}>
+          <Card variant="subtle" title={t('common.basicInfo')} className={isSearchingSettings ? 'center-setting-match' : undefined}>
             <Stack direction="vertical" gap="md">
-              <Field label={t('profiles.drawer.field.id')} htmlFor="profile-form-id" required={isNew} error={fieldHints.idError} layout="horizontal">
+              <Field label={t('profiles.drawer.field.id')} htmlFor="profile-form-id" required={isNew} error={fieldHints.idError}>
                 <Input id="profile-form-id" mono invalid={Boolean(fieldHints.idError)} value={form.id} disabled={!isNew} readOnly={!isNew} placeholder={isNew ? t('profiles.drawer.field.idPlaceholder') : undefined}
                   onChange={isNew ? (e) => patch({ id: e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '') }) : undefined} />
               </Field>
-              <Field label={t('profiles.drawer.field.name')} htmlFor="profile-form-name" layout="horizontal">
+              <Field label={t('profiles.drawer.field.name')} htmlFor="profile-form-name">
                 <Input id="profile-form-name" placeholder={t('profiles.drawer.field.namePlaceholder')} value={form.name} onChange={(e) => patch({ name: e.target.value })} />
               </Field>
-              <Field label={t('profiles.drawer.field.defaultModel')} htmlFor="profile-form-model" hint={t('profiles.drawer.modelHint')} layout="horizontal">
+              <Field label={t('profiles.drawer.field.defaultModel')} htmlFor="profile-form-model" hint={t('profiles.drawer.modelHint')}>
                 <CenterModelPicker inlineFeedback buttonId="profile-form-model" ariaLabel={t('profiles.drawer.field.defaultModel')} placeholder={t('profiles.modelOption.followSystemDefault')} model={form.model} thinkingLevel={form.thinkingLevel} disabled={editor.busy}
                   onApply={(model, level) => patch({ model, thinkingLevel: level ?? '' })} onReset={() => patch({ model: '', thinkingLevel: '' })} />
               </Field>
@@ -140,14 +146,14 @@ export function ProfileDetailDialog({
         {matchedSections.guardrail && (
           <CollapsibleSettingsGroup title={t('profiles.drawer.advancedTitle')} summary={<Badge tone={form.restrictToCwd ? 'accent' : 'neutral'}>{t(form.restrictToCwd ? 'profiles.drawer.guardrailOn' : 'profiles.drawer.guardrailOff')}</Badge>}
             icon="shield" persistKey="profile-advanced-guardrail" defaultOpen={form.restrictToCwd} forceOpen={isSearchingSettings && matchedSections.guardrail} keepMounted className={isSearchingSettings ? 'center-setting-match' : undefined}>
-            <Field label={t('profiles.drawer.field.restrictToCwd')} htmlFor="profile-form-restrict-cwd" hint={t('profiles.drawer.field.restrictToCwdHint')} layout="horizontal">
+            <Field label={t('profiles.drawer.field.restrictToCwd')} htmlFor="profile-form-restrict-cwd" hint={t('profiles.drawer.field.restrictToCwdHint')}>
               <Switch id="profile-form-restrict-cwd" checked={form.restrictToCwd} onChange={(restrictToCwd) => patch({ restrictToCwd })} />
             </Field>
           </CollapsibleSettingsGroup>
         )}
 
         {matchedSections.system && <ProfileSystemPromptCard system={form.system} disabled={editor.busy} onSystemChange={(text) => patch({ system: text, systemEdited: true })} onSave={submitProfile} />}
-        <PluginSlot ownerPluginId="builtin:profile" name={PROFILE_DETAIL_SECTION_SLOT} slotProps={{ profileId: form.id.trim(), isNew, disabled: editor.busy }} />
+        <PluginSlot ownerPluginId="builtin:profile" name={PROFILE_DETAIL_SECTION_SLOT} slotProps={{ profileId: form.id.trim(), isNew, disabled: editor.busy, registerUnsavedSection }} />
         {matchedSections.starters && <ProfileStartersCard starters={form.starters} disabled={editor.busy} onStartersChange={(starters) => patch({ starters })} onAdd={() => setForm((p) => ({ ...p, starters: [...p.starters, newStarterItem()] }))} />}
 
         {matchedSections.skills && (

@@ -103,10 +103,10 @@ function MemoryCreateTopicForm(props: {
     <div onKeyDown={handleKeyDown}>
       <Stack gap="sm">
         <Field label={t(C.topicSlugLabel)} error={props.duplicate ? t(C.duplicateTopic) : undefined} hint={t(C.topicSlugHint)}>
-          <Input ref={slugInputRef} size="sm" mono prefix="memory/" suffix=".md" aria-label={t(C.topicSlugLabel)} placeholder={t(C.topicSlugPlaceholder)} value={creating.slug} disabled={disabled || busy !== null} onChange={(e) => onUpdate({ slug: e.target.value })} />
+          <Input ref={slugInputRef} mono prefix="memory/" suffix=".md" aria-label={t(C.topicSlugLabel)} placeholder={t(C.topicSlugPlaceholder)} value={creating.slug} disabled={disabled || busy !== null} onChange={(e) => onUpdate({ slug: e.target.value })} />
         </Field>
         <Field label={t(C.topicDescLabel)}>
-          <Input size="sm" aria-label={t(C.topicDescLabel)} placeholder={t(C.topicDescPlaceholder)} value={creating.description} disabled={disabled || busy !== null} onChange={(e) => onUpdate({ description: e.target.value })} />
+          <Input aria-label={t(C.topicDescLabel)} placeholder={t(C.topicDescPlaceholder)} value={creating.description} disabled={disabled || busy !== null} onChange={(e) => onUpdate({ description: e.target.value })} />
         </Field>
         <MemoryMarkdownField editorKey="create" value={creating.content} isTopic placeholder={t(C.topicPlaceholder)} ariaLabel={t(C.topicTextareaLabel)} disabled={disabled || busy !== null} onSave={() => { if (canCreate) onCreate() }} onChange={(content) => onUpdate({ content })} />
         <EditorActions busy={busy !== null} saving={busy === 'save'} saveDisabled={!canCreate}
@@ -124,6 +124,7 @@ function MemoryEditorBody(props: {
   const t = usePluginTranslator()
   const { projectId, view, disabled, dreamLocksContent, onPatch, onTargetChange, onSave } = props
   const [searchOpen, setSearchOpen] = useState(false)
+  const [discard, setDiscard] = useState(false)
   const locked = disabled || view.busy !== null || dreamLocksContent
   const isCore = view.activeTarget === CORE_TARGET_VALUE
   const editor = view.editors.get(view.activeTarget)
@@ -171,7 +172,7 @@ function MemoryEditorBody(props: {
         <>
           {!isCore && (
             <Field label={t(C.topicDescLabel)}>
-              <Input size="sm" aria-label={t(C.topicDescLabel)} placeholder={t(C.topicDescPlaceholder)} value={value?.description ?? ''} disabled={disabled || view.busy === 'topic-delete'} onChange={(e) => edit({ description: e.target.value })} />
+              <Input aria-label={t(C.topicDescLabel)} placeholder={t(C.topicDescPlaceholder)} value={value?.description ?? ''} disabled={disabled || view.busy === 'topic-delete'} onChange={(e) => edit({ description: e.target.value })} />
             </Field>
           )}
           <MemoryMarkdownField
@@ -184,22 +185,32 @@ function MemoryEditorBody(props: {
             onChange={content => edit({ content })}
           />
           <EditorActions busy={locked} saving={view.busy === 'save'} saveDisabled={!activeDirty}
+            onCancel={activeDirty ? () => setDiscard(true) : undefined} cancelLabel={t(C.cancelNewTopic)}
             onSave={onSave} saveLabel={t(view.busy === 'save' ? C.saving : C.save)}
             remove={!isCore && !removed.includes(view.activeTarget) ? {
               label: t(view.busy === 'topic-delete' ? C.deletingTopic : C.deleteTopic), pending: view.busy === 'topic-delete',
               onClick: () => onPatch({ confirmDeleteTopic: view.activeTarget }),
             } : undefined} />
+          <ConfirmDialog open={discard} danger onOpenChange={setDiscard}
+            title={t(C.discardTitle)} description={t(C.discardBody)} confirmText={t(C.discard)} cancelText={t(C.keepEditing)}
+            onConfirm={() => {
+              const editors = new Map(view.editors)
+              const missing = removed.includes(view.activeTarget)
+              if (missing) editors.delete(view.activeTarget)
+              else editors.set(view.activeTarget, { saved: editor?.saved })
+              onPatch({ editors, activeTarget: missing ? CORE_TARGET_VALUE : view.activeTarget, error: null, notice: undefined })
+            }} />
         </>
       )}
     </Stack>
   )
 }
 
-export function ProfileMemorySection({ profileId, isNew, disabled }: ProfileDetailSlotProps): ReactNode {
+export function ProfileMemorySection({ profileId, isNew, disabled, registerUnsavedSection }: ProfileDetailSlotProps): ReactNode {
   const t = usePluginTranslator()
   if (isNew) return <Card variant="subtle" title={t(C.sectionTitle)}><HelperText>{t(C.newProfileHint)}</HelperText></Card>
   const id = profileId.trim()
-  return id ? <MemorySection key={id} scope={{ profileId: id }} disabled={disabled} /> : null
+  return id ? <MemorySection key={id} scope={{ profileId: id }} disabled={disabled} registerUnsavedSection={registerUnsavedSection} /> : null
 }
 
 type DirtyHandler = (dirty: boolean) => void
@@ -209,22 +220,25 @@ export function ProjectMemorySection({ projectId, disabled = false, onDirtyChang
   return id ? <MemorySection key={id} scope={{ projectId: id }} disabled={disabled} onDirtyChange={onDirtyChange} /> : null
 }
 
-function ProjectMemoryBlock({ titleExtra, count, children }: { titleExtra: ReactNode; count: ReactNode; children: ReactNode }) {
+function ProjectMemoryBlock({ titleExtra, count, children, dream }: { titleExtra: ReactNode; count: ReactNode; children: ReactNode; dream: ReactNode }) {
   const t = usePluginTranslator()
   const route = useScreenParams()
   const target = route?.params.section === 'memory'
   const [open, setOpen] = useState(target)
-  const anchor = useRef<HTMLDivElement>(null)
+  const anchor = useRef<HTMLElement>(null)
   useEffect(() => {
     if (!target || !route) return
     if (!open) { setOpen(true); return }
     anchor.current?.scrollIntoView({ block: 'start' })
     route.setParams({ section: undefined }, { push: false })
   }, [target, route, open])
-  return <div ref={anchor}>
-    <ScreenSection className="memory-project" collapsible open={open} onOpenChange={setOpen}
-      title={t(C.projectTitle)} count={count} titleExtra={titleExtra}>{children}</ScreenSection>
-  </div>
+  return <>
+    <Card variant="subtle" ref={anchor}>
+      <ScreenSection className="memory-project" collapsible open={open} onOpenChange={setOpen}
+        title={t(C.projectTitle)} count={count} titleExtra={titleExtra}>{children}</ScreenSection>
+    </Card>
+    {open && dream}
+  </>
 }
 
 function ProjectDreamSummary({ view }: { view: PanelState }) {
@@ -238,15 +252,17 @@ function ProjectDreamSummary({ view }: { view: PanelState }) {
   return <span className="memory-project-dream tabular-nums" title={view.dreamError ?? summary}>Dream · {summary}</span>
 }
 
-function MemorySection({ scope, disabled, onDirtyChange }: { scope: MemoryScope; disabled: boolean; onDirtyChange?: DirtyHandler }): ReactNode {
+function MemorySection({ scope, disabled, onDirtyChange, registerUnsavedSection }: {
+  scope: MemoryScope; disabled: boolean; onDirtyChange?: DirtyHandler
+  registerUnsavedSection?: ProfileDetailSlotProps['registerUnsavedSection']
+}): ReactNode {
   const { callAction } = usePluginContext()
   const locale = usePluginLocale()
   const t = usePluginTranslator()
   const projectId = 'projectId' in scope ? scope.projectId : undefined
   const [view, setView] = useState(emptyPanel)
-  const dirty = !!projectId && (
-    [...view.editors.values()].some(isDirty) ||
-    !!(view.creating?.slug || view.creating?.description || view.creating?.content))
+  const dirty = [...view.editors.values()].some(isDirty) || !!(view.creating?.slug || view.creating?.description || view.creating?.content)
+  useEffect(() => { if (dirty) return registerUnsavedSection?.() }, [dirty, registerUnsavedSection])
   useEffect(() => { onDirtyChange?.(dirty) }, [dirty, onDirtyChange])
   useKeepAliveCleanup(() => onDirtyChange?.(false))
   const panel = useRef(view)
@@ -492,7 +508,7 @@ function MemorySection({ scope, disabled, onDirtyChange }: { scope: MemoryScope;
   return (
     <Stack gap="md">
       {projectId ? <>
-        <ProjectMemoryBlock count={count}
+        <ProjectMemoryBlock count={count} dream={dream}
           titleExtra={<>
             {dirty && <Badge tone="warn">{t(C.projectDirty)}</Badge>}
             {view.enabled && <ProjectDreamSummary view={view} />}
@@ -500,7 +516,6 @@ function MemorySection({ scope, disabled, onDirtyChange }: { scope: MemoryScope;
           </>}>
           {notice}
           {view.enabled !== null && editor}
-          {dream}
         </ProjectMemoryBlock>
         {error}
         {view.enabled === null && editor}

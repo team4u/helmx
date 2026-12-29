@@ -268,7 +268,7 @@ Pair with `useScreenDialog` for Hash navigation and set `closeWatcher={false}` f
 
 ```tsx
 import type { ReactNode } from 'react'
-import { Badge, EditorActions, Callout, ModalDialog, Field, Input, MonoId, SegmentedControl, Stack, Textarea } from '@helmx/ui'
+import { Badge, Card, EditorActions, Callout, ModalDialog, Field, Input, MonoId, SegmentedControl, Stack, Textarea } from '@helmx/ui'
 import { ModelPickerControl } from '@helmx/plugin-client'
 
 interface TierDraft {
@@ -287,7 +287,7 @@ export function TierFormDialog({
 
   return (
     <ModalDialog
-      size="lg" closeWatcher={false}
+      size="lg" closeWatcher={false} closeDisabled={saving}
       initialFocus="first-field" onSubmit={canSave ? onSave : undefined}
       open={open}
       onClose={onClose}
@@ -302,41 +302,45 @@ export function TierFormDialog({
     >
       <Stack gap="md">
         {error !== null && <Callout tone="err">{error}</Callout>}
-        {mode === 'create' && (
-          <Field label="Tier ID" required hint="Lowercase letters, digits, hyphens.">
-            <Input prefix="tier/" mono value={draft.id} disabled={saving} placeholder="fast" onChange={(e) => onChange({ id: e.target.value })} />
+        <Card variant="subtle" title="Basic information">
+          {mode === 'create' && (
+            <Field label="Tier ID" required hint="Lowercase letters, digits, hyphens.">
+              <Input prefix="tier/" mono value={draft.id} disabled={saving} placeholder="fast" onChange={(e) => onChange({ id: e.target.value })} />
+            </Field>
+          )}
+          <Field label="Scope" htmlFor={false}>
+            <SegmentedControl
+              size="sm"
+              aria-label="Tier scope"
+              value={draft.scope}
+              disabled={saving}
+              onValueChange={(next) => onChange({ scope: next === 'workspace' ? 'workspace' : 'global' })}
+              items={[{ value: 'global', label: 'Global' }, { value: 'workspace', label: 'Workspace' }]}
+            />
           </Field>
-        )}
-        <Field label="Scope" htmlFor={false}>
-          <SegmentedControl
-            size="sm"
-            aria-label="Tier scope"
-            value={draft.scope}
-            disabled={saving}
-            onValueChange={(next) => onChange({ scope: next === 'workspace' ? 'workspace' : 'global' })}
-            items={[{ value: 'global', label: 'Global' }, { value: 'workspace', label: 'Workspace' }]}
-          />
-        </Field>
-        <Field label="Target Model" required>
-          <ModelPickerControl
-            variant="field"
-            size="md"
-            buttonAriaLabel="Target model"
-            effectiveModel={draft.model || undefined}
-            activeThinkingLevel={draft.thinkingLevel}
-            allowTiers={false}
-            enableShortcut={false}
-            disabled={saving}
-            onApply={(model, level) => onChange({ model, thinkingLevel: level ?? '' })}
-            onResetDefault={() => onChange({ model: '', thinkingLevel: '' })}
-          />
-        </Field>
-        <Field label="Timeout">
-          <Input type="number" mono suffix="s" min={5} max={600} value={draft.timeoutSec} disabled={saving} onChange={(e) => onChange({ timeoutSec: e.target.value })} />
-        </Field>
-        <Field label="Description">
-          <Textarea rows={2} value={draft.description} disabled={saving} placeholder="When should agents choose this tier?" onChange={(e) => onChange({ description: e.target.value })} />
-        </Field>
+        </Card>
+        <Card variant="subtle" title="Model settings">
+          <Field label="Target Model" required>
+            <ModelPickerControl
+              variant="field"
+              size="md"
+              buttonAriaLabel="Target model"
+              effectiveModel={draft.model || undefined}
+              activeThinkingLevel={draft.thinkingLevel}
+              allowTiers={false}
+              enableShortcut={false}
+              disabled={saving}
+              onApply={(model, level) => onChange({ model, thinkingLevel: level ?? '' })}
+              onResetDefault={() => onChange({ model: '', thinkingLevel: '' })}
+            />
+          </Field>
+          <Field label="Timeout">
+            <Input type="number" mono suffix="s" min={5} max={600} value={draft.timeoutSec} disabled={saving} onChange={(e) => onChange({ timeoutSec: e.target.value })} />
+          </Field>
+          <Field label="Description">
+            <Textarea rows={2} value={draft.description} disabled={saving} placeholder="When should agents choose this tier?" onChange={(e) => onChange({ description: e.target.value })} />
+          </Field>
+        </Card>
       </Stack>
     </ModalDialog>
   )

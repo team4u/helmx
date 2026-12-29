@@ -440,6 +440,12 @@ describe('memory-client-interactions', () => {
       const dialog = mustQuery(document, '[role="alertdialog"]')
       await actClick(buttonByText(dialog, 'Delete topic'))
       assert.ok(!topicsStore.has('ci-rules') && await editorValue(ui.host) === '# Core\n- Unsaved core draft')
+      await actClick(buttonByText(ui.host, /^Cancel$/))
+      await actClick(buttonByText(mustQuery(document, '[role="alertdialog"]'), /^Discard$/))
+      assert.ok(saveButton(ui.host).disabled)
+      assert.match(await editorValue(ui.host), /Base/)
+      await selectTarget(ui.host, 'memory/ports.md')
+      assert.match(await editorValue(ui.host, 'Topic memory'), /Web 3201/)
     })
   })
 

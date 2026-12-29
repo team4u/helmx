@@ -7,6 +7,8 @@ export const commonMessages = defineMessages({
   'common.undo': ['Undo', '撤销'],
   'common.cancel': ['Cancel', '取消'],
   'common.save': ['Save', '保存'],
+  'common.add': ['Add', '添加'],
+  'common.basicInfo': ['Basic information', '基本信息'],
   'common.download': ['Download', '下载'],
   'common.refresh': ['Refresh', '刷新'],
   'common.all': ['All', '全部'],

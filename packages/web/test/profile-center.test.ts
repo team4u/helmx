@@ -238,6 +238,30 @@ test('ProfileDetailDialog: SSR edit/system/new, ModelPickerControl, restrictToCw
   assertMatches(slotHtml, ['data-probe="memory"', '长期记忆 (code-reviewer)', '启用长期记忆'])
 })
 
+test('independent profile sections protect their drafts without enabling the profile save', async () => {
+  const pluginId = 'test:settings'
+  let register: (() => () => void) | undefined
+  seedPluginClientModule(pluginId, 'settings.tsx', {
+    Section: (props: import('@helmx/protocol').ProfileDetailSlotProps) => { register = props.registerUnsavedSection; return null },
+  })
+  let closes = 0
+  await withTestStore(drawerEl({ onClose: () => { closes++ } }), {
+    uiContributions: [{ pluginId, surface: 'plugin.slot', spec: { id: 'settings', target: PROFILE_DETAIL_SECTION_SLOT, client: { module: 'settings.tsx', export: 'Section' } } }],
+  }, async ({ container }) => {
+    assert.ok(register)
+    const release = register()
+    const second = register()
+    second()
+    assert.ok(buttonByText(container, /^Save$/).disabled)
+    await actClick(buttonByText(container, /^Cancel$/))
+    assert.equal(closes, 0)
+    await actClick(buttonByText(container, /^Keep editing$/))
+    release()
+    await actClick(buttonByText(container, /^Cancel$/))
+    assert.equal(closes, 1)
+  })
+})
+
 test('ProfileCenter & TemplateDetailDialog: SSR en/empty/zh-CN, dual tabs, template validation/payload, zero emoji & zero <select>', () => {
   const enCenter = renderHtml(e(ProfileCenter, { isSplit: false, inlineDialog: true }), { profiles: mockProfiles, models: mockModels, skills: mockSkills, primaryTarget: { kind: 'profiles' } })
   assertMatches(enCenter, ['data-view="profile-center"', 'Agent Profile Center', 'New profile', 'Search profile name, ID, model, tags or skills…', 'All', 'Built-in', 'Custom', 'SuperAgent 中枢', '巡检看门狗', '自定义专员', '代码审查助手'])

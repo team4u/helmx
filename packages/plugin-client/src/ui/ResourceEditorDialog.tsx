@@ -100,7 +100,7 @@ export function ResourceEditorDialog<R extends Named = never, C extends object =
   useEffect(() => { onDirtyChange?.(dirty) }, [dirty, onDirtyChange])
   useKeepAliveCleanup(() => onDirtyChange?.(false))
   const [discard, setDiscard] = useState(false)
-  const close = () => onDirtyChange && dirty ? setDiscard(true) : onClose()
+  const close = () => dirty ? setDiscard(true) : onClose()
   const remove = t('Remove resource', '移除资料')
   return <ModalDialog open closeWatcher={closeWatcher} initialFocus="first-field" onClose={close} closeDisabled={pending}
     title={item?.name ?? (allowWorkspace === 'only' ? t('Add working directory', '添加工作目录') : t('Add resource', '添加资料'))} onSubmit={valid ? submit : undefined}

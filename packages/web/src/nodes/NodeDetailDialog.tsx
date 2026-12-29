@@ -3,7 +3,7 @@ import { NODE_DETAIL_SECTION_SLOT, buildNodeConnectGuide, isLoopbackHubUrl, type
 import { PluginSlot } from '@helmx/plugin-client'
 import {
   Badge, Button, Callout, Card, ConfirmDialog, ModalDialog, EmptyState,
-  ErrorText, Field, Input, KvGrid, MonoId, SearchBox, Stack, ToggleChip, ToggleChipGroup, useIsomorphicLayoutEffect,
+  Field, Input, KvGrid, MonoId, SearchBox, Stack, ToggleChip, ToggleChipGroup, useIsomorphicLayoutEffect,
 } from '@helmx/ui'
 import { CollapsibleSettingsGroup, CopyableCodeRow, MonoValue, SectionTitle, StatusCallout } from '../centers/CenterPrimitives.js'
 import { useDialogTasks } from '../centers/center-hooks.js'
@@ -130,7 +130,7 @@ export function NodeDetailDialog({
   return (
     <>
       <ModalDialog size="lg"
-        open={open} inline={inline} closeWatcher={false} onClose={() => { if (!deleting) onClose() }} title={displayName}
+        open={open} inline={inline} closeWatcher={false} closeDisabled={deleting} onClose={onClose} title={displayName}
         titleExtra={
           <>
             {!isNew && <Badge tone={isOnline ? 'ok' : 'neutral'} icon={isOnline ? 'check' : 'circle'}>{t(isOnline ? 'status.online' : 'status.offline')}</Badge>}
@@ -146,7 +146,7 @@ export function NodeDetailDialog({
             <div>
               {canDelete && <Button variant="danger" size="sm" icon="trash-2" disabled={deleting} onClick={() => patchView({ confirmDeleteOpen: true })}>{t(deleting ? 'nodes.drawer.deleting' : 'nodes.drawer.delete')}</Button>}
             </div>
-            <Button size="sm" disabled={deleting} onClick={() => { if (!deleting) onClose() }}>{t('common.close')}</Button>
+            <Button variant="ghost" size="sm" disabled={deleting} onClick={onClose}>{t('common.close')}</Button>
           </Stack>
         }
       >
@@ -199,13 +199,10 @@ export function NodeDetailDialog({
             )}
 
             {(!isLocal || isNew) && (
-              <Card variant="subtle" className="border-accent" title={<SectionTitle icon="key" label={t('nodes.drawer.enrollSection')} />}>
+              <Card variant="subtle" title={<SectionTitle icon="key" label={t('nodes.drawer.enrollSection')} />}>
                 {isNew && (
-                  <Field label={t('nodes.drawer.nodeId')} htmlFor="new-node-id-input" layout="horizontal">
-                    <Stack direction="vertical" gap="xs">
-                      <Input id="new-node-id-input" mono invalid={tokenError !== null || newNodeIdHint !== null} placeholder={t('nodes.drawer.nodeIdPlaceholder')} value={newNodeId} onChange={(e) => setNewNodeId(e.target.value)} />
-                      {newNodeIdHint && <ErrorText>{newNodeIdHint}</ErrorText>}
-                    </Stack>
+                  <Field label={t('nodes.drawer.nodeId')} htmlFor="new-node-id-input" required error={newNodeIdHint}>
+                    <Input id="new-node-id-input" mono disabled={pending.has('token')} invalid={tokenError !== null || newNodeIdHint !== null} placeholder={t('nodes.drawer.nodeIdPlaceholder')} value={newNodeId} onChange={(e) => setNewNodeId(e.target.value)} />
                   </Field>
                 )}
                 <Stack direction="horizontal" gap="sm" align="center">
@@ -236,15 +233,14 @@ export function NodeDetailDialog({
                             {view.showMoreEndpoints ? t('common.collapse') : t('nodes.drawer.moreEndpoints', { count: resolvedEndpoints.more.length })}
                           </Button>
                         )}
-                        <ToggleChip size="sm" icon="edit" selected={view.customMode} onClick={() => setView((p) => ({ ...p, customMode: !p.customMode, ...(!p.customMode && !p.customHubUrl ? { customHubUrl: activeEndpointUrl } : {}) }))}>
+                        <ToggleChip size="sm" icon="pencil" selected={view.customMode} onClick={() => setView((p) => ({ ...p, customMode: !p.customMode, ...(!p.customMode && !p.customHubUrl ? { customHubUrl: activeEndpointUrl } : {}) }))}>
                           {t('nodes.drawer.customEndpoint')}
                         </ToggleChip>
                       </ToggleChipGroup>
                       {view.customMode && (
-                        <Stack direction="vertical" gap="xs">
-                          <Input mono invalid={view.customHubUrl.trim() !== '' && customHubUrlError !== null} aria-label={t('nodes.drawer.customEndpointAria')} placeholder={t('nodes.drawer.customEndpointPlaceholder')} value={view.customHubUrl} onChange={(e) => patchView({ customHubUrl: e.target.value })} />
-                          {view.customHubUrl.trim() !== '' && customHubUrlError && <ErrorText>{customHubUrlError}</ErrorText>}
-                        </Stack>
+                        <Field label={t('nodes.drawer.customEndpointAria')} error={view.customHubUrl.trim() !== '' && customHubUrlError}>
+                          <Input mono aria-label={t('nodes.drawer.customEndpointAria')} placeholder={t('nodes.drawer.customEndpointPlaceholder')} value={view.customHubUrl} onChange={(e) => patchView({ customHubUrl: e.target.value })} />
+                        </Field>
                       )}
                       {effectiveHubUrl !== '<HUB_URL>' && isLoopbackHubUrl(effectiveHubUrl) && (
                         <StatusCallout tone="warn">{t(effectiveHubAccess?.loopbackOnly ? 'nodes.drawer.loopbackOnlyWarning' : 'nodes.drawer.loopbackSelectedWarning')}</StatusCallout>

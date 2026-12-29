@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
 import { parsePromptTemplate, PROFILE_STARTERS_MAX_ITEMS, hasTemplateSlots } from '@helmx/protocol/browser'
-import { Badge, Button, Card, Checkbox, ErrorText, HelperText, HelmxIcon, IconButton, Input, MarkdownEditor, useModelDisplay } from '@helmx/ui'
+import { Badge, Button, Card, Checkbox, ErrorText, Field, HelperText, HelmxIcon, IconButton, Input, MarkdownEditor, useModelDisplay } from '@helmx/ui'
 import { CenterModelPicker } from '../../centers/CenterPrimitives.js'
 import { formatTemplateModelBadge } from '../../conversation/prompt-templates-model.js'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
@@ -23,7 +23,12 @@ export function ProfileStartersCard({ starters, disabled, onStartersChange, onAd
   const scopeLabels = { session: t('composer.model.defaultModeLabel'), nextTurn: t('composer.model.nextTurnModeLabel') }
 
   return (
-    <Card variant="subtle" title={t('profiles.drawer.starters.title')} actions={<span className="mono profile-editor-meta">{starters.length}/{PROFILE_STARTERS_MAX_ITEMS}</span>}>
+    <Card variant="subtle" title={t('profiles.drawer.starters.title')} actions={<>
+      <span className="mono profile-editor-meta">{starters.length}/{PROFILE_STARTERS_MAX_ITEMS}</span>
+      <Button size="sm" icon="plus" aria-label={t('profiles.drawer.starters.add')} disabled={disabled || startersAtLimit(starters)} onClick={onAdd}>
+        {t('common.add')}
+      </Button>
+    </>}>
       <div className="profile-starters-list flex-col">
         {starters.length === 0 ? <HelperText className="profile-starters-empty">{t('profiles.drawer.starters.empty')}</HelperText> : starters.map((starter, index) => {
           const issue = validateStarterDraft(starter, t)
@@ -54,18 +59,22 @@ export function ProfileStartersCard({ starters, disabled, onStartersChange, onAd
               </div>
               {isExpanded && (
                 <div className="profile-starter-fields flex-col">
-                  <Input
-                    className="profile-starter-label" placeholder={t('profiles.drawer.starters.labelPlaceholder')}
-                    value={starter.label} invalid={issue !== null} aria-label={t('profiles.drawer.starters.labelAria', { index: index + 1 })}
-                    onChange={(e) => patchStarter(starter.key, { label: e.target.value })}
-                  />
-                  <MarkdownEditor
-                    variant="field" promptSafe highlightTemplateSlots enableTemplateSlotInserter minRows={3}
-                    className="profile-starter-prompt" placeholder={t('profiles.drawer.starters.promptPlaceholder')}
-                    value={starter.prompt} invalid={issue !== null} disabled={disabled}
-                    aria-label={t('profiles.drawer.starters.promptAria', { index: index + 1 })}
-                    onChange={(prompt) => patchStarter(starter.key, { prompt, ...(starter.autoSend === true && hasTemplateSlots(prompt) ? { autoSend: undefined } : {}) })}
-                  />
+                  <Field label={t('profiles.templates.drawer.field.label')}>
+                    <Input disabled={disabled}
+                      className="profile-starter-label" placeholder={t('profiles.drawer.starters.labelPlaceholder')}
+                      value={starter.label} invalid={issue !== null} aria-label={t('profiles.drawer.starters.labelAria', { index: index + 1 })}
+                      onChange={(e) => patchStarter(starter.key, { label: e.target.value })}
+                    />
+                  </Field>
+                  <Field label={t('profiles.templates.drawer.field.prompt')}>
+                    <MarkdownEditor
+                      variant="field" promptSafe highlightTemplateSlots enableTemplateSlotInserter minRows={3}
+                      className="profile-starter-prompt" placeholder={t('profiles.drawer.starters.promptPlaceholder')}
+                      value={starter.prompt} invalid={issue !== null} disabled={disabled}
+                      aria-label={t('profiles.drawer.starters.promptAria', { index: index + 1 })}
+                      onChange={(prompt) => patchStarter(starter.key, { prompt, ...(starter.autoSend === true && hasTemplateSlots(prompt) ? { autoSend: undefined } : {}) })}
+                    />
+                  </Field>
                   <div className="profile-starter-options flex-row flex-wrap">
                     <Checkbox checked={starter.pinToEmpty !== false} disabled={disabled} label={t('profiles.drawer.starters.pinToEmpty')} title={t('profiles.drawer.starters.pinToEmptyHint')} onChange={(c) => patchStarter(starter.key, { pinToEmpty: c ? undefined : false })} />
                     <Checkbox checked={!parsed.hasSlots && starter.autoSend === true} disabled={disabled || parsed.hasSlots} label={t('profiles.drawer.starters.autoSend')} title={t(parsed.hasSlots ? 'profiles.drawer.starters.autoSendDisabledSlots' : 'profiles.drawer.starters.autoSendHint')} onChange={(c) => patchStarter(starter.key, { autoSend: c ? true : undefined })} />
@@ -87,11 +96,6 @@ export function ProfileStartersCard({ starters, disabled, onStartersChange, onAd
             </div>
           )
         })}
-      </div>
-      <div>
-        <Button variant="ghost" size="sm" icon="plus" className="profile-starter-add" disabled={disabled || startersAtLimit(starters)} onClick={onAdd}>
-          {t('profiles.drawer.starters.add')}
-        </Button>
       </div>
       <HelperText className="profile-starters-syntax-hint">{t('profiles.drawer.starters.syntaxHint')}</HelperText>
     </Card>

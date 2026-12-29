@@ -6,7 +6,7 @@ import {
   useConversationQuery, useConversationSummaries, useDirectoryMembership, useHostNodes, usePluginAction, usePluginContext, usePluginDoc, usePluginDocState, usePlugins, type UseScreenDialogResult,
 } from '@helmx/plugin-client'
 import {
-  Badge, Button, Callout, ConfirmDialog, EmptyState, Field, HelmxIcon, IconButton, List, ListRow,
+  Badge, Button, Callout, Card, ConfirmDialog, EmptyState, Field, HelmxIcon, IconButton, List, ListRow,
   LoadingState, ModalDialog, ScreenSection, Select, Stack,
 } from '@helmx/ui'
 import type { ProjectSettingsState } from './use-project-settings.ts'
@@ -206,13 +206,18 @@ function ResourceGroup<R extends ProjectResource>({ project, dialog, disabled, w
   const full = project.resources.length >= 64
   const editable = dialog && project.archivedAt === undefined
   if (!dialog && !resources.length) return null
-  return <ScreenSection title={label} count={resources.length} rule titleExtra={editable &&
-    <Button size="sm" icon="plus" aria-label={add} disabled={disabled || full} onClick={() => dialog.openItem(workspaces ? 'add-workspace' : 'add-resource')}
-      title={full ? t('Limit of 64 resources', '最多添加 64 项资料') : add}><span className="pane-action-label">{add}</span></Button>}>
-    {resources.length ? <List label={label} density={dialog ? 'default' : 'compact'}>{resources.map(r => children(r, editable &&
-      <IconButton size="xs" icon="edit" disabled={disabled} label={t(`Edit ${r.name}`, `编辑「${r.name}」`)} onClick={() => dialog.openItem(`edit-${r.id}`)} />))}</List>
-      : <EmptyState compact title={workspaces ? t('No working directories', '还没有工作目录') : t('No reference materials', '还没有参考资料')} />}
-  </ScreenSection>
+  const actions = editable && <Button size="sm" icon="plus" aria-label={add} disabled={disabled || full}
+    onClick={() => dialog.openItem(workspaces ? 'add-workspace' : 'add-resource')}
+    title={full ? t('Limit of 64 resources', '最多添加 64 项资料') : add}>{t('Add', '添加')}</Button>
+  const content = resources.length ? <List label={label} density="compact">{resources.map(r => children(r, editable &&
+    <IconButton size="xs" icon="pencil" disabled={disabled} label={t(`Edit ${r.name}`, `编辑「${r.name}」`)} onClick={() => dialog.openItem(`edit-${r.id}`)} />))}</List>
+    : <EmptyState compact title={workspaces ? t('No working directories', '还没有工作目录') : t('No reference materials', '还没有参考资料')} />
+  if (!dialog) return <ScreenSection title={label} count={resources.length} rule>{content}</ScreenSection>
+  const heading = <>{label} <span className="text-muted tabular-nums">{resources.length}</span></>
+  return workspaces ? <Stack gap="sm">
+    <Stack direction="horizontal" justify="between" align="center"><span className="helmx-field-label">{heading}</span>{actions}</Stack>
+    {content}
+  </Stack> : <Card variant="subtle" title={heading} actions={actions}>{content}</Card>
 }
 
 export function ProjectDirectories({ setDefault, ...props }: ResourceGroupProps & { setDefault?: (id: string) => void }) {

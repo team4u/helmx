@@ -85,7 +85,7 @@ function ProjectSettingsPage({ scope, projectId, directory, dialog }: PageProps 
     </>}
     toolbar={project && showSearch && <ScreenToolbar label={search} actions={<SearchBox size="sm" variant="toolbar" ariaLabel={search} placeholder={search}
       inputRef={focusSearch} value={q} onChange={changeQuery} />} />}>
-    <Stack gap="xl">
+    <Stack gap="md">
       <ProjectDetailState query={query} />
       {archived && <Callout tone="warn">{t('This project is archived. Restore it to edit settings.', '项目已归档，恢复后可修改设置。')}</Callout>}
       {action.error && <Callout tone="err">{action.error}</Callout>}

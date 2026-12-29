@@ -472,7 +472,7 @@ describe('TemplateSlotComposer & starter integration', () => {
     const fields = mounted.host.querySelector<HTMLElement>('.profile-starter-fields')!
     assert.match(fields.textContent ?? '', /模型预设/)
     assert.match(fields.querySelector('.helmx-model-picker-trigger')?.textContent ?? '', /会话/)
-    await actClick(mounted.host.querySelector<HTMLButtonElement>('.profile-starter-add'))
+    await actClick(mounted.host.querySelector<HTMLButtonElement>('button[aria-label="添加引导词"]'))
     const items = [...mounted.host.querySelectorAll<HTMLElement>('.profile-starter-item')]
     assert.ok(items.length === 2 && items[1]!.getAttribute('data-expanded') === 'true')
     mounted.unmount()

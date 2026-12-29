@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { type UseScreenDialogResult, PluginQueryState, usePluginQuery, WorkspaceSelect, buildProfileSelectOptions, resolveSchemaFieldCopy, useHostProfiles, usePluginAction, usePluginLocale } from '@helmx/plugin-client'
-import { Button, ConfirmDialog, EditorActions, Field, HelperText, Input, ModalDialog, MonoId, ScreenSection, Select, Stack, Textarea } from '@helmx/ui'
+import { Button, Card, ConfirmDialog, EditorActions, Field, HelperText, Input, ModalDialog, MonoId, Select, Stack, Textarea } from '@helmx/ui'
 import type { ProjectListResult } from '../actions.js'
 import type { Project, ProjectDirectory } from '../contracts.ts'
 import type { ProjectSettingsState } from './use-project-settings.ts'
@@ -17,7 +17,7 @@ export function CreateProject({ close, created }: { close: () => void; created: 
     title={t('New project', '新建项目')} onClose={close} closeDisabled={action.pending} onSubmit={submit}
     footer={<EditorActions onCancel={close} cancelLabel={t('Cancel', '取消')} onSave={submit} saveLabel={t('Create', '创建')} saving={action.pending} saveDisabled={!trimmed} />}>
     <Field label={t('Name', '名称')} required error={action.error}>
-      <Input value={name} maxLength={120} onChange={event => setName(event.target.value)} />
+      <Input value={name} disabled={action.pending} maxLength={120} onChange={event => setName(event.target.value)} />
     </Field>
   </ModalDialog>
 }
@@ -34,13 +34,13 @@ export function ProjectSettings({ project, form, dialog }: {
   const selectWorkspace = (id: string) => change({ workspace: id })
   const instructionsLabel = t('Project instructions', '项目指令')
   return <>
-    <ScreenSection title={t('Basic information', '基本信息')} titleExtra={<MonoId value={project.id} />} rule>
+    <Card variant="subtle" title={t('Basic information', '基本信息')} actions={<MonoId value={project.id} />}>
       <Field label={t('Name', '名称')} required error={!name.trim() ? t('Enter a project name.', '请填写项目名称。') : undefined}>
         <Input disabled={disabled} maxLength={120} value={name} onChange={e => change({ name: e.target.value })} />
       </Field>
       <Field label={t('Description', '说明')}><Textarea disabled={disabled} rows={2} maxLength={1000} value={description} onChange={e => change({ description: e.target.value })} /></Field>
-    </ScreenSection>
-    <ScreenSection title={t('Defaults', '默认配置')} rule>
+    </Card>
+    <Card variant="subtle" title={t('Defaults', '默认配置')}>
       <Field label={t('Default profile', '默认角色')}>
         <Select value={profile} searchable disabled={disabled || !profiles} onChange={e => change({ profile: e.target.value })}
           options={buildProfileSelectOptions(profiles ?? [], profile, resolveSchemaFieldCopy(locale), { unsetLabel: t('Use app default', '使用系统默认角色') })} />
@@ -51,10 +51,10 @@ export function ProjectSettings({ project, form, dialog }: {
       </Field>}
       <ProjectDirectories project={{ ...project, defaultWorkspaceId: workspace }} dialog={dialog} disabled={disabled}
         setDefault={project.archivedAt === undefined ? selectWorkspace : undefined} />
-    </ScreenSection>
-    <ScreenSection title={instructionsLabel} rule>
+    </Card>
+    <Card variant="subtle" title={instructionsLabel}>
       <Textarea aria-label={instructionsLabel} disabled={disabled} rows={5} maxLength={8000} value={instructions} onChange={e => change({ instructions: e.target.value })} />
-    </ScreenSection>
+    </Card>
   </>
 }
 
@@ -81,13 +81,14 @@ export function ProjectManagement({ project, directory, dirty, disabled, action,
     if (operation === 'delete') void action.run<{ deleted: true }>('delete', input).then(result => { if (result) setRemoved(true) })
     else void action.run(operation, input).then(result => { if (result) accept(result) })
   }
-  return <ScreenSection title={t('Project management', '项目管理')} rule>
+  return <Card variant="subtle" title={t('Project management', '项目管理')}>
     {dirty && <HelperText>{t('Save or discard changes before managing this project.', '请先保存或放弃修改，再管理项目。')}</HelperText>}
     <Stack direction="horizontal" wrap gap="sm">
+      <Button size="sm" variant="danger" icon="trash-2" disabled={locked || deleting} pending={action.pendingKey === 'delete'} onClick={() => setConfirm('delete')}>{remove}</Button>
+      <div className="flex-1" />
       {archived ? <Button size="sm" icon="rotate-ccw" disabled={disabled} pending={action.pendingKey === 'restore'}
         onClick={() => void action.run('restore', { projectId: project.id }, { onSuccess: accept })}>{t('Restore project', '恢复项目')}</Button>
         : <Button size="sm" icon="archive" disabled={locked} pending={action.pendingKey === 'archive'} onClick={() => setConfirm('archive')}>{archive}</Button>}
-      <Button size="sm" variant="danger" icon="trash-2" disabled={locked || deleting} pending={action.pendingKey === 'delete'} onClick={() => setConfirm('delete')}>{remove}</Button>
       {deleting && !reviewReady && <Button size="sm" variant="ghost" onClick={() => setConfirm(undefined)}>{t('Cancel', '取消')}</Button>}
     </Stack>
     {deleting && !reviewReady && <PluginQueryState query={list.ready
@@ -98,5 +99,5 @@ export function ProjectManagement({ project, directory, dirty, disabled, action,
         `永久删除「${project.name}」？全部 ${count} 个顶层会话将移入「${destination}」，完整历史可在该项目中检索。原项目记忆将被清理，外部文件、目录和笔记保留。`)
         : t(`Archive “${project.name}”? Running work will continue. You can restore it from Archived.`, `归档「${project.name}」？正在执行的工作会继续，稍后可从已归档列表恢复。`)}
       onConfirm={() => { if (confirm) run(confirm) }} />
-  </ScreenSection>
+  </Card>
 }

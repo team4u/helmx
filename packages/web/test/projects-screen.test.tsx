@@ -944,7 +944,7 @@ test('profile editor reuses the Notes picker for individual references without p
   await h.withMount(<PluginClientContext.Provider value={null}>
     <ProfileResourcesCard disabled={false} resources={[]} onChange={next => { saved = next }} />
   </PluginClientContext.Provider>, async ({ container }) => {
-    await click('Add resource', container)
+    await actClick(container.querySelector('button[aria-label="Add resource"]'))
     await click('Reference', dialog())
     await click('Research', dialog())
     assert.ok(!dialog().querySelector('[aria-label="Select Work"]'))

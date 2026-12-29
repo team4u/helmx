@@ -160,7 +160,7 @@ export function MainScreen(props: Partial<ScreenProps>): ReactNode {
     return list.filter((it) => (statusFilter !== 'open' || !it.done) && (statusFilter !== 'done' || it.done) && (!q || it.title.toLowerCase().includes(q)))
   }, [list, statusFilter, query])
   const selected = dialog.itemId !== undefined ? list.find((it) => it.id === dialog.itemId) : undefined
-  const openCreate = (): void => { setDraft(''); actions.clearError(); dialog.openCreate() }
+  const openCreate = (): void => { actions.clearError(); dialog.openCreate() }
   const handleCreate = async (): Promise<void> => {
     const title = draft.trim()
     if (!title || actions.pending) return
@@ -209,7 +209,7 @@ export function MainScreen(props: Partial<ScreenProps>): ReactNode {
           ))}
         </List>
       )}
-      <ModalDialog closeWatcher={false} open={dialog.creating} initialFocus="first-field" onSubmit={() => void handleCreate()} onClose={() => dialog.close()} title="New Item" footer={<EditorActions onCancel={() => dialog.close()} onSave={handleCreate} saveLabel="Create" cancelLabel="Cancel" saving={actions.pendingKey === 'add_item'} busy={actions.pending} saveDisabled={!draft.trim()} />}>
+      <ModalDialog closeWatcher={false} closeDisabled={actions.pending} open={dialog.creating} initialFocus="first-field" onSubmit={handleCreate} onClose={() => dialog.close()} title="New Item" footer={<EditorActions onCancel={() => dialog.close()} onSave={handleCreate} saveLabel="Create" cancelLabel="Cancel" saving={actions.pendingKey === 'add_item'} busy={actions.pending} saveDisabled={!draft.trim()} />}>
         <Stack gap="md">
           {actions.error !== undefined && <Callout tone="err">{actions.error}</Callout>}
           <Field label="Item title" required>

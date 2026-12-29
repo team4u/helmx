@@ -126,6 +126,8 @@ test('useResourceEditor: dirty discard, in-flight edits survive save, delete con
     { save: () => pendingSave.promise, remove: async () => { removed.push('a') } },
     async (h) => {
       assert.equal(h.editor()?.isDirty, false)
+      await h.clickBtn('save')
+      assert.ok(!h.editor()?.busy)
       await actType(h.input(), 'A edited')
       await h.clickBtn('close')
       assert.deepEqual([h.editor()?.showDiscardConfirm, h.closeCalls()], [true, 0])
@@ -136,6 +138,8 @@ test('useResourceEditor: dirty discard, in-flight edits survive save, delete con
       await h.clickBtn('save')
       assert.deepEqual([h.editor()?.saving, h.editor()?.busy], [true, true])
       await h.clickBtn('save')
+      await h.clickBtn('close')
+      assert.deepEqual([h.editor()?.showDiscardConfirm, h.closeCalls()], [false, 1])
       await actType(h.input(), 'Typed while saving')
       assert.deepEqual([h.editor()?.draft.title, h.input().value], ['Typed while saving', 'Typed while saving'])
       await act(async () => { pendingSave.resolve({ id: 'a', title: 'Submitted' }); await flushMicrotasks() })
