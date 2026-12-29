@@ -1,11 +1,7 @@
-/**
- * Generic `ScopedJsonMirrorRepo` + table-scoped plugin JSON repositories (`helmx_plugin_docs`,
- * `helmx_plugin_session_docs`, `helmx_plugin_kv`), sharing mirror validation, UPSERT/DELETE queuing,
- * and optional conversation secondary-index maintenance.
- */
+import type { SqliteExecutor } from '@earendil-works/chord/sqlite'
 import { compareCodeUnit, HelmxError } from '@helmx/protocol'
 import { ENCRYPTED_RESET_DOC_PREFIX, ENCRYPTED_SESSION_DOC_PREFIX, encryptedSessionDocRecord, resetHandoffDigest } from '../../plugins/encrypted-session-doc.js'
-import { IndexedRows, mirrorSql, parseStoredJson } from './shared.js'
+import { mirrorSql, parseStoredJson } from './shared.js'
 import type { SqliteMirrorQueue } from './write-queue.js'
 
 interface JsonMirrorConfig<K extends readonly (string | number)[]> {
@@ -13,20 +9,15 @@ interface JsonMirrorConfig<K extends readonly (string | number)[]> {
   readonly keyCols: readonly string[]
   readonly valueCol: string
   readonly label: (...keys: K) => string
-  readonly convKeyIndex?: number
 }
 
-interface JsonRow { valueJson: string; updatedAt: number; conversationId?: number }
+interface JsonRow { valueJson: string; updatedAt: number }
 
-export class ScopedJsonMirrorRepo<K extends readonly (string | number)[]> extends IndexedRows<JsonRow> {
-  constructor(queue: SqliteMirrorQueue, protected readonly cfg: JsonMirrorConfig<K>) {
-    super(queue, mirrorSql(cfg.table, [...cfg.keyCols, cfg.valueCol, 'updated_at'], [], cfg.keyCols))
-  }
-
-  private indexValue(keys: K, valueJson: string, updatedAt: number): void {
-    const { convKeyIndex } = this.cfg
-    const conversationId = convKeyIndex === undefined ? undefined : keys[convKeyIndex] as number
-    this.index(this.encodeKey(keys), { valueJson, updatedAt, conversationId })
+export class ScopedJsonMirrorRepo<K extends readonly (string | number)[]> {
+  protected readonly rows = new Map<string, JsonRow>()
+  private readonly sql
+  constructor(protected readonly queue: SqliteMirrorQueue, protected readonly cfg: JsonMirrorConfig<K>) {
+    this.sql = mirrorSql(cfg.table, [...cfg.keyCols, cfg.valueCol, 'updated_at'], [], cfg.keyCols)
   }
 
   protected encodeKey(keys: K): string {
@@ -41,7 +32,7 @@ export class ScopedJsonMirrorRepo<K extends readonly (string | number)[]> extend
       const valueJson = row[valueCol] as string
       const updatedAt = (row['updated_at'] as number) ?? 0
       parseStoredJson<unknown>(label(...keys), valueJson)
-      this.indexValue(keys, valueJson, updatedAt)
+      this.rows.set(this.encodeKey(keys), { valueJson, updatedAt })
     }
   }
 
@@ -58,7 +49,7 @@ export class ScopedJsonMirrorRepo<K extends readonly (string | number)[]> extend
     this.queue.assertWritable()
     if (options?.prevalidated !== true) parseStoredJson<unknown>(this.cfg.label(...keys), valueJson)
     const updatedAt = options?.updatedAt ?? Date.now()
-    this.indexValue(keys, valueJson, updatedAt)
+    this.rows.set(this.encodeKey(keys), { valueJson, updatedAt })
     this.queue.enqueue(() => this.queue.db.run(this.sql.upsert, ...keys, valueJson, updatedAt))
     return updatedAt
   }
@@ -66,7 +57,7 @@ export class ScopedJsonMirrorRepo<K extends readonly (string | number)[]> extend
   deleteEntry(...keys: K): boolean {
     this.queue.assertWritable()
     const { table, keyCols } = this.cfg
-    const existed = this.remove(this.encodeKey(keys))
+    const existed = this.rows.delete(this.encodeKey(keys))
     const where = keyCols.map((c) => `${c} = ?`).join(' AND ')
     this.queue.enqueue(() => this.queue.db.run(`DELETE FROM ${table} WHERE ${where}`, ...keys))
     return existed
@@ -74,7 +65,7 @@ export class ScopedJsonMirrorRepo<K extends readonly (string | number)[]> extend
 
   deleteByPrefix(prefix: string, sqlWhere: string, ...params: (string | number)[]): void {
     this.queue.assertWritable()
-    for (const key of this.rows.keys()) if (key.startsWith(prefix)) this.remove(key)
+    for (const key of this.rows.keys()) if (key.startsWith(prefix)) this.rows.delete(key)
     this.queue.enqueue(() => this.queue.db.run(`DELETE FROM ${this.cfg.table} WHERE ${sqlWhere}`, ...params))
   }
 }
@@ -104,7 +95,7 @@ export class PluginDocRepo extends ScopedJsonMirrorRepo<readonly [string, string
     const rowPrefix = `__global\0${prefix}`
     for (const key of [...this.rows.keys()]) {
       if (!key.startsWith(rowPrefix) || key.slice(rowPrefix.length).includes(':')) continue
-      this.remove(key)
+      this.rows.delete(key)
     }
     this.queue.enqueue(() =>
       this.queue.db.run(
@@ -118,54 +109,106 @@ export class PluginDocRepo extends ScopedJsonMirrorRepo<readonly [string, string
   }
 }
 
-export class PluginSessionDocRepo extends ScopedJsonMirrorRepo<readonly [string, string, number]> {
-  constructor(queue: SqliteMirrorQueue) {
-    super(queue, {
-      table: 'helmx_plugin_session_docs',
-      keyCols: ['plugin_id', 'name', 'conversation_id'],
-      valueCol: 'value',
-      label: (pluginId, name, convId) => `helmx_plugin_session_docs#${pluginId}:${name}#${convId}.value`,
-      convKeyIndex: 2,
+const SESSION_LOAD_PAGE = 512
+const sessionSql = mirrorSql('helmx_plugin_session_docs', ['plugin_id', 'name', 'conversation_id', 'value', 'updated_at'], [],
+  ['plugin_id', 'name', 'conversation_id'])
+const sessionLabel = (pluginId: string, name: string, id: number) => `helmx_plugin_session_docs#${pluginId}:${name}#${id}.value`
+type SessionRow = { plugin_id: string; name: string; conversation_id: number; value: string }
+
+// A document definition usually spans many conversations. Group by definition so each row only
+// needs a numeric key and its JSON, and a cascade visits definitions instead of historical rows.
+export class PluginSessionDocRepo {
+  private readonly docs = new Map<string, Map<string, Map<number, string>>>()
+  constructor(private readonly queue: SqliteMirrorQueue) {}
+
+  private index(pluginId: string, name: string, id: number, value: string): void {
+    let plugin = this.docs.get(pluginId)
+    if (!plugin) this.docs.set(pluginId, plugin = new Map())
+    let doc = plugin.get(name)
+    if (!doc) plugin.set(name, doc = new Map())
+    doc.set(id, value)
+  }
+
+  async load(): Promise<void> {
+    await this.queue.db.transaction(async tx => {
+      const page = ` ORDER BY plugin_id, name, conversation_id LIMIT ${SESSION_LOAD_PAGE}`
+      let rows = await tx.all<SessionRow>(sessionSql.select + page)
+      for (;;) {
+        for (const { plugin_id, name, conversation_id, value } of rows) {
+          parseStoredJson(sessionLabel(plugin_id, name, conversation_id), value)
+          this.index(plugin_id, name, conversation_id, value)
+        }
+        if (rows.length < SESSION_LOAD_PAGE) break
+        const last = rows.at(-1)!
+        rows = await tx.all<SessionRow>(sessionSql.select + ' WHERE (plugin_id, name, conversation_id) > (?, ?, ?)' + page,
+          last.plugin_id, last.name, last.conversation_id)
+      }
     })
   }
 
   get(pluginId: string, name: string, conversationId: number): string | undefined {
-    return this.getJson(pluginId, name, conversationId)
+    return this.docs.get(pluginId)?.get(name)?.get(conversationId)
   }
 
   put(pluginId: string, name: string, conversationId: number, valueJson: string, options?: { prevalidated?: boolean }): void {
-    this.putEntry([pluginId, name, conversationId], valueJson, options)
+    this.queue.assertWritable()
+    if (!options?.prevalidated) parseStoredJson(sessionLabel(pluginId, name, conversationId), valueJson)
+    const now = Date.now()
+    this.index(pluginId, name, conversationId, valueJson)
+    this.queue.enqueue(() => this.queue.db.run(sessionSql.upsert, pluginId, name, conversationId, valueJson, now))
+  }
+
+  private remove(pluginId: string, name: string, id: number) {
+    const plugin = this.docs.get(pluginId)
+    if (!plugin) return
+    const doc = plugin.get(name)
+    if (doc?.delete(id) && !doc.size) plugin.delete(name)
+    if (!plugin.size) this.docs.delete(pluginId)
   }
 
   delete(pluginId: string, name: string, conversationId: number): void {
-    this.deleteEntry(pluginId, name, conversationId)
+    this.queue.assertWritable()
+    this.remove(pluginId, name, conversationId)
+    this.queue.enqueue(() => this.queue.db.run('DELETE FROM helmx_plugin_session_docs WHERE plugin_id = ? AND name = ? AND conversation_id = ?', pluginId, name, conversationId))
   }
 
   deleteByPlugin(pluginId: string): void {
-    this.deleteByPrefix(`${pluginId}\0`, 'plugin_id = ?', pluginId)
+    this.queue.assertWritable()
+    this.docs.delete(pluginId)
+    this.queue.enqueue(() => this.queue.db.run('DELETE FROM helmx_plugin_session_docs WHERE plugin_id = ?', pluginId))
   }
 
-  private encryptedRows(addresses: Iterable<string>) {
+  deleteByConversationInMemory(id: number) {
+    for (const [pluginId, docs] of this.docs) for (const name of docs.keys()) this.remove(pluginId, name, id)
+  }
+
+  deleteByConversationInTx(tx: SqliteExecutor, id: number) {
+    return tx.run('DELETE FROM helmx_plugin_session_docs WHERE conversation_id = ?', id)
+  }
+
+  private encryptedRows(onlyId?: number) {
     const docs = []
-    for (const address of addresses) {
-      const [pluginId, storageName] = address.split('\0') as [string, string, string]
+    for (const [pluginId, plugin] of this.docs) for (const [storageName, values] of plugin) {
       const staged = storageName.startsWith(ENCRYPTED_RESET_DOC_PREFIX)
       if (!staged && !storageName.startsWith(ENCRYPTED_SESSION_DOC_PREFIX)) continue
-      const row = this.rows.get(address)!
-      const data = encryptedSessionDocRecord(row.valueJson)
       const name = staged ? storageName.slice(ENCRYPTED_RESET_DOC_PREFIX.length + 65) : storageName.slice(ENCRYPTED_SESSION_DOC_PREFIX.length)
-      if (staged && storageName !== `${ENCRYPTED_RESET_DOC_PREFIX}${data.handoff}:${name}`) {
-        throw new HelmxError('encrypted_session_doc_invalid', 'Stored context handoff address is malformed.', 500)
+      for (const conversationId of onlyId === undefined ? values.keys() : [onlyId]) {
+        const value = values.get(conversationId)
+        if (value === undefined) continue
+        const data = encryptedSessionDocRecord(value)
+        if (staged && storageName !== `${ENCRYPTED_RESET_DOC_PREFIX}${data.handoff}:${name}`) {
+          throw new HelmxError('encrypted_session_doc_invalid', 'Stored context handoff address is malformed.', 500)
+        }
+        docs.push({ pluginId, storageName, name, conversationId, staged, data })
       }
-      docs.push({ pluginId, storageName, name, conversationId: row.conversationId!, staged, data })
     }
     return docs
   }
 
-  encryptedContexts() { return this.encryptedRows(this.rows.keys()) }
+  encryptedContexts() { return this.encryptedRows() }
 
   applyEncryptedReset(conversationId: number, entryId: number, model: readonly unknown[] | undefined): boolean {
-    const docs = this.encryptedRows(this.byConv.get(conversationId) ?? [])
+    const docs = this.encryptedRows(conversationId)
     const handoff = docs.some(doc => doc.staged) ? resetHandoffDigest(model) : undefined
     let changed = false
     for (const doc of docs) {
@@ -187,14 +230,7 @@ export class PluginSessionDocRepo extends ScopedJsonMirrorRepo<readonly [string,
   }
 
   listConversations(pluginId: string, name: string): number[] {
-    const prefix = `${pluginId}\0${name}\0`
-    const out: number[] = []
-    for (const key of this.rows.keys()) {
-      if (!key.startsWith(prefix)) continue
-      const convId = Number(key.slice(prefix.length))
-      if (Number.isSafeInteger(convId) && convId > 0) out.push(convId)
-    }
-    return out.sort((a, b) => a - b)
+    return [...(this.docs.get(pluginId)?.get(name)?.keys() ?? [])].filter(id => Number.isSafeInteger(id) && id > 0).sort((a, b) => a - b)
   }
 }
 

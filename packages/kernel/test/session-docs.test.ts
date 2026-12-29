@@ -269,6 +269,29 @@ test('HelmxStore session doc CRUD, cascade deletion, and restart persistence (re
   await reopened.close()
 })
 
+test('session doc paging crosses document and plugin boundaries and keeps cascades scoped', async t => {
+  const { database, close, reopen } = await openTestStore(t, 'helmx-session-paging-')
+  const ids = Array.from({ length: 513 }, (_, i) => i + 1)
+  for (const plugin of ['p:a', 'p:ab']) for (const name of ['links', 'notes']) {
+    await database.db.run(`INSERT INTO helmx_plugin_session_docs (plugin_id, name, conversation_id, value, updated_at)
+      SELECT ?, ?, CAST(value AS INTEGER), ?, 1 FROM json_each(?)`, plugin, name, JSON.stringify({ plugin, name }), JSON.stringify(ids))
+  }
+  await close()
+  const { store, close: closeAgain } = await reopen()
+  for (const plugin of ['p:a', 'p:ab']) for (const name of ['links', 'notes']) {
+    assert.deepEqual(store.listPluginSessionDocConversations(plugin, name), ids)
+    assert.equal(store.getPluginSessionDoc(plugin, name, 513), JSON.stringify({ plugin, name }))
+  }
+  store.deleteConv(512)
+  store.deletePluginSessionDocs('p:a')
+  store.deletePluginSessionDoc('p:ab', 'notes', 513)
+  await closeAgain()
+  const { store: remaining } = await reopen()
+  assert.deepEqual(remaining.listPluginSessionDocConversations('p:a', 'links'), [])
+  assert.deepEqual(remaining.listPluginSessionDocConversations('p:ab', 'links'), ids.filter(id => id !== 512))
+  assert.deepEqual(remaining.listPluginSessionDocConversations('p:ab', 'notes'), ids.slice(0, 511))
+})
+
 test('SessionDocEventHub.openMultiplexStream: validation, snapshots/updates/deletes, dedupe, error cleanup, and teardown', () => {
   const subA: SessionDocSubscription = { pluginId: 'p:a', name: 'runs', conversationId: 1 }
   const subB: SessionDocSubscription = { pluginId: 'p:b', name: 'state', conversationId: 2 }
