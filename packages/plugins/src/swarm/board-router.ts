@@ -7,7 +7,7 @@ import { HelmxError, escapeXml, type ExternalAgentMcpActionTool, type LocalizedT
 import { truncate } from '../entry-text.js'
 import { buildForkedChildContextBoundary } from '../shared-helpers.js'
 import {
-  ACTIONABLE_WAKE_KINDS, isStatusActiveRun, COORDINATOR_ESCALATION_KINDS, isMemberStandby, isStandbyBriefPost, swarmError, toGroupSummary,
+  ACTIONABLE_WAKE_KINDS, isStatusActiveRun, isExternalSender, COORDINATOR_ESCALATION_KINDS, isMemberStandby, isStandbyBriefPost, swarmError, toGroupSummary,
   type BoardBadgeEntry, indexMemberPosts, type BoardPost, type BoardPostKind,
   type BoardReceiptPost, type BoardStateDoc, type BoardViewDoc, type BoardViewHeadline,
   type BoardViewMember, type CollabGroupRecord, type GroupMemberState, type MemberLiveSnapshot,
@@ -20,7 +20,7 @@ export const MAX_RECEIPT_POSTS = 20
 export const ANTI_ECHO_RULE_FOOTER =
   'Anti-echo rule: If this batch is purely informational and requires no concrete action, end your turn immediately without posting pure acknowledgments or thank-yous; while activeWorkingMembers is non-empty, you may still act on individual requests or start reviewing completed slices, but never treat partial member completion as full-group completion or close the group.'
 
-export interface BoardCallerIdentity { role: 'coordinator' | 'worker' | 'human' | 'system'; from: string }
+export interface BoardCallerIdentity { role: 'coordinator' | 'worker' | 'human' | 'system' | 'external'; from: string }
 
 export const resolveDefaultWake = (kind: BoardPostKind, to: readonly string[]): boolean => to.length > 0 && kind !== 'comment'
 
@@ -300,7 +300,7 @@ function buildHeadlinePair(
   const flat = (s: string): string => s.replaceAll(/\s+/g, ' ').trim()
 
   if (latest?.kind === 'blocker') {
-    const targetMember = latest.from !== 'system' && latest.from !== 'coordinator' ? latest.from : errored?.name
+    const targetMember = latest.from !== 'system' && latest.from !== 'coordinator' && !isExternalSender(latest.from) ? latest.from : errored?.name
     const text = truncate(`#${latest.seq} [blocker] ${flat(latest.body)}`, 140)
     return { headline: { kind: 'blocker', tone: 'err', text, ...(targetMember ? { targetMember } : {}), refSeq: latest.seq }, localized: text }
   }
@@ -321,7 +321,7 @@ function buildHeadlinePair(
     const p = posts[i]!
     if (p.kind !== 'done') continue
     const text = truncate(`#${p.seq} [done] @${p.from}: ${flat(p.body)}`, 140)
-    return { headline: { kind: 'normal', tone: 'ok', text, ...(p.from !== 'coordinator' && p.from !== 'system' ? { targetMember: p.from } : {}), refSeq: p.seq }, localized: text }
+    return { headline: { kind: 'normal', tone: 'ok', text, ...(p.from !== 'coordinator' && p.from !== 'system' && !isExternalSender(p.from) ? { targetMember: p.from } : {}), refSeq: p.seq }, localized: text }
   }
   if (active.length === 0) {
     const en = 'Group ready — dispatch peer roles to start collaboration'

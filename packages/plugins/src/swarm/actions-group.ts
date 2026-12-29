@@ -107,21 +107,13 @@ export function archiveMemberDraft(
   }
 }
 
-export function assertCoordinatorAuthority(conversationId: number | undefined, group: CollabGroupRecord, callerPrincipal?: string): void {
-  if (conversationId === undefined && callerPrincipal !== undefined) {
-    throw swarmError(
-      'conversation_scope_violation',
-      `该操作仅允许协作组 '${group.id}' 的主控会话 #${group.coordinatorConversationId} 执行（受限主体 '${callerPrincipal}' 未绑定会话，无权调用）`,
-      403, { groupId: group.id, coordinatorConversationId: group.coordinatorConversationId, callerPrincipal },
-    )
-  }
-  if (conversationId !== undefined && conversationId !== group.coordinatorConversationId) {
-    throw swarmError(
-      'conversation_scope_violation',
-      `该操作仅允许协作组 '${group.id}' 的主控会话 #${group.coordinatorConversationId} 执行（当前会话 #${conversationId}）`,
-      403, { groupId: group.id, coordinatorConversationId: group.coordinatorConversationId, conversationId },
-    )
-  }
+export function assertCoordinatorAuthority(conversationId: number | undefined, group: CollabGroupRecord, callerPrincipal?: string, explicit = true): void {
+  if (conversationId === group.coordinatorConversationId || (explicit && !callerPrincipal)) return
+  throw swarmError('conversation_scope_violation', '受限主体或未指定目标时只能管理当前会话主持的协作组', 403, { groupId: group.id, conversationId })
+}
+
+export function assertOtherWorker(caller: number | undefined, workerId: number): void {
+  if (caller === workerId) throw swarmError('self_mutation_forbidden', '不能中止、重启或归档当前成员会话', 409, { workerId })
 }
 
 export const isWorkerBusy = (
@@ -404,17 +396,14 @@ export function createGroupHandlers(
   const createGroup = async (
     input: CreateGroupInput, contextConvId: number | undefined, idempotencyKey?: string, callerPrincipal?: string, inputIds?: readonly string[],
   ): Promise<GroupResult> => {
-    if (contextConvId === undefined && callerPrincipal !== undefined) {
-      throw swarmError('conversation_scope_violation', `受限主体 '${callerPrincipal}' 未绑定会话，无权创建协作组`, 403, { callerPrincipal })
+    if (callerPrincipal !== undefined && (contextConvId === undefined || (input.conversationId !== undefined && input.conversationId !== contextConvId))) {
+      throw swarmError('conversation_scope_violation', `受限主体 '${callerPrincipal}' 只能在绑定会话创建协作组`, 403, { callerPrincipal })
     }
     if (typeof input.title !== 'string' || !input.title.trim()) throw new HelmxError('validation_error', 'create_group 需要非空 title', 400, {})
-    if (input.conversationId !== undefined && contextConvId !== undefined && input.conversationId !== contextConvId) {
-      throw new HelmxError('validation_error', `conversationId 冲突：输入指定 #${input.conversationId} 与调用上下文 #${contextConvId} 不一致`, 400, { inputConversationId: input.conversationId, contextConversationId: contextConvId })
-    }
     const targetConvId = input.conversationId ?? contextConvId
     if (!isPosIntId(targetConvId)) throw new HelmxError('validation_error', 'create_group 需要有效的目标主控会话 conversationId', 400, {})
     return ensureCoordinatorGroup(ctx, coordinator, {
-      conversationId: targetConvId, title: input.title, reuseExisting: false, workId: input.workId, inputIds,
+      conversationId: targetConvId, title: input.title, reuseExisting: false, workId: input.workId, inputIds: targetConvId === contextConvId ? inputIds : undefined,
       ...(input.objective !== undefined ? { objective: input.objective } : {}),
       ...(idempotencyKey ? { createKey: idempotencyKey } : {}),
     })
@@ -458,6 +447,7 @@ export function createGroupHandlers(
           allowUnverifiedUsage: input.allowUnverifiedUsage === true, summary: input.summary,
         }
         const activeMembers = freshGroup.members.filter((m) => m.lifecycle === 'active')
+        for (const member of activeMembers) assertOtherWorker(conversationId, member.conversationId)
         await abortOrRejectBusyMembers(closing, freshGroup, activeMembers)
 
         const worktreeChecks: CheckedMemberWorktree[] = []

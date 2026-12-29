@@ -168,6 +168,11 @@ export function validateEnvExecInput(host: WorkflowServiceHost, input: unknown):
   }
 }
 
+// Plugin guards and sender attribution use the actor. Environment execution uses the run target.
+function actionCaller(run: ActiveRun): number | undefined {
+  return run.header.kind === 'workflow' ? run.header.callerConversationId ?? run.conversationId : run.conversationId
+}
+
 export async function prepareEngineAction(
   host: WorkflowServiceHost,
   run: ActiveRun,
@@ -184,11 +189,12 @@ export async function prepareEngineAction(
     return { pluginId: resolved.pluginId, actionId: resolved.actionId, idempotent: false }
   }
   if (host.prepareAction !== undefined) {
+    const conversationId = actionCaller(run)
     const prep = host.prepareAction(
       resolved.pluginId,
       resolved.actionId,
       input,
-      run.conversationId !== undefined ? { conversationId: run.conversationId } : undefined,
+      conversationId !== undefined ? { conversationId } : undefined,
     )
     return { pluginId: resolved.pluginId, actionId: resolved.actionId, idempotent: prep?.idempotent }
   }
@@ -239,7 +245,7 @@ export async function invokeEngineAction(
     resolved.pluginId,
     resolved.actionId,
     input,
-    compactObj({ conversationId: run.conversationId, signal: context.signal }),
+    compactObj({ conversationId: actionCaller(run), signal: context.signal }),
   )
   return { pluginId: resolved.pluginId, actionId: resolved.actionId, result }
 }

@@ -124,8 +124,6 @@ describe('steerBackgroundSubagent 纯逻辑（原生路径）', () => {
     { label: '子会话已 done', setup: (p) => { p.conversations.set(42, { ...conv(42, 1), status: 'done' }) }, ctx: { conversationId: 1 }, code: 'steer_subagent_not_running', status: 409 },
     { label: '子会话已 error', setup: (p) => { p.conversations.set(42, { ...conv(42, 1), status: 'error' }) }, ctx: { conversationId: 1 }, code: 'steer_subagent_not_running', status: 409 },
     { label: '多在途子会话歧义', setup: (p) => { p.runs.set('wf_run0000000001', subagentRun({ nodes: [{ id: 'a', kind: 'agent', label: 'x', status: 'running', conversationId: 42 }, { id: 'b', kind: 'agent', label: 'y', status: 'running', conversationId: 10 }] })) }, code: 'steer_ambiguous_subagent', status: 409 },
-    { label: '无关跨树 caller', ctx: { conversationId: 2 }, code: 'steer_out_of_scope', status: 403 },
-    { label: '子会话自身作为 caller', ctx: { conversationId: 42 }, code: 'steer_out_of_scope', status: 403 },
     { label: '血统不可达 run 发起会话', setup: (p) => { p.conversations.set(42, conv(42, 2, 7)) }, code: 'steer_lineage_mismatch', status: 403 },
     { label: '显式 human 归属', setup: (p) => { p.ownership.set(42, 'human') }, code: 'steer_human_owned', status: 403 },
     { label: '未标记归属缺省按 human', setup: (p) => { p.ownership.delete(42) }, code: 'steer_human_owned', status: 403 },
@@ -250,10 +248,22 @@ describe('workflow 插件 steer 动作（端到端）', () => {
     assert.equal(backend.submitted.length, 3)
   })
 
-  it('跨树拒绝、human 归属红线与恢复、水位冲突透传及 abort 终态拒绝', async (t) => {
+  it('跨树插话记录真实来源，受限主体不能越界，子会话不能中止承载自己的运行', async (t) => {
     const { host, backend, runId } = await setup(t)
-    const scopeErr = await rejectsWith(() => host.invokeAction(WORKFLOW_PLUGIN_ID, 'steer', { runId, text: 'x' }, { conversationId: 2 }), 'steer_out_of_scope', 403)
-    assert.equal((scopeErr.details as Record<string, unknown>)?.['callerConversationId'], 2)
+    const caller = { conversationId: 2 }
+    await rejectsWith(() => host.invokeAction(WORKFLOW_PLUGIN_ID, 'steer', { runId, text: 'x' }, caller,
+      { surface: 'http', authKind: 'process', callerPrincipal: 'scoped' }), 'conversation_scope_violation', 403)
+    await rejectsWith(() => host.invokeAction(WORKFLOW_PLUGIN_ID, 'abort', { runId }, { conversationId: 42 }, { surface: 'run_action' }), 'self_mutation_forbidden', 409)
+    await host.invokeAction(WORKFLOW_PLUGIN_ID, 'steer', { runId, text: 'x' }, caller, { surface: 'run_action' })
+    assert.equal(backend.submitted.length, 1)
+    assert.match(backend.submitted[0]!.text, /会话 #2/)
+    assert.deepEqual((backend.submitted[0]!.opts['meta'] as { steer: unknown }).steer,
+      { runId, guidance: 'x', parentConversationId: 1, callerConversationId: 2 })
+    await host.invokeAction(WORKFLOW_PLUGIN_ID, 'abort', { runId }, caller)
+  })
+
+  it('human 归属红线与恢复、水位冲突透传及 abort 终态拒绝', async (t) => {
+    const { host, backend, runId } = await setup(t)
 
     backend.ownership.set(42, 'human')
     await rejectsWith(() => host.invokeAction(WORKFLOW_PLUGIN_ID, 'steer', { runId, text: 'x' }, { conversationId: 1 }), 'steer_human_owned', 403)

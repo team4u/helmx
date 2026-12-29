@@ -445,7 +445,7 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
         if (existing) throw swarmError('swarm_member_conflict', `协作组 '${validId}' 中成员名 '${memberInit.name}' 已被占用`, 409)
 
         const batch = createBoardBatch(current, redact)
-        const { member, post } = batch.addMember(memberInit, briefPrompt, wake)
+        const { member, post } = batch.addMember(memberInit, briefPrompt, wake, options?.from)
         const group = save(batch.group, batch.posts)
         return { group, member: group.members.find(m => m.conversationId === member.conversationId) ?? member, post, replayed: false }
       }, 2048 + 2 * briefPrompt.length)

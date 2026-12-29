@@ -1,6 +1,6 @@
 import { redactJsonValue } from '@helmx/protocol'
 import {
-  ACTIONABLE_WAKE_KINDS, COORDINATOR_ESCALATION_KINDS, assertBoardPost, findActiveMember,
+  ACTIONABLE_WAKE_KINDS, COORDINATOR_ESCALATION_KINDS, assertBoardPost, findActiveMember, isExternalSender,
   groupClosedError, hasPendingDeliverableWakeup, swarmError,
   type AppendPostDraft, type BoardPost, type CollabGroupRecord, type CollabGroupRuntime, type GroupMemberState, type RecordBlocker,
 } from './contracts.js'
@@ -30,7 +30,7 @@ export function replayDeliveryEffects(group: CollabGroupRecord, post: BoardPost)
 export function assertPostParticipants(group: CollabGroupRecord, draft: AppendPostDraft): void {
   const groupId = group.id
   if (group.status !== 'active') throw groupClosedError(groupId, '已结单，无法追加黑板消息')
-  if (draft.from !== 'coordinator' && draft.from !== 'system' && !findActiveMember(group, draft.from)) {
+  if (draft.from !== 'coordinator' && draft.from !== 'system' && !isExternalSender(draft.from) && !findActiveMember(group, draft.from)) {
     throw swarmError('conversation_scope_violation', `发帖成员 @${draft.from} 已不在活跃协作组中`, 403, { groupId })
   }
   for (const target of draft.resolvedTargets) {
@@ -68,7 +68,7 @@ export function createBoardBatch(current: CollabGroupRecord, redact: (text: stri
       if (!draft.deferDelivery) effects.shouldNotifyCoordinator = true
     }
 
-    if (post.from === 'coordinator' || (post.from === 'system' && COORDINATOR_ESCALATION_KINDS.has(post.kind))) {
+    if (post.from === 'coordinator' || isExternalSender(post.from) || (post.from === 'system' && COORDINATOR_ESCALATION_KINDS.has(post.kind))) {
       delete group.peerHopsSinceCoordinator
     }
     return post
@@ -86,10 +86,10 @@ export function createBoardBatch(current: CollabGroupRecord, redact: (text: stri
     effects.membersToWake.push(member.name)
   }
 
-  const addMember = (init: Parameters<CollabGroupRuntime['addMemberWithBrief']>[1], body: string, wake: boolean) => {
+  const addMember = (init: Parameters<CollabGroupRuntime['addMemberWithBrief']>[1], body: string, wake: boolean, from = 'coordinator') => {
     // Standby keeps the old cursor so the first wakeup can include the initial brief.
     const member: GroupMemberState = { ...init, readCursorSeq: group.headSeq, pendingWakeupSeq: group.headSeq }
-    const post = record({ from: 'coordinator', to: [init.name], resolvedTargets: [init.name], wake, kind: 'brief', refs: [], body })
+    const post = record({ from, to: [init.name], resolvedTargets: [init.name], wake, kind: 'brief', refs: [], body })
     member.briefPostSeq = post.seq
     if (post.wake) wakeMember(member, post)
     group.members.push(member)
@@ -99,7 +99,7 @@ export function createBoardBatch(current: CollabGroupRecord, redact: (text: stri
   const append = (draft: AppendPostDraft, maxPeerHops: number): BoardPost => {
     const post = record(draft)
     const targets = Array.from(wakeTargets(group, post))
-    if (post.from !== 'coordinator' && post.from !== 'system' && post.kind !== 'blocker' && targets.length > 0) {
+    if (findActiveMember(group, post.from) && post.kind !== 'blocker' && targets.length > 0) {
       group.peerHopsSinceCoordinator = (group.peerHopsSinceCoordinator ?? 0) + 1
       if (group.peerHopsSinceCoordinator > maxPeerHops) {
         block(`Peer handoff circuit breaker tripped after ${maxPeerHops} consecutive peer-to-peer wakeups without coordinator intervention (latest #${post.seq} from @${post.from} -> ${post.to.join(', ')}). Automated peer wakeups paused for coordinator decision.`, post.seq, { deferDelivery: draft.deferDelivery })

@@ -9,12 +9,12 @@ import { MODEL_MCP_READINESS_CAPABILITY_ID, type AcquireWorktreeResult, type Mod
 import { assertWorkerConversationId, assertWorkerCwd, assertWorkerNodeId, recentEntrySummaries } from '../entry-text.js'
 import {
   ARCHIVED_WORKER_TAG, SWARM_PLUGIN_ID, WORKER_TAG, assertGroupId, assertMemberName, groupClosedError, memberDisplayRef,
-  normalizeThinkingLevel, setConversationTags, swarmError,
+  managementSender, normalizeThinkingLevel, setConversationTags, swarmError,
   type CollabGroupRecord, type GroupMemberState, type RetainedWorktreeInfo,
   type SwarmCoordinator, type UncleanedWorktreeInfo, type WorkerAccess, type WorkerIsolation,
 } from './contracts.js'
 import {
-  abortAndWaitForWorkerSettled, archiveMemberDraft, assertCoordinatorAuthority, buildWorkerCapacity,
+  abortAndWaitForWorkerSettled, archiveMemberDraft, assertCoordinatorAuthority, assertOtherWorker, buildWorkerCapacity,
   createSwarmDispatchGuard, isWorkerBusy, resolveCoordinatorGroup,
   type DispatchWorkerResult, type SwarmDispatchGuard,
 } from './actions-group.js'
@@ -107,26 +107,27 @@ export function createWorkerHandlers(
     if (callerConvId === undefined && callerPrincipal !== undefined) {
       throw swarmError('conversation_scope_violation', `受限主体 '${callerPrincipal}' 未绑定会话，无权定位协作组成员`, 403, { callerPrincipal })
     }
-    const hasId = input.workerConversationId !== undefined, hasName = Boolean(input.name?.trim())
-    if (!hasId && !hasName) throw new HelmxError('validation_error', '必须指定 workerConversationId 或成员名 name', 400, {})
-    const targetGroupId = input.groupId?.trim() ? assertGroupId(input.groupId) : undefined
-    if (hasName) {
-      const name = assertMemberName(input.name)
-      const group = targetGroupId ? groups.getGroup(targetGroupId) : callerConvId !== undefined ? groups.findLatestGroupForConversation(callerConvId) : undefined
+    const name = input.name === undefined ? undefined : assertMemberName(input.name)
+    const workerId = input.workerConversationId === undefined ? undefined : assertWorkerConversationId(input.workerConversationId)
+    const selector = workerId ?? name
+    if (selector === undefined) throw new HelmxError('validation_error', '必须指定 workerConversationId 或成员名 name', 400)
+    const found = input.groupId === undefined && workerId !== undefined ? groups.findWorkerMember(workerId) : undefined
+    const group = input.groupId !== undefined ? groups.getGroup(assertGroupId(input.groupId))
+      : workerId !== undefined ? found?.group : callerConvId !== undefined ? groups.findLatestGroupForConversation(callerConvId) : undefined
+    const member = found?.member ?? (group && groups.findMember(group, selector))
+    if (!group || !member) {
+      if (workerId !== undefined) throw swarmError('not_found', `会话 #${workerId} 不是 ${SWARM_PLUGIN_ID} 登记的协作组成员`, 404, { workerConversationId: workerId })
       if (!group) throw swarmError('swarm_group_not_found', '未找到目标协作组', 404)
-      const member = groups.findMember(group, name)
-      if (!member) throw swarmError('swarm_unknown_target', `协作组 '${group.id}' 中不存在成员 '${name}'`, 404, { groupId: group.id, name })
-      if (hasId && assertWorkerConversationId(input.workerConversationId) !== member.conversationId) {
-        throw new HelmxError('validation_error', 'workerConversationId 与 name 指向不同成员', 400, {})
-      }
-      return { group, member, workerConversationId: member.conversationId }
+      throw swarmError('swarm_unknown_target', `协作组 '${group.id}' 中不存在成员 '${name}'`, 404, { groupId: group.id, name })
     }
-    const workerId = assertWorkerConversationId(input.workerConversationId)
-    const found = targetGroupId === undefined ? groups.findWorkerMember(workerId) : undefined
-    const group = targetGroupId === undefined ? found?.group : groups.getGroup(targetGroupId)
-    const member = targetGroupId === undefined ? found?.member : group && groups.findMember(group, workerId)
-    if (group && member) return { group, member, workerConversationId: workerId }
-    throw swarmError('not_found', `会话 #${workerId} 不是 ${SWARM_PLUGIN_ID} 登记的协作组成员`, 404, { workerConversationId: workerId })
+    if (name !== undefined && member.name !== name) throw new HelmxError('validation_error', 'workerConversationId 与 name 指向不同成员', 400)
+    return { group, member, workerConversationId: member.conversationId }
+  }
+
+  const managedWorker = (input: WorkerIdInput, caller: number | undefined, principal?: string) => {
+    const target = resolveTargetWorker(input, caller, principal)
+    assertCoordinatorAuthority(caller, target.group, principal, input.groupId !== undefined || input.workerConversationId !== undefined)
+    return target
   }
 
   const dispatchWorker = async (
@@ -134,13 +135,19 @@ export function createWorkerHandlers(
   ): Promise<DispatchWorkerResult> => {
     if (typeof input.prompt !== 'string' || !input.prompt.trim()) throw new HelmxError('validation_error', 'dispatch_worker 需要 prompt（非空文本）', 400, {})
     const group = resolveCoordinatorGroup(groups, input.groupId, conversationId, true, callerPrincipal)
+    if (conversationId !== undefined && conversationId !== group.coordinatorConversationId) {
+      const { profileId } = ctx.host.getConversation(conversationId)
+      if ((await ctx.host.profiles.get(profileId))?.restrictToCwd) {
+        throw swarmError('path_outside_workspace', '受工作目录限制的会话不能借用其他主控的执行环境派工', 403)
+      }
+    }
     const memberName = assertMemberName(input.name)
     const admissionBytes = postAdmissionBytes({ body: input.prompt, to: [memberName], idempotencyKey })
-    return groups.admitPost(group.id, admissionBytes, () => dispatchAdmittedWorker(input, group, memberName, signal, idempotencyKey))
+    return groups.admitPost(group.id, admissionBytes, () => dispatchAdmittedWorker(input, group, memberName, managementSender(group, conversationId), signal, idempotencyKey))
   }
 
   const dispatchAdmittedWorker = async (
-    input: DispatchInput, group: CollabGroupRecord, memberName: string, signal?: AbortSignal, idempotencyKey?: string,
+    input: DispatchInput, group: CollabGroupRecord, memberName: string, from: string, signal?: AbortSignal, idempotencyKey?: string,
   ): Promise<DispatchWorkerResult> => {
     const access: WorkerAccess = input.access ?? 'readwrite'
     if (access !== 'readwrite' && access !== 'readonly') throw new HelmxError('validation_error', `access 非法（期望 readwrite | readonly，收到：${String(access)}）`, 400, {})
@@ -301,7 +308,7 @@ export function createWorkerHandlers(
             ...(sourceConvId !== undefined ? { forked: true } : {}),
             lifecycle: 'active', ...(idempotencyKey ? { dispatchKey: idempotencyKey } : {}), createdAt: now,
           },
-          input.prompt, { wake },
+          input.prompt, { wake, from },
         )
 
         return {
@@ -327,8 +334,8 @@ export function createWorkerHandlers(
   }
 
   const abortWorker = async (input: WorkerIdInput, conversationId: number | undefined, signal?: AbortSignal, callerPrincipal?: string): Promise<AbortWorkerResult> => {
-    const { group, member, workerConversationId } = resolveTargetWorker(input, conversationId, callerPrincipal)
-    assertCoordinatorAuthority(conversationId, group, callerPrincipal)
+    const { group, member, workerConversationId } = managedWorker(input, conversationId, callerPrincipal)
+    assertOtherWorker(conversationId, workerConversationId)
     const { attempt, settled } = await abortAndWaitForWorkerSettled(ctx, coordinator, group.id, member, signal)
     const freshGroup = groups.getGroup(group.id)
     const freshMember = freshGroup?.members.find((m) => m.name === member.name)
@@ -344,8 +351,8 @@ export function createWorkerHandlers(
     if (input.restart !== undefined && typeof input.restart !== 'boolean') throw new HelmxError('validation_error', 'restart 必须是 boolean', 400, { restart: input.restart })
     const requestedModel = input.model.trim(), effort = optNonEmptyStr(input.effort, 'effort'), prompt = optNonEmptyStr(input.prompt, 'prompt'), restart = input.restart === true
 
-    const { group, member, workerConversationId } = resolveTargetWorker(input, conversationId, callerPrincipal)
-    assertCoordinatorAuthority(conversationId, group, callerPrincipal)
+    const { group, member, workerConversationId } = managedWorker(input, conversationId, callerPrincipal)
+    if (restart) assertOtherWorker(conversationId, workerConversationId)
     if (prompt !== undefined) assertBoardBodySize(prompt)
     const admissionBytes = postAdmissionBytes({ body: prompt ?? '', to: [member.name], idempotencyKey })
     return groups.admitPost(group.id, admissionBytes, async () => {
@@ -392,7 +399,7 @@ export function createWorkerHandlers(
         : undefined)
       if (effectiveBrief) {
         const post = await groups.appendPost(group.id, {
-          from: 'coordinator', to: [member.name], resolvedTargets: [member.name],
+          from: managementSender(group, conversationId), to: [member.name], resolvedTargets: [member.name],
           wake: true, kind: 'brief', refs: [], body: effectiveBrief, ...(idempotencyKey ? { idempotencyKey } : {}),
         })
         return makeRes(updated, appliedMode, post.seq)
@@ -404,7 +411,7 @@ export function createWorkerHandlers(
 
   const inspectWorker = async (input: WorkerIdInput, conversationId: number | undefined, callerPrincipal?: string): Promise<InspectWorkerResult> => {
     const { group, member, workerConversationId } = resolveTargetWorker(input, conversationId, callerPrincipal)
-    if (conversationId !== undefined && group.coordinatorConversationId !== conversationId && !group.members.some((m) => m.conversationId === conversationId && m.lifecycle === 'active')) {
+    if (callerPrincipal && conversationId !== undefined && group.coordinatorConversationId !== conversationId && !group.members.some((m) => m.conversationId === conversationId && m.lifecycle === 'active')) {
       throw swarmError('conversation_scope_violation', `当前会话 #${conversationId} 无权检视协作组 '${group.id}' 成员`, 403, { conversationId, groupId: group.id })
     }
     const [detail, artifacts] = await Promise.all([ctx.host.getConversationDetail(workerConversationId, { limit: 20 }), ctx.host.listArtifacts(workerConversationId)])
@@ -420,8 +427,8 @@ export function createWorkerHandlers(
     input: ArchiveWorkerInput, conversationId: number | undefined, signal?: AbortSignal, callerPrincipal?: string,
   ): Promise<ArchiveWorkerResult & { archived: true; name: string }> => {
     const capacityOf = (groupId: string) => buildWorkerCapacity(groups.getGroup(groupId)?.members, getConfig().maxWorkersPerGroup)
-    const { group, member, workerConversationId } = resolveTargetWorker(input, conversationId, callerPrincipal)
-    assertCoordinatorAuthority(conversationId, group, callerPrincipal)
+    const { group, member, workerConversationId } = managedWorker(input, conversationId, callerPrincipal)
+    assertOtherWorker(conversationId, workerConversationId)
     const idFields = { workerConversationId, name: member.name }
     const finishArchived = async () => {
       await ensureArchivedTag(workerConversationId)

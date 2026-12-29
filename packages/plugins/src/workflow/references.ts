@@ -38,7 +38,8 @@ export function registerWorkflowReferences(ctx: HelmxPluginContext, workflows: W
   ctx.action<Infer<typeof COMPLETION_INPUT>, { items: ComposerCompletionItem[] }>({
     id: 'complete_workflows',
     description: 'Find saved workflows for the Composer @ reference picker',
-    visibility: 'ui',
+    visibility: 'public', readOnly: true,
+    cli: { command: ['workflows', 'complete-workflows'] },
     exposeToPrompt: false,
     idempotent: true,
     inputSchema: COMPLETION_INPUT,
@@ -95,6 +96,7 @@ export function registerWorkflowReferences(ctx: HelmxPluginContext, workflows: W
 
 export interface WorkflowLaunchConfirmation {
   target: ConversationSummary
+  callerConversationId?: number
   name: string
   inputSchema?: JsonSchema
   args: unknown
@@ -109,7 +111,9 @@ const workflowArgsInputSchema: JsonSchema = {
 
 export async function confirmWorkflowLaunch(ctx: HelmxPluginContext, launch: WorkflowLaunchConfirmation): Promise<unknown> {
   const { target, name, inputSchema, args, signal } = launch
-  const { id: conversationId, nodeId, cwd, profileId } = target
+  const { nodeId, cwd, profileId } = target
+  // Keep the approval on the requesting turn so it cannot approve its own launch in another chat.
+  const requester = launch.callerConversationId === undefined ? target : ctx.host.getConversation(launch.callerConversationId)
   signal?.throwIfAborted()
   const initialValues = assertJsonSafe(
     inputSchema === undefined ? (args === undefined ? {} : { args }) : (args === undefined ? {} : args),
@@ -125,7 +129,7 @@ export async function confirmWorkflowLaunch(ctx: HelmxPluginContext, launch: Wor
   const deadline = Date.now() + APPROVAL_TIMEOUT_MS
   const id = randomUUID()
   const stale = () => new HelmxError('workflow_approval_not_granted', `工作流「${name}」的运行请求未获批准`, 409, { askId: id })
-  const location = `${nodeId ?? 'local'}:${cwd} (${profileId})`
+  const location = `${requester.id === target.id ? '' : `#${target.id} `}${nodeId ?? 'local'}:${cwd} (${profileId})`
   if (ctx.host.redact(location) !== location) {
     throw new HelmxError('workflow_approval_target_redacted', '执行环境含有登记的机密，无法在审批卡中完整展示', 400)
   }
@@ -148,8 +152,8 @@ export async function confirmWorkflowLaunch(ctx: HelmxPluginContext, launch: Wor
   const result = await Promise.race([ctx.host.createAsk({
     id,
     ownerPluginId: ctx.pluginId,
-    conversationId,
-    expectedStateSeq: target.stateChangeSeq,
+    conversationId: requester.id,
+    expectedStateSeq: requester.stateChangeSeq,
     kind: 'approval',
     cancelOnRestart: true,
     title: { en: `Run workflow ${name}`, 'zh-CN': `运行工作流 ${name}` },

@@ -122,6 +122,58 @@ async function waitNodeConv(host: PluginHost, runId: string): Promise<WorkflowRu
   return inspected!
 }
 
+test('会话内显式启动、历史范围、重跑和跨会话任务查询', () => withStartedHost(async host => {
+  backend.conversations.set(2, makeConversationSummary({ id: 2, ownedBy: 'human', cwd: '/conv/2' }))
+  const ctx = { conversationId: 1 }
+  const invoke = <T = unknown>(id: string, input: Record<string, unknown>) =>
+    host.invokeAction('builtin:workflow', id, input, ctx, { surface: 'run_action' }) as Promise<T>
+  const run = async (input: Record<string, unknown>) => (await invoke<{ run: WorkflowRunSummary }>('run', { wait: true, ...input })).run
+  const ids = async (input: Record<string, unknown>) => (await invoke<{ runs: WorkflowRunSummary[] }>('runs', input)).runs.map(r => r.id).sort()
+  const script = `${META('targets')}return 1`
+  const local = await run({ script })
+  const other = await run({ script, conversationId: 2 })
+  const standalone = await run({ script, standalone: true })
+  const custom = await run({ script, nodeId: 'gpu-1', cwd: '/srv/work', profileId: 'ops' })
+  assert.deepEqual([local.conversationId, other.conversationId, standalone.conversationId], [1, 2, undefined])
+  assert.deepEqual([custom.conversationId, custom.nodeId, custom.cwd, custom.profileId], [undefined, 'gpu-1', '/srv/work', 'ops'])
+  assert.deepEqual(await ids({}), [local.id])
+  assert.deepEqual(await ids({ conversationId: 2 }), [other.id])
+  assert.deepEqual(await ids({ standalone: true }), [standalone.id, custom.id].sort())
+  assert.deepEqual(await ids({ all: true }), [local.id, other.id, standalone.id, custom.id].sort())
+  assert.equal((await invoke<{ total: number }>('task_page', { conversationId: 2 })).total, 1)
+  const graph = await invoke<{ summary: WorkflowRunSummary }>('run_graph', { script, conversationId: 2, background: false })
+  assert.equal(graph.summary.conversationId, 2)
+  await invoke('subagent', { prompt: 'Review', conversationId: 2, background: false })
+  assert.equal(backend.spawns.at(-1)?.parentConversationId, 2)
+  assert.equal((await run({ rerunFromRunId: other.id })).conversationId, 2)
+  assert.equal((await run({ rerunFromRunId: custom.id })).cwd, '/srv/work')
+  await assertRejectsCode(() => run({ rerunFromRunId: other.id, standalone: true }), 'validation_error', 400)
+  await assertRejectsCode(() => run({ script, standalone: true, conversationId: 2 }), 'validation_error', 400)
+  await assertRejectsCode(() => ids({ all: true, conversationId: 2 }), 'validation_error', 400)
+  await assertRejectsCode(() => host.invokeAction('builtin:workflow', 'run', { standalone: true, script }, ctx,
+    { surface: 'http', authKind: 'process', callerPrincipal: 'scoped' }), 'conversation_scope_violation', 403)
+  backend.registeredProfiles.set(backend.getConversation(1).profileId, { id: backend.getConversation(1).profileId, name: 'Restricted', restrictToCwd: true })
+  await assertRejectsCode(() => run({ script, standalone: true }), 'path_outside_workspace', 403)
+  await assertRejectsCode(() => invoke('save', { scriptPath: 'file.js', nodeId: 'gpu-1' }), 'path_outside_workspace', 403)
+  const completion = host.listActions().find(a => a.pluginId === 'builtin:workflow' && a.id === 'complete_workflows')
+  assert.deepEqual([completion?.visibility, completion?.readOnly], ['public', true])
+}))
+
+test('独立与跨会话运行在插件动作中保留调用者，env.exec 仅使用运行目标', () => withStartedHost(async host => {
+  await host.register({ id: 'test:caller', name: 'caller', definePlugin(ctx) {
+    ctx.action({ id: 'read', description: 'Read caller', inputSchema: { type: 'object' }, outputSchema: { type: 'object' },
+      handler: (_input, context) => ({ id: context.conversationId }) })
+  } })
+  backend.conversations.set(2, makeConversationSummary({ id: 2, ownedBy: 'human', cwd: '/conv/2' }))
+  const script = `${META('caller')}await action('env.exec', { command: 'pwd' })\nreturn await action('test:caller.read', {})`
+  for (const target of [{ conversationId: 2 }, { nodeId: 'gpu-1', cwd: '/srv/work' }]) {
+    const { run } = await host.invokeAction('builtin:workflow', 'run', { ...target, script, wait: true }, { conversationId: 1 }, { surface: 'run_action' }) as { run: WorkflowRunSummary }
+    assert.deepEqual(run.result, { id: 1 })
+  }
+  assert.deepEqual(backend.execRequests.map(req => req.conversationId), [2, undefined])
+  assert.deepEqual([backend.execRequests[1]!.nodeId, backend.execRequests[1]!.cwd], ['gpu-1', '/srv/work'])
+}))
+
 test('纯 env.exec 独立运行创建 0 个会话，继承 nodeId/cwd，并按 runs/<runId> 平铺落盘', () => withStartedHost(async (host) => {
   const { run } = await wf<{ run: WorkflowRunSummary }>(host, 'run', {
     script: `${META('pure-exec')}const r = await action('env.exec', { command: ['git', 'status', '--short'] })\nreturn r.output`,
@@ -268,7 +320,7 @@ test('standalone 重放、重启恢复（0-agent）、runs 多维筛选/分页�
     assert.deepEqual(convOnly.runs.map((r) => r.id), [convRun.run.id])
 
     shouldFail = false
-    const batch = await wf<{ resumed: WorkflowRunSummary[] }>(host2, 'resume_failed', { standalone: true })
+    const batch = await host2.invokeAction('builtin:workflow', 'resume_failed', { standalone: true }, { conversationId: 1 }) as { resumed: WorkflowRunSummary[] }
     assert.equal(batch.resumed.length, 1)
     assert.deepEqual([batch.resumed[0]!.replayedFrom, batch.resumed[0]!.conversationId, batch.resumed[0]!.cwd], [failRunId, undefined, '/srv/nightly'])
   })

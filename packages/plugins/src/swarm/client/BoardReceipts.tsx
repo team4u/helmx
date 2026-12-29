@@ -8,6 +8,7 @@ import {
 } from './board-model.ts'
 import type { SwarmIndexDoc } from './models.ts'
 import { boardNavigation } from './model-tool-view.ts'
+import { externalConversationId } from '../contracts-types.js'
 import * as C from './copy.ts'
 import { PostWakeBadge, PostWorktreeLine } from './SwarmPostFragments.tsx'
 
@@ -46,7 +47,8 @@ function BoardReceiptExpandedBody(props: BoardReceiptCardProps & { focusSeq?: nu
         <div className="sw-receipt-note break-word">{resolveLocalizedText(C.SW_RECEIPT_EMPTY, locale)}</div>
       ) : (
         posts.map((post) => {
-          const memberConvId = post.from !== 'coordinator' ? memberConvByName.get(post.from) : undefined
+          const sourceId = externalConversationId(post.from)
+          const memberConvId = sourceId ?? memberConvByName.get(post.from)
           return (
             <div key={post.seq} className="sw-receipt-post flex-col gap-1">
               <div className="sw-receipt-post-head flex-row flex-wrap min-w-0">
@@ -60,7 +62,7 @@ function BoardReceiptExpandedBody(props: BoardReceiptCardProps & { focusSeq?: nu
                   <span className="sw-receipt-post-seq mono tabular-nums">{`#${post.seq}`}</span>
                 </span>
               </div>
-              <MarkdownView className="sw-receipt-post-md min-w-0 break-word" text={post.body} conversationId={conversationId} />
+              <MarkdownView className="sw-receipt-post-md min-w-0 break-word" text={post.body} conversationId={sourceId ?? conversationId} />
               {post.bodyTruncated === true ? <div className="sw-receipt-note break-word">{resolveLocalizedText(C.SW_RECEIPT_BODY_TRUNCATED, locale)}</div> : null}
               <PostWorktreeLine snapshot={post.worktreeSnapshot} locale={locale} onNavigate={props.onClose} />
             </div>

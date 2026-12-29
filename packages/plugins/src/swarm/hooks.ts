@@ -1,6 +1,6 @@
 import { hold } from '../task-lifetime.js'
 import {
-  escapeXml, isPluginSummaryActive, isSkillAvailable, parseLeadingSkillInvocations,
+  escapeXml, isPluginSummaryActive, isSkillAvailable, matchesConversationScope, parseLeadingSkillInvocations,
   type ExternalAgentMcpActionTool, type HelmxPluginContext,
 } from '@helmx/protocol'
 import {
@@ -10,6 +10,7 @@ import {
 import { isTopLevelHumanConversation } from '../shared-helpers.js'
 import {
   ACTIVE_SWARM_GROUP_SECTION_ID, ARCHIVED_WORKER_TAG, COORDINATOR_TAG, SWARM_PLUGIN_ID, SWARM_SKILL_ID, WORKER_TAG,
+  COORDINATOR_SCOPE, HISTORY_PARTICIPANT_SCOPE, PARTICIPANT_SCOPE, SWARM_TOOL_NAMES,
   coordinatorActiveSpawnError, nativeRuntimeKey, type SwarmCoordinator,
 } from './contracts.js'
 import { activeSwarmGroupExternalWorkerSection, activeSwarmGroupWorkerSection } from './board-router.js'
@@ -116,6 +117,13 @@ export function registerSwarmHooks(ctx: HelmxPluginContext, coordinator: SwarmCo
     const activeCoordGroup = groups.findActiveGroupByCoordinator(conv.id)
     const participant = groups.findGroupByParticipant(conv.id)
     const drop = new Set<string>()
+    // Keep native tool prompts local. Explicit group targets remain discoverable via run_action.
+    for (const name of SWARM_TOOL_NAMES) {
+      if (name === 'swarm_create_group') continue
+      const scope = name === 'swarm_board_read' || name === 'swarm_board_status' ? HISTORY_PARTICIPANT_SCOPE
+        : name === 'swarm_board_post' || name === 'swarm_inspect_worker' ? PARTICIPANT_SCOPE : COORDINATOR_SCOPE
+      if (!matchesConversationScope(scope, conv)) drop.add(name)
+    }
     if (
       conv.tags.includes(COORDINATOR_TAG) || conv.tags.includes(WORKER_TAG) || conv.tags.includes(ARCHIVED_WORKER_TAG) ||
       !isTopLevelHumanConversation(conv) || activeCoordGroup !== undefined

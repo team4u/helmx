@@ -3,7 +3,7 @@
  */
 import { HelmxError, s, type Infer } from '@helmx/protocol'
 import type { WorkflowRunSummary } from '../contracts.js'
-import { assertCallerInRunScope, assertEligibleHelmxChild, createSafeParentLookup, type ChildEligibilityPorts } from './lineage.js'
+import { assertEligibleHelmxChild, createSafeParentLookup, type ChildEligibilityPorts } from './lineage.js'
 import { compactObj } from './runs/run-repository.js'
 
 export const SUBAGENT_STEER_RENDERER = 'workflow:subagent-steer'
@@ -66,14 +66,6 @@ export async function steerBackgroundSubagent(
 
   const parentOf = createSafeParentLookup((id) => ports.getConversation(id))
   const caller = context.conversationId
-  assertCallerInRunScope(
-    'steer',
-    runId,
-    caller,
-    parentConvId,
-    parentOf,
-    `会话 ${caller} 无权插话运行 ${runId}：运行由会话 ${parentConvId} 发起，仅其自身或祖先（或人工 HTTP/CLI）可插话`,
-  )
 
   const nodes = run.nodes ?? []
   const nativeCandidates = [...new Set(nodes.filter((n) => n.status === 'running' && n.conversationId !== undefined).map((n) => n.conversationId!))]
@@ -119,7 +111,7 @@ export async function steerBackgroundSubagent(
   const expectedStateSeq = childSummary.stateChangeSeq
   await ports.submitInputGuarded(
     childId,
-    `父会话插话纠偏（后台运行 ${runId}）：\n${text}`,
+    `${caller === undefined ? '' : `会话 #${caller} `}插话纠偏（后台运行 ${runId}）：\n${text}`,
     {
       whenBusy: 'steer',
       whenIdle: 'reject',

@@ -81,6 +81,32 @@ test('resolves multiple references as read-only context, bounds metadata, and dr
   await assertRejectsCode(() => conversations.submitInput(id, 'Compare the definitions', { references: definitions }), 'reference_provider_unavailable')
 })
 
+test('selecting a standalone environment cannot silently discard a workflow reference approval', async t => {
+  const { conversations, runs, newConversation, submitRun } = await fixture(t)
+  for (const input of [{ name: 'alpha', standalone: true }, { name: 'alpha', nodeId: 'local' }]) {
+    const id = await newConversation()
+    await submitRun(id, 'run', input, [alpha])
+    await conversations.waitForIdle(id)
+    const { entries } = await conversations.getConversationDetail(id, { limit: 20 })
+    const result = entries.find(entry => entry.kind === 'pi.tool-result')
+    assert.match(JSON.stringify(result?.model), /引用的工作流须绑定会话/)
+  }
+  assert.deepEqual(await runs(), [])
+})
+
+test('cross-conversation approval stays with the requester and names the execution target', async t => {
+  const { kernel, newConversation, submitRun, onlyAsk, answer, conversations, runs } = await fixture(t)
+  const caller = await newConversation(), target = await newConversation()
+  await submitRun(caller, 'run_graph', { name: 'alpha', conversationId: target, background: false }, [alpha])
+  const ask = await onlyAsk(caller)
+  assert.ok((ask.description as { en: string }).en.includes(`#${target} `))
+  await assertRejectsCode(() => kernel.plugins.invokeAction('core:asks', 'answer', { id: ask.id, decision: 'run', answers: {} },
+    { conversationId: caller }, { surface: 'run_action' }), 'self_mutation_forbidden', 409)
+  await answer(ask, 'run')
+  await conversations.waitForIdle(caller)
+  assert.deepEqual((await runs()).map(run => run.conversationId), [target])
+})
+
 test('run, run_graph and the native tool all execute the edited and defaulted approval snapshot', async (t) => {
   const { kernel, action, asks, conversations, newConversation, runs, onlyAsk, answer, submitRun } = await fixture(t)
   for (const [surface, name] of [['run', 'alpha'], ['run_graph', 'beta'], ['native', 'alpha']] as const) {
