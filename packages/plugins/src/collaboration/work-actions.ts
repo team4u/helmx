@@ -491,7 +491,7 @@ export function registerWorkActions(
     id: 'work_update',
     exposeToPrompt: false,
     description:
-      'Pin expectedRevision and expectedOwnerVersion. Amend for corrections or rework, accept the exact verified reportId, pause, resume or cancel. stop_waiting withdraws queued assignments and ends follow-up while running work continues. In quiet review include userMessage with the public outcome on accept, or the reason and next step on pause/cancel when user action is needed. Set conversationId to the responsible participant. For takeover set it to the new owner and pass expectedOwnerScope (null if independent). Pin the current owner with expectedOwnerConversationId (null if unassigned). Use a stable requestId.',
+      'Pin expectedRevision and expectedOwnerVersion. Amend for corrections or rework, accept the exact verified reportId, pause, resume or cancel. stop_waiting withdraws queued inputs and stops waiting for reports. Running work continues and manual marks stay unchanged. In quiet review include userMessage with the public outcome on accept, or the reason and next step on pause/cancel when user action is needed. Set conversationId to the responsible participant. For takeover set it to the new owner and pass expectedOwnerScope (null if independent). Pin the current owner with expectedOwnerConversationId (null if unassigned). Use a stable requestId.',
     inputSchema: workUpdate,
     outputSchema: workSummary,
     handler: (input: WorkUpdate, context) => exclusive(() => apply(input, context)),

@@ -1,6 +1,6 @@
 import {
   CONVERSATION_ACTIVITY_BUCKETS, CONVERSATION_DTO_SCHEMAS, HelmxError, conversationActivityBucket, errorMessageOf,
-  hasUnreadConversationResult, isConversationArchived, redactJsonValue, s, summarizeConversationActivity,
+  hasUnreadConversationResult, isConversationArchived, pickDefinedFields, redactJsonValue, s, summarizeConversationActivity,
   type ConversationSummary, type DraftScope, type HelmxPluginContext, type Infer, type Schema,
 } from '@helmx/protocol'
 import {
@@ -18,6 +18,9 @@ export const activityOptions = s.object({
   rootId: s.optional(cid),
   previewLimit: s.optional(s.integer({ minimum: 1, maximum: 50, description: 'Before pagination, limit unarchived attention items and other unarchived items separately, in activity order.' })),
 })
+// A host summary can carry additional properties. Never forward private turn data from those extensions.
+const quietFields = Object.keys(CONVERSATION_DTO_SCHEMAS.summary.properties).filter(k => k !== 'doing') as (keyof ConversationSummary)[]
+
 export const activityItemSchema = s.object({
   conversation: CONVERSATION_DTO_SCHEMAS.summary,
   bucket: s.enum(CONVERSATION_ACTIVITY_BUCKETS), targetConversationId: cid,
@@ -65,14 +68,18 @@ export function activitySnapshot(ctx: HelmxPluginContext, ids: ReadonlySet<numbe
   const service = collaboration(ctx)
   function summarize(root: ConversationSummary, members: readonly number[], scope?: DraftScope) {
     const states = members.map(id => id === root.id ? root : ctx.host.getConversation(id))
-    const running = new Set(states.filter(c => c.contextUsage?.compacting || byConversation.get(c.id)?.some(e => e.status === 'running')).map(c => c.id))
+    const running = new Set<number>()
+    for (const c of states) {
+      if (c.contextUsage?.compacting || byConversation.get(c.id)?.some(e => e.status === 'running')) running.add(c.id)
+    }
     const tree = summarizeConversationActivity(root, states, id => running.has(id))
     const attention = service?.needsAttention(root.id, scope, byConversation.get(root.id) ?? [])
-    const bucket = conversationActivityBucket(tree, hasUnreadConversationResult(root), attention)
+    const bucket = conversationActivityBucket(tree, root.ownedBy !== 'helmx' && hasUnreadConversationResult(root), attention)
     return { bucket, targetConversationId: tree.targetConversationId, states }
   }
   return { byConversation, unavailable, service, summarize }
 }
+
 export function readActivity<T extends object>(
   ctx: HelmxPluginContext, { ids, trees, global }: ReturnType<typeof collectTrees>, input: Infer<typeof activityOptions>,
   fieldsFor: (id: number) => T | undefined, scope?: DraftScope,
@@ -102,7 +109,8 @@ export function readActivity<T extends object>(
   const page = rows.slice(offset, offset + limit).map(({ id, members, fields, bucket, targetConversationId }) => {
     const root = ctx.host.getConversation(id)
     const executions = members.flatMap(member => byConversation.get(member) ?? [])
-    return { ...fields, conversation: root.quiet ? { ...root, doing: undefined } : root, bucket, targetConversationId,
+    const conversation = root.quiet ? pickDefinedFields(root, ...quietFields) as ConversationSummary : root
+    return { ...fields, conversation, bucket, targetConversationId,
       executions, tracking: service?.tracking(id), report: service?.latest(id, scope) }
   })
   const result = redactJsonValue(page, text => ctx.host.redact(text), { stripUndefined: 'plain' }) as typeof page

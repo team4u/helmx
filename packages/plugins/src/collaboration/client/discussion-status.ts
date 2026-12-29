@@ -11,5 +11,5 @@ export function discussionStatus(facts: ConversationAttention | undefined | null
     return { label: t('Working', '进行中'), tone: 'accent', light: root ? 'working' : 'background',
       progress: root && !peer.quiet && peer.doing !== 'thinking...' ? peer.doing : undefined } as const
   }
-  if (facts?.hasUnread) return { label: peer.unread ? t('Unread completion', '未读完成') : t('Unread child result', '子会话未读'), tone: 'ok', light: 'done' } as const
+  if (facts?.hasUnread) return { label: peer.unread ? t('Completed', '已完成') : t('Unread child result', '子会话未读'), tone: 'ok', light: 'done' } as const
 }

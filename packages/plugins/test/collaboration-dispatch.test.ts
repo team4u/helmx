@@ -8,8 +8,10 @@ import {
 import { CONVERSATION_ACTIVITY_CAPABILITY_ID, CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, WORK_BINDING_CAPABILITY_ID, WORKTREE_PLUGIN_ID, type WorkBindingCapability } from '../src/contracts.js'
 import { createSerialQueue } from '../src/shared-helpers.js'
 import {
-  COLLABORATION_PLUGIN_ID, COLLABORATION_SCOPE_CAPABILITY_ID, type CollaborationScope, type ScopeProvider, type Tracking,
+  COLLABORATION_CAPABILITY_ID, COLLABORATION_PLUGIN_ID, COLLABORATION_SCOPE_CAPABILITY_ID,
+  type Collaboration, type CollaborationScope, type ScopeProvider, type Tracking,
 } from '../src/collaboration/contracts.js'
+import { registerConversationQueries, type ConversationActivity } from '../src/collaboration/activity.js'
 import { registerTracking } from '../src/collaboration/tracking.js'
 import { createLedger } from '../src/collaboration/work-ledger.js'
 import { registerCoordination, type DispatchReceipt, type ReportOutput } from '../src/collaboration/dispatch.js'
@@ -120,6 +122,8 @@ function fixture(t: Pick<TestContext, 'onTestFinished'>) {
               await options.after(delivery)
             },
           } }, ledger, ids => { revisions.push(...(Array.isArray(ids) ? ids : [ids])) })
+          ctx.provide<Collaboration>(COLLABORATION_CAPABILITY_ID, { ...coordination, tracking: tracking.get })
+          registerConversationQueries(ctx)
         },
       }],
     })
@@ -131,6 +135,7 @@ function fixture(t: Pick<TestContext, 'onTestFinished'>) {
     const detail = (workId = ledger.records.keys().next().value!) => invoke('work_detail', { range: 'global', workId }) as Promise<WorkDetail>
     return {
       ...h, coordination, detail, ledger,
+      activity: (input: object) => invoke('activity', input) as Promise<ConversationActivity>,
       track: (conversationId: number, tracking: Tracking | null) => invoke('track', { conversationId, tracking }),
       takeover: (workId: string, conversationId: number, expectedOwnerConversationId: number | null, requestId = 'transfer', expectedOwnerVersion = 0) =>
         h.host.invokeAction(COLLABORATION_PLUGIN_ID, 'work_update', {
@@ -1011,7 +1016,17 @@ dispatchTest('跨范围自动阻塞回报不转发目标的错误内容或无关
   assert.equal(h.coordination.projection()?.[0]?.executionFailed, true)
   assert.equal(h.coordination.needsAttention(5), true)
   assert.equal(h.coordination.needsAttention(5, scope), false)
-  assert.equal((await h.query()).items[0]?.executionFailed, true)
+  await h.track(5, 'resolved')
+  await h.upsert(5, { status: 'working', quiet: true, doing: 'private work', unread: true })
+  const activity = await h.activity({ range: 'global', rootId: 5 })
+  assert.equal(activity.items[0]?.bucket, 'needs_attention')
+  assert.equal(activity.items[0]?.tracking, 'resolved')
+  assert.doesNotMatch(JSON.stringify(activity), /private work|private context/)
+  const other = await h.dispatch({ ...request, requestId: 'blocked' })
+  await h.report(other.workId, 'Owner can retry', { kind: 'blocked' })
+  const first = await h.query({ limit: 1 })
+  assert.equal(first.total, 2)
+  assert.equal(first.items[0]?.executionFailed, true)
   assert.doesNotMatch(report.summary, /private context/)
   assert.doesNotMatch(f.sent.at(-1)!.text, /private context/)
 })
@@ -1359,14 +1374,14 @@ dispatchTest('验收时重新核实在途执行、审批和执行目录，不能
   const { workId } = await h.dispatch()
   const { reportId } = await h.report(workId, 'verified')
   assert.ok((await h.detail(workId)).operations.includes('accept'))
-  let state: 'running' | 'missing' | 'done' = 'running'
+  let state: 'running' | 'idle' | 'missing' | 'done' = 'running'
   await h.host.register({
     id: 'test:activity', definePlugin(ctx) {
       ctx.provide(CONVERSATION_ACTIVITY_CAPABILITY_ID, {
         active() {
           if (state === 'missing') throw new Error('Execution unavailable')
           return state === 'done' ? [] : [{ conversationId: 2, execution: {
-            workId, revision: 1, id: 'run-1', title: 'check', kind: 'workflow', status: 'running', childConversationIds: [4],
+            workId, revision: 1, id: 'run-1', title: 'check', kind: 'swarm', status: state, childConversationIds: [4],
           } }]
         },
       })
@@ -1374,6 +1389,12 @@ dispatchTest('验收时重新核实在途执行、审批和执行目录，不能
   })
   assert.deepEqual((await h.detail(workId)).runIds, ['run-1'])
   assert.equal((await h.detail(workId)).hasRunningExecution, true)
+  assert.equal((await h.activity({ conversationIds: [2] })).items[0]?.bucket, 'running')
+  state = 'idle'
+  const idle = await h.detail(workId)
+  assert.deepEqual(idle.runIds, ['run-1'])
+  assert.equal(idle.hasRunningExecution, undefined)
+  assert.equal((await h.activity({ conversationIds: [2] })).items[0]?.bucket, 'idle')
   await assertRejectsCode(() => h.accept(workId, reportId), 'work_conflict')
   await h.dispatchEvent('ask.upsert', { type: 'ask.upsert', ask: { id: 'approve', status: 'pending', conversationId: 4 } })
   const waiting = await h.detail(workId)
@@ -2637,7 +2658,14 @@ dispatchTest('待负责人排障、暂停与无人可处理的工作只有最后
   const { workId } = await h.dispatch()
   await h.report(workId, '构建失败', { kind: 'blocked' })
   assert.equal((await h.query()).items[0]?.requiresUser, undefined)
+  await h.track(2, 'resolved')
+  assert.equal((await h.activity({ conversationIds: [2] })).items[0]?.bucket, 'idle')
+  assert.equal((await h.activity({ range: 'global' })).total, 0)
+  await h.upsert(2, { status: 'working' })
+  assert.equal((await h.activity({ range: 'global' })).items[0]?.bucket, 'running')
   await h.upsert(1, { tags: ['helmx:archived'] })
+  assert.equal((await h.activity({ range: 'global' })).items[0]?.bucket, 'needs_attention')
+  await h.upsert(2, { status: 'idle' })
   assert.equal(h.coordination.needsAttention(2, scope), true)
   assert.equal(h.coordination.projection()?.[0]?.executionFailed, undefined)
   assert.equal(h.coordination.projection()?.[0]?.requiresUser, true)

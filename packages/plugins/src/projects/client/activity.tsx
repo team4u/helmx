@@ -33,7 +33,7 @@ export function ProjectResults({ projectId, dialog, jump }: {
 const previewLimit = 3
 const bucketLabels = (t: Text) => ({
   needs_attention: t('Needs attention', '需处理'), running: t('Running', '进行中'),
-  unread_done: t('Unread completion', '未读完成'), idle: t('Idle', '空闲'),
+  unread_done: t('Completed', '已完成'), idle: t('Idle', '空闲'),
 })
 const target = (id: number, entry?: number) => `conversation:${id}${entry ? `?entry=${entry}` : ''}`
 

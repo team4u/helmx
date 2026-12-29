@@ -37,8 +37,8 @@ Use `builtin:collaboration.bring_back` only on request. Pass discussion `convers
 
 ## Check progress
 
-- Use `builtin:collaboration.track` with `conversationId` and `tracking` set to `open`, `resolved` or `null`. Read one follow-up with `builtin:collaboration.tracking`, up to 100 selected conversation IDs with `builtin:collaboration.tracking_by_ids`, or a page of history with `builtin:collaboration.list_tracking`. Follow-up belongs to the conversation. Verify delivery separately even if the turn ended or follow-up was resolved.
-- `builtin:collaboration.activity` and `builtin:collaboration.artifacts` take 1–500 top-level `conversationIds` and include execution descendants. Select independent forks separately. Verify authorship at the source. Read text with `read_artifact`.
+- Use `builtin:collaboration.track` with `conversationId` and `tracking` set to `open`, `resolved` or `null`. Read one follow-up with `builtin:collaboration.tracking`, up to 100 selected conversation IDs with `builtin:collaboration.tracking_by_ids`, or a page of history with `builtin:collaboration.list_tracking`. Follow-up is a manual conversation mark. Dispatch, review and recovery leave it unchanged. Verify delivery separately even if the turn ended or follow-up was resolved.
+- `builtin:collaboration.activity` and `builtin:collaboration.artifacts` take 1–500 top-level `conversationIds` and include execution descendants. Select independent forks separately. Activity order is `needs_attention`, `running`, `unread_done`, `idle`. Global activity omits idle trees. Quiet runs count as running. Keep internal text private. A manual mark never changes activity or suppresses a failure. Verify authorship at the source. Read text with `read_artifact`.
 - `builtin:collaboration.work` with `orderBy: "resultAt"` lists current results newest first, including accepted ones. Filter by `scope`, source, target or owner conversation ID. Use `limit: 0` for counts. Page with the last `reportAt` as `afterResult.createdAt` and its `workId` as `afterResult.workId`.
 
 ## Manage work across turns

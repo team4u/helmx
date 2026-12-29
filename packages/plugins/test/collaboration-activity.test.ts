@@ -53,12 +53,16 @@ test('全局活动按需处理、运行、未读完成排序，包含静默执�
   ])
   assert.ok(items[2]?.conversation.unread && items[3]?.conversation.unread)
   assert.ok(unavailable.includes(WORKFLOW_PLUGIN_ID))
-  assert.deepEqual((await query({ limit: 1, offset: 2 })).items, items.slice(2))
+  for (let offset = 0; offset <= items.length; offset++) {
+    const page = await query({ limit: 1, offset })
+    assert.equal(page.total, items.length)
+    assert.deepEqual(page.items, items.slice(offset, offset + 1))
+  }
   await assertRejectsCode(() => query({ conversationIds: [1] }), 'validation_error')
 })
 
 test('quiet turns keep requests, existing unread results and real executions across activity scopes', async t => {
-  const wake = { status: 'working' as const, quiet: true as const, doing: 'Internal review' }
+  const wake = { status: 'working' as const, quiet: true as const, doing: 'Internal review', assistantText: 'Internal body' }
   const { host, conversations } = await openPluginHostHarness(t, {
     seedConversations: [
       makeConversationSummary({ id: 1, ...wake }), makeConversationSummary({ id: 2, ...wake, unread: true }),
@@ -79,7 +83,7 @@ test('quiet turns keep requests, existing unread results and real executions acr
   })
   const read = async (input: object) => {
     const { items } = await host.invokeAction(pluginId, 'activity', input) as ConversationActivity
-    assert.ok(items.every(i => !i.conversation.doing))
+    assert.doesNotMatch(JSON.stringify(items), /Internal review|Internal body/)
     return Object.fromEntries(items.map(i => [i.conversation.id, i.bucket]))
   }
   const visible = { 1: 'running', 2: 'running', 3: 'needs_attention', 4: 'needs_attention', 5: 'running', 7: 'running' }
@@ -143,6 +147,47 @@ test('activity aggregates execution descendants once, excludes forks and keeps f
   assert.deepEqual(calls.at(-1), [1, 7, 8])
   assert.equal((await query({ rootId: 10 })).total, 0)
   assert.equal((await query({ conversationIds: [10] })).items[0]!.targetConversationId, 10)
+})
+
+test('项目、全局和指定查询共享四态顺序、分页和预览，手动标记不参与筛选', async t => {
+  const project = { id: 'alpha', name: 'Alpha', resources: [], createdAt: 1, updatedAt: 1 }
+  const ids = [1, 2, 3, 4]
+  const { host } = await openPluginHostHarness(t, {
+    seedConversations: [
+      makeConversationSummary({ id: 1, status: 'working', quiet: true, unread: true, doing: 'Private', updatedAt: 1 }),
+      makeConversationSummary({ id: 2, status: 'done', unread: true, updatedAt: 50 }),
+      makeConversationSummary({ id: 3, status: 'working', unread: true, updatedAt: 5 }),
+      makeConversationSummary({ id: 4, updatedAt: 100 }),
+    ],
+    plugins: [
+      { id: pluginId, definePlugin(ctx) {
+        ctx.provide<Collaboration>(COLLABORATION_CAPABILITY_ID, {
+          needsAttention: (id, scope) => id === 3 && (!scope || scope.id === project.id),
+          pending: () => false, instruction: () => undefined, latest: () => undefined,
+          tracking: id => id === 3 || id === 2 ? 'resolved' : 'open',
+        })
+        registerConversationQueries(ctx)
+      } },
+      { id: PROJECTS_PLUGIN_ID, definePlugin(ctx) {
+        registerProjectQueries(ctx, {
+          members: () => ids, membership: () => ({ projectId: project.id, joinedAt: 1 }),
+          require: () => project, resolve: () => project, list: () => [project],
+        })
+      } },
+    ],
+  })
+  const order = [[3, 'needs_attention'], [1, 'running'], [2, 'unread_done'], [4, 'idle']]
+  for (const [plugin, options] of [[pluginId, { conversationIds: ids }], [pluginId, { range: 'global' }], [PROJECTS_PLUGIN_ID, { projectId: project.id }]] as const) {
+    const query = async (page = {}) => {
+      const result = await host.invokeAction(plugin, 'activity', { ...options, ...page }) as ConversationActivity
+      assert.doesNotMatch(JSON.stringify(result), /Private/)
+      return { total: result.total, rows: result.items.map(i => [i.conversation.id, i.bucket]) }
+    }
+    const rows = 'range' in options ? order.slice(0, 3) : order
+    assert.deepEqual(await query(), { total: rows.length, rows })
+    assert.deepEqual(await query({ offset: 1, limit: 2 }), { total: rows.length, rows: rows.slice(1, 3) })
+    assert.deepEqual(await query({ previewLimit: 1 }), { total: 2, rows: rows.slice(0, 2) })
+  }
 })
 
 test('projects request only their own reports and keep serving activity after collaboration is disabled', async t => {

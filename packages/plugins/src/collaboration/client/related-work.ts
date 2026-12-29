@@ -69,7 +69,7 @@ export function workRowStatus(work: WorkSummary, worker: ConversationSummary | u
   if (worker?.status === 'blocked' || worker?.pendingAskCount) return { label: t('Waiting for input', '等待答复'), signal: 'blocked' }
   if (worker?.status === 'working') return { label: t('Working', '进行中'), signal: 'working' }
   if (work.phase === 'active' && work.hasRunningExecution) return { label: phaseStatus(work, t).label, signal: 'working' }
-  if (completionSeq) return { label: t('Unread completion', '未读完成'), signal: 'done' }
+  if (completionSeq) return { label: t('Completed', '已完成'), signal: 'done' }
   return { label: phaseStatus(work, t).label }
 }
 

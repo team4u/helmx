@@ -111,7 +111,8 @@ function RequestLink({ worker, work, leave, open }: { worker: NonNullable<Return
 function WorkRow({ work, select, leave, unread }: { unread: boolean; work: WorkSummary; select: (id: string) => void; leave: () => void }) {
   const t = useText()
   const kind = work.local ? t('Local work', '本地工作') : `#${work.sourceConversationId} → #${work.targetConversationId}`
-  return <ListRow title={work.title} meta={`${kind} · ${unread ? t('Unread completion', '未读完成') : phaseStatus(work, t).label} · ${workMeta(work, t)}`}
+  const meta = [kind, phaseStatus(work, t).label, unread && t('Unread', '未读'), workMeta(work, t)].filter(Boolean).join(' · ')
+  return <ListRow title={work.title} meta={meta}
     description={work.summary} trailing={work.ask ? <WorkRequest work={work} leave={leave} /> : <span className="tabular-nums">{formatTime(work.updatedAt)}</span>} onSelect={() => select(work.workId)} />
 }
 
