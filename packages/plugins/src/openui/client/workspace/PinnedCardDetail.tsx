@@ -28,7 +28,7 @@ export function PinnedCardDetail({ entry, onBack, onSaveParams }: {
           code={entry.code} conversationId={entry.conversationId} embedded
           workbench={{ customTitle: entry.title === program.ready?.title ? undefined : entry.title, revision, initialState, onBack, onEditParams: setEditing }} />
       </CodeBlockView.Boundary>
-      {editing && <ParamsEditorDialog initialParams={editing} onClose={() => setEditing(undefined)} onSave={save} />}
+      {editing && <ParamsEditorDialog initialParams={editing} savedParams={entry.params} onClose={() => setEditing(undefined)} onSave={save} />}
     </div>
   )
 }

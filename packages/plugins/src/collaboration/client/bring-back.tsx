@@ -15,6 +15,12 @@ type Answer = { entryId: number; text: string }
 type ReplyOption = Answer & { truncated: boolean }
 type Draft = { artifact?: NonNullable<DiscussionTopic['conclusion']>['artifact']; text: string; entryId?: number; remember: boolean; expectedCreatedAt: number | null; requestId?: string }
 
+function changesConclusion(value: Draft, current: NonNullable<DiscussionTopic['conclusion']>) {
+  // Remembering is a fresh opt-in for each submission, even if the previous revision was remembered.
+  return value.remember || value.text !== current.text || value.entryId !== current.entryId
+    || value.artifact?.id !== current.artifact?.id || value.artifact?.conversationId !== current.artifact?.conversationId
+}
+
 function parseDraft(raw: unknown): Draft | undefined {
   const d = asRecord(raw)
   if (d?.artifact !== undefined) {
@@ -160,20 +166,24 @@ export function Editor({ active, conversation, inbound, mobile, ready, refresh, 
   const update = (patch: Partial<Draft>) => {
     action.clearError()
     setInvalid(false)
-    setDraft({ ...value, ...patch, requestId: undefined })
+    const next = { ...value, ...patch, requestId: undefined }
+    if (stored.data && next.expectedCreatedAt === version && !changesConclusion(next, stored.data)) clear()
+    else setDraft(next)
   }
   const selectReply = (reply: Answer) => {
     const { text, entryId } = reply
     if (value.text && (draft || conclusion)) setConfirm({ text, entryId })
     else update({ text, entryId })
   }
-  const canSubmit = ready && !busy && !waitingForText && !unavailable && !conflict && !!value.text.trim() && !saved
+  const text = value.text.trim()
+  const changed = !conclusion || (!!stored.data && changesConclusion({ ...value, text }, stored.data))
+  const canSubmit = ready && !busy && !waitingForText && !unavailable && !conflict && !!text && !saved && changed
   const submit = () => {
     if (!canSubmit) return
     const requestId = value.requestId ?? `web-${Date.now()}-${Math.random().toString(36).slice(2)}`
     setDraft({ ...value, requestId })
     void action.run('bring_back', {
-      conversationId: id, sourceConversationId: peer.id, scope: topic.scope, ...(topic.targetScope && { targetScope: topic.targetScope }), text: value.text.trim(),
+      conversationId: id, sourceConversationId: peer.id, scope: topic.scope, ...(topic.targetScope && { targetScope: topic.targetScope }), text,
       ...(value.entryId && { entryId: value.entryId }), remember: value.remember,
       ...(value.artifact && { artifact: { id: value.artifact.id, conversationId: value.artifact.conversationId } }),
       expectedCreatedAt: value.expectedCreatedAt, requestId,
@@ -195,7 +205,7 @@ export function Editor({ active, conversation, inbound, mobile, ready, refresh, 
     <Button size="sm" variant="ghost" onClick={close}>{t('Close', '关闭')}</Button>
     <Button size="sm" variant="primary" onClick={openOriginal}>{t('Open original conversation', '打开原会话')}</Button>
   </> : conclusion ? <EditorActions onCancel={close} cancelLabel={cancelLabel} saving={busy}
-    onSave={submit} saveDisabled={!canSubmit} saveLabel={t('Save revision', '保存修订')} /> : <>
+    onSave={submit} saveDisabled={!canSubmit} saveLabel={t('Save', '保存')} /> : <>
     <Button size="sm" variant="ghost" disabled={busy} onClick={close}>{cancelLabel}</Button>
     <Button size="sm" icon="corner-up-left" variant="primary" pending={busy} disabled={!canSubmit} onClick={submit}>{t('Confirm', '确认带回')}</Button>
   </>
@@ -253,7 +263,7 @@ export function Editor({ active, conversation, inbound, mobile, ready, refresh, 
   </Stack>
   return <>
     <ModalDialog open sheet={mobile} title={title} initialFocus={mobile || saved ? 'container' : 'first-field'}
-      closeDisabled={busy} onClose={dismiss} onSubmit={mobile ? undefined : submit} footer={footer}>{body}</ModalDialog>
+      dirty={!!draft && !saved} closeDisabled={busy} onClose={dismiss} onSubmit={saved ? undefined : submit} footer={footer}>{body}</ModalDialog>
     {confirm && <ConfirmDialog open title={confirm === 'close' ? t('Close and keep this draft?', '保留草稿并关闭？') : t('Replace the text with this reply?', '用这条回答替换当前内容？')}
       confirmText={confirm === 'close' ? t('Keep draft', '保留草稿') : t('Replace', '替换')} cancelText={t('Keep editing', '继续编辑')}
       onOpenChange={open => { if (!open) setConfirm(undefined) }} onConfirm={() => { if (confirm === 'close') close(); else update(confirm) }} />}

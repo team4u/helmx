@@ -1,10 +1,12 @@
 import { useState, type ReactNode } from 'react'
-import { EditorActions, Field, Input, ModalDialog, Stack, Switch } from '@helmx/ui'
+import { Field, Input, Stack, Switch } from '@helmx/ui'
 import { usePluginLocale } from '@helmx/plugin-client'
 import { shellTr } from '../shell-copy.ts'
 import { containsCredential, PINNED_PARAM_VALUE_MAX_CHARS, type CardParams } from './pinned-model.ts'
+import { PinnedEditorDialog } from './PinnedEditorDialog.tsx'
 
-export function ParamsEditorDialog({ initialParams, onClose, onSave }: {
+export function ParamsEditorDialog({ initialParams, savedParams, onClose, onSave }: {
+  savedParams: CardParams
   initialParams: CardParams
   onClose: () => void
   onSave: (next: CardParams) => boolean
@@ -14,23 +16,24 @@ export function ParamsEditorDialog({ initialParams, onClose, onSave }: {
   const fields = Object.entries(initialParams)
   const update = (key: string, value: boolean | string): void => setDraft((prev) => ({ ...prev, [key]: value }))
   const params: Record<string, string | number | boolean> = {}
-  let valid = fields.length > 0
+  const invalid = new Set<string>()
   for (const [key, initial] of fields) {
     const value = draft[key]!
     if (typeof initial === 'number') {
-      if (value === '' || !Number.isFinite(Number(value))) valid = false
-      params[key] = Number(value)
+      const number = value === '' ? NaN : Number(value)
+      if (!Number.isFinite(number)) invalid.add(key)
+      params[key] = number
     } else {
-      if (typeof value === 'string' && containsCredential(value)) valid = false
+      if (typeof value === 'string' && (value.length > PINNED_PARAM_VALUE_MAX_CHARS || containsCredential(value))) invalid.add(key)
       params[key] = value
     }
   }
-  const save = (): void => { if (valid && onSave(params)) onClose() }
+  // Edits made on the card can be saved immediately and survive closing this dialog.
+  const dirty = fields.some(([key, initial]) => params[key] !== initial)
+  const canSave = !invalid.size && fields.some(([key]) => params[key] !== savedParams[key])
   return (
-    <ModalDialog open onClose={onClose} title={shellTr(locale, 'pinnedEditParams')} size="sm" initialFocus="first-field"
-      description={shellTr(locale, 'pinnedParamsHint')} onSubmit={save}
-      footer={<EditorActions onCancel={onClose} cancelLabel={shellTr(locale, 'cancel')}
-        onSave={save} saveDisabled={!valid} saveLabel={shellTr(locale, 'pinnedSaveParams')} />}>
+    <PinnedEditorDialog title={shellTr(locale, 'pinnedEditParams')} description={shellTr(locale, 'pinnedParamsHint')}
+      dirty={dirty} canSave={canSave} onClose={onClose} onSave={() => onSave(params)}>
       <Stack direction="vertical" gap="md">
         {fields.length === 0 && <span className="text-subtle">{shellTr(locale, 'pinnedNoEdits')}</span>}
         {fields.map(([key, initial]) => {
@@ -44,12 +47,12 @@ export function ParamsEditorDialog({ initialParams, onClose, onSave }: {
           return (
             <Field key={key} label={key}>
               <Input type={numeric ? 'number' : 'text'} mono={numeric} aria-label={key} maxLength={PINNED_PARAM_VALUE_MAX_CHARS}
-                value={String(value)} invalid={numeric ? value === '' : containsCredential(String(value))}
+                value={String(value)} invalid={invalid.has(key)}
                 onChange={(e) => update(key, e.target.value)} />
             </Field>
           )
         })}
       </Stack>
-    </ModalDialog>
+    </PinnedEditorDialog>
   )
 }

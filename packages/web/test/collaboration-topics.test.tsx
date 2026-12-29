@@ -12,7 +12,7 @@ import { useRelationOutlets } from '../src/assistant/related-conversations.js'
 import type { ConversationThreadsSlotProps } from '@helmx/protocol/browser'
 import { collaboration as pluginId, loadCollaborationClient } from './collaboration-fixture.js'
 import { createBuiltinHostHarness } from './helpers/builtin-clients.js'
-import { actClick, actType, buttonByText, ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
+import { actClick, actKey, actType, buttonByText, ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
 import { deferred, makeConversation, makeConversationDetail, makePlugin } from './helpers/fixtures.js'
 
 ensureHappyDom()
@@ -177,8 +177,37 @@ test('a scoped return keeps edits across dismissal and failures, retries with th
     await actClick(buttonByText(container, '带回'))
     assert.equal(text().value, 'Reviewed answer')
     await actType(text(), 'New decision')
-    await actClick(buttonByText(dialog(), '保存修订'))
+    await actClick(buttonByText(dialog(), '保存'))
     assert.equal(h.logs.actions.findLast(a => a.actionId === 'bring_back')?.input.expectedCreatedAt, 200)
+  })
+})
+
+test('revision shortcuts respect unchanged text, explicit decisions and reply source changes across reopening', async () => {
+  const h = fixture([{ ...incoming, conclusion: returned.conclusion }], [], 'en')
+  await h.withMount(<UiStateProvider store={h.store.uiState}><View {...props} mode="header" /></UiStateProvider>, async ({ container }) => {
+    const writes = () => h.logs.actions.filter(a => a.actionId === 'bring_back')
+    await actClick(buttonByText(container, 'Bring back'))
+    const save = () => buttonByText(dialog(), 'Save')
+    assert.ok(save().disabled)
+    for (const value of [' ', ` ${returned.conclusion.text} `, returned.conclusion.text]) {
+      await actType(text(), value)
+      assert.ok(save().disabled)
+      await actKey(text(), 'Enter', { ctrlKey: true })
+      assert.equal(writes().length, 0)
+    }
+    await actClick(dialog().querySelector('[role="checkbox"]'))
+    assert.ok(!save().disabled)
+    await actClick(dialog().querySelector('[role="checkbox"]'))
+    assert.ok(save().disabled)
+    await select(1, 'Manual text')
+    assert.ok(!save().disabled)
+    await actClick(buttonByText(dialog(), 'Keep draft'))
+    await actClick(buttonByText(container, 'Bring back'))
+    assert.ok(!save().disabled)
+    await actKey(text(), 'Enter', { ctrlKey: true })
+    assert.equal(writes().length, 1)
+    assert.equal(writes()[0]?.input.entryId, undefined)
+    assert.equal(writes()[0]?.input.text, returned.conclusion.text)
   })
 })
 
@@ -197,9 +226,11 @@ test('mobile keeps drafts per source and requires review before rebasing an edit
     h.state.topics = [{ ...incoming, conclusion: returned.conclusion }, other]
     await h.revise()
     assert.match(dialog().textContent!, /Tablet approved/)
-    assert.ok(buttonByText(dialog(), '保存修订').disabled)
+    assert.ok(buttonByText(dialog(), '保存').disabled)
+    await actKey(text(), 'Enter', { metaKey: true })
+    assert.ok(!h.logs.actions.some(a => a.actionId === 'bring_back'))
     await actClick(buttonByText(dialog(), '用当前草稿修订'))
-    await actClick(buttonByText(dialog(), '保存修订'))
+    await actKey(text(), 'Enter', { metaKey: true })
     assert.equal(h.logs.actions.findLast(a => a.actionId === 'bring_back')?.input.expectedCreatedAt, 107)
   })
 })
@@ -218,8 +249,9 @@ test('revise from the source with an explicit artifact, keeping the original dec
     assert.deepEqual(preview, [['file1', 2, undefined]])
     await actClick(dialog().querySelector('[aria-label="采用「Preview.html」"]'))
     assert.equal(text().value, returned.conclusion.text)
+    assert.ok(!buttonByText(dialog(), '保存').disabled)
     await actType(text(), 'New tablet layout')
-    await actClick(buttonByText(dialog(), '保存修订'))
+    await actClick(buttonByText(dialog(), '保存'))
     const write = h.logs.actions.findLast(a => a.actionId === 'bring_back')!.input
     assert.deepEqual(write, { requestId: write.requestId, conversationId: 2, sourceConversationId: 1, scope,
       text: 'New tablet layout', artifact: { id: 'file1', conversationId: 2 }, expectedCreatedAt: 107, entryId: 72, remember: false })
@@ -539,13 +571,15 @@ test('the source card loads a long conclusion only for revision and never submit
     h.state.fullTopics = [{ ...returned, conclusion: { ...returned.conclusion, createdAt: 108, text: 'Concurrent change' } }]
     await actClick(buttonByText(container, '修订'))
     assert.equal(text().value, '')
-    assert.ok(buttonByText(dialog(), '保存修订').disabled)
+    assert.ok(buttonByText(dialog(), '保存').disabled)
     assert.match(dialog().textContent!, /结论已变更或不可用/)
     h.state.fullTopics = latest
     await actClick(buttonByText(dialog(), '重试'))
     assert.ok(text().value === full)
-    await actClick(buttonByText(dialog(), '保存修订'))
-    assert.ok(h.logs.actions.find(a => a.actionId === 'bring_back')?.input.text === full)
+    assert.ok(buttonByText(dialog(), '保存').disabled)
+    await actType(text(), `${full}（修订）`)
+    await actClick(buttonByText(dialog(), '保存'))
+    assert.ok(h.logs.actions.find(a => a.actionId === 'bring_back')?.input.text === `${full}（修订）`)
   })
 })
 
