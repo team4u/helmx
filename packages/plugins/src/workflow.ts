@@ -341,9 +341,18 @@ export function createWorkflowPlugin(): PluginDefinition {
           async deliverBackgroundReport(run, info) {
             // A direct resume by child ID can take ownership without replaying the old run.
             const child = info.execution?.conversationId
-            const owner = child === undefined ? undefined : registry.ownerOf(child)
-            if (owner && owner !== run.id) return
-            await backgroundReporter.deliver(run, info)
+            const superseded = () => {
+              const owner = child === undefined ? undefined : registry.ownerOf(child)
+              return (owner !== undefined && owner !== run.id) || workflows.hasSuccessor(run.id)
+            }
+            if (superseded()) return
+            try {
+              await backgroundReporter.deliver(run, info, () => {
+                if (superseded()) throw new HelmxError('run_superseded', '运行已被续接', 409)
+              })
+            } catch (error) {
+              if (!(error instanceof HelmxError && error.code === 'run_superseded')) throw error
+            }
           },
         }),
       })

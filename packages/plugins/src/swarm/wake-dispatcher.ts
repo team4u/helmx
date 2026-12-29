@@ -5,7 +5,7 @@ import { errorMessageOf } from '../shared-helpers.js'
 import { claimDelivery, taskWait } from '../task-lifetime.js'
 import { setImmediate as retryAfterIo } from 'node:timers/promises'
 import type { ScanPosts } from './board-storage.js'
-import type { HelmxPluginContext } from '@helmx/protocol'
+import { HelmxError, type HelmxPluginContext } from '@helmx/protocol'
 import {
   BOARD_REPORT_RENDERER, BOARD_WAKEUP_RENDERER, MAX_STATE_SEQ_CONFLICT_RETRIES,
   findActiveMember, hasPendingDeliverableWakeup, isIdleCatchupExhausted, isLifecycleTeardownError, isMemberStandby,
@@ -250,6 +250,12 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
     try {
       await ports.ctx.host.deliverAgentReport(group.coordinatorConversationId, envelope, {
         whenBusy: 'followUp', requestId,
+        assertBeforeCommit() {
+          const live = ports.getGroup(groupId)
+          if (live?.status !== 'active' || live.coordinatorDetached || live.inflightReport?.requestId !== requestId) {
+            throw new HelmxError('swarm_report_superseded', '协作组汇报已失效', 409)
+          }
+        },
         meta: {
           ...(group.source && { source: group.source }), renderer: BOARD_REPORT_RENDERER, ...receipt,
           ...(activeWorkingMembers.length > 0 && { activeWorkingMembers }),
@@ -257,7 +263,7 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
         },
       })
     } catch (err) {
-      const teardown = isLifecycleTeardownError(err)
+      const teardown = isLifecycleTeardownError(err) || (err instanceof HelmxError && err.code === 'swarm_report_superseded')
       if (lastCoordReportCompletionSeq.get(groupId) === baseCompletionSeq) lastCoordReportCompletionSeq.delete(groupId)
       await ports.updateGroupMeta(groupId, (d) => {
         if (d.inflightReport?.requestId !== requestId) return false

@@ -1144,6 +1144,10 @@ export class WorkflowService {
     return this.core.live.get(runId)?.header.spawnParent
   }
 
+  hasSuccessor(runId: string): boolean {
+    return this.core.repo.getTakenOverBy(runId) !== undefined
+  }
+
   findRunHeader(runId: string): RunHeader | undefined {
     const run = this.core.live.get(runId)
     return run !== undefined ? this.core.headerWithProgress(run) : this.core.repo.tryGetHeader(runId)

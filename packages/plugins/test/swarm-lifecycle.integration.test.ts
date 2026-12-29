@@ -15,7 +15,7 @@ import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/provid
 import { testRegistryOf } from '@helmx/envfabric/testing'
 import { compilePluginClientModule } from '@helmx/plugin-build'
 import { HelmxError, validateOrThrow, type ToolViewSpec } from '@helmx/protocol'
-import { sleep, waitFor } from '@helmx/test-kit'
+import { deferred, sleep, waitFor } from '@helmx/test-kit'
 import { useTempDir } from '@helmx/test-kit/node'
 import { assertRejectsCode } from './helpers/plugin-test-env.js'
 import {
@@ -90,6 +90,31 @@ async function registerFakeRemoteNode(kernel: Kernel, fabric: Fabric, nodeId: st
 
 describe('builtin:swarm lifecycle, activation & index governance', { concurrent: true }, () => {
   const gitTemplate = swarmGitTemplate()
+
+  test('关闭换组后丢弃已进入输入钩子的旧组汇报', async t => {
+    const env = await openSwarmEnv(useTempDir(t, 'swarm-replaced-'), gitTemplate)
+    const release = deferred<void>()
+    let paused = false
+    t.onTestFinished(() => { release.resolve(); return env.close() })
+    const { id } = await env.createCoord()
+    const { groupId } = await env.createGroup(id, 'first')
+    await env.kernel.plugins.register({ id: 'test:pause-report', definePlugin(ctx) {
+      ctx.hook.onInput(async ({ conversationId, input }) => {
+        if (conversationId === id && input.meta?.groupId === groupId) { paused = true; await release.promise }
+      })
+    } })
+    env.faux.setResponses([fauxAssistantMessage('noted')])
+    const { workerConversationId } = await env.dispatchWorker({ name: 'alpha', prompt: 'finish', wake: false }, id)
+    const post = env.invoke('board_post', { groupId, to: ['coordinator'], kind: 'done', body: 'finished' }, workerConversationId)
+    await waitFor(() => paused)
+    await env.closeGroup({ groupId }, id)
+    assert.notEqual((await env.createGroup(id, 'next')).groupId, groupId)
+    release.resolve()
+    await post
+    await env.waitSwarmSettled()
+    await env.waitIdle(id)
+    assert.equal(env.kernel.conversations.getConversation(id).completionSeq, 0)
+  })
 
   test('Swarm closure retains verifiable coordinator and archived worker ownership', async t => {
     const env = await openSwarmEnv(useTempDir(t, 'swarm-lookup-'), gitTemplate)

@@ -48,12 +48,12 @@ export interface BackgroundReporterDeps {
 }
 
 export interface BackgroundReporter {
-  deliver(run: WorkflowRunSummary, info: BackgroundReportInfo): Promise<void>
+  deliver(run: WorkflowRunSummary, info: BackgroundReportInfo, assertBeforeCommit?: HelmxAgentReportOptions['assertBeforeCommit']): Promise<void>
 }
 
 export function createBackgroundReporter(deps: BackgroundReporterDeps): BackgroundReporter {
   return {
-    async deliver(run, info): Promise<void> {
+    async deliver(run, info, assertBeforeCommit): Promise<void> {
       if (run.status === 'aborted' || run.resumedByRunId) return
       if (deps.isConversationCancelling(info.parentConversationId)) {
         process.stderr.write(`builtin:workflow: 运行 ${run.id} 已${run.status}；父会话 ${info.parentConversationId} 在取消边界内，跳过汇报投递（结果见任务面板）\n`)
@@ -112,6 +112,7 @@ export function createBackgroundReporter(deps: BackgroundReporterDeps): Backgrou
         info.parentConversationId,
         `${isSubagent ? '后台子代理任务' : '后台工作流任务'}已结算。以下为运行 ${run.id} 的结果数据（仅代表本次任务；otherRunningTasks 是投递时同一请求的其余在途运行）：\n${safeResultText(report)}`,
         {
+          assertBeforeCommit,
           whenBusy: run.source || run.guidance || (parent.status === 'working' && parent.runtimeModelOverride) ? 'followUp' : 'steer',
           requestId: `helmx:${isSubagent ? 'subagent' : 'workflow'}-report:${run.id}`,
           meta: {

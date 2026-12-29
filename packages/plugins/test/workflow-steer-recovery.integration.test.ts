@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'vitest'
+import type { AgentSpawnRequest } from '@helmx/protocol'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { CONVERSATION_ACTIVITY_CAPABILITY_ID, type ConversationActivityCapability } from '../src/contracts.js'
 import { makePluginSeeder, PI_AI_FAUX_URL, pluginsDir } from './helpers/plugin-seeder.js'
@@ -146,6 +147,36 @@ process.kill(process.pid, 'SIGKILL')`, /^SEED=/m, { t, cwd: pluginsDir, env: { H
   assert.equal(run.result, 'finished')
   const inputs = (await kernel.conversations.getConversationDetail(childId)).entries.filter(e => e.kind === 'helmx.input')
   assert.equal(inputs.length, 1 + Number(admitted))
+})
+
+test.for(['callback', 'report'])('续接后旧执行的迟到事件不能夺回归属或唤醒父会话（%s）', async (mode, t) => {
+  const entered = deferred<void>(), release = deferred<void>()
+  let old: AgentSpawnRequest['onResolved']
+  const { kernel, faux } = await openWorkflowRuntime({ t, autoStart: true, extraPlugins: [{
+    id: 'test:late-result', definePlugin(ctx) {
+      ctx.hook.onAgentSpawn(async (req, next) => {
+        old ??= req.onResolved
+        await next(req)
+      }, { priority: 100 })
+      ctx.hook.onInput(async ({ input }) => {
+        if (mode === 'report' && input.meta?.backgroundRunId) { entered.resolve(); await release.promise }
+      })
+    },
+  }] })
+  t.onTestFinished(() => release.resolve())
+  faux.setResponses([fauxAssistantMessage('first'), fauxAssistantMessage('second'), fauxAssistantMessage('parent')])
+  const start = (input: object) => kernel.plugins.invokeAction('builtin:workflow', 'subagent', input, { conversationId: 1 }) as
+    Promise<{ runId: string; execution: { conversationId: number } }>
+  const first = await start({ prompt: 'first', background: mode === 'report' })
+  if (mode === 'report') await entered.promise
+  const child = first.execution.conversationId
+  const second = await start({ prompt: 'second', resume: String(child), background: mode === 'callback' })
+  if (mode === 'callback') old!({ conversationId: child })
+  release.resolve()
+  const expected = mode === 'callback' ? second.runId : first.runId
+  await waitFor(() => !!readPersistedHeader(kernel, expected).notifiedAt)
+  await kernel.conversations.waitForIdle(1)
+  assert.equal(kernel.conversations.getConversation(1).completionSeq, mode === 'callback' ? 1 : 0)
 })
 
 test('旧结算投递失败后子会话已被续接，重启只确认旧记录，不唤醒父会话', async t => {
