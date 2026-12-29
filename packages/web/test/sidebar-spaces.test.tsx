@@ -10,7 +10,7 @@ import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { actClick, actKey, actType, buttonByText, flushMicrotasks, waitForCondition } from './helpers/dom-harness.js'
 import { actPointerDown, clickMenuItem, findByRole, getByRole, getByText, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
 import { makeTestStore, stubStoreActions } from './helpers/fixtures.js'
-import { sidebarQueryFixture } from './helpers/sidebar-query-fixture.js'
+import { archiveQueryFixture } from './helpers/overview-harness.js'
 import { stubFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { patchOverviewSearchDebounceMs, resetOverviewSearchDebounceMs } from '../src/overview/overview-timing.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
@@ -48,7 +48,7 @@ beforeEach(() => {
   patchOverviewSearchDebounceMs(0)
   const fetchBefore = globalThis.fetch
   stub = stubFetchJson({
-    'POST /api/conversations/query': ({ json }: RecordedFetchCall) => sidebarQueryFixture(queryStore, json as ConversationTreeQuery),
+    'POST /api/conversations/query': ({ json }: RecordedFetchCall) => archiveQueryFixture(queryStore, json as ConversationTreeQuery),
   }, { fallback: ({ input, init }: RecordedFetchCall) => fetchBefore(input, init) })
 })
 const NavBubbleWrap = ({ onBubble, children }: { onBubble: () => void; children?: React.ReactNode }) =>
@@ -127,11 +127,11 @@ test('视图空间按目录顺序打开项目管理，项目总览归会话空�
 })
 
 test('Sidebar 当前会话保留、独立筛选、全局总览入口与单/多角色新话题入口', async () => {
-  const quietConvs = Array.from({ length: 11 }, (_, idx) =>
+  const idleConvs = Array.from({ length: 11 }, (_, idx) =>
     conv({ id: idx + 100, title: `历史会话 ${idx + 100}`, profileId: idx === 0 ? 'coder' : 'assistant', createdAt: (idx + 100) * 1000, updatedAt: (idx + 100) * 1000 }))
   const store = makeTestStore({
     locale: 'zh-CN', profiles: DEFAULT_PROFILES, primaryTarget: { kind: 'conversation', conversationId: 100 },
-    conversations: [conv({ id: 1, title: '正在跑的任务', status: 'working', doing: '跑测试', createdAt: 500, updatedAt: 500 }), ...quietConvs],
+    conversations: [conv({ id: 1, title: '正在跑的任务', status: 'working', doing: '跑测试', createdAt: 500, updatedAt: 500 }), ...idleConvs],
   })
   let closeCount = 0
   await render(store, <Sidebar onClose={() => { closeCount += 1 }} />)
@@ -223,7 +223,7 @@ test('Sidebar 工作集态势分节、根会话导航、全行命中与非模态
   })
   let closeCount = 0, shellBubble = 0
   await render(store, e(NavBubbleWrap, { onBubble: () => { shellBubble += 1 } }, <Sidebar onClose={() => { closeCount += 1 }} />))
-  assert.deepEqual([...document.body.querySelectorAll('.sidebar-overview-section-title')].map((el) => el.textContent), ['需处理', '未读完成', '进行中', '最近'])
+  assert.deepEqual([...document.body.querySelectorAll('.sidebar-overview-section-title')].map((el) => el.textContent), ['需处理', '进行中', '已完成', '最近'])
   assert.ok(!document.body.textContent!.includes('累计'))
 
   const runningItem = findRow('远程重构中')
@@ -231,8 +231,8 @@ test('Sidebar 工作集态势分节、根会话导航、全行命中与非模态
   assert.ok(runningItem.textContent!.includes('编码专员') && runningItem.textContent!.includes('@gpu-1') && runningItem.textContent!.includes('执行类型检查') === false && runningItem.querySelector('.sidebar-overview-meta-time') !== null)
 
   const waitingRoot = findRow('审批主任务')
-  assert.ok(waitingRoot.querySelector('.sidebar-overview-meta-warn'))
-  assert.deepEqual([...document.body.querySelectorAll<HTMLElement>('.sidebar-overview-item')].map(row => row.dataset.conversationId), ['10', '30', '20', '40'])
+  assert.ok(waitingRoot.querySelector('.sidebar-overview-meta-warn') && waitingRoot.querySelector('.status-dot-blocked'))
+  assert.deepEqual([...document.body.querySelectorAll<HTMLElement>('.sidebar-overview-item')].map(row => row.dataset.conversationId), ['10', '20', '30', '40'])
 
   await act(async () => store.actions.setFocusedPanel('split'))
   assert.ok(runningItem.classList.contains('nav-item-split'))
@@ -242,9 +242,9 @@ test('Sidebar 工作集态势分节、根会话导航、全行命中与非模态
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 10 })
   assert.ok(closeCount === 1 && shellBubble === 1)
 
-  const quietToggle = getByText<HTMLButtonElement>(document.body, '最近', '.sidebar-overview-section-toggle')
-  await actClick(quietToggle)
-  assert.ok(quietToggle.getAttribute('aria-expanded') === 'false' && !document.body.textContent!.includes('历史安静话题'))
+  const idleToggle = getByText<HTMLButtonElement>(document.body, '最近', '.sidebar-overview-section-toggle')
+  await actClick(idleToggle)
+  assert.ok(idleToggle.getAttribute('aria-expanded') === 'false' && !document.body.textContent!.includes('历史安静话题'))
   await actClick(document.body.querySelector('button[aria-label="筛选会话"]'))
   const input = document.body.querySelector<HTMLInputElement>('.sidebar-search-input')!
   await actType(input, '历史安静')

@@ -1,4 +1,5 @@
 .overview-toolbar { gap: 8px 10px; }
+.overview-toolbar > .helmx-tabs-pills { flex: 1 1 130px; }
 /* 工具栏单行：常驻状态分段 + 右侧「筛选 / 视图与批量 / 搜索」入口；项目、角色、节点、来源收进筛选浮层 */
 .overview-toolbar-entries { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .overview-filter-trigger, .overview-view-menu-btn, .overview-search-toggle { flex-shrink: 0; }
@@ -7,7 +8,7 @@
 .overview-filter-popover { width: min(272px, calc(100vw - 16px)); }
 .overview-filter-fields { display: flex; flex-direction: column; gap: 8px; padding: 10px 8px 8px; }
 .overview-filter-fields .overview-filter-select { width: 100%; }
-.overview-active-filters { flex: 1 0 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
+.overview-active-filters { order: 1; flex: 1 0 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
 .overview-filter-chip { max-width: 100%; }
 .overview-sections { flex: 1 0 auto; min-width: 0; }
 /* Keep spacing inside each measured row, including when its predecessor is offscreen. */
@@ -15,7 +16,7 @@
 .overview-grid-next { padding-top: 12px; }
 .overview-section { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .overview-section-icon { flex-shrink: 0; color: var(--fg-muted); }
-.overview-section-quiet .screen-section-title-text { color: var(--fg-secondary); }
+.overview-section-idle .screen-section-title-text { color: var(--fg-secondary); }
 .overview-section .screen-section-head .screen-subtitle { order: 2; flex-shrink: 0; }
 .overview-card[data-batch] { user-select: none; }
 .overview-card-batch-check { display: inline-flex; align-items: center; flex-shrink: 0; cursor: pointer; }
@@ -77,6 +78,7 @@
 /* 窄容器：入口与状态分段同排，空间不足才换行；搜索展开占满入口行，收起时只留图标入口 */
 @container (max-width: 680px) {
   .overview-toolbar { gap: 8px; }
+  .overview-toolbar .helmx-tabs-pills .tabs-pill { padding-inline: 5px; }
   .overview-toolbar .screen-toolbar-actions { margin-left: auto; width: auto; flex: 0 0 auto; flex-wrap: nowrap; justify-content: flex-end; }
   .overview-toolbar .screen-toolbar-actions:has(.overview-toolbar-entries[data-search-open='true']) { flex: 1 1 100%; }
   .overview-toolbar .overview-search-box { flex: 1 1 0; width: auto; min-width: 0; max-width: none; }

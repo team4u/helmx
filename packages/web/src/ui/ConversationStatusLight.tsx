@@ -6,7 +6,7 @@ import { resolveConversationStatusLight, type StatusAggregateCounts } from '../s
 import type { ConversationBackgroundActivity } from '../shell/conversation-status-model.js'
 
 export interface ConversationStatusLightProps {
-  conv: Pick<ConversationSummary, 'status' | 'pendingAskCount' | 'doing' | 'lastError' | 'contextUsage'>
+  conv: Pick<ConversationSummary, 'status' | 'unread' | 'pendingAskCount' | 'doing' | 'lastError' | 'contextUsage'>
   background?: ConversationBackgroundActivity
   aggregate?: StatusAggregateCounts
   showDone?: boolean

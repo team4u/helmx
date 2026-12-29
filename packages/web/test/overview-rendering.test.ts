@@ -29,8 +29,8 @@ const { Sidebar } = await import('../src/shell/Sidebar.js')
 
 afterEach(disposeOverviewTestEnv)
 
-const segTab = (scope: ParentNode, match: string, startsWith = false) =>
-  [...scope.querySelectorAll<HTMLElement>('.segmented-control-btn')].find((b) => (startsWith ? b.textContent?.startsWith(match) : b.textContent?.includes(match)))
+const statusTab = (scope: ParentNode, match: string, startsWith = false) =>
+  [...scope.querySelectorAll<HTMLElement>('.overview-toolbar [role="tab"]')].find((b) => (startsWith ? b.textContent?.startsWith(match) : b.textContent?.includes(match)))
 const sectionGroupKeys = (scope: ParentNode) => [...scope.querySelectorAll<HTMLElement>('.overview-section')].map((el) => el.getAttribute('data-group-key'))
 const applyHash = async (store: ReturnType<typeof overviewStore>, hash: string) => { await runAct(() => store.navActions.applyExternalLocation(parseLocationHash(hash))); await overviewSettle() }
 const cardsCount = (root: ParentNode) => root.querySelectorAll('.overview-card').length
@@ -55,14 +55,14 @@ test('contributed overview groups, URL scope and bucket totals track directory c
     await actClick(container.querySelector<HTMLButtonElement>('.overview-filter-trigger')!)
     await applyHash(store, '#/overview?sp.scope=groups%3Ademo%3Ateams%2Froster%2Fa&sp.group=groups%3Ademo%3Ateams%2Froster')
     assert.equal(cardsCount(container), 1)
-    assert.ok(cardById(container, 1) && segTab(container, 'Running')?.textContent?.includes('1'))
+    assert.ok(cardById(container, 1) && statusTab(container, 'Running')?.textContent?.includes('1'))
     assert.deepEqual(sectionGroupKeys(container), [])
     assert.equal(container.querySelector('.overview-filter-chip')?.textContent, 'Team Alpha')
     assert.ok(container.querySelector('.overview-scoped-newtopic-btn'))
     const doc = fixture.pluginDocs['demo:teams/roster']
     await runAct(() => store.updateLive((prev) => ({ ...prev, pluginDocs: { 'demo:teams/roster': { ...doc, revision: 3, byConversation: { 2: 'a', 4: 'a' } } } })))
     assert.ok(cardById(container, 2) && !cardById(container, 1))
-    await actClick(segTab(container, 'Archived')!)
+    await actClick(statusTab(container, 'Archived')!)
     assert.ok(cardById(container, 4) && !cardById(container, 5))
     assert.deepEqual(sectionGroupKeys(container), [])
     await actClick(container.querySelector<HTMLButtonElement>('.overview-filter-chip')!)
@@ -98,7 +98,7 @@ test('固定范围隐藏切换和重复分组，清空搜索、筛选和切换�
     await waitForCondition(() => { const target = store.getPrimaryTarget(); return target.kind === 'overview' && target.params?.q === 'unknown' })
     await actClick(container.querySelector('.overview-clear-filters'))
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params })
-    await actClick(segTab(container, 'Archived'))
+    await actClick(statusTab(container, 'Archived'))
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { ...params, bucket: 'archived' } })
     assert.ok(cardsCount(container) === 1 && cardById(container, 4))
     await openDropdownTrigger(container.querySelector<HTMLButtonElement>('.overview-view-menu-btn')!)
@@ -213,7 +213,7 @@ test('分屏固定项目删除后保留参数并明确提示，返回全局只�
   const params = { scope: 'groups:demo:teams/roster/a', fixed: '1' }
   const store = overviewStore({ ...fixture, rightTarget: { kind: 'overview', params }, conversations: [conv({ id: 1 }), conv({ id: 2 })] })
   await withOverview(store, async ({ container }) => {
-    await actClick(segTab(container, 'Running'))
+    await actClick(statusTab(container, 'Running'))
     await actClick(container.querySelector('.overview-clear-filters'))
     await setOverviewBatchMode(container, true)
     await actClick(cardById(container, 1))
@@ -253,9 +253,9 @@ test('项目搜索同步运行和归档计数，目录更新及显式范围仍�
   ] })
   await withArchiveOverview(store, async ({ container }) => {
     assert.equal(cardsCount(container), 2)
-    assert.ok(segTab(container, 'Running')?.textContent?.includes('1'))
-    assert.ok(segTab(container, 'Archived')?.textContent?.includes('1'))
-    await actClick(segTab(container, 'Archived')!)
+    assert.ok(statusTab(container, 'Running')?.textContent?.includes('1'))
+    assert.ok(statusTab(container, 'Archived')?.textContent?.includes('1'))
+    await actClick(statusTab(container, 'Archived')!)
     assert.ok(cardsCount(container) === 1 && cardById(container, 4))
     await applyHash(store, '#/overview?sp.q=Alpha&sp.scope=groups%3Ademo%3Ateams%2Froster%2Fa')
     assert.ok(cardsCount(container) === 1 && cardById(container, 1))
@@ -323,7 +323,7 @@ test('手机总览从分屏新建项目会话，聚焦该范围并保留前一�
   } finally { media.restore(); resetStandbyDrafts() }
 })
 
-test('ConversationOverview：背景空心环状态灯、网格渲染、主/分屏打开与未读已看清零', async () => {
+test('ConversationOverview：后台执行状态灯、网格渲染、主/分屏打开与未读已看清零', async () => {
   await withOverview(overviewStore({
     conversations: [conv({ id: 5, title: '后台在跑', profileId: 'coder', createdAt: 9000 }), conv({ id: 51, parentConversationId: 5, title: '后台子代理', status: 'working', createdAt: 9100, updatedAt: 9200 })],
     primaryTarget: { kind: 'overview' },
@@ -331,8 +331,8 @@ test('ConversationOverview：背景空心环状态灯、网格渲染、主/分�
     pluginDocs: { 'builtin:workflow/run-badges': { byConversation: { '5': { count: 1, tone: 'accent', footerText: '1 Running' } } } },
   }), ({ container }) => {
     const card = container.querySelector<HTMLElement>('.overview-card')!
-    assert.ok(card.querySelector('.overview-card-head-meta .overview-card-status-slot .status-dot-background') !== null)
-    assert.ok(card.querySelector('.overview-card-open .status-dot') === null && card.querySelector('.overview-card-head .status-dot-working') === null)
+    assert.ok(card.querySelector('.overview-card-head-meta .overview-card-status-slot .status-dot-working') !== null)
+    assert.ok(card.querySelector('.overview-card-open .status-dot') === null && card.querySelectorAll('.overview-card-head .status-dot').length === 1)
     assert.match(card.textContent!, /Running in background/)
     assert.doesNotMatch(card.textContent!, /后台子代理|sub-conversations?/)
     assert.ok(!card.querySelector('.overview-chip, .helmx-list-row'))
@@ -377,11 +377,11 @@ test('ConversationOverview：背景空心环状态灯、网格渲染、主/分�
     await actClick(buttonByText(card, 'View result'))
     expectPreview(8)
     assert.ok(previewDialog()?.querySelector('textarea'))
-    assert.ok(segTab(container, 'Unread')?.textContent?.includes('1'))
+    assert.ok(statusTab(container, 'Completed')?.textContent?.includes('1'))
     assert.equal(unreadStore.getPrimaryTarget().kind, 'overview')
     await actClick(previewDialog()?.querySelector('button[aria-label="Open in workbench"]'))
     assert.deepEqual(unreadStore.getRightTarget(), { kind: 'conversation', conversationId: 8, entryId: 45 })
-    assert.ok(cardById(container, 8)?.querySelector('.status-dot-done') === null && segTab(container, 'Unread')?.textContent?.includes('0'))
+    assert.ok(cardById(container, 8)?.querySelector('.status-dot-done') === null && statusTab(container, 'Completed')?.textContent?.includes('0'))
   })
 })
 
@@ -471,8 +471,8 @@ test('an open overview recovers after a failed refresh and moves the last backgr
     fail = false
     await update([done, { ...child, status: 'idle', stateChangeSeq: 2 }])
     assert.deepEqual(sectionGroupKeys(container), ['bucket:unread_done'])
-    assert.match(segTab(container, 'Running')!.textContent!, /0/)
-    assert.match(segTab(container, 'Unread')!.textContent!, /1/)
+    assert.match(statusTab(container, 'Running')!.textContent!, /0/)
+    assert.match(statusTab(container, 'Completed')!.textContent!, /1/)
     assert.doesNotMatch(container.textContent!, /Network interrupted|Running in background/)
     assert.ok(cardById(container, 1) && !container.querySelector('.overview-running-activity'))
   }))
@@ -506,7 +506,7 @@ test('失去前台期间暂停取页，恢复时两个总览共享目录和卡�
         await show(false)
         server = [{ ...root, stateChangeSeq: 3, status: 'idle' }]
         await show(true)
-        for (const container of [main, split]) assert.deepEqual(sectionGroupKeys(container), ['bucket:quiet'])
+        for (const container of [main, split]) assert.deepEqual(sectionGroupKeys(container), ['bucket:idle'])
         assert.equal(reads().length, 4)
       }, true)))
   } finally { hidden.mockRestore() }
@@ -590,7 +590,8 @@ test('running overview shows one active call with its original name independentl
   const store = overviewStore({
     locale: 'zh-CN',
     primaryTarget: { kind: 'overview' },
-    conversations: [conv({ id: 1, status: 'working', runStartedAt: now - 60_000 })],
+    conversations: [conv({ id: 1, status: 'working', runStartedAt: now - 60_000 }),
+      conv({ id: 2, status: 'working', quiet: true, runStartedAt: now - 10_000, doing: 'Private review' })],
     conversationLives: { 1: { conversationId: 1, text: '', updatedAt: now, tools: [
       { callId: 'verify', toolName: 'bash', input: { command: 'cd /work/helm && pnpm verify' }, status: 'running', startedAt: now - 6000, result: 'Running 15/30 tests' },
       { callId: 'read', toolName: 'read', input: { path: '/work/helm/AGENTS.md' }, status: 'done' },
@@ -603,6 +604,10 @@ test('running overview shows one active call with its original name independentl
     const card = cardById(container, 1)!
     const activity = card.querySelector('.overview-running-activity')!
     assert.equal(card.querySelector('.overview-card-progress-slot')?.textContent, 'Checklist #1')
+    const review = cardById(container, 2)!
+    assert.equal(review.querySelector('.overview-card-progress-slot')?.textContent, 'Checklist #2')
+    assert.doesNotMatch(review.textContent!, /Private review/)
+    assert.match(review.textContent!, /已运行/)
     const toolNames = () => Array.from(activity.querySelectorAll('.conv-activity-label'), label => label.textContent)
     assert.deepEqual(toolNames(), ['bash'])
     assert.equal(activity.querySelector('.conv-activity-text')?.textContent, 'pnpm verify')
@@ -694,7 +699,7 @@ test('ConversationOverview：卡片 meta slot 卸载零残留与侧栏总览入�
     await actClick(container.querySelector('.sidebar-view-all-btn'))
     assert.deepEqual(sidebarStore.getPrimaryTarget(), { kind: 'overview' })
     await withArchiveOverview(sidebarStore, async ({ container: overview }) => {
-      await actClick(segTab(overview, 'Archived'))
+      await actClick(statusTab(overview, 'Archived'))
       assert.ok(cardById(overview, 60))
     })
     assert.deepEqual(sidebarStore.getPrimaryTarget(), { kind: 'overview', params: { bucket: 'archived' } })
@@ -806,11 +811,11 @@ test('普通总览从服务端读取完整计数、小页和冷卡片，滚动�
       'GET /api/conversations/100': makeConversationDetail({ ...done, entries: [makeAssistantEntry('Cold result.', { id: 42 })] }),
     }, () => withQueryOverview(store, async ({ container }) => {
       assert.deepEqual(requests.map(r => [r.groupsOnly, r.groupKey]), [
-        [true, undefined], [undefined, 'bucket:needs_attention'], [undefined, 'bucket:unread_done'], [undefined, 'bucket:quiet'],
+        [true, undefined], [undefined, 'bucket:needs_attention'], [undefined, 'bucket:unread_done'], [undefined, 'bucket:idle'],
       ])
       assert.match(container.querySelector('.screen-subtitle')?.textContent ?? '', /55 conversation groups/)
-      assert.match(container.querySelector('[data-group-key="bucket:quiet"] .screen-section-head')?.textContent ?? '', /53/)
-      assert.match(segTab(container, 'Archived')?.textContent ?? '', /1/)
+      assert.match(container.querySelector('[data-group-key="bucket:idle"] .screen-section-head')?.textContent ?? '', /53/)
+      assert.match(statusTab(container, 'Archived')?.textContent ?? '', /1/)
       assert.ok(container.querySelector('.overview-automated-banner'))
       const attentionCard = cardById(container, 200)!
       assert.equal(attentionCard.querySelectorAll('.overview-error-jump-btn').length, 2)
@@ -832,7 +837,7 @@ test('普通总览从服务端读取完整计数、小页和冷卡片，滚动�
       assert.ok(version && intersect)
       await runAct(() => { intersect?.(); intersect?.() })
       assert.equal(requests.length, 5)
-      assert.equal(requests[4]?.groupKey, 'bucket:quiet')
+      assert.equal(requests[4]?.groupKey, 'bucket:idle')
       assert.equal(requests[4]?.rowsRevision, version)
       assert.ok(requests[4]?.after && !requests[4]?.before && container.querySelector('[data-conversation-id="1"]'))
       assert.equal(store.getConversationSummary(1), undefined)
@@ -846,7 +851,7 @@ test('普通总览从服务端读取完整计数、小页和冷卡片，滚动�
       assert.match(container.querySelector('.ask-reminder')?.textContent ?? '', /Approve cold task/)
       await applyHash(store, '#/overview?sp.bucket=archived&sp.source=all')
       assert.match(container.querySelector('.screen-subtitle')?.textContent ?? '', /1 archived/)
-      assert.match(segTab(container, 'All', true)?.textContent ?? '', /56$/)
+      assert.match(statusTab(container, 'All', true)?.textContent ?? '', /56$/)
       assert.equal(container.querySelector('.overview-card-id')?.textContent, '#400')
       assert.equal(store.getConversationSummary(400), undefined)
       assert.ok((await openOverviewFilters(container)).querySelector('[aria-label="Filter by directory"]'))
@@ -867,12 +872,12 @@ test('仅插件徽标变化也会刷新冷卡片的运行分组', async () => {
     archiveQueryFixture(store, json as ConversationTreeQuery, [cold]),
   }, () => withQueryOverview(store, async ({ container }) => {
     assert.ok(cardById(container, cold.id))
-    assert.match(segTab(container, 'Running')?.textContent ?? '', /0/)
+    assert.match(statusTab(container, 'Running')?.textContent ?? '', /0/)
     await runAct(() => store.updateLive(live => ({ ...live, seq: live.seq + 1,
       pluginDocs: { ...live.pluginDocs, [key]: { byConversation: { [cold.id]: { tone: 'accent', count: 1 } } } },
     })))
-    assert.match(segTab(container, 'Running')?.textContent ?? '', /1/)
-    assert.ok(cardById(container, cold.id)?.querySelector('.status-dot-background'))
+    assert.match(statusTab(container, 'Running')?.textContent ?? '', /1/)
+    assert.ok(cardById(container, cold.id)?.querySelector('.status-dot-working'))
     assert.equal(store.getConversationSummary(cold.id), undefined)
   }))
 })
@@ -962,11 +967,11 @@ test('ConversationOverview：卡片结构语义、单行元信息、分组切换
     assert.match(sub.querySelector('.overview-running-metadata')?.textContent ?? '', /编码专员.*@remote-1/)
     assert.equal(sub.querySelector('.overview-running-activity')?.textContent, 'Thinking')
     assert.ok(!sub.textContent?.includes('researching docs'))
-    const labels = [...container.querySelectorAll('.segmented-control-btn')].map(b => b.textContent?.trim())
-    for (const [idx, prefix] of ['All', 'Needs attention', 'Unread', 'Running'].entries()) assert.ok(labels[idx]?.startsWith(prefix))
+    const labels = [...container.querySelectorAll('.overview-toolbar [role="tab"]')].map(b => b.textContent?.trim())
+    for (const [idx, prefix] of ['All', 'Needs attention', 'Running', 'Completed', 'Idle'].entries()) assert.ok(labels[idx]?.startsWith(prefix))
     const sections = [...container.querySelectorAll<HTMLElement>('.overview-section')]
-    assert.deepEqual(sectionGroupKeys(container), ['bucket:needs_attention', 'bucket:running', 'bucket:quiet'])
-    assert.deepEqual(sections.map((s) => s.querySelector('.screen-section-head .helmx-status-light')?.getAttribute('data-tone')), ['blocked', 'working', 'idle'])
+    assert.deepEqual(sectionGroupKeys(container), ['bucket:needs_attention', 'bucket:running', 'bucket:idle'])
+    assert.deepEqual(sections.map((s) => s.querySelector('.screen-section-head .helmx-status-light')?.getAttribute('data-tone')), ['blocked', 'working', undefined])
     for (const l of container.querySelectorAll('.overview-sections .screen-section-head .helmx-status-light')) assert.ok(l.classList.contains('helmx-status-light-sm') && l.getAttribute('aria-hidden') === 'true')
 
     const cards = [1, 2, 3].map((id) => cardById(container, id)!)
@@ -980,12 +985,15 @@ test('ConversationOverview：卡片结构语义、单行元信息、分组切换
     await actKey(openBtns[2]!, 'ArrowRight'); assert.ok(document.activeElement === menuBtns[2])
     await actKey(menuBtns[2]!, 'ArrowLeft'); assert.ok(document.activeElement === openBtns[2])
 
-    const runningTab = segTab(container, 'Running')!
+    const runningTab = statusTab(container, 'Running')!
     await actClick(runningTab)
     assert.equal(container.querySelectorAll('.overview-section').length, 0)
     assert.ok(cardsCount(container) === 1 && cardById(container, 2))
     assert.deepEqual(grpStore.getPrimaryTarget(), { kind: 'overview', params: { bucket: 'running' } })
-    await actClick(segTab(container, 'All', true)!)
+    await actClick(statusTab(container, 'Idle')!)
+    assert.ok(cardsCount(container) === 1 && cardById(container, 3))
+    assert.deepEqual(grpStore.getPrimaryTarget(), { kind: 'overview', params: { bucket: 'idle' } })
+    await actClick(statusTab(container, 'All', true)!)
     assert.deepEqual(grpStore.getPrimaryTarget(), { kind: 'overview' })
     assert.equal(cardsCount(container), 3)
     await clickOverviewViewMenuItem(container, '[data-group-by-option="profile"]')

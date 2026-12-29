@@ -42,7 +42,7 @@ test('buildConversationTreeItemModel: root identity, error, timing anchors, view
     conv({ id: 11, parentConversationId: 1, status: 'blocked', pendingAskCount: 1, pendingAskSince: 5000, createdAt: 9100 }),
     conv({ id: 12, parentConversationId: 1, status: 'error', lastError: '  disk full  ', pendingAskCount: 1, pendingAskSince: 4000, createdAt: 9200 }),
   ], 1), NONE, enT)
-  assert.deepEqual([waiting.titleText, waiting.remoteNodeId, waiting.errorText, waiting.waitingSince, waiting.runningSince, waiting.selectable, waiting.status.hasLight], ['Conversation #1', 'remote-1', 'disk full', 4000, undefined, true, false])
+  assert.deepEqual([waiting.titleText, waiting.remoteNodeId, waiting.errorText, waiting.waitingSince, waiting.runningSince, waiting.selectable, waiting.status.hasLight], ['Conversation #1', 'remote-1', 'disk full', 4000, undefined, true, true])
   assert.deepEqual(waiting.status.background, { active: false, summary: '' })
 
   const running = buildConversationTreeItemModel(buildCard([
@@ -55,7 +55,7 @@ test('buildConversationTreeItemModel: root identity, error, timing anchors, view
     conv({ id: 3, title: '子代理在跑', nodeId: 'local', createdAt: 9000, updatedAt: 9000 }),
     conv({ id: 31, parentConversationId: 3, status: 'working', runStartedAt: 6500, createdAt: 9100 }),
   ], 3), NONE, enT)
-  assert.deepEqual([descRun.remoteNodeId, descRun.runningSince, descRun.status.hasLight], [null, 6500, false])
+  assert.deepEqual([descRun.remoteNodeId, descRun.runningSince, descRun.status.hasLight], [null, 6500, true])
 
   const unreadCard = buildCard([
     conv({ id: 4, title: '未读完成', status: 'done', unread: true, createdAt: 9000, updatedAt: 9000 }),
@@ -97,19 +97,22 @@ test('a quiet wake does not advertise its progress or hide real background activ
   ).tone
   const card = buildCard([wake], 1)
   assert.equal(archiveQueryResponse({ q: 'Private wake' }, { conversations: [wake] }).counts.all, 0)
-  assert.equal(card.bucket, 'quiet')
-  assert.equal(buildConversationTreeItemModel(card, NONE, enT).status.hasLight, false)
-  assert.equal(tone(wake), null)
-  assert.equal(tone(wake, new Map([[1, { active: true, summary: 'Upload' }]])), 'background')
+  assert.equal(card.bucket, 'running')
+  const row = buildConversationTreeItemModel(card, NONE, enT)
+  assert.equal(row.status.hasLight, true)
+  assert.equal(row.runningSince, 42)
+  assert.equal(tone(wake), 'working')
+  assert.equal(tone(wake, new Map([[1, { active: true, summary: 'Upload' }]])), 'working')
   assert.equal(tone({ ...wake, pendingAskCount: 1 }), 'blocked')
   assert.equal(tone({ ...wake, status: 'done', unread: true }), 'done')
 })
 
-test('a matching root does not acquire a child blocker light when search hides the child', () => {
+test('a matching root keeps the child blocker signal while search still targets the matching root', () => {
   const conversations = [conv({ id: 1, title: 'Primary' }), conv({ id: 2, parentConversationId: 1, status: 'blocked' })]
   const match = (rootsOnly: boolean) => archiveQueryResponse({ q: 'Primary', rootsOnly }, { conversations }).page!.rows[0]!
   const overview = match(false), sidebar = match(true)
-  assert.deepEqual([overview.representative.id, overview.hasWaiting, overview.waitingConversationId], [1, false, undefined])
+  assert.deepEqual([overview.representative.id, overview.hasWaiting, overview.waitingConversationId], [1, true, 2])
+  assert.equal(overview.targetConversationId, 1)
   assert.deepEqual([sidebar.representative.id, sidebar.hasWaiting, sidebar.waitingConversationId], [2, true, 2])
-  assert.equal(buildConversationTreeItemModel(buildCard(conversations, 1), NONE, enT).status.hasLight, false)
+  assert.equal(buildConversationTreeItemModel(buildCard(conversations, 1), NONE, enT).status.hasLight, true)
 })

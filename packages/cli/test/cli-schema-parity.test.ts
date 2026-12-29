@@ -141,13 +141,13 @@ const NON_CORE_CLI_SCHEMAS: Readonly<Record<string, string>> = {
 
 test('conversation query CLI forwards overview filters and translates --current into a row anchor', async (t) => {
   const result = {
-    bootId: 'test', seq: 17, rowsRevision: 'rows', counts: { all: 0, quiet: 0, needs_attention: 0, unread_done: 0, running: 0, archived: 0 },
+    bootId: 'test', seq: 17, rowsRevision: 'rows', counts: { all: 0, idle: 0, needs_attention: 0, unread_done: 0, running: 0, archived: 0 },
     groups: [], page: null, coverage: { activity: 'native', tracking: 'unavailable', unavailableDirectories: [] },
     options: { profiles: [], nodes: [], projects: [], directories: [], hasUnspecifiedProject: false, sources: { human: 0, automated: 0, archived: 0 }, automatedNeedsAttention: 0 },
   } satisfies ConversationTreeQueryResult
   const selection = { ...result, page: { groupKey: 'flat', rows: [], startIndex: 5, selection: [
-    { rowId: 42, bucket: 'quiet', descendantCount: 1, root: { id: 42, ownedBy: 'human', status: 'idle', pinned: false, unread: false, tags: [], stateChangeSeq: 3 } },
-    { rowId: 43, bucket: 'quiet', descendantCount: 1 },
+    { rowId: 42, bucket: 'idle', descendantCount: 1, root: { id: 42, ownedBy: 'human', status: 'idle', pinned: false, unread: false, tags: [], stateChangeSeq: 3 } },
+    { rowId: 43, bucket: 'idle', descendantCount: 1 },
   ] } } satisfies ConversationTreeQueryResult
   const { json, ok, lastHit, fail, hits } = await openMockHubCli(t, { 'POST /api/conversations/query': body => ({
     body: (body as Record<string, unknown>).selectionOnly ? selection : result,
@@ -166,8 +166,8 @@ test('conversation query CLI forwards overview filters and translates --current 
   assert.deepEqual(await json(batch), selection)
   assert.deepEqual(lastHit()?.body, { groupBy: 'node', nodeId: 'local', q: '#42', limit: 5, groupKey: 'flat', selectionOnly: true, rowsRevision: 'rows', after: 'next' })
   const { out } = await ok(batch)
-  assert.match(out, /#42 \[quiet\] human idle/)
-  assert.match(out, /#43 \[quiet\] no selectable root/)
+  assert.match(out, /#42 \[idle\] human idle/)
+  assert.match(out, /#43 \[idle\] no selectable root/)
   const called = hits.length
   await fail([...args, '--selection-only'], 'invalid_flag_value')
   await fail([...args, '--selection-only', '--group-key', 'flat', '--current'], 'invalid_flag_value', current)

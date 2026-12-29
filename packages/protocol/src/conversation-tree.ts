@@ -1,22 +1,27 @@
 import type { ConversationSummary } from './conversation.js'
-import type { ConversationTracking } from './ui.js'
 
-export const CONVERSATION_TREE_BUCKETS = ['needs_attention', 'unread_done', 'running', 'quiet', 'archived'] as const
+export const CONVERSATION_ACTIVITY_BUCKETS = ['needs_attention', 'running', 'unread_done', 'idle'] as const
+export const CONVERSATION_TREE_BUCKETS = [...CONVERSATION_ACTIVITY_BUCKETS, 'archived'] as const
 export const CONVERSATION_TREE_DEFAULT_LIMIT = 50
 export const CONVERSATION_TREE_MAX_LIMIT = 100
 export const CONVERSATION_TREE_MAX_QUERY_LENGTH = 512
 export const CONVERSATION_TREE_MAX_ANCESTORS = 32
 
-export const CONVERSATION_TREE_STATUS_GROUPS = CONVERSATION_TREE_BUCKETS.flatMap(bucket =>
-  bucket === 'quiet' ? ['following', bucket] as const : bucket)
-
-export function conversationStatusGroup(bucket: (typeof CONVERSATION_TREE_BUCKETS)[number], tracking?: ConversationTracking) {
-  return bucket === 'quiet' && tracking === 'open' ? 'following' : bucket
+export function conversationActivityBucket(
+  facts: { hasWaiting: boolean; hasError: boolean; hasMachineActive: boolean }, unread: boolean, needsAttention = false,
+): (typeof CONVERSATION_ACTIVITY_BUCKETS)[number] {
+  if (facts.hasWaiting || facts.hasError || needsAttention) return 'needs_attention'
+  if (facts.hasMachineActive) return 'running'
+  return unread ? 'unread_done' : 'idle'
 }
 
-/** The host stamp excludes internal runs from the overview's foreground activity. */
-export function isVisibleConversationRun(conversation: Pick<ConversationSummary, 'status' | 'quiet'>): boolean {
-  return conversation.status === 'working' && conversation.quiet !== true
+/** Quiet suppresses the content of a turn, never its execution signal. */
+export function isConversationRunning(conversation: Pick<ConversationSummary, 'status'>): boolean {
+  return conversation.status === 'working'
+}
+
+export function hasUnreadConversationResult(root: Pick<ConversationSummary, 'status' | 'unread'>): boolean {
+  return root.status === 'done' && root.unread
 }
 
 /** Follow the same bounded lineage for list rows, notifications and approval targets. */

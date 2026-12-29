@@ -4,7 +4,7 @@ import type { ConversationDto, ConversationRead } from './conversation-schemas.j
 import type { ConversationAttachmentRef } from './artifact.js'
 import type { ContextReference } from './context-reference.js'
 import { isPlainObject } from './utils.js'
-import { isVisibleConversationRun } from './conversation-tree.js'
+import { isConversationRunning } from './conversation-tree.js'
 
 export type { ConversationAttachmentRef, ContextReference }
 
@@ -266,7 +266,7 @@ export function deriveConversationTitle(text: string): string {
   )
 }
 
-type ActivityMember = Pick<ConversationSummary, 'id' | 'status' | 'pendingAskCount' | 'updatedAt' | 'quiet'>
+type ActivityMember = Pick<ConversationSummary, 'id' | 'status' | 'pendingAskCount' | 'updatedAt'>
 const statusRank = { error: 4, blocked: 3, working: 2, done: 1, idle: 0 } as const
 
 // Prefer an actionable request over a newer blocked status without a question.
@@ -284,8 +284,7 @@ export function summarizeConversationActivity<T extends ActivityMember>(
     const { id, status, pendingAskCount } = member
     if ((statusRank[status] - statusRank[representative.status] || member.updatedAt - representative.updatedAt || id - representative.id) > 0) representative = member
     const background = hasBackground(id)
-    const foreground = isVisibleConversationRun(member)
-    if (status === 'working' && !foreground && !pendingAskCount && !background) continue
+    const foreground = isConversationRunning(member)
     // Foreground wins, then the root. A stable ID breaks ties across sibling tool events.
     if (!pendingAskCount && (foreground || background)) {
       const rank = (foreground ? 4 : 2) + Number(id === root.id)
@@ -298,9 +297,9 @@ export function summarizeConversationActivity<T extends ActivityMember>(
     if (member.pendingAskCount > 0 || member.status === 'blocked') {
       if (!waiting || compareWaiting(member, waiting) > 0) waiting = member
     }
-    const running = status === 'working' || background
+    const running = foreground || background
     if (running) hasMachineActive = true
     if (member.id !== root.id && (running || member.status === 'blocked')) activeDescendantCount++
   }
-  return { representative, activeSource, hasWaiting: waiting !== undefined, hasError, hasMachineActive, activeDescendantCount, targetConversationId: waiting?.id ?? root.id }
+  return { representative, activeSource, hasWaiting: waiting !== undefined, hasError, hasMachineActive, activeDescendantCount, targetConversationId: waiting?.id ?? (hasError ? representative.id : root.id) }
 }

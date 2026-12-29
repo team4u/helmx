@@ -68,7 +68,7 @@ import {
 import { dirtyRightKeys } from '../workbench-navigation.js'
 import { defaultSpaceTarget, type SpaceTargetInput } from '../space-navigation.js'
 import { normalizeTabMru } from '../tab-mru.js'
-import { isInlineRightStageViewport, isSameResolvedTarget, modalConversationId, resolveTargetString, type FocusedPanel, type ResolvedTarget } from '../types.js'
+import { isInlineRightStageViewport, isSameResolvedTarget, modalConversationId, primaryPaneVisible, resolveTargetString, type FocusedPanel, type ResolvedTarget } from '../types.js'
 import {
   hydrateTabRightMemoryFromScene,
   hydrateWorkspaceTabsFromScene,
@@ -634,7 +634,7 @@ export class StoreWorkspaceTabsController {
     }
 
     const uiPrefsChanged = prev.prefs.uiPreferences !== current.prefs.uiPreferences
-    const activityChanged = conversationsChanged || pluginsChanged || prev.profilesSlice.profiles !== current.profilesSlice.profiles ||
+    const activityChanged = conversationsChanged || pluginsChanged || prev.pendingAsksByConv !== current.pendingAsksByConv || prev.profilesSlice.profiles !== current.profilesSlice.profiles ||
       prev.conversationBackground !== current.conversationBackground || prev.trackedGroupMemberships !== current.trackedGroupMemberships || hasRelevantPluginDocChange(prev, current)
     const domainChanged =
       prev.nav.primaryTarget !== current.nav.primaryTarget || prev.homeLandingPending !== current.homeLandingPending ||
@@ -988,7 +988,7 @@ export class StoreWorkspaceTabsController {
     const { nav } = this.state
     const primary = this.tabKeyOf(nav.primaryTarget) === source
     const right = nav.rightOpen && nav.rightStage.activeKey === rightStageFrameKey(target)
-    const visible = right || (primary && (!nav.rightOpen || (isInlineRightStageViewport() && !nav.rightMaximized)))
+    const visible = right || (primary && primaryPaneVisible(nav.rightOpen, nav.rightMaximized))
     this.store.runInBatch(() => {
       this.store.requestActions.conversationSummaries.cancelSnapshotVerification(conversationId)
       this.tabs.catalog.observeConversationUpsert(conversationId)

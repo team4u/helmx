@@ -48,6 +48,7 @@ export class ConversationIndex {
   private numbers = new Float64Array(0)
   private readonly fields: (string | SharedFields | ExtraFields | undefined)[] = []
   private readonly free: number[] = []
+  private children?: Map<number, number[]>
   private readonly ordered: Record<ConversationListSort, number[]> = { id: [], createdAt: [], updatedAt: [] }
 
   private allocate(id: number): number {
@@ -67,6 +68,7 @@ export class ConversationIndex {
     this.fields[i + Field.Title] = row.title
     this.fields[i + Field.Cwd] = row.cwd
     this.fields[i + Field.Shared] = row.shared
+    if (this.children && (this.fields[i + Field.Extra] as ExtraFields | undefined)?.parentConversationId !== row.extra?.parentConversationId) this.children = undefined
     this.fields[i + Field.Extra] = row.extra
     const n = this.numbers
     n[offset + Column.CreatedAt] = row.createdAt
@@ -160,6 +162,7 @@ export class ConversationIndex {
     }
     this.offsets.delete(id)
     const i = offset / NUMBER_TO_FIELD_STRIDE
+    if ((this.fields[i + Field.Extra] as ExtraFields | undefined)?.parentConversationId !== undefined) this.children = undefined
     this.fields.fill(undefined, i, i + Field.Width)
     this.free.push(offset)
     return true
@@ -251,6 +254,19 @@ export class ConversationIndex {
       const offset = offsets[i]
       if (offset !== undefined) yield this.project(offset, false)
     }
+  }
+
+  // Read receipts advance the query revision, but an entire batch can reuse the same topology.
+  childrenOf(id: number): readonly number[] | undefined {
+    if (!this.children) {
+      this.children = new Map()
+      for (const edge of this.scanParents()) {
+        const list = this.children.get(edge.parentConversationId)
+        if (list) list.push(edge.id)
+        else this.children.set(edge.parentConversationId, [edge.id])
+      }
+    }
+    return this.children.get(id)
   }
 
   *scanParents(): IterableIterator<{ id: number; parentConversationId: number }> {

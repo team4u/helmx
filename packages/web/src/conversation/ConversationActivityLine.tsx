@@ -3,7 +3,7 @@ import type { ConversationActivityLineProps } from '@helmx/plugin-client'
 import { HelmxIcon, resolveLocalizedText } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useConversationSummary, useHelmxSelector, useLoadError } from '../lib/store-context.js'
-import { TurnLiveIndicator } from './TurnLiveIndicator.js'
+import { TimedTurnIndicator, TurnLiveIndicator } from './TurnLiveIndicator.js'
 import { useConversationPaneTimeline } from './conversation-pane/pane-hooks.js'
 import { isConversationTailTrimmed } from './entry-window-model.js'
 import { activityExcerpt, selectConversationActivity, thinkingLinePresentation, type ActivityRow, type ConversationActivity } from './conversation-activity-model.js'
@@ -19,6 +19,9 @@ export function ConversationActivityLine({ conversationId, status, className, ma
   const { locale } = useWebLocale()
   if (awaitingApproval) {
     return <ConversationActivityLineView activity={{ kind: 'blocked', text: ask ? resolveLocalizedText(ask.title, locale) : undefined }} className={className} />
+  }
+  if (summary?.quiet && summary.status === 'working') {
+    return <span className={className}><TimedTurnIndicator status="running" conversation={summary} /></span>
   }
   return <WorkingConversationActivityLine key={conversationId} conversationId={conversationId} className={className} maxLines={maxLines} compact={compact} />
 }

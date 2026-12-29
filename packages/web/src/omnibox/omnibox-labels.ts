@@ -4,8 +4,8 @@ import type { OmniboxGroupKey, OmniboxScope } from './types.js'
 const GROUP_LABEL_KEYS: Record<OmniboxGroupKey, WebMessageKey> = {
   'top-hit': 'modals.omnibox.group.topHit',
   'activity-needs': 'status.needsAttention',
-  'activity-done': 'shell.activity.bucketDone',
-  'activity-running': 'shell.activity.bucketRunning',
+  'activity-done': 'status.completed',
+  'activity-running': 'status.running',
   'open-tabs': 'shell.tabs.openTabs',
   'closed-tabs': 'modals.omnibox.group.closedTabs',
   'surface-context': 'modals.omnibox.group.surfaceContext',

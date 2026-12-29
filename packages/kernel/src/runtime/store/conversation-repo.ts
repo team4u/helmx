@@ -143,6 +143,7 @@ export class ConversationRepo {
     return this.index.scan(sort, after, conversationIds)
   }
   scanParents(): IterableIterator<{ id: number; parentConversationId: number }> { return this.index.scanParents() }
+  childrenOf(id: number) { return this.index.childrenOf(id) }
   list(): ConvMeta[] { return this.index.list() }
   get(id: number): ConvMeta | undefined { return this.index.get(id) }
   getLiveTitle(id: number): string | undefined { return this.index.getTitle(id) }

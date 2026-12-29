@@ -2,14 +2,14 @@ import { unreadResultTarget } from '../overview/overview-actions-model.js'
 import { projectAttentionTree } from '../shell/attention-model.js'
 import { aggregateAttentionTree } from '../shell/attention-tree-index.js'
 import { isQuiet } from '../lib/quiet-turn.js'
-import { isConversationArchived, needsConversationWorkAttention, type AskSpec, type ConversationSummary } from '@helmx/protocol/browser'
+import { isConversationArchived, isConversationRunning, needsConversationWorkAttention, type AskSpec, type ConversationSummary } from '@helmx/protocol/browser'
 import { projectOf } from '../overview/conversation-groups.js'
 import type { TrackedWork } from '../overview/tracked-work.js'
 import type { ConversationActivity } from '../overview/use-conversation-activity.js'
 import { attentionPriority } from '../overview/tree-attention.js'
-import { conversationSubtreeIds, isVisibleRun, unreadCompletion } from '../shell/conversation-status-model.js'
+import { conversationSubtreeIds, unreadCompletion } from '../shell/conversation-status-model.js'
 
-const priority = { ...attentionPriority, done: 3, running: 4, following: 5 }
+const priority = { ...attentionPriority, running: 3, done: 4, following: 5 }
 export type ActivityKind = keyof typeof priority
 export interface ActivityItem {
   key: string
@@ -32,7 +32,7 @@ function matchingWork(rows: TrackedWork[] | undefined, kind: ActivityKind, sourc
     if (needsConversationWorkAttention(row) && kind !== 'blocked') return false
     if (kind === 'done') return row.phase === 'review' && !!row.resultEntryId && row.resultEntryId === source.lastEntryId
     if (!row.submissionId || row.submissionId !== source.runSubmissionId) return false
-    if (kind === 'running') return row.phase === 'active' && isVisibleRun(source)
+    if (kind === 'running') return row.phase === 'active' && isConversationRunning(source)
     return kind === 'blocked' && needsConversationWorkAttention(row) && source.status === 'blocked'
   })
   // Competing claims cannot be resolved by update order.
@@ -87,7 +87,7 @@ export function collectChanges({ trees, directories, scope, pending, background,
     }
     if (receiptOnly) {
       // An exact receipt is independent of other conversations in the worker's tree.
-      if (unreadResultTarget(aggregateAttentionTree(root, [root], background), viewed)) add(root, 'done')
+      if (unreadResultTarget(tree, viewed)) add(root, 'done')
       continue
     }
     let hasRequest = false

@@ -147,7 +147,7 @@ flowchart LR
    - 主标签栏末尾提供全局活动和工作台入口。桌面 PWA 与系统窗口控件共享首行，避让规则见 [Web 前端规范](./web-frontend.md)。
    - Activity Rail 全部一级入口（对话 / 视图 / 设置与插件 `quickEntry`）及侧栏视图/设置项统一只认当前打开的 `WorkspaceTabs` MRU：有匹配的已打开标签时直接按 MRU 激活恢复其完整 `target`（含 `sp.*` 参数与设置子页签）；无匹配打开标签时使用入口的默认页。视图空间按目录顺序打开第一个可用的未固定视图。项目管理及资料页归视图空间，项目会话总览归会话空间。
    - **用户可自定义的活动栏外露视图与排序（服务端持久化）**：插件 `SidebarItemSpec.quickEntry` 作为默认外露建议，用户可在「视图」侧栏内联管理态（点击视图分组头图钉按钮，或在全部视图均已外露时点击始终保留的「视图」Activity Rail 按钮一步进入）通过 `<Switch>`、拖拽及 `↑/↓` 按钮自由控制任意插件视图是否外露至 Activity Rail 及排序（按 `${pluginId}/${screenId}` 1:1 归并去重）。偏好经 `GET/PUT /api/preferences/ui` 写入服务端 `<dataDir>/config.json`（`uiPreferences.sidebarViews`），由内核内存镜像随 SSE 首帧 `snapshot.uiPreferences` 与增量 `ui_preferences.changed` 实时多端同步，前端以单飞合并队列乐观提交、失败回滚，并同步本地冷启动防闪缓存与单页 `preview` 标签自动转正。
-   - **全局活动**。桌面端的 `<WorkspaceActivityButton />`、`Alt+Shift+A` 和「查看全局活动」命令打开 `<OmniboxModal initialScope="activity" />`，沿用命令面板的搜索、预览和键盘导航。[activity-model.ts](../../packages/web/src/shell/activity-model.ts) 将任务分为需处理、已完成未读和运行中。查看摘要或并排显示其他会话不会自动标为已读。单项标记、批量已读及失败回滚由 [use-activity-items.ts](../../packages/web/src/shell/use-activity-items.ts) 统一处理。窄屏活动入口和底栏标签按钮打开同一个切换器，入口决定初始范围。
+   - **全局活动**。桌面端的 `<WorkspaceActivityButton />`、`Alt+Shift+A` 和「查看全局活动」命令打开 `<OmniboxModal initialScope="activity" />`，沿用命令面板的搜索、预览和键盘导航。[activity-model.ts](../../packages/web/src/shell/activity-model.ts) 将任务分为需处理、进行中和已完成。查看摘要或并排显示其他会话不会自动标为已读。单项标记、批量已读及失败回滚由 [use-activity-items.ts](../../packages/web/src/shell/use-activity-items.ts) 统一处理。窄屏活动入口和底栏标签按钮打开同一个切换器，入口决定初始范围。
 2. **声明式多文档平级工作区标签（`ScreenSpec.workspaceTabs`）**：
    - 任意插件 Screen 可在 `ScreenSpec` 上声明 `workspaceTabs: { keyParams, requiredKeyParams?, defaultKeyParams?, itemIcon?, titleParam? }`（零插件 ID 硬编码，由内核 `validateScreenSpec` 强校验），将其文档子路由直接扁平化为宿主顶层平级工作区标签，URL Hash 保持 `#/views/<pluginId>/<screenId>?sp.<k>=<v>` 不变；
    - `defaultKeyParams` 声明可选键的默认值。默认值不写入文档键，原始 URL 参数仍会传给插件。例如笔记库的 `vault=default` 和省略 `vault` 指向同一篇默认库笔记。
@@ -174,7 +174,7 @@ flowchart LR
    - 窄屏 **`< 1024px`**：同一个 `RightStageShell` 无缝切换为单层 Radix 模态对话框（`.right-stage-overlay-dialog`），绝不出现双层浮层嵌套。
 2. **平级标签条（`<RightStageTabBar>`）、无损收起与同标签收起保活**：
    - 工作台 `+` 打开面板、页面或搜索结果。标签可以固定，菜单提供锁定和标签操作。工作台可收起，内联显示时还可放大和还原。锁定后显示解锁按钮。
-   - **紧凑覆盖对话框（视口 `<= 723px`，覆盖层可用宽度 `<= 680px`）合并为单行页面顶栏**：不再渲染独立 `.right-stage-tab-bar`，由 `RightStageShell` 通过 `ScreenTopbarNavigationContext`（显式 `merged: true`）向当前帧自身顶栏注入前导返回/收起按钮与尾部独立 `<TabCountButton>`（`ScreenFrame`、会话头、待命页、`PreviewShell` `PaneToolbar`、工作台宿主头与中心页 `Screen` 统一消费；`ScreenTopbarTrailingContext` 旧主舞台通道在分屏仍被 `ScreenHost` 显式抑制；屏幕经 `useScreenTabHost().mergedNavigation` 判定，不得由 `leading` 节点反推）；点击工作台顶栏的 `[N]` 打开共享 `<TabSwitcherDialog>`，按稳定标签顺序列出工作台已打开的标签并保留 `compactSections` 次级分段（未打开工作台面板/视图）及锁定、移至主舞台、关闭其他/全部、收起等舞台动作；右侧会话标签复用主工作区状态灯规范（`error > blocked > working > background > unread`）；
+   - **紧凑覆盖对话框（视口 `<= 723px`，覆盖层可用宽度 `<= 680px`）合并为单行页面顶栏**：不再渲染独立 `.right-stage-tab-bar`，由 `RightStageShell` 通过 `ScreenTopbarNavigationContext`（显式 `merged: true`）向当前帧自身顶栏注入前导返回/收起按钮与尾部独立 `<TabCountButton>`（`ScreenFrame`、会话头、待命页、`PreviewShell` `PaneToolbar`、工作台宿主头与中心页 `Screen` 统一消费；`ScreenTopbarTrailingContext` 旧主舞台通道在分屏仍被 `ScreenHost` 显式抑制；屏幕经 `useScreenTabHost().mergedNavigation` 判定，不得由 `leading` 节点反推）；点击工作台顶栏的 `[N]` 打开共享 `<TabSwitcherDialog>`，按稳定标签顺序列出工作台已打开的标签并保留 `compactSections` 次级分段（未打开工作台面板/视图）及锁定、移至主舞台、关闭其他/全部、收起等舞台动作；右侧会话标签复用主工作区状态灯规范（需处理优先，其次是进行中和已完成，空闲无灯）；
    - **同标签收起态保活（全视口一致，收起 ≠ 关闭）**：`App` 在所有视口只挂载**一份** `RightStageShell`，右舞台帧子树常驻于同一个持久 DOM 宿主节点，仅在桌面内联分栏与窄屏覆盖对话框之间移动该节点，而不重挂 React 子树。桌面内联（`>= 1024px`）收起时 `.helmx-right-pane` 保持挂载并置 `hidden` / `inert`（移除 `.helmx-panes.has-right` 与拖拽分割条让主舞台占满 100%）；窄屏（`< 1024px`）点返回收起时对话框卸载但帧停放在隐藏的内联槽位，再次展开或跨断点（如 1120 → 980px）切换内联/覆盖都保留同一 DOM 节点、未保存草稿、保存冲突状态与滚动位置。隐藏态不遮挡、不可聚焦：激活文档帧的 `<Activity>` 保持挂载（隐藏的活动会推迟更新并断开 Radix 监听，导致残留菜单无法关闭），仅由 `hidden` 盒子隐藏；收起瞬间由 Store 订阅在提交前向舞台内打开的浮层（菜单 / Popover / 经 `FloatingLayerRegistryContext` 登记的对话框）派发 `Escape` 关闭，避免弹窗残留与焦点陷阱；紧凑覆盖层自己拥有 `Esc`（先关舞台内浮层，再关单槽预览标签，最后收起）；
    - **未保存草稿保护**。脏帧不计入保活上限，预览标签开始编辑时自动固定，避免下一次预览覆盖草稿。移动页面前检查未保存内容与关闭守卫，无法安全移动时保留原位置并提示。
    - **跨主标签切换**。工作台以统一的六帧预算保留最近的非会话视图，包括其他主标签下的只读文件和产物。隐藏的文件停止订阅，恢复可见时检查更新，内容相同则复用原有正文。超出预算后释放预览实例，重新打开时从阅读记录恢复。关闭、替换和删除释放对应实例。有未保存内容的文档与插件面板随所属主标签在内存中保活。主标签和工作台通过 [WorkspaceEditors](../../packages/web/src/shell/WorkspaceEditors.tsx) 共享同一文档或会话的编辑实例。再次从主标签打开工作台中已有草稿的文档时，宿主显示该草稿并提示处理。关闭所属主标签前也会显示该草稿。刷新页面仅恢复已保存的工作区布局和文档，不恢复内存中的未保存内容。
@@ -243,7 +243,7 @@ flowchart LR
 
 ### 6.1 全键盘操作契约
 
-侧栏用同一个工作集展示独立会话和项目会话。项目、角色和关键词共用「筛选会话」。点行内项目名只更新侧栏项目筛选。主页面导航、右侧对照和移动抽屉开关都保留已有的筛选。项目目录读取失败时，全部会话仍可浏览，依赖该目录的筛选显示加载状态或重试入口。各项目范围分别保存折叠和滚动位置。「最近」按更新时间取前 8 条，包含空闲的已解决会话。侧栏工作集列出根会话。根会话归并显示整组状态，查看子会话从会话内的「关联」或时间线进入。打开的会话和正在改名的会话所属的根会话也保留在列表里。
+侧栏用同一个工作集展示独立会话和项目会话。项目、角色和关键词共用「筛选会话」。点行内项目名只更新侧栏项目筛选。主页面导航、右侧对照和移动抽屉开关都保留已有的筛选。项目目录读取失败时，全部会话仍可浏览，依赖该目录的筛选显示加载状态或重试入口。各项目范围分别保存折叠和滚动位置。「最近」按更新时间取前 8 条，包含带任意个人标记的空闲会话。侧栏工作集列出根会话。根会话归并显示整组状态，查看子会话从会话内的「关联」或时间线进入。打开的会话和正在改名的会话所属的根会话也保留在列表里。
 
 侧栏底部「全部会话」打开 `#/overview`，展示全局会话总览。项目管理和搜索仍能打开固定项目范围的总览，使用 `sp.scope=groups:<pluginId>/<doc>/<id>` 和 `sp.fixed=1`。固定范围由页面标题标明，各项目总览有独立标签。清空总览筛选时保留固定范围，范围失效时由用户显式返回全局。
 

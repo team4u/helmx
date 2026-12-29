@@ -306,9 +306,9 @@ describe('activity-model pure aggregation', () => {
 
     assert.deepEqual(summary.counts, { total: 5, needsAttention: 2, unreadDone: 2, running: 1 })
     assert.equal(summary.highestTone, 'failed')
-    assert.deepEqual(summary.groups.map((g) => g.bucket), ['needs_attention', 'unread_done', 'running'])
+    assert.deepEqual(summary.groups.map((g) => g.bucket), ['needs_attention', 'running', 'unread_done'])
     assert.deepEqual(summary.items.map((i) => i.id), [
-      'conv:14', 'conv:10', 'conv:12', 'plugin:builtin:workflow/library:r1', 'plugin:builtin:terminal/workspace:t1',
+      'conv:14', 'conv:10', 'plugin:builtin:terminal/workspace:t1', 'conv:12', 'plugin:builtin:workflow/library:r1',
     ])
 
     const conv10 = summary.items.find((i) => i.id === 'conv:10')!

@@ -1,33 +1,14 @@
 import {
-  conversationStatusGroup, isConversationArchived, isPlainObject, projectConversationTracking, resolveConversationTreeRootId,
+  conversationActivityBucket, hasUnreadConversationResult, isConversationArchived, resolveConversationTreeRootId,
   type ConversationSummary,
 } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { compareSummaries } from '../lib/conversation-index.js'
 import type { querySummaries, QueryRow } from '../lib/store/conversation-query.js'
-import { cardFromTree, compareOverviewCards, conversationCardState, projectViewedOverviewCards, type OverviewCard } from '../overview/overview-model.js'
+import { SIDEBAR_RECENT_LIMIT, cardFromTree, compareOverviewCards, conversationCardState, projectViewedOverviewCards, type OverviewCard } from '../overview/overview-model.js'
 import { projectAttentionTree, resolveViewedAttentionBucket, type AttentionTreeAggregate, type CardScope } from './attention-model.js'
 import { aggregateAttentionTree } from './attention-tree-index.js'
 import type { ConversationBackgroundIndex } from './conversation-status-model.js'
-
-export const SIDEBAR_RECENT_LIMIT = 8
-
-export function sidebarTrackingIds(docs: readonly unknown[]): Set<number> {
-  const { tracking } = projectConversationTracking({ docs, directories: [] })
-  const ids = new Set<number>()
-  for (const [id, state] of tracking) if (state === 'open') ids.add(id)
-  // Work projection checks the target and, when present, its owner against the directory.
-  for (const doc of docs) {
-    if (!isPlainObject(doc) || !Array.isArray(doc.work)) continue
-    for (const work of doc.work) {
-      if (!isPlainObject(work) || work.phase === 'completed' || work.phase === 'cancelled') continue
-      for (const id of [work.targetConversationId, work.ownerConversationId]) {
-        if (typeof id === 'number' && Number.isSafeInteger(id) && id > 0) ids.add(id)
-      }
-    }
-  }
-  return ids
-}
 
 export function mergeSidebarTrees(
   liveTrees: readonly AttentionTreeAggregate[], cold: readonly ConversationSummary[],
@@ -62,7 +43,6 @@ export function buildSidebarLiveCards(input: CardScope & {
   background: ConversationBackgroundIndex
   profileLabels: ReadonlyMap<string, string>
   hiddenProfileIds: ReadonlySet<string>
-  tracking: ReadonlyMap<number, 'open' | 'resolved'>
   viewed: ReadonlySet<number>
   heldUnreadIds: ReadonlySet<number>
   retainedIds: ReadonlySet<number>
@@ -70,7 +50,7 @@ export function buildSidebarLiveCards(input: CardScope & {
   includeRoot?: (root: ConversationSummary) => boolean
   t: WebMessageTranslator
 }) {
-  const { trees, background, profileLabels, hiddenProfileIds, tracking, viewed, heldUnreadIds, retainedIds, queryIds, includeRoot, t } = input
+  const { trees, background, profileLabels, hiddenProfileIds, viewed, heldUnreadIds, retainedIds, queryIds, includeRoot, t } = input
   const cards: OverviewCard[] = []
   const recent: AttentionTreeAggregate[] = []
   const emit = (tree: AttentionTreeAggregate) => {
@@ -87,8 +67,8 @@ export function buildSidebarLiveCards(input: CardScope & {
       tree = aggregateAttentionTree(heldRoot, tree.members.map(member => member === root ? heldRoot : member), background)
     }
     tree = projectAttentionTree(tree, input)
-    const bucket = resolveViewedAttentionBucket(tree, viewed) ?? 'quiet'
-    if (retained || queryIds.has(root.id) || root.pinned || conversationStatusGroup(bucket, tracking.get(root.id)) !== 'quiet') {
+    const bucket = resolveViewedAttentionBucket(tree, viewed) ?? 'idle'
+    if (retained || queryIds.has(root.id) || root.pinned || bucket !== 'idle') {
       emit(tree)
     } else {
       const index = recent.findIndex(other => compareSidebarRecency(root, other.root) < 0)
@@ -138,10 +118,11 @@ export function mergeSidebarSearchCards(input: CardScope & {
     const hasError = native.hasError || row.hasError
     const hasWaiting = native.hasWaiting || row.hasWaiting
     const compacting = row.compacting && (root === row.root || native.backgroundActive)
-    const running = native.hasMachineActive || row.bucket === 'running'
+    const hasMachineActive = native.hasMachineActive || row.bucket === 'running'
+    const bucket = conversationActivityBucket({ hasError, hasWaiting, hasMachineActive }, hasUnreadConversationResult(root), row.trackedAttention)
     const tree: AttentionTreeAggregate = {
-      ...native, representative, hasError, hasWaiting,
-      bucket: hasError || hasWaiting || row.trackedAttention ? 'needs_attention' : running ? 'running' : native.bucket,
+      ...native, representative, hasError, hasWaiting, hasMachineActive,
+      bucket: bucket === 'idle' ? null : bucket,
       trackedAttention: row.trackedAttention, trackedFailure: row.trackedFailure,
       targetConversationId: row.targetConversationId,
       backgroundActive: native.backgroundActive || row.backgroundActive === true,
@@ -149,7 +130,7 @@ export function mergeSidebarSearchCards(input: CardScope & {
       activeDescendantCount: Math.max(native.activeDescendantCount, row.activeDescendantCount),
     }
     const card = cardFromTree(tree, background, local?.profileLabel ?? row.profileLabel, t)
-    cards.set(root.id, { ...card, ...conversationCardState(projectAttentionTree(tree, input)) })
+    cards.set(root.id, { ...card, ...conversationCardState(projectAttentionTree(tree, input)), runningSince: row.runningSince, waitingSince: row.waitingSince })
   }
   return [...cards.values()].sort(compareOverviewCards)
 }

@@ -108,12 +108,12 @@ const item = (c: typeof conversation, bucket: ProjectActivityItem['bucket']): Pr
   conversation: c, bucket, targetConversationId: c.id, membership: member, executions: [],
 })
 const initialItems: ProjectActivityItem[] = [
-  item(conversation, 'recent'), { ...item(review, 'attention'), targetConversationId: 9, report: { kind: 'blocked', summary: 'Approval required', entryId: 25, createdAt: 1 },
+  item(conversation, 'idle'), { ...item(review, 'needs_attention'), targetConversationId: 9, report: { kind: 'blocked', summary: 'Approval required', entryId: 25, createdAt: 1 },
     executions: [{ kind: 'workflow', title: 'Build details', id: 'job', status: 'running', target: 'screen:builtin:workflow/library?run=job' }] },
   item(makeConversation(3, { title: 'Running build', status: 'working' }), 'running'),
-  { ...item(makeConversation(4, { title: 'Monitor' }), 'tracking'), tracking: 'open' },
-  { ...item(makeConversation(5, { title: 'Done' }), 'resolved'), tracking: 'resolved' },
-  item(makeConversation(6, { title: 'Newer', updatedAt: 75 }), 'recent'),
+  { ...item(makeConversation(4, { title: 'Monitor' }), 'idle'), tracking: 'open' },
+  { ...item(makeConversation(5, { title: 'Done' }), 'idle'), tracking: 'resolved' },
+  item(makeConversation(6, { title: 'Newer', updatedAt: 75 }), 'idle'),
 ]
 const basicItems = initialItems.filter(({ conversation }) => [1, 2, 4].includes(conversation.id))
 function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory?: Record<string, unknown>, conversationId?: number) {
@@ -182,8 +182,8 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
           const items = args.rootId ? state.items.filter(i => i.conversation.id === args.rootId) : state.items
           const preview = Number(args.previewLimit)
           const rows = preview ? [
-            ...items.filter(i => i.bucket === 'attention').slice(0, preview),
-            ...items.filter(i => i.bucket !== 'attention' && i.bucket !== 'resolved').slice(0, preview),
+            ...items.filter(i => i.bucket === 'needs_attention').slice(0, preview),
+            ...items.filter(i => i.bucket !== 'needs_attention').slice(0, preview),
           ] : items
           return { items: rows, total: rows.length, unavailable: state.unavailable,
             ...(preview && { conversationCount: Object.values(members).filter(id => id === args.projectId).length }) }
@@ -219,7 +219,7 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
     h.publishDoc('query-revision', { generation: 'test', revision, base: 0, byProject: { [projectId]: revision } })
   })
   h.port.groupActivity = ({ children, attentionLimit }) => {
-    const pending = state.items.filter(i => i.bucket === 'attention')
+    const pending = state.items.filter(i => i.bucket === 'needs_attention')
     return children({ needsAttention: pending.length, running: 0, attention: pending.slice(0, attentionLimit).map(i => ({
       root: h.port.getConversationSummary(i.conversation.id) ?? i.conversation,
       target: makeConversation(i.targetConversationId), tracked: false,
@@ -998,7 +998,7 @@ const resourceTarget = 'screen:builtin:projects/projects?projectId=alpha'
 
 test('workbench shows shared resources and compares anchored history results only when permitted', async () => {
   const h = setup()
-  h.state.items = initialItems.filter(i => i.bucket !== 'attention')
+  h.state.items = initialItems.filter(i => i.bucket !== 'needs_attention')
   let nav = { active: true, canCompare: true, toggle() {}, openIfEmpty: () => false }
   h.port.workbenchNavigation = source => {
     assert.equal(source.tab, undefined)
@@ -1156,8 +1156,8 @@ test('pending preview shows the actual question, progress and report of attentio
   const getAsks = h.port.getConversationPendingAsks
   h.port.getConversationPendingAsks = id => id === 9 ? questions : getAsks(id)
   h.port.loadConversationDetail = async () => { assert.fail('The preview must not fetch conversation details') }
-  h.state.items = [initialItems[1]!, item(makeConversation(3, { title: 'Build', profileId: 'editor', status: 'working', doing: 'Checking types', lastError: 'Tool failed' }), 'attention'),
-    { ...initialItems[3]!, bucket: 'attention', report: { kind: 'result', summary: 'Shipped the fix', createdAt: 9 } }]
+  h.state.items = [initialItems[1]!, item(makeConversation(3, { title: 'Build', profileId: 'editor', status: 'working', doing: 'Checking types', lastError: 'Tool failed' }), 'needs_attention'),
+    { ...initialItems[3]!, bucket: 'needs_attention', report: { kind: 'result', summary: 'Shipped the fix', createdAt: 9 } }]
   const { container } = await mountPage({}, h, <ReferencePreview reference={projectReference} onClose={navigate => navigate?.()} />)
   assert.match(container.textContent!, /Which branch should we merge\?/)
   assert.match(container.textContent!, /Checking types · editor/)
@@ -1175,12 +1175,12 @@ test('pending preview shows the actual question, progress and report of attentio
   assert.equal(activityCount(), 2)
 })
 
-test('project activity hides quiet progress and refreshes the bucket on a quiet-only change', async () => {
+test('project activity keeps quiet execution visible and hides internal content', async () => {
   const h = setup()
   const run = { ...conversation, status: 'working' as const, doing: 'Checking types' }
   const wake = { ...run, quiet: true as const, doing: 'Internal review', stateChangeSeq: run.stateChangeSeq + 1 }
   h.setConversationSummary(run)
-  const attention = { ...item(makeConversation(3, { title: 'Check', quiet: true, status: 'blocked', doing: 'Internal wait' }), 'attention'),
+  const attention = { ...item(makeConversation(3, { title: 'Check', quiet: true, status: 'blocked', doing: 'Internal wait' }), 'needs_attention'),
     report: { kind: 'result' as const, summary: 'Last report', createdAt: 1 } }
   h.state.items = [item(run, 'running'), attention]
   const { container } = await mountPage({}, h, <ReferencePreview reference={projectReference} onClose={() => {}} />)
@@ -1188,11 +1188,11 @@ test('project activity hides quiet progress and refreshes the bucket on a quiet-
   assert.match(recent(), /Running.*Checking types/)
   assert.match(container.textContent!, /Last report/)
   assert.doesNotMatch(container.textContent!, /Internal wait/)
-  h.state.items = [item(wake, 'recent'), attention]
+  h.state.items = [item(wake, 'running'), attention]
   await h.updateConversation(wake)
   assert.doesNotMatch(recent(), /Internal review|Checking types/)
   await h.invalidateProject()
-  await waitForCondition(() => !recent().includes('Running'))
+  await waitForCondition(() => recent().includes('Running'))
   assert.match(recent(), /Design/)
   assert.doesNotMatch(recent(), /Internal review/)
 })
@@ -1248,7 +1248,7 @@ test('project resources retry failures and allow linking an existing conversatio
   assert.ok(!container.querySelector('[data-conversation-id]'))
   assert.ok(!h.last('create') && !h.last('attach'))
   await projectAction('Link conversation')
-  h.state.items = [item(makeConversation(8, { title: 'Linked just now' }), 'recent')]
+  h.state.items = [item(makeConversation(8, { title: 'Linked just now' }), 'idle')]
   await click(/Unassigned/, dialog())
   assert.ok(!h.last('attach'))
   await click('Link', confirm())

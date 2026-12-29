@@ -220,7 +220,7 @@ export interface ConversationTrackingDoc {
   history?: ConversationTrackingHistory
   /** Per participant, the last accepted reply on each worker. Check against the worker’s live unread sequence. */
   completions?: Record<number, [number, number][]>
-  /** Open follow-ups needing attention while idle. null denotes an unscoped request. */
+  /** Requests needing user attention regardless of follow-up marks. null denotes an unscoped request. */
   attentionScopes?: Record<number, (DraftScope | null)[]>
   /** Open work only. An ask is a pointer to a live request on the worker or a descendant, never a copy. */
   work?: Array<{
@@ -461,7 +461,7 @@ export interface ConversationThreadsSlotProps {
   /** Optional destination for panel actions that do not depend on a conversation card. */
   actionsOutlet?: HTMLElement
   outlets?: ReadonlyMap<number, HTMLElement>
-  /** Mounted card IDs in the resolved section. */
+  /** Idle cards explicitly marked resolved. */
   resolvedCards?: ReadonlySet<number>
   /** Compact actions next to the conversation title, keyed by conversation ID. */
   cardActions?: ReadonlyMap<number, HTMLElement>
@@ -494,8 +494,6 @@ export interface ConversationSelectionSlotProps {
 }
 
 export interface OverviewCardMetaSlotProps {
-  /** Tracking state already shown by the section heading. */
-  trackingGroup?: ConversationTracking
   /** Qualified tracking document keys whose resolved state for this root was read by ID. */
   resolvedTrackingDocs?: ReadonlySet<string>
   rootConversation: ConversationSummary
