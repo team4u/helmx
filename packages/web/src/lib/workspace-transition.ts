@@ -121,8 +121,8 @@ export function transitionPrimary(
   const exchange = (leaving = currentPlacement(nav)) => {
     const arriving = next.memory.get(incoming)
     forget(incoming)
+    // An empty boot placeholder can share a key with a real parked tab.
     if (leaving?.stage.tabs.length) setRememberedTabRightStage(editMemory(), outgoing, leaving.stage, leaving.collapsed, leaving.maximized)
-    else forget(outgoing)
     return arriving
   }
   function select(): RightLayout | undefined {

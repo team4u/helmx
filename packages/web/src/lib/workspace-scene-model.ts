@@ -30,11 +30,9 @@ import {
   excludePrimaryTargetFrame,
   normalizeRightStageState,
   provisionalRightStageFrame,
-  pruneRightStageFrames,
   restoreRememberedRightStage,
   rightStageFrameKey,
   setRememberedTabRightStage,
-  trimRememberedStages,
   withoutRightStageEntryAnchors,
   type RememberedTabRightStage,
   type RightStageFrame,
@@ -318,8 +316,6 @@ export function hydrateTabRightMemoryFromScene(snapshot: WorkspaceSceneSnapshot 
     const entry = hydrateTabRightStage(byKey.get(key))
     if (entry) setRememberedTabRightStage(memory, key, entry.stage, entry.collapsed, entry.maximized)
   }
-  // Bare home still has to validate its owner against the catalog before trimming.
-  if (liveKey !== undefined) trimRememberedStages(memory, [])
   return memory
 }
 
@@ -387,7 +383,7 @@ export function resolveHomeLandingFromScene(
   snapshot: WorkspaceSceneSnapshot | undefined,
   catalog: WorkspaceTabsCatalog,
   spaceInput: SpaceTargetInput,
-  options: { inlineDesktop: boolean },
+  options: { inlineDesktop: boolean; memory: ReadonlyMap<string, RememberedTabRightStage> },
 ): HomeLandingSceneCandidate | null {
   if (!snapshot || snapshot.activeKey === '') return null
   const activeTab = snapshot.tabs.find((t) => t.key === snapshot.activeKey)
@@ -400,18 +396,16 @@ export function resolveHomeLandingFromScene(
   } else if ((target.kind === 'agent' || (target.kind === 'screen' && catalog.pluginsLoaded)) && !isSpaceTargetAvailable(target, spaceInput)) {
     return null
   }
-  const home = { tabKey: activeTab.key, target }
-  function restore(right?: PersistedTabRightStage) {
-    const saved = hydrateTabRightStage(right)
-    if (!saved) return
-    const stage = pruneRightStageFrames(saved.stage, frame => isRightStageFramePruned(frame, catalog))
-    if (stage.tabs.length) return { ...saved, stage }
-  }
-  const source = snapshot.tabs.find(tab => tab.key === snapshot.rightLockKey && !isWorkspaceTabKeyPruned(tab.key, catalog))
-  const locked = restore(source?.right)
-  if (!source || !locked) return { ...home, ...rightLayout(restoreRememberedRightStage(restore(activeTab.right), target, options.inlineDesktop)) }
-  const result = resolveLockedRightStageForTarget(locked.stage, target, catalog.groupedUi.screens)
+  // Only the reconciled map knows which frames survived directory hydration.
+  const { screens } = catalog.groupedUi
+  const home = { tabKey: targetToWorkspaceTabKey(target, screens), target }
+  const source = snapshot.tabs.find(tab => tab.key === snapshot.rightLockKey)
+  const owner = source && parseResolvedTargetToken(source.targetToken)
+  const lockKey = owner && targetToWorkspaceTabKey(owner, screens)
+  const locked = lockKey && options.memory.get(lockKey)
+  if (!locked) return { ...home, ...rightLayout(restoreRememberedRightStage(options.memory.get(home.tabKey), target, options.inlineDesktop)) }
+  const result = resolveLockedRightStageForTarget(locked.stage, target, screens)
   const collapsed = result.kind === 'all-duplicate' || !options.inlineDesktop || locked.collapsed
   const stage = result.kind === 'switch' ? result.stage : locked.stage
-  return { ...home, ...rightLayout({ stage, collapsed, maximized: !collapsed && locked.maximized }, source.key) }
+  return { ...home, ...rightLayout({ stage, collapsed, maximized: !collapsed && locked.maximized }, lockKey) }
 }
