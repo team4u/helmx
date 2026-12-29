@@ -1,5 +1,4 @@
 import type { ConversationListSort, ConversationOwnership, ConversationSearchResponse } from '@helmx/protocol'
-import type { NodeSqliteDatabase } from '@earendil-works/chord/sqlite/node'
 import { ENCRYPTED_RESET_DOC_PREFIX, ENCRYPTED_SESSION_DOC_PREFIX } from '../plugins/encrypted-session-doc.js'
 import type { KernelDiagnosticSink } from './diagnostics.js'
 import type { SearchOptions } from './fts-search.js'
@@ -22,7 +21,7 @@ interface HelmxStoreOptions {
 }
 
 export class HelmxStore {
-  private readonly db: NodeSqliteDatabase
+  private readonly db: HelmxDatabase['db']
   private readonly queue: SqliteMirrorQueue
   private readonly convRepo: ConversationRepo
   private readonly askRepo: AskRepo
@@ -43,14 +42,14 @@ export class HelmxStore {
     this.queue = new SqliteMirrorQueue(this.db, {
       onError: options.onError, onDiagnostic: options.onDiagnostic, redact: options.redact, fallbackRedact: () => this.ftsRedact,
     })
-    this.convRepo = new ConversationRepo(this.queue)
+    this.tombstoneRepo = new TombstoneRepo(this.queue)
+    this.convRepo = new ConversationRepo(this.queue, (id) => this.tombstoneRepo.isDeleted(id))
     this.askRepo = new AskRepo(this.queue)
     this.artifactRepo = new ArtifactRepo(this.queue)
     this.docRepo = new PluginDocRepo(this.queue)
     this.sessionDocRepo = new PluginSessionDocRepo(this.queue)
     this.kvRepo = new PluginKvRepo(this.queue)
     this.seqRepo = new SeqRepo(this.queue)
-    this.tombstoneRepo = new TombstoneRepo(this.queue)
     this.ftsRepo = new FtsRepo(this.queue, {
       redact: (t) => this.ftsRedact(t),
       isDeleted: (id) => this.tombstoneRepo.isDeleted(id),
@@ -68,7 +67,9 @@ export class HelmxStore {
   setEventSeq(seq: number): void { this.seqRepo.setEventSeq(seq) }
 
   async load(): Promise<void> {
-    for (const r of [this.convRepo, this.askRepo, this.artifactRepo, this.docRepo, this.sessionDocRepo, this.kvRepo, this.seqRepo, this.tombstoneRepo]) {
+    await this.tombstoneRepo.load()
+    await this.convRepo.load(this.db)
+    for (const r of [this.askRepo, this.artifactRepo, this.docRepo, this.sessionDocRepo, this.kvRepo, this.seqRepo]) {
       await r.load()
     }
   }
@@ -78,10 +79,11 @@ export class HelmxStore {
   scanConvs(sort: ConversationListSort, after?: ConversationListPosition, conversationIds?: readonly number[]) {
     return this.convRepo.scan(sort, after, conversationIds)
   }
+  scanConversationParents(): Iterable<{ id: number; parentConversationId: number }> { return this.convRepo.scanParents() }
   getConv(id: number): ConvMeta | undefined { return this.convRepo.get(id) }
   setLastEntryId(id: number, lastEntryId: number): void { this.convRepo.setLastEntryId(id, lastEntryId) }
   setConvOwnership(id: number, owner: ConversationOwnership): boolean {
-    return this.convRepo.setOwnership(id, owner, (convId) => this.tombstoneRepo.isDeleted(convId))
+    return this.convRepo.setOwnership(id, owner)
   }
   upsertConv(meta: ConvMeta): void {
     this.convRepo.upsert(meta, {

@@ -2,15 +2,28 @@
  * Single unified `state.sqlite`: pi-durable (`pi_` prefix) + helmx-owned tables + FTS5 derived index,
  * sharing one `NodeSqliteDatabase` serialized connection (`WAL`, `synchronous=NORMAL`, `busy_timeout=5s`).
  */
+import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { SqliteDatabase, SqliteExecutor } from '@earendil-works/chord/sqlite'
-import { openNodeSqliteDatabase, type NodeSqliteDatabase } from '@earendil-works/chord/sqlite/node'
+import { NodeSqliteDatabase } from '@earendil-works/chord/sqlite/node'
 import { SqliteStorage, type SqliteStorage as SqliteStorageT } from '@earendil-works/pi-durable/storage/sqlite'
+
+class HelmxSqliteConnection extends NodeSqliteDatabase {
+  /** Stream one statement's snapshot through the same queue as SDK and mirror transactions. */
+  readRows<Row extends SQLOutputValue[]>(sql: string, visit: (row: Row) => void): Promise<void> {
+    return this.runOperation(() => {
+      const statement = this.database.prepare(sql)
+      statement.setReturnArrays(true)
+      for (const row of statement.iterate()) visit(row as unknown as Row)
+    })
+  }
+}
 
 export interface HelmxDatabase {
   storage: SqliteStorageT
-  db: NodeSqliteDatabase
+  db: HelmxSqliteConnection
   close(): Promise<void>
 }
 
@@ -106,7 +119,8 @@ async function ensureFtsSchema(db: NodeSqliteDatabase, hasPiHistory: () => Promi
 }
 
 export async function openHelmxDatabase(dataDir: string, encryptedDocWrites?: () => Promise<void> | undefined): Promise<HelmxDatabase> {
-  const db = await openNodeSqliteDatabase(join(dataDir, 'state.sqlite'))
+  await mkdir(dataDir, { recursive: true })
+  const db = new HelmxSqliteConnection(new DatabaseSync(join(dataDir, 'state.sqlite'), { timeout: 5000 }))
   const storageDb: SqliteDatabase = {
     exec: (sql) => db.exec(sql),
     run: (sql, ...params) => db.run(sql, ...params),
@@ -122,6 +136,7 @@ export async function openHelmxDatabase(dataDir: string, encryptedDocWrites?: ()
   }
   let storage: SqliteStorageT
   try {
+    await db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA wal_autocheckpoint = 1000')
     const autoVacuumRow = await db.get<{ auto_vacuum: number }>('PRAGMA auto_vacuum')
     if (autoVacuumRow?.auto_vacuum !== 2 && (await db.get<{ present: number }>('SELECT 1 AS present FROM sqlite_master LIMIT 1')) === undefined) {
       await db.exec('PRAGMA auto_vacuum = INCREMENTAL')

@@ -194,7 +194,7 @@ describe('HelmxStore durability layer (real SQLite)', () => {
     assert.ok(restored.getConv(8)?.pinned && restored.isDeleted(12))
   })
 
-  it('retains cold rows across load pages and shared-field cache evictions', async (t) => {
+  it('indexes loaded rows across capacity growth and shared-field cache evictions', async (t) => {
     const { database, close, reopen } = await openTestStore(t, 'helmx-store-conversation-cold-')
     await database.db.run(`
       WITH RECURSIVE rows(id) AS (SELECT 2 UNION ALL SELECT id + 2 FROM rows WHERE id < 1200)
@@ -211,6 +211,43 @@ describe('HelmxStore durability layer (real SQLite)', () => {
     assert.equal(tail.length, 257)
     assert.deepEqual(tail.slice(0, 3), [514, 512, 510])
     assert.deepEqual(tail.slice(-3), [6, 4, 2])
+
+    store.setLastEntryId(2, Number.MAX_SAFE_INTEGER)
+    store.deleteConv(2)
+    store.upsertConv(conv(1201, { cwd: '/new', tags: ['new'], createdAt: 3_000, updatedAt: 3_000 }))
+    assert.equal(store.getConv(2), undefined)
+    assert.equal(store.getConv(1201)?.lastEntryId, undefined)
+    assert.deepEqual(Array.from(store.scanConvs('id', undefined, [2, 1201, 1200]), ({ id, cwd, tags }) => ({ id, cwd, tags })), [
+      { id: 1201, cwd: '/new', tags: ['new'] },
+      { id: 1200, cwd: '/project/1200', tags: ['helmx:archived', 'tag-1200'] },
+    ])
+  })
+
+  it('streams parent edges in descending ID order before flush and after restart', async (t) => {
+    const { store, database, close, reopen } = await openTestStore(t, 'helmx-store-conversation-parents-')
+    store.upsertConv(conv(2, { createdAt: 50 }))
+    store.upsertConv(conv(3, { parentConversationId: 2, createdAt: 40 }))
+    store.upsertConv(conv(9, { parentConversationId: 3, createdAt: 30 }))
+    store.upsertConv(conv(11, { parentToolCallId: 'orphan-tool-call', createdAt: 20 }))
+    assert.deepEqual([...store.scanConversationParents()], [{ id: 9, parentConversationId: 3 }, { id: 3, parentConversationId: 2 }])
+    await store.flushPublic()
+
+    store.upsertConv(conv(3, { createdAt: 40 }))
+    store.upsertConv(conv(11, { parentConversationId: 2, createdAt: 20 }))
+    store.deleteConv(9)
+    assert.throws(() => store.upsertConv(conv(9)), isHelmxError('not_found', 404))
+    assert.deepEqual([...store.scanConversationParents()], [{ id: 11, parentConversationId: 2 }])
+    assert.deepEqual(Array.from(store.scanConvs('createdAt'), ({ id }) => id), [2, 3, 11])
+    await store.flushPublic()
+
+    // A stray mirror row cannot revive a durable tombstone on load.
+    await database.db.run("INSERT INTO helmx_conversations (id, parent_conversation_id, cwd, created_at, updated_at) VALUES (9, 3, '/stray', 500, 500)")
+    await close()
+    const { store: restored } = await reopen()
+    assert.ok(restored.isDeleted(9))
+    assert.equal(restored.getConv(9), undefined)
+    assert.deepEqual([...restored.scanConversationParents()], [{ id: 11, parentConversationId: 2 }])
+    assert.deepEqual(Array.from(restored.scanConvs('createdAt'), ({ id }) => id), [2, 3, 11])
   })
 
   it('reads compact metadata synchronously while writes wait behind a SQLite transaction', async (t) => {
@@ -238,6 +275,8 @@ describe('HelmxStore durability layer (real SQLite)', () => {
     const updated = { ...row, title: 'new heading', updatedAt: 10_000 }
     try {
       const revision = store.conversationQueryRevision
+      store.setLastEntryId(id, 0)
+      assert.equal(store.scanConvs('id').next().value?.lastEntryId, 0)
       store.setLastEntryId(id, id - 3)
       assert.equal(store.conversationQueryRevision, revision)
       assert.equal(store.setConvOwnership(id, 'helmx'), true)
@@ -280,6 +319,9 @@ describe('HelmxStore durability layer (real SQLite)', () => {
     failNextWrite(database, 'DELETE FROM helmx_plugin_session_docs')
     store.deleteConv(1)
     await assertRejectsCode(() => store.flushPublic(), 'store_flush_failed', 500)
+    assert.equal(store.getConv(1), undefined)
+    assert.equal(store.scanConvs('id').next().done, true)
+    assert.ok(store.isDeleted(1))
     await close()
     const { store: restored } = await reopen()
     assert.ok(restored.getConv(1) && !restored.isDeleted(1))
@@ -311,20 +353,26 @@ describe('HelmxStore durability layer (real SQLite)', () => {
 
       failNextWrite(database, 'UPDATE helmx_conversation_fts')
       store.upsertConv(conv(50, { title: 'broken-title', updatedAt: 2000 }))
+      store.setConvOwnership(50, 'helmx')
       await assertRejectsCode(() => store.flushPublic(), 'store_flush_failed')
+      assert.equal(store.getConv(50)?.title, 'broken-title')
+      assert.equal(store.scanConvs('updatedAt').next().value?.ownedBy, 'helmx')
+      await assertRejectsCode(() => store.search('atomic'), 'store_flush_failed')
       await close()
       const r = await reopen()
       assert.equal(r.store.getConv(50)?.title, 'original-title')
+      assert.equal(r.store.getConv(50)?.ownedBy, 'human')
       assert.equal((await r.store.search('original-title')).hits.length, 1)
       assert.equal((await r.store.search('broken-title')).hits.length, 0)
     }
-    // 3. All 17 corrupted DB row shapes fail load with store_data_corrupted
+    // 3. Corrupted DB row shapes fail load with store_data_corrupted
     const askRow = (spec: string, status = 'pending', extraCols = '', extraVals = '') =>
       `INSERT INTO helmx_asks (id, conversation_id, spec, status${extraCols}, created_at) VALUES ('a1', 1, '${spec}', '${status}'${extraVals}, 1)`
     const corruptSqls = [
       "INSERT INTO helmx_conversations (id, title, profile_id, tags, cwd, created_at, updated_at) VALUES (1, 't', 'assistant', 'null', '/tmp', 1, 1)",
       "INSERT INTO helmx_conversations (id, title, profile_id, tags, cwd, created_at, updated_at) VALUES (1, 't', 'assistant', '[123]', '/tmp', 1, 1)",
       "INSERT INTO helmx_conversations (id, title, profile_id, tags, owned_by, cwd, created_at, updated_at) VALUES (1, 't', 'assistant', '[]', 'rogue', '/tmp', 1, 1)",
+      "INSERT INTO helmx_conversations (id, cwd, created_at, updated_at) VALUES (1, '/project', 1, 'invalid-time')",
       askRow(askJson('a1', 1), 'bogus'), askRow('null'), askRow('{}'), askRow(askJson('other', 1)),
       askRow(askJson('a1', 1, { inputSchema: 'bad' })),
       askRow(askJson('a1', 1, { inputSchema: { type: 'bogus' } })),
@@ -346,6 +394,7 @@ describe('HelmxStore durability layer (real SQLite)', () => {
     // Write boundary rejections
     const { store } = await openTestStore(t, 'helmx-write-guard-')
     assert.throws(() => store.upsertConv(conv(99, { tags: [123 as never] })), isHelmxError('validation_error'))
+    assert.throws(() => store.upsertConv(conv(99, { lastEntryId: -1 })), isHelmxError('validation_error'))
     assert.equal(store.getConv(99), undefined)
     for (const bad of [
       { id: 'b1', conversationId: 1, specJson: 'null', status: 'pending' as const, createdAt: 1 },
