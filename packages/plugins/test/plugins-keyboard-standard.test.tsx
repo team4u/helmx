@@ -10,7 +10,7 @@ import { afterEach, describe, test } from 'vitest'
 import type { PluginDefinition } from '@helmx/protocol'
 import { recordPlugin } from './helpers/plugin-registration.js'
 import { makeConversationSummary } from '@helmx/test-kit'
-import { ensureHappyDom, resetHappyDom, setNativeControlValue } from '@helmx/test-kit/dom'
+import { buttonByText, ensureHappyDom, resetHappyDom, setNativeControlValue } from '@helmx/test-kit/dom'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -629,6 +629,9 @@ describe('builtin:changes and remaining 8 plugins keyboard parity', () => {
     dispatchKey(slugIn, { key: 'Enter', ctrlKey: true, isComposing: true })
     assert.equal(memMount.actionCalls.filter((c) => c.actionId === 'set').length, 0)
     dispatchKey(slugIn, { key: 'Escape' })
+    const confirm = document.querySelector<HTMLElement>('[role="alertdialog"]')
+    assert.ok(confirm && slugIn.value === 'my-topic')
+    act(() => { buttonByText(confirm, /^Discard$/).click() })
     assert.ok(findNewTopic() !== undefined)
     act(() => { findNewTopic()!.click() })
     const slugIn2 = memMount.host.querySelector<HTMLInputElement>('input')!

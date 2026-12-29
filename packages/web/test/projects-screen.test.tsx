@@ -840,6 +840,8 @@ test('project resources keep the Memory draft through collapse, view changes and
     await click('Discard', confirm())
     assert.ok(closed)
     await click('Cancel', container)
+    assert.ok(dirty && guard && slug().value === 'draft')
+    await click('Discard', confirm())
     assert.ok(!dirty && !guard)
   }, detail)
 })
