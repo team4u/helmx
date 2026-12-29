@@ -54,11 +54,14 @@ export function useTriggersManagerModel(props: TriggersManagerScreenProps) {
   const selectedCron = selection?.kind === 'cron' ? jobs.find((job) => job.id === selection.id) : undefined
   const selectedWebhook = selection?.kind === 'webhook' ? hooks.find((hook) => hook.id === selection.id) : undefined
   const dialogVisible = !editing && (selectedCron !== undefined || selectedWebhook !== undefined)
+  const [openedEditor, setOpenedEditor] = useState<string>()
   const editor: WorkflowTriggerEditor | undefined = dialog.itemId === 'new-cron' ? { kind: 'cron' }
     : dialog.itemId === 'new-webhook' ? { kind: 'webhook' }
       : editing && selectedCron?.workflowPresetId ? { kind: 'cron', job: selectedCron }
         : editing && selectedWebhook?.workflowPresetId ? { kind: 'webhook', webhook: selectedWebhook }
-          : undefined
+          : editing && openedEditor === dialog.itemId && selection ? { kind: selection.kind } : undefined
+  // Keep the mounted editor and its original revision if a live update removes the binding.
+  if (openedEditor !== dialog.itemId && (editor || openedEditor)) setOpenedEditor(editor ? dialog.itemId : undefined)
 
   const openItem = (key: string) => {
     actions.clearError()

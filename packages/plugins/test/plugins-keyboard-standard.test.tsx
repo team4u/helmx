@@ -293,6 +293,9 @@ describe('builtin:terminal keyboard standard', () => {
     act(() => { presetMount.host.querySelector<HTMLButtonElement>('.helmx-list-row-trigger')!.click() })
     const nameInput = [...presetMount.host.querySelectorAll<HTMLInputElement>('input')].find((i) => i.value === 'Custom CLI')!
     dispatchKey(nameInput, { key: 'Enter', ctrlKey: true })
+    assert.ok(!presetMount.actionCalls.some(c => c.actionId === 'preset_save'))
+    setInput(nameInput, 'Updated CLI')
+    dispatchKey(nameInput, { key: 'Enter', ctrlKey: true })
     await act(async () => { await Promise.resolve() })
     assert.ok(presetMount.actionCalls.some((c) => c.actionId === 'preset_save'))
     const rowAgain = presetMount.host.querySelector<HTMLButtonElement>('.helmx-list-row-trigger')
@@ -534,6 +537,9 @@ describe('builtin:changes and remaining 8 plugins keyboard parity', () => {
       { pluginId: 'builtin:workflow' },
     )
     const wfIn = wfMount.host.querySelector<HTMLInputElement>('input')!
+    dispatchKey(wfIn, { key: 'Enter', ctrlKey: true })
+    assert.equal(wfMount.actionCalls.filter(c => c.actionId === 'preset_save').length, 0)
+    setInput(wfIn, 'Updated Nightly')
     dispatchKey(wfIn, { key: 'Enter', ctrlKey: true, isComposing: true })
     assert.equal(wfMount.actionCalls.filter((c) => c.actionId === 'preset_save').length, 0)
     dispatchKey(wfIn, { key: 'Enter', ctrlKey: true })

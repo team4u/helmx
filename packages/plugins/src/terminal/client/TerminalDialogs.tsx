@@ -362,15 +362,30 @@ export function PresetManagerDialog({ open, inline, presets, onClose }: PresetMa
   const t = usePluginTranslator()
 
   const [draft, setDraft] = useState<PresetDraft | null>(null)
+  const [baseline, setBaseline] = useState<PresetDraft | null>(null)
+  const [discard, setDiscard] = useState<'editor' | 'dialog'>()
+  const current = draft && presets.find(p => p.id === draft.id.trim())
+  const stale = draft && !draft.isNew && (!current || JSON.stringify(presetToDraft(current)) !== JSON.stringify(baseline))
+  const duplicate = draft?.isNew && current !== undefined
+  const dirty = !!draft && JSON.stringify(draft) !== JSON.stringify(baseline)
   const write = usePluginAction({ formatError: formatErrorMessage, onError: message => setError(message) })
   const saving = write.pendingKey === 'preset_save', deleting = write.pendingKey === 'preset_delete'
   const [error, setError] = useState<string | null>(null)
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const presetFormRef = useRef<HTMLDivElement | null>(null)
 
-  useEffect(() => { if (!open) { setDraft(null); setError(null); setConfirmDeleteId(null) } }, [open])
+  const startEditing = (initial: PresetDraft | null) => {
+    setBaseline(initial); setDraft(initial); setError(null); setConfirmDeleteId(null); setDiscard(undefined)
+  }
+  const requestClose = (scope: 'editor' | 'dialog') => {
+    if (write.pending) return
+    if (dirty) setDiscard(scope)
+    else if (scope === 'dialog') onClose()
+    else startEditing(null)
+  }
+  useEffect(() => { if (!open) startEditing(null) }, [open])
 
-  const draftModeKey = draft === null ? null : `${draft.isNew ? 'new' : 'edit'}:${draft.id}`
+  const draftModeKey = draft === null ? null : draft.isNew ? 'new' : `edit:${draft.id}`
   useEffect(() => {
     if (!open || draftModeKey === null) return
     presetFormRef.current
@@ -382,8 +397,9 @@ export function PresetManagerDialog({ open, inline, presets, onClose }: PresetMa
     setDraft((prev) => (prev ? { ...prev, [key]: value } : prev))
   }
 
+  const canSave = !!draft && dirty && !duplicate && !stale && !write.pending && !!draft.id.trim() && !!draft.name.trim()
   const handleSave = async (): Promise<void> => {
-    if (!draft || !draft.id.trim() || !draft.name.trim()) return
+    if (!draft || !canSave) return
     const parsedEnv = parseEnvText(draft.envText)
     if (!parsedEnv.ok) { setError(formatEnvTextError(parsedEnv.error, locale)); return }
     const parsedModels = parsePresetModelsText(draft.modelsText)
@@ -403,7 +419,7 @@ export function PresetManagerDialog({ open, inline, presets, onClose }: PresetMa
   }
 
   const handleConfirmDelete = async () => {
-    if (!confirmDeleteId) return
+    if (!confirmDeleteId || stale || write.pending) return
     setError(null)
     await write.run('preset_delete', { id: confirmDeleteId }, { onSuccess: () => {
       if (draft?.id === confirmDeleteId) setDraft(null)
@@ -411,40 +427,39 @@ export function PresetManagerDialog({ open, inline, presets, onClose }: PresetMa
     } })
   }
 
-  const canSave = draft !== null && !write.pending && draft.id.trim() !== '' && draft.name.trim() !== ''
   const textField = (key: 'id' | 'name' | 'command' | 'probeBinary' | 'modelFlag' | 'defaultModel', label: string, placeholder: string, opts?: { mono?: boolean; required?: boolean; disabled?: boolean }): ReactNode =>
     draft && (
       <Field label={label} required={opts?.required}>
-        <Input mono={opts?.mono} value={draft[key]} disabled={opts?.disabled ?? saving} placeholder={placeholder} onChange={(e) => patch(key, e.target.value)} />
+        <Input mono={opts?.mono} value={draft[key]} disabled={opts?.disabled || write.pending} placeholder={placeholder} onChange={(e) => patch(key, e.target.value)} />
       </Field>
     )
   const areaField = (key: 'argsText' | 'envText' | 'modelsText' | 'blockedPatternsText' | 'workingPatternsText', label: string, placeholder: string, rows: number, opts?: { mono?: boolean; hint?: string }): ReactNode =>
     draft && (
       <Field label={label} hint={opts?.hint}>
-        <Textarea mono={opts?.mono} rows={rows} value={draft[key]} disabled={saving} placeholder={placeholder} onChange={(e) => patch(key, e.target.value)} />
+        <Textarea mono={opts?.mono} rows={rows} value={draft[key]} disabled={write.pending} placeholder={placeholder} onChange={(e) => patch(key, e.target.value)} />
       </Field>
     )
 
   return (
     <>
       <ModalDialog size="lg"
-        open={open} onClose={onClose} inline={inline} closeWatcher={false} initialFocus="first-field"
+        open={open} onClose={() => requestClose('dialog')} inline={inline} closeWatcher={false} initialFocus="first-field"
         closeDisabled={write.pending}
         onSubmit={draft ? () => { if (canSave) void handleSave() } : undefined}
-        onEscapeKeyDown={(event) => { if (draft) { event.preventDefault(); setDraft(null); setError(null) } }}
-        title={draft === null ? t(TERMINAL_COPY.managePresets) : draft.isNew ? t(TERMINAL_COPY.newPreset) : draft.name || t(TERMINAL_COPY.editPreset)}
+        onEscapeKeyDown={(event) => { if (draft) { event.preventDefault(); requestClose('editor') } }}
+        title={draft === null ? t(TERMINAL_COPY.managePresets) : draft.isNew ? t(TERMINAL_COPY.newPreset) : baseline?.name || t(TERMINAL_COPY.editPreset)}
         meta={draft !== null && !draft.isNew ? <MonoId value={draft.id} /> : undefined}
         footer={
           draft !== null ? (
             <EditorActions
-              remove={!draft.isNew && !draft.builtin ? {
+              remove={!draft.isNew && !draft.builtin && !stale ? {
                 label: t(TERMINAL_COPY.delete), onClick: () => setConfirmDeleteId(draft.id), pending: deleting,
               } : undefined}
-              onCancel={() => { setDraft(null); setError(null) }} cancelLabel={t(TERMINAL_COPY.cancel)}
+              onCancel={() => requestClose('editor')} cancelLabel={t(TERMINAL_COPY.cancel)}
               onSave={() => void handleSave()} saveLabel={t(TERMINAL_COPY.save)} saveDisabled={!canSave} saving={saving}
             />
           ) : (
-            <TerminalDialogFooter onCancel={onClose} primaryLabel={t(TERMINAL_COPY.newPreset)} primaryIcon="plus" onPrimary={() => { setError(null); setDraft(emptyPresetDraft()) }} />
+            <TerminalDialogFooter onCancel={onClose} primaryLabel={t(TERMINAL_COPY.newPreset)} primaryIcon="plus" onPrimary={() => startEditing(emptyPresetDraft())} />
           )
         }
       >
@@ -457,40 +472,57 @@ export function PresetManagerDialog({ open, inline, presets, onClose }: PresetMa
                   key={preset.id} leading={<HelmxIcon name={resolvePresetIcon(preset.id, presets)} size={14} />}
                   title={preset.name} meta={<span className="mono">{preset.id}{preset.probeBinary ? ` · probe:${preset.probeBinary}` : ''}</span>}
                   trailing={<Badge tone={preset.builtin ? 'neutral' : 'accent'}>{t(preset.builtin ? TERMINAL_COPY.builtinTag : TERMINAL_COPY.customTag)}</Badge>}
-                  onSelect={() => { setError(null); setDraft(presetToDraft(preset)) }}
+                  onSelect={() => startEditing(presetToDraft(preset))}
                 />
               ))}
             </List>
           ) : (
-            <div ref={presetFormRef}>
+            <Stack ref={presetFormRef} gap="md">
+              {stale && <Callout tone="warn"><span role="alert">{t(TERMINAL_COPY.presetConflict)}</span></Callout>}
+              {duplicate && <Callout tone="err"><span role="alert">{t(TERMINAL_COPY.presetDuplicate)}</span></Callout>}
               <Card variant="subtle">
                 <Stack gap="md">
                   {textField('id', t(TERMINAL_COPY.presetId), 'my-cli', { mono: true, required: true, disabled: !draft.isNew || saving })}
                   {textField('name', t(TERMINAL_COPY.presetName), 'My CLI Agent', { required: true })}
+                  <Field label={t(TERMINAL_COPY.presetIcon)}>
+                    <Select value={draft.icon} inline={inline} disabled={write.pending} options={ICON_OPTIONS} onChange={(e) => patch('icon', e.target.value)} />
+                  </Field>
+                </Stack>
+              </Card>
+              <Card variant="subtle" title={t(TERMINAL_COPY.presetLaunch)}>
+                <Stack gap="md">
                   {textField('command', t(TERMINAL_COPY.presetCommand), 'agy', { mono: true })}
-                  {areaField('argsText', t(TERMINAL_COPY.presetArgs), '--flag\nvalue', 3)}
+                  {areaField('argsText', t(TERMINAL_COPY.presetArgs), '--flag\nvalue', 3, { mono: true, hint: t(TERMINAL_COPY.presetArgsHint) })}
                   {areaField('envText', t(TERMINAL_COPY.presetEnv), t(TERMINAL_COPY.fieldEnvPlaceholder), 3, { mono: true, hint: t(TERMINAL_COPY.fieldEnvHint) })}
                   {!draft.isNew ? <HelperText>{t(TERMINAL_COPY.presetLaunchKeep)}</HelperText> : null}
                   {textField('probeBinary', t(TERMINAL_COPY.presetProbeBinary), 'agy', { mono: true })}
+                </Stack>
+              </Card>
+              <Card variant="subtle" title={t(TERMINAL_COPY.fieldModel)}>
+                <Stack gap="md">
                   {textField('modelFlag', t(TERMINAL_COPY.presetModelFlag), '--model', { mono: true })}
                   {textField('defaultModel', t(TERMINAL_COPY.presetDefaultModel), 'gemini-3-pro', { mono: true })}
                   {areaField('modelsText', t(TERMINAL_COPY.presetModels), t(TERMINAL_COPY.presetModelsPlaceholder), 3, { mono: true, hint: t(TERMINAL_COPY.presetModelsHint) })}
+                </Stack>
+              </Card>
+              <Card variant="subtle" title={t(TERMINAL_COPY.presetStatus)}>
+                <Stack gap="md">
                   <Field label={t(TERMINAL_COPY.presetStrategy)}>
-                    <Select value={draft.statusStrategy} inline={inline} disabled={saving} options={STRATEGY_OPTIONS} onChange={(e) => patch('statusStrategy', e.target.value as TerminalStatusStrategy)} />
-                  </Field>
-                  <Field label="Icon">
-                    <Select value={draft.icon} inline={inline} disabled={saving} options={ICON_OPTIONS} onChange={(e) => patch('icon', e.target.value)} />
+                    <Select value={draft.statusStrategy} inline={inline} disabled={write.pending} options={STRATEGY_OPTIONS} onChange={(e) => patch('statusStrategy', e.target.value as TerminalStatusStrategy)} />
                   </Field>
                   {areaField('blockedPatternsText', t(TERMINAL_COPY.presetBlockedPatterns), 'Do you want to proceed?', 2)}
                   {areaField('workingPatternsText', t(TERMINAL_COPY.presetWorkingPatterns), 'esc to interrupt', 2, { hint: t(TERMINAL_COPY.presetWorkingPatternsHint) })}
                 </Stack>
               </Card>
-            </div>
+            </Stack>
           )}
         </Stack>
       </ModalDialog>
+      <ConfirmDialog open={!!discard} inline={inline} danger onOpenChange={next => { if (!next) setDiscard(undefined) }}
+        title={t(TERMINAL_COPY.discardTitle)} confirmText={t(TERMINAL_COPY.discard)}
+        onConfirm={() => discard === 'dialog' ? onClose() : startEditing(null)} />
       <ConfirmDialog
-          open={confirmDeleteId !== null} onOpenChange={(nextOpen) => !nextOpen && setConfirmDeleteId(null)}
+          open={confirmDeleteId !== null && !stale} onOpenChange={(nextOpen) => !nextOpen && setConfirmDeleteId(null)}
           title={t(TERMINAL_COPY.delete)} description={confirmDeleteId ?? ''} confirmText={t(TERMINAL_COPY.delete)} cancelText={t(TERMINAL_COPY.cancel)}
           danger pending={deleting} inline={inline} onConfirm={() => void handleConfirmDelete()} onCancel={() => setConfirmDeleteId(null)}
         />

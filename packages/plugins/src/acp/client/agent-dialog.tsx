@@ -10,6 +10,7 @@ import {
   Callout,
   Card,
   Checkbox,
+  ConfirmDialog,
   EditorActions,
   ModalDialog,
   Field,
@@ -94,6 +95,10 @@ export interface AcpAgentDialogProps {
   actionError: string | undefined
   probeResult: AcpProbeResultDto | null
   probing: boolean
+  active?: boolean
+  dirty?: boolean
+  stale?: boolean
+  canSave?: boolean
   saving: boolean
   busy: boolean
   onProbe: () => void
@@ -123,23 +128,19 @@ function KvRowsCard(props: {
   const update = (idx: number, patch: Partial<EnvRowDraft>) =>
     props.onChange(props.rows.map((r, i) => (i === idx ? { ...r, ...patch } : r)))
   return (
-    <Card variant="subtle">
-      <Stack gap="sm">
-        <div className="flex-row justify-between items-center">
-          <strong>{props.title}</strong>
-          <Button variant="secondary" size="xs" icon="plus" onClick={() => props.onChange([...props.rows, { key: '', value: '' }])}>
-            {props.addLabel}
-          </Button>
-        </div>
+    <Card variant="subtle" title={props.title} actions={
+      <Button size="sm" icon="plus" onClick={() => props.onChange([...props.rows, { key: '', value: '' }])}>{props.addLabel}</Button>
+    }>
+      <Stack gap="md">
         {props.headerExtra}
         {props.rows.map((row, idx) => (
           <div key={idx} className="acp-kv-row">
-            <Input mono value={row.key} placeholder={props.keyPlaceholder} onChange={(e) => update(idx, { key: e.target.value })} />
+            <Input mono aria-label={props.keyPlaceholder} value={row.key} placeholder={props.keyPlaceholder} onChange={(e) => update(idx, { key: e.target.value })} />
             <Input
               mono
               type={props.secret ? 'password' : undefined}
               autoComplete={props.secret ? 'off' : undefined}
-              value={row.value}
+              aria-label={props.valuePlaceholder} value={row.value}
               placeholder={props.valuePlaceholder}
               onChange={(e) => update(idx, { value: e.target.value })}
             />
@@ -171,6 +172,7 @@ export function AcpAgentDialog({
   actionError,
   probeResult,
   probing,
+  active, dirty, stale, canSave = creating,
   saving,
   busy,
   onProbe,
@@ -182,6 +184,8 @@ export function AcpAgentDialog({
   const t = usePluginTranslator()
   const [manualModelId, setManualModelId] = useState('')
 
+  const [discard, setDiscard] = useState(false)
+  const requestClose = () => dirty || manualModelId ? setDiscard(true) : onClose()
   const nodeOptions = buildNodeOptions(nodes, draft.defaultNodeId, locale)
   const { models: selectedModels, active: activeDefaultModel } = selectedDraftModels(draft)
   const defaultModelOptions = selectedModels.map((m) => ({ value: m.id, label: formatModelOptionLabel(m) }))
@@ -220,13 +224,13 @@ export function AcpAgentDialog({
     setManualModelId('')
   }
 
-  return (
+  return <>
     <ModalDialog size="lg"
-      open={open}
-      onClose={onClose}
+      open={open} closeDisabled={busy}
+      onClose={requestClose}
       inline={inline}
       closeWatcher={false}
-      onSubmit={!busy && (creating || editingAgent) ? onSubmit : undefined}
+      onSubmit={!busy && canSave ? onSubmit : undefined}
       initialFocus="first-field"
       title={creating ? t(ACP_DRAWER_CREATE_TITLE) : editingAgent ? editingAgent.name : t(ACP_DRAWER_NOT_FOUND)}
       titleExtra={
@@ -240,8 +244,8 @@ export function AcpAgentDialog({
       footer={
         creating || editingAgent ? (
           <EditorActions
-            remove={!creating && editingAgent ? { label: t(ACP_DELETE), onClick: onRequestDelete } : undefined}
-            onCancel={onClose} cancelLabel={t(ACP_CANCEL)}
+            remove={!creating && editingAgent && !stale && !active ? { label: t(ACP_DELETE), onClick: onRequestDelete } : undefined}
+            onCancel={requestClose} saveDisabled={!canSave} cancelLabel={t(ACP_CANCEL)}
             onSave={onSubmit} saveLabel={t(creating ? ACP_CREATE : ACP_SAVE)} busy={busy} saving={saving}
           />
         ) : (
@@ -254,7 +258,9 @@ export function AcpAgentDialog({
       {!creating && !editingAgent ? (
         <Callout tone="warn">{t(ACP_DRAWER_NOT_FOUND)}</Callout>
       ) : (
-        <Stack gap="md">
+        <Stack gap="md" inert={busy}>
+          {active && <Callout tone="warn">{locale === 'zh-CN' ? '代理正在执行任务，结束后可保存或移除。' : 'Wait for active tasks to finish before saving or removing this agent.'}</Callout>}
+          {stale && <Callout tone="warn"><span role="alert">{locale === 'zh-CN' ? '代理已更新或删除，请重新打开核对。' : 'This agent changed or was deleted. Reopen it to review.'}</span></Callout>}
           {(formError !== null || actionError !== undefined) && (
             <Callout tone="err">
               <span>{formError ?? actionError}</span>
@@ -262,9 +268,8 @@ export function AcpAgentDialog({
           )}
 
           {creating && onApplyPreset && (
-            <Card variant="subtle">
+            <Card variant="subtle" title={t(ACP_PRESETS_LABEL)}>
               <div className="acp-preset-bar">
-                <span className="acp-section-title">{t(ACP_PRESETS_LABEL)}</span>
                 <div className="acp-preset-buttons">
                   {ACP_AGENT_PRESETS.map((preset) => (
                     <Button
@@ -360,14 +365,12 @@ export function AcpAgentDialog({
             </Stack>
           </Card>
 
-          <Card variant="subtle">
-            <Stack gap="sm">
-              <div className="flex-row justify-between items-center">
-                <strong>{t(ACP_SECTION_MODELS)}</strong>
-                <Button variant="secondary" size="sm" icon="refresh-cw" pending={probing} disabled={busy || draft.command.trim() === ''} onClick={onProbe}>
-                  {t(ACP_PROBE_BTN)}
-                </Button>
-              </div>
+          <Card variant="subtle" title={t(ACP_SECTION_MODELS)} actions={
+            <Button size="sm" icon="refresh-cw" pending={probing} disabled={busy || stale || draft.command.trim() === ''} onClick={onProbe}>
+              {t(ACP_PROBE_BTN)}
+            </Button>
+          }>
+            <Stack gap="md">
 
               {probeResult && (
                 <Callout tone="ok">
@@ -404,7 +407,7 @@ export function AcpAgentDialog({
               <div className="acp-manual-model-row">
                 <Input
                   mono
-                  value={manualModelId}
+                  aria-label={t(ACP_MANUAL_MODEL_PLACEHOLDER)} value={manualModelId}
                   placeholder={t(ACP_MANUAL_MODEL_PLACEHOLDER)}
                   onChange={(e) => setManualModelId(e.target.value)}
                   onKeyDown={(e) => {
@@ -450,8 +453,8 @@ export function AcpAgentDialog({
             addLabel={t(ACP_ADD_ENV)}
             rows={draft.envRows}
             keyPlaceholder="KEY"
-            valuePlaceholder="value"
-            removeLabel="Remove env row"
+            valuePlaceholder={locale === 'zh-CN' ? '变量值' : 'Value'}
+            removeLabel={locale === 'zh-CN' ? '移除变量' : 'Remove variable'}
             onChange={(envRows) => onPatchDraft({ envRows })}
           />
 
@@ -460,8 +463,8 @@ export function AcpAgentDialog({
             addLabel={t(ACP_ADD_SECRET)}
             rows={draft.secretWriteRows}
             keyPlaceholder="API_KEY"
-            valuePlaceholder="Write-only secret value"
-            removeLabel="Remove secret input row"
+            valuePlaceholder={locale === 'zh-CN' ? '密钥值' : 'Write-only secret value'}
+            removeLabel={locale === 'zh-CN' ? '移除密钥输入' : 'Remove secret input row'}
             secret
             onChange={(secretWriteRows) => onPatchDraft({ secretWriteRows })}
             headerExtra={
@@ -477,7 +480,7 @@ export function AcpAgentDialog({
                           variant="ghost"
                           size="xs"
                           icon="x"
-                          label={`Delete secret ${key}`}
+                          label={locale === 'zh-CN' ? `删除密钥 ${key}` : `Delete secret ${key}`}
                           onClick={() => onPatchDraft({ secretDeleteKeys: [...new Set([...draft.secretDeleteKeys, key])] })}
                         />
                       </Badge>
@@ -490,5 +493,7 @@ export function AcpAgentDialog({
         </Stack>
       )}
     </ModalDialog>
-  )
+    <ConfirmDialog open={discard} inline={inline} danger onOpenChange={setDiscard} onConfirm={onClose}
+      title={locale === 'zh-CN' ? '放弃未保存的修改？' : 'Discard unsaved changes?'} confirmText={locale === 'zh-CN' ? '放弃修改' : 'Discard'} />
+  </>
 }

@@ -42,19 +42,21 @@ export function usePortForwardManagerModel(props: PortForwardManagerScreenProps)
   const editingRule = rules[editingIndex]
   const editingRow = rows[editingIndex]
 
-  const baselineDraft = editingRule ? ruleToDraft(editingRule) : undefined
-  const initialDraft = () => baselineDraft ?? createEmptyDraft(nodeFilter || 'local')
-  const dialogTargetKey = creating ? `create:${nodeFilter}` : editingId !== undefined ? `edit:${editingId}:${editingRule ? 'ready' : 'missing'}` : 'closed'
-  const [form, setForm] = useState(() => ({ target: dialogTargetKey, draft: initialDraft(), error: null as string | null }))
-  if (form.target !== dialogTargetKey) {
-    setForm({ target: dialogTargetKey, draft: initialDraft(), error: null })
+  const target = creating ? `create:${nodeFilter}` : `edit:${editingId ?? ''}`
+  const current = editingRule ? ruleToDraft(editingRule) : createEmptyDraft(nodeFilter || 'local')
+  const initialForm = { target, rule: editingRule, baseline: current, draft: current, error: null as string | null }
+  const [form, setForm] = useState(initialForm)
+  const draftDirty = DRAFT_KEYS.some(k => form.draft[k] !== form.baseline[k])
+  const stale = form.rule?.id !== editingRule?.id || DRAFT_KEYS.some(k => current[k] !== form.baseline[k])
+  if (form.target !== target || (stale && !draftDirty)) {
+    setForm(initialForm)
     if (!dialogOpen) setPendingDelete(null)
   }
   const { draft, error: formError } = form
   const setFormError = (error: string | null): void => setForm((current) => ({ ...current, error }))
   const closeDialog = (): void => { setFormError(null); dialog.close() }
   const openCreateDialog = (): void => {
-    if (creating) setForm({ ...form, draft: initialDraft(), error: null })
+    if (creating) setForm(initialForm)
     dialog.openCreate()
   }
   const openEditDialog = (ruleId: string): void => { setFormError(null); dialog.openItem(ruleId) }
@@ -69,7 +71,9 @@ export function usePortForwardManagerModel(props: PortForwardManagerScreenProps)
     })
   }
 
+  const canSave = !actions.pending && !stale && (creating || (editingRule !== undefined && draftDirty))
   const submitDraft = async (): Promise<void> => {
+    if (!canSave) return
     setFormError(null)
     actions.clearError()
     const checked = validateDraftForm(draft, allowPublicBind)
@@ -119,16 +123,13 @@ export function usePortForwardManagerModel(props: PortForwardManagerScreenProps)
     })
   }
 
-  const draftDirty = baselineDraft !== undefined && DRAFT_KEYS.some((k) => draft[k] !== baselineDraft[k])
-
   return {
     loading,
     locale, nodes, allowPublicBind, rules, rows, counts, nodeFilter, query, statusFilter, filteredRows,
     setQuery, setStatusFilter, resetFilters, clearNodeFilter,
-    dialogOpen, creating, editingId, editingRule, editingRow, openCreateDialog, openEditDialog, closeDialog,
+    dialogOpen, creating, editingId, editingRule: editingRule ?? form.rule, editingRow, openCreateDialog, openEditDialog, closeDialog,
     draft, patchDraft: (patch: Partial<PortForwardDraftForm>) => setForm((current) => ({ ...current, draft: { ...current.draft, ...patch } })),
-    formError, draftDirty,
-    canSave: !actions.pending && (creating || (editingRule !== undefined && draftDirty)),
+    formError, draftDirty, stale, canSave,
     submitDraft, actions, toggleRule,
     pendingDelete, requestDelete: setPendingDelete, confirmDelete,
     pendingBulkConfirm, requestBulkConfirm: setPendingBulkConfirm, confirmBulk,

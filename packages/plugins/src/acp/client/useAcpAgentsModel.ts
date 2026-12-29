@@ -1,7 +1,7 @@
 /**
  * State & action controller hook for `AcpAgentsScreen` (pure `.ts` for Fast Refresh).
  */
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useState } from 'react'
 import type { ScreenProps } from '@helmx/protocol/browser'
 import { useHostNodes, usePluginAction, usePluginContext, usePluginDoc, usePluginLocale, useScreenDialog } from '@helmx/plugin-client'
 import {
@@ -31,6 +31,18 @@ import {
 
 export type AcpAgentsScreenProps = ScreenProps & { inlineDialog?: boolean }
 
+function withProbe(draft: AcpAgentDraft, models: AcpAgentDraft['candidateModels']) {
+  const candidateModels = mergeCandidateModels(draft.candidateModels, models)
+  const { active } = selectedDraftModels({ ...draft, candidateModels })
+  const supported = active?.supportedThinkingValues ?? []
+  return { ...draft, candidateModels, defaultThinkingLevel: supported.includes(draft.defaultThinkingLevel) ? draft.defaultThinkingLevel : '' }
+}
+
+// Probe results change model capabilities, but only selected IDs are a user choice.
+function settings(draft: AcpAgentDraft) {
+  return JSON.stringify({ ...draft, candidateModels: undefined })
+}
+
 export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
@@ -52,8 +64,6 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
   const [probeResult, setProbeResult] = useState<AcpProbeResultDto | null>(null)
   const [pendingDelete, setPendingDelete] = useState<AcpAgentRow | null>(null)
 
-  const agentsRef = useRef(agents)
-  agentsRef.current = agents
   const dialog = useScreenDialog({ param: 'edit', createParam: 'create', scope: props })
   const creating = dialog.creating
   const editingId = dialog.itemId
@@ -63,20 +73,30 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
     [agents, editingId],
   )
 
-  useEffect(() => {
+  const target = creating ? `create:${presetParam ?? localPresetId ?? ''}` : `edit:${editingId ?? ''}`
+  const [baseline, setBaseline] = useState({ target: '', agent: editingAgent, draft })
+  const changed = settings(draft) !== settings(baseline.draft)
+  const refreshed = editingAgent && baseline.agent !== editingAgent ? agentToDraft(editingAgent) : undefined
+  const stale = baseline.agent?.id !== editingAgent?.id || (!!refreshed && (
+    settings(withProbe(baseline.draft, refreshed.candidateModels)) !== settings(refreshed)
+    || JSON.stringify(baseline.agent?.secretEnvKeys) !== JSON.stringify(editingAgent?.secretEnvKeys)
+  ))
+  if (target !== baseline.target || (stale && !changed)) {
+    const preset = creating ? findAcpAgentPreset(presetParam ?? localPresetId) : undefined
+    const initial = editingAgent ? agentToDraft(editingAgent)
+      : preset ? createDraftFromPreset(preset.presetId, agents.map(a => a.id)) : createEmptyDraft()
+    setBaseline({ target, agent: editingAgent, draft: initial })
+    setDraft(initial)
+    setActivePresetId(preset?.presetId)
     setFormError(null)
     setProbeResult(null)
-    if (creating) {
-      const preset = findAcpAgentPreset(presetParam ?? localPresetId)
-      setActivePresetId(preset?.presetId)
-      setDraft(preset ? createDraftFromPreset(preset.presetId, agentsRef.current.map((a) => a.id)) : createEmptyDraft())
-    } else if (editingAgent) {
-      setActivePresetId(undefined)
-      setDraft(agentToDraft(editingAgent))
-    } else {
-      setActivePresetId(undefined)
-    }
-  }, [creating, editingAgent?.id, dialog.open, presetParam, localPresetId])
+  } else if (refreshed && !stale) {
+    setBaseline({ target, agent: editingAgent, draft: refreshed })
+    setDraft(withProbe(draft, refreshed.candidateModels))
+  }
+  const active = rows.some(row => row.id === editingId && row.activeExecutions > 0)
+  const canSave = !actions.pending && !stale && !active && (creating || (!!editingAgent && changed &&
+    JSON.stringify(buildSavePayloadFromDraft(draft)) !== JSON.stringify(buildSavePayloadFromDraft(baseline.draft))))
 
   const counts = useMemo(() => {
     let enabled = 0, disabled = 0, activeExecutions = 0, warmIdleProcesses = 0
@@ -109,7 +129,7 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
     setFormError(null)
     setProbeResult(null)
     setActivePresetId(preset.presetId)
-    setDraft((prev) => applyPresetToDraft(prev, preset, agentsRef.current.map((a) => a.id)))
+    setDraft((prev) => applyPresetToDraft(prev, preset, agents.map((a) => a.id)))
   }
 
   const closeDialog = (): void => {
@@ -134,15 +154,14 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
     if (!res) return
     const probedModels = parseModelOptions(res.availableModels)
     setProbeResult({ ...res, availableModels: probedModels })
-    setDraft((prev) => {
-      const candidateModels = mergeCandidateModels(prev.candidateModels, probedModels)
-      const { active } = selectedDraftModels({ ...prev, candidateModels })
-      const supported = active?.supportedThinkingValues ?? []
-      return { ...prev, candidateModels, defaultThinkingLevel: supported.includes(prev.defaultThinkingLevel) ? prev.defaultThinkingLevel : '' }
-    })
+    setDraft(prev => withProbe(prev, probedModels))
   }
 
   const submitDraft = async (): Promise<void> => {
+    if (!canSave) return
+    if (creating && agents.some(a => a.id === draft.id.trim())) {
+      return setFormError(locale === 'zh-CN' ? '代理 ID 已存在。' : 'Agent ID already exists.')
+    }
     setFormError(null)
     const built = buildSavePayloadFromDraft(draft)
     if (!built.ok) return setFormError(built.error)
@@ -157,8 +176,9 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
 
   const confirmDelete = async (): Promise<void> => {
     if (!pendingDelete) return
-    const target = pendingDelete
+    const target = rows.find(row => row.id === pendingDelete.id)
     setPendingDelete(null)
+    if (!target || target.activeExecutions > 0 || stale) return
     if (!(await actions.run('remove', { id: target.id }, { key: `remove:${target.id}` }))) return
     ctx.notify(locale === 'zh-CN' ? `已移除 ACP 代理 ${target.name}` : `Removed ACP agent ${target.name}`, 'success')
     if (editingId === target.id) dialog.close()
@@ -189,7 +209,8 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
     dialogOpen: dialog.open,
     creating,
     editingId,
-    editingAgent,
+    editingAgent: editingAgent ?? baseline.agent,
+    target, changed, stale, active, canSave,
     openCreateDialog: (presetId?: AcpAgentPresetId) => {
       setLocalPresetId(presetId)
       dialog.openCreate({ preset: presetId })

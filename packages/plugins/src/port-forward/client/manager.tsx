@@ -110,7 +110,8 @@ export function PortForwardManagerScreen(props: PortForwardManagerScreenProps): 
       />
 
       <PortForwardRuleDialog
-        open={model.dialogOpen} inline={props.inlineDialog} creating={model.creating}
+        key={model.creating ? 'create' : `edit:${model.editingId ?? ''}`}
+        open={model.dialogOpen} inline={props.inlineDialog} creating={model.creating} dirty={model.draftDirty} stale={model.stale}
         editingRule={model.editingRule} editingRow={model.editingRow} draft={model.draft} onDraftChange={model.patchDraft}
         formError={model.formError} actionError={actions.error} allowPublicBind={model.allowPublicBind}
         nodes={model.nodes} canSave={model.canSave} busy={actions.pending} saving={actions.pendingKey === 'save-drawer'}

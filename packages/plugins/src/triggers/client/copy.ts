@@ -45,6 +45,8 @@ export const TRIGGERS_COPY = {
   presetConfirmationHint: { en: 'Choose a preset with a working directory and no launch confirmation.', 'zh-CN': '选择已指定工作目录、无需启动确认的预设。' },
   presetNeedsDirectory: { en: 'Working directory required', 'zh-CN': '需指定工作目录' },
   presetUnavailable: { en: 'Preset unavailable', 'zh-CN': '快捷预设不可用' },
+  discardTitle: { en: 'Discard unsaved changes?', 'zh-CN': '放弃未保存的修改？' },
+  discard: { en: 'Discard', 'zh-CN': '放弃修改' },
   editConflict: { en: 'This trigger changed while you were editing. Reopen it before saving.', 'zh-CN': '编辑期间触发器已变更，请重新打开后再保存。' },
   reauthorize: { en: 'Rebind to the current version', 'zh-CN': '重新绑定当前版本' },
   authorizationHint: { en: 'Authorizing lets this trigger run the current workflow definition and preset automatically. Rebind after changes to the code, inputs or target.', 'zh-CN': '授权后，触发器可自动运行当前版本的工作流定义和预设。源码、参数或运行目标变更后需重新绑定。' },

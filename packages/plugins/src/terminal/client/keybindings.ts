@@ -599,7 +599,7 @@ export const TERMINAL_INPUT_COPY = buildCopy({
   runningMacro: ['Running (click to stop)', '执行中（点击中止）'], closePanel: ['Close', '关闭'], kbRecommendedSection: ['Current process', '当前进程'], kbCommonSection: ['Common', '公共快捷键'],
   kbOtherPresetsSection: ['Other processes', '其他进程'], kbProcessAutoChip: ['Auto', '自动'], kbProcessAllChip: ['All', '全部'],
   kbProcessManualHint: ['Manual process view (click to change)', '已手动切换进程视图（点击更改）'], kbProcessAutoHint: ['Auto-detected process (click to switch)', '自动识别进程（点击手动切换）'],
-  kbInsertIntoSendBoxBadge: ['SendBox', '填入输入框'], kbPresetScopeField: ['Target Processes (optional)', '适用进程（可选）'],
+  kbInsertIntoSendBoxBadge: ['SendBox', '填入输入框'], kbPresetScopeField: ['Target processes', '适用进程'],
   kbPresetScopeAll: ['Leave empty for common shortcuts available in every process.', '留空表示公共快捷键（所有进程可用）。'],
   kbProcessCustomPlaceholder: ['Add process name (e.g. pi, agy, vim)', '输入进程名（如 pi、agy、vim）'], kbProcessCustomAdd: ['Add', '添加'],
   kbFilterAll: ['All', '全部'], kbFilterCommon: ['Common', '公共'], kbTargetField: ['Execution Target', '执行方式'],

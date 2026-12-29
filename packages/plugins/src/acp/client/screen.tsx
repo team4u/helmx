@@ -91,7 +91,7 @@ export function AcpAgentsScreen(props: AcpAgentsScreenProps): ReactNode {
         onResetFilters={model.resetFilters}
       />
 
-      <AcpAgentDialog
+      <AcpAgentDialog key={model.target} active={model.active} dirty={model.changed} canSave={model.canSave} stale={model.stale}
         open={model.dialogOpen}
         inline={props.inlineDialog}
         creating={model.creating}

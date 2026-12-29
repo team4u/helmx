@@ -77,7 +77,7 @@ function libraryActions(workflows: Array<{ name: string; inputSchema: Record<str
     if (actionId === 'preset_list') return { presets }
     if (actionId === 'preset_save') {
       const rec = input as { name: string; workflowName?: string } & WorkflowPresetView
-      return { created: true, preset: makeWfPreset('preset_new', rec.name, rec.workflowName ?? 'report', { args: rec.args, dateRules: rec.dateRules }) }
+      return { created: !rec.id, preset: makeWfPreset(rec.id ?? 'preset_new', rec.name, rec.workflowName ?? 'report', { args: rec.args, dateRules: rec.dateRules }) }
     }
     return undefined
   }
@@ -294,10 +294,12 @@ test('预设抽屉：回填已存规则并原样保存；切换工作流裁剪�
     assert.equal(editor.dataset['dateRuleCount'], '1')
     assert.deepEqual([combobox(editor, 'Date range').textContent, combobox(editor, 'Time zone').textContent, combobox(editor, 'Start date field').textContent, combobox(editor, 'End date field').textContent], ['This month', 'Europe/Berlin', 'Start', 'End'])
     assert.equal(drawer.querySelector<HTMLInputElement>('input[aria-label="Label"]')!.value, 'monthly')
+    assert.ok(exactButton(drawer, 'Save').disabled)
+    await actSetValue(drawer.querySelector<HTMLInputElement>('input')!, 'Monthly report')
     await actClick(exactButton(drawer, 'Save'))
     await flushAct()
     assert.deepEqual(saveInputs(h), [{
-      id: 'p_monthly', overwrite: true, name: 'Monthly', workflowName: 'report', confirmBeforeRun: false, pinned: false, args: { label: 'monthly' },
+      id: 'p_monthly', overwrite: true, name: 'Monthly report', workflowName: 'report', confirmBeforeRun: false, pinned: false, args: { label: 'monthly' },
       dateRules: [{ preset: 'thisMonth', timezone: 'Europe/Berlin', start: '/startDate', end: '/endDate' }],
     }])
 
@@ -310,11 +312,12 @@ test('预设抽屉：回填已存规则并原样保存；切换工作流裁剪�
     await actSetValue(drawer.querySelector<HTMLInputElement>('input[aria-label="End"]')!, '2026-01-02')
     await actClick(exactButton(drawer, 'Save'))
     await flushAct()
-    assert.deepEqual(saveInputs(h).at(-1), { id: 'p_monthly', overwrite: true, name: 'Monthly', workflowName: 'report', confirmBeforeRun: false, pinned: false, args: { label: 'manual', startDate: '2026-01-01', endDate: '2026-01-02' } })
+    assert.deepEqual(saveInputs(h).at(-1), { id: 'p_monthly', overwrite: true, name: 'Monthly report', workflowName: 'report', confirmBeforeRun: false, pinned: false, args: { label: 'manual', startDate: '2026-01-01', endDate: '2026-01-02' } })
 
     await navigate({ preset: 'p_drift' })
     const driftDrawer = ui.container.querySelector<HTMLElement>('.wf-lib-dialog')!
     assert.equal(combobox(driftDrawer, 'Start date field').textContent, '/removed [missing]')
+    await actSetValue(driftDrawer.querySelector<HTMLInputElement>('input[aria-label="Label"]')!, 'drift')
     await actClick(exactButton(driftDrawer, 'Save'))
     assert.equal(saveInputs(h).length, 2)
     assert.match(driftDrawer.textContent ?? '', /Select the start and end date fields for date rule 1\./)
@@ -344,7 +347,7 @@ test('启动与预设保存失败时将服务端错误定位到参数字段', as
       if (target === 'run') {
         await actClick(buttonByText(rulesEditor(drawer)!, 'Add rule'))
         await actSetValue(label, 'invalid')
-      }
+      } else await actSetValue(label, 'invalid edit')
       await actClick(target === 'run' ? submitRunButton(drawer) : exactButton(drawer, 'Save'))
       await flushAct()
       assert.equal(label.getAttribute('aria-invalid'), 'true')

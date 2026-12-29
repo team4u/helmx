@@ -716,8 +716,13 @@ test('仅改预设通知保留原始参数顺序与未填写的默认字段', as
     onAction: (_plugin, action) => action === 'list' ? LIST_RAW : action === 'preset_list' ? { presets: [preset] } : { created: false, preset },
   }, { preset: preset.id }, async ({ h, ui }) => {
     const dialog = ui.container.querySelector('.wf-lib-dialog')!
+    assert.ok(exactButton(dialog, 'Save').disabled)
     await actClick(exactButton(notifyOptions(dialog)!, 'Silent'))
+    await actClick(exactButton(dialog, 'Cancel'))
+    await actClick(exactButton(ui.container.querySelector('[role="alertdialog"]')!, 'Cancel'))
+    assert.equal(selectedNotify(dialog), 'Silent')
     await actClick(exactButton(dialog, 'Save'))
+    assert.ok(exactButton(dialog, 'Save').disabled)
     const saved = h.log.actions.find(action => action.actionId === 'preset_save')?.input as WorkflowPresetView
     assert.equal(saved.notify, 'never')
     assert.equal(JSON.stringify(saved.args), JSON.stringify(args))

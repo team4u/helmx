@@ -199,8 +199,13 @@ test('A completed rename keeps the draft belonging to another vault', async () =
   ), async ({ container }) => {
     const renameInput = () => mustQuery<HTMLInputElement>(container, '.notes-vault-rename-row input')
     await dom.actClick(container.querySelectorAll('button[aria-label="Rename"]')[0])
+    assert.ok(button(container, 'Save').disabled)
     await dom.actType(renameInput(), 'New Work')
+    await dom.actClick(button(container, 'Cancel'))
+    await dom.actClick(button(container, 'Keep editing'))
+    assert.equal(renameInput().value, 'New Work')
     await dom.actClick(button(container, 'Save'))
+    assert.ok(button(container, 'Done').disabled)
     await dom.actClick(mustQuery(container, 'button[aria-label="Rename"]'))
     await dom.actType(renameInput(), 'Personal draft')
     await React.act(async () => { rename.resolve({ ...work, label: 'New Work' }) })
