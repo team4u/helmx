@@ -6,6 +6,7 @@ import { FileNotFoundError } from '@helmx/env-io'
 import type { NodeForwardService } from '@helmx/envfabric'
 import {
   CORE_OPERATIONS,
+  contentReferences,
   HelmxError,
   pickDefinedFields,
   type MaybePromise,
@@ -160,16 +161,20 @@ const dispatchCoreOperations = createCoreOperationRouter(CORE_OPERATIONS, (kerne
     'credentials.list': async () => (await kernel.credentials.list()).map((id) => ({ id, configured: true })),
     'credentials.set': async ({ id, value }) => {
       requireUtf16LengthAtMost('value', value, 64 * 1024)
+      if (contentReferences(value).length || value === '[REDACTED]') {
+        throw new ValidationError('Credential value contains an unresolved privacy reference or redaction marker')
+      }
       await kernel.credentials.set(id, value)
       await kernel.models.reloadModels()
       return { ok: true }
     },
     'credentials.delete': async (input) => { await kernel.credentials.delete(input.id); await kernel.models.reloadModels(); return { ok: true } },
 
-    'auth.status': async (_input, { route }) => {
-      const { configured } = await requireAccount(kernel).status()
-      const token = bearerToken(route.request)
-      return { configured, authenticated: token !== undefined && (await verifyBearerToken(kernel, token)) !== null }
+    'auth.status': async (input, ctx) => {
+      // The public pre-login route does not pass through the authenticated Action dispatcher.
+      const token = bearerToken(ctx.route.request)
+      const auth = token ? await verifyBearerToken(kernel, token) : null
+      return commands['auth.status'](input, { ...ctx, authKind: auth?.kind })
     },
     'auth.setup': async (input, { route }) => {
       if (!isSetupOriginAllowed(route.request, route.request.headers.get('origin'))) {

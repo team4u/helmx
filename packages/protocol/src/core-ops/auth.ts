@@ -1,20 +1,19 @@
 /**
  * Declarative Core Operation specifications for the `auth` domain.
  *
- * SECURITY RED LINE: `auth.*` endpoints stay public pre-auth HTTP/CLI operations with `action: false`
- * so models and plugins can never initialize passwords or mint authentication tokens.
+ * Only setup and login mint authentication tokens and stay outside the Action catalog.
  */
 import { REQUEST_SCHEMAS } from '../request-schemas.js'
 import { defineCoreOp, type CoreOperationSpec } from './types.js'
 
 export const AUTH_CORE_OPERATIONS = [
   defineCoreOp('auth.status', {
-    description: 'View authentication status plus the local Hub lifecycle snapshot',
+    description: 'Check whether the Hub account is configured and whether this request has a verified bearer token',
     cli: {
       command: ['status'],
       description: 'View authentication status (GET /api/auth/status) plus the local Hub lifecycle snapshot',
     },
-    action: false,
+    action: { idempotent: true, readOnly: true },
   }),
   defineCoreOp('auth.setup', {
     description: 'Initialize the admin password and log in (POST /api/auth/setup)',

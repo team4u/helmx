@@ -49,7 +49,7 @@
 | --- | --- |
 | `helmx setup [--password <pw>]` | 初始化管理员密码并登录（省略 `--password` 在 TTY 掩码提示输入或从 stdin 读取一行） |
 | `helmx login [--password <pw>]` | 登录已有 Hub 并保存凭据至 `<dataDir>/cli-token` |
-| `helmx status` | 查看 Hub 认证状态，若本机存在 Hub 安装目录则附带本地 Hub 运行态快照 |
+| `helmx status` | 查看 Hub 认证状态，本机有 Hub 安装目录时还会显示本地运行态。`core:auth.status` 返回账户配置状态及本次请求的认证状态，原生工具调用不携带 HTTP 令牌 |
 | `helmx doctor` | 只读全面体检：检查 `data_dir` 权限、`local_hub` 安装状态、`hub` 连通性/鉴权、`models` 与 `nodes`（无修改副作用） |
 
 ---
@@ -212,7 +212,7 @@ CLI 去重后按上限顺序分批，每批独立执行。存在单项失败时�
 | `helmx providers list` | `core:providers.list` 读取已配置的自定义网关列表（不包含密钥） |
 | `helmx providers set` | CLI 用 `--input <jsonArray>`，`core:providers.set` 接收 `{ providers: [...] }`。完整替换自定义网关列表并重载模型，严禁含明文密钥 |
 | `helmx credentials list` | 查看服务端加密凭据 ID 列表（不暴露明文；`credentials.*` 维持 `action: false` 不进入 LLM 工具上下文，CLI 正常可用） |
-| `helmx credentials set <id>` | `--value <secret>`（只写不读；省略 `--value` 在 TTY 掩码交互输入；支持人类与 `process` Token 调用） |
+| `helmx credentials set <id>` | 只写。省略 `--value` 时从终端掩码输入或标准输入读取。会话内可用隐私插件已授权的原值引用作为双引号包裹的 `--value` 参数。未解析的占位符不能覆盖原凭据 |
 | `helmx credentials delete <id>` | 删除指定服务端凭据（支持人类与 `process` Token 调用） |
 | `helmx api <method> <path>` | 原始 HTTP 逃生舱：`method` 支持 `GET\|POST\|PUT\|PATCH\|DELETE`，支持 `--input <json>` 与可重复 `--field <k=v>`（`GET` 禁传请求体） |
 
@@ -314,6 +314,7 @@ helmx env exec --node gpu-1 --cwd /srv/project --timeout 300000 --stream -- pnpm
 
 | 命令 | 支持参数与行为说明 |
 | --- | --- |
+| `helmx-node prepare <nodeId>` | `--hub <url>`，可选 `--data-dir <dir>`。在设备上准备身份，输出 `core:nodes.issue` 所需的 `nodeId` 和 `tokenDigest`。登记后用 `helmx-node start -d` 启动，详见[节点接入](../getting-started/installation.md#接入远端节点) |
 | `helmx-node connect <hubUrl>` | `--token <token>`（必填 JOIN Token `nodeId:secret`）、`--hub <url>`、`--once`（完成首轮注册探测后退出）、`--data-dir <dir>`、`--json`。绑定身份并在前台运行节点 |
 | `helmx-node start` | `[-d \| --daemon]`（后台脱离启动，通过 Node stdio IPC `helmx-node.ready` 等待就绪并写 `node.pid`，Token 绝不进 argv）、`[--token <token>]`、`[--hub <url>]`、`--data-dir <dir>`、`--json`。不加 `-d` 时作为稳定前台启动器（供 `systemd` / `launchd` 主进程追踪升级交接，收到 SIGTERM/SIGINT 后转发控制通道优雅停机） |
 | `helmx-node stop` | `--data-dir <dir>`、`--json`。通过已验证 `instanceId` 的控制通道优雅停止后台守护进程，拒绝盲目给未验证 PID 发信号 |

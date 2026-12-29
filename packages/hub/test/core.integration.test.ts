@@ -373,6 +373,33 @@ test('核心闭环 1 & 2：受管 bash HELMX_TOKEN 免磁盘登录直连 CLI 且
   assert.ok(!toolCtx.includes(managedToken) && toolCtx.includes('CLI_OK') && toolCtx.includes('helmx.input') && toolCtx.includes('credentials is') && toolCtx.includes('entries') && /id\\?"?\s*:\s*1\b/.test(toolCtx))
 })
 
+test('会话进程通过受管 CLI 写入、列举、删除凭据，响应不含明文', async t => {
+  const { kernel, hubUrl } = mainEnv
+  const handle = kernel.processTokens.createProcessToken()
+  t.onTestFinished(() => handle.dispose())
+  const env = {
+    HELMX_HUB_URL: hubUrl, HELMX_DATA_DIR: useTempDir(t, 'helmx-cli-managed-credentials-'),
+    HELMX_TOKEN: handle.tokenForScope({ nodeId: 'local', conversationId: ROOT_ID }),
+  }
+  const id = 'credential-parity-test'
+  const secret = 'isolated-credential-fixture-97853'
+  const invoke = async (args: string[], stdin?: string) => {
+    const result = await runCliInProcess(['credentials', ...args, '--json'], env, stdin)
+    assert.ok(!result.out.includes(secret) && !result.err.includes(secret))
+    assert.equal(result.code, 0, result.err)
+    return JSON.parse(result.out)
+  }
+  await invoke(['set', id], secret + '\n')
+  assert.ok(kernel.stash.redact(secret) !== secret)
+  assert.deepEqual((await invoke(['list'])).find((item: { id: string }) => item.id === id), { id, configured: true })
+  const invalid = await runCliInProcess(['credentials', 'set', id, '--json'], env, `{{HX_PASSWORD_${id}}}`)
+  assert.notEqual(invalid.code, 0)
+  assert.ok(await kernel.credentials.get(id) === secret)
+  await invoke(['delete', id])
+  assert.ok(!(await invoke(['list'])).some((item: { id: string }) => item.id === id))
+  assert.deepEqual(sqliteTablesContaining(dbPath, secret), [])
+})
+
 test('CLI stores a relative date rule and launches a preset with concrete dates', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-date-rules-')
   const env = { HELMX_HUB_URL: mainEnv.hubUrl, HELMX_DATA_DIR: dir, HELMX_TOKEN: mainEnv.token }

@@ -7,7 +7,7 @@ export type RuntimeServicesHost = Pick<KernelRuntime,
 >
 
 export type CoreActionsRuntimeHost = Pick<KernelRuntime,
-  | 'asks' | 'conversations' | 'queryConversationTrees' | 'models' | 'providers' | 'nodes' | 'pluginManagement' | 'profiles' | 'scopedSkills'
+  | 'auth' | 'asks' | 'conversations' | 'queryConversationTrees' | 'models' | 'providers' | 'nodes' | 'pluginManagement' | 'profiles' | 'scopedSkills'
   | 'templates' | 'stash' | 'nodeForward' | 'skills' | 'uiPreferences'
 > & { readonly artifacts: Pick<KernelRuntime['artifacts'], 'list'> }
 

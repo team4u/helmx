@@ -4,11 +4,17 @@
 import { compareStrictSemver, isStrictSemver, omitUndefined, pickDefinedFields } from '@helmx/protocol';
 import { readPidRecord, UsageError } from '../cli-context.js';
 import { controlRequest, readCurrentRelease } from '@helmx/env-io';
-import { bindIdentityFromJoinToken, readNodeIdentity } from '../daemon/identity.js';
+import { bindIdentityFromJoinToken, prepareNodeIdentity, readNodeIdentity } from '../daemon/identity.js';
 import { runDaemonProcess } from '../daemon-process.js';
 import { runForegroundLauncher, startDaemon } from '../launcher.js';
 import { detectNodeInstallMode } from '../service-entry.js';
 import { flagString, readNodeIdentityStrict, resolveHubUrl, statusDaemon, stopDaemon, type CommandContext } from './shared.js';
+
+export async function prepareCommand({ io, parsed, dataDir, emit }: CommandContext): Promise<number> {
+  const hubUrl = await resolveHubUrl(io, parsed, true);
+  emit(await prepareNodeIdentity(dataDir, parsed.positional[0]!, hubUrl));
+  return 0;
+}
 
 export async function connectCommand({ io, parsed, dataDir, emit }: CommandContext): Promise<number> {
   const { runNodeDaemonHandle } = await import('../daemon/index.js');

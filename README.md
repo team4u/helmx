@@ -85,6 +85,8 @@ Press `Ctrl+.` or type `/plan` to switch a top-level conversation into read-only
 
 ## Cross-machine execution without inbound SSH
 
+For [AI-assisted enrollment](docs/getting-started/installation.md#让-ai-办理接入), run `helmx-node prepare <nodeId> --hub <url> --json` on the target device and give the output to Helmx. The token stays on that device. Once registered, run `helmx-node service install`.
+
 Install `@helmx/node` on any Linux, macOS, or Windows machine and enroll it with a one-time token (`helmx nodes issue <nodeId>`):
 
 ```bash

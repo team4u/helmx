@@ -33,7 +33,7 @@ const NON_AGENT_PUBLIC_ACTIONS: Readonly<Record<string, string>> = {
   'builtin:workflow.mark_read': 'Human unread-clear control for standalone workflow runs',
 }
 
-const CORE_HOST_DELEGATED_DOMAINS = new Set(['core:providers', 'core:omnibox', 'core:models', 'core:plugins', 'core:asks', 'core:skills', 'core:templates', 'core:preferences'])
+const CORE_HOST_DELEGATED_DOMAINS = new Set(['core:auth', 'core:providers', 'core:omnibox', 'core:models', 'core:plugins', 'core:asks', 'core:skills', 'core:templates', 'core:preferences'])
 
 let env: HubTestEnv
 beforeAll(async () => { env = await openHubTestEnv({ prefix: 'helmx-skill-action-coverage-' }) })
