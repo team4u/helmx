@@ -3,60 +3,85 @@
  * - `vitest.config.ts` (`SlowFirstSequencer` starts heavy files at t=0 to eliminate barrier tails)
  * - `scripts/test-suites.mjs` (`--shard=k/n` LPT greedy balancing across parallel CI runners)
  *
- * Weights reflect relative wall-clock cost across Linux + Windows CI runs (higher = slower).
- * Unlisted files receive default weight `1` in shard balancing and priority `0` in sequencing.
+ * From Vitest file timings in CI run 52267810494. Keep max(Windows, 2 × Ubuntu) >= 10 s,
+ * rounded to seconds. Scaling Ubuntu by 2 keeps its outliers visible while favoring
+ * Windows, where the sum of file durations was 2.65 times higher.
+ * Use one ranking on every host so local shard selection matches CI. Short / new files
+ * share a coarse cost for balancing but keep priority zero in the cold sequencer.
  */
+export const DEFAULT_TEST_WEIGHT = 2;
 
 /** @type {ReadonlyMap<string, number>} */
 export const COLD_SLOW_TEST_PRIORITY = new Map([
-  // Top slow `dom` files
-  ['packages/plugins/test/terminal-client.test.tsx', 100],
-  ['packages/web/test/conversation-drawer-nav.test.tsx', 95],
-  ['packages/web/test/conversation-right-stage-desktop.test.tsx', 94],
-  ['packages/web/test/helmx-store-shortcuts-e2e.test.tsx', 93],
-  ['packages/web/test/agent-standby.test.tsx', 92],
-  ['packages/web/test/template-slot-composer.test.tsx', 91],
-  ['packages/web/test/conversation-window-keepalive.test.tsx', 90],
-  ['packages/web/test/notes-client-editor.test.tsx', 89],
-  ['packages/web/test/notes-client-interactions.test.tsx', 88],
-  ['packages/plugins/test/workflow-library-screen.test.ts', 87],
-
-  // Top slow `node` / integration files (Linux + Windows CI empirical p50/p90)
-  ['packages/plugins/test/acp-provider.integration.test.ts', 125],
-  ['packages/plugins/test/swarm-worktree.integration.test.ts', 120],
-  ['packages/plugins/test/terminal-core.test.ts', 115],
-  ['packages/kernel/test/tools.test.ts', 110],
-  ['packages/hub/test/worktree-inspect.integration.test.ts', 108],
-  ['packages/plugins/test/notes-plugin.test.ts', 105],
-  ['packages/kernel/test/context-usage.test.ts', 102],
-  ['packages/kernel/test/timeline-events.test.ts', 100],
-  ['packages/hub/test/worktree-runtime.integration.test.ts', 98],
-  ['packages/hub/test/node-auto-upgrade.test.ts', 96],
-  ['packages/hub/test/terminal-e2e.integration.test.ts', 95],
-  ['packages/plugins/test/swarm-routing.integration.test.ts', 94],
-  ['packages/plugins/test/subagent-workflow-tools.test.ts', 93],
-  ['packages/hub/test/env-app.integration.test.ts', 92],
-  ['packages/payload/test/payload.test.ts', 91],
-  ['packages/cli/test/scripts/check-changed.test.ts', 90],
-  ['packages/plugins/test/workflow-standalone.test.ts', 89],
-  ['packages/plugins/test/plugin-client.test.ts', 88],
-  ['packages/cli/test/scripts/release-script.test.ts', 87],
-  ['packages/plugins/test/swarm-lifecycle.integration.test.ts', 86],
-  ['packages/hub/test/core.integration.test.ts', 85],
-  ['packages/kernel/test/env-fabric.test.ts', 84],
-  ['packages/payload/test/update-handoff.test.ts', 83],
-  ['packages/cli/test/scripts/cli-plugin-sdk-types.test.ts', 82],
-  ['packages/cli/test/scripts/build-runner-test-suites.test.ts', 81],
-  ['packages/plugins/test/native-worktree-cleanup.test.ts', 80],
-  ['packages/plugins/test/worktree-process-usage.test.ts', 79],
-  ['packages/plugins/test/native-worktree-allocation.test.ts', 78],
-  ['packages/kernel/test/guarded-mutation.test.ts', 77],
-  ['packages/plugins/test/omnibox-search.test.ts', 76],
-  ['packages/plugins/test/plan-plugin.integration.test.ts', 75],
-  ['packages/kernel/test/runtime.test.ts', 74],
-  ['packages/hub/test/subagent-depth.test.ts', 73],
-  ['packages/cli/test/cli-scaffold-app.test.ts', 72],
-  ['packages/cli/test/cli-plugin-dx.test.ts', 71],
+  ['packages/cli/test/cli-plugin-dx.test.ts', 67],
+  ['packages/plugins/test/acp-provider.integration.test.ts', 62],
+  ['packages/hub/test/worktree-inspect.integration.test.ts', 55],
+  ['packages/plugins/test/swarm-worktree.integration.test.ts', 46],
+  ['packages/cli/test/cli-scaffold-app.test.ts', 42],
+  ['packages/hub/test/env-app.integration.test.ts', 37],
+  ['packages/web/test/conversation-right-stage-desktop.test.tsx', 35],
+  ['packages/hub/test/worktree-runtime.integration.test.ts', 26],
+  ['packages/web/test/notes-client-editor.test.tsx', 26],
+  ['packages/plugins/test/workflow-library-screen.test.ts', 25],
+  ['packages/web/test/conversation-window-keepalive.test.tsx', 25],
+  ['packages/platform/test/platform.test.ts', 24],
+  ['packages/plugins/test/collaboration-dispatch-target.integration.test.ts', 24],
+  ['packages/plugins/test/collaboration.integration.test.ts', 24],
+  ['packages/plugins/test/terminal-client.test.tsx', 24],
+  ['packages/web/test/notes-client-interactions.test.tsx', 24],
+  ['packages/plugins/test/acp-swarm-mcp.integration.test.ts', 22],
+  ['packages/web/test/projects-screen.test.tsx', 22],
+  ['packages/hub/test/terminal-e2e.integration.test.ts', 21],
+  ['packages/hub/test/models-filter.test.ts', 20],
+  ['packages/plugins/test/plan-plugin.integration.test.ts', 20],
+  ['packages/plugins/test/workflow-date-rules-client.test.ts', 20],
+  ['packages/web/test/omnibox-modal.test.tsx', 20],
+  ['packages/cli/test/scripts/cli-plugin-sdk-types.test.ts', 19],
+  ['packages/hub/test/core.integration.test.ts', 18],
+  ['packages/plugins/test/swarm-lifecycle.integration.test.ts', 18],
+  ['packages/kernel/test/spawn-reattach-replay.integration.test.ts', 17],
+  ['packages/cli/test/scripts/build-runner-build-verify.test.ts', 16],
+  ['packages/hub/test/plugin-dx-loop.test.ts', 16],
+  ['packages/web/test/assistant-activity.test.tsx', 16],
+  ['packages/web/test/conversation-drawer-nav.test.tsx', 16],
+  ['packages/web/test/helmx-store-shortcuts-e2e.test.tsx', 16],
+  ['packages/web/test/right-stage-draft-guard.test.tsx', 16],
+  ['packages/web/test/template-slot-composer.test.tsx', 16],
+  ['packages/cli/test/scripts/release-script.test.ts', 15],
+  ['packages/hub/test/runtime-boundaries.test.ts', 15],
+  ['packages/plugins/test/notes-plugin.test.ts', 15],
+  ['packages/plugins/test/subagent-workflow-tools.test.ts', 15],
+  ['packages/plugins/test/swarm-routing.integration.test.ts', 15],
+  ['packages/web/test/mobile-bottom-nav.test.tsx', 15],
+  ['packages/cli/test/scripts/check-changed.test.ts', 14],
+  ['packages/kernel/test/restart-graceful-recovery.integration.test.ts', 14],
+  ['packages/plugins/test/btw-plugin.integration.test.ts', 14],
+  ['packages/plugins/test/workflow-service-core.test.ts', 14],
+  ['packages/plugins/test/worktree-attach-current.integration.test.ts', 14],
+  ['packages/cli/test/cli-auth-credentials.test.ts', 13],
+  ['packages/hub/test/action-discovery.integration.test.ts', 13],
+  ['packages/kernel/test/timeline-events.test.ts', 13],
+  ['packages/payload/test/payload.test.ts', 13],
+  ['packages/web/test/agent-standby.test.tsx', 13],
+  ['packages/env-io/test/json-config-file.test.ts', 12],
+  ['packages/kernel/test/tools.test.ts', 12],
+  ['packages/plugins/test/native-worktree-allocation.test.ts', 12],
+  ['packages/plugins/test/swarm-recovery.integration.test.ts', 12],
+  ['packages/plugins/test/swarm-worktree-recovery.integration.test.ts', 12],
+  ['packages/plugins/test/swarm.test.ts', 12],
+  ['packages/ui/test/markdown-editor.test.tsx', 12],
+  ['packages/web/test/notes-client-multidoc.test.tsx', 12],
+  ['packages/web/test/overview-rendering.test.ts', 12],
+  ['packages/web/test/workspace-file-preview.test.tsx', 12],
+  ['packages/hub/test/control-channel.test.ts', 11],
+  ['packages/plugins/test/projects-store.integration.test.ts', 11],
+  ['packages/plugins/test/tiers-plugin.test.ts', 11],
+  ['packages/plugins/test/workflow.test.ts', 11],
+  ['packages/web/test/agent-standby-commands.test.tsx', 11],
+  ['packages/web/test/memory-client-interactions.test.ts', 11],
+  ['packages/web/test/mobile-drawer.test.tsx', 11],
+  ['packages/plugins/test/terminal-core.test.ts', 10],
+  ['packages/plugins/test/workflow-sources.integration.test.ts', 10],
 ]);
 
 /**
@@ -100,11 +125,7 @@ export function selectShardFiles(files, shard, weights = COLD_SLOW_TEST_PRIORITY
   }
   if (count === 1) return [...files].sort();
 
-  // Scale known heavy files relative to default weight=1 so LPT balances both heavy outliers and file counts.
-  const weightOf = (file) => {
-    const prio = weights.get(file);
-    return prio === undefined ? 1 : Math.max(2, Math.round(prio / 10));
-  };
+  const weightOf = (file) => weights.get(file) ?? DEFAULT_TEST_WEIGHT;
 
   const ranked = [...files].sort((a, b) => {
     const diff = weightOf(b) - weightOf(a);
