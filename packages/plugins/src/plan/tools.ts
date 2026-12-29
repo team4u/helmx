@@ -62,7 +62,7 @@ function checkPlanningPrecondition(
 ): { ok: true; conv: ConversationSummary; current: PlanConversationRecord } | { ok: false; result: PluginToolResultEnvelope } {
   if (state.isStopping()) return { ok: false, result: toolError(`builtin:plan is stopping; cannot ${stoppingAction}.`) }
   const conv = ctx.host.getConversation(conversationId)
-  if (!isPlanConversationEligible(conv)) return { ok: false, result: toolError(`${toolName} is only allowed in top-level human conversations.`) }
+  if (!isPlanConversationEligible(conv)) return { ok: false, result: toolError(`${toolName} is only allowed in top-level conversations.`) }
   const current = state.getRecord(conversationId)
   if (!current || current.mode !== 'planning') return { ok: false, result: toolError(`${toolName} is only allowed while in planning mode.`) }
   return { ok: true, conv, current }
@@ -326,7 +326,7 @@ const PLAN_PROPOSE_INPUT_SCHEMA = s.object({
 export function registerPlanTools(ctx: HelmxPluginContext, state: PlanStateManager, getExecutionModel: () => string | undefined): void {
   ctx.tool<Infer<typeof PLAN_SAVE_INPUT_SCHEMA>>({
     name: PLAN_TOOL_SAVE,
-    description: 'Save or update the current plan draft (plan mode only, top-level human conversations only).',
+    description: 'Save or update the current plan draft (plan mode only, top-level conversations only).',
     promptGuidelines: [
       'Use plan_save only while in plan mode to record or refine a self-contained, review-friendly Markdown implementation plan before calling plan_propose; do not duplicate the plan body in chat.',
     ],

@@ -82,7 +82,7 @@ flowchart TD
 
 ### 4. 结构化草拟、版本对比与面板人工编辑
 
-- **`plan_save({ title, markdown })`**：写入或更新草稿（`title` 1..120 字符，`markdown` 1..98,304 UTF-8 字节，经 `ctx.host.redact` 脱敏）。若脱敏后的标题与正文与当前草稿完全一致，幂等跳过版本递增与基线覆盖；有改动则递增 `version` 并维护 `previousDraft`（`plan_propose` 时记录 `lastProposedVersion`，使提审后的多轮修改统一对比到最近一次提审版本，直至下次提审）。
+- **`plan_save({ title, markdown, expectedVersion? })`**：写入或更新草稿（`title` 1..120 字符，`markdown` 1..98,304 UTF-8 字节，经 `ctx.host.redact` 脱敏）。若脱敏后的标题与正文与当前草稿完全一致，幂等跳过版本递增与基线覆盖；有改动则递增 `version` 并维护 `previousDraft`（`plan_propose` 时记录 `lastProposedVersion`，使提审后的多轮修改统一对比到最近一次提审版本，直至下次提审）。
 - **自包含计划格式**：由于用户批准时常选全新上下文交接，执行者将看不到此前调研聊天记录，因此 `plan.mode` 引导草稿自带完整文件路径、关键符号、分步改动与验收命令，并按需包含 `## Goal`、`## User Review Required`（GitHub Alerts）、`## Proposed Changes`（`[MODIFY]`/`[NEW]`/`[DELETE]` 标记与工作区文件链接）及 `## Verification Plan`；同时要求不在聊天正文重复粘贴计划全文。
 - **工作台「执行计划」面板（`PlanWorkbenchPanel`）**：
   - 支持直接点「编辑」修改草稿标题与正文，保存时调用 `update_draft` 并携带 `expectedVersion` 做 CAS 乐观锁校验（外部已更新时编辑器内提前弹出警告并支持「加载最新版」，冲突保存返回 `409 plan_draft_conflict`）；
@@ -128,7 +128,7 @@ flowchart TD
 
 | 工具名 | 必填参数 | 约束与说明 |
 | :--- | :--- | :--- |
-| `plan_save` | `title`, `markdown` | 仅顶层会话 `planning` 模式可用；`title` 1..120 字符、`markdown` 1..98,304 UTF-8 字节；同内容幂等跳过版本递增 |
+| `plan_save` | `title`, `markdown`, `expectedVersion?` | 版本不匹配返回 `plan_draft_conflict`，不会覆盖其他编辑。 仅顶层会话 `planning` 模式可用；`title` 1..120 字符、`markdown` 1..98,304 UTF-8 字节；同内容幂等跳过版本递增 |
 | `plan_propose` | `summary` | 要求已有草稿且无并发挂起审批；`summary` 1..300 字符纯文本（拒绝代码围栏）；提交后挂起等待人类审批 |
 
 注：计划模式下同时保留只读与澄清工具 `read`、`read_artifact`、`load_skill`、`ask_user`、`bash`、`run_action`（受只读幂等守卫约束）。

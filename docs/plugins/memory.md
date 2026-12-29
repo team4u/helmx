@@ -40,7 +40,8 @@ Projects 提供 `helmx.project-context`。Memory 在 `turn_settled` 采集前确
 
 ### 2. 在对话中读写与检索记忆
 
-- **写入**：调用 `update_memory` 工具——省略 `target`（或传 `"MEMORY.md"`）更新 L0 主记忆；传 kebab-case 主题标识（如 `target: "deploy-topology"`、`description: "..."`）创建、追加、替换或删除（`mode: "delete"`）对应 L1 主题记忆。
+- 通过 Action 显式写入时，转发和混合来源的回合也可以指定目标项目。省略目标时仍检查项目范围，自动整理沿用原有的来源筛选。
+- **写入**使用 `update_memory` 工具——省略 `target`（或传 `"MEMORY.md"`）更新 L0 主记忆；传 kebab-case 主题标识（如 `target: "deploy-topology"`、`description: "..."`）创建、追加、替换或删除（`mode: "delete"`）对应 L1 主题记忆。
 - **读取与检索**：按需调用 `run_action({ actionId: "builtin:memory.get", input: { topic: "<slug>" } })` 读取单篇主题正文，或 `run_action({ actionId: "builtin:memory.search", input: { query: "..." } })` 检索主记忆与全部主题（多词 AND 匹配，返回 `{ results, hasMore }`；`limit` 默认 30、上限 200，`allProfiles: true` 跨全部角色检索且与 `profileId` 互斥；回溯原始对话历史仍走 `core:conversations.search`）。
 
 ### 3. CLI 快捷操作
