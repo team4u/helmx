@@ -54,6 +54,40 @@ describe('后台 workflow run 通知与恢复', () => {
     await checkOnRestart({ dataDir, host, kv }, () => checkDelivery(notify), fail ? 2 : 1)
   })
 
+  it('结算后崩溃补发先对账，按子会话提交顺序确认，排队、已撤回及无回执的输入均不能授权', async (t) => {
+    const kv = createMemoryKvStore<RunHeader>()
+    const host = makeHost()
+    const id = 'wf_guidance_outbox'
+    const requests = ['newer', 'older', 'queued', 'withdrawn', 'missing']
+    kv.set(id, {
+      id, kind: 'subagent', name: 'review', conversationId: 1, status: 'completed', phase: 'settled',
+      createdAt: 1, updatedAt: 2, notifyParentOnSettle: true, execution: { conversationId: 42 },
+      workId: 'b'.repeat(32), revision: 1,
+      pendingGuidance: requests.map((requestId, i) => ({ childId: 42, requestId, inputId: `parent-${i}`, revision: i + 2 })),
+    })
+    const queried: string[] = []
+    await checkOnRestart({
+      dataDir: createTempDir(t, 'wf-guidance-outbox-'), host, kv,
+      async getConversationSubmission(childId, requestId) {
+        assert.equal(childId, 42)
+        queried.push(requestId)
+        switch (requestId) {
+          case 'newer': return { requestId, id: 12, status: 'done' }
+          case 'older': return { requestId, id: 11, status: 'placed' }
+          case 'queued': return { requestId, id: 13, status: 'queued' }
+          case 'withdrawn': return { requestId, id: 14, status: 'unanswered', unplaced: true }
+        }
+      },
+    }, () => {
+      assert.deepEqual(queried, requests)
+      assert.deepEqual(host.settledCalls.map(c => c.summary.guidance), [{ inputId: 'parent-0', revision: 2 }])
+      const header = readHeader(kv, id)
+      assert.ok(header.kind === 'subagent' && header.notifiedAt)
+      assert.equal(header.pendingGuidance, undefined)
+      assert.equal(header.guidanceSubmissionId, 12)
+    }, 2)
+  })
+
   it('静默预设在会话中启动时仍向父会话汇报结果', async (t) => {
     const host = makeHost()
     const service = openTestService(t, { host })
@@ -245,6 +279,37 @@ it('prepareRecovery 屏障：意外错误上抛可重试恢复；ownership_confl
   }
   await new WorkflowService({ dataDir: createTempDir(t, 'wf-barrier-human-'), kv: kv2, host: host2 }).prepareRecovery()
   assert.deepEqual(host2.guardedAborts, [31, 32])
+})
+
+it('纠偏通知隔离父请求、工作及启动版本，无来源的纠偏也排队送达', async () => {
+  const source = { conversationId: 1, requestId: 'original', inputId: 'first' }
+  const guidance = { inputId: 'second', revision: 2 }
+  const base = {
+    name: 'peer', conversationId: 1, kind: 'subagent' as const, status: 'running' as const, createdAt: 1, updatedAt: 2,
+    workId: 'a'.repeat(32), revision: 1, source, guidance,
+  }
+  const reporter = createBackgroundReporter({
+    getConversation: () => ({ status: 'working' }), emitEvent: () => {}, isConversationCancelling: () => false,
+    listActiveRuns: () => [
+      { ...base, id: 'same' }, { ...base, id: 'different-work', workId: 'b'.repeat(32) },
+      { ...base, id: 'different-launch', revision: 2 }, { ...base, id: 'different-correction', guidance: { inputId: 'third', revision: 2 } },
+      { ...base, id: 'different-revision', guidance: { ...guidance, revision: 3 } },
+      { ...base, id: 'different-source', source: { ...source, requestId: 'other' } },
+      { ...base, id: 'no-source', source: undefined, workId: undefined, revision: undefined, guidance: { inputId: 'ordinary' } },
+      { ...base, id: 'unknown', source: undefined, workId: undefined, revision: undefined, guidance: undefined },
+    ],
+    async deliverAgentReport(_id, text, opts) {
+      const { runId, otherRunningTasks, revision, guidance: delivered } = JSON.parse(text.split('\n').slice(1).join('\n'))
+      assert.deepEqual(otherRunningTasks.map((task: { runId: string }) => task.runId),
+        runId === 'bound' ? ['same'] : runId === 'corrected' ? ['no-source'] : [])
+      assert.equal(opts.whenBusy, runId === 'unknown-run' ? 'steer' : 'followUp')
+      if (runId === 'bound') assert.deepEqual([revision, delivered], [1, guidance])
+    },
+  })
+  await reporter.deliver({ ...base, status: 'completed', id: 'bound' }, { parentConversationId: 1 })
+  const ordinary = { id: 'unknown-run', name: 'ordinary', status: 'completed' as const, conversationId: 1, createdAt: 1, updatedAt: 2 }
+  await reporter.deliver({ ...ordinary, kind: 'subagent', id: 'corrected', guidance: { inputId: 'ordinary' } }, { parentConversationId: 1 })
+  await reporter.deliver(ordinary, { parentConversationId: 1 })
 })
 
 it('createBackgroundReporter 契约矩阵与忙时策略：kind × 终态恒 steer；working+runtimeModelOverride 降级 followUp', async () => {

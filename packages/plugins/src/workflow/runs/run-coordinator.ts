@@ -14,6 +14,7 @@ import {
   type AgentSpawnRequest,
   type AgentExecutionInfo,
   type ConversationSummary,
+  type HelmxHostApi,
   type ContextReference,
 } from '@helmx/protocol'
 import { WorkflowLaunchError, type WorkflowAutomation } from '../../workflow-automation.js'
@@ -90,7 +91,7 @@ import {
   type ResolvedWorkflowScriptSource,
   type WorkflowScriptSourceInput,
 } from './script-source.js'
-import { normalizeThinkingLevel } from '../../shared-helpers.js'
+import { isConversationNotFoundError, normalizeThinkingLevel } from '../../shared-helpers.js'
 import { matchesConversationEnvironment, conversationEnvironment } from '../../conversation-state.js'
 import { applyNodeModelSpec } from '../agent-execution.js'
 import { SubagentRunDriver, type BackgroundOptions } from './subagent-driver.js'
@@ -99,6 +100,7 @@ import type {
   DslWorkflowRunHeader,
   InPlaceSubagentRestartOptions,
   InPlaceSubagentRestartResult,
+  PendingGuidance,
   PersistedSubagentSpec,
   RunDetail,
   RunHeader,
@@ -228,6 +230,7 @@ export class RunCoordinatorCore {
   readonly caps: RunRuntimeCaps
   readonly deferReconcile: boolean
   readonly resolveWork: WorkBindingCapability['resolve']
+  private readonly getConversationSubmission: WorkflowServiceOptions['getConversationSubmission']
   readonly runtimeReady = deferredTask()
   private readonly autoRecoverOption: WorkflowServiceOptions['autoRecoverOnRestart']
   private readonly writeStderr: WorkflowServiceOptions['writeStderr']
@@ -236,6 +239,7 @@ export class RunCoordinatorCore {
 
   constructor(options: WorkflowServiceOptions) {
     this.host = options.host
+    this.getConversationSubmission = options.getConversationSubmission
     this.resolveWork = options.resolveWork ?? ((_id, requested) => {
       if (requested !== undefined) throw new HelmxError('work_binding_unavailable', '未提供工作归属服务', 409)
       return undefined
@@ -274,6 +278,44 @@ export class RunCoordinatorCore {
     if (current?.workId !== previous.workId || current.revision !== previous.revision) {
       throw new HelmxError('work_revision_conflict', '工作已变更，无法继续执行旧版本', 409)
     }
+  }
+
+  /** Queued corrections allow reattaching the child, but cannot authorize a report until placed. */
+  async reconcileGuidance(header: RunHeader, live?: ActiveRun, submitted?: PendingGuidance) {
+    if (header.kind !== 'subagent' || !header.pendingGuidance?.length) return { revision: header.guidance?.revision, admitted: false }
+    if (!this.getConversationSubmission) throw new HelmxError('platform_unavailable', '无法核对纠偏投递回执', 503)
+    let latest = header.guidanceSubmissionId ?? 0
+    let revision = header.guidance?.revision
+    let admitted = false
+    for (const item of submitted ? [submitted] : header.pendingGuidance) {
+      const { childId, requestId, inputId } = item
+      const receipt = await this.getConversationSubmission(childId, requestId).catch(error => {
+        if (!isConversationNotFoundError(error)) throw error
+        return undefined
+      })
+      if (receipt && (receipt.requestId !== requestId || !Number.isSafeInteger(receipt.id) || receipt.id < 1)) {
+        throw new HelmxError('workflow_record_corrupt', '纠偏投递回执不匹配', 500)
+      }
+      if (receipt && !receipt.unplaced) {
+        admitted = true
+        if (receipt.id > latest) {
+          latest = receipt.id
+          revision = item.revision
+        }
+        if (receipt.status === 'queued' && header.status === 'running') continue
+        // Concurrent acknowledgements and replayed calls must respect child admission order.
+        if (receipt.status !== 'queued' && receipt.id > (header.guidanceSubmissionId ?? 0)) {
+          header.guidance = compactObj({ inputId, revision: item.revision })
+          header.guidanceSubmissionId = receipt.id
+        }
+      }
+      header.pendingGuidance = header.pendingGuidance.filter(p => p !== item)
+    }
+    if (!header.pendingGuidance.length) delete header.pendingGuidance
+    if (live) this.saveLiveHeader(live)
+    else this.repo.saveHeader(header)
+    await this.repo.flush()
+    return { revision, admitted }
   }
 
   isAutoRecoverOnRestart(): boolean {
@@ -627,6 +669,15 @@ export class RunCoordinatorCore {
 
   private async notifyRunSettled(run: ActiveRun, getSummary: () => WorkflowRunSummary): Promise<void> {
     const { host, repo, redact } = this
+    if (run.header.kind === 'subagent' && run.header.pendingGuidance) {
+      try { await this.reconcileGuidance(run.header, run) }
+      catch (error) {
+        // Leave the settlement unacknowledged for startup recovery.
+        writeRedactedStderr(redact, `workflow ${run.runId}: guidance reconciliation failed`, error)
+        run.settleError ??= error
+        return
+      }
+    }
     if (host.onRunSettled !== undefined) {
       try {
         await host.onRunSettled(getSummary())
@@ -695,6 +746,7 @@ export interface WorkflowServiceOptions extends Partial<RunRuntimeCaps> {
   autoRecoverOnRestart?: boolean | (() => boolean)
   deferReconcile?: boolean
   resolveWork?: WorkBindingCapability['resolve']
+  getConversationSubmission?: HelmxHostApi['getConversationSubmission']
   assertIndependentBrief?(id: number, source: ExecutionSource, prompt: string): void
   confirmLaunch?: (launch: WorkflowLaunchConfirmation) => Promise<unknown>
   onTakeoverUpdated?: (priorSummary: WorkflowRunSummary) => void
@@ -1146,18 +1198,32 @@ export class WorkflowService {
     for (const runId of matching) await this.abort(runId).catch(() => {})
   }
 
-  async submitGuidance(runId: string, caller: number | undefined, inputs: readonly string[] | undefined, submit: () => Promise<void>) {
+  async submitGuidance(runId: string, caller: number | undefined, inputs: readonly string[] | undefined,
+    childId: number, requestId: string | undefined, submit: () => Promise<void>) {
     const run = this.core.activeRun(runId)
     const inputId = inputs?.at(-1)
-    if (!run || !inputId || !caller || caller !== run.header.conversationId) return submit()
-    const { workId } = run.header
-    const revision = workId ? this.resolveWork(caller, workId, undefined, inputs)?.revision : undefined
-    // Settlement drains pending executions before constructing its notification.
-    return run.pendingExecs.track(submit().then(async () => {
-      run.header.guidance = compactObj({ inputId, revision })
+    if (!run) throw new HelmxError('steer_run_not_running', `运行 ${runId} 不在执行中`, 409)
+    if (!inputId || !requestId || !caller || caller !== run.header.conversationId) return submit()
+    const { header } = run
+    if (header.kind !== 'subagent' || header.execution?.conversationId !== childId) {
+      throw new HelmxError('ownership_conflict', '纠偏目标已改变', 409)
+    }
+    const revision = header.workId ? this.core.resolveWork(caller, header.workId, inputs)?.inputRevision : undefined
+    const item = compactObj({ childId, requestId, inputId, revision })
+    // Persist before crossing into the child. Never replay an uncertain submission on restart.
+    return run.pendingExecs.track((async () => {
+      header.pendingGuidance = [...(header.pendingGuidance ?? []), item]
       this.core.saveLiveHeader(run)
       await this.core.repo.flush()
-    }))
+      // A transport error may follow a committed admission. Preserve the guard error on rejection.
+      let failure: unknown
+      try {
+        if (header.status !== 'running' || run.abort.signal.aborted) throw new HelmxError('steer_run_not_running', `运行 ${runId} 不在执行中`, 409)
+        await submit()
+      } catch (error) { failure = error }
+      const { admitted } = await this.core.reconcileGuidance(header, run, item)
+      if (!admitted) throw failure ?? new HelmxError('steer_not_admitted', '子会话没有有效的纠偏投递回执', 409)
+    })())
   }
 
   async syncNodeModel(runId: string, nodeId: string, spec: { model: string; thinkingLevel?: string }): Promise<void> {

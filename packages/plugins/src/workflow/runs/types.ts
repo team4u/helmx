@@ -99,8 +99,13 @@ interface RunHeaderBase extends RunProgressSnapshot, Pick<WorkflowRunSummary,
   childConversationIds?: number[]
 }
 
+export type PendingGuidance = NonNullable<WorkflowRunSummary['guidance']> & { requestId: string; childId: number }
+
 export interface SubagentRunHeader extends RunHeaderBase {
   kind: 'subagent'
+  /** A guarded submission may already exist while its acknowledgement is missing. */
+  pendingGuidance?: PendingGuidance[]
+  guidanceSubmissionId?: number
   conversationId: number
   agentType?: string
   execution?: AgentExecutionInfo

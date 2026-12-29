@@ -344,9 +344,17 @@ function validateHeader(key: string, value: unknown): RunHeader {
   }
   if (r['dispatchKey'] !== undefined && (r['kind'] !== 'workflow' || typeof r['dispatchKey'] !== 'string' || !/^[a-f0-9]{64}$/.test(r['dispatchKey']))) fail('dispatch key invalid')
   if (r['source'] !== undefined) validateOrThrow(EXECUTION_SOURCE_SCHEMA, r['source'], `workflow run ${key} source invalid`, 'workflow_record_corrupt', 500, { runId: key })
-  const guidance = r['guidance']
-  if (guidance !== undefined && (r['kind'] !== 'subagent' || !isPlainObject(guidance) || !isNonEmptyStr(guidance['inputId']) ||
-    (guidance['revision'] !== undefined && (!isPosInt(guidance['revision']) || !r['workId'])))) fail('guidance invalid')
+  const validGuidance = (g: unknown) => r['kind'] === 'subagent' && isPlainObject(g) && isNonEmptyStr(g['inputId']) &&
+    (g['revision'] === undefined || (isPosInt(g['revision']) && !!r['workId']))
+  if (r['guidance'] !== undefined || r['guidanceSubmissionId'] !== undefined) {
+    if (!validGuidance(r['guidance']) || !isPosInt(r['guidanceSubmissionId'])) fail('guidance invalid')
+  }
+  const pending = r['pendingGuidance']
+  const execution = r['execution']
+  if (pending !== undefined && (!Array.isArray(pending) || !pending.length || !isPlainObject(execution) ||
+    pending.some(g => !validGuidance(g) || !isPosInt(g.childId) || g.childId !== execution['conversationId'] || !isNonEmptyStr(g.requestId)))) {
+    fail('pending guidance invalid')
+  }
   if (r['workId'] !== undefined || r['revision'] !== undefined) {
     if (r['conversationId'] === undefined || typeof r['workId'] !== 'string' || !WORK_ID_PATTERN.test(r['workId']) || !isPosInt(r['revision'])) fail('work binding invalid')
   }

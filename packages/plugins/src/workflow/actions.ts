@@ -1,6 +1,7 @@
 /**
  * builtin:workflow 统一动作注册（HTTP / CLI / run_action / Workflow / Web UI 五端复用）。
  */
+import { createHash } from 'node:crypto'
 import {
   errorMessageOf,
   HelmxError,
@@ -470,9 +471,16 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
         {
           ...runPorts,
           submitInputGuarded: (id, prompt, opts, guard) => {
-            deps.assertRunOwner(id, input.runId.trim())
-            return workflows.submitGuidance(input.runId.trim(), context.conversationId, turnInputIds(context),
-              () => ctx.host.submitInputGuarded(id, prompt, opts, guard))
+            const runId = input.runId.trim()
+            const inputs = turnInputIds(context)
+            const inputId = inputs?.at(-1)
+            const requestId = inputId && `helmx:steer:${createHash('sha256').update(JSON.stringify([
+              runId, id, context.conversationId, inputId, context.callId, prompt,
+            ])).digest('hex')}`
+            return workflows.submitGuidance(runId, context.conversationId, inputs, id, requestId, () => {
+              deps.assertRunOwner(id, runId)
+              return ctx.host.submitInputGuarded(id, prompt, { ...opts, ...(requestId && { requestId }) }, guard)
+            })
           },
         },
         input,

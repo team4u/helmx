@@ -5,7 +5,7 @@ import { isPersonalAssistant } from '../assistant.js'
 import { compactOneLine } from '../search-utils.js'
 import { getConversationOrUndefined } from '../shared-helpers.js'
 import { scopeProvider } from './contracts.js'
-import { active, keyOf, latestReport, submissionKey, unfinished, type WorkLedger, type Work } from './work-ledger.js'
+import { active, keyOf, latestReport, submissionInput, submissionKey, unfinished, type WorkLedger, type Work } from './work-ledger.js'
 import { assignedScope } from './dispatch-scope.js'
 import { registerWorkQueries } from './work-query.js'
 import { describeWait } from './work-wait.js'
@@ -43,13 +43,23 @@ export function createWorkIndex(
     if (!active(task) || task.waiting || options.uncertain(task.workId) || actor !== task.targetConversationId || !options.allowed(task))
       throw invalidWork('Work is not executable by this conversation')
   }
+  function revisionOfInput(task: Work, inputId?: string) {
+    if (!inputId) return
+    if (task.amendedByInput?.id === inputId) return task.amendedByInput.revision
+    if (task.wake?.key === inputId) return task.wake.revision
+    if (task.local && task.inputIds?.at(-1) === inputId) return 1
+    const submitted = submissionInput(task)
+    if (submitted.key === inputId && task.submissionId) return submitted.revision
+    return task.priorInputs?.find(i => i.key === inputId)?.revision
+  }
   function binding(id: number, requested?: string, inputs?: readonly string[]) {
     const implicit = boundTask(id, inputs, requested)
     if (implicit && requested && implicit.workId !== requested) throw invalidWork('Execution does not match its assigned work')
     const task = requested ? resolve(requested) : implicit
     if (!task) return
     check(task, task.revision, id)
-    return { workId: task.workId, revision: task.revision, ...pickDefinedFields(task, 'references') }
+    const inputRevision = revisionOfInput(task, inputs?.at(-1))
+    return { workId: task.workId, revision: task.revision, ...(inputRevision && { inputRevision }), ...pickDefinedFields(task, 'references') }
   }
   function boundTask(id: number, inputs?: readonly string[], requested?:string) {
     if (inputs?.length) {

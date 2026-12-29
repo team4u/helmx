@@ -531,12 +531,16 @@ export class StartupRecoveryCoordinator {
         const reattachHorizons: Promise<void>[] = []
 
         for (const header of repo.listHeaders()) {
-          if (header.phase === 'settled') this.queueSettlement(header)
+          if (header.phase === 'settled') {
+            if (header.kind === 'subagent' && header.pendingGuidance) await this.core.reconcileGuidance(header)
+            this.queueSettlement(header)
+          }
         }
 
         for (const planned of this.plannedItems) {
           this.core.assertNotClosed()
           const { header } = planned
+          const { revision: reviewRevision } = await this.core.reconcileGuidance(header)
           if (planned.kind === 'cleanup_only') {
             header.phase = 'settled'
             header.updatedAt = Date.now()
@@ -549,7 +553,10 @@ export class StartupRecoveryCoordinator {
           if (planned.kind === 'fail_and_abort') next = planned
           else {
             try {
-              if (header.conversationId !== undefined) this.core.assertWorkCurrent(header.conversationId, header)
+              if (header.conversationId !== undefined) {
+                // Only admission to the same child permits reattachment. Launch identity stays immutable.
+                this.core.assertWorkCurrent(header.conversationId, { workId: header.workId, revision: reviewRevision ?? header.revision })
+              }
               next = this.readRecoverySource(header)
             } catch (error) {
               if (!(error instanceof HelmxError)) throw error

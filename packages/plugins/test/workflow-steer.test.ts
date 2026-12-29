@@ -14,9 +14,10 @@ import { WORKFLOW_STEER_TOOL_NAME } from '../src/workflow/actions.js'
 import { isAncestorOrSelf } from '../src/workflow/lineage.js'
 import { steerBackgroundSubagent } from '../src/workflow/steer.js'
 import {
-  assertRejectsCode, fauxToolMsg, makeConversationSummary, waitFor,
+  assertRejectsCode, deferred, fauxToolMsg, makeConversationSummary, waitFor,
 } from './helpers/plugin-test-env.js'
 import { WorkflowPluginBackendStub, openWorkflowRuntime } from './helpers/workflow-plugin-host-harness.js'
+import { inspectRun, readPersistedHeader } from './helpers/workflow-recovery-harness.js'
 
 interface RecordedSteer {
   conversationId: number
@@ -305,10 +306,11 @@ describe('workflow 插件 steer 动作（端到端）', () => {
   })
 })
 
-it('真实内核：在工具挂起期间纠偏，子代理读到新指令并将最终结果交回后台 run', async (t) => {
+it.for(['current', 'late', 'unbound'] as const)('真实内核：挂起工具期间纠偏，只有对应当前要求的输入可唤醒父会话（%s）', async (mode, t) => {
   const app = await openWorkflowRuntime({ t, autoStart: true, prefix: 'wf-steer-native-', extraPlugins: [createCollaborationPlugin()] })
   const work = (action: string, input: object) => app.kernel.plugins.invokeAction('builtin:collaboration', action, input, { conversationId: 1 })
-  const { workId } = await work('work_create', { title: '调整方案', text: '执行原方案', requestId: 'initial' }) as { workId: string }
+  const workId = mode === 'unbound' ? undefined : (await work('work_create', { title: '调整方案', text: '执行原方案', requestId: 'initial' }) as { workId: string }).workId
+  const parentEntered = deferred<void>(), parentRelease = deferred<void>()
   const { faux } = app
   let releaseTool!: () => void
   const toolGate = new Promise<void>((resolve) => { releaseTool = resolve })
@@ -325,37 +327,61 @@ it('真实内核：在工具挂起期间纠偏，子代理读到新指令并将�
     let sawSteer = false
     faux.setResponses([
       fauxToolMsg('hold_for_steer', {}),
-      () => fauxToolMsg('workflow_steer', { runId, text: '改用方案B' }),
+      async () => {
+        parentEntered.resolve()
+        await parentRelease.promise
+        return mode === 'current' ? fauxToolMsg('workflow_steer', { runId, text: '改用方案B' }) : fauxAssistantMessage('已通知')
+      },
       fauxAssistantMessage('已通知'),
+    ])
+    const { structuredOutput: { runId, execution: { conversationId: childId } } } = (await app.kernel.plugins.executeTool(
+      'subagent', { prompt: '执行原方案', ...(workId && { workId }) }, { conversationId: 1, callId: 'native-steer' },
+    )) as { structuredOutput: { runId: string; execution: { conversationId: number } } }
+    const { conversations, plugins } = app.kernel
+    await waitFor(() => conversations.getConversation(childId).doing?.startsWith('hold_for_steer:') === true)
+    const amend = (revision: number, text: string) => work('work_update', {
+      workId, operation: 'amend', text, requestId: `amend-${revision}`, expectedRevision: revision - 1, expectedOwnerVersion: 0,
+    })
+    if (workId) await amend(2, '改用方案B')
+    else await conversations.submitInput(1, '改用方案B', { requestId: 'ordinary' })
+    await parentEntered.promise
+    const correction = (await conversations.getConversationDetail(1)).entries.findLast(e => e.kind === 'helmx.input')!.data as { id: string }
+    // r3 is admitted while the model is still acting on the r2 notification.
+    if (mode === 'late') {
+      faux.setResponses([fauxAssistantMessage('收到方案C'), fauxAssistantMessage('确认方案C')])
+      await amend(3, '改用方案C')
+    }
+    const steer = () => plugins.executeTool('workflow_steer', { runId, text: '改用方案B' }, { conversationId: 1, callId: 'steer-B' })
+    if (mode !== 'current') await steer()
+    if (mode === 'unbound') await steer()
+    parentRelease.resolve()
+    await conversations.waitForIdle(1)
+    const parentSeq = conversations.getConversation(1).completionSeq
+    faux.setResponses([
       (ctx) => {
         sawSteer = ctx.messages.some((m) => m.role === 'user' && JSON.stringify(m.content).includes('改用方案B'))
         return fauxAssistantMessage('已按方案B完成')
       },
       fauxAssistantMessage('主会话收到最终结果'),
     ])
-    const { structuredOutput: { runId, execution: { conversationId: childId } } } = (await app.kernel.plugins.executeTool(
-      'subagent', { prompt: '执行原方案', workId }, { conversationId: 1, callId: 'native-steer' },
-    )) as { structuredOutput: { runId: string; execution: { conversationId: number } } }
-    await waitFor(() => app.kernel.conversations.getConversation(childId).doing?.startsWith('hold_for_steer:') === true)
-    await work('work_update', { workId, operation: 'amend', text: '改用方案B', requestId: 'amend', expectedRevision: 1, expectedOwnerVersion: 0 })
-    await app.kernel.conversations.waitForIdle(1)
-    const parentSeq = app.kernel.conversations.getConversation(1).completionSeq
     releaseTool()
     await app.kernel.conversations.waitForIdle(childId)
     assert.equal(sawSteer, true)
     // The live summary can report completion before the result is persisted and delivered.
-    await waitFor(() => app.kernel.conversations.getConversation(1).completionSeq > parentSeq)
-    await app.kernel.conversations.waitForIdle(1)
-    const { run } = (await app.kernel.plugins.invokeAction(WORKFLOW_PLUGIN_ID, 'inspect', { runId })) as { run: WorkflowRunSummary }
+    await waitFor(() => !!readPersistedHeader(app.kernel, runId).notifiedAt)
+    await conversations.waitForIdle(1)
+    const run = await inspectRun(app.kernel, runId)
     assert.equal(run.status, 'completed')
-    assert.equal(run.revision, 1)
-    assert.equal(run.guidance?.revision, 2)
-    assert.ok(run.guidance?.inputId)
-    assert.equal(app.kernel.conversations.getConversation(1).completionSeq, parentSeq + 1)
+    assert.equal(run.workId, workId)
+    assert.equal(run.revision, workId ? 1 : undefined)
+    assert.deepEqual(run.guidance, { inputId: correction.id, ...(workId && { revision: 2 }) })
+    assert.equal(conversations.getConversation(1).completionSeq, parentSeq + Number(mode !== 'late'))
     assert.equal(run.result, '已按方案B完成')
-    const detail = await app.kernel.conversations.getConversationDetail(childId)
-    assert.ok(detail.entries.some((e) => e.kind === 'helmx.input' && (e.data as { meta?: { runId?: string } })?.meta?.runId === runId))
+    const detail = await conversations.getConversationDetail(childId)
+    assert.equal(detail.entries.filter(e => e.kind === 'helmx.input' && (e.data as { meta?: { runId?: string } })?.meta?.runId === runId).length, 1)
+    if (!workId) assert.equal((await work('work', {}) as { total: number }).total, 0)
   } finally {
+    parentRelease.resolve()
     releaseTool()
   }
 })
