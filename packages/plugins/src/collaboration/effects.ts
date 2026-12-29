@@ -31,8 +31,8 @@ const view = s.object({
   issue: s.optional(s.enum(['provider_error', 'invalid_receipt'])),
 })
 type Effect = Infer<typeof view>
-type RecordRow = Effect & { fingerprint: string }
-const project = ({ fingerprint: _, ...effect }: RecordRow): Effect => effect
+type RecordRow = Effect & { fingerprint: string; aliases?: string[] }
+const project = ({ fingerprint: _, aliases: _aliases, ...effect }: RecordRow): Effect => effect
 const busy = () => new HelmxError('effect_pending', 'Resolve the original approval or check its receipt before another submission.', 409)
 
 function member(id: number | undefined, context: PluginActionContext) {
@@ -154,9 +154,11 @@ export function registerEffects(ctx: HelmxPluginContext) {
       const json = JSON.stringify(input, (_, v) => isPlainObject(v) ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v)
       const fingerprint = keyOf(pluginId, actionId, json)
       const history = rows(id)
-      const previous = history.find(r => r.requestId === requestId)
+      const previous = history.find(r => r.requestId === requestId || r.aliases?.includes(requestId))
       if (previous) {
         if (previous.fingerprint !== fingerprint) throw new HelmxError('request_id_conflict', 'Changed effects require a new request and approval', 409)
+        // A concurrent retry can see the alias before its first flush has finished.
+        if (previous.requestId !== requestId) await records.flush()
         return project(previous)
       }
       if (active.has(id) || history.some(r => r.status === 'uncertain' || r.status === 'pending')) throw busy()
@@ -174,7 +176,11 @@ export function registerEffects(ctx: HelmxPluginContext) {
       }
       const original = check()
       const sent = history.find(r => r.fingerprint === fingerprint && r.target === original.target && r.status === 'confirmed')
-      if (sent) return project(sent)
+      if (sent) {
+        // Pin the new ID to this receipt before a later account change can resolve a different target.
+        await save({ ...sent, aliases: [...(sent.aliases ?? []), requestId] })
+        return project(sent)
+      }
       const row: RecordRow = {
         conversationId: id, approvalConversationId: context.conversationId, requestId, pluginId, actionId,
         target: original.target, fingerprint, askId: randomUUID(), status: 'pending',
