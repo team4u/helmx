@@ -91,8 +91,8 @@ export const CONVERSATION_DTO_SCHEMAS = Object.freeze({
     pinned: field.bool,
     pendingAskCount: field.safeNonNegInt,
     runDurationMs: field.optNonNegInt,
-    /** Absent unless the current run has exactly one submission. */
-    runSubmissionId: field.optPosInt,
+    /** Submissions consumed by this run, including promoted steers but excluding queued inputs. */
+    runSubmissionIds: s.optional(s.array(field.safePosInt)),
     runStartedAt: field.optNonNegInt,
     pendingAskSince: field.optNonNegInt,
     createdAt: field.safeNonNegInt,

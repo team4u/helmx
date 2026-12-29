@@ -76,7 +76,7 @@ export function readRelations(ctx: HelmxPluginContext, store: MessageStore, acto
     function observe(row: Envelope) {
       if (row.delivery !== 'delivered') return
       const target = directory.get(row.targetConversationId)
-      if (target && row.submissionId && target.runSubmissionId === row.submissionId) members.set(target.id, target)
+      if (target && row.submissionId && target.runSubmissionIds?.includes(row.submissionId)) members.set(target.id, target)
       for (const run of executions(row)) {
         if (run.status === 'running') running = true
         for (const child of run.childConversationIds ?? []) {

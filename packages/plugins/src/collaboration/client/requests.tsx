@@ -1,4 +1,3 @@
-import { useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { ConversationRelation } from '@helmx/protocol/browser'
 import { PluginQueryState, PluginScope, useConversationPreview } from '@helmx/plugin-client'
@@ -12,14 +11,14 @@ const limit = 8
 
 type Props = {
   actor: number; peer: ConversationRelation; revision: QueryRevision; outlet: HTMLElement
-  expanded: boolean; toggle: () => void; select: (id: string) => void
+  page?: number; setPage: (page?: number) => void; select: (id: string) => void
 }
 
-export function RequestList({ actor, peer, revision, outlet, expanded, toggle, select }: Props) {
+export function RequestList({ actor, peer, revision, outlet, page, setPage, select }: Props) {
   const t = useText(), preview = useConversationPreview()
-  const [page, setPage] = useState(0)
+  const expanded = page !== undefined
   const count = peer.requestCount ?? 0
-  const index = Math.min(page, Math.max(0, Math.ceil(count / limit) - 1))
+  const index = Math.min(page ?? 0, Math.max(0, Math.ceil(count / limit) - 1))
   const query = useSharedQuery<RelationPage>('relations', expanded ? {
     conversationId: actor, peerConversationId: peer.conversationId, offset: index * limit, limit,
   } : null, revision)
@@ -46,7 +45,7 @@ export function RequestList({ actor, peer, revision, outlet, expanded, toggle, s
   }
   return createPortal(<PluginScope>
     <div className="collab-requests">
-      <Button size="xs" variant="ghost" aria-expanded={expanded} icon={expanded ? 'chevron-up' : 'chevron-down'} onClick={toggle}>
+      <Button size="xs" variant="ghost" aria-expanded={expanded} icon={expanded ? 'chevron-up' : 'chevron-down'} onClick={() => setPage(expanded ? undefined : 0)}>
         {title}{!!unread && t(` · ${unread} unread`, ` · ${unread} 未读`)}
       </Button>
       {expanded && <>

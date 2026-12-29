@@ -69,6 +69,36 @@ test('同一输入换请求号重复派给忙碌的会话，只排队一次且�
   assert.equal(entries.filter(e => e.kind === 'helmx.input' && (e.data as ConversationInput).origin === 'agent').length, 1)
 })
 
+test('同轮消费原请求和插话后，关联仍能定位实际运行和待答问题', async t => {
+  const { source, target, faux, conversations, call, kernel } = await fixture(t)
+  const entered = deferred(), release = deferred(), consumed = deferred(), ask = deferred()
+  await kernel.plugins.register({ id: 'test:steer', definePlugin(ctx) {
+    ctx.action({ id: 'hold', description: 'hold', exposeAsTool: { name: 'test_hold' },
+      inputSchema: { type: 'object', properties: {} }, outputSchema: { type: 'object', properties: {} },
+      async handler() { entered.resolve(); await release.promise; return {} },
+    })
+  } })
+  faux.setResponses([fauxToolMsg('test_hold', {}), async () => {
+    consumed.resolve(); await ask.promise
+    return fauxToolMsg('ask_user', { questions: [{ question: 'Choose a branch' }] })
+  }, fauxAssistantMessage('Finished')])
+  const read = async () => (await call<RelationPage>('relations', { conversationId: source, peerConversationId: target }, source)).requests
+  try {
+    const original = await call<MessageReceipt>('send', { targetConversationId: target, requestId: 'first', text: 'review' }, source)
+    await entered.promise
+    await call('send', { replyTo: original.messageId, intent: 'append', requestId: 'more', text: 'check mobile', whenBusy: 'steer' }, source)
+    release.resolve()
+    await consumed.promise
+    assert.deepEqual((await read())?.map(row => [row.rootMessageId, row.activity]), [[original.messageId, 'running']])
+    ask.resolve()
+    await waitFor(() => conversations.getConversation(target).pendingAskCount === 1)
+    assert.deepEqual((await read())?.map(row => [row.activity, row.attentionConversationId]), [['needs_attention', target]])
+  } finally {
+    release.resolve(); ask.resolve()
+    await conversations.abortConversation(target)
+  }
+})
+
 test('run_action 复用动作工具的展示投影，保留原始动作结果并校验元数据', async t => {
   const { conversations, plugins, faux, source } = await fixture(t)
   await plugins.register({ id: 'test:line', definePlugin(ctx) {

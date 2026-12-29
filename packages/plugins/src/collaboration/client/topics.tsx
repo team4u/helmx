@@ -111,10 +111,12 @@ type WithEditor = Context & { editor: { ready: boolean; refresh: () => void } }
 function RelatedItems({ topics, conversation, revision, editor, mobile, registerChanges, actionsOutlet, outlets }: WithEditor & { topics: Branch[] }) {
   const t = useText()
   const [history, showHistory] = useState<true | string>()
-  const [expanded, expand] = useState<ReadonlySet<number>>(new Set())
-  const toggle = (id: number) => expand(previous => {
-    const next = new Set(previous)
-    if (!next.delete(id)) next.add(id)
+  // Cards remount while changing groups or refreshing the relation snapshot.
+  const [pages, setPages] = useState<ReadonlyMap<number, number>>(new Map())
+  const pageFor = (id: number, page?: number) => setPages(previous => {
+    const next = new Map(previous)
+    if (page === undefined) next.delete(id)
+    else next.set(id, page)
     return next
   })
   const close = () => showHistory(undefined)
@@ -139,7 +141,7 @@ function RelatedItems({ topics, conversation, revision, editor, mobile, register
     {outlets && Array.from(outlets, ([id, outlet]) => {
       const peer = rows.get(id)
       return peer?.requestCount && !peer.restricted ? <RequestList key={id} actor={conversation.id} peer={peer} outlet={outlet} revision={revision}
-        expanded={expanded.has(id)} toggle={() => toggle(id)} select={showHistory} /> : null
+        page={pages.get(id)} setPage={page => pageFor(id, page)} select={showHistory} /> : null
     })}
     {topics.map(branch => <BranchCard key={topicKey(branch.relation)} {...branch} {...editor} conversation={conversation} mobile={mobile}
       outlet={outlets?.get(branch.peer.id)} inline={false} revision={revision} />)}

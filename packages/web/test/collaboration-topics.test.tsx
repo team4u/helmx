@@ -33,7 +33,7 @@ function fixture(topics: object[], relations: object[] = [], locale: 'en' | 'zh-
     delay: undefined as Promise<void> | undefined }
   let revision = 0
   const h = createBuiltinHostHarness({ pluginId, locale, conversationId: 1,
-    conversations: [root, makeConversation(2, { title: 'Tablet', status: 'working', doing: 'Testing on iPad', runSubmissionId: 15, runStartedAt: 100 }),
+    conversations: [root, makeConversation(2, { title: 'Tablet', status: 'working', doing: 'Testing on iPad', runSubmissionIds: [15], runStartedAt: 100 }),
       makeConversation(3, { title: 'Upstream' }), makeConversation(4, { title: 'Phone' }), makeConversation(5, { title: 'Desktop' })],
     plugins: [makePlugin({ id: pluginId }), makePlugin({ id: scope.pluginId })],
     uiContributions: [
@@ -364,6 +364,9 @@ test('同会话按需展开分页，打开一条结果仅确认对应消息，�
     assert.doesNotMatch(container.textContent!, /Draft 8/)
     await actClick(container.querySelector<HTMLButtonElement>('[aria-label="下一页"]')!)
     assert.match(container.textContent!, /Draft 8/)
+    await h.revise()
+    assert.match(container.textContent!, /Draft 8/)
+    assert.equal(h.logs.actions.at(-1)?.input.offset, 8)
     await actClick(container.querySelector<HTMLButtonElement>('[aria-label="上一页"]')!)
     const first = container.querySelector<HTMLElement>('.collab-requests .helmx-list-row')!
     await actClick(buttonByText(first, '原问题'))
