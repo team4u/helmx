@@ -80,30 +80,39 @@ describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
     assert.ok(assistantTextOf(res).includes('"optionId":"allow_once"'))
   })
 
-  test('blocks plaintext secretEnv from conversation context (403) and redacts secrets everywhere', async (t) => {
+  test('conversation actions save write-only secretEnv and probe with temporary overrides', async (t) => {
     const env = await createAcpHostHarness({ t })
-    const secretPayload = { command: process.execPath, args: [FAKE_ACP_CLI_PATH], secretEnv: { MY_SECRET_KEY: 'TOP_SECRET_VALUE_999' } }
+    const context = { conversationId: 1 }
+    const agent = {
+      id: 'sec-agent', name: 'Secret Agent', command: process.execPath, args: [FAKE_ACP_CLI_PATH],
+      selectedModels: [{ id: 'fake-model-1' }],
+    }
+    const secret = 'TOP_SECRET_VALUE_999'
+    const saved = await env.host.invokeAction(ACP_PLUGIN_ID, 'save', {
+      ...agent, secretEnv: { MY_SECRET_KEY: secret },
+    }, context)
 
-    await assertRejectsCode(
-      () => env.host.invokeAction(ACP_PLUGIN_ID, 'save', { id: 'sec-agent', name: 'Secret Agent', ...secretPayload, selectedModels: [{ id: 'fake-model-1' }] }, { conversationId: 1 }),
-      'acp_secret_context_forbidden', 403,
-    )
-    await assertRejectsCode(
-      () => env.host.invokeAction(ACP_PLUGIN_ID, 'probe', secretPayload, { conversationId: 1 }),
-      'acp_secret_context_forbidden', 403,
-    )
+    const override = 'fake-probe-override'
+    const probe = await env.host.invokeAction(ACP_PLUGIN_ID, 'probe', {
+      id: agent.id, secretEnv: { MY_SECRET_KEY: override },
+    }, context)
+    assert.equal(env.pipes.openedInputs.at(-1)?.input.env?.['MY_SECRET_KEY'], override)
+    assert.ok(!env.activeRedactions.has(override))
+    assert.equal(env.secretsMap.get('env:sec-agent:MY_SECRET_KEY'), secret)
+    assert.ok(env.activeRedactions.has(secret))
+    const listed = await env.listStatus()
+    assert.deepEqual(listed.agents[0]?.secretEnvKeys, ['MY_SECRET_KEY'])
+    const publicData = JSON.stringify([saved, probe, listed, env.docStore.peek(`${ACP_PLUGIN_ID}:${ACP_AGENTS_DOC}`)])
+    assert.ok(!publicData.includes(secret) && !publicData.includes(override))
 
-    await env.saveAgent({ id: 'sec-agent', secretEnv: { MY_SECRET_KEY: 'TOP_SECRET_VALUE_999' }, selectedModels: [{ id: 'fake-model-1' }] })
-    assert.equal(env.secretsMap.get('env:sec-agent:MY_SECRET_KEY'), 'TOP_SECRET_VALUE_999')
-    assert.ok(env.activeRedactions.has('TOP_SECRET_VALUE_999'))
-    assert.ok(!JSON.stringify(env.docStore.peek(`${ACP_PLUGIN_ID}:${ACP_AGENTS_DOC}`)).includes('TOP_SECRET_VALUE_999'))
-    const listed = JSON.stringify(await env.listStatus())
-    assert.ok(!listed.includes('TOP_SECRET_VALUE_999') && listed.includes('MY_SECRET_KEY'))
-
-    const msg = await env.runProviderTurn({ conversationId: 1, agentId: 'sec-agent', prompt: 'echo secret' })
+    const msg = await env.runProviderTurn({ conversationId: 1, agentId: agent.id, prompt: 'echo secret' })
     const reply = assistantTextOf(msg)
-    assert.ok(!reply.includes('TOP_SECRET_VALUE_999') && reply.includes('[REDACTED]'))
-    assert.ok(!JSON.stringify(env.getTurns(1)).includes('TOP_SECRET_VALUE_999'))
+    assert.ok(!reply.includes(secret) && reply.includes('[REDACTED]'))
+    assert.ok(!JSON.stringify(env.getTurns(1)).includes(secret))
+
+    await env.host.invokeAction(ACP_PLUGIN_ID, 'save', { ...agent, secretEnv: { MY_SECRET_KEY: null } }, context)
+    assert.ok(!env.secretsMap.has('env:sec-agent:MY_SECRET_KEY'))
+    assert.ok(!env.activeRedactions.has(secret))
   })
 
   test('before_turn injects zero legacy catalog and injects <=2 KiB workspace summary ONLY on non-ACP LLM switchback', async (t) => {
