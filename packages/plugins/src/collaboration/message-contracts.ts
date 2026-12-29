@@ -12,14 +12,13 @@ const conversationId = s.optional(cid)
 const evidence = s.array(s.object({ conversationId: cid, entryId: conversationId, artifactId: s.optional(changeId), runId: s.optional(changeId) },
   { anyOf: [{ required: ['entryId'] }, { required: ['artifactId'] }, { required: ['runId'] }] }), { minItems: 1, maxItems: 20 })
 const materials = { ...draftInputFields, evidence: s.optional(evidence) }
-export const whenBusy = s.optional(s.enum(['steer', 'followUp', 'reject']))
 export const sendInput = s.object({
   requestId: changeId, sourceConversationId: conversationId, sourceEntryId: conversationId, expectedScope: expectedScopeSchema,
   targetConversationId: conversationId, targetScope: scope, replyTo: s.optional(messageId), intent: s.optional(intent), requireReply: s.optional(s.boolean()),
   title: s.optional(s.string({ minLength: 1, maxLength: 120, pattern: /^[^\x00-\x1f\x7f]+$/ })), text,
   profileId: s.optional(s.string({ pattern: /\S/, maxLength: 128 })), workspaceId: s.optional(s.string({ pattern: /\S/, maxLength: 128 })),
   nodeId: s.optional(SCHEMA_PRIMITIVES.nodeIdString), cwd: s.optional(s.string({ pattern: /\S/ })),
-  requiredWorktreeId: s.optional(s.string({ pattern: /\S/, maxLength: 4096 })), isolation: s.optional(s.enum(['inherit', 'worktree'])), whenBusy, ...materials,
+  requiredWorktreeId: s.optional(s.string({ pattern: /\S/, maxLength: 4096 })), isolation: s.optional(s.enum(['inherit', 'worktree'])), whenBusy: s.optional(s.enum(['steer', 'followUp', 'reject'])), ...materials,
 })
 const delivery = s.enum(['pending', 'queued', 'delivered', 'failed', 'withdrawn', 'stored'])
 const version = s.integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })

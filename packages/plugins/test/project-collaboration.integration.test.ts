@@ -112,30 +112,25 @@ test('跨项目消息可从两端和全局查看，个人助手可直接查指�
   await assertRejectsCode(() => read({ range: 'global', scope: b.scope }), 'validation_error')
 })
 
-test('项目通知默认插话，显式排队或拒绝时保留策略和原始回执', async t => {
+test('项目通知默认插话，重试复用原始回执', async t => {
   const { assistant, member, conversations, ask, call, faux } = await setup(t)
   const { conversationId, scope } = await member('Export')
-  const event = () => ask(conversationId, 'Notify on failure', 'Export failed', [assistant])
-  const first = await event(), second = await event(), third = await event()
-  const brief = (sourceEntryId: number, whenBusy?: string) => call<{ submissionId: number; replayed: boolean }>('brief_assistant', {
-    assistantConversationId: assistant, scope, sourceEntryId, summary: 'Export failed', ...(whenBusy && { whenBusy }),
+  const sourceEntryId = await ask(conversationId, 'Notify on failure', 'Export failed', [assistant])
+  const brief = () => call<{ submissionId: number; replayed: boolean }>('brief_assistant', {
+    assistantConversationId: assistant, scope, sourceEntryId, summary: 'Export failed',
   }, conversationId)
   const entered = deferred(), release = deferred()
   faux.setResponses([async () => { entered.resolve(); await release.promise; return fauxAssistantMessage('Working') },
-    fauxAssistantMessage('Acknowledged'), fauxAssistantMessage('Reviewed')])
+    fauxAssistantMessage('Acknowledged')])
   try {
     await conversations.submitInput(assistant, 'Check the export')
     await entered.promise
-    const alert = await brief(first)
+    const alert = await brief()
     assert.equal((await conversations.readQueuedInput(assistant, alert.submissionId))?.mode, 'steer')
-    assert.deepEqual(await brief(first), { ...alert, replayed: true })
-    await assertRejectsCode(() => brief(first, 'followUp'), 'request_id_conflict')
-    const later = await brief(second, 'followUp')
-    assert.equal((await conversations.readQueuedInput(assistant, later.submissionId))?.mode, 'followUp')
-    await assertRejectsCode(() => brief(third, 'reject'), 'conversation_busy')
+    assert.deepEqual(await brief(), { ...alert, replayed: true })
   } finally { release.resolve() }
   await conversations.waitForIdle(assistant)
-  assert.equal((await conversations.getConversationDetail(assistant)).entries.filter(e => e.kind === 'helmx.input').length, 3)
+  assert.equal((await conversations.getConversationDetail(assistant)).entries.filter(e => e.kind === 'helmx.input').length, 2)
 })
 
 test('项目成员按事件向指定助手汇报一次，禁止转发 agent 输入或重复改投', async t => {

@@ -402,8 +402,8 @@ test('插话在输入钩子期间失去来源回合，原消息改为静默验�
   await plugins.register({ id: 'test:turn-boundary', definePlugin(ctx) {
     ctx.hook.onInput(async ({ input }) => {
       if (input.meta?.intent !== 'result') return
-      attempts.push(input.whenBusy!)
-      if (input.whenBusy === 'steer') {
+      attempts.push(input.whenBusy ?? 'default')
+      if (input.whenBusy === undefined) {
         release.resolve()
         await waitFor(() => conversations.getConversation(source).status !== 'working')
       }
@@ -421,7 +421,7 @@ test('插话在输入钩子期间失去来源回合，原消息改为静默验�
     assert.equal(report.delivery, 'pending')
     await waitFor(async () => (await call<MessagePage>('messages', { messageId: report.messageId }, source)).items[0]?.delivery === 'delivered')
     await conversations.waitForIdle(source)
-    assert.deepEqual(attempts, ['steer', 'reject'])
+    assert.deepEqual(attempts, ['default', 'reject'])
     const entries = (await conversations.getConversationDetail(source)).entries
     const inputs = entries.filter(e => e.kind === 'helmx.input' && (e.data as ConversationInput).id === report.inputId)
     assert.equal(inputs.length, 1)
