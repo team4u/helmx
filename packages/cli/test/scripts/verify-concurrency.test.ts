@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url'
 import { deferred } from '@helmx/test-kit'
 import { useTempDir } from '@helmx/test-kit/node'
 import { test } from 'vitest'
-import { tryAcquireFlight, withFlight } from '../../../../scripts/lib/singleflight.mjs'
+import { reapFlights, tryAcquireFlight, withFlight } from '../../../../scripts/lib/singleflight.mjs'
 import { planTestCasRun } from '../../../../scripts/lib/test-cas.mjs'
 import { runTestFlights } from '../../../../scripts/lib/test-flight.mjs'
 import { runParallelTypecheck } from '../../../../scripts/typecheck.mjs'
@@ -34,6 +34,8 @@ test('a crashed owner is reclaimed once and waiters only use a published result'
   const peers = await Promise.all([child('run'), child('run'), child('run')])
   for (const result of peers) assert.equal(result.status, 0, result.stderr)
   assert.equal(peers.filter(r => r.stdout.includes('executed')).length, 1)
+  assert.equal((await child('crash')).status, 17)
+  reapFlights(casRoot)
   assert.deepEqual(readdirSync(path.join(casRoot, 'flights')), [])
 })
 
@@ -44,6 +46,7 @@ test('cancellation leaves the owner intact, independent work proceeds and failed
     const waiting = withFlight({ ...options, signal: controller.signal }, () => assert.fail('waiter ran'))
     controller.abort()
     await assert.rejects(waiting, { name: 'AbortError' })
+    reapFlights(options.casRoot)
     assert.equal(tryAcquireFlight(options), null)
     await assert.rejects(withFlight({ ...options, waitMs: 0 }, () => assert.fail('stole lease')), /Timed out.*shared/)
     assert.equal(await withFlight({ ...options, key: 'other' }, () => 7), 7)

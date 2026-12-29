@@ -17,7 +17,19 @@ function processStart(pid) {
     return '0';
   }
 }
-const started = processStart(process.pid);
+export const processBirth = processStart(process.pid);
+
+export function ownerAlive(pid, birth) {
+  try {
+    process.kill(pid, 0);
+    const actual = processStart(pid);
+    return actual === '0' || (actual !== 'dead' && (birth === '0' || birth === actual));
+  } catch (error) {
+    if (error.code === 'EPERM') return true;
+    if (error.code === 'ESRCH') return false;
+    throw error;
+  }
+}
 
 function removeOwner(dir, owner) {
   // Concurrent reapers may only unlink the exact owner they observed. A successor's
@@ -41,17 +53,31 @@ function occupied(dir) {
   if (owner) {
     const [pid, birth] = owner.split('-');
     if (!/^[1-9]\d*$/.test(pid) || !/^\d+$/.test(birth)) throw new Error(`Invalid flight owner in ${dir}`);
-    try {
-      process.kill(Number(pid), 0);
-      const actual = processStart(pid);
-      if (actual === '0' || (actual !== 'dead' && (birth === '0' || birth === actual))) return true;
-    } catch (error) {
-      if (error.code === 'EPERM') return true;
-      if (error.code !== 'ESRCH') throw error;
-    }
+    if (ownerAlive(Number(pid), birth)) return true;
   }
   removeOwner(dir, owner);
   return false;
+}
+
+/** Reap abandoned keys even when their input fingerprint is never requested again. */
+export function reapFlights(casRoot) {
+  if (!casRoot) return;
+  const root = join(casRoot, 'flights');
+  let names;
+  try {
+    names = readdirSync(root);
+  } catch (error) {
+    if (error.code === 'ENOENT') return;
+    throw error;
+  }
+  for (const name of names) {
+    const dir = join(root, name);
+    if (/^[a-f0-9]{64}$/.test(name)) occupied(dir);
+    else if (/^\d+-\d+-[0-9a-f-]+$/.test(name)) {
+      const [pid, birth] = name.split('-');
+      if (!ownerAlive(Number(pid), birth)) occupied(dir);
+    }
+  }
 }
 
 /** @param {{casRoot: string | null, key: string, signal?: AbortSignal}} options
@@ -62,7 +88,7 @@ export function tryAcquireFlight({ casRoot, key, signal }) {
   const root = join(casRoot, 'flights');
   const dir = join(root, hash('sha256', key));
   if (occupied(dir)) return null;
-  const owner = `${process.pid}-${started}-${randomUUID()}`;
+  const owner = `${process.pid}-${processBirth}-${randomUUID()}`;
   const stage = join(root, owner);
   mkdirSync(stage, { recursive: true });
   try {

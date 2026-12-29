@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { threadId } from 'node:worker_threads';
 import { resolveSharedCacheRoot } from './shared-cas.mjs';
-import { tryAcquireFlight } from './singleflight.mjs';
+import { ownerAlive, processBirth, tryAcquireFlight } from './singleflight.mjs';
 import { resolveTestConcurrency } from './test-concurrency.mjs';
 
 const capacity = resolveTestConcurrency(undefined, availableParallelism());
@@ -30,24 +30,19 @@ function parentPids() {
   return parents;
 }
 
-function usage(dir, parents) {
+function usage(dir, parents, reap = false) {
   let used = 0;
   for (const name of readdirSync(dir)) {
     const [pid, cost, supervisor] = name.split('-', 3).map(Number);
+    const birth = name.split('-', 4)[3];
     if (!Number.isSafeInteger(pid) || pid < 1 || !Number.isSafeInteger(cost) || cost < 1) continue;
     if (parents && (parents.has(pid) || (pid === process.pid && name.endsWith(`-${testOwner}`)))) {
       return { nested: true, used };
     }
-    try {
-      process.kill(pid, 0);
-      // A fork can outlive a crashed Vitest coordinator. It cannot complete a file for that run.
-      if (supervisor) process.kill(supervisor, 0);
-    } catch (err) {
-      if (err.code === 'ESRCH') {
-        rmSync(join(dir, name), { force: true });
-        continue;
-      }
-      if (err.code !== 'EPERM') throw err;
+    // Hot waiters only sum weights. Probe owners on entry and periodically during contention.
+    if (reap && (!ownerAlive(pid, birth) || (supervisor && !ownerAlive(supervisor, '0')))) {
+      rmSync(join(dir, name), { force: true });
+      continue;
     }
     used += cost;
   }
@@ -60,11 +55,13 @@ async function reserve(root, { weight = 1, limit = capacity, signal = undefined,
   const dir = join(root, 'work-budget');
   const owner = parents ? 'task' : testOwner;
   const supervisor = !parents && threadId === 0 ? process.ppid : 0;
-  const token = join(dir, `${process.pid}-${weight}-${supervisor}-${randomUUID()}-${owner}`);
+  const token = join(dir, `${process.pid}-${weight}-${supervisor}-${processBirth}-${randomUUID()}-${owner}`);
   mkdirSync(dir, { recursive: true });
-  for (;;) {
+  const start = performance.now();
+  for (let attempt = 0; ; attempt++) {
     signal?.throwIfAborted();
-    const { nested, used } = usage(dir, parents);
+    if (performance.now() - start > 30 * 60_000) throw new Error(`Timed out waiting for ${weight} execution slots in ${dir}`);
+    const { nested, used } = usage(dir, parents, attempt % 64 === 0);
     if (nested) return () => {};
     const unlock = used + weight <= limit && tryAcquireFlight({ casRoot: root, key: 'work-budget' });
     if (unlock) {

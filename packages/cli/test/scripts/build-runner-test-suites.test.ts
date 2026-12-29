@@ -175,15 +175,23 @@ test('runner probe', () => {
 import { writeFileSync } from 'node:fs'
 test('isolated pid', () => writeFileSync(new URL('./${id}.pid', import.meta.url), String(process.pid)))
 `))
+  // Exercise the same warm worker across files. An isolated-only smoke test misses
+  // a stale environment RPC channel on the second file of the same pool.
+  const warm = ['first', 'second'].map(id => writeRel(dir, `warm-${id}.test.ts`, `import { test } from 'vitest'
+import { writeFileSync } from 'node:fs'
+test('shared pid', () => writeFileSync(new URL('./warm-${id}.pid', import.meta.url), String(process.pid)))
+`))
   const [isolated, pass, fail] = await Promise.all([
     runChildAsync(process.execPath, [runTestsScript, ...probes, '--force-process-isolation'], { cwd: repoRoot, env }),
-    runChildAsync(process.execPath, [runTestsScript, file], { cwd: repoRoot, env }),
+    runChildAsync(process.execPath, [runTestsScript, file, ...warm], { cwd: repoRoot, env }),
     runChildAsync(process.execPath, [testSuitesScript, '--files', file, '--force-process-isolation'], { cwd: repoRoot, env }),
   ])
   assert.equal(isolated.status, 0, `${isolated.stderr}\n${isolated.stdout}`)
   const pids = ['a', 'b'].map(id => Number(readFileSync(path.join(dir, `${id}.pid`), 'utf8')))
   assert.ok(pids.every(pid => pid > 0) && new Set(pids).size === 2)
   assert.equal(pass.status, 0, `${pass.stderr}\n${pass.stdout}`)
+  const warmPids = ['first', 'second'].map(id => Number(readFileSync(path.join(dir, `warm-${id}.pid`), 'utf8')))
+  assert.ok(warmPids[0] && warmPids[0] === warmPids[1])
   assert.equal(fail.status, 1, `${fail.stderr}\n${fail.stdout}`)
   assert.match(fail.stderr + fail.stdout, /intentional isolated failure/)
 })

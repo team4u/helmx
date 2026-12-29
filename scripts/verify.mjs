@@ -25,7 +25,7 @@ import { runManagedCommand } from './lib/spawn-checked.mjs';
 import { planTestCasRun, recordTestCasPass } from './lib/test-cas.mjs';
 import { resolveLocalTestFilter } from './lib/verify-scope.mjs';
 import { runTestFlights } from './lib/test-flight.mjs';
-import { withFlight } from './lib/singleflight.mjs';
+import { reapFlights, withFlight } from './lib/singleflight.mjs';
 
 const defaultRepoRoot = path.resolve(import.meta.dirname, '..');
 const require = createRequire(import.meta.url);
@@ -96,6 +96,7 @@ function prepareTests(plan, repoRoot, env) {
     useDist: testEnv.VITEST_USE_DIST === '1', forceIsolate: testEnv.VITEST_FORCE_ISOLATE === '1',
   };
   const cas = planTestCasRun(inputs);
+  if (cas.enabled) reapFlights(cas.casRoot);
   const command = plan.testsCommand;
   const assertUnchanged = () => {
     if (!isDeepStrictEqual(cas.units, planTestCasRun(inputs).units)) {

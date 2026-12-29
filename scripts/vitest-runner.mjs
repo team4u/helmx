@@ -7,7 +7,7 @@ export default class BudgetedRunner extends VitestTestRunner {
   release;
 
   async onBeforeCollect() {
-    this.release = await acquireTestBudget(this.config.root);
+    if (!this.injectValue('nested')) this.release = await acquireTestBudget(this.config.root);
   }
 
   onAfterRunFiles() {

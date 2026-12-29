@@ -230,7 +230,7 @@ test('worktree-concurrency: nested child processes progress and an exited owner 
   const crash = await run('console.log(process.pid); process.exit(27)')
   assert.equal(crash.status, 27, crash.stderr)
   // Model a surviving fork whose coordinator has already exited.
-  const orphan = writeRel(repoRoot, `.git/helmx-cache/work-budget/${process.pid}-1-${Number(crash.stdout)}-orphan-test-99`)
+  const orphan = writeRel(repoRoot, `.git/helmx-cache/work-budget/${process.pid}-1-${Number(crash.stdout)}-0-orphan-test-99`)
   assert.equal(await withWorkBudget({ ...options, signal: AbortSignal.timeout(3000) }, () => 42), 42)
   assert.equal(existsSync(orphan), false)
 })
