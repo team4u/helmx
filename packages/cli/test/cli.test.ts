@@ -109,6 +109,7 @@ test('conversations create/send/abort/update/delete paths, bodies, validation, a
   for (const [args, body] of [
     [['--title', 'task', '--tags', 'a,b', '--model', 'openai/gpt'], { title: 'task', tags: ['a', 'b'], model: 'openai/gpt' }],
     [['--title', 'child', '--parent-conversation-id', '7'], { title: 'child', parentConversationId: 7 }],
+    [['--request-id', 'be5dc684-9661-4e14-8b86-a2298f4764c8'], { requestId: 'be5dc684-9661-4e14-8b86-a2298f4764c8' }],
   ] as const) {
     const created = await jsonRequest<{ id: number }>(['conversations', 'create', ...args], { method: 'POST', path: '/api/conversations', body })
     assert.equal(created.id, 7)
@@ -123,12 +124,14 @@ test('conversations create/send/abort/update/delete paths, bodies, validation, a
     [['switch session', '--model', 'tier/deep', '--model-scope', 'session'], { text: 'switch session', model: 'tier/deep', modelScope: 'session' }],
   ])
   await rejectJson(['send', '7', 'x'], [
+    [['--request-id', 'invalid id'], 'invalid_flag_value'],
     [['--model-scope', 'session'], 'invalid_flag_value'],
     [['--model', 'tier/deep', '--model-scope', 'forever'], 'invalid_flag_value'],
     [['--model', 'noslash'], 'invalid_flag_value'],
     [['--thinking', 'ultra'], 'invalid_flag_value'],
   ])
-  await jsonRequest(['send', '--current', 'hi'], { method: 'POST', path: '/api/conversations/7/input', body: { text: 'hi' } }, cur7)
+  const requestId = 'aa2adc28-ae5d-4192-bc11-c4099c7c2401'
+  await jsonRequest(['send', '--current', 'hi', '--request-id', requestId], { method: 'POST', path: '/api/conversations/7/input', body: { text: 'hi', requestId } }, cur7)
   await jsonRequest(['abort', '--current'], { method: 'POST', path: '/api/conversations/7/abort' }, cur7)
   await writes(['conversations', 'update', '7'], 'PATCH', '/api/conversations/7', [
     [['--pinned', '--unread=false'], { pinned: true, unread: false }],

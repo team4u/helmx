@@ -1346,7 +1346,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
 
     await postErr(k, 'conversations', 'send', { conversationId: helmxCaller.id, text: 'self wait', wait: true }, 409, 'self_wait_forbidden', helmxCaller.id)
 
-    const withRequestId = { text: 'internal only', requestId: 'client-supplied' }
+    const withRequestId = { text: 'invalid key', requestId: ' ' }
     await postErr(k, 'conversations', 'send', { conversationId: helmxTarget.id, ...withRequestId }, 400, 'validation_error')
     await apiErr(k, 'POST', `/api/conversations/${helmxTarget.id}/input`, 400, 'validation_error', withRequestId)
 
@@ -1354,7 +1354,10 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const observedOrigins: string[] = []
     await k.plugins.register({ id: 'test:origin-spy', definePlugin: (ctx) => { ctx.hook.onInput((p) => { observedOrigins.push(p.input.origin) }) } })
     k.__faux.setResponses([fauxAssistantMessage('ack 1'), fauxAssistantMessage('ack 2'), fauxAssistantMessage('ack 3')])
-    await postOk(k, 'conversations', 'send', { conversationId: helmxTarget.id, text: 'from session', wait: true }, 1)
+    const keyed = { conversationId: helmxTarget.id, text: 'from session', requestId: 'client-supplied', wait: true }
+    const reply = await postOk(k, 'conversations', 'send', keyed, 1)
+    assert.deepEqual(await postOk(k, 'conversations', 'send', keyed, 1), reply)
+    await postErr(k, 'conversations', 'send', keyed, 409, 'request_id_conflict')
     assert.equal((await runActionTool(k, { actionId: 'core:conversations.send', input: { conversationId: helmxTarget.id, text: 'from run_action', wait: true } }, helmxCaller.id)).isError, undefined)
     await postOk(k, 'conversations', 'send', { conversationId: helmxTarget.id, text: 'from direct http', wait: true })
     assert.deepEqual(observedOrigins, ['agent', 'agent', 'human'])

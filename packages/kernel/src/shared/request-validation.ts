@@ -103,6 +103,7 @@ export function normalizeConversationInit(
 ): ConversationInit {
   return omitUndefined({
     ...extractConversationCommon(parsed),
+    requestId: parsed.requestId,
     parentConversationId: parsed.parentConversationId,
     ownedBy: parsed.ownedBy,
     model: parsed.model,

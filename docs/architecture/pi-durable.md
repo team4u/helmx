@@ -22,6 +22,15 @@ Pi Durable 引擎以"确定性持久化优先"为目标，将单个会话拆分�
 
 ---
 
+## 创建和发送的请求回执
+
+`conversations.create` 和 `conversations.send` 在同一份 `state.sqlite` 中按操作和可选的 `requestId` 去重。`helmx_conversation_requests` 保存键摘要、规范化载荷指纹、内部输入 ID、会话 ID 和脱敏结果。客户端应生成 UUID。服务端接受 1 至 128 位 ASCII 标识符，首位为字母或数字，其余还允许 `._:-`。输入正文和附件内容不复制到回执表。
+
+1. 校验参数后，按操作和键合并并发调用。先持久占用唯一键，再运行创建或输入钩子。指纹包含人类或智能体来源、目标、`expectedStateSeq` 与 `meta` 等规范化参数。对象字段顺序和 `wait` 不影响指纹。指纹不同返回 `409 request_id_conflict`。
+2. 同键重放先查结果，跳过已成功请求的状态及分组检查。创建返回原摘要，发送返回 `accepted` 和原 `submissionId`，或钩子消费后的 `handled`。`wait` 通过原提交等待回复，断开等待不会取消提交。Web 用户 HTTP 仍是直接人类输入，受管进程和智能体仍按 `agent` 处理。内部 SDK 输入 ID 独立生成。
+3. 创建在登记 `helmx_conversations` 的事务中绑定会话 ID。绑定后若尚未保存摘要就中断，重放读取该会话的当前摘要。发送若缺少回执，按内部 ID 调用 SDK 的 `submissionByRequest` 核实提交。已占键却无法证明执行结果时返回 `409 request_id_uncertain`，包括登记前中断、钩子已消费却未写回执、先前报错后没有提交等情形。禁止据此自动重新执行。
+4. 回执无自动过期。删除会话时同事务清空结果，保留键防止重复创建，对已删除会话的重放返回 `404`。去重依赖同一份持久库。创建、上传、修改配置和发送是独立操作，上传及配置修改不在这两个键的保护范围内。
+
 ## 2. 会话五态模型与迁移
 
 `CONVERSATION_STATUSES` 定义任意会话在任意时刻的五个互斥状态：**`working` | `blocked` | `done` | `idle` | `error`**（见 [conversation.ts](../../packages/protocol/src/conversation.ts)）：

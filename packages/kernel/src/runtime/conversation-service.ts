@@ -18,6 +18,7 @@ import {
   type ArtifactMetadata,
   type ConversationBulkDeleteRequest,
   type ConversationBulkDeleteResponse,
+  type ConversationInit,
   type ConversationInputAdmission,
   type ConversationListFilter,
   type ConversationListPage,
@@ -389,7 +390,15 @@ export class ConversationService {
     return lifecycle.alignConversations(this.ctx, profileId)
   }
 
-  createConversation = this.creation(lifecycle.createConversation)
+  createConversation = this.creation((ctx, init: ConversationInit = {}, origin: 'agent' | 'human' = 'agent') => {
+    const { requestId, ...body } = init
+    if (requestId === undefined) return lifecycle.createConversation(ctx, body)
+    return ctx.store.conversationRequests.run({
+      operation: 'create', requestId, payload: { origin, body },
+      execute: key => lifecycle.createConversation(ctx, body, key),
+      recover: async id => this.getConversation(id),
+    })
+  })
   // Tag writes must serialize with deletion even without an expectedStateSeq.
   updateConversation = this.writable<ConversationPatch, ConversationSummary>(lifecycle.updateConversationConfiguration, (patch) => patch.tags !== undefined)
   updateConversationGuarded = this.guarded(lifecycle.updateConversationConfiguration)
@@ -448,7 +457,18 @@ export class ConversationService {
   buildAttachmentBlock = submissions.buildAttachmentBlock
   buildAttachmentContent = this.operation(submissions.buildAttachmentContent)
 
-  submitInput = this.operation(submitInput)
+  submitInput = this.operation((ctx, id: number, text: string, options: SubmitInputOptions & { clientRequestId?: string } = {}) => {
+    const { clientRequestId, ...opts } = options
+    if (clientRequestId === undefined) return submitInput(ctx, id, text, opts)
+    return ctx.store.conversationRequests.run<ConversationInputAdmission>({
+      operation: 'send', requestId: clientRequestId, conversationId: id, payload: { id, text, ...opts },
+      execute: requestId => submitInput(ctx, id, text, { ...opts, requestId }),
+      recover: async (conversationId, requestId) => {
+        const previous = await submissions.getConversationSubmission(ctx, conversationId, requestId)
+        return previous && { status: 'accepted', submissionId: previous.id }
+      },
+    })
+  })
   async deliverAgentReport(id: number, text: string, opts: HelmxAgentReportOptions, pluginId?: string): Promise<ConversationInputAdmission> {
     this.ctx.assertWritable()
     this.ctx.assertOpen()
