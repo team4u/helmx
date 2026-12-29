@@ -422,13 +422,13 @@ const SidebarWorkingSetRootRow = memo(function SidebarWorkingSetRootRow({
     }
   } else if (card.bucket === 'running') {
     const summary = !isConversationRunning(card.root) && card.summaryText
-    statusSummaryText = summary || t('shell.activity.bucketRunning')
+    statusSummaryText = summary || t('status.running')
     if (summary) {
       trailingParts.push(<span key="summary" className="sidebar-overview-meta-summary" title={summary}>{summary}</span>)
     }
   } else {
     if (workLabel) leadingParts.push(<span key="work">{workLabel}</span>)
-    statusSummaryText = workLabel ?? (card.bucket === 'unread_done' ? t('shell.activity.bucketDone') : t('status.idle'))
+    statusSummaryText = workLabel ?? (card.bucket === 'unread_done' ? t('status.completed') : t('status.idle'))
   }
 
   const showUpdatedTime = (card.bucket === 'idle' || card.bucket === 'unread_done') && card.root.updatedAt > 0

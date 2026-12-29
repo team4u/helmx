@@ -104,10 +104,10 @@ const TONE_LABEL_KEY: Record<ActiveActivityStatusTone, 'status.error' | 'status.
   working: 'status.running',
   background: 'status.running',
 }
-const BUCKET_META: Record<GlobalActivityBucket, { labelKey: 'status.needsAttention' | 'shell.activity.bucketDone' | 'shell.activity.bucketRunning'; omniboxGroup: 'activity-needs' | 'activity-done' | 'activity-running' }> = {
+const BUCKET_META: Record<GlobalActivityBucket, { labelKey: 'status.needsAttention' | 'status.completed' | 'status.running'; omniboxGroup: 'activity-needs' | 'activity-done' | 'activity-running' }> = {
   needs_attention: { labelKey: 'status.needsAttention', omniboxGroup: 'activity-needs' },
-  unread_done: { labelKey: 'shell.activity.bucketDone', omniboxGroup: 'activity-done' },
-  running: { labelKey: 'shell.activity.bucketRunning', omniboxGroup: 'activity-running' },
+  unread_done: { labelKey: 'status.completed', omniboxGroup: 'activity-done' },
+  running: { labelKey: 'status.running', omniboxGroup: 'activity-running' },
 }
 
 export function higherActivityTone(current: StatusLightTone | null, next?: StatusLightTone): StatusLightTone | null {

@@ -361,13 +361,11 @@ function projectRow(hit: Hit, index: ConversationTreeIndex, read: ReadConversati
     representative: representativeId === rootId ? card : cardConversation(requireRow(representativeId), redact),
     activeSourceId, activeSource: activeSourceId !== undefined && activeSourceId !== rootId && activeSourceId !== representativeId
       ? cardConversation(requireRow(activeSourceId), redact) : undefined,
-    waitingConversationId: hasWaiting && !rootHit ? targetConversationId : undefined,
-    runningSince: activity?.runningSince, waitingSince: rootHit ? root.pendingAskSince : activity?.waitingSince,
+    waitingConversationId: hasWaiting ? targetConversationId : undefined,
+    runningSince: activity?.runningSince, waitingSince: activity?.waitingSince,
     compacting: activity?.compacting ?? false, backgroundActive: activity?.backgroundActive, childBackgroundActive,
-    tracking, trackedAttention: rootHit ? undefined : activity?.trackedAttention,
-    trackedFailure: rootHit ? undefined : activity?.trackedFailure, attentionIds: activity?.attentionIds,
-    hasError: rootHit ? bucket !== 'archived' && root.status === 'error' : hasError,
-    hasWaiting: rootHit ? bucket !== 'archived' && waiting(root) : hasWaiting,
+    tracking, trackedAttention: activity?.trackedAttention, trackedFailure: activity?.trackedFailure,
+    attentionIds: activity?.attentionIds, hasError, hasWaiting,
     activeDescendantCount: activity?.activeDescendantCount ?? 0,
   }
 }

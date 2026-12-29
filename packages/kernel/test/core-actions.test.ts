@@ -952,7 +952,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.equal(card?.targetConversationId, 22)
     assert.equal(card?.targetStateChangeSeq, 19)
     assert.deepEqual(card?.ancestorPath.map(a => a.id), [20])
-    assert.equal(query({ q: '#20' }).page?.rows[0]?.hasError, false)
+    assert.equal(query({ q: '#20' }).page?.rows[0]?.hasError, true)
     const rootMatch = query({ q: '#20', rootsOnly: true }).page?.rows[0]
     assert.deepEqual([rootMatch?.hasError, rootMatch?.hasWaiting, rootMatch?.representative.id, rootMatch?.targetConversationId], [true, true, 23, 20])
     for (const q of ['#22', '#40', 'child failure']) assert.equal(query({ q, rootsOnly: true }).page, null)

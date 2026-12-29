@@ -153,8 +153,6 @@ export const shellMessages = defineMessages({
   'shell.activity.triggerQuietWithShortcut': ['Global activity · All quiet ({shortcut})', '全局活动 · 一切安静 ({shortcut})'],
   'shell.activity.triggerWithSummary': ['Global activity · {summary}', '全局活动 · {summary}'],
   'shell.activity.triggerWithSummaryShortcut': ['Global activity · {summary} ({shortcut})', '全局活动 · {summary} ({shortcut})'],
-  'shell.activity.bucketRunning': ['Running', '进行中'],
-  'shell.activity.bucketDone': ['Completed', '已完成'],
   'shell.activity.openCue': ['Open', '已打开'],
   'shell.activity.openOverview': ['Overview', '会话总览'],
   'shell.activity.markAllDoneRead': ['Mark all read', '全部标为已读'],

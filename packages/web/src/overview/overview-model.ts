@@ -120,8 +120,8 @@ export type OverviewFilterParamKey = (typeof OVERVIEW_FILTER_PARAM_KEYS)[number]
 const compareBuckets = (a: OverviewCard, b: OverviewCard) => CONVERSATION_TREE_BUCKETS.indexOf(a.bucket) - CONVERSATION_TREE_BUCKETS.indexOf(b.bucket)
 export const BUCKET_LABEL_KEYS: Record<OverviewCardBucket, WebMessageKey> = {
   needs_attention: 'status.needsAttention',
-  running: 'shell.activity.bucketRunning',
-  unread_done: 'shell.activity.bucketDone',
+  running: 'status.running',
+  unread_done: 'status.completed',
   idle: 'status.idle',
   archived: 'shell.archived.groupTitle',
 }
