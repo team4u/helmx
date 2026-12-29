@@ -14,6 +14,7 @@ import {
   type ConversationSummary,
   type GuardedMutationExpectation,
   type PluginContextResolver,
+  type Profile,
   type PluginUiContribution, type QuietReplyInputs, type QuietReplySource,
 } from '@helmx/protocol'
 import type { PluginHost } from '../../plugins/plugin-host.js'
@@ -43,6 +44,7 @@ export interface ConversationServiceOptions {
   readonly tracker: ConversationTracker
   readonly events: EventHub
   readonly profiles: ProfileReader
+  readonly assertProfileActive: (profile: Profile) => void
   readonly artifactsSvc: SvcArtifactService
   readonly stash: SecretStash
   readonly toolDeps: Pick<HelmxToolDeps, 'defaultCwd' | 'loadSkillForConversation'>

@@ -565,9 +565,11 @@ export class PluginHost {
     const providers = this.consumeCapability<ConversationInitializerCapability>(CONVERSATION_INITIALIZER_CAPABILITY_ID);
     if (providers.length > 1) throw new HelmxError('ambiguous_conversation_initializer', 'Only one conversation initializer may be active', 409);
     const owner = providers[0];
-    if (init.scope !== undefined && (!init.scope?.id || !init.scope.pluginId) ||
-      init.workspaceId !== undefined && (init.cwd !== undefined || init.nodeId !== undefined)) {
-      throw new HelmxError('validation_error', 'Provide a valid scope and choose either a workspace or explicit coordinates', 400);
+    if (init.scope !== undefined && (!init.scope?.id || !init.scope.pluginId)) {
+      throw new HelmxError('validation_error', 'A conversation scope requires pluginId and id', 400);
+    }
+    if (init.workspaceId !== undefined && (init.cwd !== undefined || init.nodeId !== undefined)) {
+      throw new HelmxError('validation_error', 'workspaceId is mutually exclusive with nodeId and cwd', 400);
     }
     if (!owner) {
       if (init.scope !== undefined || init.workspaceId !== undefined) throw new HelmxError('conversation_directory_unavailable', 'No conversation initializer is available', 409);
@@ -594,21 +596,30 @@ export class PluginHost {
         if (!current?.enabled || current.identity !== state.identity || current.epoch !== state.epoch) {
           throw new HelmxError('conversation_directory_unavailable', `Conversation initializer ${pluginId} changed during creation`, 409);
         }
-        plan.validate();
+        const checked: unknown = plan.validate();
+        if (checked !== undefined) {
+          if (checked instanceof Promise) void checked.catch(() => {});
+          throw invalid();
+        }
       },
       committed: () => plan.committed(),
     };
   }
 
-  assertConversationGroupScope(id: number, scope: string): number {
-    const conflict = () => new HelmxError('conversation_scope_changed', `Conversation #${id} is outside the requested scope`, 409, { conversationId: id, scope });
+  private conversationRoot(id: number): number {
     const visited = new Set<number>();
     let root = this.options.host.getConversation(id);
     while (root.parentConversationId !== undefined) {
-      if (visited.has(root.id)) throw conflict();
+      if (visited.has(root.id)) throw new HelmxError('conversation_parent_cycle', `Parent cycle at conversation #${id}`, 409);
       visited.add(root.id);
       root = this.options.host.getConversation(root.parentConversationId);
     }
+    return root.id;
+  }
+
+  assertConversationGroupScope(id: number, scope: string): number {
+    const conflict = () => new HelmxError('conversation_scope_changed', `Conversation #${id} is outside the requested scope`, 409, { conversationId: id, scope });
+    const rootId = this.conversationRoot(id);
     for (const [pluginId, state] of this.plugins) {
       if (!isPluginStateActive(state)) continue;
       for (const { doc } of state.conversationGroups ?? []) {
@@ -617,13 +628,13 @@ export class PluginHost {
         const groupId = scope.slice(prefix.length);
         const read = this.conversationGroupMembershipReader(pluginId, doc);
         if (read) {
-          if (read(root.id) === (groupId || null)) return root.id;
+          if (read(rootId) === (groupId || null)) return rootId;
           throw conflict();
         }
         const catalog = this.getPublicDoc(pluginId, doc).value;
         if (!isPlainObject(catalog) || !Array.isArray(catalog.groups) || !isPlainObject(catalog.byConversation)) throw conflict();
-        const membership = ownValue(catalog.byConversation, String(root.id));
-        if (groupId ? membership === groupId && catalog.groups.some(group => isPlainObject(group) && group.id === groupId) : membership === undefined) return root.id;
+        const membership = ownValue(catalog.byConversation, String(rootId));
+        if (groupId ? membership === groupId && catalog.groups.some(group => isPlainObject(group) && group.id === groupId) : membership === undefined) return rootId;
         throw conflict();
       }
     }
@@ -633,6 +644,17 @@ export class PluginHost {
   /** Check the draft scope before any hook can consume the input and again at admission. */
   guardInputScopes(conversationId: number, meta: Record<string, unknown>): (() => void) | undefined {
     const checks: Array<() => void> = [];
+    let rootId: number | undefined;
+    // A tool or a channel can send without a draft. Pin its current root across async input hooks too.
+    for (const { pluginId } of this.consumeCapability<ConversationInitializerCapability>(CONVERSATION_INITIALIZER_CAPABILITY_ID)) {
+      if (isPlainObject(meta[pluginId]) && Object.hasOwn(meta[pluginId], 'scopeId')) continue;
+      rootId ??= this.conversationRoot(conversationId);
+      const group = this.plugins.get(pluginId)?.conversationGroups?.find(g => g.membershipField);
+      const read = group && this.conversationGroupMembershipReader(pluginId, group.doc);
+      const scopeId = read?.(rootId);
+      if (!scopeId) throw new HelmxError('conversation_directory_unavailable', `Missing root membership for ${pluginId}`, 409);
+      meta = { ...meta, [pluginId]: { scopeId } };
+    }
     for (const [pluginId, value] of Object.entries(meta)) {
       if (!isPlainObject(value) || !Object.hasOwn(value, 'scopeId')) continue;
       const { scopeId } = value;
@@ -643,10 +665,12 @@ export class PluginHost {
       const docs = provider?.identity.conversationGroups;
       const unavailable = () => new HelmxError('input_blocked', `Conversation groups unavailable for ${pluginId}. Refresh before sending.`, 409);
       if (!provider?.enabled || !docs?.length) throw unavailable();
+      rootId ??= this.conversationRoot(conversationId);
+      const id = rootId;
       checks.push(() => {
         const current = this.getPluginLifecycle(pluginId);
         if (!current?.enabled || current.identity !== provider.identity || current.epoch !== provider.epoch) throw unavailable();
-        const matches = ({ doc }: { doc: string }) => this.matchesGroup(pluginId, doc, conversationId, scopeId);
+        const matches = ({ doc }: { doc: string }) => this.matchesGroup(pluginId, doc, id, scopeId);
         const confirmed = docs.some(matches);
         if (!confirmed) throw new HelmxError('input_blocked', `Conversation ${conversationId} does not belong to the requested group for ${pluginId}. Refresh before sending.`, 409);
       });

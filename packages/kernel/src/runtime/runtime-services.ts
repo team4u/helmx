@@ -15,6 +15,7 @@ import {
   HelmxError,
   isAbsoluteAgentPath,
   isPluginSummaryActive,
+  isProfileOwnerActive,
   type ConversationInput,
   type ConversationSummary,
   type ConversationTreeQuery,
@@ -403,6 +404,11 @@ export function assembleRuntimeServices(
       tracker,
       events,
       profiles: profilesSvc,
+      assertProfileActive({ id, managedByPlugin }) {
+        if (managedByPlugin && !isProfileOwnerActive(managedByPlugin, new Set(runtime.plugins.activePluginIds()))) {
+          throw new HelmxError('profile_inactive', `Profile '${id}' requires active plugin '${managedByPlugin}'`, 400, { profileId: id, managedByPlugin })
+        }
+      },
       artifactsSvc,
       stash: stashService,
       contentProtection,

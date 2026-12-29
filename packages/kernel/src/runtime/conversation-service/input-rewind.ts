@@ -614,11 +614,12 @@ async function preflight(ctx: ConversationCtx, id: number, text: string, opts: S
     if (refViolation !== null) throw new HelmxError('validation_error', `invalid references: ${refViolation}`, 400, { conversationId: id })
   }
 
+  assertInputScopes = ctx.guardInputScopes(id, opts.meta ?? {})
   const change = await resolveTurnOverride(ctx, id, convMeta, override)
   if (opts.whenPendingAsk === 'reject') assertNoPendingAsks(ctx, id)
   const replaceFromEntryId = await validateReplaceTarget(conversation, id, opts.replaceFromEntryId)
   const initialAttachments = opts.attachments?.length ? await ctx.resolveAuthorizedAttachments(id, opts.attachments) : undefined
-  if (opts.meta) assertInputScopes = ctx.guardInputScopes(id, opts.meta)
+  assertInputScopes?.()
   assertAccess()
   const protection = ctx.contentProtection?.()
   const revision = protection?.revision

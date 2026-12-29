@@ -432,7 +432,7 @@ function resolveConversationGroups(pluginId: string, ctx: PluginHostRegistries):
   return groups.length ? groups : undefined;
 }
 
-// Until activation commits, both the old and candidate directories guard independent input.
+// Until activation commits, both the old and candidate directories contribute membership projections.
 // Refresh only memberships that can disappear when the commit or rollback drops a directory.
 function settleConversationGroups(state: PluginState, groups: PluginState['conversationGroups'], ctx: PluginLifecycleContext): void {
   const previous = state.conversationGroups;

@@ -226,7 +226,11 @@ export class ConversationService {
   }
 
   effectiveModelRefOf(id: number): string | undefined { return this.ctx.effectiveModelRefs.get(id) }
-  isConversationBusy(id: number): boolean { return this.ctx.quietPending.has(id) || this.ctx.tracker.isConversationBusy(id) || this.ctx.tracker.hasQueuedInputs(id) }
+  isConversationBusy(id: number): boolean {
+    const { tracker, quietPending } = this.ctx
+    // An admitted write can still be committing while the latest activity snapshot reports idle.
+    return quietPending.has(id) || tracker.isConversationBusy(id) || tracker.hasQueuedInputs(id) || !!tracker.mirrors.get(id)?.observationUsers
+  }
   activitySnapshot() { return this.ctx.tracker.activitySnapshot() }
   onActivityBusyEntered(listener: () => void): () => void { return this.ctx.tracker.onActivityBusyEntered(listener) }
 

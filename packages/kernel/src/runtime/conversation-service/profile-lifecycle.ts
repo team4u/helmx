@@ -8,6 +8,7 @@ import { LiveDoc, type AgentChange, type Conversation } from '@earendil-works/pi
 import type { ModelThinkingLevel } from '@earendil-works/pi-ai'
 import {
   assertDirectoryOnEnv,
+  DEFAULT_PROFILE_ID,
   errorMessageOf,
   pickDefinedFields,
   HelmxError, MODEL_TIER_PREFIX, NODE_ID_PATTERN, assertProfileId, isPlainObject, isValidNodeId, parseModelTierRef,
@@ -220,9 +221,10 @@ export async function createConversation(ctx: ConversationCtx, init: Conversatio
   if (plan && init.cwd === undefined && init.nodeId === undefined) {
     init = { ...init, nodeId: plan.nodeId, cwd: plan.cwd }
   }
-  const profileId = init.profileId ?? plan?.profileId ?? 'assistant'
+  const profileId = init.profileId ?? plan?.profileId ?? DEFAULT_PROFILE_ID
   const profile = await readProfile(ctx, profileId)
   if (!profile) throw new HelmxError('validation_error', `profile not found: ${profileId} (create profiles/${profileId} first)`, 400)
+  ctx.assertProfileActive(profile)
   const effectiveOwnedBy: ConversationOwnership = init.ownedBy ?? (parentMeta?.ownedBy === 'helmx' ? 'helmx' : 'human')
   const initial = init.model === '' || init.model === undefined ? undefined : resolveExplicitModel(ctx, init.model)
   const frozenModelOverride = initial?.canonicalRef
@@ -252,6 +254,7 @@ export async function createConversation(ctx: ConversationCtx, init: Conversatio
     thinkingLevel: effectiveThinking ?? '', modelOverride: frozenModelOverride, thinkingLevelOverride: clampedTierThinkingOverride,
   })
   await ctx.commitChildRegistration(parentConversationId, id, () => {
+    ctx.assertProfileActive(profile)
     plan?.validate()
     ctx.store.upsertConv(convMeta, creationKey, plan?.membership)
   })
@@ -290,8 +293,10 @@ export function updateConversationConfiguration(
       })
       return publishUpsert(ctx, id)
     }
-    if (patch.profileId !== undefined && !(await readProfile(ctx, patch.profileId))) {
-      throw new HelmxError('validation_error', `profile not found: ${patch.profileId}`, 400)
+    if (patch.profileId !== undefined) {
+      const profile = await readProfile(ctx, patch.profileId)
+      if (!profile) throw new HelmxError('validation_error', `profile not found: ${patch.profileId}`, 400)
+      ctx.assertProfileActive(profile)
     }
     const selected = patch.model === undefined || patch.model === null ? undefined : resolveExplicitModel(ctx, patch.model)
     const nextOverride = patch.model === undefined ? meta.modelOverride : selected?.canonicalRef
@@ -308,8 +313,10 @@ export function updateConversationConfiguration(
     const effectiveRef = effectiveDetails ? { provider: effectiveDetails.provider, modelId: effectiveDetails.modelId } : undefined
     const clampedOverride = clampThinkingLevelForModel(ctx.registry.models, effectiveRef, nextThinkingOverride)
     const nextThinking = await resolveEffectiveThinkingLevel(ctx, clampedOverride, nextProfileId, effectiveRef, patchTierThinking ?? effectiveDetails?.tierThinkingLevel)
-    const cwdToNormalize = patch.cwd !== undefined ? patch.cwd : patch.nodeId !== undefined ? meta.cwd : undefined
-    const effectivePatchCwd = cwdToNormalize === undefined ? undefined : normalizeSessionCwd(cwdToNormalize, {
+    if (patch.nodeId !== undefined && patch.nodeId !== meta.nodeId && patch.cwd === undefined) {
+      throw new HelmxError('validation_error', 'Changing nodes requires an explicit working directory on the target node', 400)
+    }
+    const effectivePatchCwd = patch.cwd === undefined ? undefined : normalizeSessionCwd(patch.cwd, {
       nodeId: patch.nodeId ?? meta.nodeId,
       trustedPlatform: ctx.trustedPlatformOf,
       entry: 'conversation.update',
