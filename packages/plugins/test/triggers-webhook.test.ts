@@ -188,7 +188,8 @@ test('工厂注册、webhook CRUD、0600 凭据、stash 脱敏、校验边界与
   assert.ok(created.webhook.id === 'deploy' && created.webhook.hasSecret && Number.isFinite(created.webhook.createdAt) && !JSON.stringify(created).includes(secret))
   assert.equal(await h.credentials.getPluginSecret(TRIGGERS_PLUGIN_ID, webhookSecretKey('deploy')), secret)
   await assertCredentialsMode0600(h.dataDir)
-  const docRaw = JSON.stringify(h.host.getPublicDoc(TRIGGERS_PLUGIN_ID, 'webhooks').value)
+  assert.throws(() => h.host.getPublicDoc(TRIGGERS_PLUGIN_ID, 'webhooks'), { code: 'plugin_doc_not_found' })
+  const docRaw = JSON.stringify(await wh(h, 'webhook_list'))
   assert.ok(!docRaw.includes(secret) && docRaw.includes('deploy') && /"hasSecret"\s*:\s*true/.test(docRaw))
   assert.ok(h.stash.redact(`prefix ${secret} suffix`).includes('[REDACTED]') && h.docs.flushCount >= 1)
 
@@ -418,7 +419,7 @@ test('doc 损坏 500、secret 缺失 500、安全边界（非法输入零 secret
   try {
     await wh(h2, 'webhook_create', { id: 'hook-a', secret, description: `desc ${leaked} ok` })
     await wh(h2, 'webhook_create', { id: 'hook-b', secret })
-    assert.equal(JSON.stringify(h2.host.getPublicDoc(TRIGGERS_PLUGIN_ID, 'webhooks').value).includes(leaked), false)
+    assert.equal(JSON.stringify(await wh(h2, 'webhook_list')).includes(leaked), false)
     assert.equal((await wh<{ webhook: { description?: string } }>(h2, 'webhook_update', { id: 'hook-a', description: `upd ${leaked} ok` })).webhook.description, 'upd [REDACTED] ok')
 
     async function deliver(host: PluginHost, id: string, body: string, timestamp: string, expectedCount: number, deliveryId = 'evt_123:abc', status = 202) {

@@ -32,13 +32,19 @@ const findTab = (container: HTMLElement, text: string) => {
   assert.ok(tab, `expected tab containing "${text}"`)
   return tab
 }
-const makeSpyCtx = (locale: HelmxLocale = 'en', callAction: PluginClientContextType['callAction'] = sampleRead) =>
-  makeSpyHost({ pluginId: 'builtin:triggers', theme: 'dark', locale, callAction })
+const makeSpyCtx = (locale: HelmxLocale = 'en', callAction: PluginClientContextType['callAction'] = sampleRead,
+  lists: { crons: unknown; webhooks: unknown } = { crons: CRONS_DOC, webhooks: WEBHOOKS_DOC }) =>
+  makeSpyHost({ pluginId: 'builtin:triggers', theme: 'dark', locale, callAction: async (action, input, options) => {
+    if (action === 'cron_list') return lists.crons
+    if (action === 'webhook_list') return lists.webhooks
+    return callAction(action, input, options)
+  } })
+const listCalls = [{ actionId: 'cron_list', input: {} }, { actionId: 'webhook_list', input: {} }]
 const SAMPLE_RUNS = [
   makeConversation({ id: 901, title: 'Cron · daily-report · 09:00', ownedBy: 'helmx', tags: ['trigger', 'cron:daily-report'], cwd: '/tmp', model: 'faux/faux-1', status: 'error', lastError: 'upstream 502', stateChangeSeq: 3, completionSeq: 1, unread: true, createdAt: 1_800_000_000_000, updatedAt: 1_800_000_010_000 }),
   makeConversation({ id: 902, title: 'Webhook · ci · 09:05', ownedBy: 'helmx', tags: ['trigger', 'webhook:ci'], cwd: '/tmp', model: 'faux/faux-1', status: 'done', stateChangeSeq: 2, completionSeq: 1, createdAt: 1_800_000_300_000, updatedAt: 1_800_000_305_000 }),
 ]
-const sample = { docs: { crons: CRONS_DOC, webhooks: WEBHOOKS_DOC }, conversations: [] }
+const sample = { docs: { crons_revision: 0, webhooks_revision: 0 }, conversations: [] }
 
 async function sampleRead(action: string, input: unknown, options?: Parameters<PluginClientContextType['callAction']>[2]) {
   if (action === 'run_summaries') return { summaries: [{ tag: 'cron:daily-report', latest: SAMPLE_RUNS[0], alerting: 'error' }] }
@@ -69,12 +75,12 @@ describe('triggers-client-interactions', () => {
       assert.ok(/ci/.test(host.textContent ?? '') && /CI 构建/.test(host.textContent ?? '') && /New workflow webhook/.test(host.textContent ?? '') && !/hasSecret/.test(host.textContent ?? ''))
     })
 
-    await withCtx({ docs: { crons: undefined, webhooks: undefined } }, makeSpyCtx(), managerEl(), async (host) => {
+    await withCtx({ docs: {} }, makeSpyCtx(), managerEl(), async (host) => {
       assert.match(host.textContent ?? '', /Loading cron jobs…/)
       await actClick(findTab(host, 'Webhook'))
       assert.match(host.textContent ?? '', /Loading webhooks…/)
     })
-    await withCtx({ docs: { crons: { version: 1, jobs: [] }, webhooks: { webhooks: [] } } }, makeSpyCtx(), managerEl(), (host) => assert.ok(/No cron jobs yet/.test(host.textContent ?? '') && !/Loading/.test(host.textContent ?? '')))
+    await withCtx(sample, makeSpyCtx('en', sampleRead, { crons: { jobs: [] }, webhooks: { webhooks: [] } }), managerEl(), (host) => assert.ok(/No cron jobs yet/.test(host.textContent ?? '') && !/Loading/.test(host.textContent ?? '')))
 
 
     await withCtx(sample, makeSpyCtx('en', async (action, input) => {
@@ -94,7 +100,7 @@ describe('triggers-client-interactions', () => {
       await gate.promise
       return {}
     })
-    const mutations = () => spy.actionCalls.filter(call => call.actionId !== 'run_summaries')
+    const mutations = () => spy.actionCalls.filter(call => !['run_summaries', 'cron_list', 'webhook_list'].includes(call.actionId))
     const release = async () => { await act(async () => { gate.resolve() }); gate = deferred<void>() }
 
     await withCtx(sample, spy, managerEl(), async (host) => {
@@ -205,7 +211,7 @@ describe('triggers-client-interactions', () => {
     })
     const reads = () => spy.actionCalls.filter(call => call.actionId === 'list')
     await withBuiltinScreen(sample, spy, scope => e(ManagerWithStore, { scope }), async ({ host, setParams }) => {
-      assert.deepEqual(spy.actionCalls.map(call => call.actionId), ['run_summaries'])
+      assert.deepEqual(spy.actionCalls.map(call => call.actionId), ['cron_list', 'webhook_list', 'run_summaries'])
       const light = () => mustQuery(host, '[data-trigger-id="daily-report"] .helmx-status-light').getAttribute('data-tone')
       assert.equal(light(), 'working')
       assert.ok(store!.getConversationWorkingSet().length === 0)
@@ -263,7 +269,8 @@ describe('triggers-client-interactions', () => {
     await withCtx(sample, zhSpy, managerEl(), (host) => { for (const re of [/触发器管理/, /Cron 定时任务/, /Webhook 端点/, /立即触发/]) assert.match(host.textContent ?? '', re) })
 
     const profileData = {
-      docs: {
+      docs: sample.docs,
+      lists: {
         crons: {
           version: 1,
           jobs: [
@@ -286,7 +293,7 @@ describe('triggers-client-interactions', () => {
       assert.ok(host.textContent === '' && !host.querySelector('[data-profile-triggers-section]'))
     })
 
-    const spyA = makeSpyCtx('en', async () => ({ summaries: [] }))
+    const spyA = makeSpyCtx('en', async () => ({ summaries: [] }), profileData.lists)
     await withCtx(profileData, spyA, e(C.ProfileTriggersSection, { profileId: 'assistant', isNew: false, disabled: false }), async (host) => {
       assert.ok(host.querySelectorAll('[data-profile-trigger-kind="cron"]').length === 1 && host.querySelectorAll('[data-profile-trigger-kind="webhook"]').length === 1)
       assert.ok(host.querySelector('[data-profile-trigger-id="implicit-default"]') && host.querySelector('[data-profile-trigger-id="default-hook"]'))
@@ -296,6 +303,7 @@ describe('triggers-client-interactions', () => {
       await actClick(host.querySelector('[data-profile-trigger-id="implicit-default"] .helmx-list-row-trailing button'))
       await flushAct(1)
       assert.deepEqual(spyA.actionCalls, [
+        ...listCalls,
         { actionId: 'run_summaries', input: { profileId: 'assistant' } },
         { actionId: 'cron_trigger', input: { id: 'implicit-default' } },
       ])
@@ -310,19 +318,19 @@ describe('triggers-client-interactions', () => {
 
     const spyCoder = makeSpyCtx('zh-CN', async () => ({ summaries: [{ tag: 'webhook:coder-ci', alerting: 'error',
       latest: { id: 951, createdAt: 1_800_000_100_000, status: 'error', lastError: 'hook failed' },
-    }] }))
+    }] }), profileData.lists)
     await withCtx(profileData, spyCoder, e(C.ProfileTriggersSection, { profileId: 'coder', isNew: false, disabled: false }), (host) => {
-      assert.deepEqual(spyCoder.actionCalls, [{ actionId: 'run_summaries', input: { profileId: 'coder' } }])
+      assert.deepEqual(spyCoder.actionCalls, [...listCalls, { actionId: 'run_summaries', input: { profileId: 'coder' } }])
       for (const re of [/触发器/, /停用/, /node offline/, /\/webhook\/coder-ci/, /hook failed/, /上次运行/, /打开管理/]) assert.match(host.textContent ?? '', re)
       assert.ok(host.querySelector('[data-profile-trigger-id="coder-ci"] .helmx-status-light[data-tone="failed"]') && !/\p{Extended_Pictographic}/u.test(host.textContent ?? ''))
     })
 
-    const spyEmpty = makeSpyCtx()
+    const spyEmpty = makeSpyCtx('en', sampleRead, profileData.lists)
     await withCtx(profileData, spyEmpty, e(C.ProfileTriggersSection, { profileId: 'unused-profile', isNew: false, disabled: false }), async (host) => {
       assert.match(host.textContent ?? '', /No cron jobs or webhooks bound to this profile yet/)
       const btns = host.querySelectorAll('button')
       assert.equal(btns.length, 1)
-      assert.deepEqual(spyEmpty.actionCalls, [])
+      assert.deepEqual(spyEmpty.actionCalls, listCalls)
       await actClick(btns[0])
       assert.deepEqual(spyEmpty.openScreenCalls.map((c) => c.target), ['screen:builtin:triggers/manager'])
     })
@@ -338,7 +346,8 @@ const presets = [
   { id: 'manual-preset', name: 'Manual approval', workflowName: 'daily', confirmBeforeRun: true },
 ]
 const workflowTriggers = {
-  docs: {
+  docs: sample.docs,
+  lists: {
     crons: { jobs: [{ id: 'report', rev: 'cron-a', schedule: '0 9 * * *', timezone: 'UTC', catchUp: false, enabled: true, workflowPresetId: 'daily-preset', workflowFingerprint: 'first' }] },
     webhooks: { webhooks: [{ id: 'report', rev: 'hook-a', hasSecret: true, createdAt: 1, workflowPresetId: 'daily-preset', lastError: 'Binding changed' }] },
   },
@@ -438,12 +447,11 @@ describe('workflow trigger bindings', () => {
       if (action === 'runs') return { runs: [], total: 0, hasMore: false }
       if (action === 'list') return { workflows: [{ name: 'ci-report', inputSchema: { properties: { webhook: {} } } }] }
       return {}
-    })
-    const data = { ...workflowTriggers, docs: { ...workflowTriggers.docs, webhooks: { webhooks: [
-      { ...workflowTriggers.docs.webhooks.webhooks[0], workflowPresetId: 'webhook-preset', notify: 'always', passPayload: true },
-    ] } } }
+    }, { ...workflowTriggers.lists, webhooks: { webhooks: [
+      { ...workflowTriggers.lists.webhooks.webhooks[0], workflowPresetId: 'webhook-preset', notify: 'always', passPayload: true },
+    ] } })
     const writeCalls = () => spy.actionCalls.filter(call => call.actionId.endsWith('_update'))
-    await withBuiltinScreen(data, spy, scope => managerEl({ ...scope, inlineDialog: true }), async ({ host, setParams, patches }) => {
+    await withBuiltinScreen(workflowTriggers, spy, scope => managerEl({ ...scope, inlineDialog: true }), async ({ host, setParams, patches }) => {
       assert.match(host.textContent ?? '', /Daily shortcuts · daily/)
       await actClick(mustQuery(currentDialog(host), '[role="switch"][aria-label="Pause schedule"]'))
       assert.deepEqual(writeCalls().at(-1), { actionId: 'cron_update', input: { id: 'report', enabled: false } })
@@ -491,17 +499,18 @@ describe('workflow trigger bindings', () => {
       store = useHelmxExternalStore()
       return managerEl({ ...scope, inlineDialog: true })
     }
-    const spy = makeSpyCtx('en', async action => action === 'preset_list' ? { presets } : {})
+    const lists = structuredClone(workflowTriggers.lists)
+    const spy = makeSpyCtx('en', async action => action === 'preset_list' ? { presets } : {}, lists)
     await withBuiltinScreen(workflowTriggers, spy, scope => e(ManagerWithStore, { scope }), async ({ host }) => {
       const dialog = currentDialog(host)
       await actClick(findTab(dialog, 'Silent'))
       const save = buttonByText(dialog, /^Save$/)
       assert.ok(!save.disabled)
-      const changed = { ...workflowTriggers.docs.crons.jobs[0], rev: 'cron-b', workflowPresetId: 'webhook-preset' }
+      lists.crons = { jobs: [{ ...lists.crons.jobs[0]!, rev: 'cron-b', workflowPresetId: 'webhook-preset' }] }
       await act(async () => {
         assert.ok(store)
         store.updateLive(prev => applyEventFrame({ ...prev, seq: 0 }, { seq: 1, event: {
-          type: 'plugin.doc.updated', doc: { pluginId: 'builtin:triggers', name: 'crons', value: { jobs: [changed] } },
+          type: 'plugin.doc.updated', doc: { pluginId: 'builtin:triggers', name: 'crons_revision', value: 1 },
         } }))
       })
       assert.match(dialog.textContent ?? '', /changed while you were editing/)
@@ -518,7 +527,7 @@ describe('workflow trigger bindings', () => {
   })
 
   test('triggering a workflow from the list leaves notifications to the run', async () => {
-    const spy = makeSpyCtx('en', async action => action === 'preset_list' ? { presets } : { triggered: true, runId: 'wf_silent' })
+    const spy = makeSpyCtx('en', async action => action === 'preset_list' ? { presets } : { triggered: true, runId: 'wf_silent' }, workflowTriggers.lists)
     await withCtx(workflowTriggers, spy, managerEl(), async host => {
       await actClick(mustQuery(host, '[data-trigger-id="report"] .helmx-list-row-trailing button'))
       assert.deepEqual(spy.actionCalls.at(-1), { actionId: 'cron_trigger', input: { id: 'report' } })
@@ -544,7 +553,7 @@ describe('workflow trigger bindings', () => {
         runs: [{ id: input.triggerKind === 'cron' ? 'wf_cron' : 'wf_webhook', name: 'Daily', status, createdAt: 1 }],
         total: input.triggerKind === 'cron' ? 21 : 1, hasMore: input.triggerKind === 'cron',
       }
-    })
+    }, workflowTriggers.lists)
     await withBuiltinScreen(workflowTriggers, spy, scope => e(ManagerWithStore, { scope }), async ({ host, setParams }) => {
       let dialog = currentDialog(host)
       assert.ok(spy.actionCalls.every(call => call.actionId !== 'run_summaries' && call.options?.pluginId !== 'core:conversations'))
@@ -577,7 +586,7 @@ describe('workflow trigger bindings', () => {
   })
 
   test('explains unavailable Workflows in the editor and run history', async () => {
-    const spy = makeSpyCtx('en', async () => { throw Object.assign(new Error('disabled'), { code: 'plugin_disabled' }) })
+    const spy = makeSpyCtx('en', async () => { throw Object.assign(new Error('disabled'), { code: 'plugin_disabled' }) }, workflowTriggers.lists)
     await withBuiltinScreen(workflowTriggers, spy, scope => managerEl({ ...scope, inlineDialog: true }), async ({ host }) => {
       assert.match(currentDialog(host).textContent ?? '', /Workflows plugin is unavailable/)
       await actClick(buttonByText(currentDialog(host), 'Edit binding'))

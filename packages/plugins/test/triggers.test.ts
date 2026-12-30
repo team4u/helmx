@@ -4,7 +4,7 @@
 import { afterAll, beforeAll, test, vi } from 'vitest'
 import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
@@ -19,6 +19,7 @@ import { disableMemoryDreamSchedule } from '@helmx/test-kit'
 import { createDeliveryDispatch, type TriggerPayload } from '../src/triggers/delivery.js'
 import { DEFAULT_PROJECT_ID, PROJECTS_PLUGIN_ID } from '../src/projects/contracts.js'
 import { createTriggersPlugin } from '../src/triggers.js'
+import { readPersistedDetail } from './helpers/workflow-recovery-harness.js'
 import { registerTriggerRunSummaries, type TriggerRunSummary } from '../src/triggers/run-summaries.js'
 import { WORKFLOW_PLUGIN_ID, type WorkflowRunSummary } from '../src/contracts.js'
 import {
@@ -82,7 +83,8 @@ test('triggers1-3 & 12: 默认注册、9 动作 CLI 契约、cron CRUD 与 UI cl
   const host = env.app.kernel.plugins
   const summary = host.list().find((p) => p.id === TRIGGERS)!
   assert.ok(summary.enabled && summary.actions.length > 0 && host.listRoutes().some((r) => r.pluginId === TRIGGERS))
-  assert.deepEqual(host.getPublicDoc(TRIGGERS, 'crons').value, { version: 1, jobs: [] })
+  assert.equal(typeof host.getPublicDoc(TRIGGERS, 'crons_revision').value, 'number')
+  for (const name of ['crons', 'webhooks']) assert.throws(() => host.getPublicDoc(TRIGGERS, name), { code: 'plugin_doc_not_found' })
 
   const expected: Array<[string, string[]]> = [
     ['cron_list', ['cron', 'list']], ['cron_create', ['cron', 'create']], ['cron_update', ['cron', 'update']],
@@ -93,7 +95,14 @@ test('triggers1-3 & 12: 默认注册、9 动作 CLI 契约、cron CRUD 与 UI cl
   const actions = host.listActions().filter((a) => a.pluginId === TRIGGERS)
   assert.deepEqual(actions.map((a) => a.id).sort(), [...expected.map(([id]) => id), 'run_summaries'].sort())
   assert.equal(actions.find(a => a.id === 'run_summaries')?.readOnly, true)
-  for (const [id, command] of expected) assert.deepEqual(actions.find((a) => a.id === id)!.cli?.command, command)
+  for (const [id, command] of expected) {
+    const action = actions.find(a => a.id === id)!
+    assert.deepEqual(action.cli?.command, command)
+    assert.equal(action.stable, undefined)
+    if (command[1] !== 'list') assert.deepEqual(action.resource, {
+      kind: command[0], tick: command[1] === 'delete' ? 'manage' : command[1] === 'trigger' ? 'run' : 'write',
+    })
+  }
 
   for (const [act, inp] of [
     ['cron_create', { schedule: '*/5 * * * *', text: 'x' }], ['cron_create', { id: 'ci', text: 'x' }],
@@ -266,7 +275,7 @@ test('triggers6-9 & 11: webhook CRUD、HTTP 验签、defang/UTF-8、0600 无 SQL
   const SECRET = 'whsec_meta_no_leak_9527'
   const { webhook: wh } = await invoke<{ webhook: Record<string, unknown> }>('webhook_create', { id: 'ci-hook', secret: SECRET, description: 'CI 回调' })
   assert.ok(wh.id === 'ci-hook' && wh.hasSecret === true && !JSON.stringify(wh).includes(SECRET))
-  assert.ok(!JSON.stringify(host.getPublicDoc(TRIGGERS, 'webhooks').value).includes(SECRET))
+  assert.ok(!JSON.stringify(await invoke('webhook_list')).includes(SECRET))
   await assert.rejects(() => invoke('webhook_create', { id: 'ci-hook', secret: 'another' }), { status: 409 })
   const upd = await invoke<{ webhook: Record<string, unknown> }>('webhook_update', { id: 'ci-hook', description: 'CI v2', mode: 'dedicated' }, { conversationId: ROOT_ID })
   assert.ok(upd.webhook.mode === 'dedicated' && upd.webhook.keepLast === undefined && upd.webhook.rev !== wh.rev && !JSON.stringify(upd).includes(SECRET))
@@ -315,7 +324,7 @@ test('triggers6-9 & 11: webhook CRUD、HTTP 验签、defang/UTF-8、0600 无 SQL
   await host.disable(TRIGGERS, { force: true })
   assert.deepEqual(host.listRoutes().filter((r) => r.pluginId === TRIGGERS), [])
   await assertRejectsCode(() => host.invokeAction(TRIGGERS, 'cron_list', {}), 'plugin_disabled')
-  assert.throws(() => host.getPublicDoc(TRIGGERS, 'crons'), (e: unknown) => e instanceof HelmxError && e.code === 'plugin_doc_not_found')
+  assert.throws(() => host.getPublicDoc(TRIGGERS, 'crons_revision'), (e: unknown) => e instanceof HelmxError && e.code === 'plugin_doc_not_found')
   assert.equal((await postRaw(`${WEBHOOK_BASE}/ci`, 'x', { 'x-helmx-signature': 'sha256=deadbeef' })).status, 401)
   const cred = kernel.processTokens.createProcessToken()
   try { assert.equal((await postRaw(`${WEBHOOK_BASE}/ci`, 'x', { authorization: `Bearer ${cred.token}` })).status, 404) }
@@ -364,7 +373,7 @@ test('triggers10, 13-14: 重启签名恢复 + 关闭态拦截 + dedicated 单飞
     profiles: { get: () => profGate.promise },
     isClosing: () => closing,
   })
-  const pClose = dClose({ id: 'e', source: 'webhook:finance', text: 'x', createdAt: Date.now() }, { kind: 'dedicated', triggerKind: 'webhook', triggerId: 'finance', profileId: 'finance' })
+  const pClose = dClose({ id: 'e', source: 'webhook:finance', text: 'x', createdAt: Date.now() }, { kind: 'dedicated', triggerKind: 'webhook', triggerId: 'finance', profileId: 'finance' }, () => {})
   closing = true
   profGate.resolve({ id: 'finance' })
   await assert.rejects(pClose, { code: 'runtime_closing', status: 409 })
@@ -375,7 +384,7 @@ test('triggers10, 13-14: 重启签名恢复 + 关闭态拦截 + dedicated 单飞
   const targets: number[] = []
   let creations = 0
   let createImpl!: (init: { profileId?: string; tags?: string[]; ownedBy?: 'human' | 'helmx' }) => Promise<ConversationSummary>
-  const dFlight = createDeliveryDispatch({
+  const deliver = createDeliveryDispatch({
     host: {
       visitConversations: o => visitTestConversations(convs, o),
       getConversation: (id) => { const found = convs.find((c) => c.id === id); if (!found) throw new HelmxError('not_found', 'missing', 404); return found },
@@ -385,6 +394,7 @@ test('triggers10, 13-14: 重启签名恢复 + 关闭态拦截 + dedicated 单飞
     profiles: { get: async (id) => ({ id }) },
     isClosing: () => false,
   })
+  const dFlight = (event: TriggerPayload, target: Parameters<typeof deliver>[1]) => deliver(event, target, () => {})
   const ev = (id: string): TriggerPayload => ({ id, source: `cron:${id}`, text: '载荷', createdAt: 1 })
   const cGate = deferred()
   createImpl = async (init) => { creations += 1; await cGate.promise; const c = makeConversationSummary({ id: 42, ...init }); convs.push(c); return c }
@@ -424,14 +434,15 @@ return { scope: args.scope, count: args.webhook?.count ?? 0, notify: args.webhoo
     return handle(new Request(`http://127.0.0.1:3202${WEBHOOK_BASE}/preset-hook`, { method: 'POST', headers: auth, body: text }))
   }
   const runs = (kind: 'cron' | 'webhook', id: string) => workflow<{ runs: WorkflowRunSummary[] }>('runs', { triggerKind: kind, triggerId: id })
+  // Inspect can see a terminal in-memory status before persistence and notification finish.
+  const completed = new Set<string>()
+  app.kernel.onEvent('workflow.updated', event => {
+    const { payload: { run } } = event as { payload: { run: Pick<WorkflowRunSummary, 'id' | 'status'> } }
+    if (run.status !== 'running') completed.add(run.id)
+  })
   const settled = async (id: string) => {
-    let run: WorkflowRunSummary | undefined
-    await waitFor(async () => {
-      run = (await workflow<{ run: WorkflowRunSummary }>('inspect', { runId: id })).run
-      return run.status !== 'running'
-    })
-    assert.ok(run)
-    return run
+    await waitFor(() => completed.has(id))
+    return (await workflow<{ run: WorkflowRunSummary }>('inspect', { runId: id })).run
   }
   try {
     await disableMemoryDreamSchedule(app.kernel)
@@ -462,7 +473,11 @@ return { scope: args.scope, count: args.webhook?.count ?? 0, notify: args.webhoo
     await trigger('cron_update', { id: 'preset-cron', notify: 'inherit' })
     assert.equal((await runCron()).notify, 'never')
 
-    const { webhook } = await trigger<{ webhook: { rev: string } }>('webhook_create', { id: 'preset-hook', secret, workflowPresetId: 'check', passPayload: true })
+    const allowActions = [`${TRIGGERS}.webhook_create`]
+    const { webhook } = await app.kernel.plugins.invokeAction(TRIGGERS, 'webhook_create', {
+      id: 'preset-hook', secret, workflowPresetId: 'check', passPayload: true,
+    }, {}, { surface: 'plugin', callerPluginId: 'test:initiator', allowActions }) as { webhook: { rev: string } }
+    assert.equal('delegation' in webhook, false)
     for (const invalid of ['broken', '{"count":"invalid"}', '{"count":1,"scope":"override"}']) assert.equal((await send(invalid)).status, 400)
     await trigger('webhook_update', { id: 'preset-hook', expectedRev: webhook.rev, notify: 'auto' })
     await assert.rejects(trigger('webhook_update', { id: 'preset-hook', expectedRev: webhook.rev, workflowPresetId: 'check' }), { code: 'trigger_revision_conflict' })
@@ -474,6 +489,9 @@ return { scope: args.scope, count: args.webhook?.count ?? 0, notify: args.webhoo
     assert.ok(accepted[0]?.accepted && accepted[0].runId)
     assert.equal(accepted[0].runId, accepted[1]?.runId)
     previousRunId = accepted[0].runId
+    const { delegation } = readPersistedDetail(dataDir, previousRunId)
+    assert.ok(delegation?.subjects.includes('plugin:test:initiator'))
+    assert.deepEqual(delegation?.allowActions, allowActions)
     assert.deepEqual((await settled(previousRunId)).result, { scope: 'preset-only', count: 7, notify: true })
     await waitFor(() => JSON.stringify(notices).includes(previousRunId))
     assert.equal(JSON.stringify(notices).includes(cronRun.runId), false)
@@ -506,6 +524,22 @@ return { scope: args.scope, count: args.webhook?.count ?? 0, notify: args.webhoo
 
   app = await open()
   try {
+    const access = join(dataDir, 'resource-access')
+    mkdirSync(access, { recursive: true })
+    const grant = (role: string, kind = 'preset', id = 'check') => writeFileSync(join(access, 'policy.json'), JSON.stringify({
+      version: 1, groups: [], subjects: [{ id: 'plugin:test:initiator', groups: [], grants: [
+        { scope: { provider: 'core:hub', kind: 'hub', id: 'local' }, role: 'Admin' },
+        { scope: { provider: WORKFLOW_PLUGIN_ID, kind, id }, role },
+      ] }],
+    }))
+    grant('Viewer')
+    assert.equal((await send(body, headers)).status, 403)
+    assert.equal((await send(body)).status, 403)
+    grant('None', 'run', previousRunId)
+    const hidden = await send(body, headers)
+    assert.equal(hidden.status, 403)
+    assert.ok(!(await hidden.text()).includes(previousRunId))
+    grant('Participant')
     const response = await send(body, headers)
     assert.equal(response.status, 202)
     assert.deepEqual(await response.json(), { accepted: true, runId: previousRunId })

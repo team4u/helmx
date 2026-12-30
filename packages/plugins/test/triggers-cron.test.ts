@@ -30,6 +30,7 @@ const T10 = T0 + 10 * MIN
 const T15 = T0 + 15 * MIN
 
 const seedJob = (over: Partial<CronJob> = {}): CronJob => ({
+  delegation: { subjects: ['user:owner', 'plugin:builtin:triggers'], query: false },
   id: 'j1', rev: 'rev-a', schedule: '*/5 * * * *', timezone: 'UTC', text: 'hello', enabled: true, catchUp: false,
   ...(over.targetConversationId === undefined ? { mode: over.mode ?? 'isolated' } : {}),
   ...over,
@@ -531,7 +532,7 @@ test('cron_update / cron_delete：字段更新、启停重排、写锁串行、�
   const ej = await soleJob(hRed)
   assert.ok(String(ej.lastError).includes('[REDACTED]') && !String(ej.lastError).includes('sk-cron-secret'))
   const notifBody = (hRed.events.find((e) => e.type === 'notification')?.payload as { body?: string })?.body ?? ''
-  assert.ok(notifBody.includes('[REDACTED]') && !notifBody.includes('sk-cron-secret'))
+  assert.ok(notifBody.includes('Trigger Manager') && !/sec-err|sk-cron-secret|gateway/.test(notifBody))
 
   const cj = await createJob(hRed, 'rj', { text: 'run with sk-secret-value now', description: 'desc sk-secret-value' })
   assert.deepEqual({ text: cj.job.text, desc: cj.job.description }, { text: 'run with [REDACTED] now', desc: 'desc [REDACTED]' })

@@ -44,6 +44,8 @@ const SAMPLE_RUNS: ConversationSummary[] = [
 const makeSpyCtx = (failAction?: string) =>
   makeSpyHost({ pluginId: 'builtin:triggers', theme: 'dark', callAction: async (id, input, options) => {
     if (failAction === id) throw new Error('hub unreachable')
+    if (id === 'cron_list') return CRONS_DOC
+    if (id === 'webhook_list') return WEBHOOKS_DOC
     if (id === 'run_summaries') return { summaries: SAMPLE_RUNS.map(run => ({ tag: run.tags[1], latest: run, alerting: run.status })) }
     if (options?.pluginId === 'core:conversations' && id === 'list') {
       return { conversations: SAMPLE_RUNS.filter(run => run.tags.includes((input as { tag: string }).tag)) }
@@ -52,14 +54,14 @@ const makeSpyCtx = (failAction?: string) =>
   } })
 
 const withModel = createBuiltinModelHarness('manager', (props) => loaded.useTriggersManagerModel(props))
-const sample = { docs: { crons: CRONS_DOC, webhooks: WEBHOOKS_DOC }, conversations: [] }
+const sample = { docs: { crons_revision: 0, webhooks_revision: 0 }, conversations: [] }
 
 describe('triggers-manager-model', () => {
   test('model: per-doc loading, bidirectional tab routing, search filtering & selection push/replace', async () => {
     const ctx = makeSpyCtx()
     await withModel({ docs: {}, conversations: [] }, ctx, ({ model }) => assert.deepEqual([model.crons.status, model.webhooks.status, model.activeTab], ['loading', 'loading', 'cron']))
 
-    await withModel({ docs: { crons: CRONS_DOC }, conversations: SAMPLE_RUNS }, ctx, ({ model }) => assert.deepEqual([model.crons.status, model.webhooks.status, model.activeTab], ['ready', 'loading', 'webhook']), { tab: 'webhook' })
+    await withModel({ docs: { crons_revision: 0 }, conversations: SAMPLE_RUNS }, ctx, ({ model }) => assert.deepEqual([model.crons.status, model.webhooks.status, model.activeTab], ['ready', 'loading', 'webhook']), { tab: 'webhook' })
 
     await withModel(sample, ctx, async (h) => {
       assert.deepEqual([h.model.jobs.map((j) => j.id), h.model.hooks.map((k) => k.id), h.model.summaries.size, h.model.dialogVisible, h.model.selectedCron, h.model.selectedWebhook], [['daily-report', 'broken'], ['ci'], 2, false, undefined, undefined])
@@ -81,7 +83,7 @@ describe('triggers-manager-model', () => {
       assert.deepEqual([h.model.filteredJobs.length, h.model.filteredHooks.map((k) => k.id)], [0, ['ci']])
       act(() => h.model.setQuery('  '))
       assert.equal(h.model.filteredJobs.length, 2)
-      assert.ok(ctx.actionCalls.every(call => call.actionId === 'run_summaries'))
+      assert.deepEqual(ctx.actionCalls.map(call => call.actionId), ['cron_list', 'run_summaries', 'cron_list', 'webhook_list', 'run_summaries'])
 
       act(() => h.model.openTrigger({ kind: 'cron', id: 'daily-report' }))
       assert.deepEqual(h.patches.at(-1), { patch: { trigger: 'cron:daily-report' }, options: { push: true } })
@@ -113,7 +115,7 @@ describe('triggers-manager-model', () => {
     await withModel(sample, ctx, async (h) => {
       assert.equal(h.model.dialogVisible, true)
       await runAndFlush(() => h.model.triggerNow('daily-report'))
-      assert.deepEqual(ctx.actionCalls.filter(call => call.actionId !== 'run_summaries'), [{ actionId: 'cron_trigger', input: { id: 'daily-report' } }])
+      assert.deepEqual(ctx.actionCalls.filter(call => !['run_summaries', 'cron_list', 'webhook_list'].includes(call.actionId)), [{ actionId: 'cron_trigger', input: { id: 'daily-report' } }])
       assert.deepEqual(ctx.notifyCalls.map((n) => [n.message, n.tone ?? 'info']), [['Trigger submitted for cron job "daily-report".', 'info']])
 
       act(() => h.model.requestDelete({ kind: 'webhook', id: 'ci' }))

@@ -32,7 +32,7 @@ helmx cron create \
 # 调整已有 Cron 任务的计划或投递目标（保留运行历史）
 helmx cron update --id morning-check --schedule "0 10 * * 1-5"
 
-# 创建一个专用会话模式的 Webhook 端点（仅允许 CLI/HTTP/Web 创建以隔离密钥）
+# 创建一个专用会话模式的 Webhook 端点，请在可信终端中提供密钥
 helmx webhook create \
   --id ci-failed \
   --mode dedicated \
@@ -79,6 +79,25 @@ curl -X POST "http://127.0.0.1:3202/api/plugins/builtin%3Atriggers/routes/webhoo
   --data-binary "$BODY"
 ```
 
+## 资源授权与委托
+
+[本机资源策略](../guides/resource-access.md)按 `provider: "builtin:triggers"`、`kind: "cron"` 或 `"webhook"` 和实际 `id` 精确匹配。同名 Cron 与 Webhook 分别授权。例如只允许对 `morning-check` 执行读取和手动触发，可给调用主体添加以下授权，并单独授权目标会话或工作流。
+
+```json
+{ "scope": { "provider": "builtin:triggers", "kind": "cron", "id": "morning-check" }, "role": "Participant" }
+```
+
+| 操作 | 触发器所需权限 | 其他检查 |
+| --- | --- | --- |
+| 清单、搜索、推荐、运行汇总 | 逐项 `read` | 过滤无权读取的目标、回报地址或预设。汇总只使用可读的会话计算最近运行和告警 |
+| 创建、编辑 | `write` | 保存执行配置时核验 `run` 和投递目标，编辑和返回配置还需读取权 |
+| 删除 | `manage` | 锁内再次核验。仅删除指定触发器及其相关配置 |
+| 手动触发、定时触发、重启补跑、验签后的 Webhook | `run` | 恢复原委托，复核当前策略与实际目标。手动触发还要满足当前调用者的限制 |
+
+创建时保存宿主提供的主体、来源会话、动作白名单等委托信息。修改目标、执行文本、保留上限、排程或重新启用时，原委托与本次授权同时生效，动作白名单取交集。只改描述、通知或暂停排程时保留原委托。签名只验证入站请求，不能替换委托。缺少有效委托时拒绝执行，不使用宿主权限补齐。
+
+会话投递复核目标与回报地址的 `send` 和 `run`，包括项目归属和目标 Agent 权限。隔离或专用会话要在取得实际会话 ID 后再核验。工作流目标复核预设的 `run`，工作流插件继续校验定义、运行及内部动作。撤权后手动调用和有效签名请求会收到 `403 resource_forbidden`，被拒的投递不会写入成功去重记录。定时触发保留失败诊断，并继续下一次排程。策略变更在下次检查时生效，无法追回已经交付的内容。
+
 ## 核心能力与工作机制
 
 ### 1. 会话投递方式
@@ -97,7 +116,7 @@ curl -X POST "http://127.0.0.1:3202/api/plugins/builtin%3Atriggers/routes/webhoo
 
 ### 2. Cron 定时编排
 
-基于标准五字段表达式（`分 时 日 月 周`）与 IANA 时区（默认 `UTC`），任务持久化于公共文档 `crons`：
+基于标准五字段表达式（`分 时 日 月 周`）与 IANA 时区（默认 `UTC`），任务持久化于私有文档 `crons`：
 
 - **Claim 先行（至多一次）**：触发前先推进 `nextRunAt`、`lastRunAt` 并 `await doc.flush()` 落盘，随后再投递；不承诺跨越磁盘崩溃的 exactly-once。
 - **单飞保护与慢任务跳过**：同一任务并发 tick 单飞去重；自动化模式（`isolated` / `dedicated`）触发前会检查是否已有 `working` / `blocked` / 待审批运行，若仍在途则推进 `nextRunAt` 并跳过本次（记录 `lastSkippedAt` 与 `lastSkipReason`），防止慢任务雪崩。
@@ -123,34 +142,36 @@ curl -X POST "http://127.0.0.1:3202/api/plugins/builtin%3Atriggers/routes/webhoo
 
 - **管理主屏、详情弹窗与角色详情插槽**：提供左栏「触发器管理」（`TriggersManagerScreen`，唯一管理入口，插件详情「打开视图」直达；原仅含计数与跳转按钮的设置面板与之重复，已移除）、命令面板入口 `triggers-open-webhooks`，以及注入角色详情弹窗（`PROFILE_DETAIL_SECTION_SLOT` / `builtin:profile/detail-section`）的 `ProfileTriggersSection` 分节——按 `mode !== undefined && (item.profileId ?? 'assistant') === profileId` 聚合该角色绑定的 Cron 定时任务与 Webhook 端点（新建角色时不渲染），展示状态灯、表达式或端点路径、最近运行/错误与停用标记，支持行内一键触发或跳转至触发器管理页；详情弹窗直接关联实时会话列表展示最近运行记录。
 - **Omnibox 搜索与空态推荐（`helmx.search`）**：提供 `meta`、`search` 与空态 `suggest`——按 ID、描述、Cron 表达式、Profile 或端点路径检索触发器，并在触发器管理界面自动获 `primary` 亲和度，空态按「异常 Cron（启用优先）> 正常启用 Cron > Webhook 端点 > 已停用 Cron」顺序推荐条目（所有索引摘要先过脱敏，绝不含密钥）。
-- **受管技能 `triggers`**：随插件启动自举，指导 Agent 在对话中优先通过 `run_action` 安全管理 Cron 任务以及查询/更新/删除 Webhook（并明确禁止在会话内创建 Webhook）。
+- **受管技能 `triggers`**：随插件启动自举，指导 Agent 在对话中优先通过 `run_action` 安全管理 Cron 任务以及查询/更新/删除 Webhook。创建端点时请避免在对话中粘贴签名密钥。
 
 ## 动作、工具与 CLI 速查
 
-全部 9 个动作均设 `exposeToPrompt: false`（Agent 回合内通过 `run_action` 调用；终端使用 `helmx cron` / `helmx webhook`）：
+9 个 Cron 与 Webhook 管理动作以及 `run_summaries` 均设 `exposeToPrompt: false`（Agent 回合内通过 `run_action` 调用；终端使用 `helmx cron` / `helmx webhook`）：
 
 | 动作 | CLI 命令 | 说明 |
 | :--- | :--- | :--- |
-| `cron_list` | `helmx cron list` | 列出所有 Cron 任务及 `mode`、`nextRunAt`、`lastRunAt`、`lastError`、`lastSkippedAt`（`idempotent: true`） |
+| `cron_list` | `helmx cron list` | 列出可见 Cron 任务及 `mode`、`nextRunAt`、`lastRunAt`、`lastError`、`lastSkippedAt`（`idempotent: true`） |
 | `cron_create` | `helmx cron create` | 必填 `--id`（`1..64` 位 `[A-Za-z0-9_-]`）、`--schedule`，会话目标另需 `--text`，工作流目标用 `--workflow-preset-id`；可选 `--timezone`、`--description`、`--enabled`、`--catch-up`、`--mode isolated\|dedicated`、`--profile-id`、`--keep-last`（`1..100`）或互斥的 `--target-conversation-id` |
 | `cron_update` | `helmx cron update` | 必填 `--id` 与至少一项可更新字段（`--description ""` 可清空）；换代 `rev`、重算 `nextRunAt` 并重排定时器，完整保留运行诊断历史 |
 | `cron_delete` | `helmx cron delete --id <id>` | 删除定时任务；已发起的在途投递自然结束，不会复活 |
 | `cron_trigger` | `helmx cron trigger --id <id>` | 立即触发一次。工作流目标返回 `{ triggered, runId }`，会话目标返回 `{ triggered, conversationId }`。失败时返回错误，后续调度不变 |
-| `webhook_list` | `helmx webhook list` | 列出所有 Webhook 端点元数据（不含密钥，`idempotent: true`） |
+| `webhook_list` | `helmx webhook list` | 列出可见 Webhook 端点元数据（不含密钥，`idempotent: true`） |
 | `webhook_create` | `helmx webhook create` | 必填 `--id`、`--secret`；可选 `--description` 与投递目标参数。工作流目标可传 `--workflow-preset-id`、`--notify` 和 `--pass-payload`。支持通过 `run_action` 和 Workflow 创建，返回值不含密钥。 |
 | `webhook_update` | `helmx webhook update` | 必填 `--id` 与至少一项可更新字段（支持 `--description ""` 清空及切换投递模式/目标）；换代 `rev` 且不触碰已存密钥（禁止传入 `secret`），可在会话内 via `run_action` 安全调用 |
 | `webhook_delete` | `helmx webhook delete --id <id>` | 先落盘移除端点元数据下线入口，再清理 `credentials.json` 中对应密钥 |
+| `run_summaries` | 无专用命令 | 查询可见会话触发器的最近运行与告警，支持 `profileId` 过滤 |
 
 ## 配置、数据边界与停用语义
 
-- **配置与存储**：插件无 `ctx.configSchema` 配置项；任务与端点元数据存公共文档 `ctx.doc('crons')` 与 `ctx.doc('webhooks')`，密钥只存 `credentials.json`。若磁盘文档损坏，显式抛 `cron_doc_corrupt` / `triggers_doc_corrupt`，绝不静默重建清空。
-- **停用与在用预检**：存在已启用的 Cron 任务或已配置的 Webhook 端点时，`inUse()` 会阻止直接停用（`409 plugin_in_use` 并列出占用项），使用 `--force` 可知情强制停用（磁盘配置保留，重新启用后恢复）。停用期间在途 Cron tick 与 Webhook 请求会经 `liveTasks` 与 `STOP_REQUEST_WAIT_MS`（`10s`）排空收敛，刷盘并保留 `ctx.kv('webhook-dedup')` 去重持久化条目，仅清理内存缓存与全局脱敏注册；动态命令、管理页、调度器、受管技能 `triggers` 与清理钩子即时下线。
+- **配置与存储**：插件无 `ctx.configSchema` 配置项；任务、端点元数据和执行委托存私有文档 `crons` 与 `webhooks`，密钥只存 `credentials.json`。公开文档 `crons_revision` 与 `webhooks_revision` 只发布刷新信号。Web 管理页和角色页收到信号后通过 `cron_list` 和 `webhook_list` 读取可见配置。动作结果不含委托或签名密钥。全局失败通知提示到管理页查看详情。若磁盘文档损坏，显式抛 `cron_doc_corrupt` / `triggers_doc_corrupt`，绝不静默重建清空。
+- **停用与在用预检**：存在已启用的 Cron 任务或已配置的 Webhook 端点时，`inUse()` 会阻止直接停用（`409 plugin_in_use`，列出可见占用项，对隐藏项仅提示存在占用），使用 `--force` 可知情强制停用（磁盘配置保留，重新启用后恢复）。停用期间在途 Cron tick 与 Webhook 请求会经 `liveTasks` 与 `STOP_REQUEST_WAIT_MS`（`10s`）排空收敛，刷盘并保留 `ctx.kv('webhook-dedup')` 去重持久化条目，仅清理内存缓存与全局脱敏注册；动态命令、管理页、调度器、受管技能 `triggers` 与清理钩子即时下线。
 
 ## 源码与测试入口
 
 | 模块 | 路径 |
 | :--- | :--- |
 | 插件入口（清理钩子 / Omnibox / 技能 / UI） | `packages/plugins/src/triggers.ts` |
+| 授权、委托与可见性 | `packages/plugins/src/triggers/access.ts`、`packages/plugins/test/triggers-access.test.ts` |
 | 契约、投递隔离与保留清理 | `packages/plugins/src/triggers/contracts.ts`、`packages/plugins/src/triggers/delivery.ts` |
 | Webhook 路由、防重放验签与去重缓存 | `packages/plugins/src/triggers/webhook.ts` |
 | Cron 调度器与动作实现 | `packages/plugins/src/triggers/cron.ts`、`packages/plugins/src/triggers/cron/`（`actions.ts`、`inputs.ts`、`parse.ts`、`scheduler.ts`、`store.ts`、`tick.ts`、`contracts.ts`） |
