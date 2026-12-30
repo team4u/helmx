@@ -798,6 +798,7 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', () => {
       },
       invokeAction: async (p, a, input, ctx, caller) => {
         invokeCount += 1
+        assert.deepEqual(ctx?.expectedContract, cap.listActions([p]).find(m => m.id === a)?.contract)
         return cap.invokeAction(p, a, input, ctx ?? {}, { ...execOpts, ...(caller !== undefined ? { caller } : {}) })
       },
       executeTool: (n, i, c) => cap.executeTool(n, i, c, execOpts),

@@ -56,6 +56,7 @@ export {
 } from './capability-registry/action-registry.js';
 
 export interface CapabilityDescriptor extends PluginManifestTool {
+  readonly contract?: ActionManifest['contract'];
   projectPresentationMeta?: (input: unknown, output: unknown) => Record<string, unknown> | undefined;
   formatOutput?: (input: unknown, output: unknown) => string | PluginToolTextBlock[];
   sourcePluginId: string;
@@ -102,7 +103,7 @@ function toolDescriptor(pluginId: string, { spec }: ToolEntry): CapabilityDescri
 
 function actionDescriptor({ manifest, tool, projectPresentationMeta }: ActionEntry, name: string): CapabilityDescriptor {
   return {
-    name, description: tool?.description ?? manifest.description,
+    name, description: tool?.description ?? manifest.description, contract: manifest.contract,
     inputSchema: manifest.inputSchema, structuredOutputSchema: manifest.outputSchema,
     ...pickDefinedFields(manifest, 'presentationMetaSchema'),
     ...(projectPresentationMeta ? { projectPresentationMeta } : {}),
@@ -420,10 +421,11 @@ export class CapabilityRegistry {
     });
   }
 
-  async executeTool(name: string, input: unknown, context: PluginToolContext, options: CapabilityExecutionOptions): Promise<unknown> {
+  async executeTool(name: string, input: unknown, context: PluginToolContext & Pick<PluginActionContext, 'expectedContract'>, options: CapabilityExecutionOptions): Promise<unknown> {
     const found = this.resolveTool(name, options);
     if (!found) throw new HelmxError('unknown_tool', `Tool is not registered: ${name}`, 404, { name });
     if ('spec' in found) {
+      if (context.expectedContract) throw new HelmxError('contract_mismatch', 'The bound action tool has been replaced', 409);
       const { pluginId, spec } = found;
       options.assertActive(pluginId);
       assertScopeAllows(pluginId, `Tool ${name}`, spec.scope, context.conversationId, options.getConversation);

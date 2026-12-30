@@ -852,7 +852,7 @@ export class PluginHost {
     }, context.delegation);
   }
 
-  executeTool(name: string, input: unknown, context: PluginToolContext): Promise<unknown> {
+  executeTool(name: string, input: unknown, context: PluginToolContext & Pick<PluginActionContext, 'expectedContract'>): Promise<unknown> {
     this.assertNotDisposed();
     const stamped = { ...context, ...this.turnContext(context.conversationId) };
     return this.invocation.run({ surface: 'tool' }, context.conversationId, () =>

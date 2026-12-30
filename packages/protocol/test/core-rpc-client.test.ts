@@ -118,6 +118,7 @@ describe('createCoreRpcClient (@helmx/protocol/browser)', () => {
     assert.deepEqual(JSON.parse(post.body!), { input: {}, conversationId: 7 })
     const mismatch = { name: 'CoreRpcError', code: 'contract_mismatch', status: 409 }
     for (catalog of [
+      [null], [{}], [{ pluginId: 'demo', id: 'x' }, { pluginId: 'demo', id: 'x' }],
       [action], [{ ...action, stable: undefined }], [entry, entry], [{ ...action, contract: changed }],
       [{ ...action, contract: pinAction(action, 2) }], [{ ...entry, id: 'other' }],
     ]) {

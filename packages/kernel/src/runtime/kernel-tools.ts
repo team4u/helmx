@@ -124,12 +124,13 @@ export function createRunActionTool({ getPluginHost, getConversation, redact }: 
         }
 
         // Only invocation runs guards. Discovery and schema inspection stay read-only.
-        const caller = { conversationId, signal: context.abortSignal }
+        const selected = lookup()
+        const caller = { conversationId, signal: context.abortSignal, ...(selected?.contract && { expectedContract: selected.contract }) }
         const input = args.input ?? {}
         const guards = host.consumeCapability?.<ConversationActionGuardCapability>(CONVERSATION_ACTION_GUARD_CAPABILITY_ID) ?? []
         if (guards.length) {
           const action = typeof host.prepareAction === 'function'
-            ? host.prepareAction(pluginId, actionId, input, caller, { surface: 'run_action' }) : lookup()
+            ? host.prepareAction(pluginId, actionId, input, caller, { surface: 'run_action' }) : selected
           const idempotent = action?.idempotent === true
           for (const provider of guards) {
             provider.impl?.assertActionAllowed?.({ conversationId, pluginId, actionId, idempotent, surface: 'run_action' })

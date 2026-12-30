@@ -68,7 +68,10 @@ test('stable calls bind the requested contract, authorized resource and current 
   await rejectsCode(call({}), 'contract_required', 409)
   await rejectsCode(call({ expectedContract: { ...contract, fingerprint: 'a'.repeat(64) } }), 'contract_mismatch', 409)
   await rejectsCode(call({ expectedContract: contract, readResult: true }), 'validation_error', 400)
-  await rejectsCode(host.executeTool('save_doc', {}, { conversationId: 2 }), 'resource_forbidden', 403)
+  const tool = host.listTools().find(t => t.name === 'save_doc')!
+  assert.deepEqual(tool.contract, contract)
+  await rejectsCode(host.executeTool('save_doc', {}, { conversationId: 1, expectedContract: { ...contract, fingerprint: 'b'.repeat(64) } }), 'contract_mismatch', 409)
+  await rejectsCode(host.executeTool('save_doc', {}, { conversationId: 2, expectedContract: tool.contract }), 'resource_forbidden', 403)
   host.prepareAction(provider, 'save', {}, { conversationId: 2, readResult: true }, reader)
   const expectedTarget = host.prepareAction(provider, 'save', {}, { expectedContract: contract }, admin).target
   assert.ok(expectedTarget)

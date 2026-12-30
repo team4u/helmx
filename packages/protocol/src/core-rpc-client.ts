@@ -217,12 +217,14 @@ export function createCoreRpcClient<TSnapshot extends CoreRpcAuthSnapshot = Core
         const { pluginId, id, contract, stable } = action ?? {}
         const key = actionKey(pluginId, id)
         const previous = bindings.get(key)
-        if (contract === undefined && stable === undefined && !previous && !next.get(key)) {
+        if (typeof pluginId !== 'string' || !pluginId.trim() || typeof id !== 'string' || !id.trim() || next.has(key)) {
+          throw new CoreRpcError('contract_mismatch', 'Invalid or duplicate Action identity', 409)
+        }
+        if (contract === undefined && stable === undefined && !previous) {
           next.set(key, undefined)
           continue
         }
-        if (typeof pluginId !== 'string' || !pluginId || typeof id !== 'string' || !id || !contract ||
-            (stable !== undefined && stable !== true) || next.has(key)) {
+        if (!contract || (stable !== undefined && stable !== true)) {
           throw new CoreRpcError('contract_mismatch', 'Invalid or duplicate Action contract', 409, { pluginId, actionId: id })
         }
         next.set(key, checkedActionPin(pluginId, id, contract, previous))
