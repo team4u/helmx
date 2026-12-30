@@ -4,7 +4,7 @@
  */
 import { workspaceFileRef } from '@helmx/protocol/browser'
 import assert from 'node:assert/strict'
-import { it, test } from 'vitest'
+import { expect, it, test } from 'vitest'
 import { CONVERSATION_CORE_OPERATIONS, HelmxError, REQUEST_SCHEMAS, validateProfileInput, type CoreOperationSpec } from '@helmx/protocol'
 import { createCoreRpcClient } from '@helmx/protocol/browser'
 import { createCoreOperationRouter, handleApi, DEFAULT_KEEPALIVE_MS, DEFAULT_MAX_PENDING_BYTES } from '../src/index.js'
@@ -203,12 +203,13 @@ test('models default/filter/refresh/test, providers, credentials, actions, plugi
   assert.ok(actionCalls.every(([, , , ctx]) => ctx?.signal instanceof AbortSignal && !ctx.signal.aborted))
   assert.equal((await call(kernel, 'POST', '/api/plugins/builtin:x/disable', { force: true })).status, 200)
   assert.equal((await call(kernel, 'POST', '/api/plugins/builtin:x/disable?force=1')).status, 200)
-  assert.deepEqual(ports.plugins.disable.mock.calls, [['builtin:x', { force: true }], ['builtin:x', { force: true }]])
+  const disable = ['builtin:x', { force: true, assertBeforeCommit: expect.any(Function) }]
+  expect(ports.plugins.disable.mock.calls).toStrictEqual([disable, disable])
   await expectAll400(kernel, 'POST', '/api/plugins/builtin:x/disable', [{ force: 'yes' }, { extra: 1 }])
 
   const patch = { nested: { deep: 1, reset: null }, arr: [1], flag: true }
   assert.equal((await call(kernel, 'PUT', '/api/plugins/builtin:x/config', { values: patch })).status, 200)
-  assert.deepEqual(ports.plugins.setConfig.mock.calls[0], ['builtin:x', patch])
+  expect(ports.plugins.setConfig.mock.calls[0]).toStrictEqual(['builtin:x', patch, { assertBeforeCommit: expect.any(Function) }])
   await expectAll400(kernel, 'PUT', '/api/plugins/builtin:x/config', [{}, { values: [] }, { values: 'x' }, { values: {}, extra: 1 }])
 
   // nodes issue / upgrade / forward / env exec

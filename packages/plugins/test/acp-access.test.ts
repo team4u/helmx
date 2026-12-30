@@ -135,7 +135,13 @@ test('ACP scopes process totals, public config, traces and park by agent, conver
   await assert.rejects(h.invoke('park', { agentId: target.id }), denied)
   for (const scope of [node('remote-1'), conversationResource(1)]) {
     h.owner(grant(hub), grant(scope, 'None'))
-    assert.ok(!JSON.stringify(h.read(() => [h.getTurns(), h.getRuntime()])).includes('runner'))
+    if (scope.kind === 'conversation') {
+      assert.throws(() => h.read(() => h.getTurns()), denied)
+      assert.throws(() => h.read(() => h.getRuntime()), denied)
+    } else {
+      assert.deepEqual(h.read(() => h.getTurns()), { turns: [] })
+      assert.equal(h.read(() => h.getRuntime()), null)
+    }
     const status = await h.listStatus()
     assert.equal(status.warmIdleProcesses, 1)
     assert.equal(status.agents.find(a => a.id === target.id)?.warmIdleProcesses, 0)
