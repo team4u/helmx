@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { join } from 'node:path'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { createHubHandler } from '@helmx/hub-http'
 import {
@@ -8,7 +9,7 @@ import { test, type TestContext } from 'vitest'
 import type { NoteReadResult } from '../src/notes/contracts.js'
 import { sendNoteComments } from '../src/notes/client/comment-send.ts'
 import { buildNoteTarget, NOTES_PLUGIN_ID, NOTES_PROFILE_ID } from '../src/notes/navigation.js'
-import { openNotesTestVault } from './helpers/notes-test-harness.js'
+import { createSimulatedRemoteFabricFactory, notesInvoker, openNotesTestDir, openNotesTestVault, openSimulatedRemoteKernel } from './helpers/notes-test-harness.js'
 import { fauxToolMsg } from './helpers/plugin-test-env.js'
 
 const path = 'topics/发布计划 #2.md'
@@ -57,6 +58,28 @@ async function fixture(t: TestContext) {
   })
   return { kernel, id, faux, read, save, edit, send, inputs, references, sha256, idle: () => kernel.conversations.waitForIdle(id) }
 }
+
+test('远端库的批注使用原节点和路径，同名本地文件不会被引用', async t => {
+  const root = await openNotesTestDir(t, 'notes-comments-remote-', { [`remote/${path}`]: original, [`data/notes/${path}`]: 'LOCAL ONLY' })
+  const nodeId = 'win-box', vault = 'remote-docs'
+  const sim = createSimulatedRemoteFabricFactory([{ nodeId, platform: 'win32', online: true,
+    pathMap: [{ virtualRoot: 'D:\\Docs', backingDir: join(root, 'remote') }] }])
+  const { kernel, faux } = await openSimulatedRemoteKernel({ dataDir: join(root, 'data'), simFactory: sim.factory, nodeIds: [nodeId] })
+  try {
+    const invoke = notesInvoker(kernel)
+    await invoke('add_vault', { nodeId, path: 'D:\\Docs', id: vault })
+    const note = await invoke('read_text', { vault, path })
+    let prompt = ''
+    faux.setResponses([({ messages }) => { prompt = JSON.stringify(messages); return fauxAssistantMessage('Understood') }])
+    const id = await sendNoteComments({ locale: 'en', callAction: (action, input, opts) =>
+      kernel.plugins.invokeAction(opts!.pluginId!, action, input) }, {
+      note, vault, path, comments: [{ anchor: { quote: first, prefix: '', suffix: '', repeated: false }, comment: 'Why?' }],
+    })
+    await kernel.conversations.waitForIdle(id)
+    assert.ok(prompt.includes('remote-docs:topics/发布计划 #2.md#L2') && prompt.includes(first))
+    assert.doesNotMatch(prompt, /LOCAL ONLY|值班人小陈/)
+  } finally { await kernel.close() }
+})
 
 test('新会话创建后笔记库离线时拒绝发送，恢复后可以沿用该会话', async t => {
   const h = await fixture(t)
