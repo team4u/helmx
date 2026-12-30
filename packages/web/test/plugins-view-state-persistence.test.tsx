@@ -11,7 +11,7 @@ import { act } from 'react'
 import type { ConversationSummary, PluginSummary, ScreenProps, WorkbenchPanelProps } from '@helmx/protocol/browser'
 import type { MarkdownViewProps, PluginClientHostPort, PluginSessionDocKey, PluginSessionDocState } from '@helmx/plugin-client'
 import type { HelmxLocale, MarkdownEditorLoader, UiStateStorageLike, UiStateStore as UiStateStoreType } from '@helmx/ui'
-import { createBuiltinHostHarness } from './helpers/builtin-clients.js'
+import { createBuiltinHostHarness, pluginTree } from './helpers/builtin-clients.js'
 import { actClick, actType, buttonByText, createMemoryStorage, ensureHappyDom, mustQuery, settle, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 import { makeConversation, makePlugin } from './helpers/fixtures.js'
 import { createHarness, findCardMain, loadNotesComponents, makeNoteFixture, makeVault } from './helpers/notes-client-harness.js'
@@ -19,7 +19,6 @@ import { createHarness, findCardMain, loadNotesComponents, makeNoteFixture, make
 ensureHappyDom()
 const { UiStateProvider, UiStateScope, UiStateStore } = await import('@helmx/ui')
 const HelmxPluginClient = await import('@helmx/plugin-client')
-const { PluginClientContext, PluginClientHostContext } = HelmxPluginClient
 const { importCompiledPluginClient, mountPluginNamespaceGlobals } = await import('./helpers/plugin-namespace.js')
 
 const e = React.createElement
@@ -72,7 +71,7 @@ function createHostPortAndCtx(options: HostHarnessOptions) {
       sessionDocs.get(`${opts?.pluginId ?? options.pluginId}/${docName}/${opts?.conversationId}`)?.value,
   }
   return {
-    port, ctx, actionCalls: base.logs.actions, notices: base.logs.notices,
+    store: base.store, port, ctx, actionCalls: base.logs.actions, notices: base.logs.notices,
     setSessionDoc: (pluginId: string, docName: string, convId: number, state: PluginSessionDocState) => {
       sessionDocs.set(`${pluginId}/${docName}/${convId}`, state)
       for (const cb of sessionDocListeners) cb()
@@ -90,8 +89,7 @@ async function withPluginUiState<T>(
     return await withMountedRoot(
       e(UiStateProvider, { store },
         e(UiStateScope, { owner: `plugin:${opts.pluginId}`, lockOwner: true },
-          e(PluginClientHostContext.Provider, { value: harness.port },
-            e(PluginClientContext.Provider, { value: harness.ctx }, opts.element)))),
+          pluginTree(harness.store, harness.port, harness.ctx, opts.element))),
       async ({ host }) => { await settle(); return fn({ host, store, harness }) },
     )
   } finally { store.dispose() }
