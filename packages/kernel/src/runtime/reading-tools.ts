@@ -54,7 +54,7 @@ function compactChange(view: 'file' | { pluginId: string; spec: ToolViewSpec; ac
   const { reference, path } = change
   const details = 'diff' in change
     ? { reference, path, replaced: change.replaced, diff: diffStats(change.diff) }
-    : { reference, path, openInWorkbench: false }
+    : change
   return { route: pickDefinedFields(view, 'actionId'), details }
 }
 

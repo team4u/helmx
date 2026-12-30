@@ -76,13 +76,13 @@ export const AssistantTurnView = memo(function AssistantTurnView({
 }: AssistantTurnViewProps) {
   const { t } = useWebLocale()
   const treeWorkspaces = useConversationTreeWorkspaces(conversation.id)
+  const ui = useGroupedUi()
   const [regenerating, setRegenerating] = useState(false)
-  const touchedFiles = useMemo(() => extractTurnTouchedFiles(turn, { conversationId: conversation.id, conversationCwd: conversation.cwd, treeWorkspaces }), [turn, conversation.id, conversation.cwd, treeWorkspaces])
+  const touchedFiles = useMemo(() => extractTurnTouchedFiles(turn, { conversationId: conversation.id, conversationCwd: conversation.cwd, treeWorkspaces, ui }), [turn, conversation.id, conversation.cwd, treeWorkspaces, ui])
 
   const workspaceFiles = useMemo(() => touchedFiles.filter(file => !file.reference), [touchedFiles])
   const pane = useConversationVisibility()
   const reveal = pane?.conversationId === conversation.id && pane.staged ? pane.revealScreen : undefined
-  const ui = useGroupedUi()
   // A step can be collapsed or outside the activity window when its result arrives.
   useEffect(() => {
     if (!reveal) return
@@ -168,7 +168,7 @@ export const AssistantTurnView = memo(function AssistantTurnView({
             {renderAnswer(openDetail)}
           </>}
         </TurnDetails>
-        <TurnTouchedFilesBar files={touchedFiles} conversation={conversation} turnEntryId={turn.entryIds[0]} />
+        <TurnTouchedFilesBar files={touchedFiles} conversation={conversation} turnEntryId={turn.steerEntryId ?? turn.entryIds[0]} />
         {hasTimeInfo || showHoverBar || showModelTag ? (
           <div className="msg-ai-footer" data-msg-menu-surface="true">
             {showModelTag || hasTimeInfo ? (

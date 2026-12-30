@@ -63,10 +63,8 @@ const MAX_CAPTURE_ENTRIES = 5_000
 const NOTES_TOOLS_SUFFIX = '(use builtin:notes.grep to locate lines)'
 
 function noteChangeReference({ vault, nodeId, bindingId, path }: ActionOutput<'create' | 'edit'>): ContextReference {
-  const { target, ...source } = noteReference({ id: vault, nodeId, bindingId }, path)
-  // The bound resource ID still resolves the full path when URL encoding exceeds the target limit.
   return {
-    ...source, ...(target.length <= 512 && { target }), icon: 'file-text',
+    ...noteReference({ id: vault, nodeId, bindingId }, path), icon: 'file-text',
     label: path.slice(path.lastIndexOf('/') + 1).trim().slice(0, 256),
     hint: vault,
   }

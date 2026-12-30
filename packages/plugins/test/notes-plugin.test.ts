@@ -794,7 +794,7 @@ test('run_action keeps the bound whole-note reference when the encoded target ex
   const { conv, create, edit } = await runNoteChanges(h,
     { vault: vault.id, title: 'Draft', folder, content: 'Draft' }, { vault: vault.id, path, oldText: 'Draft', newText: 'Draft  ' })
   assert.deepEqual(contextResource(create.reference), noteResource(vault, path))
-  assert.equal(create.reference.target, undefined)
+  assert.ok(create.reference.target && create.reference.target.length > 512 && create.reference.target.endsWith(`&binding=${vault.bindingId}`))
   assert.equal(create.reference.label, 'Draft.md')
   assert.ok(create.reference.hint?.startsWith(vault.id))
   assert.equal(create.openInWorkbench, false)

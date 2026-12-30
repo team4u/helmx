@@ -184,6 +184,7 @@ export function emitTurn(items: TimelineItem[], facts: TurnFacts | null, project
     : output.segments
   const key = () => facts?.replySource ? `turn:reply:${facts.entryIds[0]}` : `turn:${items.at(-1)?.key ?? previousKey ?? 'root'}`
   const turnKey = key()
+  let steerEntryId: number | undefined
   let start = 0
   let last: AssistantTurn | undefined
   const emit = (end: number, active: boolean) => {
@@ -199,7 +200,7 @@ export function emitTurn(items: TimelineItem[], facts: TurnFacts | null, project
     last = {
       kind: 'assistant', key: key(), entryIds: facts?.entryIds.slice() ?? [], segments: chunk, live: active,
       ...(facts?.replySource && { replySource: facts.replySource }), ...(facts?.replyRenderer && { replyRenderer: facts.replyRenderer }),
-      ...(cuts.length ? { turnKey, isFinalChunk: false } : {}), ...(model ? { model } : {}),
+      ...(cuts.length ? { turnKey, steerEntryId, isFinalChunk: false } : {}), ...(model ? { model } : {}),
     }
     items.push(last)
     start = end
@@ -207,6 +208,7 @@ export function emitTurn(items: TimelineItem[], facts: TurnFacts | null, project
   for (const cut of cuts) {
     emit(cut.at, false)
     items.push(cut.item)
+    steerEntryId = cut.item.entryId
   }
   emit(segments.length, live)
   if (!last) return

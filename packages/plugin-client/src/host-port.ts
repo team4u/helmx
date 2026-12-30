@@ -78,6 +78,8 @@ export interface TurnTouchedFile {
   /** Opaque selection key. A resource path is a display label, never a workspace address. */
   readonly key: string
   readonly reference?: ContextReference
+  readonly workbenchTarget?: string
+  readonly compactLabel?: string
   readonly conversationId: number
   readonly path: string
   readonly displayPath: string
@@ -104,7 +106,9 @@ export interface TurnChangeGroup {
 
 export interface PluginClientConversationPort extends PluginClientLoadErrorPort {
   useTurnChanges(detail: ConversationDetail | undefined): readonly TurnChangeGroup[]
-  loadTurnEditDiff(conversationId: number, file: TurnTouchedFile, edit: TurnTouchedFileEdit, signal: AbortSignal): Promise<ToolEditDiff>
+  useTurnEditDiff(conversationId: number, file: TurnTouchedFile, edit: TurnTouchedFileEdit): {
+    diff?: ToolEditDiff; hints?: readonly string[]; error?: string; retry(): void
+  }
   useConversationPage(input: ConversationTreeQuery | undefined): {
     rows?: ConversationTreeRow[]; pending: boolean; error?: string; retry(): void; previous?: () => void; next?: () => void
   }

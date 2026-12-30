@@ -1,34 +1,22 @@
-import { parseNavigationTarget, type TurnChangeGroup, type TurnTouchedFile } from '@helmx/plugin-client'
-import type { ContextReference, ToolDiffRow, UsePluginsResult } from '@helmx/protocol/browser'
+import type { TurnChangeGroup, TurnTouchedFile } from '@helmx/plugin-client'
+import type { ToolDiffRow } from '@helmx/protocol/browser'
 import type { DiffHunk } from '@helmx/ui'
 import type { ChangesFileEntry } from './diff-model.ts'
 
 export function findTurnChangeGroup(groups: readonly TurnChangeGroup[], turnEntryId?: string) {
   const id = Number(turnEntryId)
-  return groups.find(group => group.turnEntryId === id || group.entryIds.includes(id))
+  return groups.find(group => group.turnEntryId === id) ?? groups.find(group => group.entryIds.includes(id))
     ?? groups.find(group => group.turnNumber === id) ?? groups.at(-1)
 }
 
 export function turnFileEntries(files: readonly TurnTouchedFile[]): ChangesFileEntry[] {
   return files.map(file => {
-    const hint = file.reference?.hint || file.reference?.provider
-    const suffix = ` · ${file.path}`
     return {
-      path: file.path, turnFile: file, hint: hint?.endsWith(suffix) ? hint.slice(0, -suffix.length) : hint,
+      path: file.path, turnFile: file, hint: file.reference?.hint || file.reference?.provider,
       status: file.kind === 'edit' ? 'M' : 'A', binary: false, untracked: false,
       additions: file.addedLines ?? 0, deletions: file.removedLines ?? 0,
     }
   })
-}
-
-export function turnReferenceTarget(reference: ContextReference, conversationId: number, screens: UsePluginsResult['screens']) {
-  const target = parseNavigationTarget(reference.target)
-  if (target?.kind !== 'screen' || target.pluginId !== reference.provider) return
-  const screen = screens.find(({ pluginId, spec }) => pluginId === target.pluginId && spec.id === target.screenId)
-  if (!screen) return
-  if (!screen.spec.includeSourceConversationId) return reference.target
-  const params = { ...target.params, sourceConversationId: String(conversationId) }
-  return `screen:${target.pluginId}/${target.screenId}?${Object.entries(params).map(([key, value]) => `${key}=${encodeURIComponent(value)}`).join('&')}`
 }
 
 export function editHunks(rows: readonly ToolDiffRow[]): DiffHunk[] {

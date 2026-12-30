@@ -14,6 +14,7 @@ export const CORE_WORKSPACE_REF_PROVIDER = 'core:workspace' as const
 export const CORE_CONVERSATION_REF_PROVIDER = 'core:conversation' as const
 export const HELMX_CONTEXT_RESOLVER_CAPABILITY_ID = 'helmx.context-resolver' as const
 export const MAX_CONTEXT_REFERENCES_PER_INPUT = 20 as const
+export const CONTEXT_REF_MAX_TARGET_CHARS = 512 as const
 export const CONTEXT_REF_MAX_SINGLE_BYTES = 24_576 as const
 export const CONTEXT_REF_MAX_TOTAL_BYTES = 65_536 as const
 
@@ -35,7 +36,7 @@ export const contextReferenceSchema = s.object({
     conversationId: s.optional(SCHEMA_PRIMITIVES.safePositiveInt),
     column: s.optional(SCHEMA_PRIMITIVES.safePositiveInt),
   })),
-  target: s.optional(s.string({ pattern: NoControlChars, maxLength: 512 })),
+  target: s.optional(s.string({ pattern: NoControlChars, maxLength: CONTEXT_REF_MAX_TARGET_CHARS })),
 })
 
 export interface ContextReference extends Infer<typeof contextReferenceSchema> {}

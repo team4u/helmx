@@ -29,7 +29,7 @@ import { agentStandbyTarget } from './target-path-model.js'
 import { isNarrowViewportForSplit, matchesUiScope } from './types.js'
 import { createWorkbenchNavigation, resolveConversationSplit } from './workbench-navigation.js'
 import { openWithAsk } from '../conversation/ask-dock-model.js'
-import { loadTurnEditDiff, useTurnChanges } from '../conversation/use-turn-changes.js'
+import { useTurnEditDiff, useTurnChanges } from '../conversation/use-turn-changes.js'
 
 export function createPluginClientHostPort(store: HelmxExternalStore): PluginClientHostPort {
   let cachedLocale: HelmxLocale | undefined
@@ -57,7 +57,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
     getGroupMembershipEpoch: () => membershipEpoch(store.getState()),
     subscribeGroupMemberships: sub(membershipEpoch),
     readGroupMemberships: store.actions.readGroupMemberships,
-    useConversationPage, useTurnChanges, loadTurnEditDiff,
+    useConversationPage, useTurnChanges, useTurnEditDiff,
     getAuthenticated: store.getAuthenticated,
     subscribeAuthenticated: sub((s) => s.auth.authenticated),
     getTheme: store.getTheme,

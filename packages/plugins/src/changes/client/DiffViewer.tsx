@@ -7,8 +7,7 @@ import {
   Badge, Button, Callout, CopyButton, DiffView, EmptyState, HelperText, IconButton, LoadingState, Stack, type DiffHunk,
   PaneToolbar, SelectionAskBar, resolveLocalizedText, useSelectionAsk, type BadgeTone, type LocalizedText,
 } from '@helmx/ui'
-import { formatErrorMessage, useLoadTurnEditDiff, usePluginLocale, type TurnTouchedFile, type TurnTouchedFileEdit } from '@helmx/plugin-client'
-import type { ToolEditDiff } from '@helmx/protocol/browser'
+import { useTurnEditDiff, usePluginLocale, type TurnTouchedFile, type TurnTouchedFileEdit } from '@helmx/plugin-client'
 import type { GitDiffFileResult, GitDiffFileStatus } from '../../contracts-types.js'
 import { CHG_COPY, chgBytesLabel, chgSpecialFileDetail, statusLabelText } from './copy.ts'
 import { formatInspectGitCommand, splitFilePath } from './diff-model.ts'
@@ -161,27 +160,11 @@ export function DiffContent(props: DiffContentProps & { preview?: DiffPreview })
 function TurnEditContent({ file, conversationId, edit, ...props }: DiffContentProps & {
   file: TurnTouchedFile; conversationId: number; edit: TurnTouchedFileEdit
 }) {
-  const load = useLoadTurnEditDiff()
-  const [attempt, setAttempt] = useState(0)
-  const [loaded, setLoaded] = useState<{ edit: TurnTouchedFileEdit; diff?: ToolEditDiff; error?: string }>()
-  useEffect(() => {
-    if (!edit.deferredResult) return
-    const controller = new AbortController()
-    const { signal } = controller
-    void load(conversationId, file, edit, signal).then(diff => {
-      if (!signal.aborted) setLoaded({ edit, diff })
-    }, error => {
-      if (!signal.aborted) setLoaded({ edit, error: formatErrorMessage(error) })
-    })
-    return () => controller.abort()
-  }, [load, conversationId, file, edit, attempt])
-  const state = loaded?.edit === edit ? loaded : undefined
-  const diff = edit.deferredResult ? state?.diff : edit.diff
+  const { diff, hints, error, retry } = useTurnEditDiff(conversationId, file, edit)
   const preview = useMemo(() => diff && { hunks: editHunks(diff.rows), truncated: diff.truncated, lineNumbersKnown: diff.lineNumbersKnown }, [diff])
   return <>
-    {edit.hints?.map((hint, i) => <HelperText key={i}>{hint}</HelperText>)}
-    <DiffContent {...props} preview={preview} loading={!diff && !state} error={state?.error}
-      onRetry={() => { setLoaded(undefined); setAttempt(n => n + 1) }} />
+    {hints?.map((hint, i) => <HelperText key={i}>{hint}</HelperText>)}
+    <DiffContent {...props} preview={preview} loading={!diff && !error} error={error} onRetry={retry} />
   </>
 }
 

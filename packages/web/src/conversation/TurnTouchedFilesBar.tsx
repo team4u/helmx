@@ -1,6 +1,6 @@
 /** 回合变更文件条：紧凑 chip 列表与 Diff 预览（桌面居中 ModalDialog / 窄栏 MobileSheet，共用列表与详情视图）。 */
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
-import type { ContextReference, ConversationSummary, ToolEditDiff } from '@helmx/protocol/browser'
+import type { ContextReference, ConversationSummary } from '@helmx/protocol/browser'
 import {
   Badge, Button, Callout, HelmxIcon, IconButton, LoadingState, ModalDialog,
   isImeComposingEvent, PaneToolbar, useHorizontalOverflow,
@@ -8,20 +8,18 @@ import {
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { ReferencePreviewDialog } from './ContextReferenceChip.js'
-import { conversationScreenRoute, resolveContextReferenceAction } from './context-references.js'
-import { errorText } from '../lib/error-text.js'
 import { useActiveModal, useGroupedUi, usePlugins, useStoreActions } from '../lib/store-context.js'
 import { isDocumentTarget } from '../lib/types.js'
 import { useIsMobileViewport } from '../lib/use-media-query.js'
 import { PreviewSequence } from './PreviewSequence.js'
 import { AppliedDiffView } from './ToolExpandedBody.js'
-import { loadTurnEditDiff, MissingEditReceipt } from './use-turn-changes.js'
+import { useTurnEditDiff } from './use-turn-changes.js'
 import { useWorkspaceFileOpener, workspaceFileRequestKey } from './preview-blob-hooks.js'
 import { previewIntent, type PreviewOpenIntent } from '../lib/preview-model.js'
 import { isCompactTimelineContainer } from './compact-timeline.js'
-import { computeCompactFileLabels, splitFilePathParts, summarizeTurnTouchedFiles, type TurnTouchedFile, type TurnTouchedFileEdit } from './turn-touched-files.js'
+import { splitFilePathParts, summarizeTurnTouchedFiles, type TurnTouchedFile, type TurnTouchedFileEdit } from './turn-touched-files.js'
 import {
-  diffFilePosition, isSafeArrowPagingTarget, touchedFileKey,
+  diffFilePosition, isSafeArrowPagingTarget,
   type TouchedViewerState,
 } from './turn-touched-viewer-model.js'
 import { findWorkspaceChangesWorkbenchTab } from './workbench-model.js'
@@ -59,32 +57,23 @@ function FileBadges({ file }: { file: TurnTouchedFile }) {
 
 function DeferredEditDiff({ conversationId, file, edit, diffKey, onLoaded }: {
   conversationId: number; file: TurnTouchedFile; edit: TurnTouchedFileEdit; diffKey: string
-  onLoaded: (key: string, diff: ToolEditDiff) => void
+  onLoaded: (key: string, diff: TurnTouchedFileEdit) => void
 }) {
   const { t } = useWebLocale()
-  const [attempt, setAttempt] = useState(0)
-  const [error, setError] = useState<string | null>()
+  const { diff, hints, error, retry } = useTurnEditDiff(conversationId, file, edit)
   useEffect(() => {
-    const controller = new AbortController()
-    const { signal } = controller
-    void loadTurnEditDiff(conversationId, file, edit, signal).then(diff => {
-      if (!signal.aborted) onLoaded(diffKey, diff)
-    }).catch(error => {
-      if (!signal.aborted) setError(error instanceof MissingEditReceipt ? null : errorText(error))
-    })
-    return () => controller.abort()
-  }, [conversationId, file, edit, attempt, diffKey, onLoaded])
-
+    if (diff) onLoaded(diffKey, { diff, hints })
+  }, [diff, hints, diffKey, onLoaded])
   if (error === undefined) return <LoadingState label={t('common.loadingPreview')} />
   return <Callout tone="err" title={t('conv.diff.loadFailed')}>
-    <div role="alert">{error ?? t('conv.diff.missingResult', { id: edit.deferredResult!.entryId })}</div>
-    <Button variant="inline" size="sm" onClick={() => { setError(undefined); setAttempt(n => n + 1) }}>{t('common.retry')}</Button>
+    <div role="alert">{error}</div>
+    <Button variant="inline" size="sm" onClick={retry}>{t('common.retry')}</Button>
   </Callout>
 }
 
 function TurnFileDiffContent({ file, conversationId, diffs, onLoaded }: {
-  file: TurnTouchedFile; conversationId: number; diffs?: ReadonlyMap<string, ToolEditDiff>
-  onLoaded: (key: string, diff: ToolEditDiff) => void
+  file: TurnTouchedFile; conversationId: number; diffs?: ReadonlyMap<string, TurnTouchedFileEdit>
+  onLoaded: (key: string, diff: TurnTouchedFileEdit) => void
 }) {
   const { t } = useWebLocale()
   const { edits } = file
@@ -95,7 +84,7 @@ function TurnFileDiffContent({ file, conversationId, diffs, onLoaded }: {
     const loaded = diffs?.get(key)
     const content = deferredResult && !loaded
       ? <DeferredEditDiff key={key} diffKey={key} conversationId={conversationId} onLoaded={onLoaded} file={file} edit={edit} />
-      : <AppliedDiffView key={key} diff={loaded ?? diff} hints={edit.hints} />
+      : <AppliedDiffView key={key} diff={loaded?.diff ?? diff} hints={loaded?.hints ?? edit.hints} />
     if (edits.length === 1) return content
     return (
       <div key={key} className="turn-touched-diff-step">
@@ -148,7 +137,7 @@ export function TurnTouchedFilesBar({
   const { openArtifactPreview, openRightWorkbench, openTarget } = useStoreActions()
   const [preview, setPreview] = useState<{ reference: ContextReference; origin?: HTMLElement }>()
   const [expanded, setExpanded] = useState(false)
-  const [viewer, setViewer] = useState<(TouchedViewerState & { diffs?: ReadonlyMap<string, ToolEditDiff> }) | null>(null)
+  const [viewer, setViewer] = useState<(TouchedViewerState & { diffs?: ReadonlyMap<string, TurnTouchedFileEdit> }) | null>(null)
   const wrapRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const viewerBodyRef = useRef<HTMLDivElement>(null)
@@ -162,16 +151,14 @@ export function TurnTouchedFilesBar({
   const handoffFocusRef = useRef(false)
   const overflow = useHorizontalOverflow(listRef, { enabled: files.length > 1, layoutKey: files.length })
 
-  const rows = useMemo(() => {
-    const labels = computeCompactFileLabels(files.map(file => file.path))
-    return files.map((file, i) => ({ file, key: touchedFileKey(file), hasDiff: !!file.edits?.length,
-      compactLabel: file.reference && labels.indexOf(labels[i]!) !== labels.lastIndexOf(labels[i]!) ? file.displayPath : labels[i]! }))
-  }, [files])
+  const rows = useMemo(() => files.map(file => ({
+    file, key: file.key, hasDiff: !!file.edits?.length, compactLabel: file.compactLabel ?? file.displayPath,
+  })), [files])
   const isSingle = files.length === 1
   const viewerFileKey = viewer?.fileKey ?? null
   const { openFile, openingKey } = useWorkspaceFileOpener(viewerFileKey)
   // Keep the displayed file's loaded diffs while the full-file preview owns the modal.
-  const saveDiff = useCallback((key: string, diff: ToolEditDiff) => {
+  const saveDiff = useCallback((key: string, diff: TurnTouchedFileEdit) => {
     setViewer(current => current && current.fileKey === viewerFileKey
       ? { ...current, diffs: new Map(current.diffs).set(key, diff) } : current)
   }, [viewerFileKey])
@@ -210,10 +197,9 @@ export function TurnTouchedFilesBar({
 
   const openTouched = (file: TurnTouchedFile, intent: PreviewOpenIntent) => {
     if (file.reference) {
-      const action = resolveContextReferenceAction(file.reference, plugins, groupedUi)
-      if (intent.mode === 'pinned' && action.kind === 'target' && action.availability === 'available') {
+      if (intent.mode === 'pinned' && file.workbenchTarget) {
         intent.onPromote?.()
-        openTarget(conversationScreenRoute(action.target, conversationId, groupedUi), { split: true, tabMode: 'pinned' })
+        openTarget(file.workbenchTarget, { split: true, tabMode: 'pinned' })
       } else setPreview({ reference: file.reference, origin: intent.source })
       return
     }
@@ -450,7 +436,7 @@ export function TurnTouchedFilesBar({
         {rows.map(({ file, key, hasDiff, compactLabel }, idx) => {
           const isOpen = viewerFileKey === key
           const isOpening = !hasDiff && openingKey === workspaceFileRequestKey(file)
-          const titlePath = file.outsideCwd ? `${file.path} (${t('conv.workspaceFile.outsideCwdBadge')})` : file.path
+          const titlePath = file.outsideCwd ? `${file.path} (${t('conv.workspaceFile.outsideCwdBadge')})` : [file.reference?.hint, file.path].filter(Boolean).join(' · ')
           const title = hasDiff
             ? (file.edits!.length > 1 ? t('conv.turn.clickToInspectDiffMulti', { count: file.edits!.length, path: titlePath }) : t('conv.turn.clickToInspectDiff', { path: titlePath }))
             : t('conv.attachment.clickToPreviewWorkspaceFile', { path: titlePath })

@@ -628,7 +628,7 @@ ctx.ui.command({
 
    文档变更使用 `@helmx/protocol` 的 `TOOL_CREATE_CHANGE_SCHEMA` 或 `TOOL_EDIT_CHANGE_SCHEMA` 作为 `presentationMetaSchema`，由 `projectPresentationMeta` 从实际结果投影 `path` 和本插件的整篇 `reference`。引用的 `provider / kind / id` 共同决定身份，`hint` 可区分同名来源。提供 `REFERENCE_PREVIEW_SLOT` 供就地预览，`target` 只能指向本插件的页面。创建回执的 `openInWorkbench` 仅在用户明确要求时设为 `true`。编辑回执提供 `replaced`、有界 `diff` 和可选 `hints`。失败、无变化或无有效回执时不产生变更项。
 
-   `useTurnChanges(detail)` 返回当前会话窗口内按轮分组的变更。使用 `file.key` 选择条目。带 `reference` 的文件通过引用打开，禁止将其路径作为工作区地址。通过 `useLoadTurnEditDiff()` 获取按需读取函数，仅对所选文件的 `edit.deferredResult` 调用 `load(detail.id, file, edit, signal)`。真实截断的差异只显示已返回的内容。
+   `useTurnChanges(detail)` 返回当前会话窗口内按轮分组的变更。使用 `file.key` 选择条目。带 `reference` 的文件通过引用打开，禁止将其路径作为工作区地址。`file.workbenchTarget` 保留页面地址和来源会话，`file.reference` 用于引用。调用 `useTurnEditDiff(detail.id, file, edit)` 读取选中项的差异、提示、错误和重试方法。真实截断的差异只显示已返回的内容。
 
    `line` 按优先级列出 1 到 8 组顶层字段名。`input` 读取直接调用参数或匹配本插件 `actionId` 的动作参数，`meta` 读取 `presentationMeta`。宿主分别取首个有效的摘要、模型和决定，思考强度始终与模型同源。摘要接受 `LocalizedText` 或正整数编号（显示为 `#42`）。只声明适合在跨会话预览中公开的字段。宿主统一脱敏、裁剪与本地化。
 

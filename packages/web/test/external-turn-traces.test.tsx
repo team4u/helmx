@@ -17,7 +17,7 @@ import {
 } from '../src/conversation/timeline-model.js'
 import type { QualifiedRenderer } from '../src/conversation/timeline-plugins.js'
 import { presentAssistantTurn } from '../src/conversation/turn-presentation.js'
-import { extractTurnTouchedFiles } from '../src/conversation/turn-touched-files.js'
+import { collectTurnChanges, extractTurnTouchedFiles } from '../src/conversation/turn-touched-files.js'
 import {
   parseExternalTurnArchiveDoc,
   parseExternalTurnLiveDoc,
@@ -420,6 +420,21 @@ test.each(['live', 'archive'])('%s 同一内容位置先按最早插话时间划
     : buildTimelineItems([...entries, makeAsst(4, content, { responseId: 't' })], { externalTraces: { settled: [trace] } })
   assert.deepEqual(items.map(item => item.kind === 'assistant' ? toolIdsOf(item) : item.key), [
     'human:id:in-1', ['start', 'first', 'unknown-time'], 'human:id:in-2', 'human:id:in-3', ['same', 'unplaced', 'overflow'],
+  ])
+})
+
+test('插话分开的同一条外部回复按各自锚点检视，文件名按原样保留', () => {
+  const entries = [makeHuman(1, 'start'), makeHuman(2, 'steer', {}, T0 + 200),
+    makeAsst(3, [{ type: 'text', text: 'plan' }, { type: 'text', text: 'done' }], { responseId: 't', taskId: 8 })]
+  const trace: ExternalTurnTrace = {
+    turnId: 't', taskId: 8, steeredInputs: [{ entryId: 2, afterContentIndex: 1 }],
+    toolSteps: ['docs/a#b.md', 'docs/a?b%20.md', '../outside.txt'].map((path, index) => ({
+      callId: `w${index}`, toolName: 'write', input: { path }, status: 'done', startedAt: T0 + 100 + index * 200, afterContentIndex: 1,
+    })),
+  }
+  const groups = collectTurnChanges(buildTimelineItems(entries, { externalTraces: { settled: [trace] } }), { conversationId: 7, conversationCwd: '/srv/repo' })
+  assert.deepEqual(groups.map(g => [g.turnEntryId, g.files.map(f => [f.path, f.outsideCwd])]), [
+    [3, [['docs/a#b.md', false]]], [2, [['docs/a?b%20.md', false], ['../outside.txt', true]]],
   ])
 })
 

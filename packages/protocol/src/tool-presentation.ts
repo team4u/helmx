@@ -37,7 +37,12 @@ export const TOOL_EDIT_DIFF_SCHEMA = s.object({
 
 export type ToolEditDiff = Infer<typeof TOOL_EDIT_DIFF_SCHEMA>
 
-const changedDocument = { reference: contextReferenceSchema, path: nonEmpty }
+// A percent-encoded screen route can exceed the composer target limit. Keep it in the
+// receipt for navigation and project a bounded reference when attaching to a message.
+const documentReference = s.extend(contextReferenceSchema, {
+  target: s.optional(s.string({ minLength: 1, maxLength: 8192, pattern: /^[^\x00-\x1f\x7f]+$/ })),
+})
+const changedDocument = { reference: documentReference, path: nonEmpty }
 export const TOOL_CREATE_CHANGE_SCHEMA = s.object({ ...changedDocument, openInWorkbench: s.boolean() })
 export const TOOL_EDIT_CHANGE_SCHEMA = s.object({
   ...changedDocument, replaced: s.boolean(), diff: TOOL_EDIT_DIFF_SCHEMA,

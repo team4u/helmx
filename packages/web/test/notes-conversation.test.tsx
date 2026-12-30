@@ -148,6 +148,25 @@ test('only a new explicit create can reveal the returned path and focus stays in
   }
 })
 
+test('long encoded note targets still reveal once and keep the binding on explicit navigation', async () => {
+  const longPath = `docs/${'计划'.repeat(32)}.md`
+  const target = `screen:${pluginId}/library?vault=work&path=${encodeURIComponent(longPath)}&binding=${binding}`
+  assert.ok(target.length > 512)
+  const result = { reference: { ...reference, label: longPath.slice(5), id: JSON.stringify(['local', 'work', binding, longPath]), target }, path: longPath, openInWorkbench: true }
+  const entries = call('create', { _truncated: true }, result, { truncated: true })
+  const media = mockMatchMedia(query => query.includes('min-width'), { innerWidth: 1300 })
+  const store = fixture([start])
+  try {
+    await withStoreRoot(store, pane, async ({ host }) => {
+      await act(() => store.updateLive(state => ({ ...state, conversationDetails: { 71: { ...state.conversationDetails[71]!, entries, lastEntryId: 4 } } })))
+      const expected = { ...boundTarget, params: { ...boundTarget.params, path: longPath } }
+      assert.deepEqual(store.getNavSlice().rightTarget, expected)
+      await actEvent(mustQuery(host, '.turn-touched-file-chip'), new MouseEvent('click', { ctrlKey: true, bubbles: true }))
+      assert.deepEqual(store.getNavSlice().rightTarget, expected)
+    })
+  } finally { media.restore() }
+})
+
 test('new note preview reads the original vault binding and opens in the workbench with the source', async () => {
   const store = fixture(call('create', {}, { path, reference, openInWorkbench: false }))
   await withFetchJson({ 'POST /api/actions/builtin%3Anotes/read_text': { ...note, bindingId: binding, content: 'Actual saved text' } }, async ({ calls }) => {
@@ -165,7 +184,7 @@ test('historical note changes fetch only the originating edit and reject a diffe
   const diff = { addedLines: 1, removedLines: 0, rows: [], truncated: true }
   const change = { path, reference, replaced: true, diff }
   const entries = call('edit', {}, change, { truncated: true })
-  const full = (id: string) => call('edit', {}, { ...change, reference: { ...reference, id },
+  const full = (id: string) => call('edit', {}, { ...change, hints: ['Whitespace changed'], reference: { ...reference, id },
     diff: { ...diff, rows: [{ kind: 'add', newLine: 1, text: 'saved change' }], truncated: false } })[2]!
   const get = vi.spyOn(conversationsApi, 'getEntry').mockResolvedValueOnce(full('other')).mockResolvedValueOnce(full(reference.id))
   try {
@@ -176,7 +195,7 @@ test('historical note changes fetch only the originating edit and reject a diffe
       assert.match(viewer.textContent!, /No matching edit result/)
       assert.doesNotMatch(viewer.textContent!, /saved change/)
       await actClick(getByRole(viewer, 'button', { name: 'Retry' }))
-      assert.match(viewer.textContent!, /saved change/)
+      assert.match(viewer.textContent!, /Whitespace changed.*saved change/s)
       assert.deepEqual(get.mock.calls.map(([conversationId, entryId]) => [conversationId, entryId]), [[71, 3], [71, 3]])
     })
   } finally { get.mockRestore() }

@@ -467,9 +467,9 @@ describe('changes-client-interactions', () => {
     const pluginId = 'builtin:notes'
     const path = 'docs/plan.md'
     const binding = 'a'.repeat(32)
-    const work = { provider: pluginId, kind: 'note', id: JSON.stringify(['local', 'work', binding, path]), label: 'plan', hint: `work · ${path}`,
+    const work = { provider: pluginId, kind: 'note', id: JSON.stringify(['local', 'work', binding, path]), label: 'plan', hint: 'work',
       target: `screen:${pluginId}/library?vault=work&path=docs%2Fplan.md&binding=${binding}` }
-    const home = { provider: pluginId, kind: 'note', id: JSON.stringify(['local', 'home', 'b'.repeat(32), path]), label: 'plan', hint: `home · ${path}` }
+    const home = { provider: pluginId, kind: 'note', id: JSON.stringify(['local', 'home', 'b'.repeat(32), path]), label: 'plan', hint: 'home' }
     const edit = (text?: string) => toolRes(13, 'edit', 'run_action', { details: {
       path, reference: work, replaced: true, diff: { addedLines: 1, removedLines: 0, truncated: !text, rows: text ? [{ kind: 'add', newLine: 2, text }] : [] },
     } })
@@ -511,7 +511,7 @@ describe('changes-client-interactions', () => {
         assert.match(selected().join(), /work/)
         await waitForCondition(() => body().includes('work plan'))
         assert.deepEqual(load.mock.calls.map(([id, entryId]) => [id, entryId]), [[1, 13]])
-        assert.equal(mustQuery(host, '.chg-viewer-path').textContent, work.hint)
+        assert.equal(mustQuery(host, '.chg-viewer-path').textContent, `work · ${path}`)
         assert.ok(!host.querySelector('.helmx-diff-num-btn'))
         await clickAndFlush(mustQuery(host, '[aria-label="Open full file"]'))
         assert.deepEqual(openTarget.mock.calls[0]?.slice(0, 2), [`${work.target}&sourceConversationId=1`, { split: true, tabMode: 'pinned' }])

@@ -511,7 +511,7 @@ test('dialogue keeps routable document receipts and loads original edits by resu
       type: 'toolCall', name, id: 'call', arguments: { _truncated: true, ...(actionId && { actionId }) },
     }])
     assert.deepEqual(result.model, [{ role: 'toolResult', toolName: name, toolCallId: 'call', timestamp: id * 10 + 5,
-      truncated: true, content: '', details: meta === create ? { ...document, openInWorkbench: false }
+      truncated: true, content: '', details: meta === create ? create
         : { ...document, replaced: true, diff: { ...stats, truncated: true, rows: [] } },
     }])
     assert.deepEqual(await service.getConversationEntry(15, result.id), history[id])

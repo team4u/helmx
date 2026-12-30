@@ -1,8 +1,6 @@
 /** Pure helpers for the turn touched-files diff viewer: adjacent diff paging and safe ArrowLeft/ArrowRight paging targets. */
 import type { TurnTouchedFile } from './turn-touched-files.js'
 
-export const touchedFileKey = (file: TurnTouchedFile): string => file.key
-
 export type TouchedViewerVariant = 'modal' | 'sheet'
 
 export interface TouchedViewerState {
@@ -17,13 +15,13 @@ export interface TouchedViewerState {
 export function diffFilePosition(files: readonly TurnTouchedFile[], key: string | null) {
   if (key === null) return null
   const diffs = files.filter(file => file.edits?.length)
-  const index = diffs.findIndex(file => touchedFileKey(file) === key)
+  const index = diffs.findIndex(file => file.key === key)
   if (index < 0) return null
   return {
     file: diffs[index]!, index: index + 1, count: diffs.length,
     adjacent(direction: -1 | 1) {
       const next = diffs[index + direction]
-      return next ? touchedFileKey(next) : null
+      return next?.key ?? null
     },
   }
 }

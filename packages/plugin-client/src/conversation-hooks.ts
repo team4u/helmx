@@ -8,7 +8,7 @@ import type {
   HostModelsSlice, HostNodesSlice, HostProfilesSlice, UsePluginsResult,
 } from '@helmx/protocol/browser'
 import { isPosInt } from './client-utils.js'
-import { PluginClientHostContext, usePluginClientHost, type ConversationSummaryState, type PluginClientClockPort, type PluginClientConversationPort } from './host-port.js'
+import { PluginClientHostContext, usePluginClientHost, type ConversationSummaryState, type PluginClientClockPort, type PluginClientConversationPort, type TurnTouchedFile, type TurnTouchedFileEdit } from './host-port.js'
 import { UNDEFINED_SNAPSHOT, useHostSubscription, useKeyedHostSubscription } from './internal/hooks.js'
 import { useRequiredPluginContextBase } from './plugin-context.js'
 
@@ -98,8 +98,8 @@ export function useTurnChanges(detail: ConversationDetail | undefined) {
   return usePluginClientHost().useTurnChanges(detail)
 }
 
-export function useLoadTurnEditDiff() {
-  return usePluginClientHost().loadTurnEditDiff
+export function useTurnEditDiff(conversationId: number, file: TurnTouchedFile, edit: TurnTouchedFileEdit) {
+  return usePluginClientHost().useTurnEditDiff(conversationId, file, edit)
 }
 
 export function usePlugins(): UsePluginsResult {

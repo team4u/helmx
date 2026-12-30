@@ -80,6 +80,8 @@ export interface AssistantTurn {
   kind: 'assistant'
   key: string
   turnKey?: string
+  /** Steered chunks can share a single assistant entry. */
+  steerEntryId?: number
   replySource?: ConversationEntry['replySource']
   replyRenderer?: QualifiedRenderer
   entryIds: number[]

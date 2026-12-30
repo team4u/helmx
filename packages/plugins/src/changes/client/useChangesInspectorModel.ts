@@ -18,7 +18,7 @@ import {
   putBoundedCacheEntry, resolveEffectiveChangesScope, toGitWorkspaceScope,
   type ChangesActionRequest, type ChangesWorkbenchScope, type WatchedConversationSnapshot,
 } from './inspector-helpers.ts'
-import { findTurnChangeGroup, turnFileEntries, turnReferenceTarget } from './turn-changes-model.ts'
+import { findTurnChangeGroup, turnFileEntries } from './turn-changes-model.ts'
 
 export interface UseChangesInspectorModelOptions {
   selection: ChangesTargetSelection | undefined
@@ -132,7 +132,7 @@ const emptyWorktrees: ManagedWorktreeSummaryView[] = []
 export function useChangesInspectorModel(options: UseChangesInspectorModelOptions) {
   const { selection, worktreeScope, workspaceScope, commit, base, turnEntryId, filePath, autoSelectFirstFile, searchQuery, fallbackConversationId, resetKey } = options
   const locale = usePluginLocale()
-  const { plugins, screens } = usePlugins()
+  const { plugins } = usePlugins()
   const worktreeEnabled = plugins.some(p => p.id === WORKTREE_PLUGIN_ID && p.enabled && (!p.status || p.status === 'active'))
   const selConvId = selection?.kind === 'workspace' ? selection.conversationId : undefined
   const targetKey = formatTargetKey(selection)
@@ -227,7 +227,7 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
   const isExplicitFileMissing = filePath !== undefined && hasReadySummary && activeFiles.length > 0 && !explicitFile
   const selectedFileEntry = filePath !== undefined || !autoSelectFirstFile ? explicitFile : filteredFiles[0] ?? activeFiles[0]
   const turnFile = selectedFileEntry?.turnFile
-  const referenceTarget = turnFile?.reference && selConvId !== undefined ? turnReferenceTarget(turnFile.reference, selConvId, screens) : undefined
+  const referenceTarget = turnFile?.workbenchTarget
   const turnPreview = turnFile && selConvId !== undefined && selectedTurnGroup
     ? { file: turnFile, conversationId: selConvId, turnEntryId: selectedTurnGroup.turnEntryId } : undefined
 

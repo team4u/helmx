@@ -1,16 +1,20 @@
 /** Pure turn-level touched-file aggregator (plain .ts, zero React/DOM deps). */
-import { omitUndefined, readToolChange, resourceKey } from '@helmx/protocol/browser'
+import { computeCrossOsPosixRelative, CONTEXT_REF_MAX_TARGET_CHARS, omitUndefined, parseNavigationTarget, pathRulesForShape, readToolChange, resourceKey, targetPathShape } from '@helmx/protocol/browser'
 import type { TurnChangeGroup, TurnTouchedFile, TurnTouchedFileEdit } from '@helmx/plugin-client'
-export type { TurnTouchedFile, TurnTouchedFileEdit } from '@helmx/plugin-client'
+import { conversationScreenRoute } from './context-references.js'
+import type { GroupedUiSpecs } from '../lib/types.js'
 import { checkEditToolResult } from './edit-diff-model.js'
 import { turnTools } from './timeline-tools.js'
 import type { AssistantTurn, TimelineItem, ToolTrace } from './timeline-model.js'
 import { firstChangedDiffLine, inputPathOf, writeBodyData } from './tool-body-model.js'
-import { isOutsideCwdPath, resolveWorkspaceFileRef, type WorkspaceConversationNode } from './workspace-file-url.js'
+import { isOutsideCwdPath, type WorkspaceConversationNode } from './workspace-file-url.js'
+
+export type { TurnTouchedFile, TurnTouchedFileEdit } from '@helmx/plugin-client'
 
 export interface ExtractTurnTouchedFilesOptions {
   readonly conversationId: number
   readonly conversationCwd?: string
+  readonly ui?: Pick<GroupedUiSpecs, 'screens'>
   readonly treeWorkspaces?: ReadonlyArray<Pick<WorkspaceConversationNode, 'id' | 'cwd'>>
 }
 
@@ -55,13 +59,37 @@ export function computeCompactFileLabels(paths: ReadonlyArray<string>): string[]
 
 type FileDraft = { -readonly [K in keyof Omit<TurnTouchedFile, 'edits' | 'displayPath'>]: TurnTouchedFile[K] } & { edits?: TurnTouchedFileEdit[] }
 
+/** Tool receipts contain literal filesystem paths. URL fragments, escapes and line suffixes are filename characters. */
+function resolveChangedPath(raw: string, opts: ExtractTurnTouchedFilesOptions) {
+  if (!raw.trim() || raw.includes('\0')) return
+  const { conversationId, conversationCwd } = opts
+  const shape = targetPathShape(raw)
+  if (!shape) {
+    const platform = targetPathShape(conversationCwd ?? '') ?? 'posix'
+    const normalized = pathRulesForShape(platform).normalize(raw)
+    const path = platform === 'win32' ? normalized.replaceAll('\\', '/') : normalized
+    return { conversationId, path, outsideCwd: isOutsideCwdPath(path) || path.startsWith('../') }
+  }
+  const relative = (base: string) => targetPathShape(base) === shape && computeCrossOsPosixRelative(base, raw, shape)
+  const local = conversationCwd && relative(conversationCwd)
+  if (local) return { conversationId, path: local, outsideCwd: false }
+  let best: { conversationId: number; path: string } | undefined
+  for (const ws of opts.treeWorkspaces ?? []) {
+    const path = ws.id !== conversationId && relative(ws.cwd)
+    if (path && (!best || path.length < best.path.length || (path.length === best.path.length && ws.id > best.conversationId))) {
+      best = { conversationId: ws.id, path }
+    }
+  }
+  return best ? { ...best, outsideCwd: false } : { conversationId, path: raw, outsideCwd: true }
+}
+
 function changeOf(tool: ToolTrace) {
   if (tool.status !== 'done' || tool.isError) return
   if (tool.toolName === 'edit') {
     const result = checkEditToolResult(tool.presentationMeta)
     if (result.ok) return result.value
   } else if (tool.toolName !== 'write') return readToolChange(tool.presentationMeta, tool.toolView)
-  const path = inputPathOf(tool.input)
+  const path = inputPathOf(tool.presentationMeta) ?? inputPathOf(tool.input)
   return path ? { path } : undefined
 }
 
@@ -71,14 +99,15 @@ export function extractTurnTouchedFiles(turn: AssistantTurn, opts: ExtractTurnTo
     const change = changeOf(tool)
     if (!change || ('replaced' in change && !change.replaced)) continue
     const reference = 'reference' in change ? change.reference : undefined
-    const resolved = reference ? { conversationId: opts.conversationId, path: change.path }
-      : resolveWorkspaceFileRef(change.path, { ...opts, scope: 'node' })
+    const resolved = reference ? { conversationId: opts.conversationId, path: change.path, outsideCwd: false }
+      : resolveChangedPath(change.path, opts)
     if (!resolved) continue
     const { path, conversationId } = resolved
-    const key = reference ? `resource:${resourceKey(reference)}` : conversationId === opts.conversationId ? path : `workspace:${conversationId}:${path}`
+    const key = reference ? `resource:${resourceKey(reference)}`
+      : conversationId === opts.conversationId && !/^(resource|workspace):/.test(path) ? path : `workspace:${conversationId}:${path}`
     const kind = 'openInWorkbench' in change ? 'create' : tool.toolName === 'write' ? 'write' : 'edit'
     const previous = kind === 'edit' ? byKey.get(key) : undefined
-    const file: FileDraft = previous ?? { key, conversationId, path, kind, reference, outsideCwd: !reference && isOutsideCwdPath(path) }
+    const file: FileDraft = previous ?? { key, ...resolved, kind, reference }
     if (kind === 'write') {
       const { lineCount, content } = writeBodyData(tool)
       file.lineCount = lineCount
@@ -107,7 +136,16 @@ export function extractTurnTouchedFiles(turn: AssistantTurn, opts: ExtractTurnTo
   return files.map((file, i) => {
     const label = labels[i]!
     const qualifier = duplicates.has(label) && file.reference ? file.reference.hint || file.reference.provider : undefined
-    return { ...file, displayPath: qualifier ? `${qualifier} · ${label}` : formatCompactFilePath(file.path) }
+    const target = file.reference?.target
+    const screen = parseNavigationTarget(target)
+    const workbenchTarget = target && screen?.kind === 'screen' && opts.ui?.screens.some(({ pluginId, spec }) => pluginId === screen.pluginId && spec.id === screen.screenId)
+      ? conversationScreenRoute(target, opts.conversationId, opts.ui) : undefined
+    if (file.reference?.target && file.reference.target.length > CONTEXT_REF_MAX_TARGET_CHARS) {
+      const { target: _target, ...address } = file.reference
+      file.reference = address
+    }
+    const compactLabel = qualifier ? `${qualifier} · ${label}` : label
+    return { ...file, compactLabel, workbenchTarget, displayPath: qualifier ? compactLabel : formatCompactFilePath(file.path) }
   })
 }
 
@@ -124,7 +162,7 @@ export function collectTurnChanges(items: readonly TimelineItem[], opts: Extract
     const files = extractTurnTouchedFiles(item, opts)
     if (!files.length) continue
     const totals = summarizeTurnTouchedFiles(files)
-    groups.push({ turnNumber: turnNumber || 1, turnEntryId: item.entryIds[0]!, promptPreview,
+    groups.push({ turnNumber: turnNumber || 1, turnEntryId: item.steerEntryId ?? item.entryIds[0]!, promptPreview,
       entryIds: inputId ? [inputId, ...item.entryIds] : item.entryIds, files,
       additions: totals.totalAddedLines, deletions: totals.totalRemovedLines })
   }
