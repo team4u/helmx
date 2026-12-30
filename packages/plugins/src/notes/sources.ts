@@ -1,6 +1,6 @@
 /**
  * Multi-Vault source validation, cross-node/cross-OS overlap detection,
- * `Profile.restrictToCwd` boundary guard, and canonical note reference ID helpers.
+ * `Profile.restrictToCwd` boundary guard, and note deep links.
  */
 import { realpath } from 'node:fs/promises'
 import path from 'node:path'
@@ -22,10 +22,9 @@ import {
   type NotesSourcesDoc,
   type NotesVaultSource,
 } from './contracts.js'
-import { normalizeNoteRelPath } from './vault-path.js'
-import { buildNoteTarget, NOTE_LINE_FRAGMENT_RE, noteLineAnchor, readVaultSources as readSources, validateNoteRevision } from './navigation.js'
+import { buildNoteTarget, noteLineAnchor, readVaultSources as readSources, validateNoteRevision } from './navigation.js'
 
-export { buildVaultDeepLinkTarget, formatNoteReferenceId } from './navigation.js'
+export { buildVaultDeepLinkTarget } from './navigation.js'
 
 const isErrnoCode = (err: unknown, code: string): boolean =>
   typeof err === 'object' && err !== null && (err as NodeJS.ErrnoException).code === code
@@ -183,39 +182,6 @@ export function readVaultSources(doc: NotesSourcesDoc | undefined): NotesVaultSo
     throw new HelmxError('invalid_vault_sources', 'Invalid or ambiguous Notes Vault registration', 409)
   }
   return sources
-}
-
-export function parseNoteReferenceId(rawRefId: string): { vaultId: string; relPath: string } {
-  if (typeof rawRefId !== 'string' || !rawRefId.trim()) {
-    throw new HelmxError('validation_error', 'Note reference ID must be a non-empty string', 400)
-  }
-  const trimmed = rawRefId.trim()
-  const colonIdx = trimmed.indexOf(':')
-  return colonIdx === -1
-    ? { vaultId: NOTES_DEFAULT_VAULT_ID, relPath: normalizeNoteRelPath(trimmed) }
-    : { vaultId: normalizeVaultIdParam(trimmed.slice(0, colonIdx)), relPath: normalizeNoteRelPath(trimmed.slice(colonIdx + 1)) }
-}
-
-export interface ParsedNoteReferenceWithLines { vaultId: string; relPath: string; lineRange?: { startLine: number; endLine: number } }
-
-export function parseNoteReferenceIdWithLines(rawRefId: string): ParsedNoteReferenceWithLines {
-  if (typeof rawRefId !== 'string' || !rawRefId.trim()) {
-    throw new HelmxError('validation_error', 'Note reference ID must be a non-empty string', 400)
-  }
-  const trimmed = rawRefId.trim()
-  const hashIdx = /\.md$/i.test(trimmed) ? -1 : trimmed.lastIndexOf('#')
-  if (hashIdx === -1) return parseNoteReferenceId(trimmed)
-  const fragment = trimmed.slice(hashIdx + 1)
-  const match = NOTE_LINE_FRAGMENT_RE.exec(fragment)
-  if (!match) {
-    throw new HelmxError('validation_error', `Invalid note line range fragment '#${fragment}': expected #L<start> or #L<start>-L<end>`, 400, { referenceId: rawRefId })
-  }
-  const startLine = Number(match[1])
-  const endLine = match[2] !== undefined ? Number(match[2]) : startLine
-  if (!Number.isSafeInteger(startLine) || !Number.isSafeInteger(endLine) || startLine < 1 || endLine < startLine) {
-    throw new HelmxError('validation_error', `Invalid note line range '#${fragment}': end line must be >= start line`, 400, { referenceId: rawRefId, startLine, endLine })
-  }
-  return { ...parseNoteReferenceId(trimmed.slice(0, hashIdx)), lineRange: { startLine, endLine } }
 }
 
 export interface NoteDeepLinkLocation { line: number; endLine?: number }

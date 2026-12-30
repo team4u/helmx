@@ -43,6 +43,8 @@ function createNotesDialogHost(overrides: Partial<PluginClientHostPort> = {}, co
   }
 }
 
+const bindingId = '1'.repeat(32)
+const noteId = (vault: string, path: string) => JSON.stringify(['local', vault, bindingId, path])
 const reviewedSha = 'a'.repeat(64)
 const currentSha = 'b'.repeat(64)
 const markdown: PluginClientHostPort['markdown'] = { view: ({ text }) => <pre>{text}</pre>, codeBlock: () => null }
@@ -59,20 +61,21 @@ test('A whole note reference previews all saved Markdown and opens its original 
     openScreen: (target, options) => { events.push([target, options]) },
   })
   await dom.withMountedRoot(host.wrap(<NoteReferencePreview
-    reference={{ provider: NOTES_PLUGIN_ID, id: note.path, label: note.title }} onClose={navigate => { events.push('close'); navigate?.() }} />), async ({ container }) => {
+    reference={{ provider: NOTES_PLUGIN_ID, kind: 'note', id: noteId(note.vault, note.path), label: note.title }} onClose={navigate => { events.push('close'); navigate?.() }} />), async ({ container }) => {
     await dom.waitForCondition(() => container.querySelector('pre')?.textContent === note.content)
-    assert.deepEqual(events, [['read_text', { path: note.path }]])
+    assert.deepEqual(events, [['read_text', { path: note.path, expectedBindingId: bindingId }]])
     assert.ok(container.querySelector('[role="dialog"]') === null)
     assert.ok(container.querySelector('[aria-label="Open in workbench"]') === null)
     await dom.actClick(button(container, 'Open note'))
-    assert.deepEqual(events.slice(1), ['close', [note.target, { tabMode: 'pinned' }]])
+    assert.deepEqual(events.slice(1), ['close', [`${note.target}&binding=${bindingId}`, { tabMode: 'pinned' }]])
   })
 })
 
 test('A section reference reads its exact range from the selected vault and offers both open actions', async () => {
   const note = referenceNote({ vault: 'work', path: 'docs/Project review.md', startLine: 2, endLine: 4 }, '## Decisions\n\nKeep this section')
   const reference: ContextReference = {
-    provider: NOTES_PLUGIN_ID, id: `${note.vault}:${note.path}#L2-L4`, label: 'Decisions',
+    provider: NOTES_PLUGIN_ID, kind: 'note', id: noteId(note.vault, note.path), label: 'Decisions',
+    range: { startLine: 2, endLine: 4 }, expectedRevision: reviewedSha,
     target: `${buildNoteTarget(note.path, note.vault, 'L2-L4', reviewedSha)}&binding=${note.bindingId}`,
   }
   const events: unknown[] = []
@@ -86,7 +89,7 @@ test('A section reference reads its exact range from the selected vault and offe
     assert.deepEqual(events, [['read_text', { vault: note.vault, path: note.path, expectedBindingId: note.bindingId, offset: 2, limit: 3 }]])
     await dom.actClick(button(container, 'Open note'))
     await dom.actClick(button(container, 'Open in workbench'))
-    assert.deepEqual(events.slice(1), ['close', `${buildNoteTarget(note.path, note.vault, 'L2-L4', reviewedSha)}&sourceConversationId=73`, 'close', 'workbench'])
+    assert.deepEqual(events.slice(1), ['close', `${buildNoteTarget(note.path, note.vault, 'L2-L4', reviewedSha)}&binding=${bindingId}&sourceConversationId=73`, 'close', 'workbench'])
   })
 })
 
@@ -96,8 +99,9 @@ test('A changed revision or a shortened file hides the section and leaves the or
   let nextRead = Promise.resolve(note)
   const opened: string[] = []
   const host = createNotesDialogHost({ markdown }, { callAction: () => nextRead, openScreen: target => opened.push(target) })
-  const render = (revision?: string) => host.wrap(<NoteReferencePreview onClose={navigate => navigate?.()} reference={{
-    provider: NOTES_PLUGIN_ID, id: 'Review.md#L2-L4', label: 'Review', target: buildNoteTarget(note.path, note.vault, 'L2-L4', revision),
+  const render = (revision: string) => host.wrap(<NoteReferencePreview onClose={navigate => navigate?.()} reference={{
+    provider: NOTES_PLUGIN_ID, kind: 'note', id: noteId(note.vault, note.path), label: 'Review',
+    range: { startLine: 2, endLine: 4 }, expectedRevision: revision,
   }} />)
   await dom.withMountedRoot(render(reviewedSha), async ({ container, rerender }) => {
     await dom.waitForCondition(() => container.querySelector('pre')?.textContent === note.content)
@@ -109,10 +113,11 @@ test('A changed revision or a shortened file hides the section and leaves the or
     assert.match(container.textContent ?? '', /position is no longer available/)
     assert.ok(container.querySelector('pre') === null)
     await dom.actClick(button(container, 'Open note'))
-    assert.deepEqual(opened, [note.target])
+    assert.deepEqual(opened, [`${note.target}&binding=${bindingId}`])
 
     nextRead = Promise.resolve({ ...note, content: 'Only the start remains', totalLines: 2, endLine: 2, hasMore: false })
-    await rerender(render())
+    await rerender(host.wrap(null))
+    await rerender(render(reviewedSha))
     await dom.waitForCondition(() => /position is no longer available/.test(container.textContent ?? ''))
     assert.ok(container.querySelector('pre') === null)
   })
@@ -122,7 +127,8 @@ test('A conflicting target cannot redirect the note reference read', async () =>
   const calls: string[] = []
   const host = createNotesDialogHost({ markdown }, { callAction: async id => calls.push(id) })
   await dom.withMountedRoot(host.wrap(<NoteReferencePreview onClose={noop} reference={{
-    provider: NOTES_PLUGIN_ID, id: 'work:Review.md#L2', label: 'Review', target: buildNoteTarget('Review.md', 'personal', 'L2', reviewedSha),
+    provider: NOTES_PLUGIN_ID, kind: 'note', id: noteId('work', 'Review.md'), label: 'Review',
+    range: { startLine: 2 }, expectedRevision: reviewedSha, target: `${buildNoteTarget('Review.md', 'personal', 'L2', reviewedSha)}&binding=${bindingId}`,
   }} />), ({ container }) => {
     assert.match(container.textContent ?? '', /note reference is invalid/)
     assert.deepEqual(calls, [])

@@ -19,7 +19,7 @@ import { createPluginBuildProvider } from '@helmx/plugin-build'
 import {
   CONVERSATION_HEADER_SLOT, CONVERSATION_ACTION_GUARD_CAPABILITY_ID, HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
   HELMX_SEARCH_CAPABILITY_ID, PREVIEW_TOOLBAR_SLOT, PROFILE_STARTER_LABEL_MAX_LENGTH, HelmxError,
-  parseSkillFrontmatter, type ConversationActionGuardCapability,
+  contextReferenceKey, contextResource, parseSkillFrontmatter, type ConversationActionGuardCapability,
   type PluginContextResolver, type PluginSearchProvider,
 } from '@helmx/protocol'
 import { extractSystemSummary, PROFILE_SUMMARY_MAX_CODEPOINTS } from '../src/mentions/catalog.js'
@@ -32,6 +32,8 @@ import {
   type NotesVaultInfo, type NotesVaultsResult,
 } from '../src/notes/contracts.js'
 import { DEFAULT_NOTES_STARTERS, DEFAULT_NOTES_SYSTEM_MD } from '../src/notes/defaults.js'
+import { noteResource } from '../src/notes/reference.js'
+import { noteResourceChain } from '../src/notes/resources.js'
 import { createNotesPlugin } from '../src/notes.js'
 import { createPlanPlugin } from '../src/plan.js'
 import { NotesSearchIndex, resolveNotesIndexDbPath } from '../src/notes/search-index.js'
@@ -427,9 +429,11 @@ test('multi-vault, restrictToCwd, complete_notes, Phase 2 Knowledge Hub (FTS5/ba
 
   const resolver = notesResolver(h.kernel)
   const convSum = h.kernel.conversations.getConversation(conv.id)
-  const sliced = await resolver.resolve({ purpose: 'input', reference: { provider: NOTES_PLUGIN_ID, id: 'topics/cache-architecture.md#L5-L6', label: 'Slice' }, conversation: convSum, maxBytes: 24_576 })
+  const cache = await h.invoke('read_text', { path: 'topics/cache-architecture.md' })
+  const slice = { ...noteResource({ ...cache, id: cache.vault }, cache.path), expectedRevision: cache.sha256, range: { startLine: 5, endLine: 6 }, label: 'Slice' }
+  const sliced = await resolver.resolve({ purpose: 'input', reference: slice, conversation: convSum, maxBytes: 24_576 })
   assert.ok(sliced.content.includes('Line 6: First.') && sliced.contextHint?.includes('builtin:notes.read_text') && sliced.contextHint.includes('builtin:notes.grep'))
-  await assertRejectsCode(() => resolver.resolve({ purpose: 'input', reference: { provider: NOTES_PLUGIN_ID, id: 'topics/cache-architecture.md#L10-L5', label: 'Bad' }, conversation: convSum, maxBytes: 24_576 }), 'validation_error', 400)
+  await assertRejectsCode(() => resolver.resolve({ purpose: 'input', reference: { ...slice, range: { startLine: 10, endLine: 5 } }, conversation: convSum, maxBytes: 24_576 }), 'validation_error', 400)
 
   const caller = await h.kernel.conversations.createConversation({ profileId: NOTES_PROFILE_ID })
   const cap = await h.invoke('capture_conversation', { conversationId: conv.id, hint: 'Redis latency notes' }, { conversationId: caller.id }, { surface: 'run_action' })
@@ -509,17 +513,21 @@ test('search hits carry raw hit lines with anchor/revision targets, backlinks ke
   ])
   await assertRejectsCode(() => h.invoke('read', { path: 'topics/core.md' }), 'not_found', 404)
 
-  // @note#section: sections of the best matching note, filtered by the suffix, as #Lx-Ly references whose target has the anchor and the read revision.
+  // Sections of the best matching note share an identity but keep their own anchors.
   const archSha = await readSha('topics/arch/core.md')
   const { bindingId } = await h.invoke('read_text', { path: 'topics/arch/core.md' })
   const items = (query: string) => h.invoke('complete_notes', { query })
-  assert.deepEqual((await items('core#')).items.map((i) => [i.label, i.id, i.reference?.label, i.reference?.target]), [
-    ['Core', 'topics/arch/core.md#L3-L9', 'core#Core', `screen:builtin:notes/library?path=topics%2Farch%2Fcore.md&anchor=L3-L9&revision=${archSha}&binding=${bindingId}`],
-    ['缓存', 'topics/arch/core.md#L7-L9', 'core#缓存', `screen:builtin:notes/library?path=topics%2Farch%2Fcore.md&anchor=L7-L9&revision=${archSha}&binding=${bindingId}`],
+  const sections = (await items('core#')).items
+  const boundId = JSON.stringify(['local', 'default', bindingId, 'topics/arch/core.md'])
+  assert.ok(sections.every(({ reference: r }) => r.kind === 'note' && r.id === boundId && r.expectedRevision === archSha))
+  assert.notEqual(sections[0]?.id, sections[1]?.id)
+  assert.deepEqual(sections.map((i) => [i.label, i.reference.range, i.reference.label, i.reference.target]), [
+    ['Core', { startLine: 3, endLine: 9 }, 'core#Core', `screen:builtin:notes/library?path=topics%2Farch%2Fcore.md&anchor=L3-L9&revision=${archSha}&binding=${bindingId}`],
+    ['缓存', { startLine: 7, endLine: 9 }, 'core#缓存', `screen:builtin:notes/library?path=topics%2Farch%2Fcore.md&anchor=L7-L9&revision=${archSha}&binding=${bindingId}`],
   ])
   assert.deepEqual((await items('core#缓')).items.map((i) => i.reference?.hint), ['topics/arch/core.md#L7-L9'])
   assert.deepEqual([(await items('core#zzz')).items.length, (await items('#')).items.length, (await items('no-such-note#')).items.length], [0, 0, 0])
-  assert.equal((await items('guide-v2#')).items[0]?.id, 'topics/guide-v2.md#L1-L7')
+  assert.deepEqual((await items('guide-v2#')).items[0]?.reference.range, { startLine: 1, endLine: 7 })
   // Deleting the referencing note drops its occurrences immediately.
   await h.invoke('delete', { path: 'topics/guide-v2.md' })
   assert.deepEqual(await backlinksOf('topics/arch/core.md'), [])
@@ -532,6 +540,48 @@ test('search hits carry raw hit lines with anchor/revision targets, backlinks ke
   assert.ok(section.content === '## 缓存\n\n- 缓存条目一' && section.totalBytes === Buffer.byteLength(section.content, 'utf8'))
   await h.invoke('save', { path: 'topics/arch/core.md', content: '## 新内容\n\n其他内容', expectedSha256: archSha })
   await assert.rejects(resolveSection, (error: unknown) => error instanceof HelmxError && error.code === 'notes_stale_reference')
+})
+
+test('note references share the authorized resource, keep distinct ranges and reject missing or conflicting coordinates', async t => {
+  const file = 'topics/design#L1.md'
+  const h = await openNotesTestVault(t, { files: { [file]: '# Direction\nfirst\n## Tradeoffs\nsecond' } })
+  const [vault] = (await h.invoke('vaults')).vaults
+  assert.ok(vault)
+  const [scope] = noteResourceChain({ ...vault, vaultDir: vault.path }, file)
+  const conversation = await h.kernel.conversations.createConversation({})
+  const complete = (query: string) => h.invoke('complete_notes', { query }, { conversationId: conversation.id })
+  const whole = (await complete('design')).items[0]!.reference
+  const sections = (await complete('design#')).items.map(i => i.reference)
+  assert.equal(sections.length, 2)
+  for (const ref of [whole, ...sections]) {
+    assert.deepEqual(contextResource(ref), scope)
+    assert.ok(!ref.id.includes(vault.path))
+  }
+  assert.equal(new Set([whole, ...sections].map(contextReferenceKey)).size, 3)
+  const resolver = notesResolver(h.kernel)
+  const { target, ...slice } = sections[1]!
+  const resolve = (reference: typeof whole) => resolver.resolve({ purpose: 'input', reference, conversation, maxBytes: 1024 })
+  assert.equal((await resolve(slice)).content, '## Tradeoffs\nsecond')
+  const { expectedRevision: _, ...missingRevision } = slice
+  for (const invalid of [missingRevision, { ...slice, kind: 'vault' }, { ...slice, id: file },
+    { ...slice, range: { startLine: 5 } }, { ...slice, target: sections[0]!.target },
+    { ...slice, target: `${target}&binding=${vault.bindingId}` }]) {
+    await assertRejectsCode(() => resolve(invalid), 'validation_error', 400)
+  }
+  h.faux.setResponses([fauxAssistantMessage('Received both sections')])
+  await h.kernel.conversations.submitInput(conversation.id, 'Compare', { references: [...sections, ...sections] })
+  await h.kernel.conversations.waitForIdle(conversation.id)
+  const input = (await h.kernel.conversations.getConversationDetail(conversation.id)).entries.find(e => e.kind === 'helmx.input')
+  assert.deepEqual((input?.data as { references: typeof sections }).references, sections)
+  const dir = path.join(h.dataDir, 'resource-access')
+  await mkdir(dir, { recursive: true })
+  await writeFile(path.join(dir, 'policy.json'), JSON.stringify({ version: 1, groups: [], subjects: [
+    { id: `agent:${conversation.id}`, groups: [], grants: [{ scope, role: 'None' }] },
+  ] }))
+  assert.deepEqual((await complete('design')).items, [])
+  await assertRejectsCode(() => resolve(slice), 'resource_forbidden', 403)
+  await assertRejectsCode(() => h.kernel.conversations.submitInput(conversation.id, 'Read', { references: [whole] }), 'resource_forbidden', 403)
+  assert.throws(() => resolver.assertBeforeCommit!({ reference: whole, conversationId: conversation.id }), { code: 'resource_forbidden' })
 })
 
 test('remote-node E2E (POSIX & Windows, offline 409, FTS5 preserve, reconnect sync, non-blocking boot) and agent parity', async (t) => {
@@ -834,9 +884,10 @@ test('read pagination, @ context truncation/outline, grep, edit + Plan Mode guar
   const resolver = notesResolver(h.kernel)
   const conv = await h.kernel.conversations.createConversation({ profileId: 'assistant' })
   const convSum = h.kernel.conversations.getConversation(conv.id)
-  const giant = await resolver.resolve({ purpose: 'input', reference: { provider: NOTES_PLUGIN_ID, id: 'topics/giant.md', label: 'G' }, conversation: convSum, maxBytes: 100 })
+  const [vault] = (await h.invoke('vaults')).vaults
+  const giant = await resolver.resolve({ purpose: 'input', reference: { ...noteResource(vault!, 'topics/giant.md'), label: 'G' }, conversation: convSum, maxBytes: 100 })
   assert.ok(Buffer.byteLength(giant.content, 'utf-8') <= 100 && !giant.content.includes('\uFFFD'))
-  const overEx = await resolver.resolve({ purpose: 'input', reference: { provider: NOTES_PLUGIN_ID, id: 'topics/long.md#L10-L200', label: 'L' }, conversation: convSum, maxBytes: 1024 })
+  const overEx = await resolver.resolve({ purpose: 'input', reference: { ...noteResource(vault!, 'topics/long.md'), range: { startLine: 10, endLine: 200 }, expectedRevision: (await h.invoke('read_text', { path: 'topics/long.md' })).sha256, label: 'L' }, conversation: convSum, maxBytes: 1024 })
   assert.ok(Buffer.byteLength(overEx.content, 'utf-8') <= 1024 && overEx.readMoreHint?.includes('excerpt L10-L200'))
 
   // 3) grep

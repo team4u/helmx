@@ -69,11 +69,14 @@ const select = async (index: number, option: string, root: ParentNode = dialog()
   assert.ok(match, `Missing ${option} in ${options.map(el => el.textContent).join(', ')}`)
   await actClick(match)
 }
-const note = { provider: 'builtin:notes', kind: 'note', id: 'work:plan.md', label: 'Roadmap', hint: 'Work / plan.md', target: 'screen:builtin:notes/library?vault=work&path=plan.md' }
+const homeBinding = 'a'.repeat(32), workBinding = 'b'.repeat(32)
+const homeNoteId = (path: string) => JSON.stringify(['local', 'default', homeBinding, path])
+const workNoteId = (path: string) => JSON.stringify(['build', 'work', workBinding, path])
+const note = { provider: 'builtin:notes', kind: 'note', id: workNoteId('plan.md'), label: 'Roadmap', hint: 'Work / plan.md', target: `screen:builtin:notes/library?vault=work&path=plan.md&binding=${workBinding}` }
 const vaults = [
-  { id: 'default', label: 'Personal', path: '/notes', nodeId: 'local', isDefault: true, online: true, exists: true },
-  { id: 'work', label: 'Work', path: '/work', nodeId: 'build', isDefault: false, online: true, exists: true },
-  { id: 'away', label: 'Travel', path: '/travel', nodeId: 'away', isDefault: false, online: false, exists: false },
+  { id: 'default', bindingId: homeBinding, label: 'Personal', path: '/notes', nodeId: 'local', isDefault: true, online: true, exists: true },
+  { id: 'work', bindingId: workBinding, label: 'Work', path: '/work', nodeId: 'build', isDefault: false, online: true, exists: true },
+  { id: 'away', bindingId: 'c'.repeat(32), label: 'Travel', path: '/travel', nodeId: 'away', isDefault: false, online: false, exists: false },
 ]
 const library = 'screen:builtin:notes/library'
 const noteIndex = {
@@ -949,7 +952,7 @@ test('editing a stored vault can narrow it to one note without replacing its ide
   assert.equal(all.length, 1)
   const edited = all[0]!
   assert.ok(edited.kind === 'reference' && edited.name === saved.name && edited.id === saved.id)
-  assert.equal(edited.reference.id, 'work:plan 2.md')
+  assert.equal(edited.reference.id, workNoteId('plan 2.md'))
 })
 
 test('profile editor reuses the Notes picker for individual references without project context or note scopes', async () => {
@@ -967,7 +970,7 @@ test('profile editor reuses the Notes picker for individual references without p
     await actClick(labeled(workGuide))
     await click('Apply', dialog())
     assert.deepEqual(saved.map(r => r.kind === 'reference' && [r.name, r.reference.id]), [
-      ['Guide', 'Research/Interviews/one & two.md'], ['guide (2)', 'Research/draft.md'], ['Guide (3)', 'work:plan 2.md'],
+      ['Guide', homeNoteId('Research/Interviews/one & two.md')], ['guide (2)', homeNoteId('Research/draft.md')], ['Guide (3)', workNoteId('plan 2.md')],
     ])
     assert.ok(h.logs.actions.every(a => a.pluginId === note.provider))
   })
@@ -1010,9 +1013,9 @@ test('project note tree selects across vaults and folders, filters by body, and 
   const added = all.slice(-3)
   assert.deepEqual(added.map(r => r.name), ['guide (2)', 'Guide (3)', 'Guide (4)'])
   assert.deepEqual(added.map(r => r.kind === 'reference' && r.reference), [
-    { provider: note.provider, id: 'Research/draft.md', label: 'guide', hint: 'Research/draft.md', icon: 'file-text', target: `${library}?path=Research%2Fdraft.md` },
-    { provider: note.provider, id: 'work:plan 2.md', label: 'Guide', hint: 'Work · plan 2.md', icon: 'file-text', target: `${library}?vault=work&path=plan%202.md` },
-    { provider: note.provider, id: 'Research/Interviews/one & two.md', label: 'Guide', hint: 'Research/Interviews/one & two.md', icon: 'file-text', target: `${library}?path=Research%2FInterviews%2Fone%20%26%20two.md` },
+    { provider: note.provider, kind: 'note', id: homeNoteId('Research/draft.md'), label: 'guide', hint: 'Research/draft.md', icon: 'file-text', target: `${library}?path=Research%2Fdraft.md&binding=${homeBinding}` },
+    { provider: note.provider, kind: 'note', id: workNoteId('plan 2.md'), label: 'Guide', hint: 'Work · plan 2.md', icon: 'file-text', target: `${library}?vault=work&path=plan%202.md&binding=${workBinding}` },
+    { provider: note.provider, kind: 'note', id: homeNoteId('Research/Interviews/one & two.md'), label: 'Guide', hint: 'Research/Interviews/one & two.md', icon: 'file-text', target: `${library}?path=Research%2FInterviews%2Fone%20%26%20two.md&binding=${homeBinding}` },
   ])
 })
 
@@ -1047,7 +1050,7 @@ test('unlinking a vault or remounting it elsewhere blocks submission until unava
   const all = await h.saveResources()
   assert.deepEqual(all.slice(0, -1), project.resources)
   const added = all.at(-1)
-  assert.ok(added?.kind === 'reference' && added.reference.id === 'Research/draft.md')
+  assert.ok(added?.kind === 'reference' && added.reference.id === homeNoteId('Research/draft.md'))
 })
 
 test('selected notes survive a node outage and become usable when the vault recovers', async () => {
@@ -1061,7 +1064,7 @@ test('selected notes survive a node outage and become usable when the vault reco
   assert.equal(checked(workGuide), 'true')
   assert.equal(checked(draft), 'true')
   const all = await h.saveResources()
-  assert.deepEqual(all.slice(-2).map(r => r.kind === 'reference' && r.reference.id), ['Research/draft.md', 'work:plan 2.md'])
+  assert.deepEqual(all.slice(-2).map(r => r.kind === 'reference' && r.reference.id), [homeNoteId('Research/draft.md'), workNoteId('plan 2.md')])
 })
 
 test('disabling Notes blocks new references and preserves the selection for revalidation on enable', async () => {
@@ -1136,7 +1139,7 @@ test('renaming a saved note validates its original source even without node meta
   await click('Research', dialog())
   await actClick(labeled(draft))
   const edited = (await h.saveResources()).at(-1)
-  assert.ok(edited?.kind === 'reference' && edited.name === 'Renamed' && edited.reference.id === 'Research/draft.md')
+  assert.ok(edited?.kind === 'reference' && edited.name === 'Renamed' && edited.reference.id === homeNoteId('Research/draft.md'))
 })
 
 test('with Notes disabled the editor still permits renaming an unchanged stored reference', async () => {
@@ -1158,7 +1161,7 @@ test('editing a note replaces one reference and preserves the resource ID and cu
   assert.deepEqual(all.slice(0, -1), project.resources.slice(0, -1))
   const edited = all.at(-1)
   assert.ok(edited?.kind === 'reference' && edited.id === 'note' && edited.name === 'Milestones')
-  assert.equal(edited.reference.id, 'work:plan 2.md')
+  assert.equal(edited.reference.id, workNoteId('plan 2.md'))
 })
 
 const resourceTarget = 'screen:builtin:projects/projects?projectId=alpha'

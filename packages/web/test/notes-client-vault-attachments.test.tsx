@@ -226,7 +226,7 @@ describe('notes-client-vault-attachments', () => {
     const crud = createVaultCrudHandler(vaultsList, {
       newId: 'personal', defaultLabel: 'Personal',
       onIndex: (v) => v === 'personal' ? { vaultDir: '/vaults/personal', notes: [], tree: [], tags: [] } : singleNoteIndex(v === 'work' ? '/vaults/work' : '/vaults/default', 'README.md', (v === 'work' ? workReadme : defaultReadme).title, (v === 'work' ? workReadme : defaultReadme).modifiedAt, (v === 'work' ? workReadme : defaultReadme).size),
-      onRead: (v) => structuredClone(v === 'work' ? workReadme : defaultReadme),
+      onRead: (v) => ({ vault: v, nodeId: 'local', bindingId: vaultsList.find(entry => entry.id === v)!.bindingId, ...structuredClone(v === 'work' ? workReadme : defaultReadme) }),
       onSave: (v, input) => {
         savedCalls.push(structuredClone(input))
         const target = v === 'work' ? workReadme : defaultReadme
@@ -248,7 +248,7 @@ describe('notes-client-vault-attachments', () => {
       const tabMenuBtn = queryTabMenuBtn(stageHost)
       await openDropdownMenu(tabMenuBtn); await clickMenuItemByText(document.body, 'Ask AI')
       await waitForCondition(() => document.activeElement === tabMenuBtn)
-      assert.deepEqual(harness.logs.standbyCalls[0], makeStandbyCall('work:README.md', 'Work Readme', 'Work Docs · README.md', 'screen:builtin:notes/library?vault=work&path=README.md'))
+      assert.deepEqual(harness.logs.standbyCalls[0], makeStandbyCall('README.md', 'Work Readme', 'Work Docs · README.md', 'screen:builtin:notes/library?vault=work&path=README.md'))
 
       await openSwitcherAndPick(sidebarSlot, 'Link folder')
       await actType(stageHost.querySelector<HTMLInputElement>('input[placeholder="/path/to/your/notes"]')!, '/vaults/personal')
@@ -314,7 +314,7 @@ describe('notes-client-vault-attachments', () => {
       onAction: (id, input) => {
         if (id === 'vaults') return { vaults: [makeVault('default', 'Default Vault', '/vaults/default')] }
         if (id === 'index') return structuredClone(hubIndex)
-        if (id === 'read' && input['path'] === 'topics/overview.md') return { ...makeNoteFixture('topics/overview.md', 'Architecture Spec', noteContent, { modifiedAt: 1_710_000_000_000, sha256: 'sha-current-v2' }), backlinks: [{ vault: 'default', path: 'topics/linked.md', title: 'Linked Reference', line: 5, excerpt: 'Mentions Architecture Spec.' }] }
+        if (id === 'read' && input['path'] === 'topics/overview.md') return { bindingId: 'a'.repeat(32), ...makeNoteFixture('topics/overview.md', 'Architecture Spec', noteContent, { modifiedAt: 1_710_000_000_000, sha256: 'sha-current-v2' }), backlinks: [{ vault: 'default', path: 'topics/linked.md', title: 'Linked Reference', line: 5, excerpt: 'Mentions Architecture Spec.' }] }
         if (id === 'history') return { gitAvailable: true, canInitGit: false, entries }
         if (id === 'revision') return input['rev'] === entries[1]!.rev ? slowRevision.promise
           : { rev: input['rev'], path: input['path'], content: 'Old historical version.\n' }
@@ -341,7 +341,7 @@ describe('notes-client-vault-attachments', () => {
       assert.deepEqual(harness.calls('revision').map(call => call.input['rev']), [entries[0]!.rev, entries[1]!.rev, entries[0]!.rev])
       await actClick(buttonByText(stageHost, 'Restore this version'))
       await actClick(buttonByText(stageHost, 'Restore version'))
-      assert.deepEqual(harness.calls('save').map(call => call.input), [{ path: 'topics/overview.md', content: 'Old historical version.\n', expectedSha256: 'sha-current-v2' }])
+      assert.deepEqual(harness.calls('save').map(call => call.input), [{ path: 'topics/overview.md', content: 'Old historical version.\n', expectedSha256: 'sha-current-v2', expectedBindingId: 'a'.repeat(32) }])
 
       const closeBtn = stageHost.querySelector('button[aria-label="Close"]')
       if (closeBtn) await actClick(closeBtn)

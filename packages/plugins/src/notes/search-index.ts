@@ -19,7 +19,6 @@ import { compactOneLine } from '../search-utils.js'
 import { createSerialQueue } from '../shared-helpers.js'
 import {
   NOTES_DEFAULT_VAULT_ID,
-  NOTES_PLUGIN_ID,
   type NoteSummary,
   type NoteCompletionItem,
   type NoteBacklink,
@@ -31,8 +30,9 @@ import type { MarkdownSection } from './markdown-headings.js'
 import { extractNoteLinkOccurrences } from './link-occurrences.js'
 import { normalizeNoteSourceText, parseNoteMarkdown } from './note-markdown.js'
 import { countLineBreaks } from './text-primitives.js'
-import { buildNoteDeepLinkTarget, formatNoteReferenceId, normalizeVaultIdParam } from './sources.js'
-import { withNoteBinding } from './navigation.js'
+import { buildNoteDeepLinkTarget, normalizeVaultIdParam } from './sources.js'
+import { formatNoteKey } from './navigation.js'
+import { noteReference } from './reference.js'
 import type { VaultRegistry } from './vault-registry.js'
 import {
   mapVaultFiles, readScannedNote, scanVaultTreeEntriesWithFs, type ScannedVaultTreeSnapshot, type RawNoteSaveResult,
@@ -701,7 +701,7 @@ function matchesSurfaceScopeHit(hit: NotesSearchHit, params: Record<string, stri
 }
 
 const byHitIdentity = (a: NotesSearchHit, b: NotesSearchHit): number =>
-  formatNoteReferenceId(a.vault, a.path).localeCompare(formatNoteReferenceId(b.vault, b.path))
+  formatNoteKey(a.vault, a.path).localeCompare(formatNoteKey(b.vault, b.path))
 
 function mapOmniboxScore(rawScore: number, isKeywordOnly: boolean): number {
   if (isKeywordOnly) return 50
@@ -765,34 +765,29 @@ export function toCompletionItemFromHit(
   const v = vaultMap.get(hit.vault)
   if (!v) throw new HelmxError('resource_changed', 'Notes Vault is no longer available', 409)
   const isDefault = v.isDefault
-  const id = formatNoteReferenceId(hit.vault, hit.path)
+  const id = formatNoteKey(hit.vault, hit.path)
   const label = compactOneLine(redact(hit.title), 256) ?? compactOneLine(redact(hit.path), 256) ?? hit.path
   const hint = compactOneLine(redact(isDefault ? hit.path : `${v.label} · ${hit.path}`), 512) ?? hit.path
   // A whole-note chip references the entire note (no anchor): only search hits and section chips are line-located.
-  const target = withNoteBinding(buildNoteDeepLinkTarget(hit.path, hit.vault), v.bindingId)
-  const reference: ContextReference = { provider: NOTES_PLUGIN_ID, id, label, hint, icon: 'file-text', target }
+  const reference: ContextReference = { ...noteReference(v, hit.path), label, hint, icon: 'file-text' }
   return { id, label, insertText: '', hint, icon: 'file-text', reference }
 }
 
 const SECTION_COMPLETION_LABEL_MAX_CHARS = 256
 const SECTION_COMPLETION_HINT_MAX_CHARS = 512
 
-/**
- * `@<note>#<section>` completion: every ATX section of one note as a chip whose reference id keeps the existing
- * `#L<start>[-L<end>]` line fragment and whose target opens the note at that anchor.
- */
+/** Section items have distinct menu keys but share the bound note identity. */
 export function toSectionCompletionItems(
   hit: NotesSearchHit,
   sections: ReadonlyArray<MarkdownSection>,
   vaultMap: ReadonlyMap<string, NotesVaultInfo>,
   redact: (text: string) => string,
   limit: number,
-  revision?: string,
+  revision: string,
 ): NoteCompletionItem[] {
   const v = vaultMap.get(hit.vault)
   if (!v) throw new HelmxError('resource_changed', 'Notes Vault is no longer available', 409)
   const isDefault = v.isDefault
-  const baseRefId = formatNoteReferenceId(hit.vault, hit.path)
   const noteTitle = compactOneLine(redact(hit.title), 256) ?? redact(hit.path)
   const pathHint = compactOneLine(redact(isDefault ? hit.path : `${v.label} · ${hit.path}`), 256) ?? hit.path
   const out: NoteCompletionItem[] = []
@@ -801,13 +796,12 @@ export function toSectionCompletionItems(
     const rangeTag = section.endLine === section.line ? `L${section.line}` : `L${section.line}-L${section.endLine}`
     const heading = compactOneLine(redact(section.text), 256) ?? `L${section.line}`
     const reference: ContextReference = {
-      provider: NOTES_PLUGIN_ID, id: `${baseRefId}#${rangeTag}`,
+      ...noteReference(v, hit.path, { range: { startLine: section.line, endLine: section.endLine }, expectedRevision: revision }),
       label: compactOneLine(`${noteTitle}#${heading}`, SECTION_COMPLETION_LABEL_MAX_CHARS) ?? heading,
       hint: compactOneLine(`${pathHint}#${rangeTag}`, SECTION_COMPLETION_HINT_MAX_CHARS),
       icon: 'file-text',
-      target: withNoteBinding(buildNoteDeepLinkTarget(hit.path, hit.vault, { line: section.line, endLine: section.endLine }, revision), v.bindingId),
     }
-    out.push({ id: reference.id, label: heading, insertText: '', hint: reference.hint ?? pathHint, icon: 'file-text', reference })
+    out.push({ id: JSON.stringify([hit.vault, hit.path, section.line, section.endLine]), label: heading, insertText: '', hint: reference.hint ?? pathHint, icon: 'file-text', reference })
   }
   return out
 }

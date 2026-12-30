@@ -4,9 +4,10 @@ import {
   newConversationRequestId, selectionReference, selectionSizeIssue, utf8ByteLength,
 } from '@helmx/plugin-client'
 import { indexCommentSource, type NoteCommentAnchor } from './comment-anchor.ts'
-import { noteLocationContent, withNoteBinding } from '../navigation.js'
+import { noteLocationContent } from '../navigation.js'
+import { noteReference } from '../reference.js'
 import {
-  buildClientNoteDeepLinkTarget, formatNoteReferenceId, NOTES_PLUGIN_ID, NOTES_PROFILE_ID,
+  NOTES_PROFILE_ID,
   noteLineAnchor, validateNoteRevision, type NoteReadResult,
 } from './models.ts'
 
@@ -40,8 +41,9 @@ export async function sendNoteComments(ctx: Pick<PluginClientContext, 'callActio
     const range = noteLineAnchor(location.startLine, location.endLine)
     if (!range) throw new Error(zh ? '批注位置无效。' : 'Invalid selection location.')
     const source = {
-      provider: NOTES_PLUGIN_ID, id: `${formatNoteReferenceId(vault, path)}#${range}`, icon: 'file-text',
-      target: withNoteBinding(buildClientNoteDeepLinkTarget(path, vault, range, note.sha256), note.bindingId),
+      ...noteReference({ id: vault, nodeId: note.nodeId, bindingId: note.bindingId }, path, {
+        range: { startLine: location.startLine, endLine: location.endLine }, expectedRevision: note.sha256,
+      }), icon: 'file-text',
     }
     // Frozen selections bypass provider resolution. A single live location checks the
     // shared disk revision inside conversation admission, including on remote nodes.
@@ -51,8 +53,8 @@ export async function sendNoteComments(ctx: Pick<PluginClientContext, 'callActio
       references.push({ ...source, label: note.title.slice(0, 256).trim(), target })
     }
     const label = `${i + 1} · ${range}` + (location.column ? (zh ? ` · 可见文本第 ${location.column} 列` : ` · visible column ${location.column}`) : '')
-    if (location.column) source.target += `&column=${location.column}`
     const ref = selectionReference(location.quote, { ...source, label })
+    if (location.column) ref.quote!.column = location.column
     const issue = selectionSizeIssue(ref, ctx.locale)
     if (issue) throw new Error(issue)
     references.push(ref)

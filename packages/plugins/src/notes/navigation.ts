@@ -11,8 +11,8 @@ export const NOTES_VAULT_ID_RE = /^[a-z0-9][a-z0-9_-]{1,31}$/
 export const NOTES_SCREEN_TARGET = `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}`
 export const NOTES_DOCUMENT_PREFIX = `${NOTES_SCREEN_TARGET}?`
 
-export const formatNoteReferenceId = (vaultId: string, path: string): string =>
-  vaultId === NOTES_DEFAULT_VAULT_ID ? path : `${vaultId}:${path}`
+export const formatNoteKey = (vaultId: string, path: string): string =>
+  vaultId === NOTES_DEFAULT_VAULT_ID && !path.includes(':') ? path : `${vaultId}:${path}`
 
 export const buildVaultDeepLinkTarget = (vaultId: string = NOTES_DEFAULT_VAULT_ID): string =>
   vaultId === NOTES_DEFAULT_VAULT_ID ? NOTES_SCREEN_TARGET : `${NOTES_DOCUMENT_PREFIX}vault=${encodeURIComponent(vaultId)}`

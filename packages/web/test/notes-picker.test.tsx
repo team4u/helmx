@@ -17,8 +17,9 @@ beforeAll(async () => {
 })
 beforeEach(() => resetHappyDom())
 
-const local: NotesVaultInfo = { id: 'default', label: 'Home', path: '/home', nodeId: 'local', isDefault: true, online: true, exists: true }
-const work: NotesVaultInfo = { ...local, id: 'work', label: 'Work', path: '/work', nodeId: 'remote', isDefault: false }
+const local: NotesVaultInfo = { bindingId: 'a'.repeat(32), id: 'default', label: 'Home', path: '/home', nodeId: 'local', isDefault: true, online: true, exists: true }
+const noteId = (v: NotesVaultInfo, path: string) => JSON.stringify([v.nodeId, v.id, v.bindingId, path])
+const work: NotesVaultInfo = { ...local, bindingId: 'b'.repeat(32), id: 'work', label: 'Work', path: '/work', nodeId: 'remote', isDefault: false }
 const nodes: HostNodesSlice = [{ id: 'local', kind: 'local', online: true }, { id: 'remote', kind: 'byom', online: true }]
 const button = (name: string) => mustQuery<HTMLButtonElement>(document.body, `button[aria-label="${name}"]`)
 async function choose(...labels: string[]) {
@@ -115,7 +116,7 @@ test('picker coalesces source and meta notifications, ignores host telemetry and
 test('a missing node invalidates a saved reference without picker metadata, and reconnect reprobes an initially offline folder', async () => {
   const h = setup([local, { ...work, online: false, exists: false }])
   h.state.nodes = nodes.slice(0, 1)
-  const initialValue = [{ reference: { provider: pluginId, id: 'work:plan.md', label: 'Plan' } }]
+  const initialValue = [{ reference: { provider: pluginId, kind: 'note', id: noteId(work, 'plan.md'), label: 'Plan' } }]
   await h.withMount(<h.Form initialValue={initialValue} />, async () => {
     assert.ok(button('Work').disabled && !h.valid())
     assert.deepEqual(h.indexed(), ['default'])
@@ -129,6 +130,12 @@ test('a missing node invalidates a saved reference without picker metadata, and 
     await refresh('meta')
     assert.ok(h.valid())
     assert.equal(checked(workNote), 'true')
+    h.state.vaults = [local, { ...work, bindingId: 'c'.repeat(32) }]
+    await refresh('sources')
+    assert.ok(!h.valid(), 'a remount at the same directory must not adopt the saved selection')
+    h.state.vaults = [local, work]
+    await refresh('sources')
+    assert.ok(h.valid())
     h.state.nodes = nodes.slice(0, 1)
     await h.publish('nodes')
     assert.ok(!h.valid())
@@ -204,7 +211,7 @@ test('scope mode selects a collapsed vault without loading its index and replace
     await choose('Home', 'Select Home')
     assert.deepEqual(h.selection(), [scope(work), scope(local)])
     await choose('Select Work', workNote)
-    assert.deepEqual(h.selectedIds(), [scope(local), 'work:plan.md'])
+    assert.deepEqual(h.selectedIds(), [scope(local), noteId(work, 'plan.md')])
     assert.equal(checked('Select Work'), 'mixed')
     await choose('Select Work')
     assert.deepEqual(h.selection(), [scope(local), scope(work)])
@@ -241,14 +248,14 @@ test('saved scopes lock only their own subtree and a saved note still permits se
     await choose('Select Home · Research2')
     assert.deepEqual(h.selection(), [scope(local, 'Research2')])
   })
-  const saved = ['work:plan.md']
+  const saved = [noteId(work, 'plan.md')]
   const other = setup()
   await other.withMount(<other.ScopeForm disabledIds={saved} />, async () => {
     await choose('Work')
     assert.ok(button(workNote).disabled)
     await choose('Select Work')
     assert.deepEqual(other.selection(), [scope(work)])
-    assert.deepEqual(saved, ['work:plan.md'])
+    assert.deepEqual(saved, [noteId(work, 'plan.md')])
   })
 })
 
@@ -268,7 +275,7 @@ test('a scope search only offers matching notes and keeps hidden choices and cov
     assert.ok(!container.querySelector(`button[aria-label="${beta}"]`))
     assert.ok(button(workAlpha).disabled && checked(workAlpha) === 'true')
     await choose(alpha)
-    assert.deepEqual(h.selectedIds(), [scope(work, 'Research'), 'Research/b.md', 'Research/a.md'])
+    assert.deepEqual(h.selectedIds(), [scope(work, 'Research'), noteId(local, 'Research/b.md'), noteId(local, 'Research/a.md')])
     await actType(input, '')
     assert.equal(checked(folder), 'mixed')
     assert.equal(checked('Select Work · Research'), 'true')

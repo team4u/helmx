@@ -1,12 +1,13 @@
 import { HelmxError, type HelmxHostApi, type PluginActionContext, type ResourceRef } from '@helmx/protocol'
 import { NOTES_PLUGIN_ID } from './contracts.js'
+import { noteResource } from './reference.js'
 import { normalizeNoteRelPath } from './vault-path.js'
 import { bindingChanged, type VaultBinding, type VaultRegistry } from './vault-registry.js'
 
 export function noteResourceChain(binding: VaultBinding, rawPath: string): readonly [ResourceRef, ResourceRef] {
   const root = [binding.nodeId, binding.id, binding.vaultDir, binding.bindingId]
   return [
-    { provider: NOTES_PLUGIN_ID, kind: 'note', id: JSON.stringify([...root, normalizeNoteRelPath(rawPath)]) },
+    noteResource(binding, normalizeNoteRelPath(rawPath)),
     { provider: NOTES_PLUGIN_ID, kind: 'vault', id: JSON.stringify(root) },
   ]
 }

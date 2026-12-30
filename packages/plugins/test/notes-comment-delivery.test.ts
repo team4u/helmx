@@ -31,15 +31,16 @@ async function fixture(t: TestContext) {
   const note = await read()
   const { content, sha256, title } = note
   assert.equal(content, original)
-  const source = (anchor: string, label: string) => ({
-    provider: NOTES_PLUGIN_ID, id: `${path}#${anchor}`, label, icon: 'file-text',
-    target: `${buildNoteTarget(path, undefined, anchor, sha256)}&binding=${note.bindingId}`,
+  const source = (line: number, label: string) => ({
+    provider: NOTES_PLUGIN_ID, kind: 'note', id: JSON.stringify([note.nodeId, note.vault, note.bindingId, path]), label, icon: 'file-text',
+    range: { startLine: line, endLine: line }, expectedRevision: sha256,
+    target: `${buildNoteTarget(path, undefined, `L${line}`, sha256)}&binding=${note.bindingId}`,
   })
   // Frozen selections never read the file. One live range checks the full note's SHA at admission.
-  const range = source('L2', title)
+  const range = source(2, title)
   const references = [
     { ...range, target: `${range.target}&context=location` },
-    selectionReference(first, source('L2', '1 · L2')), selectionReference(second, source('L5', '2 · L5')),
+    selectionReference(first, source(2, '1 · L2')), selectionReference(second, source(5, '2 · L5')),
   ]
   const anchor = (quote: string) => ({ quote, prefix: '', suffix: '', repeated: false })
   const send = (destination: { requestId?: string; conversationId?: number; onCreated?: (id: number) => void } = { conversationId: id }, reviewed = note) => sendNoteComments({
@@ -89,7 +90,8 @@ test('远端库的批注使用原节点和路径，同名本地文件不会被�
       note, vault, path, comments: [{ anchor: { quote: first, prefix: '', suffix: '', repeated: false }, comment: 'Why?' }],
     })
     await kernel.conversations.waitForIdle(id)
-    assert.ok(prompt.includes('remote-docs:topics/发布计划 #2.md#L2') && prompt.includes(first))
+    assert.ok(prompt.includes(vault) && prompt.includes(path) && prompt.includes(first))
+    assert.ok(!prompt.includes(note.bindingId))
     assert.doesNotMatch(prompt, /LOCAL ONLY|值班人小陈/)
   } finally { await kernel.close() }
 })
@@ -140,8 +142,8 @@ test('同一行两次出现的词在投递时仍分别对应各自的意见', as
   })
   await h.idle()
   const [message] = await h.inputs()
-  assert.deepEqual(message?.references?.slice(1).map(r => [r.label, r.quote?.text]), [
-    ['1 · L1 · 可见文本第 3 列', '周一'], ['2 · L1 · 可见文本第 8 列', '周一'],
+  assert.deepEqual(message?.references?.slice(1).map(r => [r.label, r.quote?.text, r.quote?.column]), [
+    ['1 · L1 · 可见文本第 3 列', '周一', 3], ['2 · L1 · 可见文本第 8 列', '周一', 8],
   ])
 })
 
