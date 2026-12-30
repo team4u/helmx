@@ -1,4 +1,4 @@
-import { nonBlank } from '../has-renderable.js'
+import { hasRenderable, nonBlank } from '../has-renderable.js'
 import * as React from 'react'
 import { HelmxIcon } from '../icons.js'
 import { joinClass } from '../join-class.js'
@@ -60,6 +60,19 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(function 
   )
 })
 
+
+export type PickerTriggerProps = Omit<ButtonProps, 'size' | 'variant' | 'pill'>
+
+export const PickerTrigger = React.forwardRef<HTMLButtonElement, PickerTriggerProps>(function PickerTrigger(
+  { className, children, ...props }, ref,
+) {
+  return (
+    <Button {...props} ref={ref} variant="ghost" size="sm" className={joinClass('helmx-picker-trigger', className)}>
+      {typeof children === 'string' ? <span className="truncate">{children}</span> : children}
+      {hasRenderable(children) && <HelmxIcon name="chevron-down" size={13} />}
+    </Button>
+  )
+})
 
 export const IconButton = React.forwardRef<HTMLButtonElement, IconButtonProps>(function IconButton(
   {
