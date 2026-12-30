@@ -6,7 +6,9 @@ import { createKeyedMutex } from '@helmx/env-io';
 import {
   errorMessageOf,
   CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
-  CORE_CONVERSATION_REF_PROVIDER,
+  conversationResource,
+  CONVERSATION_MEMBERSHIP_CAPABILITY_ID,
+  type ConversationMembershipCapability,
   CONVERSATION_TOOL_POLICY_CAPABILITY_ID,
   type ConversationInit,
   CONTENT_PROTECTION_CAPABILITY_ID, type ContentProtection,
@@ -772,26 +774,20 @@ export class PluginHost {
     return this.invocation.run(caller, conversationId, operation);
   }
 
-  assertConversationAccess(id: number, tick: ResourceTick, conversationId?: number): void {
-    const chain: ResourceRef[] = [];
+  resolveConversationMembership(id: number) {
     const owner = this.conversationInitializer();
-    const seen = new Set<number>();
-    let current = id;
-    for (;;) {
-      if (seen.has(current)) throw new HelmxError('conversation_parent_cycle', 'Invalid conversation ancestry', 409);
-      seen.add(current);
-      chain.push({ provider: CORE_CONVERSATION_REF_PROVIDER, kind: 'conversation', id: String(current) });
-      if (!owner) break;
-      const parent = this.options.host.getConversation(current).parentConversationId;
-      if (parent === undefined) {
-        const group = this.plugins.get(owner.pluginId)?.conversationGroups?.find(item => item.membershipField);
-        const scope = group && this.conversationGroupMembershipReader(owner.pluginId, group.doc)?.(current);
-        if (!scope) throw new HelmxError('conversation_directory_unavailable', 'Missing root membership', 409);
-        chain.push({ provider: owner.pluginId, kind: 'project', id: scope });
-        break;
-      }
-      current = parent;
-    }
+    if (!owner) return;
+    const matches = this.consumeCapability<ConversationMembershipCapability>(CONVERSATION_MEMBERSHIP_CAPABILITY_ID)
+      .filter(p => p.pluginId === owner.pluginId);
+    if (matches.length !== 1) throw new HelmxError('conversation_directory_unavailable', 'Missing or ambiguous membership provider', 409);
+    const provider = matches[0]!.impl;
+    return { ...provider.resolveMembership(id), provider };
+  }
+
+  assertConversationAccess(id: number, tick: ResourceTick, conversationId?: number): void {
+    const chain = [conversationResource(id)];
+    const membership = this.resolveConversationMembership(id);
+    if (membership) chain.push(membership.owner);
     this.assertResourceAccess(chain, tick, conversationId);
   }
 
