@@ -8,6 +8,7 @@ import {
 import { test, type TestContext } from 'vitest'
 import type { NoteReadResult } from '../src/notes/contracts.js'
 import { sendNoteComments } from '../src/notes/client/comment-send.ts'
+import { createCommentAnchor } from '../src/notes/comment-anchor.js'
 import { buildNoteTarget, NOTES_PLUGIN_ID, NOTES_PROFILE_ID } from '../src/notes/navigation.js'
 import { createSimulatedRemoteFabricFactory, notesInvoker, openNotesTestDir, openNotesTestVault, openSimulatedRemoteKernel } from './helpers/notes-test-harness.js'
 import { fauxToolMsg } from './helpers/plugin-test-env.js'
@@ -108,6 +109,27 @@ test('定位引用缺少版本或目标不匹配时不会改发整行正文', as
   }
   assert.equal(h.faux.state.callCount, 0)
   assert.deepEqual(await h.inputs(), [])
+})
+
+test('同一行两次出现的词在投递时仍分别对应各自的意见', async t => {
+  const h = await fixture(t)
+  const content = '甲组周一，乙组周一'
+  await h.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'save', { path, content, expectedSha256: h.sha256 })
+  const note = await h.read()
+  h.faux.setResponses([fauxAssistantMessage('已收到')])
+  await sendNoteComments({ locale: 'zh-CN', callAction: (action, input, opts) =>
+    h.kernel.plugins.invokeAction(opts!.pluginId!, action, input) }, {
+    conversationId: h.id, note, vault: note.vault, path,
+    comments: [
+      { anchor: createCommentAnchor(content, 2, 4)!, comment: '改到周二' },
+      { anchor: createCommentAnchor(content, 7, 9)!, comment: '改到周三' },
+    ],
+  })
+  await h.idle()
+  const [message] = await h.inputs()
+  assert.deepEqual(message?.references?.slice(1).map(r => [r.label, r.quote?.text]), [
+    ['1 · L1 · 可见文本第 3 列', '周一'], ['2 · L1 · 可见文本第 8 列', '周一'],
+  ])
 })
 
 test('选区耗尽上下文预算时不会跳过服务端版本检查或创建空会话', async t => {
