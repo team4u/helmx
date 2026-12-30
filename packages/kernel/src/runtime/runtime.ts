@@ -263,7 +263,7 @@ export class KernelRuntime {
         register: (provider, pluginId, options) => this.models.registerRuntimeProvider(provider, pluginId, options),
         assertIdle: (pluginId) => this.models.assertRuntimeProvidersIdle(pluginId),
       },
-      host: createPluginHostBackend(this, this.svc.pluginSecrets),
+      host: createPluginHostBackend(this, this.svc.pluginSecrets, this.init.platform.resourceAccess),
       currentTurn: (id) => this.svc.tracker.currentTurn(id),
       docs: this.documentStore,
       sessionDocs: this.sessionDocStore,

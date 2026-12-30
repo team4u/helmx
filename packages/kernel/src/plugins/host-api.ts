@@ -57,6 +57,7 @@ export interface HostApiDependencies {
   list(): PluginSummary[];
   listUi(): PluginUiContribution[];
   listActions(): ActionManifest[];
+  assertResourceAccess: HelmxHostApi['assertResourceAccess'];
   invokeAction(targetPluginId: string, actionId: string, input: unknown, context?: PluginActionContext): Promise<unknown>;
   prepareAction(targetPluginId: string, actionId: string, input: unknown, context?: PluginActionContext): { idempotent: boolean; readOnly: boolean };
   assertContextUsable(what: string): void;
@@ -495,6 +496,10 @@ export function wrapHostApi(state: PluginState, deps: HostApiDependencies): Helm
       return store && store.get(owner, name, conversationId) !== undefined;
     },
     listActions: () => { guard('host.listActions'); return deps.listActions(); },
+    assertResourceAccess: (...[chain, tick, conversationId]: Parameters<HelmxHostApi['assertResourceAccess']>) => {
+      guard('host.assertResourceAccess');
+      deps.assertResourceAccess(chain, tick, conversationId);
+    },
     listPlugins: () => { guard('host.listPlugins'); return deps.list(); },
     listUi: () => { guard('host.listUi'); return deps.listUi(); },
 

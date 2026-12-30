@@ -6,6 +6,7 @@ import { createKeyedMutex } from '@helmx/env-io';
 import {
   errorMessageOf,
   CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
+  CORE_CONVERSATION_REF_PROVIDER,
   CONVERSATION_TOOL_POLICY_CAPABILITY_ID,
   type ConversationInit,
   CONTENT_PROTECTION_CAPABILITY_ID, type ContentProtection,
@@ -22,6 +23,8 @@ import {
   resolvePluginConfig,
   s,
   type ActionManifest,
+  type ResourceRef,
+  type ResourceTick,
   type ConversationActionGuardCapability,
   type ConversationSummary,
   type ConversationToolPolicy,
@@ -74,6 +77,7 @@ import { doctorHostOptions } from './plugin-doctor-host.js';
 import { enabledStatesInDependencyOrder, enabledStatesInReconcileOrder, getActiveEnabledPluginIds, isPluginStateActive } from './plugin-host-deps.js';
 import { buildPluginConfigCatalogEntry, buildPluginManifestProjection, buildPluginSummary, readPluginConfig } from './plugin-projections.js';
 import { assertProviderAvailable } from './plugin-providers.js';
+import { InvocationScope } from './invocation.js';
 import { PluginHostGate } from './plugin-host-gate.js';
 import {
   assertActive,
@@ -135,9 +139,11 @@ export class PluginHost {
   private conversationProjectionVersion = 0;
   get conversationProjectionRevision(): number { return this.conversationProjectionVersion; }
   private readonly fallbackEmitDiagnostic: KernelDiagnosticEmitter;
+  private readonly invocation: InvocationScope;
 
   constructor(protected readonly options: PluginHostOptions) {
     this.configStore = options.config;
+    this.invocation = new InvocationScope(options.host.resourceAccess);
     this.fallbackEmitDiagnostic = createDiagnosticEmitter({ redact: (text) => this.redactProjectionText(text) });
     this.uiRegistry = new UiRegistry(options.buildProvider, (id) => this.getPluginLifecycle(id));
     this.servicesStarted = options.deferServices !== true;
@@ -348,7 +354,7 @@ export class PluginHost {
     const activeIds = getActiveEnabledPluginIds(this.plugins);
     const actions = this.capabilityRegistry.listActions(this.coreOwnerIds.size === 0 ? activeIds : [...activeIds, ...this.coreOwnerIds]);
     const policy = conversationId === undefined ? undefined : this.toolPolicy(conversationId);
-    return policy ? actions.filter(action => allowsAction(policy, action)) : actions;
+    return actions.filter(action => this.invocation.permits(action.pluginId, action.id) && (!policy || allowsAction(policy, action)));
   }
   activePluginIds(): string[] { this.assertNotDisposed(); return getActiveEnabledPluginIds(this.plugins); }
   listUi(): PluginUiContribution[] { return this.uiRegistry.listUi(this.activePluginIds()); }
@@ -761,6 +767,39 @@ export class PluginHost {
 
   static parseQualifiedActionId(qualified: string): { pluginId: string; actionId: string } { return parseQualifiedActionId(qualified); }
 
+  withInvocation<T>(caller: ActionCallerIdentity, conversationId: number | undefined, operation: () => T): T {
+    this.assertNotDisposed();
+    return this.invocation.run(caller, conversationId, operation);
+  }
+
+  assertConversationAccess(id: number, tick: ResourceTick, conversationId?: number): void {
+    const chain: ResourceRef[] = [];
+    const owner = this.conversationInitializer();
+    const seen = new Set<number>();
+    let current = id;
+    for (;;) {
+      if (seen.has(current)) throw new HelmxError('conversation_parent_cycle', 'Invalid conversation ancestry', 409);
+      seen.add(current);
+      chain.push({ provider: CORE_CONVERSATION_REF_PROVIDER, kind: 'conversation', id: String(current) });
+      if (!owner) break;
+      const parent = this.options.host.getConversation(current).parentConversationId;
+      if (parent === undefined) {
+        const group = this.plugins.get(owner.pluginId)?.conversationGroups?.find(item => item.membershipField);
+        const scope = group && this.conversationGroupMembershipReader(owner.pluginId, group.doc)?.(current);
+        if (!scope) throw new HelmxError('conversation_directory_unavailable', 'Missing root membership', 409);
+        chain.push({ provider: owner.pluginId, kind: 'project', id: scope });
+        break;
+      }
+      current = parent;
+    }
+    this.assertResourceAccess(chain, tick, conversationId);
+  }
+
+  assertResourceAccess(chain: readonly ResourceRef[], tick: ResourceTick, conversationId?: number): void {
+    this.assertNotDisposed();
+    this.invocation.assertAccess(chain, tick, conversationId);
+  }
+
   private capabilityExecOpts() {
     return {
       assertActive: (pluginId: string) => {
@@ -769,6 +808,7 @@ export class PluginHost {
       },
       getConversation: (id: number) => this.options.host.getConversation(id),
       tracker: this.tracker,
+      assertResourceAccess: (chain: readonly ResourceRef[], tick: ResourceTick) => this.assertResourceAccess(chain, tick),
       isPluginRegistered: (pluginId: string) => this.plugins.has(pluginId) || this.coreOwnerIds.has(pluginId),
       toolPolicy: (id: number) => this.toolPolicy(id),
       assertConversationActionGuard: (input: Parameters<ConversationActionGuardCapability['assertActionAllowed']>[0]) =>
@@ -790,7 +830,10 @@ export class PluginHost {
 
   prepareAction(pluginId: string, actionId: string, input: unknown, context: PluginActionContext = {}, caller: ActionCallerIdentity = { surface: 'http' }): { idempotent: boolean; readOnly: boolean } {
     this.assertNotDisposed();
-    return this.capabilityRegistry.prepareAction(pluginId, actionId, input, context, { ...this.capabilityExecOpts(), caller });
+    return this.invocation.run(caller, context.conversationId, (identity, conversationId) => {
+      this.invocation.assertAction(pluginId, actionId);
+      return this.capabilityRegistry.prepareAction(pluginId, actionId, input, { ...context, conversationId }, { ...this.capabilityExecOpts(), caller: identity });
+    });
   }
 
   private turnContext(conversationId?: number) {
@@ -803,17 +846,21 @@ export class PluginHost {
     return { turnInputs, turnReferences: human?.length ? human : undefined, publishTurnReply: turn?.publishTurnReply };
   }
 
-  invokeAction(pluginId: string, actionId: string, input: unknown, context: PluginActionContext = {}, caller: ActionCallerIdentity = { surface: 'http' }): Promise<unknown> {
+  async invokeAction(pluginId: string, actionId: string, input: unknown, context: PluginActionContext = {}, caller: ActionCallerIdentity = { surface: 'http' }): Promise<unknown> {
     this.assertNotDisposed();
     const modelCall = caller.surface === 'run_action' || caller.authKind === 'process';
-    const stamped = { ...context, ...this.turnContext(modelCall ? context.conversationId : undefined) };
-    return this.capabilityRegistry.invokeAction(pluginId, actionId, input, stamped, { ...this.capabilityExecOpts(), caller });
+    return this.invocation.run(caller, context.conversationId, (identity, conversationId) => {
+      this.invocation.assertAction(pluginId, actionId);
+      const stamped = { ...context, conversationId, ...this.turnContext(modelCall ? conversationId : undefined) };
+      return this.capabilityRegistry.invokeAction(pluginId, actionId, input, stamped, { ...this.capabilityExecOpts(), caller: identity });
+    });
   }
 
   executeTool(name: string, input: unknown, context: PluginToolContext): Promise<unknown> {
     this.assertNotDisposed();
     const stamped = { ...context, ...this.turnContext(context.conversationId) };
-    return this.capabilityRegistry.executeTool(name, input, stamped, this.capabilityExecOpts());
+    return this.invocation.run({ surface: 'tool' }, context.conversationId, () =>
+      this.capabilityRegistry.executeTool(name, input, stamped, this.capabilityExecOpts()));
   }
 
   // --- config ---
@@ -954,6 +1001,7 @@ export class PluginHost {
         },
         backend: this.options.host, tracker: this.tracker, options: this.options,
         list: () => this.list(), listUi: () => this.listUi(), listActions: () => this.listActions(),
+        assertResourceAccess: (chain, tick, id) => this.invocation.run(caller, id, () => this.assertResourceAccess(chain, tick, id)),
         invokeAction: (t, a, i, c) => this.invokeAction(t, a, i, c, caller),
         prepareAction: (t, a, i, c) => this.prepareAction(t, a, i, c, caller),
       },

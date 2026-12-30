@@ -25,6 +25,7 @@ function unavailableGroup(prefix: string): Record<string, () => never> {
 
 function doctorBackend(): PluginHostBackend {
   const fixed: Record<string, unknown> = {
+    resourceAccess: { revision: 0, assertAccess: () => unavailable('resourceAccess') },
     isClosing: () => false,
     redact: (text: string) => text,
     listActiveSpawnExecutions: () => [],

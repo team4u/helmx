@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 import {
   pickDefinedFields,
+  pinAction,
+  RESOURCE_TICKS,
+  type ResourceOperation,
   HelmxError,
   stripBuiltinNamespace,
   type ActionManifest,
@@ -40,6 +43,7 @@ export interface ActionCallerIdentity {
 
 export interface ActionEntry {
   manifest: RegisteredManifest;
+  resolve?: NonNullable<PluginActionSpec<unknown, unknown>['resource']>['resolve'];
   tool?: Pick<PluginActionToolSpec, 'description' | 'replay' | 'formatOutput'>;
   sharePresentationMetaWithMcp?: boolean;
   projectPresentationMeta?: PluginActionSpec<unknown, unknown>['projectPresentationMeta'];
@@ -97,9 +101,21 @@ export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
     assertSchemaCompilable(spec.inputSchema);
     assertSchemaCompilable(spec.outputSchema);
     if (spec.presentationMetaSchema !== undefined) assertSchemaCompilable(spec.presentationMetaSchema);
-    // Only the manifest crosses the catalog boundary. Handlers and presentation callbacks stay private.
-    this.setEntry(pluginId, spec.id, {
-      manifest: {
+    const binding = spec.resource;
+    let resource: ResourceOperation | undefined;
+    if (binding !== undefined) {
+      const method = binding?.interface;
+      const identifier = (v: unknown) => typeof v === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(v);
+      if (!binding || !identifier(binding.kind) || !RESOURCE_TICKS.includes(binding.tick) || typeof binding.resolve !== 'function' ||
+          (method !== undefined && (!method || !identifier(method.id) || !identifier(method.method) || !Number.isSafeInteger(method.version) || method.version < 1))) {
+        throw new HelmxError('invalid_action_spec', `Invalid resource binding for ${pluginId}.${spec.id}`, 400);
+      }
+      resource = Object.freeze({ kind: binding.kind, tick: binding.tick, ...(method && { interface: Object.freeze({ id: method.id, version: method.version, method: method.method }) }) });
+    }
+    if (spec.stable !== undefined && (spec.stable !== true || visibility !== 'public')) {
+      throw new HelmxError('invalid_action_spec', 'A stable contract must be a public action', 400);
+    }
+    const manifest: RegisteredManifest = {
         pluginId, id: spec.id, description: spec.description,
         inputSchema: spec.inputSchema, outputSchema: spec.outputSchema,
         visibility, exposeAsTool: !!tool,
@@ -107,7 +123,12 @@ export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
         ...pickDefinedFields(spec, 'acceptsFiles', 'presentationMetaSchema', 'exposeToPrompt', 'idempotent', 'readOnly', 'scope'),
         ...prompt,
         ...(spec.cli ? { cli: jsonClone(spec.cli) } : {}),
-      },
+        ...(resource && { resource }),
+        ...(spec.stable && { stable: true }),
+    };
+    this.setEntry(pluginId, spec.id, {
+      manifest: { ...manifest, contract: pinAction(manifest, spec.contractVersion) },
+      resolve: binding?.resolve,
       tool: tool && pickDefinedFields(tool, 'description', 'replay', 'formatOutput'),
       sharePresentationMetaWithMcp: spec.sharePresentationMetaWithMcp,
       projectPresentationMeta: spec.projectPresentationMeta,

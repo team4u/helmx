@@ -1,5 +1,9 @@
 import {
   pickDefinedFields,
+  assertPin,
+  resourceKey,
+  type ResourceRef,
+  type ResourceTick,
   FORBIDDEN_JSON_KEY_SET,
   HelmxError,
   isJsonObject,
@@ -70,6 +74,7 @@ export interface CapabilityExecutionOptions {
   tracker: PluginTaskTracker;
   isPluginRegistered: (pluginId: string) => boolean;
   caller?: ActionCallerIdentity;
+  assertResourceAccess?: (chain: readonly ResourceRef[], tick: ResourceTick) => void;
   toolPolicy?: (conversationId: number) => ConversationToolPolicy | undefined;
   assertConversationActionGuard?: ConversationActionGuardCapability['assertActionAllowed'];
 }
@@ -316,6 +321,10 @@ export class CapabilityRegistry {
     if (!entry) throw new HelmxError('unknown_action', `Plugin ${pluginId} action ${actionId} is not declared`, 404, { pluginId, actionId });
     const caller: ActionCallerIdentity = options.caller ?? { surface: 'http' };
     this.actions.assertInvocableBy(entry, caller);
+    if (context.expectedContract !== undefined) assertPin(context.expectedContract, entry.manifest.contract!);
+    if (entry.manifest.stable && caller.surface === 'http' && caller.authKind && context.expectedContract === undefined) {
+      throw new HelmxError('contract_required', 'A stable action requires a bound version and fingerprint', 409);
+    }
     if (context.files?.length && entry.manifest.acceptsFiles !== true) {
       throw new HelmxError('validation_error', `Action ${pluginId}.${actionId} does not accept files`, 400);
     }
@@ -344,20 +353,42 @@ export class CapabilityRegistry {
       const policy = options.toolPolicy?.(context.conversationId);
       if (policy) assertActionPolicy(policy, entry.manifest, context.conversationId, `${pluginId}.${actionId}`);
     }
-    return { entry, caller, flags };
+    const binding = entry.manifest.resource;
+    const resolve = entry.resolve;
+    let recheck: (() => void) | undefined;
+    if (binding && resolve) {
+      const authorize = options.assertResourceAccess;
+      if (!authorize) throw new HelmxError('platform_unavailable', 'Missing resource access port', 503);
+      const chain = resolve(input, context);
+      if (!Array.isArray(chain) || chain[0]?.provider !== pluginId || chain[0].kind !== binding.kind) {
+        throw new HelmxError('invalid_resource', `Invalid target for ${pluginId}.${actionId}`, 400);
+      }
+      const keys = chain.map(resourceKey);
+      authorize(chain, context.readResult ? 'read' : binding.tick);
+      recheck = () => {
+        const current = resolve(input, context);
+        if (current.length !== keys.length || current.some((ref, i) => resourceKey(ref) !== keys[i])) {
+          throw new HelmxError('resource_changed', 'Resource binding changed during execution', 409);
+        }
+        authorize(current, 'read');
+      };
+    }
+    return { entry, caller, flags, recheck };
   }
 
   async invokeAction(
     pluginId: string, actionId: string, input: unknown, context: PluginActionContext, options: ActionExecution,
   ): Promise<unknown> {
-    const { entry, caller } = this.admitAction(pluginId, actionId, input, context, options);
-    return this.executeAction(entry, caller, input, context, options);
+    if (context.readResult !== undefined) throw new HelmxError('validation_error', 'readResult is only valid for prepareAction', 400);
+    const { entry, caller, recheck } = this.admitAction(pluginId, actionId, input, context, options);
+    return this.executeAction(entry, caller, input, context, options, recheck);
   }
 
-  private async executeAction(entry: ActionEntry, caller: ActionCallerIdentity, input: unknown, context: PluginActionContext, options: ActionExecution): Promise<unknown> {
+  private async executeAction(entry: ActionEntry, caller: ActionCallerIdentity, input: unknown, context: PluginActionContext, options: ActionExecution, recheck?: () => void): Promise<unknown> {
     const { pluginId, id: actionId } = entry.manifest;
     const nonBlank = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
     const effectiveContext: PluginActionContext = {
+      ...(options.assertResourceAccess && { assertResourceAccess: options.assertResourceAccess }),
       ...pickDefinedFields(context, 'conversationId', 'signal', 'files', 'turnInputs', 'turnReferences', 'publishTurnReply'),
       ...(caller.authKind !== undefined ? { authKind: caller.authKind } : {}),
       ...(nonBlank(caller.callerPrincipal) ? { callerPrincipal: caller.callerPrincipal } : {}),
@@ -366,6 +397,7 @@ export class CapabilityRegistry {
     };
     const handler = entry.handler;
     const raw = await options.tracker.withTask(pluginId, `action:${pluginId}.${actionId}`, () => Promise.resolve(handler(input, effectiveContext)));
+    recheck?.();
     validatePluginOutput(pluginId, actionId, entry.manifest.outputSchema, raw);
     return jsonClone(raw);
   }
@@ -387,8 +419,8 @@ export class CapabilityRegistry {
     // Keep tool diagnostics at admission and both public task labels during the handler.
     const execution = { ...options, caller: { surface: 'tool' } as const };
     const { pluginId, id } = found.manifest;
-    const { entry, caller } = this.admitAction(pluginId, id, input, context, execution, name);
-    return options.tracker.withTask(pluginId, `tool:${name}`, () => this.executeAction(entry, caller, input, context, execution));
+    const { entry, caller, recheck } = this.admitAction(pluginId, id, input, context, execution, name);
+    return options.tracker.withTask(pluginId, `tool:${name}`, () => this.executeAction(entry, caller, input, context, execution, recheck));
   }
 
   private resolveTool(name: string, options: CapabilityExecutionOptions): ToolEntry | ActionEntry | undefined {

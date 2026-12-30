@@ -1,6 +1,7 @@
 import type {
   AskResponse,
   QuietReplyGuard,
+  ResourceAccessPort,
   AskSpec,
   AskStatus,
   ConversationInput,
@@ -126,6 +127,7 @@ export interface PluginHostHumanChannelBackend {
 export interface PluginHostBackend
   extends PluginHostCoreBackend, PluginHostTriggerBackend, PluginHostConversationBackend,
     PluginHostAskBackend, PluginHostAgentBackend, PluginHostAssetBackend, PluginHostEnvBackend {
+  readonly resourceAccess: ResourceAccessPort;
   humanChannel?: PluginHostHumanChannelBackend;
 }
 

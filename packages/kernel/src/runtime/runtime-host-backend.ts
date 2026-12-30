@@ -39,9 +39,10 @@ function assetSourcesPort(runtime: RuntimeHostBackendSource): HelmxHostAssetSour
   }
 }
 
-export function createPluginHostBackend(runtime: RuntimeHostBackendSource, pluginSecrets: PluginSecretStore): PluginHostBackend {
+export function createPluginHostBackend(runtime: RuntimeHostBackendSource, pluginSecrets: PluginSecretStore, resourceAccess: PluginHostBackend['resourceAccess']): PluginHostBackend {
   const { conversations, asks, models, envFabric, agentSpawn, ownership } = runtime
   return {
+    resourceAccess,
     isClosing: () => runtime.isClosing,
     redact: (text) => runtime.stash.redact(text),
     completeText: (input) => conversations.completeConversationText(input),

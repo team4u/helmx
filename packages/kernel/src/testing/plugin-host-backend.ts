@@ -26,6 +26,7 @@ type Args<K extends keyof PluginHostBackend> = Parameters<PortFn<K>>
 type Ret<K extends keyof PluginHostBackend> = ReturnType<PortFn<K>>
 
 export class PluginHostBackendFixtureBase implements PluginHostBackend {
+  readonly resourceAccess: PluginHostBackend['resourceAccess'] = { revision: 0, assertAccess() {} }
   readonly ensuredSkills: PluginSkillAsset[] = []
 
   isClosing(): boolean { return false }
@@ -93,6 +94,7 @@ export class PluginHostBackendFixtureBase implements PluginHostBackend {
 export function createPluginHostBackendFixture(): PluginHostBackend {
   const d = new PluginHostBackendFixtureBase()
   const out: Record<string, unknown> = {
+    resourceAccess: d.resourceAccess,
     profiles: { ...d.profiles },
     skills: { ...d.skills },
     secrets: { ...d.secrets },
