@@ -11,6 +11,7 @@ import { createEncryption } from './encryption.js'
 import { NodeTokenService } from './node-token-service.js'
 import { ProfileService } from './profile-service.js'
 import { ProviderService } from './providers.js'
+import { ResourceAccessService } from './resource-access.js'
 import { SkillService } from './skill-service.js'
 import { TemplateService } from './template-service.js'
 
@@ -25,6 +26,7 @@ export {
   type ProfileServiceEvents,
 } from './profile-service.js'
 export { ProviderService, type ProviderConfig } from './providers.js'
+export { ResourceAccessService, resourceAccessPolicySchema, type ResourceAccessPolicy } from './resource-access.js'
 export * from './skill-service.js'
 export { WriteGuard, type PlatformWriteOptions } from './write-guard.js'
 export { TemplateService, type TemplateSaveHooks, type TemplateServiceEvents } from './template-service.js'
@@ -56,6 +58,7 @@ export function createPlatform(host: PlatformHost) {
     listApiKeys: () => credentials.listAll(),
   }
   return {
+    resourceAccess: new ResourceAccessService(host.dataDir),
     profiles: new ProfileService(host.dataDir, host, writable),
     templates: new TemplateService(host.dataDir, host, writable),
     skills: new SkillService(host.dataDir, host.externalSkillRoots, writable),
