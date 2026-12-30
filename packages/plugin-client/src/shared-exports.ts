@@ -28,7 +28,7 @@ export type { MarkdownDocumentHeading } from './markdown-document.js'
 export { containsSensitiveCredentialPattern } from './credential-patterns.js'
 export { CONTEXT_REF_MAX_TOTAL_BYTES, MAX_CONTEXT_REFERENCES_PER_INPUT, isPluginSummaryActive, validateEditToolResult, selectionReference, selectionSizeIssue, isSchemaTimezoneValue, readSchemaValuePath, schemaFormErrorsFrom, schemaValuePath } from '@helmx/protocol/browser'
 export {
-  asRecord, formatErrorMessage, getBoundedCacheEntry, isNonNegInt, isPosInt, isRecord, pad2, parseStrictArray,
+  asRecord, formatErrorMessage, getBoundedCacheEntry, newConversationRequestId, isNonNegInt, isPosInt, isRecord, pad2, parseStrictArray,
   putBoundedCacheEntry, readEnumValue, readNonEmptyString, readString, readTrimmedString,
   readTrimmedStrings, truncateText, utf8ByteLength,
 } from './client-utils.js'

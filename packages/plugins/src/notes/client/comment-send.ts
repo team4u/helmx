@@ -1,7 +1,7 @@
 import type { ContextReference, PluginClientContext } from '@helmx/protocol/browser'
 import {
   CONTEXT_REF_MAX_TOTAL_BYTES, MAX_CONTEXT_REFERENCES_PER_INPUT, asRecord, isPosInt,
-  selectionReference, selectionSizeIssue, utf8ByteLength,
+  newConversationRequestId, selectionReference, selectionSizeIssue, utf8ByteLength,
 } from '@helmx/plugin-client'
 import { indexCommentSource, type NoteCommentAnchor } from './comment-anchor.ts'
 import { noteLocationContent } from '../navigation.js'
@@ -17,7 +17,8 @@ export interface SendNoteCommentsInput {
   conversationId?: number
   comments: readonly { anchor: NoteCommentAnchor; comment: string }[]
   summary?: string
-  onCreated?: (conversationId: number) => void
+  requestId?: string
+  onCreated?: (conversationId: number, requestId: string) => void
 }
 
 export async function sendNoteComments(ctx: Pick<PluginClientContext, 'callAction' | 'locale'>, input: SendNoteCommentsInput): Promise<number> {
@@ -64,16 +65,18 @@ export async function sendNoteComments(ctx: Pick<PluginClientContext, 'callActio
   }
   const text = [zh ? '笔记批注' : 'Note comments', ...lines, input.summary?.trim()].filter(Boolean).join('\n\n')
   const pluginId = 'core:conversations'
+  let requestId = input.requestId ?? newConversationRequestId()
   let conversationId = input.conversationId
   if (conversationId === undefined) {
-    const created = await ctx.callAction('create', { profileId: NOTES_PROFILE_ID, title: note.title }, { pluginId })
+    const created = await ctx.callAction('create', { profileId: NOTES_PROFILE_ID, title: note.title, requestId }, { pluginId })
     const id = asRecord(created)?.['id']
     if (!isPosInt(id)) throw new Error(zh ? '未收到新会话编号。' : 'Missing new conversation ID.')
     conversationId = id
-    input.onCreated?.(id)
+    requestId = newConversationRequestId()
+    input.onCreated?.(id, requestId)
   }
   // The destination is part of the payload. Setting the caller conversation would mark this user input as agent-originated.
-  const result = asRecord(await ctx.callAction('send', { conversationId, text, references, whenPendingAsk: 'reject' }, { pluginId }))
+  const result = asRecord(await ctx.callAction('send', { conversationId, text, references, requestId, whenPendingAsk: 'reject' }, { pluginId }))
   if (!isPosInt(result?.['submissionId']) || result?.['status'] !== 'accepted') {
     throw new Error(zh ? '未确认批注送达，请检查目标会话。' : 'Delivery was not confirmed. Check the conversation.')
   }

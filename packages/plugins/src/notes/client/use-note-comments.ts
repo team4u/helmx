@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   copyToClipboard, highlightTextRanges, indexTextRanges, useIsomorphicLayoutEffect, type SelectionTextAction,
 } from '@helmx/ui'
-import { formatErrorMessage } from '@helmx/plugin-client'
+import { asRecord, formatErrorMessage, newConversationRequestId } from '@helmx/plugin-client'
 import { commentOffset, createCommentAnchor, indexCommentSource, type NoteCommentAnchor } from './comment-anchor.ts'
 import { MAX_NOTE_COMMENTS, type CommentDraft } from './comment-drafts.ts'
 import { sendNoteComments } from './comment-send.ts'
@@ -96,7 +96,7 @@ export function useNoteComments(model: NotesLibraryModel, deliver = sendNoteComm
   function update(next?: CommentDraft) {
     if (draft?.sending) return
     setError(undefined)
-    updateCommentDraft(path, draft, next)
+    updateCommentDraft(path, draft, next && { ...next, requestId: undefined })
   }
 
   function add(text: string, range: Range) {
@@ -160,17 +160,17 @@ export function useNoteComments(model: NotesLibraryModel, deliver = sendNoteComm
     const request = Symbol()
     inFlight.current = request
     setError(undefined)
-    let pending = { ...draft, sending: true }
+    let pending = { ...draft, sending: true, requestId: draft.requestId ?? newConversationRequestId() }
     updateCommentDraft(path, draft, pending)
     try {
       const saved = await store.saveForComments(session.key)
       if (!saved) throw new Error(t('Save the note title and body before sending.', '标题或正文未保存，请先处理保存问题。'))
       const id = await deliver(ctx, {
-        vault: saved.vaultId, path: saved.note.path, note: saved.note,
+        vault: saved.vaultId, path: saved.note.path, note: saved.note, requestId: pending.requestId,
         ...(draft.conversationId && { conversationId: draft.conversationId }),
         comments: draft.comments.map(c => ({ anchor: c.anchor, comment: c.comment.trim() })), summary: draft.summary.trim() || undefined,
-        onCreated: conversationId => {
-          const created = { ...pending, conversationId }
+        onCreated: (conversationId, requestId) => {
+          const created = { ...pending, conversationId, requestId }
           updateCommentDraft(path, pending, created)
           pending = created
         },
@@ -180,7 +180,9 @@ export function useNoteComments(model: NotesLibraryModel, deliver = sendNoteComm
       if (inFlight.current === request) { setLastTarget(id); setExpanded(false) }
       ctx.notify(t(`Comments sent to #${id}`, `批注已发送至 #${id}`), 'success', { view: `conversation:${id}` })
     } catch (reason) {
-      updateCommentDraft(path, pending, { ...pending, sending: false })
+      const code = asRecord(reason)?.['code']
+      const rejected = typeof code === 'string' && ['notes_stale_reference', 'node_offline', 'node_draining', 'pending_ask', 'input_blocked', 'validation_error'].includes(code)
+      updateCommentDraft(path, pending, { ...pending, sending: false, requestId: rejected ? undefined : pending.requestId })
       if (inFlight.current === request) {
         setError(formatErrorMessage(reason))
         setExpanded(true)

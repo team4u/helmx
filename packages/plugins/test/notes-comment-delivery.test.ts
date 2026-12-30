@@ -42,7 +42,7 @@ async function fixture(t: TestContext) {
     selectionReference(first, source('L2', '1 · L2')), selectionReference(second, source('L5', '2 · L5')),
   ]
   const anchor = (quote: string) => ({ quote, prefix: '', suffix: '', repeated: false })
-  const send = (destination: { conversationId?: number; onCreated?: (id: number) => void } = { conversationId: id }) => sendNoteComments({
+  const send = (destination: { requestId?: string; conversationId?: number; onCreated?: (id: number) => void } = { conversationId: id }) => sendNoteComments({
     locale: 'zh-CN',
     callAction: (action, input, opts) => rpc.invokeAction(opts?.pluginId ?? NOTES_PLUGIN_ID, action, input, opts?.conversationId),
   }, {
@@ -59,6 +59,18 @@ async function fixture(t: TestContext) {
   })
   return { kernel, id, faux, read, save, edit, send, inputs, references, sha256, idle: () => kernel.conversations.waitForIdle(id) }
 }
+
+test('回执丢失后重复提交同一批次只生成一条会话输入', async t => {
+  const h = await fixture(t)
+  h.faux.setResponses([fauxAssistantMessage('已收到')])
+  const request = { conversationId: h.id, requestId: crypto.randomUUID() }
+  await h.send(request)
+  await h.idle()
+  assert.equal(await h.send(request), h.id)
+  await h.idle()
+  assert.equal(h.faux.state.callCount, 1)
+  assert.equal((await h.inputs()).length, 1)
+})
 
 test('远端库的批注使用原节点和路径，同名本地文件不会被引用', async t => {
   const root = await openNotesTestDir(t, 'notes-comments-remote-', { [`remote/${path}`]: original, [`data/notes/${path}`]: 'LOCAL ONLY' })

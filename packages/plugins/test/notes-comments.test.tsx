@@ -91,7 +91,7 @@ test('save first, preserve a newly created target through failed delivery, clear
   const inputs: Parameters<typeof sendNoteComments>[1][] = []
   const f = fixture(async (_ctx, input) => {
     inputs.push(input)
-    if (inputs.length === 1) { input.onCreated?.(72); throw Error('Offline') }
+    if (inputs.length === 1) { input.onCreated?.(72, '7b0aabdd-f376-48df-97ae-1c8426da07b2'); throw Error('Offline') }
     return receipt.promise
   })
   await dom.withMountedRoot(f.render(), async ({ host, rerender }) => {
@@ -115,6 +115,7 @@ test('save first, preserve a newly created target through failed delivery, clear
     assert.equal(f.state().draft?.conversationId, 72)
     await send()
     assert.equal(inputs[1]?.conversationId, 72)
+    assert.equal(inputs[1]?.requestId, '7b0aabdd-f376-48df-97ae-1c8426da07b2')
     assert.ok(f.state().draft?.sending)
     await send()
     assert.equal(inputs.length, 2)
@@ -124,6 +125,23 @@ test('save first, preserve a newly created target through failed delivery, clear
     assert.ok(!host.querySelector('.notes-comment-bar'))
     await f.select(host, 'New')
     assert.equal(f.state().draft?.conversationId, 72)
+  })
+})
+
+test('editing a stale window cannot overwrite a different conversation’s comments', async () => {
+  const f = fixture(async () => 1)
+  const a = f.createStore(), b = f.createStore()
+  await dom.withMountedRoot(f.render(7, note.content, a), async ({ host, rerender }) => {
+    await f.select(host, 'New')
+    await dom.actType(host.querySelector('textarea'), 'First')
+    await rerender(f.render(8, note.content, b))
+    await f.select(host, 'plan')
+    await dom.actType(host.querySelector('textarea'), 'Second')
+    await rerender(f.render(7, note.content, a))
+    await dom.actClick(host.querySelector('.notes-comment-bar button'))
+    await dom.actType(host.querySelector('textarea'), 'Revised')
+    await rerender(f.render(8, note.content, f.createStore()))
+    assert.equal(f.state().draft?.comments[0]?.comment, 'Second')
   })
 })
 
