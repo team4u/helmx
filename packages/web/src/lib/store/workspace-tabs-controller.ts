@@ -414,11 +414,16 @@ export class StoreWorkspaceTabsController {
     this.activateTab(owner)
   }
 
+  // Automatic navigation must not retarget a message or move its editor out of a workbench.
+  private standbyFallback(target: Extract<ResolvedTarget, { kind: 'agent' }>) {
+    const panel = this.topicPanel()
+    if (panel === 'split') return { kind: 'overview' } as const
+    const existing = currentTopic()
+    return existing && (panel || isStandbyDraftDirty(TOPIC_KEY)) ? existing : selectTopic(target)
+  }
+
   openPrimary = (target: ResolvedTarget, intent: PrimaryOpenIntent): void => {
-    if (target.kind === 'agent') {
-      if (intent.fallback && this.topicPanel() === 'split') target = { kind: 'overview' }
-      else target = selectTopic(target)
-    }
+    if (target.kind === 'agent') target = intent.fallback ? this.standbyFallback(target) : selectTopic(target)
     this.applyPrimaryOpen(target, intent, this.buildCatalog(), { fresh: true })
   }
 
@@ -579,6 +584,8 @@ export class StoreWorkspaceTabsController {
   private applyAutoPinDirty(state: WorkspaceTabsControllerState, topicDirty = isStandbyDraftDirty(TOPIC_KEY)): WorkspaceTabsControllerState {
     let next = state
     for (const id of getComposerDirtySummary().conversationIds) next = pinWorkspaceTab(next, `c/${id}`)
+    const owner = this.topicWorkbench()
+    if (owner) next = pinWorkspaceTab(next, owner)
     return topicDirty ? pinWorkspaceTab(next, TOPIC_TAB) : next
   }
 
@@ -623,12 +630,12 @@ export class StoreWorkspaceTabsController {
     if (primary || rightTarget?.kind === 'assistant') this.store.pendingHistoryMode = 'replace'
 
     // The directory can resolve several aliases at once, after the user has started typing.
-    const existing = !primary && (this.topicPanel() || isStandbyDraftDirty(TOPIC_KEY)) && currentTopic()
-    const destination = assistant.kind === 'agent' ? existing || selectTopic(assistant) : assistant
+    const destination = assistant.kind === 'agent' ? this.standbyFallback(assistant) : assistant
     const inMain = primary || tabs.targetByKey.assistant || tabs.targetByKey[TOPIC_TAB]
     const stages = [rightStage, ...Array.from(this.tabs.owner.memory.values(), entry => entry.stage)]
     const workbench = !inMain && (stages.find(stage => findRightTab(stage, TOPIC_FRAME)) ?? stages.find(pending))
     this.mapStages(stage => {
+      if (destination.kind === 'overview') return pruneRightStageFrames(stage, frame => frame.kind === 'assistant')
       if (destination.kind === 'agent' && stage !== workbench) {
         return pruneRightStageFrames(stage, frame => frame.kind === 'assistant' || frame.kind === 'agent')
       }

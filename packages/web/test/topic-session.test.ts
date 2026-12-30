@@ -81,6 +81,49 @@ test('后台助手入口在重连后不能改写前台项目或复制新话题',
   assert.equal(store.settleTopicTab(a, 19), true)
 })
 
+test('删除其他会话后保留新话题的项目与角色', () => {
+  const store = makeTestStore(options)
+  store.actions.openTarget(b)
+  updateStandbyDraft(TOPIC_KEY, { text: 'private B' })
+  store.actions.openTarget({ kind: 'conversation', conversationId: 1 })
+  store.navActions.applyConversationDeletion(1, options.conversations[0])
+  assert.deepEqual(store.getPrimaryTarget(), b)
+  assert.equal(draft().text, 'private B')
+})
+
+test('主区助手迟到解析时保留工作台中的项目和输入', () => {
+  const store = makeTestStore({ ...options, conversations: [], primaryTarget: { kind: 'assistant' }, sseConnected: false })
+  store.actions.openTarget(a, { split: true })
+  updateStandbyDraft(TOPIC_KEY, { text: 'private A' })
+  store.setSseConnected(true)
+  assert.deepEqual(store.getRightTarget(), a)
+  assert.equal(store.topicPanel(), 'split')
+  assert.equal(draft().text, 'private A')
+})
+
+test('后台主标签重连时不抢走前台工作台中的新话题', () => {
+  const store = makeTestStore({ ...options, conversations: [], sseConnected: false })
+  store.actions.openTarget('assistant', { tabMode: 'pinned' })
+  store.actions.openTarget({ kind: 'profiles' })
+  store.actions.openTarget(a, { split: true })
+  updateStandbyDraft(TOPIC_KEY, { text: 'private A' })
+  store.setSseConnected(true)
+  assert.equal(store.getPrimaryTarget().kind, 'profiles')
+  assert.deepEqual(store.getRightTarget(), a)
+  assert.equal(store.topicPanel(), 'split')
+})
+
+test('打开其他设置预览后仍复用原工作台中的新话题', () => {
+  const store = makeTestStore(options)
+  store.actions.openTarget({ kind: 'profiles' })
+  store.actions.openTarget(a, { split: true })
+  updateStandbyDraft(TOPIC_KEY, { text: 'private A' })
+  store.actions.openTarget({ kind: 'models' })
+  store.actions.openTarget(b)
+  assert.equal(store.topicPanel(), 'split')
+  assert.deepEqual(store.getRightTarget(), b)
+  assert.equal(draft().text, 'private A')
+})
 for (const placement of ['primary', 'split', 'owner'] as const) {
   test(`关闭 ${placement} 直接丢弃输入，最近关闭不带回新话题`, () => {
     const store = makeTestStore(options)

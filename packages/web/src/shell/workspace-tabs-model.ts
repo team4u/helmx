@@ -820,7 +820,7 @@ function settleTabs(
 export function reconcileWorkspaceTabKeys(
   state: WorkspaceTabsControllerState,
   screens: ScreenEntries,
-  replacement?: Extract<ResolvedTarget, { kind: 'conversation' | 'agent' }>,
+  replacement?: Extract<ResolvedTarget, { kind: 'conversation' | 'agent' | 'overview' }>,
   source = 'assistant',
 ): { state: WorkspaceTabsControllerState; rekeyed: Map<string, string> } {
   const { strip, pinned, rekeyed, remap } = remapWorkspaceItems(state.strip, tab => tab.key, tab => {
