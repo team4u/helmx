@@ -7,7 +7,7 @@ import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import type { AgentSpawnRequest } from '@helmx/protocol'
 import { parseWorkflowSpawnMeta } from '../src/contracts.js'
 import { createTempDir, fauxToolMsg, openMinimalRuntime } from './helpers/plugin-test-env.js'
-import { openTestService, runAndWait, makeWorkflowServiceHost } from './helpers/workflow-plugin-host-harness.js'
+import { openTestService, runAndWait, makeWorkflowServiceHost, testRunContext } from './helpers/workflow-plugin-host-harness.js'
 import { localShellPwd } from './helpers/local-shell-pwd.js'
 
 const META = (n: string) => `export const meta = { name: "${n}", description: "adapter regression" }\n`
@@ -89,7 +89,9 @@ async function openReal(t: TestContext, prefix: string, onChildId?: (id: number)
     dataDir: dir,
     host: {
       spawnAgent: (req) => kernel.agentSpawn.spawnAgent({ ...req, onResolved: (i) => { if (i.conversationId !== undefined) onChildId?.(i.conversationId); req.onResolved?.(i) } }),
-      invokeAction: (p, a, inp, ctx) => kernel.plugins.invokeAction(p, a, inp, ctx),
+      ...testRunContext,
+      invokeAction: (p, a, inp, ctx) => kernel.plugins.invokeAction(p, a, inp, ctx, { surface: 'plugin', callerPluginId: 'builtin:workflow' }),
+      prepareAction: (p, a, inp, ctx) => kernel.plugins.prepareAction(p, a, inp, ctx, { surface: 'plugin', callerPluginId: 'builtin:workflow' }),
       listActions: () => kernel.plugins.listActions(),
       getConversation: (id) => kernel.conversations.getConversation(id),
       abortConversationGuarded: (id) => kernel.conversations.abortConversationGuarded(id, {}),

@@ -700,6 +700,8 @@ export class RunRepository {
       description: detail.description,
       phases: detail.phases,
       script: detail.script !== undefined ? this.redact(detail.script) : undefined,
+      dslVersion: detail.dslVersion,
+      delegation: detail.delegation,
       ...args,
       ...this.redactProgress(detail),
       subagentSpec:

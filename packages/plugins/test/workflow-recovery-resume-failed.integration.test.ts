@@ -13,7 +13,7 @@ import { startHub } from '@helmx/hub-http'
 import { CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, type ConversationSpawnGuardCapability, type WorkflowRunSummary } from '../src/contracts.js'
 import { createMemoryKvStore, WorkflowService, type RunDetail, type RunHeader } from '../src/workflow/runs/index.js'
 import { assertRejectsCode, makeFauxProvider, useTempDir, waitFor } from './helpers/plugin-test-env.js'
-import { makeWorkflowServiceHost, openWorkflowRuntime } from './helpers/workflow-plugin-host-harness.js'
+import { makeWorkflowServiceHost, openWorkflowRuntime, testDslSnapshot } from './helpers/workflow-plugin-host-harness.js'
 import { openWorkflowHubRuntime, runCli } from './helpers/workflow-recovery-harness.js'
 
 const listConvRuns = async (kernel: KernelRuntime, conversationId: number) =>
@@ -60,7 +60,7 @@ test('T5: resume_failed 批量恢复（5 失败任务拉起 4 跳过 1、二次�
 
     const seedFailed = (header: RunHeader, detail: RunDetail, journalContent?: string) => {
       if (journalContent !== undefined && header.kind === 'workflow' && header.journalPath) writeFileSync(header.journalPath, journalContent, 'utf8')
-      writeFileSync(join(wfDir, `${header.id}.detail.json`), JSON.stringify(detail), 'utf8')
+      writeFileSync(join(wfDir, `${header.id}.detail.json`), JSON.stringify({ ...testDslSnapshot, ...detail }), 'utf8')
       app.kernel.kvStore.put('builtin:workflow', 'runs', header.id, JSON.stringify(header))
     }
 

@@ -1,4 +1,5 @@
 import {
+  actionJournalKey,
   runWorkflow,
   type JournalWriteInput,
   type ResumeAgentOptions,
@@ -7,6 +8,15 @@ import {
   type WorkflowJournalEntry,
   type WorkflowSpawnRequest,
 } from '../../src/workflow/dsl/index.js'
+
+import { pinAction } from '@helmx/protocol'
+
+export function prepareTestAction(pluginId: string, idempotent = false): NonNullable<WorkflowHost['prepareAction']> {
+  return (id, input) => {
+    const manifest = { pluginId, id, idempotent, description: id, inputSchema: {}, outputSchema: {} }
+    return { binding: { pin: pinAction(manifest), manifest, request: actionJournalKey(id, input), runId: 'wf_test' }, idempotent }
+  }
+}
 
 export const META = (name: string) => `export const meta = { name: ${JSON.stringify(name)}, description: "test" }\n`
 
@@ -44,12 +54,12 @@ export function makeFakeHost(options: {
       return { ok: true, text: options.agentResult ? await options.agentResult(request.prompt) : `ok:${request.prompt}` }
     },
     abortAgent() {},
-    async invokeAction(actionId, input) {
+    async invokeAction(actionId, input, context) {
       actions.push(actionId)
       const result = options.actionHandler ? await options.actionHandler(actionId, input) : { echoed: input }
-      return { pluginId: 'p', actionId, result }
+      await context.onCommitted(await result)
     },
-    prepareAction: options.prepareAction,
+    prepareAction: options.prepareAction ?? prepareTestAction('p'),
     runGate: options.runGate,
     loadWorkflow: () => ({ ok: false, message: 'no nested workflows in fake host' }),
   }

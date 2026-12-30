@@ -1,292 +1,274 @@
 import assert from 'node:assert/strict'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { test } from 'vitest'
-import { HelmxError, validateOrThrow, type ActionManifest, type PluginDefinition } from '@helmx/protocol'
-import { actionJournalKey, JournalWriter, readJournal, runWorkflow, type WorkflowHost } from '../src/workflow/dsl/index.js'
-import { inspectRunResumability, type DslWorkflowRunHeader, type RunDetail } from '../src/workflow/runs/index.js'
-import { assertRejectsCode, createTempDir, type CleanupRegistrar } from './helpers/plugin-test-env.js'
-import { assertPin, pinAction, ResourcePolicy, resourceKey, type ActionPin, type ResourceRef, type Tick } from './helpers/resource-prototype.js'
+import { test, type TestContext } from 'vitest'
+import { HelmxError, type PluginDefinition, type ResourceRef } from '@helmx/protocol'
+import type { WorkflowRunSummary } from '../src/contracts.js'
+import { readJournal } from '../src/workflow/dsl/index.js'
+import { assertRejectsCode, createTempDir, waitFor } from './helpers/plugin-test-env.js'
 import { META } from './helpers/workflow-dsl-harness.js'
-import { openWorkflowRuntime, readRunDetail, writeRunDetail } from './helpers/workflow-plugin-host-harness.js'
+import { openWorkflowRuntime } from './helpers/workflow-plugin-host-harness.js'
+import { inspectRun, readPersistedDetail, readPersistedHeader } from './helpers/workflow-recovery-harness.js'
 
-const target: ResourceRef = { provider: 'test:counter', kind: 'counter', id: 'alpha' }
-const run: ResourceRef = { provider: 'builtin:workflow', kind: 'run', id: 'wf_counter' }
-const actors = ['owner', 'executor'] as const
-const operation = `${target.provider}.increment`
-const input = { id: target.id }
-const expectedKey = actionJournalKey(operation, input)
-const script = `${META('counter')}const receipt = await action('${operation}', ${JSON.stringify(input)}, { idempotent: true })
-return { delivered: receipt.count }`
+const provider = 'test:counter'
+const workflow = 'builtin:workflow'
+const counter = (id: string): ResourceRef => ({ provider, kind: 'counter', id })
+const source = (tail = 'return receipt', id = 'alpha') => `${META('counter')}
+  const receipt = await action('increment', { id: '${id}' }, { idempotent: true })
+  ${tail}`
+const failAfterWrite = source(`throw new Error('stop after commit')`)
 
-// 仅实验一个固定的 root 调用。契约快照和资源委托由宿主随运行详情落盘，脚本无法指定。
-interface CounterDetail extends RunDetail {
-  target: ResourceRef
-  ceiling: readonly Tick[]
-  pin: ActionPin
-  manifest: ActionManifest
-}
-
-async function experiment(t: CleanupRegistrar) {
+async function fixture(t: TestContext) {
   const dataDir = createTempDir(t, 'helmx-resource-wf-')
-  const journalPath = join(dataDir, 'runs', `${run.id}.jsonl`)
-  const receipt = join(dataDir, 'counter-receipt.json')
-  const policy = new ResourcePolicy()
-  for (const actor of actors) {
-    policy.grant(actor, target, 'editor')
-    policy.grant(actor, run, 'participant')
+  const receiptPath = join(dataDir, 'provider-receipts')
+  const policy = (role: 'Viewer' | 'None' | 'Editor', scope = counter('alpha'), subject = 'user:owner') => {
+    mkdirSync(join(dataDir, 'resource-access'), { recursive: true })
+    const grants = [{ scope: { provider: 'core:hub', kind: 'hub', id: 'local' }, role: 'Admin' }, { scope, role }]
+    writeFileSync(join(dataDir, 'resource-access', 'policy.json'), JSON.stringify({
+      version: 1, subjects: [{ id: subject, groups: [], grants }], groups: [],
+    }))
   }
-  const calls = { engine: 0, prepare: 0, handler: 0 }
-  const open = (binding: 'original' | 'drift' | 'absent' = 'original') => {
+  const state = {
+    calls: 0, resolved: 0, revokeAfterWrite: false, remap: false, denyBeforeInvoke: false,
+    fail: false, idempotent: false, large: false, denySecondRead: false,
+  }
+  const open = (mode: 'original' | 'drift' | 'absent' | 'replacement' = 'original') => {
     const plugin: PluginDefinition = {
-      id: target.provider, name: 'Counter',
+      id: mode === 'replacement' ? 'test:other' : provider, name: 'Counter',
       definePlugin(ctx) {
-        ctx.action({
-          id: 'increment', description: 'Increment the selected counter', idempotent: false,
+        ctx.action<{ id: string }, { count: number; value: string }>({
+          id: 'increment', description: 'Increment counter', contractVersion: 3, idempotent: state.idempotent,
           inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false },
           outputSchema: {
-            type: 'object', properties: { count: { type: 'integer', minimum: binding === 'drift' ? 0 : 1 } },
-            required: ['count'], additionalProperties: false,
+            type: 'object', properties: { count: { type: 'integer', minimum: mode === 'drift' ? 0 : 1 }, value: { type: 'string' } },
+            required: ['count', 'value'], additionalProperties: false,
           },
-          handler: () => {
-            // The provider owns its receipt independently of whether the DSL receives a result.
-            const result = { count: ++calls.handler }
-            writeFileSync(receipt, JSON.stringify(result), { flag: 'wx' })
-            return result
+          resource: { kind: 'counter', tick: 'write', resolve({ id }, context) {
+            if (state.denySecondRead && context.readResult && id === 'beta') policy('None', counter('beta'))
+            state.resolved++
+            if (state.denyBeforeInvoke && state.resolved === 2) policy('Viewer')
+            return [{ ...counter(state.remap ? 'beta' : id), provider: plugin.id }]
+          } },
+          handler: ({ id }) => {
+            state.calls++
+            if (state.fail) throw new Error('temporarily unavailable')
+            const receipt = { count: state.calls, value: `private-${id}` }
+            appendFileSync(receiptPath, JSON.stringify(receipt) + '\n')
+            if (state.revokeAfterWrite) policy('None')
+            return state.large ? { ...receipt, value: 'x'.repeat(2 ** 21) } : receipt
           },
         })
       },
     }
-    return openWorkflowRuntime({ t, dataDir, autoStart: true, extraPlugins: binding === 'absent' ? [] : [plugin] })
+    return openWorkflowRuntime({ t, dataDir, autoStart: true, extraPlugins: mode === 'absent' ? [] : [plugin] })
   }
   let runtime = await open()
-  const reopen = async (binding?: Parameters<typeof open>[0]) => {
+  const reopen = async (mode?: Parameters<typeof open>[0]) => {
     await runtime.close()
-    runtime = await open(binding)
+    runtime = await open(mode)
   }
-  const manifest = () => runtime.kernel.plugins.listActions().find(m => m.pluginId === target.provider && m.id === 'increment')
-  const original = manifest()!
-  function checkDelivery(detail: CounterDetail) {
-    for (const actor of actors) {
-      policy.check(actor, [run], 'read')
-      policy.check(actor, [detail.target], 'read', detail.ceiling)
-    }
+  const start = async (input: Record<string, unknown>) => {
+    const { run } = await runtime.kernel.plugins.invokeAction(workflow, 'run', { conversationId: 1, ...input }) as { run: WorkflowRunSummary }
+    return run.id
   }
-  function host(detail: CounterDetail): WorkflowHost {
-    const { pluginId, actionId } = detail.pin
-    const caller = { surface: 'plugin', callerPluginId: run.provider } as const
-    const admit = (id: string, args: unknown) => {
-      if (id !== operation || actionJournalKey(id, args) !== expectedKey) {
-        throw new HelmxError('request_conflict', 'Operation or input changed', 409)
-      }
-      for (const actor of actors) {
-        policy.check(actor, [run], 'run')
-        policy.check(actor, [detail.target], 'write', detail.ceiling)
-      }
-      const active = manifest()
-      if (!active) throw new HelmxError('contract_mismatch', 'Pinned action unavailable', 409)
-      assertPin(detail.pin, pinAction(active))
-    }
-    return {
-      async spawnAgent() { throw new Error('Unexpected agent') },
-      abortAgent() {},
-      async prepareAction(id, args) {
-        calls.prepare++
-        admit(id, args)
-        const prepared = runtime.kernel.plugins.prepareAction(pluginId, actionId, args, {}, caller)
-        return { pluginId, actionId, idempotent: prepared.idempotent }
-      },
-      async invokeAction(id, args, { signal }) {
-        admit(id, args)
-        const result = await runtime.kernel.plugins.invokeAction(pluginId, actionId, args, { signal }, caller)
-        checkDelivery(detail)
-        return { pluginId, actionId, result }
-      },
+  const inspect = (id: string) => inspectRun(runtime.kernel, id)
+  const settled = async (id: string) => {
+    await waitFor(async () => (await inspect(id)).status !== 'running')
+    return inspect(id)
+  }
+  const run = async (script?: string, resumeFromRunId?: string) => {
+    try { return await inspect(await start({ script, resumeFromRunId, wait: true })) }
+    catch (error) {
+      if (!(error instanceof HelmxError) || error.code !== 'workflow_failed') throw error
+      return inspect((error.details as { runId: string }).runId)
     }
   }
-
-  async function start(options: { ceiling?: Tick[]; afterIntent?: () => void; loseTerminal?: boolean; suspendAfterWrite?: boolean } = {}) {
-    for (const actor of actors) policy.check(actor, [run], 'run')
-    const detail: CounterDetail = {
-      id: run.id, script, target, ceiling: options.ceiling ?? ['read', 'write'], manifest: original, pin: pinAction(original),
-    }
-    writeRunDetail(dataDir, run.id, detail)
-    const writer = new JournalWriter(journalPath)
-    const suspend = new AbortController()
-    let intentWritten = false
-    try {
-      calls.engine++
-      return await runWorkflow({
-        runId: run.id, script, host: host(detail), signal: suspend.signal, isSuspended: () => suspend.signal.aborted,
-        journal: {
-          async append(entry) {
-            if (entry.type !== 'action_started' && entry.type !== 'action') throw new Error('Unexpected step')
-            // DSL 目前优先采用调用方的幂等声明。实验在落盘时收紧，保留预检失败的安全标记。
-            const row = { ...entry }
-            if (!original.idempotent && (row.type === 'action_started' || intentWritten)) delete row.idempotent
-            if (row.type === 'action' && options.loseTerminal) await writer.close()
-            await writer.append(row)
-            if (row.type === 'action_started') {
-              intentWritten = true
-              options.afterIntent?.()
-            } else if (row.ok && options.suspendAfterWrite !== false) suspend.abort() // 终态已落盘，worker 尚未收到返回值。
-          },
-        },
-      })
-    } finally { await writer.close() }
+  const path = (id: string) => {
+    const header = readPersistedHeader(runtime.kernel, id)
+    assert.equal(header.kind, 'workflow')
+    return header.journalPath
   }
-
-  async function resume(requested = target) {
-    for (const actor of actors) policy.check(actor, [run], 'read')
-    const detail = readRunDetail(dataDir, run.id) as CounterDetail
-    const header: DslWorkflowRunHeader = {
-      id: run.id, name: 'counter', kind: 'workflow', journalPath, phase: 'suspended', status: 'running', createdAt: 1, updatedAt: 1,
-    }
-    const verdict = inspectRunResumability(header, detail, {}, { mode: 'startup_in_place' })
-    if (!verdict.resumable) throw new HelmxError(verdict.code, verdict.reason, 409)
-    assert.equal(verdict.kind, 'workflow')
-    const { entries } = verdict.journal
-    // 回放命中会跳过 prepareAction，故必须在把 entries 交给引擎发布节点和响应脚本前拒绝整段前缀。
-    if (!detail.pin || !detail.manifest || !detail.target || !Array.isArray(detail.ceiling)) {
-      throw new HelmxError('contract_mismatch', 'Missing counter binding', 409)
-    }
-    const matches = entries.every(e => e.scopePath === 'root' && e.scopeCallIndex === 0 && e.index === 0 && e.key === expectedKey)
-    if (!matches || detail.id !== run.id || verdict.script !== script ||
-        resourceKey(requested) !== resourceKey(detail.target) || resourceKey(detail.target) !== resourceKey(target)) {
-      throw new HelmxError('request_conflict', 'Run, script or target changed', 409)
-    }
-    const [intent, terminal] = entries
-    if (entries.length !== 2 || intent?.type !== 'action_started' || terminal?.type !== 'action' || !terminal.ok) {
-      throw new HelmxError('request_conflict', 'Expected exactly one completed counter receipt', 409)
-    }
-    checkDelivery(detail)
-    assertPin(detail.pin, pinAction(detail.manifest))
-    validateOrThrow(detail.manifest.outputSchema, terminal.result, 'Invalid pinned output', 'contract_mismatch', 409)
-    calls.engine++
-    return runWorkflow({ runId: run.id, script: verdict.script, host: host(detail), journal: { entries, inPlaceResume: true } })
+  return { state, policy, start, run, settled, inspect, path, reopen, dataDir,
+    receipt: () => JSON.parse(readFileSync(receiptPath, 'utf8')),
+    async delegated(script: string) {
+      const { run } = await runtime.kernel.plugins.invokeAction(workflow, 'run', { conversationId: 1, script, wait: true },
+        { conversationId: 1 }, { surface: 'plugin', callerPluginId: 'test:initiator', allowActions: [`${workflow}.run`] }) as { run: WorkflowRunSummary }
+      return run.id
+    },
+    action: (name: string, input: object) => runtime.kernel.plugins.invokeAction(workflow, name, input),
   }
-  return { calls, journalPath, receipt, policy, start, reopen, resume }
 }
 
-test('撤写保读后重开运行时，原位回放只交付一次计数结果，同一运行禁止改换目标', async t => {
-  const wf = await experiment(t)
-  const first = await wf.start()
-  assert.equal(first.status, 'killed', first.error)
-  assert.equal(first.value, undefined)
-  const before = readFileSync(wf.journalPath, 'utf8')
-  for (const actor of actors) wf.policy.grant(actor, target, 'viewer')
+test('提交后热撤读只记一次成功回执，首次节点与脚本不披露，重开后撤写保读只交付旧结果', async t => {
+  const wf = await fixture(t)
+  wf.state.revokeAfterWrite = true
+  const first = await wf.run(source())
+  assert.equal(first.errorCode, 'workflow_delivery_failed', first.error)
+  assert.equal(first.nodes?.[0]?.output, undefined)
+  assert.equal(first.result, undefined)
+  assert.ok(!JSON.stringify(first).includes('private-alpha'))
+  const journal = readJournal(wf.path(first.id))
+  assert.equal(journal.actionUncertain, false)
+  assert.deepEqual(journal.entries.map(e => e.type), ['action_started', 'action'])
+  const terminal = journal.entries[1]
+  assert.ok(terminal?.type === 'action' && terminal.ok && typeof terminal.binding === 'object')
+  assert.equal(terminal.idempotent, undefined)
+  assert.deepEqual(terminal.result, wf.receipt())
+  assert.equal(terminal.binding.pin.version, 3)
+  assert.equal(terminal.binding.pin.pluginId, provider)
+  assert.ok(terminal.binding.target)
   await wf.reopen()
-  await assertRejectsCode(() => wf.resume({ ...target, id: 'beta' }), 'request_conflict', 409)
-  const replay = await wf.resume()
-  assert.equal(replay.status, 'completed', replay.error)
-  assert.deepEqual(replay.value, { delivered: 1 })
-  assert.equal(replay.replayedCount, 1)
-  assert.equal(replay.nodes[0]?.cached, true)
-  assert.deepEqual(wf.calls, { engine: 2, prepare: 1, handler: 1 })
-  assert.equal(readFileSync(wf.journalPath, 'utf8'), before)
+  const denied = await wf.run(undefined, first.id)
+  assert.equal(denied.errorCode, 'workflow_delivery_failed')
+  assert.ok(!JSON.stringify(denied).includes('private-alpha'))
+  wf.policy('Viewer')
+  const delivered = await wf.run(undefined, denied.id)
+  assert.deepEqual(delivered.result, wf.receipt(), delivered.error)
+  assert.equal(delivered.nodes?.[0]?.cached, true)
+  assert.equal(wf.state.calls, 1)
+  assert.deepEqual(readJournal(wf.path(first.id)), journal)
+  assert.equal(readFileSync(wf.path(delivered.id), 'utf8'), '')
 })
 
-test('撤销资源读取权时停止交付，恢复读取权后按原契约读取，绝不运行漂移的写入处理器', async t => {
-  const wf = await experiment(t)
-  assert.equal((await wf.start()).status, 'killed')
-  const before = readFileSync(wf.journalPath, 'utf8')
-  wf.policy.grant('owner', target, 'none')
-  await wf.reopen()
-  await assertRejectsCode(wf.resume, 'resource_forbidden', 403)
-  wf.policy.grant('owner', target, 'editor')
-  await wf.reopen('drift')
-  assert.deepEqual((await wf.resume()).value, { delivered: 1 })
-  assert.deepEqual(wf.calls, { engine: 2, prepare: 1, handler: 1 })
-  assert.equal(readFileSync(wf.journalPath, 'utf8'), before)
-})
-
-test('计数器写入插件缺席时，凭原契约与独立可核实的读取权交付已完成结果', async t => {
-  const wf = await experiment(t)
-  assert.equal((await wf.start()).status, 'killed')
-  await wf.reopen('absent')
-  const replay = await wf.resume()
-  assert.equal(replay.status, 'completed', replay.error)
-  assert.deepEqual(replay.value, { delivered: 1 })
-  assert.deepEqual(wf.calls, { engine: 2, prepare: 1, handler: 1 })
-})
-
-test('固定契约后同版本输出定义漂移，新的写入在意图落盘前即被拒绝', async t => {
-  const wf = await experiment(t)
-  await wf.reopen('drift')
-  const result = await wf.start()
-  assert.equal(result.status, 'failed')
-  assert.match(result.error ?? '', /Resource action contract changed/)
-  assert.equal(readJournal(wf.journalPath).entries.some(e => e.type === 'action_started'), false)
-  assert.deepEqual(wf.calls, { engine: 1, prepare: 1, handler: 0 })
-})
-
-test('读写授权齐全时首次执行直接交付与提供方回执匹配的结果', async t => {
-  const wf = await experiment(t)
-  const result = await wf.start({ suspendAfterWrite: false })
-  assert.equal(result.status, 'completed', result.error)
-  assert.deepEqual(result.value, { delivered: 1 })
-  assert.deepEqual(result.nodes[0]?.output, JSON.parse(readFileSync(wf.receipt, 'utf8')))
-  assert.deepEqual(wf.calls, { engine: 1, prepare: 1, handler: 1 })
-})
-
-test('仅写委托首次调用可以提交但不得向脚本和节点交付结果，重开后不能盲目重发', async t => {
-  const wf = await experiment(t)
-  const result = await wf.start({ ceiling: ['write'], suspendAfterWrite: false })
-  assert.equal(result.status, 'failed')
-  assert.match(result.error ?? '', /Resource operation denied/)
-  assert.equal(result.value, undefined)
-  assert.equal(result.nodes.length, 1)
-  assert.equal(result.nodes[0]?.output, undefined)
-  await wf.reopen()
-  assert.deepEqual(JSON.parse(readFileSync(wf.receipt, 'utf8')), { count: 1 })
-  // The existing journal cannot express committed-but-undeliverable separately from a failed action.
-  await assertRejectsCode(wf.resume, 'workflow_action_uncertain', 409)
-  assert.deepEqual(wf.calls, { engine: 1, prepare: 1, handler: 1 })
-})
-
-test('持久结果违反原输出契约时停止交付，保留损坏的证据', async t => {
-  const wf = await experiment(t)
-  assert.equal((await wf.start()).status, 'killed')
-  await wf.reopen()
-  const damaged = readJournal(wf.journalPath).entries
-  const terminal = damaged[1]
-  assert.ok(terminal?.type === 'action' && terminal.ok)
-  terminal.result = { count: 'invalid' }
-  writeFileSync(wf.journalPath, damaged.map(entry => JSON.stringify(entry) + '\n').join(''))
-  await assertRejectsCode(wf.resume, 'contract_mismatch', 409)
-  assert.deepEqual(readJournal(wf.journalPath).entries, damaged)
-  assert.deepEqual(wf.calls, { engine: 1, prepare: 1, handler: 1 })
-})
-
-test('脚本声明幂等不能提升重试权限，真实写入后终态落盘失败由恢复器阻断', async t => {
-  const wf = await experiment(t)
-  const first = await wf.start({ loseTerminal: true })
-  assert.equal(first.status, 'failed')
-  assert.match(first.error ?? '', /workflow_action_uncertain/)
-  await wf.reopen()
-  const journal = readJournal(wf.journalPath)
+test('热撤写发生在意图之后，实际调用复核拒绝，非幂等动作不能由调用方提升', async t => {
+  const wf = await fixture(t)
+  wf.state.denyBeforeInvoke = true
+  const failed = await wf.run(source())
+  assert.equal(failed.status, 'failed')
+  assert.equal(wf.state.calls, 0)
+  const journal = readJournal(wf.path(failed.id))
+  assert.ok(journal.entries[0]?.type === 'action_started' && !journal.entries[0].idempotent)
   assert.equal(journal.actionUncertain, true)
-  assert.deepEqual(JSON.parse(readFileSync(wf.receipt, 'utf8')), { count: 1 })
-  assert.deepEqual(journal.entries.map(e => e.type), ['action_started'])
-  await assertRejectsCode(wf.resume, 'workflow_action_uncertain', 409)
-  assert.deepEqual(readJournal(wf.journalPath), journal)
-  assert.deepEqual(wf.calls, { engine: 1, prepare: 1, handler: 1 })
+  await assertRejectsCode(() => wf.run(undefined, failed.id), 'workflow_action_uncertain', 409)
 })
 
-for (const denied of ['委托上限', '原主体当前权限', '意图落盘后执行主体撤权'] as const) {
-  test(`新写入受${denied}限制，处理器零调用`, async t => {
-    const wf = await experiment(t)
-    if (denied === '原主体当前权限') wf.policy.grant('owner', target, 'viewer')
-    const late = denied === '意图落盘后执行主体撤权'
-    const result = await wf.start({
-      ceiling: denied === '委托上限' ? ['read'] : undefined,
-      afterIntent: late ? () => wf.policy.grant('executor', target, 'viewer') : undefined,
-    })
+test('原位恢复使用保存脚本快照和原委托，已加载的第二条结果仍受当前读权限制', async t => {
+  const wf = await fixture(t)
+  const script = source(`await action('increment', { id: 'beta' }); await sleep(60000); return receipt`)
+  await wf.action('save', { script })
+  const id = await wf.start({ name: 'counter' })
+  await waitFor(() => readJournal(wf.path(id)).entries.some(e => e.type === 'sleep_started'))
+  await wf.action('save', { script: `${META('counter')}return 'changed'`, overwrite: true })
+  wf.policy('None', counter('beta'))
+  await wf.reopen()
+  const recovered = await wf.settled(id)
+  assert.equal(recovered.errorCode, 'workflow_delivery_failed', recovered.error)
+  assert.equal(recovered.nodes?.[0]?.cached, true)
+  assert.ok(!JSON.stringify(recovered).includes('private-beta'))
+  const detail = readPersistedDetail(wf.dataDir, id)
+  assert.ok(detail.delegation?.subjects.includes('user:owner'))
+  assert.equal(detail.script, script)
+  assert.equal(wf.state.calls, 2)
+})
+
+for (const mode of ['drift', 'absent', 'replacement', 'remap', 'input', 'output'] as const) {
+  test(`已完成的短名调用在 ${mode} 下拒绝交付，保留原回执且不改派`, async t => {
+    const wf = await fixture(t)
+    const first = await wf.run(failAfterWrite)
+    assert.deepEqual(first.nodes?.[0]?.output, wf.receipt())
+    const path = wf.path(first.id)
+    if (mode === 'output') {
+      const rows = readJournal(path).entries
+      const row = rows[1]
+      assert.ok(row?.type === 'action')
+      row.result = { count: 'bad', value: 'damaged' }
+      writeFileSync(path, rows.map(r => JSON.stringify(r) + '\n').join(''))
+    }
+    const before = readFileSync(path, 'utf8')
+    wf.state.remap = mode === 'remap'
+    await wf.reopen(mode === 'absent' || mode === 'replacement' || mode === 'drift' ? mode : 'original')
+    const result = await wf.run(mode === 'input' ? source('return receipt', 'beta') : source(), first.id)
     assert.equal(result.status, 'failed')
-    assert.match(result.error ?? '', /Resource operation denied/)
-    assert.deepEqual(wf.calls, { engine: 1, prepare: 1, handler: 0 })
-    const journal = readJournal(wf.journalPath)
-    assert.deepEqual(journal.entries.map(e => e.type), late ? ['action_started', 'action'] : ['action'])
-    assert.equal(journal.actionUncertain, late)
+    assert.equal(result.errorCode, mode === 'input' ? 'workflow_action_uncertain' : 'workflow_delivery_failed', result.error)
+    assert.equal(result.nodes?.[0]?.output, undefined)
+    assert.equal(result.result, undefined)
+    assert.equal(wf.state.calls, 1)
+    assert.equal(readFileSync(path, 'utf8'), before)
   })
 }
+
+test('原回执缺少指纹或只有幂等调用意图时恢复协调器拒绝重派', async t => {
+  const wf = await fixture(t)
+  wf.state.idempotent = true
+  await wf.reopen()
+  const first = await wf.run(failAfterWrite)
+  const path = wf.path(first.id)
+  const [intent, receipt] = readJournal(path).entries
+  assert.ok(intent?.type === 'action_started' && intent.idempotent)
+  assert.ok(receipt?.type === 'action' && typeof receipt.binding === 'object')
+  writeFileSync(path, JSON.stringify(intent) + '\n')
+  await assertRejectsCode(() => wf.run(source(), first.id), 'workflow_action_uncertain', 409)
+  writeFileSync(path, [intent, receipt].map(row => JSON.stringify(row, (key, v) => key === 'fingerprint' ? undefined : v) + '\n').join(''))
+  await assertRejectsCode(() => wf.run(source(), first.id), 'workflow_action_uncertain', 409)
+  assert.equal(wf.state.calls, 1)
+})
+
+test('已明确失败的幂等动作跨重启重试须匹配原契约，拒绝时不丢失原绑定', async t => {
+  const wf = await fixture(t)
+  wf.state.idempotent = wf.state.fail = true
+  await wf.reopen()
+  const first = await wf.run(source())
+  wf.state.fail = false
+  await wf.reopen('drift')
+  const blocked = await wf.run(undefined, first.id)
+  assert.equal(blocked.status, 'failed')
+  assert.equal(readFileSync(wf.path(blocked.id), 'utf8'), '')
+  assert.equal(wf.state.calls, 1)
+  await wf.reopen()
+  const retried = await wf.run(undefined, blocked.id)
+  assert.deepEqual(retried.result, wf.receipt(), retried.error)
+  assert.equal(wf.state.calls, 2)
+})
+
+test('运行撤读后禁止 inspect、枚举与续跑，未授权的运行零派发', async t => {
+  const wf = await fixture(t)
+  const first = await wf.run(failAfterWrite)
+  await wf.action('task_page', { conversationId: 1 })
+  const scope = { provider: workflow, kind: 'run', id: first.id }
+  wf.policy('Viewer', scope)
+  await assertRejectsCode(() => wf.action('abort', { runId: first.id }), 'resource_forbidden', 403)
+  wf.policy('None', scope)
+  await assertRejectsCode(() => wf.action('task_page', { conversationId: 1 }), 'resource_forbidden', 403)
+  await assertRejectsCode(() => wf.inspect(first.id), 'resource_forbidden', 403)
+  await assertRejectsCode(() => wf.run(source(), first.id), 'resource_forbidden', 403)
+  const { runs } = await wf.action('runs', { conversationId: 1 }) as { runs: WorkflowRunSummary[] }
+  assert.equal(runs.length, 0)
+  assert.equal(wf.state.calls, 1)
+})
+
+test('回放逐步重验已加载的前缀，第二个目标撤读时拒绝节点输出和后续脚本', async t => {
+  const wf = await fixture(t)
+  const prefix = `await action('increment', { id: 'beta' });`
+  const first = await wf.run(source(`${prefix} throw new Error('pause')`))
+  wf.state.denySecondRead = true
+  const replay = await wf.run(source(`${prefix} return action('increment', { id: 'gamma' })`), first.id)
+  assert.equal(replay.errorCode, 'workflow_delivery_failed', replay.error)
+  assert.equal(replay.nodes?.[0]?.cached, true)
+  assert.ok(!JSON.stringify(replay).includes('private-beta'))
+  assert.equal(wf.state.calls, 2)
+})
+
+test('显式续跑经过重启仍继承原发起插件的动作白名单，新调用无法扩大委托', async t => {
+  const wf = await fixture(t)
+  const id = await wf.delegated(`${META('limited')}return 1`)
+  await wf.reopen()
+  const result = await wf.run(source(), id)
+  assert.equal(result.status, 'failed')
+  assert.equal(wf.state.calls, 0)
+  assert.equal(readJournal(wf.path(result.id)).entries.some(e => e.type === 'action_started'), false)
+  const { delegation } = readPersistedDetail(wf.dataDir, result.id)
+  assert.ok(delegation?.subjects.includes('plugin:test:initiator'))
+  assert.deepEqual(delegation?.allowActions, [`${workflow}.run`])
+})
+
+test('受信回执回调超限时不补写失败终态，真实幂等动作也禁止重发', async t => {
+  const wf = await fixture(t)
+  wf.state.large = wf.state.idempotent = true
+  await wf.reopen()
+  const failed = await wf.run(source())
+  assert.equal(failed.errorCode, 'workflow_action_uncertain', failed.error)
+  assert.deepEqual(readJournal(wf.path(failed.id)).entries.map(row => row.type), ['action_started'])
+  await wf.reopen()
+  await assertRejectsCode(() => wf.run(undefined, failed.id), 'workflow_action_uncertain', 409)
+  assert.equal(wf.state.calls, 1)
+})

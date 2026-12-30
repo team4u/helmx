@@ -44,7 +44,7 @@ describe('workflow node runtime, durable sleep, and throwing action', () => {
   it('durable sleep executes live, replays in 0ms, resumes elapsed in-place, and aborts immediately', async () => {
     const fakeHost: WorkflowHost = {
       spawnAgent: async () => ({ ok: true, text: 'ok' }), abortAgent: () => {},
-      invokeAction: async () => ({ pluginId: 'p', actionId: 'a', result: {} }),
+      invokeAction: async () => { throw new Error('Unexpected action') },
     }
     const appended: JournalWriteInput[] = []
     const live = await runWorkflow({

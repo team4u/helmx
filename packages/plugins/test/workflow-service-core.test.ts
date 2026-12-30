@@ -10,7 +10,7 @@ import type { WorkflowNodeState, WorkflowRunSummary } from '../src/contracts.js'
 import { progressOf } from '../src/workflow/runs/run-repository.js'
 import { RunCoordinatorCore } from '../src/workflow/runs/run-coordinator.js'
 import { assertNoUnhandledRejection, assertRejectsCode, createTempDir, makeConversationSummary } from './helpers/plugin-test-env.js'
-import { openTestService, runAndWait, makeWorkflowServiceEnv as makeEnv, makeWorkflowServiceHost, readRunDetail, runDetailPath } from './helpers/workflow-plugin-host-harness.js'
+import { openTestService, runAndWait, makeWorkflowServiceEnv as makeEnv, makeWorkflowServiceHost, readRunDetail, runDetailPath, testDslSnapshot, testRunContext } from './helpers/workflow-plugin-host-harness.js'
 import {
   JournalWriter, agentJournalKey, readJournal, redactJournalEntry, redactPlainValue, type JournalWriteInput,
 } from '../src/workflow/dsl/index.js'
@@ -54,7 +54,7 @@ function seedRun(
     ...(spec.childConversationIds !== undefined ? { childConversationIds: spec.childConversationIds } : {}),
   }
   kv.set(spec.runId, spec.kind === 'subagent' ? { ...common, kind: 'subagent' } : { ...common, kind: 'workflow', journalPath })
-  writeFileSync(runDetailPath(dataDir, spec.runId), JSON.stringify({ id: spec.runId, ...(spec.script !== undefined ? { script: spec.script } : {}) }), 'utf8')
+  writeFileSync(runDetailPath(dataDir, spec.runId), JSON.stringify({ id: spec.runId, ...testDslSnapshot, ...(spec.script !== undefined ? { script: spec.script } : {}) }), 'utf8')
   writeFileSync(journalPath, (spec.journal ?? []).length > 0 ? `${spec.journal!.join('\n')}\n` : '', 'utf8')
   return { journalPath }
 }
@@ -133,13 +133,13 @@ test('JournalWriter/readJournal：execution+gate 回读、截断 agent 行容错
   assert.deepEqual(readJournal(serialPath).entries.map((e) => e.seq), [0, 1, 2])
 
   const broken = new JournalWriter('/proc/definitely/not/writable.jsonl')
-  await assert.rejects(() => broken.append({ type: 'action_started', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0 }), /workflow journal/i)
-  await assert.rejects(() => broken.append({ type: 'action', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0, ok: true }), /poisoned|workflow journal/i)
+  await assert.rejects(() => broken.append({ type: 'action_started', binding: 'node-script', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0 }), /workflow journal/i)
+  await assert.rejects(() => broken.append({ type: 'action', binding: 'node-script', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0, ok: true }), /poisoned|workflow journal/i)
 
   // 版本/序号损坏、相同 seq 冲突、重复去重、跨 scope 悬挂意图
   const cPath = join(dir, 'corrupt.jsonl')
   const agentRow = { v: 1, seq: 0, type: 'agent', index: 0, key: 'agent', scopePath: 'root', scopeCallIndex: 0, ok: true, text: 'done' }
-  const actionRow = { v: 1, seq: 0, type: 'action', index: 1, key: 'effect', scopePath: 'root', scopeCallIndex: 1, ok: true, result: 'sent' }
+  const actionRow = { v: 1, seq: 0, type: 'action', binding: 'node-script', index: 1, key: 'effect', scopePath: 'root', scopeCallIndex: 1, ok: true, result: 'sent' }
   for (const row of [
     { ...actionRow, seq: -1 }, { ...actionRow, v: 2 }, { ...actionRow, seq: null },
     { ...actionRow, scopePath: undefined }, { ...actionRow, scopeCallIndex: -1 },
@@ -1117,6 +1117,7 @@ test('A6 saveDetail 脱敏、P1 state_seq_conflict 单次重试与 SP-6b 桶导�
   const makeEngineHost = (getSeq: () => number, abortFn: (id: number, g?: { expectedOwnership?: 'helmx'; expectedStateSeq?: number }) => Promise<void>) =>
     createWorkflowEngineHost({
       host: {
+        ...testRunContext,
         spawnAgent: async () => ({}), invokeAction: async () => ({}), prepareAction: () => ({ idempotent: false, readOnly: false }),
         execEnv: async () => ({ ok: true, exitCode: 0, output: '', timedOut: false }), listActions: () => [],
         getConversation: (id) => ({ ...makeParent(id, '/tmp'), parentConversationId: 5, stateChangeSeq: getSeq() }),
@@ -1173,7 +1174,7 @@ test('WorkflowService.collectRecoveryNodeIds returns only remote nodes for reatt
     const jPath = join(runsDir, `${id}.journal.jsonl`)
     if (header.kind === 'workflow') writeFileSync(jPath, jLines.length ? `${jLines.map((l) => JSON.stringify(l)).join('\n')}\n` : '', 'utf8')
     kv.set(id, { id, name: id, status: 'running', phase: 'suspended', createdAt: now - 100, updatedAt: now - 50, ...(header.kind === 'workflow' ? { journalPath: jPath } : {}), ...header } as RunHeader)
-    if (detail) writeFileSync(join(runsDir, `${id}.detail.json`), JSON.stringify({ id, ...detail }), 'utf8')
+    if (detail) writeFileSync(join(runsDir, `${id}.detail.json`), JSON.stringify({ id, ...testDslSnapshot, ...detail }), 'utf8')
   }
 
   seedRec('wf_settled_1', { kind: 'workflow', conversationId: 40, nodeId: 'node-settled-explicit', status: 'completed', phase: 'settled', settledAt: now - 50 })
@@ -1231,20 +1232,20 @@ test('多个会话的后台子代理与独立工作流可同时启动并分别�
   } finally { hold.resolve('done') }
 })
 
-test('超限 action 保留失败终态，拒绝重新执行已产生副作用的调用', async (t) => {
+test('超限 action 保留未决意图，拒绝重新执行已产生副作用的调用', async (t) => {
   let calls = 0
   const env = makeEnv(t, async () => 'unused', {
-    listActions: () => [{ pluginId: 'test:effects', id: 'write' }] as ReturnType<WorkflowServiceHost['listActions']>,
+    listActions: () => [{ pluginId: 'test:effects', id: 'write', description: 'Write', inputSchema: {}, outputSchema: {} }],
     invokeAction: async () => { calls++; return '中'.repeat(MAX_WORKER_MESSAGE_BYTES / 2) },
   })
   const started = await runAndWait(env.service, { conversationId: 1, script: `${META('huge-action')}try { await action("test:effects.write", {}) } catch {}\nreturn 1` })
   const run = env.service.getRun(started.id)
   assert.equal(run.status, 'failed')
-  assert.equal(run.errorCode, 'workflow_budget_exceeded')
+  assert.equal(run.errorCode, 'workflow_action_uncertain')
   const header = env.service.findRunHeader(run.id)
   assert.ok(header?.kind === 'workflow')
   const journal = readJournal(header.journalPath)
-  assert.deepEqual(journal.entries.map((row) => row.type), ['action_started', 'action'])
+  assert.deepEqual(journal.entries.map((row) => row.type), ['action_started'])
   assert.equal(journal.actionUncertain, true)
   await assertRejectsCode(() => env.service.run({ resumeFromRunId: run.id }), 'workflow_action_uncertain', 409)
   assert.equal(calls, 1)
@@ -1303,7 +1304,7 @@ test('恢复所有可续接运行，超大历史显式收口并保留原始文�
 test('journal 累计预算拒绝追加，之前的完整行仍可重放', async (t) => {
   const path = join(createTempDir(t, 'helmx-workflow-journal-budget-'), 'bounded.jsonl')
   const writer = new JournalWriter(path, true, 0, { maxBytes: 512 })
-  const row = { type: 'action', index: 0, key: 'effect', scopePath: 'root', scopeCallIndex: 0, ok: true } as const
+  const row = { type: 'action', binding: 'node-script', index: 0, key: 'effect', scopePath: 'root', scopeCallIndex: 0, ok: true } as const
   await writer.append({ ...row, result: 'a'.repeat(128) })
   await assert.rejects(writer.append({ ...row, index: 1, result: 'b'.repeat(256) }), /workflow_budget_exceeded.*cumulative budget/)
   await writer.close()

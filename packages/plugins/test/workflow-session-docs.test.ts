@@ -43,6 +43,7 @@ import { runWorkflow } from '../src/workflow/dsl/index.js'
 import type { WorkflowChildLink, WorkflowTaskScope } from '../src/workflow/task-scope.js'
 import { createHelmx } from '../../hub/src/app.js'
 import { makeConversationSummary, waitFor } from './helpers/plugin-test-env.js'
+import { makeFakeHost } from './helpers/workflow-dsl-harness.js'
 import { openTestService, makeWorkflowServiceHost, readRunDetail, writeRunDetail } from './helpers/workflow-plugin-host-harness.js'
 
 const makeConv = (id: number, parent?: number): ConversationSummary =>
@@ -886,10 +887,7 @@ test('分片字节预算、节点/进度瘦身、线性序列化复杂度与 DSL
 
   // DSL timelineCap & actionCap
   let actionCount = 0
-  const host = {
-    spawnAgent: async () => ({ ok: true, text: '' }), abortAgent: () => {},
-    invokeAction: async () => ({ pluginId: 'test', actionId: 'noop', result: { ok: true, n: ++actionCount } }),
-  }
+  const host = makeFakeHost({ actionHandler: () => ({ ok: true, n: ++actionCount }) })
   const okRes = await runWorkflow({
     runId: 'wf_caps_ok', timelineCap: 10, actionCap: 50, redact: (t) => t, host,
     script: `${META('caps-ok')}for (let i = 0; i < 30; i++) { log('line-' + i); await action('test:noop', { i }); } return 'done'`,

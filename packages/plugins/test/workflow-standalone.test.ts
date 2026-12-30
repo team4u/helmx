@@ -303,9 +303,16 @@ test('standalone 重放、重启恢复（0-agent）、runs 多维筛选/分页�
 
 
     let shouldFail = true
-    backend.execHandler = async () => shouldFail
-      ? { ok: false, exitCode: 1, output: 'flaky', timedOut: false }
-      : { ok: true, exitCode: 0, output: 'recovered-exec', timedOut: false }
+    await host2.register({ id: 'test:nightly', name: 'Nightly', definePlugin(ctx) {
+      ctx.action({
+        id: 'status', description: 'Read status', inputSchema: {}, outputSchema: {}, idempotent: true,
+        handler() {
+          if (shouldFail) throw new Error('flaky')
+          return 'recovered'
+        },
+      })
+    } })
+    await wf(host2, 'save', { script: `${META('nightly-check')}return action('test:nightly.status')`, overwrite: true })
     await assert.rejects(() => wf(host2, 'run', { name: 'nightly-check', cwd: '/srv/nightly', wait: true }))
 
     const stdOnly = await wf<{ runs: WorkflowRunSummary[] }>(host2, 'runs', { standalone: true, savedName: 'nightly-check' })
@@ -450,7 +457,7 @@ test('runs-signal activityItems 与 mark_read：仅投影独立运行、未读�
       // failed 进入未读 failed 态
       backend.execHandler = async () => ({ ok: false, exitCode: 1, output: 'boom first line\nstack line 2', timedOut: false })
       await assert.rejects(() => wf(host1, 'run', {
-        script: `${META('std-fail')}const r = await action('env.exec', { command: 'false' }, { idempotent: true })\nif (!r.ok) throw new Error(r.output)\nreturn r.output`,
+        script: `${META('std-fail')}const r = await action('env.exec', { command: 'false', allowFailure: true })\nif (!r.ok) throw new Error(r.output)\nreturn r.output`,
         wait: true,
       }))
       const failedRun = (await wf<{ runs: WorkflowRunSummary[] }>(host1, 'runs', { standalone: true, status: 'failed' })).runs[0]!
@@ -475,7 +482,11 @@ test('runs-signal activityItems 与 mark_read：仅投影独立运行、未读�
 
       // 续跑接管自动淘汰旧失败未读项 + all 清除
       backend.execHandler = async () => ({ ok: true, exitCode: 0, output: 'recovered', timedOut: false })
-      const { run: resumed } = await wf<{ run: WorkflowRunSummary }>(host1, 'run', { resumeFromRunId: failedRun.id, wait: true })
+      const { run: resumed } = await wf<{ run: WorkflowRunSummary }>(host1, 'run', {
+        resumeFromRunId: failedRun.id, wait: true,
+        script: `${META('std-fail')}await action('env.exec', { command: 'false', allowFailure: true })\nreturn 'recovered'`,
+      })
+      assert.equal(resumed.nodes?.[0]?.cached, true)
       assert.equal(readSignal(host1).activityItems.some((i) => i.id === failedRun.id), false)
       assert.equal(readSignal(host1).activityItems.some((i) => i.id === resumed.id && i.statusTone === 'done'), true)
       assert.equal((await wf<{ cleared: number }>(host1, 'mark_read', { all: true })).cleared, 1)

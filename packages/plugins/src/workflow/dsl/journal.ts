@@ -5,12 +5,13 @@
 import { createHash } from 'node:crypto'
 import { closeSync, constants, existsSync, fstatSync, openSync, readSync } from 'node:fs'
 import { appendFile, open, type FileHandle } from 'node:fs/promises'
-import { errorMessageOf, type AgentSpawnRequest } from '@helmx/protocol'
+import { assertPin, errorMessageOf, pinAction, type AgentSpawnRequest } from '@helmx/protocol'
 import { createSerialQueue } from '../../shared-helpers.js'
 import { EXECUTION_FIELDS } from '../agent-execution.js'
 import { checkJsonBudget, encodeBoundedJson, MAX_JOURNAL_BYTES, MAX_JOURNAL_LINE_BYTES, MAX_JOURNAL_ROWS, WorkflowBudgetError } from '../budgets.js'
 import { canonicalJsonStringify, hasValidScopeIdentity, omitUndefined, redactPlainValue } from './boundary.js'
 import type {
+  ActionBinding,
   JournalAgentExecution,
   JournalScope,
   JournalWriteInput,
@@ -89,6 +90,20 @@ const isGateShape = (v: unknown): v is WorkflowGateResult =>
   (v['exitCode'] === undefined || v['exitCode'] === null || Number.isInteger(v['exitCode'])) &&
   isOptBool(v['timedOut'])
 
+function validBinding(value: unknown, idempotent: unknown): value is ActionBinding | 'node-script' {
+  if (value === 'node-script') return true
+  if (!isRec(value) || !isRec(value.pin) || !isRec(value.manifest) || typeof value.request !== 'string' || !value.request) return false
+  const { pin, manifest } = value as unknown as ActionBinding
+  if (typeof pin.pluginId !== 'string' || !pin.pluginId || typeof pin.actionId !== 'string' || !pin.actionId ||
+      (manifest.visibility ?? 'public') !== 'public' || (idempotent && manifest.idempotent !== true)) return false
+  if (typeof value.runId !== 'string' || !value.runId || !/^[0-9a-f]{32}$/.test(value.request)) return false
+  if (manifest.resource ? typeof value.target !== 'string' || !value.target : value.target !== undefined) return false
+  try {
+    assertPin(pin, pinAction(manifest, pin.version))
+    return true
+  } catch { return false }
+}
+
 function isValidJournalEntry(value: unknown): value is WorkflowJournalEntry {
   if (typeof value !== 'object' || value === null) return false
   const e = value as Record<string, unknown>
@@ -106,8 +121,10 @@ function isValidJournalEntry(value: unknown): value is WorkflowJournalEntry {
     case 'agent_started':
       return typeof e['requestId'] === 'string' && e['requestId'] !== '' &&
         (e['attempt'] === undefined || isPosInt(e['attempt'])) && isExecShape(e['execution'])
-    case 'action_started': return isOptTrue(e['idempotent'])
-    case 'action': return typeof e['ok'] === 'boolean' && isOptTrue(e['idempotent'])
+    case 'action_started': return isOptTrue(e.idempotent) && validBinding(e.binding, e.idempotent)
+    case 'action': return typeof e.ok === 'boolean' && isOptTrue(e.idempotent) && (e.binding === 'preflight'
+      ? !e.ok && e.idempotent === true
+      : validBinding(e.binding, e.idempotent))
     case 'sleep_started': return isNonNegInt(e['startedAt']) && isNonNegInt(e['durationMs'])
     case 'sleep': return e['ok'] === true && isNonNegInt(e['durationMs'])
     default: return false
@@ -162,8 +179,6 @@ function equalJournalJson(left: unknown, right: unknown): boolean {
 export function readJournal(path: string, maxBytes = MAX_JOURNAL_BYTES, maxRows = MAX_JOURNAL_ROWS): JournalReadResult {
   const empty = { entries: [], bytes: 0, rows: 0, actionUncertain: false, ioErrors: 0, failedActions: 0 }
   const bySeq = new Map<number, WorkflowJournalEntry>()
-  const startedByKey = new Map<string, boolean>()
-  const finishedActions = new Set<string>()
   let bytes = 0
   let rows = 0
   let ioErrors = 0
@@ -186,11 +201,6 @@ export function readJournal(path: string, maxBytes = MAX_JOURNAL_BYTES, maxRows 
     const previous = bySeq.get(entry.seq)
     if (previous === undefined) bySeq.set(entry.seq, entry)
     else if (!equalJournalJson(previous, entry)) { corruptUncertain = true; ioErrors++ }
-    if (entry.type === 'action_started') startedByKey.set(actionIntentKey(entry), entry.idempotent === true)
-    else if (entry.type === 'action') {
-      finishedActions.add(actionIntentKey(entry))
-      if (!entry.ok && entry.idempotent !== true) failedActions++
-    }
   }
 
   try {
@@ -230,12 +240,32 @@ export function readJournal(path: string, maxBytes = MAX_JOURNAL_BYTES, maxRows 
     if (fd !== undefined) closeSync(fd)
   }
 
-  for (const key of finishedActions) startedByKey.delete(key)
-  const dangling = [...startedByKey.values()].includes(false)
-  return {
-    entries: [...bySeq.values()].sort((a, b) => a.seq - b.seq), bytes, rows,
-    actionUncertain: dangling || corruptUncertain || failedActions > 0, ioErrors, failedActions,
+  const entries = [...bySeq.values()].sort((a, b) => a.seq - b.seq)
+  for (const entry of entries) {
+    if (entry.type === 'action' && !entry.ok && !entry.idempotent) failedActions++
   }
+  return {
+    entries, bytes, rows,
+    actionUncertain: corruptUncertain || failedActions > 0 || hasUnsettledIntent(entries), ioErrors, failedActions,
+  }
+}
+
+// A previous receipt at the same coordinate cannot settle a later dispatch.
+function hasUnsettledIntent(entries: readonly WorkflowJournalEntry[]): boolean {
+  const pending = new Map<string, Extract<WorkflowJournalEntry, { type: 'action_started' }>>()
+  for (const entry of entries) {
+    if (entry.type === 'action_started') {
+      const key = actionIntentKey(entry)
+      if (pending.has(key)) return true
+      pending.set(key, entry)
+    } else if (entry.type === 'action' && entry.binding !== 'preflight') {
+      const key = actionIntentKey(entry)
+      const intent = pending.get(key)
+      if (intent && (intent.idempotent !== entry.idempotent || !equalJournalJson(intent.binding, entry.binding))) return true
+      pending.delete(key)
+    }
+  }
+  return pending.size > 0
 }
 
 export const journalExists = (path: string): boolean => existsSync(path)
@@ -398,6 +428,7 @@ export class JournalReplay {
   private readonly consumedActions = new Set<WorkflowJournalEntry>()
 
   constructor(entries: readonly WorkflowJournalEntry[]) {
+    if (hasUnsettledIntent(entries)) throw new Error('workflow_action_uncertain: missing or inconsistent action receipt')
     this.entries = [...entries]
     for (const entry of this.entries) {
       if (!hasValidScopeIdentity(entry)) throw new Error('workflow_action_uncertain: invalid journal scope identity')

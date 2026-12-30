@@ -7,7 +7,7 @@ import { HelmxError, type AgentExecutionInfo, type AgentSpawnRequest } from '@he
 import { withWorkflowSpawnMeta } from '../src/contracts.js'
 import { createMemoryKvStore, WorkflowService, type RunHeader, type WorkflowKvStore, type WorkflowServiceOptions } from '../src/workflow/runs/index.js'
 import { assertRejectsCode, deferred, useTempDir, waitFor } from './helpers/plugin-test-env.js'
-import { checkOnRestart, makeNotificationHost, readHeader, readRunDetail, writeRunDetail } from './helpers/workflow-plugin-host-harness.js'
+import { checkOnRestart, makeNotificationHost, readHeader, readRunDetail, writeRunDetail, withTestContract } from './helpers/workflow-plugin-host-harness.js'
 
 type SpawnBehavior =
   | { kind: 'hanging'; execution: AgentExecutionInfo; result?: unknown }
@@ -313,8 +313,12 @@ describe('startBackgroundAgent', () => {
     let actClosing = false, step2Invoked = false
     const { host: h3, kv: kv3, svc: s3 } = openSvc({ autoRecoverOnRestart: false })
     h3.isHostClosing = () => actClosing
-    h3.listActions = () => ['step1', 'step2'].map((id) => ({ pluginId: 'test', id, description: id, inputSchema: {}, outputSchema: {} }))
-    h3.invokeAction = async (_p, id) => { if (id === 'step1') { actClosing = true; return { done: 1 } } step2Invoked = true; return { done: 2 } }
+    h3.listActions = () => ['step1', 'step2'].map((id) => withTestContract({ pluginId: 'test', id, description: id, inputSchema: {}, outputSchema: {} }))
+    h3.invokeAction = async (_p, id, _input, context) => {
+      if (id !== 'step1') step2Invoked = true
+      actClosing = true
+      await context?.onCommitted?.({ done: 1 })
+    }
     const r3 = await s3.run({ conversationId: 1, script: 'export const meta = { name: "closing-action-journal", description: "test" }\nreturn [await action("test.step1", { x: 1 }), await action("test.step2", { x: 2 })]' })
     await s3.wait(r3.id)
     const saved3 = readHeader(kv3, r3.id)

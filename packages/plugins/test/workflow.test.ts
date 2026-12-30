@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, it, type TestContext } from 'vitest'
 import { HelmxError, type EnvExecResponse } from '@helmx/protocol'
 import { deferred } from '@helmx/test-kit'
 import { assertRejectsCode, cleanupDir, createTempDir, makeConversationSummary, makeTempDir } from './helpers/plugin-test-env.js'
-import { openTestService, runAndWait, makeWorkflowServiceHost, readRunDetail, runDetailPath } from './helpers/workflow-plugin-host-harness.js'
+import { openTestService, runAndWait, makeWorkflowServiceHost, readRunDetail, runDetailPath, testDslSnapshot, withTestContract } from './helpers/workflow-plugin-host-harness.js'
 import {
   JournalReplay, JournalWriter, WorkflowMetaError, actionJournalKey, agentJournalKey, canRunWithoutArgs, extractMeta,
   inactiveWorkflowArgumentPaths, mergeWorkflowArgs, normalizeWorkflowArgs, readJournal, runWorkflow, validateWorkflowInputArgs,
@@ -14,7 +14,7 @@ import {
 } from '../src/workflow/dsl/index.js'
 import { createMemoryKvStore, WorkflowService, type RunHeader, type WorkflowKvStore, type WorkflowServiceHost, type WorkflowServiceOptions } from '../src/workflow/runs/index.js'
 
-import { META, makeFakeHost, makeLedger } from './helpers/workflow-dsl-harness.js'
+import { META, makeFakeHost, makeLedger, prepareTestAction } from './helpers/workflow-dsl-harness.js'
 
 const jEntry = (seq: number, rest: JournalWriteInput): WorkflowJournalEntry => ({ v: 1, seq, ...rest }) as WorkflowJournalEntry
 
@@ -37,7 +37,8 @@ function concurrentHost(delay: number) {
 }
 
 function actionEntries(index: number, key: string, outcome: { result: unknown } | { error: string }, idempotent = false) {
-  const base = { index, key, scopePath: 'root', scopeCallIndex: index, ...(idempotent ? { idempotent: true as const } : {}) }
+  const binding = prepareTestAction('p', idempotent)('p.echo', { x: 1 }, { index }).binding
+  const base = { index, key, binding, scopePath: 'root', scopeCallIndex: index, ...(idempotent ? { idempotent: true as const } : {}) }
   return [
     jEntry(2 * index, { ...base, type: 'action_started' }),
     jEntry(2 * index + 1, { ...base, type: 'action', ok: 'result' in outcome, ...outcome }),
@@ -375,8 +376,8 @@ describe('workflow action primitive', { concurrent: true }, () => {
       const r = await runWorkflow({
         script: META('fatal-guard') + body, host: ch,
         journal: { entries: [
-          jEntry(0, { type: 'action', index: 0, key: actionJournalKey('p.read', {}), scopePath: 'root', scopeCallIndex: 0, ok: false, idempotent: true }),
-          jEntry(1, { type: 'action', index: 1, key: actionJournalKey('p.write', {}), scopePath: 'root', scopeCallIndex: 1, ok: true, result: {} }),
+          jEntry(0, { type: 'action', binding: 'node-script', index: 0, key: actionJournalKey('p.read', {}), scopePath: 'root', scopeCallIndex: 0, ok: false, idempotent: true }),
+          jEntry(1, { type: 'action', binding: 'node-script', index: 1, key: actionJournalKey('p.write', {}), scopePath: 'root', scopeCallIndex: 1, ok: true, result: {} }),
         ], append: () => {} },
       })
       assert.ok(r.status === 'failed' && /workflow_action_uncertain/.test(r.error ?? '') && ch.actionCalls === 0)
@@ -393,6 +394,27 @@ describe('workflow action primitive', { concurrent: true }, () => {
       ], append: () => {} },
     })
     assert.deepEqual([allIdem.status, calls, allIdem.value], ['completed', ['p.i0', 'p.i1'], [{ id: 'p.i0' }, { id: 'p.i1' }]])
+  })
+
+  it('rechecks read access after synchronous node listeners on live and replay delivery', async () => {
+    const ledger = makeLedger()
+    const script = `${META('revoke')}const r = await action.withMeta('write')\nreturn await action('next', r.output)`
+    let readable = true
+    const prepare = prepareTestAction('p')
+    const host = makeFakeHost({ prepareAction(id, input, context) {
+      if (!readable && context.readResult) throw new HelmxError('resource_forbidden', 'denied', 403)
+      return prepare(id, input, context)
+    } })
+    for (const replay of [false, true]) {
+      readable = true
+      const result = await runWorkflow({ script, host, journal: replay ? { entries: ledger.entries } : ledger,
+        onEvent(event) { if (event.type === 'node' && event.node.output !== undefined) readable = false },
+      })
+      assert.match(result.error ?? '', /workflow_delivery_failed.*resource_forbidden/)
+      assert.equal(result.value, undefined)
+      assert.deepEqual(host.actions, ['write'])
+      assert.deepEqual(ledger.entries.map(entry => entry.type), ['action_started', 'action'])
+    }
   })
 
   it('action journal write failures (started, terminal, replay bookkeeping) are fatal; agent write failures surface in journalIoErrors', async () => {
@@ -480,7 +502,7 @@ describe('workflow action primitive', { concurrent: true }, () => {
     assert.deepEqual([readJournal(pPath).actionUncertain, readJournal(pPath).failedActions], [false, 0])
 
     // opts validation & idempotent replay semantics
-    const optHost = makeFakeHost({ prepareAction: async (actionId) => ({ pluginId: 'p', actionId, idempotent: true }) })
+    const optHost = makeFakeHost({ prepareAction: prepareTestAction('p', true) })
     const optsScript = `${META('opts')}phase("init-phase")\nreturn await action("p.echo", { k: "v" }, { label: "custom-label", phase: "override-phase", idempotent: true })`
     const optLedger = makeLedger()
     const optOk = await runWorkflow({ script: optsScript, host: optHost, journal: optLedger })
@@ -507,8 +529,8 @@ describe('journal writer and reader', () => {
   }
 
   const ag = (i: number, text = 'a'): JournalWriteInput => ({ type: 'agent', index: i, key: `k${i}`, scopePath: 'root', scopeCallIndex: i, ok: true, text })
-  const st = (i: number, idempotent?: true): JournalWriteInput => ({ type: 'action_started', index: i, key: `k${i}`, scopePath: 'root', scopeCallIndex: i, ...(idempotent ? { idempotent } : {}) })
-  const ac = (i: number, ok: boolean, idempotent?: true): JournalWriteInput => ({ type: 'action', index: i, key: `k${i}`, scopePath: 'root', scopeCallIndex: i, ok, ...(ok ? { result: { r: 1 } } : { error: 'err' }), ...(idempotent ? { idempotent } : {}) })
+  const st = (i: number, idempotent?: true): JournalWriteInput => ({ type: 'action_started', binding: 'node-script', index: i, key: `k${i}`, scopePath: 'root', scopeCallIndex: i, ...(idempotent ? { idempotent } : {}) })
+  const ac = (i: number, ok: boolean, idempotent?: true): JournalWriteInput => ({ type: 'action', binding: 'node-script', index: i, key: `k${i}`, scopePath: 'root', scopeCallIndex: i, ok, ...(ok ? { result: { r: 1 } } : { error: 'err' }), ...(idempotent ? { idempotent } : {}) })
 
   it.each([
     { name: 'reads back written lines in seq order', file: 'ok.jsonl', entries: [ag(0), st(1), ac(1, true)], uncertain: false, ioErrors: 0, entryTypes: ['agent', 'action_started', 'action'] },
@@ -518,7 +540,8 @@ describe('journal writer and reader', () => {
     { name: 'corrupt terminal line after action is uncertain', file: 'corrupt.jsonl', entries: [st(0)], rawAppend: '{"v":1,"seq":1,"type":"acti', uncertain: true },
     { name: 'unknown-type line is uncertain', file: 'unknown.jsonl', entries: [ag(0)], rawAppend: `${JSON.stringify({ v: 1, seq: 1, type: 'gate', index: 1, key: 'kx', ok: true })}\n`, uncertain: true, minIoErrors: 1 },
     { name: 'truncated agent-only tail stays replayable', file: 'agenttail.jsonl', entries: [ag(0)], rawAppend: '{"type":"agent","index":0,"key":"k0","ok":tr', uncertain: false, minIoErrors: 1, entryTypes: ['agent'] },
-    { name: 'dangling idempotent action_started is safe', file: 'idem-dang.jsonl', entries: [ag(0), st(1, true)], uncertain: false },
+    { name: 'dangling idempotent action_started has no receipt', file: 'idem-dang.jsonl', entries: [ag(0), st(1, true)], uncertain: true },
+    { name: 'an earlier failure cannot settle a later intent', file: 'idem-late.jsonl', entries: [st(0, true), ac(0, false, true), st(0, true)], uncertain: true },
     { name: 'failed idempotent action is safe with failedActions=0', file: 'idem-fail.jsonl', entries: [st(0, true), ac(0, false, true)], uncertain: false, failedActions: 0 },
     { name: 'idempotent:false is corrupt uncertain', file: 'idem-bad.jsonl', entries: [], rawAppend: '{"v":1,"seq":0,"type":"action_started","index":0,"key":"k0","scopePath":"root","scopeCallIndex":0,"idempotent":false}\n', uncertain: true },
   ])('$name', async ({ file, entries, rawAppend, uncertain, ioErrors, minIoErrors, failedActions, entryTypes }) => {
@@ -543,9 +566,9 @@ describe('journal writer and reader', () => {
     await assert.rejects(() => badWriter.append(st(1)), /workflow journal/i)
 
     const over = await writeAndRead('idem-over.jsonl', [
-      { type: 'action', index: 0, key: 'k-pre', scopePath: 'root', scopeCallIndex: 0, ok: false, error: 'pre', idempotent: true },
-      { type: 'action', index: 0, key: 'k-v1', scopePath: 'root', scopeCallIndex: 0, ok: true, result: 'v1', idempotent: true },
-      { type: 'action', index: 0, key: 'k-v2', scopePath: 'root', scopeCallIndex: 0, ok: true, result: 'v2', idempotent: true },
+      { type: 'action', binding: 'node-script', index: 0, key: 'k-pre', scopePath: 'root', scopeCallIndex: 0, ok: false, error: 'pre', idempotent: true },
+      { type: 'action', binding: 'node-script', index: 0, key: 'k-v1', scopePath: 'root', scopeCallIndex: 0, ok: true, result: 'v1', idempotent: true },
+      { type: 'action', binding: 'node-script', index: 0, key: 'k-v2', scopePath: 'root', scopeCallIndex: 0, ok: true, result: 'v2', idempotent: true },
     ])
     assert.equal(over.actionUncertain, false)
     const hit = new JournalReplay(over.entries).match({ scopePath: 'root', scopeCallIndex: 0 }, 'k-v2', 'action')
@@ -553,7 +576,7 @@ describe('journal writer and reader', () => {
     assert.equal(new JournalReplay(over.entries).match({ scopePath: 'root', scopeCallIndex: 0 }, 'k-v1', 'action').hit, false)
 
     for (const dup of [
-      [jEntry(0, { type: 'action', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0, ok: true, result: 'a' }), jEntry(1, { type: 'action', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0, ok: true, result: 'b' })],
+      [jEntry(0, { type: 'action', binding: 'node-script', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0, ok: true, result: 'a' }), jEntry(1, { type: 'action', binding: 'node-script', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0, ok: true, result: 'b' })],
       [jEntry(0, { type: 'agent', index: 0, key: 'ak0', scopePath: 'root', scopeCallIndex: 0, attempt: 1, ok: true, text: 'a' }), jEntry(1, { type: 'agent', index: 0, key: 'ak0', scopePath: 'root', scopeCallIndex: 0, attempt: 1, ok: true, text: 'b' })],
     ]) assert.throws(() => new JournalReplay(dup), /workflow_action_uncertain: duplicate journal coordinate/)
   })
@@ -716,7 +739,7 @@ describe('WorkflowService', { concurrent: true }, () => {
 
     // uncertain journal (dangling action_started) rejects
     const hCh = kv.get(changed.id) as Extract<RunHeader, { kind: 'workflow' }>
-    appendFileSync(hCh.journalPath, `${JSON.stringify({ v: 1, seq: 999, type: 'action_started', index: 5, key: 'zz', scopePath: 'root', scopeCallIndex: 5 })}\n`)
+    appendFileSync(hCh.journalPath, `${JSON.stringify({ v: 1, seq: 999, type: 'action_started', binding: 'node-script', index: 5, key: 'zz', scopePath: 'root', scopeCallIndex: 5 })}\n`)
     await assertRejectsCode(() => service.run({ resumeFromRunId: changed.id }), 'workflow_action_uncertain')
 
     // unreadable journal (EISDIR) rejects with journal_read_failed
@@ -886,8 +909,12 @@ describe('WorkflowService', { concurrent: true }, () => {
       host: {
         ...base,
         spawnAgent: async () => { agentRuns++; return { ok: true, text: 'agent-1-done' } },
-        invokeAction: async (p, a, inp) => (a === 'good_act' ? (fixedRuns++, { success: true }) : base.invokeAction(p, a, inp)),
-        listActions: () => [{ pluginId: 'builtin:demo', id: 'good_act', description: '', idempotent: true, inputSchema: { type: 'object', properties: { count: { type: 'number' } }, required: ['count'], additionalProperties: false }, outputSchema: {} }],
+        invokeAction: async (p, a, inp, ctx) => {
+          if (a !== 'good_act') return base.invokeAction(p, a, inp, ctx)
+          fixedRuns++
+          await ctx?.onCommitted?.({ success: true })
+        },
+        listActions: () => [withTestContract({ pluginId: 'builtin:demo', id: 'good_act', description: '', idempotent: true, inputSchema: { type: 'object', properties: { count: { type: 'number' } }, required: ['count'], additionalProperties: false }, outputSchema: {} })],
         prepareAction: (_p, a, inp) => {
           if (a === 'good_act') { if (typeof (inp as { count?: unknown })?.count !== 'number') throw new HelmxError('validation_error', 'count must be number', 400); return { idempotent: true } }
           throw new HelmxError('unknown_action', `unknown action: ${a}`, 404)
@@ -951,7 +978,7 @@ describe('WorkflowService', { concurrent: true }, () => {
     const jPath = join(runsDir, `${runId}.jsonl`)
     writeFileSync(jPath, `${JSON.stringify({ v: 1, seq: 0, type: 'agent_started', index: 0, key: agentJournalKey({ prompt: 'nat-job', label: 'nat', nodeId: 'gpu-2', cwd: '/srv/work' }), attempt: 1, scopePath: 'root', scopeCallIndex: 0, requestId: `helmx:spawn:${runId}:root:0:1`, execution: { nodeId: 'gpu-2', conversationId: 502, effectiveCwd: '/srv/work' } })}\n`, 'utf8')
     rKv.set(runId, { id: runId, name: 'reattach', conversationId: 1, status: 'running', phase: 'running', kind: 'workflow', journalPath: jPath, createdAt: Date.now(), updatedAt: Date.now() })
-    writeFileSync(runDetailPath(rDir, runId), JSON.stringify({ id: runId, script }), 'utf8')
+    writeFileSync(runDetailPath(rDir, runId), JSON.stringify({ id: runId, script, ...testDslSnapshot }), 'utf8')
     const { service: rSvc } = openSvc(t, {
       dir: rDir, kv: rKv, autoRecoverOnRestart: true,
       host: {

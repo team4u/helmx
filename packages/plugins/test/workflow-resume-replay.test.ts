@@ -11,12 +11,13 @@ import {
   type WorkflowJournalEntry,
 } from '../src/workflow/dsl/index.js'
 
-import { META, recordWorkflow, runAudited } from './helpers/workflow-dsl-harness.js'
+import { META, prepareTestAction, recordWorkflow, runAudited } from './helpers/workflow-dsl-harness.js'
 
 const makeStrictHost = (overrides: Partial<WorkflowHost> = {}): WorkflowHost => ({
   spawnAgent: async () => { throw new Error('unexpected spawn') },
   resumeAgent: async () => { throw new Error('unexpected resume') },
   abortAgent() {},
+  prepareAction: prepareTestAction('test'),
   invokeAction: async () => { throw new Error('unexpected action') },
   ...overrides,
 })
@@ -176,7 +177,7 @@ describe('attempt-level replay and retry budgets', () => {
     const init1 = await record(src1, {
       spawnAgent: async (req) => { req.onResolved?.({ conversationId: 7 }); return { ok: false, error: 'first' } },
       resumeAgent: async () => ({ ok: false, error: 'last' }),
-      invokeAction: async () => ({ pluginId: 'test', actionId: 'effect', result: 'sent' }),
+      invokeAction: async (_id, _input, ctx) => ctx.onCommitted('sent'),
     })
     assert.equal(init1.status, 'completed', init1.error)
     const rep1 = await runWorkflow({ script: src1, journal: { entries: init1.entries, retryFailedCalls: true }, host: makeStrictHost() })
@@ -206,7 +207,7 @@ describe('attempt-level replay and retry budgets', () => {
     const full = await record(src(3), {
       spawnAgent: async (req) => { req.onResolved?.({ conversationId: 7 }); return { ok: false, error: 'first' } },
       resumeAgent: async () => (++resCount === 1 ? { ok: false, error: 'second' } : { ok: true, text: 'done' }),
-      invokeAction: async () => ({ pluginId: 'test', actionId: 'effect', result: 'sent' }),
+      invokeAction: async (_id, _input, ctx) => ctx.onCommitted('sent'),
     })
     assert.equal(full.status, 'completed')
     const lowered = await replay(src(2), full.entries)
@@ -220,7 +221,7 @@ describe('attempt-level replay and retry budgets', () => {
         firstReady.resolve(); return { ok: true, text: 'second-done' }
       },
       resumeAgent: async () => ({ ok: true, text: 'first-done' }),
-      invokeAction: async () => ({ pluginId: 'test', actionId: 'effect', result: 'sent' }),
+      invokeAction: async (_id, _input, ctx) => ctx.onCommitted('sent'),
     })
     assert.equal(parInit.status, 'completed', parInit.error)
     assert.equal(parInit.entries.find((e) => e.type === 'agent' && e.attempt === 2)?.index, 2)
@@ -259,7 +260,7 @@ describe('scope-path and nested-workflow replay safety', () => {
         return { ok: true, text: 'alpha done' }
       },
       resumeAgent: async (id) => { assert.equal(id, betaLiveId); resumed.push(id); return { ok: true, text: 'verified' } },
-      invokeAction: async (actionId) => ({ pluginId: 'test', actionId, result: { sent: ++charges } }),
+      invokeAction: async (_id, _input, ctx) => ctx.onCommitted({ sent: ++charges }),
     })
     const initial = await recordWorkflow(master, host)
     assert.equal(initial.status, 'failed')
@@ -302,10 +303,10 @@ describe('scope-path and nested-workflow replay safety', () => {
     const pipeScript = `${META('pipeline-replay')}return await pipeline(['slow', 'fast'], item => agent(item), (answer, item) => action('charge', { item, answer }))`
     const pipeFirst = await record(pipeScript, {
       spawnAgent: async (req) => { if (req.prompt === 'slow') await fastEffect.promise; return { ok: true, text: req.prompt } },
-      invokeAction: async (actionId, input) => {
+      invokeAction: async (_id, input, ctx) => {
         const item = (input as { item: string }).item; effects.push(item)
         if (item === 'fast') fastEffect.resolve()
-        return { pluginId: 'test', actionId, result: item }
+        await ctx.onCommitted(item)
       },
     })
     assert.equal(pipeFirst.status, 'completed', pipeFirst.error)
@@ -319,7 +320,7 @@ describe('scope-path and nested-workflow replay safety', () => {
     const host1 = makeStrictHost({
       loadWorkflow: () => ({ ok: true, script: `${META('child')}return await action('charge', {})` }),
       spawnAgent: async () => { spawns++; return { ok: true, text: 'plan' } },
-      invokeAction: async (actionId) => { effects++; return { pluginId: 'test', actionId, result: 'sent' } },
+      invokeAction: async (_id, _input, ctx) => { effects++; await ctx.onCommitted('sent') },
     })
     const parentScript = (p: string) => `${META('parent')}await agent(${JSON.stringify(p)}); return await workflow('child')`
     const log1 = await recordWorkflow(parentScript('original'), host1)
@@ -331,7 +332,7 @@ describe('scope-path and nested-workflow replay safety', () => {
     let effects2 = 0
     const host2 = makeStrictHost({
       loadWorkflow: (ref) => ({ ok: true, script: `${META(ref.name!)}${ref.name === 'empty' ? 'return null' : "return await action('charge', {})"}` }),
-      invokeAction: async (actionId) => { effects2++; return { pluginId: 'test', actionId, result: 'sent' } },
+      invokeAction: async (_id, _input, ctx) => { effects2++; await ctx.onCommitted('sent') },
     })
     const log2 = await recordWorkflow(`${META('move')}return await workflow('effect')`, host2)
     assert.equal(log2.status, 'completed')
