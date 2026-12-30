@@ -19,7 +19,7 @@ import { createPluginBuildProvider } from '@helmx/plugin-build'
 import {
   CONVERSATION_HEADER_SLOT, CONVERSATION_ACTION_GUARD_CAPABILITY_ID, HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
   HELMX_SEARCH_CAPABILITY_ID, PREVIEW_TOOLBAR_SLOT, PROFILE_STARTER_LABEL_MAX_LENGTH, HelmxError,
-  contextReferenceKey, contextResource, parseSkillFrontmatter, type ConversationActionGuardCapability,
+  contextReferenceKey, contextResource, parsePluginUiContribution, parseSkillFrontmatter, readToolChange, type ConversationActionGuardCapability,
   type PluginContextResolver, type PluginSearchProvider,
 } from '@helmx/protocol'
 import { extractSystemSummary, PROFILE_SUMMARY_MAX_CODEPOINTS } from '../src/mentions/catalog.js'
@@ -28,7 +28,7 @@ import { parseNoteMarkdown, sanitizeNoteFilenameTitle, validateNoteFilenameTitle
 import { rewriteRelativeNoteLinksByMap } from '../src/notes/markdown-links.js'
 import {
   NOTES_DEFAULT_VAULT_ID, NOTES_MAX_FILE_BYTES, NOTES_PLUGIN_ID, NOTES_PROFILE_ID, NOTES_SKILL_ID,
-  NOTES_SOURCES_DOC, NOTES_VAULT_SUBDIRS, type CaptureConversationResult, type EditNoteResult,
+  NOTES_SOURCES_DOC, NOTES_VAULT_SUBDIRS, type CaptureConversationResult, type CreateNoteInput, type EditNoteInput, type EditNoteResult,
   type NotesVaultsResult,
 } from '../src/notes/contracts.js'
 import { DEFAULT_NOTES_STARTERS, DEFAULT_NOTES_SYSTEM_MD } from '../src/notes/defaults.js'
@@ -401,9 +401,9 @@ test('multi-vault, restrictToCwd, complete_notes, Phase 2 Knowledge Hub (FTS5/ba
 
   // UI contributions, complete_notes, FTS5, backlinks, #L slice, capture, Git history
   const ui = h.kernel.plugins.getManifest(NOTES_PLUGIN_ID).ui
-  assert.deepEqual(ui.filter(u => u.surface === 'tool.view').map(u => [u.spec.actionId, u.spec.placement, u.spec.detailClient]), [
-    ['create', 'record', { module: 'NoteToolView.tsx', export: 'NoteCreateDetail' }],
-    ['edit', 'record', { module: 'NoteToolView.tsx', export: 'NoteEditDetail' }],
+  assert.deepEqual(ui.filter(u => u.surface === 'tool.view').map(u => [u.spec.actionId, u.spec.toolNames, u.spec.placement, u.spec.change]), [
+    ['create', ['notes_create'], 'step', 'create'],
+    ['edit', ['notes_edit'], 'step', 'edit'],
   ])
   const command = ui.find(u => u.surface === 'commandPalette' && u.spec.id === 'capture-conversation')?.spec
   assert.deepEqual([command?.slash, command?.actionId, command?.argField, command?.surfaces], ['capture', 'capture_conversation', 'hint', ['conversation']])
@@ -740,26 +740,69 @@ test('nested Git history, onTurnSettled index reconciliation and agent_turn capt
   assert.equal(acpCalls, 0)
 })
 
-test('run_action keeps the actual created path and applied edit diff in UI metadata after a long note spills', async t => {
-  const h = await openNotesTestVault(t, { files: { 'topics/Report.md': 'existing' } })
+function noteChange(kernel: KernelRuntime, action: 'create' | 'edit', details: unknown) {
+  const view = kernel.plugins.listUi().map(parsePluginUiContribution)
+    .find(u => u?.pluginId === NOTES_PLUGIN_ID && u.surface === 'tool.view' && u.spec.actionId === action)
+  assert.ok(view?.surface === 'tool.view')
+  const change = readToolChange(details, view)
+  assert.ok(change)
+  return change
+}
+
+async function runNoteChanges(h: Awaited<ReturnType<typeof openNotesTestVault>>, createInput: CreateNoteInput, editInput: EditNoteInput) {
   const conv = await h.kernel.conversations.createConversation({ profileId: 'assistant' })
-  const path = 'topics/Report 2.md'
-  const content = 'Before\n' + 'line\n'.repeat(18000)
   h.faux.setResponses([
-    fauxToolMsg('run_action', { actionId: 'builtin:notes.create', input: { title: 'Report', folder: 'topics', content, openInWorkbench: true } }),
-    fauxToolMsg('run_action', { actionId: 'builtin:notes.edit', input: { path, oldText: 'Before', newText: 'After' } }),
+    fauxToolMsg('run_action', { actionId: 'builtin:notes.create', input: createInput }),
+    fauxToolMsg('run_action', { actionId: 'builtin:notes.edit', input: editInput }),
     fauxAssistantMessage('Done'),
   ])
   await h.kernel.conversations.submitInput(conv.id, 'Write and edit the report')
   await h.kernel.conversations.waitForIdle(conv.id)
-  const { entries } = await h.kernel.conversations.getConversationDetail(conv.id, { view: 'dialogue', turns: 1 })
-  const receipts = entries.filter(entry => entry.kind === 'pi.tool-result').map(entry => entry.model?.[0] as { details?: Partial<EditNoteResult>; content?: unknown })
+  const { entries } = await h.kernel.conversations.getConversationDetail(conv.id, { view: 'full' })
+  const receipts = entries.filter(entry => entry.kind === 'pi.tool-result').map(entry => entry.model?.[0] as { details?: unknown; content?: unknown })
   assert.equal(receipts.length, 2)
-  assert.deepEqual(receipts[0]?.details, { vault: 'default', nodeId: 'local', path, openInWorkbench: true })
-  assert.ok(JSON.stringify(receipts[0]?.content).length < content.length)
-  const edit = receipts[1]?.details
-  assert.deepEqual([edit?.path, edit?.replaced, edit?.diff?.addedLines, edit?.diff?.removedLines], [path, true, 1, 1])
-  assert.deepEqual(edit?.diff?.rows.filter(r => r.kind !== 'context').map(r => r.text), ['Before', 'After'])
+  const create = noteChange(h.kernel, 'create', receipts[0]?.details)
+  const edit = noteChange(h.kernel, 'edit', receipts[1]?.details)
+  assert.ok('openInWorkbench' in create && 'diff' in edit)
+  assert.deepEqual(edit.reference, create.reference)
+  return { conv, create, edit, createOutput: receipts[0]?.content }
+}
+
+test('run_action keeps the actual created path and applied edit diff in UI metadata after a long note spills', async t => {
+  const h = await openNotesTestVault(t, { files: { 'topics/Report.md': 'existing' } })
+  const path = 'topics/Report 2.md'
+  const content = 'Before\n' + 'line\n'.repeat(18000)
+  const { create, edit, createOutput } = await runNoteChanges(h,
+    { title: 'Report', folder: 'topics', content, openInWorkbench: true }, { path, oldText: 'Before', newText: 'After' })
+  assert.ok(JSON.stringify(createOutput).length < content.length)
+  const { bindingId, target } = await h.invoke('read_text', { path, limit: 1 })
+  const reference = {
+    ...noteResource({ id: 'default', nodeId: 'local', bindingId }, path), target: `${target}&binding=${bindingId}`,
+    label: 'Report 2.md', hint: `default · ${path}`, icon: 'file-text',
+  }
+  assert.deepEqual(create, { reference, path, openInWorkbench: true })
+  assert.deepEqual([edit.path, edit.replaced, edit.diff.addedLines, edit.diff.removedLines], [path, true, 1, 1])
+  assert.deepEqual(edit.diff.rows.filter(r => r.kind !== 'context').map(r => r.text), ['Before', 'After'])
+})
+
+test('run_action keeps the bound whole-note reference when the encoded target exceeds the reference limit', async t => {
+  const h = await openNotesTestVault(t)
+  const vault = await h.invoke('add_vault', { id: 'work-docs', path: await openNotesTestDir(t) })
+  const folder = Array(8).fill('计划'.repeat(31)).join('/')
+  const path = `${folder}/Draft.md`
+  assert.equal(path.length, 512)
+  const { conv, create, edit } = await runNoteChanges(h,
+    { vault: vault.id, title: 'Draft', folder, content: 'Draft' }, { vault: vault.id, path, oldText: 'Draft', newText: 'Draft  ' })
+  assert.deepEqual(contextResource(create.reference), noteResource(vault, path))
+  assert.equal(create.reference.target, undefined)
+  assert.equal(create.reference.label, 'Draft.md')
+  assert.ok(create.reference.hint?.startsWith(vault.id))
+  assert.equal(create.openInWorkbench, false)
+  assert.equal(create.path, path)
+  assert.ok(edit.replaced && edit.hints?.length)
+  assert.equal(edit.path, path)
+  const resolved = await notesResolver(h.kernel).resolve({ purpose: 'resource', reference: edit.reference, conversation: conv, maxBytes: 4096 })
+  assert.equal(resolved.content, 'Draft  ')
 })
 
 test('Notes editable read and line edits share a bounded, canonical snapshot across actions', async (t) => {
@@ -799,6 +842,10 @@ test('Notes editable read and line edits share a bounded, canonical snapshot acr
   const readAt = (path: string) => h.invoke('read', { path, editable: true })
   await assertRejectsCode(() => h.invoke('edit', { path: notePath, before: 1, text: 'No revision' }), 'validation_error', 400, /revision/)
   await assertRejectsCode(() => h.invoke('edit', { path: notePath, after: 1, text: 'Mixed', append: 'Invalid' }), 'validation_error', 400)
+  const replacement = { oldText: 'First', newText: 'Updated' }
+  await assertRejectsCode(() => h.invoke('edit', { path: notePath, edits: [replacement], append: 'Invalid' }), 'validation_error', 400)
+  await assertRejectsCode(() => h.invoke('edit', { path: notePath, edits: Array(51).fill(replacement) }), 'validation_error', 400)
+  await assertRejectsCode(() => h.invoke('edit', { path: notePath, append: 'Invalid', expectedSha256: ' ' }), 'validation_error', 400)
   const foreign = await assertRejectsCode(() => h.invoke('edit', { path: 'topics/Other.md', revision: view.revision, start: 2, end: 2, newText: 'Wrong' }), 'revision_conflict', 409)
   assert.equal((foreign.details as { revision: string }).revision, (await readAt('topics/Other.md')).revision)
   await assertRejectsCode(() => h.invoke('edit', { path: notePath, revision: view.revision, edits: [
@@ -816,6 +863,7 @@ test('Notes editable read and line edits share a bounded, canonical snapshot acr
   ] })
   assert.equal(response.status, 200)
   const edited = await response.json() as EditNoteResult
+  assert.equal(edited.bindingId, view.bindingId)
   assert.equal(edited.appliedEdits, 4)
   assert.equal(edited.replaced, true)
   assert.ok(edited.diff.rows.some((row) => row.kind === 'add' && row.newLine === 3 && row.text === 'ChangedToken'))

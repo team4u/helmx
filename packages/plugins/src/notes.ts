@@ -6,7 +6,7 @@
  */
 import {
   nodeResource, conversationResource, RECEIPT_GUARD_CAPABILITY_ID, type ReceiptGuard,
-  pickDefinedFields,
+  pickDefinedFields, TOOL_CREATE_CHANGE_SCHEMA, TOOL_EDIT_CHANGE_SCHEMA,
   NODE_ID_PATTERN,
   s,
   ASSISTANT_ANSWER_ACTIONS_SLOT, CONVERSATION_HEADER_SLOT,
@@ -45,7 +45,7 @@ import * as V from './notes/vault.js'
 import { editVaultNoteWithFs } from './notes/edit.js'
 import { grepVaultNoteWithFs } from './notes/grep.js'
 import { noteLocationContent } from './notes/navigation.js'
-import { readNoteReference } from './notes/reference.js'
+import { noteReference, readNoteReference } from './notes/reference.js'
 import { importVaultNoteWithFs, readImportNoteSource } from './notes/import-note.js'
 import { buildMarkdownSections, extractRawMarkdownHeadings, formatRemainingSectionsOutline, truncateLinesToUtf8Budget } from './notes/markdown-headings.js'
 import { createNotesScopeReader } from './notes/scope.js'
@@ -61,6 +61,16 @@ const NOTES_SCREEN_TARGET = `screen:${C.NOTES_PLUGIN_ID}/${C.NOTES_SCREEN_ID}`
 /** Upper bound of timeline entries `/capture` walks back from the newest turn (reached only by very long post-`/clear` histories). */
 const MAX_CAPTURE_ENTRIES = 5_000
 const NOTES_TOOLS_SUFFIX = '(use builtin:notes.grep to locate lines)'
+
+function noteChangeReference({ vault, nodeId, bindingId, path }: ActionOutput<'create' | 'edit'>): ContextReference {
+  const { target, ...source } = noteReference({ id: vault, nodeId, bindingId }, path)
+  // The bound resource ID still resolves the full path when URL encoding exceeds the target limit.
+  return {
+    ...source, ...(target.length <= 512 && { target }), icon: 'file-text',
+    label: path.slice(path.lastIndexOf('/') + 1).trim().slice(0, 256),
+    hint: compactOneLine(`${vault} · ${path}`, 512),
+  }
+}
 
 const NOTES_UI_COMMANDS: readonly CommandSpec[] = [
   {
@@ -759,21 +769,25 @@ export function createNotesPlugin(): PluginDefinition {
 
       registerDocumentAction({
         id: 'edit', tick: 'write', idempotent: false,
-        presentationMetaSchema: C.EDIT_PRESENTATION_SCHEMA, sharePresentationMetaWithMcp: true,
-        projectPresentationMeta: (_, result) => pickDefinedFields(result, 'vault', 'nodeId', 'path', 'replaced', 'diff', 'hints'),
+        presentationMetaSchema: TOOL_EDIT_CHANGE_SCHEMA, sharePresentationMetaWithMcp: true,
+        projectPresentationMeta: (_, result) => ({
+          reference: noteChangeReference(result), ...pickDefinedFields(result, 'path', 'replaced', 'diff', 'hints'),
+        }),
         description: 'Apply requested Markdown changes. For questions, discuss without editing. Batch related non-overlapping replacements, insertions and deletions in edits against one snapshot. Line operations require a revision from notes.read(editable:true). Use append separately.',
         cli: cli('edit', 'Apply exact or versioned line edits, a batch, or a Markdown append', 'path'),
         async handler(input, target, context, assertBeforeCommit) {
           const { content, ...result } = await editVaultNoteWithFs(target.fs, input, { redact, signal: context.signal, assertBeforeCommit })
           if (result.replaced) await publishDocumentWrite(target, { ...result, content })
-          return { ...result, vault: target.id, nodeId: target.nodeId, target: Src.buildNoteDeepLinkTarget(result.path, target.id) }
+          return { ...result, vault: target.id, nodeId: target.nodeId, bindingId: target.bindingId, target: Src.buildNoteDeepLinkTarget(result.path, target.id) }
         },
       })
 
       registerVaultAction({
         id: 'create', tick: 'write', idempotent: false,
-        presentationMetaSchema: C.CREATE_PRESENTATION_SCHEMA, sharePresentationMetaWithMcp: true,
-        projectPresentationMeta: (input, { vault, nodeId, path }) => ({ vault, nodeId, path, openInWorkbench: input.openInWorkbench === true }),
+        presentationMetaSchema: TOOL_CREATE_CHANGE_SCHEMA, sharePresentationMetaWithMcp: true,
+        projectPresentationMeta: (input, result) => ({
+          reference: noteChangeReference(result), path: result.path, openInWorkbench: input.openInWorkbench === true,
+        }),
         description: 'Create a Markdown note without overwriting files. Set openInWorkbench:true only if the user explicitly asks to open or show it.',
         cli: cli('create', 'Create a new Markdown note inside a Notes Vault'),
         async handler(input, target, context, access) {
@@ -1248,11 +1262,9 @@ export function createNotesPlugin(): PluginDefinition {
       for (const actionId of ['create', 'edit'] as const) {
         const create = actionId === 'create'
         ctx.ui.toolView({
-          id: `note-${actionId}`, actionId, toolNames: [`notes_${actionId}`], placement: 'record', replaceRow: true,
+          id: `note-${actionId}`, actionId, toolNames: [`notes_${actionId}`], placement: 'step', change: actionId,
           title: create ? { en: 'Create note', 'zh-CN': '创建笔记' } : { en: 'Edit note', 'zh-CN': '编辑笔记' },
           line: [{ source: 'meta', summary: 'path' }, { source: 'input', summary: create ? 'title' : 'path' }],
-          client: { module: 'NoteToolView.tsx', export: create ? 'NoteCreateRow' : 'NoteEditRow' },
-          detailClient: { module: 'NoteToolView.tsx', export: create ? 'NoteCreateDetail' : 'NoteEditDetail' },
         })
       }
       ctx.ui.slot({ id: 'notes-reference-preview', target: REFERENCE_PREVIEW_SLOT, client: { module: 'client.tsx', export: 'NoteReferencePreview' } })

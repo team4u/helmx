@@ -1,11 +1,11 @@
 import { editableRevision, extractEditOperations } from '@helmx/env-io'
 import { computeTextEditDiff, editFidelityHints, SCOPED_EDIT_DIFF_MAX_BYTES } from '@helmx/env-io/text-edit-diff'
 import { HelmxError, type ScopedNodeFs, type ScopedFsUpdateTextResult, type ToolEditDiff } from '@helmx/protocol'
-import { NOTES_EDIT_MAX_BATCH_EDITS, NOTES_MAX_FILE_BYTES, type EditNoteInput, type EditNoteResult } from './contracts.js'
+import { NOTES_MAX_FILE_BYTES, type EditNoteInput, type EditNoteResult } from './contracts.js'
 import { mapScopedFsNoteError, splitNoteLines } from './vault.js'
 import { normalizeNoteRelPath } from './vault-path.js'
 
-interface EditVaultNoteInternalResult extends Omit<EditNoteResult, 'vault' | 'nodeId' | 'target'> { content: string }
+interface EditVaultNoteInternalResult extends Omit<EditNoteResult, 'vault' | 'nodeId' | 'bindingId' | 'target'> { content: string }
 interface EditVaultNoteWithFsDeps { redact: (text: string) => string; signal?: AbortSignal; assertBeforeCommit: () => void }
 
 function appendToNoteBody(rawContent: string, appendText: string): string {
@@ -60,18 +60,12 @@ export async function editVaultNoteWithFs(
   input: EditNoteInput,
   { redact, signal, assertBeforeCommit }: EditVaultNoteWithFsDeps,
 ): Promise<EditVaultNoteInternalResult> {
-  const { path, vault: _vault, expectedBindingId: _binding, append, expectedSha256, revision, edits, ...fields } = input
+  const { path, vault: _vault, expectedBindingId: _binding, append, expectedSha256, revision, ...fields } = input
   const relPath = normalizeNoteRelPath(path)
-  if (expectedSha256 !== undefined && (typeof expectedSha256 !== 'string' || !expectedSha256.trim())) {
-    throw new HelmxError('validation_error', 'expectedSha256 must be a non-empty string', 400)
-  }
   const opts = { expectedSha256: expectedSha256?.trim(), revision, maxBytes: NOTES_MAX_FILE_BYTES, redact, signal }
   try {
     if (append === undefined) {
-      if (edits !== undefined && (!Array.isArray(edits) || edits.length > NOTES_EDIT_MAX_BATCH_EDITS)) {
-        throw new HelmxError('validation_error', `edits must be an array of at most ${NOTES_EDIT_MAX_BATCH_EDITS} operations`, 400)
-      }
-      const parsed = extractEditOperations({ ...fields, revision, ...(edits !== undefined ? { edits } : {}) })
+      const parsed = extractEditOperations({ ...fields, revision })
       if (!parsed.ok) {
         throw new HelmxError('validation_error', parsed.error.message, 400, {
           ...(parsed.error.editIndex !== undefined ? { editIndex: parsed.error.editIndex } : {}),
@@ -83,10 +77,10 @@ export async function editVaultNoteWithFs(
       } })
       return editResult(fs, relPath, edited, edited.diff, edited.totalReplacements, redact)
     }
-    if (edits !== undefined || Object.values(fields).some((field) => field !== undefined)) {
+    if (Object.values(fields).some((field) => field !== undefined)) {
       throw new HelmxError('validation_error', 'append cannot be combined with other edit operations', 400)
     }
-    if (typeof append !== 'string' || !append.trim() || /[\u0000\uD800-\uDFFF]/u.test(append)) {
+    if (!append.trim() || /[\u0000\uD800-\uDFFF]/u.test(append)) {
       throw new HelmxError('validation_error', 'append must be non-empty Unicode text without NUL', 400)
     }
     let diff: ToolEditDiff | undefined

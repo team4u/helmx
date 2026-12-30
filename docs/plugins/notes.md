@@ -72,7 +72,9 @@ Notes 通过 `builtin:profile/resource-picker` 给角色资料提供单篇或多
 
 ## 与 AI 一起修订笔记
 
-打开已有笔记，或在一条完整回答的操作栏或上下文菜单选择「转为笔记」，保留回答的 Markdown 原文。需要提炼整段会话时仍可使用 `/capture`。也可以让助手「创建并打开一篇笔记」。主会话在前台且工作台空闲时可自动展示，其他情况下可从创建记录打开。
+打开已有笔记，或在一条完整回答的操作栏或上下文菜单选择「转为笔记」，保留回答的 Markdown 原文。需要提炼整段会话时仍可使用 `/capture`。也可以让助手「创建并打开一篇笔记」。主会话在前台且工作台空闲时可自动展示，其他情况下可从创建步骤打开。
+
+`notes.create` 和 `notes.edit` 在会话的执行过程中显示为普通步骤，沿用宿主的变更详情。成功回执引用实际写入的笔记，显示文件名，并在提示中标明库 ID 和库内路径。重名时使用自动编号后的文件名。引用绑定到写入时的节点和笔记库，重新挂载同名库后需要重新选择笔记。若编码后的跳转地址超过 512 个字符，回执仍保留完整路径和绑定，可从引用预览打开原笔记。
 
 1. 在阅读或编辑时选中文字。想立即讨论一处内容，点「问 AI」。想读完再一起反馈，点「批注」并写下问题或修改意见。
 2. 继续选择其他段落添加批注。点底部批注数量核对原文、修改意见、删除批注或补充整体要求。批注草稿按库、路径和来源会话保存在当前浏览器，Markdown 文件只包含正文。启用内容保护或识别到疑似凭据时，当前输入只留在内存里，刷新前请先处理。
@@ -159,7 +161,7 @@ Notes 使用宿主传入的身份和委托链。单篇笔记和附件沿自身�
 | `read_text` | `helmx notes read-text <path> [--vault <id>] [--offset <n>] [--limit <n>] [--editable]` | 是 | 只读正文及行号信息。用于引用续读，不刷新或返回反向链接。 |
 | `read` | `helmx notes read <path> [--vault <id>] [--offset <n>] [--limit <n>] [--editable]` | 是 | 普通读取返回 Markdown、反链、分页元数据和全文 `sha256`；`backlinks` 每条引用出现一项（`vault` / `path` / `title` / `line` / `endLine?` / `excerpt` 实际引用原文 / `heading?` 所属章节 / `revision?`，按来源笔记修改时间倒序、同行号升序）。`--editable` 返回完整的 `行号 \| 正文`、`revision` 和可用的续读位置 `nextOffset`。 |
 | `grep` | `helmx notes grep <path> [query] [--vault <id>] [--queries <json>] [--ignore-case] [--context-lines <n>] [--max-matches <n>]` | 是 | 单篇笔记内按字面子串（`query` 或多词 OR `queries`，禁用正则）精准定位 1-based 行号与上下文行，返回 `{ path, totalLines, matches: [{ line, text, before?, after? }], truncated }`（单行 `<= 500` 字符、总输出 `<= 32 KiB`、脱敏防护） |
-| `edit` | `helmx notes edit <path> [--vault <id>] [--revision <rev>] [--edits <json>]` | 否 | 支持精确替换、整行替换或删除、定向插入、行范围内精确替换、最多 50 项的原子批量编辑和文末追加。按行操作必须传 `revision`。返回精简差异 `diff`、是否发生写入 `replaced` 和可用的新版本。 |
+| `edit` | `helmx notes edit <path> [--vault <id>] [--revision <rev>] [--edits <json>]` | 否 | 支持精确替换、整行替换或删除、定向插入、行范围内精确替换、最多 50 项的原子批量编辑和文末追加。按行操作必须传 `revision`。返回笔记库绑定 `bindingId`、精简差异 `diff`、是否发生写入 `replaced` 和可用的新版本。 |
 | `create` | `helmx notes create [--vault <id>] [--folder <dir>] [--title <title>] [--content <md>] [--open-in-workbench]` | 否 | 免覆盖原子新建标准 `.md` 笔记（直接以可读标题命名 `<标题>.md`，冲突自动追加 ` 2`/` 3`；空目录默认写入默认库 `inbox/YYYY-MM/` 或外挂库根目录）、更新索引并通知订阅该库的页面。`openInWorkbench` 只用于从会话工具结果请求展示，命令行创建文件不会控制浏览器。 |
 | `import` | `helmx notes import [sourcePath] [--artifact-id <id>] [--conversation-id <id>] [--node-id <id>] [--vault <id>] [--folder <dir>] [--title <title>]` | 否 | 免复述无损导入本机/远端节点 Markdown 或 UTF-8 文本文件（`sourcePath`，相对路径按当前会话 `cwd` 解析并校验 `restrictToCwd`）或对话产物（`artifactId`，与 `sourcePath` 互斥）至指定 Vault；100% 原样脱敏落盘、同步索引并返回精简元数据与 `target` 深链 |
 | `save` | `helmx notes save <path> --content <md> --expected-sha256 <sha> [--vault <id>] [--expected-binding-id <bindingId>]` | 否 | 仅保存已有笔记。必须带全文修订，冲突报 `409 conflict`。建议同时传读取时的 `bindingId`，笔记库改绑时拒绝保存。脱敏原子落盘后更新索引并通知订阅页面 |
