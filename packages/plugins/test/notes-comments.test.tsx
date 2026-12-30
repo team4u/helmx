@@ -37,7 +37,7 @@ function fixture(deliver: typeof sendNoteComments) {
   let savedPath = path
   const store = { saveForComments: async () => saved ? { vaultId: 'work', note: { ...note, path: savedPath } } : undefined }
   function Reader({ source, content }: { source?: number; content: string }) {
-    const drafts = useCommentDrafts('work', source)
+    const drafts = useCommentDrafts('work', path, source)
     const readerRef = React.useRef<HTMLDivElement>(null)
     const model = createProxyMock<NotesLibraryModel>({ ...drafts, ctx, store, readerRef, hostTabActive: true, locale: 'en', activeVaultId: 'work',
       activeSession: { key, path, mountId: key, vaultId: 'work', note: { ...note, content } } })

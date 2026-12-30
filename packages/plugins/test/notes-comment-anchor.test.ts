@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { createCommentAnchor, indexCommentSource, locateCommentAnchor } from '../src/notes/comment-anchor.js'
+import { createCommentAnchor, indexCommentSource, locateCommentAnchor } from '../src/notes/client/comment-anchor.ts'
 
 function select(text: string, quote: string, start = text.indexOf(quote)) {
   const anchor = createCommentAnchor(text, start, start + quote.length)
@@ -16,6 +16,18 @@ test('locates rendered inline markup and multiline prose in physical lines after
   assert.equal(locateCommentAnchor(markdown.replace('API**', 'SDK**'), anchor), null)
   assert.equal(locateCommentAnchor(markdown, select('API', 'API'))?.startLine, 6)
   assert.equal(locateCommentAnchor(markdown, select('guide.md', 'guide.md')), null)
+})
+
+test('identifies the rendered entity rather than an invisible link definition, and rejects a relocated word', () => {
+  const source = 'R&amp;D\n\n[资料][ref]\n\n[ref]: https://example.org/R&D'
+  const anchor = select('R&D 资料', 'R&D')
+  assert.equal(locateCommentAnchor(source, anchor)?.startLine, 1)
+  assert.equal(locateCommentAnchor('先看 **R&amp;D** 报告', anchor)?.startLine, 1)
+  assert.equal(locateCommentAnchor(source.replace('R&amp;D', 'Research'), anchor), null)
+  const agree = select('甲方同意 乙方待定', '同意')
+  assert.equal(locateCommentAnchor('甲方同意\n\n乙方同意', agree), null)
+  assert.equal(locateCommentAnchor('甲方待定\n\n乙方同意', agree), null)
+  assert.equal(locateCommentAnchor('前言\n\n甲方同意\n\n乙方待定', agree)?.startLine, 3)
 })
 
 test('keeps literal fences and maps GFM table cells without including the delimiter row', () => {

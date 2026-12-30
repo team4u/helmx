@@ -8,7 +8,7 @@ import {
 import { test, type TestContext } from 'vitest'
 import type { NoteReadResult } from '../src/notes/contracts.js'
 import { sendNoteComments } from '../src/notes/client/comment-send.ts'
-import { createCommentAnchor } from '../src/notes/comment-anchor.js'
+import { createCommentAnchor } from '../src/notes/client/comment-anchor.ts'
 import { buildNoteTarget, NOTES_PLUGIN_ID, NOTES_PROFILE_ID } from '../src/notes/navigation.js'
 import { createSimulatedRemoteFabricFactory, notesInvoker, openNotesTestDir, openNotesTestVault, openSimulatedRemoteKernel } from './helpers/notes-test-harness.js'
 import { fauxToolMsg } from './helpers/plugin-test-env.js'

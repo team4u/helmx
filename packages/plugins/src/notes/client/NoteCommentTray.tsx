@@ -67,7 +67,7 @@ export function NoteCommentTray({ state }: { state: Comments }) {
             onFocus={() => setActive(anchor)} onChange={event => update({ ...draft, comments: comments.map((c, i) => i === index ? { ...c, comment: event.target.value } : c) })} />
         </div>
       })}
-      {state.memoryOnly && <Callout tone="warn">{t('Protected draft. Reloading will clear these comments.', '这组批注仅保留在内存中，刷新后将清除。')}</Callout>}
+      {state.memoryOnly && <Callout tone="warn">{t('Comments are in memory only. Reloading will clear them.', '这组批注仅保留在内存中，刷新后将清除。')}</Callout>}
       <Field label={t('Overall instructions (optional)', '整体要求（可选）')}>
         <Textarea rows={2} disabled={sending} value={draft.summary} onChange={event => update({ ...draft, summary: event.target.value })} />
       </Field>

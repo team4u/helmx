@@ -22,7 +22,7 @@ export type {
   TemplateSlotComposerCopyOverride, TemplateSlotFormat, TemplateSlotKind, TemplateSlotOccurrence,
   TemplateSlotSegment, TemplateSlotSpec, TemplateSlotTokenInput, TemplateTextSegment,
 } from './ui/template-slot-composer-model.js'
-export { readMarkdownDocumentHeadings, slugifyMarkdownHeading } from './markdown-document.js'
+export { parseMarkdownAst, type MarkdownAstNode, readMarkdownDocumentHeadings, slugifyMarkdownHeading } from './markdown-document.js'
 export type { MarkdownDocumentHeading } from './markdown-document.js'
 
 export { containsSensitiveCredentialPattern } from './credential-patterns.js'

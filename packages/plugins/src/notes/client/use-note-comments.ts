@@ -1,10 +1,10 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   copyToClipboard, highlightTextRanges, indexTextRanges, useIsomorphicLayoutEffect, type SelectionTextAction,
 } from '@helmx/ui'
 import { formatErrorMessage } from '@helmx/plugin-client'
-import { commentOffset, createCommentAnchor, indexCommentSource, type NoteCommentAnchor } from '../comment-anchor.js'
-import { canPersistComments, MAX_NOTE_COMMENTS, type CommentDraft } from './comment-drafts.ts'
+import { commentOffset, createCommentAnchor, indexCommentSource, type NoteCommentAnchor } from './comment-anchor.ts'
+import { MAX_NOTE_COMMENTS, type CommentDraft } from './comment-drafts.ts'
 import { sendNoteComments } from './comment-send.ts'
 import { noteLineAnchor } from './models.ts'
 import type { NotesLibraryModel } from './useNotesLibraryModel.ts'
@@ -44,7 +44,15 @@ export function useNoteComments(model: NotesLibraryModel, deliver = sendNoteComm
     setAnchors(draft?.comments.map(c => c.anchor) ?? [])
   }
   const hasComments = anchors.length > 0
-  const locate = useMemo(() => hasComments && content ? indexCommentSource(content) : undefined, [content, hasComments])
+  const [settled, setSettled] = useState(content)
+  const defer = editing && hasComments && (content?.length ?? 0) > 16_384
+  useEffect(() => {
+    if (!defer) return
+    const timer = setTimeout(() => setSettled(content), 350)
+    return () => clearTimeout(timer)
+  }, [defer, content])
+  const indexed = defer ? settled : content
+  const locate = useMemo(() => hasComments && indexed ? indexCommentSource(indexed) : undefined, [indexed, hasComments])
   const locations = useMemo(() => anchors.map(anchor => locate?.(anchor)), [anchors, locate])
   const invalid = locations.some(location => !location)
 
@@ -75,10 +83,15 @@ export function useNoteComments(model: NotesLibraryModel, deliver = sendNoteComm
     }
     paint()
     // Both the Markdown renderer and the rich editor can mount or replace text after layout.
-    const observer = new MutationObserver(paint)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const observer = new MutationObserver(() => {
+      if (!defer) return paint()
+      clearTimeout(timer)
+      timer = setTimeout(paint, 400)
+    })
     observer.observe(scroller, { childList: true, characterData: true, subtree: true })
-    return () => { observer.disconnect(); dispose() }
-  }, [readerRef, hostTabActive, editing, anchors, active, locations, locate])
+    return () => { observer.disconnect(); clearTimeout(timer); dispose() }
+  }, [readerRef, hostTabActive, editing, anchors, active, locations, locate, defer])
 
   function update(next?: CommentDraft) {
     if (draft?.sending) return
@@ -88,14 +101,20 @@ export function useNoteComments(model: NotesLibraryModel, deliver = sendNoteComm
 
   function add(text: string, range: Range) {
     if (draft?.sending || !session?.note || !content || session.vaultId !== model.activeVaultId) return
+    if (!model.commentsReady) {
+      ctx.notify(t('Wait for the vault to load before commenting.', '笔记库信息尚未就绪，请稍后再批注。'), 'warning')
+      return
+    }
     const index = proseIndex(readerRef.current, editing)
     const selection = index?.offsets(range)
     const anchor = index && selection && createCommentAnchor(index.text, selection.start, selection.end)
     const key = (value: string) => value.replace(/\s/g, '')
-    if (!index || !anchor || key(anchor.quote) !== key(text) || !(locate ?? indexCommentSource(content))(anchor)) {
+    const resolve = indexed === content && locate ? locate : indexCommentSource(content)
+    if (!index || !anchor || key(anchor.quote) !== key(text) || !resolve(anchor)) {
       ctx.notify(unavailable, 'warning')
       return
     }
+    if (editing && indexed !== content) setSettled(content)
     const previous = draft?.comments.findIndex(c => c.anchor.quote === anchor.quote && commentOffset(index.text, c.anchor) === selection?.start) ?? -1
     const comments = draft?.comments ?? []
     if (previous < 0 && comments.length >= MAX_NOTE_COMMENTS) {
@@ -169,6 +188,6 @@ export function useNoteComments(model: NotesLibraryModel, deliver = sendNoteComm
     } finally { if (inFlight.current === request) inFlight.current = null }
   }
 
-  const memoryOnly = !!draft && (model.protectedInput || !canPersistComments(draft))
+  const memoryOnly = model.commentMemoryOnly
   return { t, source, draft, memoryOnly, textActions, locations, invalid, stale, expanded, setExpanded, focusRequest, setActive, error, jump, update, send }
 }

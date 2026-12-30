@@ -1,4 +1,5 @@
-import { advanceLiteralFence, GFM_TABLE_DELIM_RE, isGfmTableRow, splitNoteLines, type MarkdownFence } from './text-primitives.js'
+import { parseMarkdownAst, type MarkdownAstNode } from '@helmx/plugin-client'
+import { extractMarkdownFrontmatter } from '@helmx/ui'
 
 /** Coordinates are deliberately absent. The receiver resolves the quote against its own saved Markdown. */
 export type NoteCommentAnchor = { quote: string; prefix: string; suffix: string; repeated: boolean }
@@ -32,62 +33,46 @@ export function commentOffset(text: string, anchor: NoteCommentAnchor): number |
   const needle = repeated ? prefix + quote + suffix : quote
   const index = text.indexOf(needle)
   if (index < 0 || text.indexOf(needle, index + 1) >= 0) return null
-  return index + (repeated ? prefix.length : 0)
+  if (repeated) return index + prefix.length
+  // Unique words can migrate to a different paragraph after a deletion. Require
+  // the immediate word boundaries, while allowing surrounding blocks to move.
+  const left = prefix.match(/[\p{L}\p{N}]{1,8}$/u)?.[0]
+  const right = suffix.match(/^[\p{L}\p{N}]{1,8}/u)?.[0]
+  if (left && !text.slice(0, index).endsWith(left)) return null
+  if (right && !text.startsWith(right, index + quote.length)) return null
+  return index
 }
 
-function stripMarks(text: string) {
-  return text.replace(/!\[[^\]]*\]\([^)]*\)/g, '')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/__([^_]+)__/g, '$1')
-    .replace(/~~([^~]+)~~/g, '$1')
-    .replace(/\*([^*]+)\*/g, '$1')
-    .replace(/(^|[^\p{L}\p{N}])_([^_]+)_(?=$|[^\p{L}\p{N}])/gu, '$1$2')
-    .replace(/\\([\\`*_{}[\]()#+\-.!])/g, '$1')
-    .replace(/<br\s*\/?\s*>/gi, ' ')
-}
-
-export function stripSimpleInlineMarkdown(line: string): string {
-  return line.replace(/^[ \t]*(?:>[ \t]*)+/, '')
-    .replace(/^[ \t]{0,3}#{1,6}[ \t]+/, '')
-    .replace(/^[ \t]*(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?/, '')
-    .split(/`([^`]+)`/g).map((part, i) => i % 2 ? part : stripMarks(part)).join('')
-    .replace(/\s+/g, ' ').trim()
-}
-
-function bodyStart(lines: string[]) {
-  if (lines[0]?.trim() !== '---') return 0
-  for (let i = 1; i < lines.length; i++) {
-    const line = lines[i]!
-    if (/^(---|\.\.\.)$/.test(line.trim())) return i + 1
-    if (line && !/^(?:\s|#|[A-Za-z_][\w.-]*\s*:)/.test(line)) return 0
-  }
-  return 0
-}
-
-/** Build once per revision when checking a batch. Keep physical source lines through hidden Markdown syntax. */
+/** Ignore definitions and link destinations. The same GFM parser as the reader
+ * decodes entities, escaped punctuation and nested inline formatting. */
 export function indexCommentSource(content: string) {
-  const lines = splitNoteLines(content.replace(/^\uFEFF/, ''))
+  const frontmatter = extractMarkdownFrontmatter(content)
+  const source = frontmatter?.body ?? content.replace(/^\uFEFF/, '')
+  const raw = source.split(/\r?\n/)
   const spans: { line: number; end: number }[] = []
-  let text = ''
-  let fence: MarkdownFence | null = null
-  let table = false
-  for (let i = bodyStart(lines); i < lines.length; i++) {
-    let line = lines[i]!
-    const previous: MarkdownFence | null = fence
-    fence = advanceLiteralFence(line, fence)
-    if (previous !== fence) { table = false; continue }
-    if (!fence) {
-      table = isGfmTableRow(line) && (table || GFM_TABLE_DELIM_RE.test(lines[i + 1] ?? ''))
-      if (table && GFM_TABLE_DELIM_RE.test(line)) continue
-      if (table) line = line.replace(/(?<!\\)\|/g, ' ')
-      if (/^\s*(?:---+|\*\*\*+|___+|===+)\s*$/.test(line)) continue
+  let text = '', space = false
+  function visit(node: MarkdownAstNode) {
+    if (node.type === 'break' || (node.type === 'html' && /^<br\s*\/?\s*>$/i.test(node.value ?? ''))) space = true
+    if (node.type === 'definition' || node.type === 'footnoteDefinition') return
+    if (node.type === 'text' || node.type === 'inlineCode' || node.type === 'code') {
+      let line = node.position?.start?.line ?? 1
+      if (node.type === 'code' && /^\s*(?:>\s*)*(?:`{3,}|~{3,})/.test(raw[line - 1] ?? '')) line++
+      for (const value of (node.value ?? '').split(/\r?\n/)) {
+        const physical = line++ + (frontmatter?.bodyLineOffset ?? 0)
+        const part = value.replace(/\s+/g, ' ').trim()
+        if (!part) { space = true; continue }
+        const last = spans.at(-1)
+        if (text && (space || /^\s/.test(value) || last?.line !== physical)) text += ' '
+        text += part
+        if (last?.line === physical) last.end = text.length
+        else spans.push({ line: physical, end: text.length })
+        space = /\s$/.test(value)
+      }
     }
-    const part = fence ? line.replace(/\s+/g, ' ').trim() : stripSimpleInlineMarkdown(line)
-    if (!part) continue
-    text += (text ? ' ' : '') + part
-    spans.push({ line: i + 1, end: text.length })
+    for (const child of node.children ?? []) visit(child)
+    if (node.type === 'tableCell') space = true
   }
+  visit(parseMarkdownAst(source))
   return (anchor: NoteCommentAnchor) => {
     const start = commentOffset(text, anchor)
     if (start === null) return null

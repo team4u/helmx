@@ -3,7 +3,7 @@ import {
   CONTEXT_REF_MAX_TOTAL_BYTES, MAX_CONTEXT_REFERENCES_PER_INPUT, asRecord, isPosInt,
   selectionReference, selectionSizeIssue, utf8ByteLength,
 } from '@helmx/plugin-client'
-import { indexCommentSource, type NoteCommentAnchor } from '../comment-anchor.js'
+import { indexCommentSource, type NoteCommentAnchor } from './comment-anchor.ts'
 import { noteLocationContent } from '../navigation.js'
 import {
   buildClientNoteDeepLinkTarget, formatNoteReferenceId, NOTES_PLUGIN_ID, NOTES_PROFILE_ID,
