@@ -75,6 +75,32 @@ test('新会话创建后笔记库离线时拒绝发送，恢复后可以沿用�
   assert.equal(h.faux.state.callCount, 1)
 })
 
+test('定位引用缺少版本或目标不匹配时不会改发整行正文', async t => {
+  const h = await fixture(t)
+  const source = h.references[0]!
+  for (const target of [buildNoteTarget(path, 'default', 'L2'), buildNoteTarget('other.md', 'default', 'L2', h.sha256)]) {
+    await assert.rejects(h.kernel.conversations.submitInput(h.id, text, {
+      references: [{ ...source, target: `${target}&context=location` }],
+    }), { code: 'validation_error' })
+  }
+  assert.equal(h.faux.state.callCount, 0)
+  assert.deepEqual(await h.inputs(), [])
+})
+
+test('选区耗尽上下文预算时不会跳过服务端版本检查或创建空会话', async t => {
+  const h = await fixture(t)
+  const note = await h.read()
+  const comments = ['a', 'b', 'c', 'd'].map(char => ({
+    anchor: { quote: char.repeat(16_384), prefix: '', suffix: '', repeated: false }, comment: '缩短',
+  }))
+  const content = comments.map(c => c.anchor.quote).join('\n')
+  const calls: string[] = []
+  await assert.rejects(sendNoteComments({ locale: 'zh-CN', callAction: async id => { calls.push(id) } }, {
+    note: { ...note, content }, vault: note.vault, path, comments,
+  }), /总长度超限/)
+  assert.deepEqual(calls, [])
+})
+
 test('选区和引用行以外的修改也会使整条批注在发送时被拒绝', async t => {
   const h = await fixture(t)
   await h.save()

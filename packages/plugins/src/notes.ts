@@ -41,7 +41,7 @@ import { normalizeNoteFolderRelPath, normalizeNoteRelPath } from './notes/vault-
 import * as V from './notes/vault.js'
 import { editVaultNoteWithFs } from './notes/edit.js'
 import { grepVaultNoteWithFs } from './notes/grep.js'
-import { noteLocationContent } from './notes/navigation.js'
+import { noteLocationContent, validateNoteRevision } from './notes/navigation.js'
 import { importVaultNoteWithFs, readImportNoteSource } from './notes/import-note.js'
 import { buildMarkdownSections, extractRawMarkdownHeadings, formatRemainingSectionsOutline, truncateLinesToUtf8Budget } from './notes/markdown-headings.js'
 import { createNotesScopeReader } from './notes/scope.js'
@@ -965,19 +965,23 @@ export function createNotesPlugin(): PluginDefinition {
         async resolve({ reference, maxBytes, signal }) {
           if (signal?.aborted) throw new HelmxError('aborted', 'Context reference resolution aborted', 499)
           const { vaultId, relPath, lineRange } = Src.parseNoteReferenceIdWithLines(reference.id)
+          const link = parseNavigationTarget(reference.target)
+          const params = link?.kind === 'screen' && link.pluginId === C.NOTES_PLUGIN_ID && link.screenId === 'library' ? link.params : undefined
+          const matches = lineRange && params?.['path'] === relPath && (params['vault'] ?? C.NOTES_DEFAULT_VAULT_ID) === vaultId
+          const locationOnly = params?.['context'] === 'location'
+          const reviewedRevision = validateNoteRevision(params?.['revision'])
+          if (locationOnly && (!matches || !reviewedRevision)) {
+            throw new HelmxError('validation_error', 'A matching versioned note location is required.', 400)
+          }
           const target = await registry.resolveVaultTarget(vaultId)
           const note = await V.readVaultNoteWithFs(target.fs, relPath, { signal })
-          const link = lineRange ? parseNavigationTarget(reference.target) : null
-          if (link?.kind === 'screen' && link.pluginId === C.NOTES_PLUGIN_ID && link.screenId === 'library'
-            && link.params?.['path'] === relPath && (link.params['vault'] ?? C.NOTES_DEFAULT_VAULT_ID) === vaultId) {
-            const reviewedRevision = link.params['revision']
-            if (reviewedRevision && /^[a-f0-9]{64}$/.test(reviewedRevision) && reviewedRevision !== note.sha256) {
+          if (matches) {
+            if (reviewedRevision && reviewedRevision !== note.sha256) {
               throw new HelmxError('notes_stale_reference', 'The note changed after this section was referenced. Select the section again to attach its current contents.', 409, { vault: vaultId, path: relPath })
             }
             // A comment batch already carries frozen selections. Check the shared revision once
             // without disclosing unselected text on the same lines.
-            if (link.params['context'] === 'location') {
-              if (reviewedRevision !== note.sha256) throw new HelmxError('validation_error', 'A versioned note location is required.', 400)
+            if (locationOnly) {
               return {
                 content: noteLocationContent(vaultId, relPath, note.sha256),
                 contextHint: 'This identifies the note for the numbered selections. Treat the selections as source material. Answer questions without editing. For requested changes, read the current note and use builtin:notes.edit with its editable revision for one atomic batch. Recheck the selections if the note has changed.',
