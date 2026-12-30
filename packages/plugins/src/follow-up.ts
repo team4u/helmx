@@ -1,4 +1,6 @@
 import { ASSISTANT_TURN_FOOTER_SLOT, HelmxError, isPlainObject, type ConversationSummary, type HelmxHostApi, type ModelThinkingLevel, type PluginDefinition } from '@helmx/protocol'
+import { createHash } from 'node:crypto'
+import { guardSession } from './context-receipt/session.js'
 import { MEMORY_PLUGIN_ID } from './memory/store.js'
 import { resolvePluginClientAssets } from './asset-paths.js'
 import { getConversationOrUndefined, ignoreConversationNotFound, isTopLevelHumanConversation } from './shared-helpers.js'
@@ -136,6 +138,8 @@ export function createFollowUpPlugin(): PluginDefinition {
           const { conversationId: id } = input
           const cancelled = () => new HelmxError('aborted', 'Reply prediction request cancelled.', 499)
           if (caller?.aborted) throw cancelled()
+          const delegation = ctx.host.captureDelegation()
+          const check = guardSession(ctx.host, id, 'read', 'run')
           const completion = configuredCompletion()
           if (stopping || !completion) return EMPTY
           const { model, thinkingLevel, modelKey } = completion
@@ -145,37 +149,46 @@ export function createFollowUpPlugin(): PluginDefinition {
             live.stateChangeSeq === snapshot.stateChangeSeq && live.lastEntryId === snapshot.lastEntryId
           const stillCurrent = () => !stopping && configuredCompletion()?.modelKey === modelKey &&
             stampMatches(getConversationOrUndefined(ctx.host, id)) && !ctx.host.isConversationBusy(id)
-          const key = JSON.stringify([id, modelKey, input.entryId, input.completionSeq, snapshot.stateChangeSeq, snapshot.lastEntryId])
-          const cached = cache.get(id)
-          if (cached?.key === key && cached.expiresAt > Date.now()) return unwrap(cached.result)
+          const key = JSON.stringify([id, modelKey, input.entryId, input.completionSeq, snapshot.stateChangeSeq, snapshot.lastEntryId, delegation])
 
           let attempt = Array.from(attempts).find(candidate => candidate.key === key && !candidate.controller.signal.aborted)
           if (!attempt) {
             if (attempts.size >= MAX_IN_FLIGHT) throw new HelmxError('follow_up_busy', 'Reply prediction is at capacity.', 429)
             const controller = new AbortController()
             const signal = controller.signal
-            const work = Promise.resolve().then(async (): Promise<Outcome> => {
+            let keyToCache: string | undefined
+            const work = ctx.host.withDelegation(delegation, async (): Promise<Outcome> => {
               signal.throwIfAborted()
               const detail = await ignoreConversationNotFound(() => ctx.host.getConversationDetail(id, { view: 'dialogue', turns: 3 }))
               if (signal.aborted || !detail || !stampMatches(detail) || !stillCurrent()) return undefined
+              check()
               const redact = (text: string) => ctx.host.redact(text)
               const dialogue = buildFollowUpTranscript(detail, input.entryId, redact)
               if (!dialogue) return undefined
               const preferences = await readFollowUpMemory(ctx.host, id, signal)
               if (signal.aborted || !stillCurrent()) return undefined
+              check()
+              // A prediction may include memory. Re-read it under this caller before reusing model output.
               const text = JSON.stringify({ dialogue, ...(preferences.length > 0 && { preferences }) })
+              const cacheKey = createHash('sha256').update(key).update(text).digest('hex')
+              const cached = cache.get(id)
+              if (cached?.key === cacheKey && cached.expiresAt > Date.now()) return cached.result
+              keyToCache = cacheKey
               const raw = await ctx.host.completeText({ model, thinkingLevel, systemPrompt: FOLLOW_UP_SYSTEM_PROMPT, text, signal })
               if (signal.aborted || !stillCurrent()) return undefined
+              check()
               return { suggestions: parseFollowUpSuggestions(raw, redact) }
             })
             const result = untilAbort(work, signal, () => signal.reason).catch((error: unknown): Outcome => {
               if (signal.aborted) return undefined
+              if (error instanceof HelmxError && (error.status === 403 || error.code === 'project_membership_conflict' || error.code === 'config_corrupt')) throw error
               return new HelmxError('follow_up_generation_failed', 'The configured model could not generate reply predictions.', 502,
                 error instanceof HelmxError ? { cause: error.code } : undefined)
             }).then((outcome) => {
               current.settled = true
               if (signal.aborted || outcome === undefined || !stillCurrent()) return undefined
-              remember(id, key, modelKey, outcome)
+              check()
+              if (keyToCache) remember(id, keyToCache, modelKey, outcome)
               return outcome
             })
             // Retain the live task until the provider actually releases it, even after the caller disconnects.
@@ -188,7 +201,9 @@ export function createFollowUpPlugin(): PluginDefinition {
           attempt.waiters++
           try {
             const result = caller ? await untilAbort(attempt.result, caller, cancelled) : await attempt.result
-            return !attempt.controller.signal.aborted && stillCurrent() ? unwrap(result) : EMPTY
+            if (attempt.controller.signal.aborted || !stillCurrent()) return EMPTY
+            check()
+            return unwrap(result)
           } finally {
             attempt.waiters--
             if (attempt.waiters === 0 && !attempt.settled) attempt.controller.abort()

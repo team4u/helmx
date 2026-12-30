@@ -116,13 +116,14 @@ export class ContextReceiptTracker {
   }
 
   /** Correlate a settled `pi.assistant` entry with the earliest pending receipt for `(conversationId, taskId)`. */
-  observeAssistantEntry(fact: ContextReceiptAssistantEntryFact): ContextReceiptSessionDoc | null {
+  observeAssistantEntry(fact: ContextReceiptAssistantEntryFact, beforeSettle?: (pending: ContextReceiptRecord) => void): ContextReceiptSessionDoc | null {
     const state = this.states.get(fact.conversationId)
     if (!state) return null
     const targetIndex = state.history.findIndex((r) => r.taskId === fact.taskId && r.outcome === 'pending')
     if (targetIndex < 0) return null
 
     const target = state.history[targetIndex]!
+    beforeSettle?.(target)
     let promptTokensDelta: number | undefined
     if (fact.outcome === 'ok' && fact.measuredUsage !== undefined) {
       for (let i = targetIndex - 1; i >= 0; i -= 1) {

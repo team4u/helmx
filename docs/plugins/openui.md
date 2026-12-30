@@ -59,6 +59,8 @@ helmx openui validate 'root = Card([Text("Hello")])' --json
 
 ## 动作与数据边界
 
+`validate_spec` 和 `present` 都支持只读查询。`present_ui` 只返回校验回执，不创建独立资源，也不授予后续操作权限。用户点击时，`@Call` 和 `@Refresh` 通过宿主 `callAction` 传递卡片所属会话，刷新额外指定 `intent: query`。`@Send` 通过宿主 `submitInput` 提交到目标会话。宿主按当时的权限判断，目标动作停用或权限被撤销后，已通过校验的卡片也无法继续调用该动作。
+
 `@Call` 和 `@Refresh` 使用与 `run_action` 相同的 `pluginId.actionId`。直接复制动作发现结果的 `actionId`，例如 `core:nodes.list` 或 `builtin:openui.validate_spec`。插件标识中的冒号保留，插件和动作之间用点号分隔。校验失败时不会尝试其他写法或自动派发。
 
 - `@Call("插件标识.动作名", 输入对象, "结果变量名")` 在用户操作后调用已注册的动作。结果变量要预先声明。输入与授权由宿主再次检查。危险按钮会请求确认，同一控件在途防重，迟到回复不能覆盖较新的结果。

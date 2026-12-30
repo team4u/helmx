@@ -6,7 +6,7 @@ import {
   CONTEXT_RECEIPT_DOC, CONTEXT_RECEIPT_GET_INPUT_SCHEMA,
   CONTEXT_RECEIPT_GET_OUTPUT_SCHEMA, CONTEXT_RECEIPT_HISTORY_INPUT_SCHEMA, CONTEXT_RECEIPT_HISTORY_OUTPUT_SCHEMA,
   CONTEXT_RECEIPT_PLUGIN_ID, asAssistantEntryFact, asConversationTurnContextEvent,
-  type ContextReceiptSessionDoc,
+  type ContextReceiptRecord, type ContextReceiptSessionDoc,
 } from './context-receipt/contracts.js'
 import { ContextReceiptTracker } from './context-receipt/tracker.js'
 
@@ -33,6 +33,8 @@ export function createContextReceiptPlugin(options: ContextReceiptPluginOptions 
     ...resolvePluginClientAssets(CONTEXT_RECEIPT_PLUGIN_ID, 'context-receipt', 'context_receipt_plugin_client_missing'),
     definePlugin(ctx) {
       const tracker = new ContextReceiptTracker(options)
+      // A later assistant entry may arrive outside the original model request's invocation.
+      const pending = new WeakMap<ContextReceiptRecord, () => void>()
       const receipt = sessionTelemetry<ContextReceiptSessionDoc>(ctx, CONTEXT_RECEIPT_DOC, {
         id: 'context-receipt-lifecycle',
         forget: id => tracker.deleteConversation(id),
@@ -43,16 +45,20 @@ export function createContextReceiptPlugin(options: ContextReceiptPluginOptions 
         assistant(raw) {
           const fact = asAssistantEntryFact(raw, text => ctx.host.redact(text))
           if (!fact) return
-          const doc = tracker.observeAssistantEntry(fact)
+          const doc = tracker.observeAssistantEntry(fact, record => pending.get(record)!())
           if (doc) receipt.write(fact.conversationId, doc)
         },
       })
       receipt.on('conversation.turn_context', raw => {
         const event = asConversationTurnContextEvent(raw)
-        if (event) receipt.write(event.conversationId, tracker.observe(event))
+        if (event) receipt.observe(event.conversationId, check => {
+          const doc = tracker.observe(event)
+          pending.set(doc.latest, check)
+          receipt.write(event.conversationId, doc)
+        })
       })
 
-      const query = { visibility: 'public', idempotent: true } as const
+      const query = { visibility: 'public', idempotent: true, readOnly: true } as const
       sessionAction(ctx, {
         ...query, id: 'get', description: 'Read the latest context receipt for a conversation (--conversation-id or --current)',
         inputSchema: CONTEXT_RECEIPT_GET_INPUT_SCHEMA, outputSchema: CONTEXT_RECEIPT_GET_OUTPUT_SCHEMA,
