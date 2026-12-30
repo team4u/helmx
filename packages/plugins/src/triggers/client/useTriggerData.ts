@@ -6,6 +6,17 @@ import { useTriggerRunRevision } from './run-data.ts'
 import { resolveLocalizedText } from '@helmx/ui'
 import { TRIGGERS_COPY, triggersActionFailed } from './copy.ts'
 
+function useTriggerList<T>(name: 'crons' | 'webhooks', action: 'cron_list' | 'webhook_list') {
+  const signal = usePluginDocState<number>(`${name}_revision`)
+  const query = usePluginQuery<T>(action, {}, { revision: signal.data, enabled: signal.status === 'ready' })
+  const error = signal.error ?? query.error
+  return {
+    data: query.data, error,
+    status: error !== undefined ? 'error' : query.data === undefined ? 'loading' : 'ready',
+    retry: signal.error !== undefined ? signal.retry : query.retry,
+  }
+}
+
 export function useTriggerData(profileId?: string) {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
@@ -15,8 +26,8 @@ export function useTriggerData(profileId?: string) {
       ? resolveLocalizedText(TRIGGERS_COPY.webhookCreateFailed, locale)
       : triggersActionFailed(actionId, err instanceof Error ? err.message : String(err), locale),
   })
-  const crons = usePluginDocState<{ jobs?: unknown }>('crons')
-  const webhooks = usePluginDocState<{ webhooks?: unknown }>('webhooks')
+  const crons = useTriggerList<{ jobs: unknown[] }>('crons', 'cron_list')
+  const webhooks = useTriggerList<{ webhooks: unknown[] }>('webhooks', 'webhook_list')
   const jobs = useMemo(() => {
     const rows = parseCronJobs(crons.data)
     return profileId === undefined ? rows : selectByProfile(rows, profileId)

@@ -1,18 +1,19 @@
 /**
- * cron store backed by the public `crons` doc with `(id, rev)` generation guards,
+ * cron store backed by the private `crons` doc with `(id, rev)` generation guards,
  * flush-failure rollback, startup reconciliation, and serialized writes.
  */
 import { HelmxError, type HelmxPluginContext } from '@helmx/protocol'
 import { CRON_DOC_NAME, failCorrupt, type CronClock, type CronDoc, type CronJob } from './contracts.js'
 import { buildUpdatedCronJob, sanitizeCronDescription, type CronUpdateInput } from './inputs.js'
-import { bindWorkflow } from '../workflow.js'
+import { assertTriggerAccess, authorizeTrigger, triggerDocument, triggerUsages, visibleTriggers } from '../access.js'
+import { bindsTarget } from '../contracts.js'
 import { assertValidSchedule, nextFireTime, parseCronDoc, resolveCronText } from './parse.js'
 
 export function createCronStore(ctx: HelmxPluginContext, clock: CronClock, timers: {
   clearJobTimer(id: string): void
   scheduleJob(id: string): void
 }) {
-  const doc = ctx.doc<CronDoc>(CRON_DOC_NAME, { version: 1, jobs: [] }, { public: true })
+  const doc = triggerDocument<CronDoc>(ctx, CRON_DOC_NAME, { version: 1, jobs: [] })
   const readDoc = (): CronDoc => parseCronDoc(doc.get())
 
   // Release the next writer before a claimed tick checks the current generation and delivers.
@@ -80,11 +81,9 @@ export function createCronStore(ctx: HelmxPluginContext, clock: CronClock, timer
 
   return {
     readDoc,
+    listJobs: (caller?: number) => visibleTriggers(ctx.host, 'cron', readDoc().jobs, caller),
     findJob, requireJob,
-    inUseItems: () =>
-      readDoc().jobs
-        .filter((j) => j.enabled)
-        .map((j) => ({ kind: 'cron_job', id: j.id, label: `cron job "${j.id}" (${j.schedule})` })),
+    inUseItems: () => triggerUsages(ctx.host, 'cron', readDoc().jobs.filter(j => j.enabled), j => `cron job "${j.id}" (${j.schedule})`),
     tryUpdateJob,
 
     async createJob(jobInput: Omit<CronJob, 'nextRunAt'> & { nextRunAt?: number }): Promise<CronJob> {
@@ -112,7 +111,7 @@ export function createCronStore(ctx: HelmxPluginContext, clock: CronClock, timer
           ...(redactedDescription !== undefined ? { description: redactedDescription } : {}),
           nextRunAt,
         }
-        bindWorkflow(ctx, created)
+        created.delegation = authorizeTrigger(ctx, 'cron', created)
         await commitJobs(current, [...current.jobs, created])
         return created
       })
@@ -120,10 +119,15 @@ export function createCronStore(ctx: HelmxPluginContext, clock: CronClock, timer
 
     updateJob: (input: CronUpdateInput) => editJob(input.id, job => {
       const updated = buildUpdatedCronJob(job, input, clock.now(), text => ctx.host.redact(text))
-      bindWorkflow(ctx, updated)
+      const reauthorize = bindsTarget(input) || input.text !== undefined || input.enabled === true ||
+        input.schedule !== undefined || input.timezone !== undefined || input.catchUp !== undefined
+      updated.delegation = authorizeTrigger(ctx, 'cron', updated, job, reauthorize)
       return updated
     }),
-    deleteJob: (id: string) => editJob(id, () => undefined),
+    deleteJob: (id: string) => editJob(id, () => {
+      assertTriggerAccess(ctx.host, 'cron', id, 'manage')
+      return undefined
+    }),
 
     async reconcileOnStart(): Promise<void> {
       const current = readDoc()

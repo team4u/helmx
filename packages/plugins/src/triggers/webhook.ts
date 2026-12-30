@@ -7,17 +7,19 @@ import {
   BodyError, HelmxError, SCHEMA_PRIMITIVES, assertJsonSafe, readBody, s,
   type HelmxPluginContext, type Infer, type PluginKvHandle, type Schema,
 } from '@helmx/protocol'
+import { assertRunAccess } from '../workflow/runs/access.js'
 import { createSerialQueue, errorMessageOf, listAllKvEntries, reportPluginError } from '../shared-helpers.js'
 import {
-  TRIGGER_ID_SCHEMA, TRIGGER_ID_INPUT, TRIGGER_DELETE_OUTPUT, hasTargetPatch, triggerActions,
+  TRIGGER_ID_SCHEMA, TRIGGER_ID_INPUT, TRIGGER_DELETE_OUTPUT, bindsTarget, hasTargetPatch, triggerActions,
   MAX_DESCRIPTION, MAX_TRIGGER_KEEP_LAST, TRIGGERS_PLUGIN_ID, TRIGGER_ID_RE,
   assertDescription, assertTriggerId, assertTriggerTargetPatchSyntax, assertWebhookSecret,
   EXPECTED_TRIGGER_REV, assertTriggerRevision, replyAddress, WORKFLOW_TARGET_INPUT, assertWebhooksDoc, mergeTriggerTargetPatch, normalizeTriggerTargetInput, pickTriggerTarget,
   triggerRequestPrefix, webhookPublicMeta, webhookSecretKey,
   type WebhookMeta, type WebhooksDoc,
 } from './contracts.js'
+import { assertReadable, assertTriggerAccess, authorizeTrigger, triggerDocument, triggerUsages, visibleTriggers, withTriggerAccess, type RecheckDelivery } from './access.js'
 import { assertTriggerProfileExists, buildTriggerDeliveryTarget, runOnce, type DispatchTriggerHelper } from './delivery.js'
-import { bindWorkflow, launchWorkflow, shouldNotifyLaunchFailure, workflowProvider } from './workflow.js'
+import { launchWorkflow, shouldNotifyLaunchFailure, workflowProvider } from './workflow.js'
 
 const MAX_WEBHOOK_BODY_BYTES = 256 * 1024
 export const STOP_REQUEST_WAIT_MS = 10_000
@@ -219,7 +221,7 @@ export function createWebhookRequestTracker(isActive: () => boolean): WebhookReq
 
 function createWebhookStore(ctx: HelmxPluginContext) {
   const { host } = ctx
-  const doc = ctx.doc<WebhooksDoc>('webhooks', { webhooks: [] }, { public: true })
+  const doc = triggerDocument<WebhooksDoc>(ctx, 'webhooks', { webhooks: [] })
   const mutationQueue = createSerialQueue()
   const readDoc = (): WebhooksDoc => assertWebhooksDoc(doc.get())
   const writeDoc = (next: WebhooksDoc): void => doc.set(assertWebhooksDoc(next))
@@ -316,9 +318,9 @@ function createWebhookStore(ctx: HelmxPluginContext) {
       }
       return mutationQueue.enqueue(async () => {
         if (getWebhook(id)) throw new HelmxError('webhook_exists', `webhook '${id}' already exists`, 409, { id })
-        bindWorkflow(ctx, meta)
+        const delegation = authorizeTrigger(ctx, 'webhook', meta)
         try {
-          writeDoc({ webhooks: [...readDoc().webhooks, meta] })
+          writeDoc({ webhooks: [...readDoc().webhooks, { ...meta, delegation }] })
           await doc.flush()
           await host.secrets.set(webhookSecretKey(id), secret)
         } catch (secretError) {
@@ -336,6 +338,7 @@ function createWebhookStore(ctx: HelmxPluginContext) {
           throw secretError
         }
         setSecretRedaction(id, secret)
+        assertReadable(host, 'webhook', meta)
         return { webhook: webhookPublicMeta(meta) }
       })
     },
@@ -357,9 +360,10 @@ function createWebhookStore(ctx: HelmxPluginContext) {
         const prev = requireWebhook(id, current)
         assertTriggerRevision(prev, input.expectedRev)
         const nextDesc = description === undefined ? prev.description : description === '' ? undefined : description
-        const target = mergeTriggerTargetPatch(prev, input)
-        bindWorkflow(ctx, target)
-        const updated: WebhookMeta = {
+        const target = { id, ...mergeTriggerTargetPatch(prev, input) }
+        const delegation = authorizeTrigger(ctx, 'webhook', target, prev, bindsTarget(input))
+        const updated = {
+          delegation,
           id: prev.id, rev: randomUUID(), hasSecret: prev.hasSecret,
           ...(nextDesc !== undefined ? { description: nextDesc } : {}),
           ...pickTriggerTarget(target),
@@ -367,16 +371,18 @@ function createWebhookStore(ctx: HelmxPluginContext) {
           createdAt: prev.createdAt,
         }
         await commitDoc(current, { webhooks: current.webhooks.map(w => w === prev ? updated : w) })
+        assertReadable(host, 'webhook', updated)
         return { webhook: webhookPublicMeta(updated) }
       })
     },
 
-    listWebhooks: () => ({ webhooks: readDoc().webhooks.map((w) => webhookPublicMeta(w)) }),
+    listWebhooks: (caller?: number) => ({ webhooks: visibleTriggers(host, 'webhook', readDoc().webhooks, caller).map(webhookPublicMeta) }),
 
     async deleteWebhook(input: { id: string }): Promise<{ deleted: true }> {
       const id = assertTriggerId('webhook', input.id)
       return mutationQueue.enqueue(async () => {
         const current = readDoc()
+        assertTriggerAccess(host, 'webhook', id, 'manage')
         requireWebhook(id, current)
         await commitDoc(current, { webhooks: current.webhooks.filter((w) => w.id !== id) })
         try {
@@ -459,12 +465,20 @@ function createWebhookRequestHandler(
       return webhookError(409, 'webhook_changed', 'the webhook configuration changed; please resend with the current secret')
     }
 
+    return withTriggerAccess(host, 'webhook', metaAtDispatch, recheck => deliver(metaAtDispatch, auth, text, recheck))
+  }
+
+  async function deliver(metaAtDispatch: WebhookMeta, auth: { deliveryId: string; timestamp: string }, text: string, recheck: RecheckDelivery): Promise<Response> {
+    const { id } = metaAtDispatch
     if (metaAtDispatch.workflowPresetId !== undefined) {
       const deliveryId = createHash('sha256').update(auth.deliveryId).digest('hex')
       const key = `${id}:${metaAtDispatch.rev}:${deliveryId}`
       try {
         const previous = workflowProvider(ctx)?.findDelivery(id, metaAtDispatch.rev, deliveryId, Date.now() - WEBHOOK_DEDUP_TTL_MS)
-        if (previous !== undefined) return acceptedResponse(previous)
+        if (previous !== undefined) {
+          assertRunAccess(host, previous, 'read')
+          return acceptedResponse(previous)
+        }
         const runId = await runOnce(workflowStarts, key, async () => {
           let payload: unknown
           if (metaAtDispatch.passPayload) {
@@ -472,6 +486,7 @@ function createWebhookRequestHandler(
             try { parsed = JSON.parse(text) } catch { throw new HelmxError('invalid_webhook_payload', 'Expected a JSON request body', 400) }
             payload = assertJsonSafe(parsed, { path: 'webhook', code: 'invalid_webhook_payload', redact: (value) => host.redact(value), maxDepth: 64, maxNodes: 20_000 })
           }
+          recheck()
           const run = await launchWorkflow(ctx, 'webhook', metaAtDispatch, deliveryId, payload)
           // The run is already durable. A diagnostic write must not change the acknowledgement.
           try { await store.updateLaunchError(metaAtDispatch, undefined) } catch (err) {
@@ -479,8 +494,11 @@ function createWebhookRequestHandler(
           }
           return run.id
         })
+        recheck()
+        assertRunAccess(host, runId, 'read')
         return acceptedResponse(runId)
       } catch (err) {
+        if (err instanceof HelmxError && (err.code === 'resource_forbidden' || err.code === 'config_corrupt')) throw err
         const code = err instanceof HelmxError ? err.code : 'webhook_dispatch_failed'
         const status = err instanceof HelmxError ? err.status : 500
         const message = safeRedactError(host, err).slice(0, 500)
@@ -488,7 +506,7 @@ function createWebhookRequestHandler(
         if (!invalidPayload) {
           try {
             if (await store.updateLaunchError(metaAtDispatch, message)) {
-              reportPluginError(host, { logTag: 'triggers', title: `Webhook ${id} could not start its workflow`, detail: message, notify: shouldNotifyLaunchFailure(metaAtDispatch, err) })
+              reportPluginError(host, { logTag: 'triggers', title: 'Webhook workflow launch failed', detail: 'Check Trigger Manager for details.', notify: shouldNotifyLaunchFailure(metaAtDispatch, err) })
             }
           } catch (writeErr) {
             console.error(`[triggers] webhook launch diagnostic flush failed: ${safeRedactError(host, writeErr)}`)
@@ -501,6 +519,8 @@ function createWebhookRequestHandler(
     const dedupKey = `${id}:${metaAtDispatch.rev}:${auth.deliveryId}`
     try {
       const accepted = await store.dedup.deliver(dedupKey, store.isActive, async () => {
+        recheck()
+        if (store.getWebhook(id)?.rev !== metaAtDispatch.rev) throw new HelmxError('webhook_changed', 'Webhook changed during delivery', 409)
         await dispatch(
           {
             id: `webhook:${id}:${auth.deliveryId}`,
@@ -515,13 +535,15 @@ function createWebhookRequestHandler(
             onDedicatedConversationId: (conversationId) =>
               store.persistDedicatedConversationId(metaAtDispatch.id, metaAtDispatch.rev, conversationId),
           }),
+          recheck,
         )
         store.dedup.record(dedupKey, Date.now())
         try { await store.dedup.flush() } catch (err) { console.error(`[triggers] webhook dedup KV flush failed: ${safeRedactError(host, err)}`) }
       })
       return accepted ? acceptedResponse() : disabledResp()
     } catch (err) {
-      if (err instanceof HelmxError && (err.code === 'runtime_closing' || err.code === 'not_found')) {
+      if (err instanceof HelmxError && (err.code === 'resource_forbidden' || err.code === 'config_corrupt')) throw err
+      if (err instanceof HelmxError && (err.code === 'runtime_closing' || err.code === 'not_found' || err.code === 'webhook_changed')) {
         return webhookError(err.status, err.code, err.message)
       }
       return webhookError(500, 'webhook_dispatch_failed', `trigger delivery failed: ${safeRedactError(host, err)}`)
@@ -540,6 +562,7 @@ export function registerWebhook(ctx: HelmxPluginContext, shared: { dispatch: Dis
     handler: (request) =>
       store.trackRequest(() => handleWebhookRequest(request)).catch((err: unknown) => {
         if (err instanceof HelmxError) {
+          if (err.code === 'resource_forbidden' || err.code === 'config_corrupt') return webhookError(err.status, err.code, 'Webhook delivery is not authorized')
           if (err.code === 'triggers_doc_corrupt') return webhookError(500, err.code, err.message)
           if (err.code === 'plugin_disabled' || err.code === 'plugin_host_disposed' || err.code === 'plugin_context_expired') {
             return webhookError(409, err.code, err.message)
@@ -559,9 +582,9 @@ export function registerWebhook(ctx: HelmxPluginContext, shared: { dispatch: Dis
     handler: store.updateWebhook,
   })
   action('list', SCHEMA_PRIMITIVES.emptyObject, WEBHOOK_LIST_OUTPUT_SCHEMA, {
-    description: 'List all webhook endpoint metadata (no secrets)',
+    description: 'List visible webhook endpoint metadata (no secrets)',
     idempotent: true,
-    handler: store.listWebhooks,
+    handler: () => store.listWebhooks(),
   })
   action('delete', TRIGGER_ID_INPUT, TRIGGER_DELETE_OUTPUT, {
     description: 'Delete a webhook endpoint (incl. secret cleanup)',
@@ -573,7 +596,7 @@ export function registerWebhook(ctx: HelmxPluginContext, shared: { dispatch: Dis
     start: () => store.start(),
     stop: () => store.stop(),
     liveTasks: () => store.liveTasks(),
-    inUse: () => store.readDoc().webhooks.map((w) => ({ kind: 'webhook_endpoint', id: w.id, label: `Webhook endpoint "${w.id}"` })),
+    inUse: () => triggerUsages(ctx.host, 'webhook', store.readDoc().webhooks, w => `Webhook endpoint "${w.id}"`),
   })
 
   const { createWebhook, updateWebhook, listWebhooks, deleteWebhook, getWebhook } = store

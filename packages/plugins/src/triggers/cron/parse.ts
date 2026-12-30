@@ -135,6 +135,7 @@ function parseCronJob(rawJob: unknown, index: number, seen: Set<string>): CronJo
   return {
     id,
     rev: rawJob.rev,
+    ...(rawJob.delegation !== undefined && { delegation: rawJob.delegation as CronJob['delegation'] }),
     ...(rawJob.description !== undefined ? { description: rawJob.description as string } : {}),
     schedule: rawJob.schedule,
     timezone: rawJob.timezone,

@@ -1,10 +1,12 @@
 /**
- * builtin:triggers shared contracts: dependency ports, public doc shapes, session modes, and boundary validation.
+ * builtin:triggers shared contracts: dependency ports, persisted doc shapes, session modes, and boundary validation.
  */
 import {
   contentReferences, pickDefinedFields, HelmxError, isJsonObject, s, type HelmxPluginContext, type PluginActionSpec, type Schema,
   type HelmxHostApi,
 } from '@helmx/protocol'
+import { actionResource } from '../resource-access.js'
+import type { StoredTrigger } from './access.js'
 import { WORKFLOW_NOTIFY_POLICIES } from '../contracts-types.js'
 import { hasControlChar } from '../shared-helpers.js'
 
@@ -43,13 +45,18 @@ export const TRIGGER_DELETE_OUTPUT = s.object({ deleted: s.boolean() })
 
 export function triggerActions(ctx: HelmxPluginContext, kind: TriggerKind) {
   return function register<I, O>(
-    command: string, inputSchema: Schema<I>, outputSchema: Schema<O>,
+    command: 'create' | 'update' | 'delete' | 'trigger' | 'list', inputSchema: Schema<I>, outputSchema: Schema<O>,
     spec: Pick<PluginActionSpec<NoInfer<I>, NoInfer<O>>, 'description' | 'idempotent' | 'handler'>,
   ): void {
     ctx.action<I, O>({
       id: `${kind}_${command}`,
       exposeToPrompt: false,
       cli: { command: [kind, command] },
+      ...(command !== 'list' && {
+        resource: actionResource<I>(TRIGGERS_PLUGIN_ID, kind,
+          command === 'trigger' ? 'run' : command === 'delete' ? 'manage' : 'write',
+          input => (input as { id: string }).id),
+      }),
       inputSchema, outputSchema,
       ...spec,
     })
@@ -139,9 +146,12 @@ export type TriggerTargetPatch = NormalizedTriggerTarget
 export const pickTriggerTarget = (src: TriggerTargetState): TriggerTargetState =>
   pickDefinedFields(src, 'workflowPresetId', 'workflowFingerprint', 'notify', 'passPayload', 'targetConversationId', 'replyToConversationId', 'mode', 'profileId', 'keepLast', 'dedicatedConversationId')
 
+export const bindsTarget = (patch: TriggerTargetPatch): boolean =>
+  patch.workflowPresetId !== undefined || patch.targetConversationId !== undefined || patch.mode !== undefined ||
+  patch.profileId !== undefined || patch.keepLast !== undefined
+
 export const hasTargetPatch = (patch: TriggerTargetPatch): boolean =>
-  patch.workflowPresetId !== undefined || patch.notify !== undefined || patch.passPayload !== undefined ||
-  patch.targetConversationId !== undefined || patch.replyToConversationId !== undefined || patch.mode !== undefined || patch.profileId !== undefined || patch.keepLast !== undefined
+  bindsTarget(patch) || patch.notify !== undefined || patch.passPayload !== undefined || patch.replyToConversationId !== undefined
 
 export function assertTriggerTargetPatchSyntax(patch: TriggerTargetPatch): void {
   const hasConv = patch.targetConversationId !== undefined
@@ -265,7 +275,7 @@ export interface WebhookMeta extends TriggerTargetState {
   createdAt: number
 }
 
-export interface WebhooksDoc { webhooks: WebhookMeta[] }
+export interface WebhooksDoc { webhooks: (WebhookMeta & StoredTrigger)[] }
 
 const docCorrupt = (detail: string): HelmxError =>
   new HelmxError('triggers_doc_corrupt', `plugin doc webhooks ${detail}`, 500, { pluginId: TRIGGERS_PLUGIN_ID })
