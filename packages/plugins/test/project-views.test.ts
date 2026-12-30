@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict'
 import { test, vi, type TestContext } from 'vitest'
 import {
-  HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, HELMX_SEARCH_CAPABILITY_ID, HelmxError, s, type ExternalAgentContextCapability,
+  HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, HELMX_SEARCH_CAPABILITY_ID, HelmxError, type ExternalAgentContextCapability,
   type HelmxPluginContext, type PluginSearchProvider,
 } from '@helmx/protocol'
 import { COLLABORATION_CAPABILITY_ID, COLLABORATION_PLUGIN_ID, type Collaboration } from '../src/collaboration/contracts.js'
 import { CONVERSATION_ACTIVITY_CAPABILITY_ID, WORKFLOW_PLUGIN_ID, type ConversationActivityCapability } from '../src/contracts.js'
 import { NOTES_SCOPE_CAPABILITY_ID, type NotesScopeReader } from '../src/notes/scope-contract.js'
-import { VAULTS_OUTPUT_SCHEMA } from '../src/notes/contracts.js'
 import { collectTrees } from '../src/collaboration/query-scope.js'
 import { hasExecutions } from '../src/collaboration/activity.js'
 import { registerProjectQueries } from '../src/projects/activity.js'
@@ -52,12 +51,8 @@ async function fixture(t: TestContext) {
         })
       } },
       { id: 'builtin:notes', name: 'Notes', definePlugin(ctx) {
-        ctx.action({
-          id: 'vaults', description: 'List vault bindings', inputSchema: s.object({}), outputSchema: VAULTS_OUTPUT_SCHEMA,
-          idempotent: true, handler: () => ({ vaults: [{ id: 'remote', label: 'Remote', nodeId: 'remote', path: '/private/root',
-            bindingId: 'a'.repeat(32), isDefault: false, online: true, exists: true }] }),
-        })
         ctx.provide<NotesScopeReader>(NOTES_SCOPE_CAPABILITY_ID, {
+          resolveAccess: scope => [{ provider: ctx.pluginId, kind: 'vault', id: scope.vault }],
           async check() { assert.fail('Building context must not probe the vault') },
           async read() { assert.fail('Building context must not read the vault') },
         })

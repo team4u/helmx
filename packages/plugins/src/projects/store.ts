@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import {
   CONVERSATION_INITIALIZER_CAPABILITY_ID, CONVERSATION_MEMBERSHIP_CAPABILITY_ID, HelmxError, checkSchema, conversationResource, parseOrThrow,
-  type ConversationMembershipCapability, type ConversationSummary, type HelmxPluginContext, type ResourceRef,
+  type ConversationMembershipCapability, type ConversationSummary, type HelmxPluginContext,
 } from '@helmx/protocol'
 import {
   asDeletedConversationId, getConversationOrUndefined, ignoreConversationNotFound, listAllKvEntries,
@@ -14,7 +14,7 @@ import {
 import { createScopeWriter } from '../scope-writes.js'
 import { COLLABORATION_SCOPE_CAPABILITY_ID, collaboration, type CollaborationScope, type ScopeProvider } from '../collaboration/contracts.js'
 import { collectTrees } from '../collaboration/query-scope.js'
-import { validateProject } from './store-fields.js'
+import { canRead, projectRef, projectView, validateProject, visibleProjectResources, workspaceReadChain } from './store-fields.js'
 import { projectInitializer } from './initializer.js'
 
 function projectRecord(id: string, value: unknown): Project {
@@ -100,8 +100,6 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
     return project
   }
 
-  const projectResource = (id: string): ResourceRef => ({ provider: ctx.pluginId, kind: 'project', id })
-
   function rootOf(conversation: ConversationSummary): number {
     const seen = new Set<number>()
     let current = conversation
@@ -121,7 +119,7 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
     resolveRootMembership(rootConversationId) {
       const { generation, projectId } = rootMembership(rootConversationId)
       requireProject(projectId)
-      return { generation, owner: projectResource(projectId) }
+      return { generation, owner: projectRef(projectId) }
     },
   })
 
@@ -153,47 +151,67 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
     for (const [id, registration] of registrations) if (registration.projectId === projectId) busy(id)
   }
 
-  async function save(project: Project, initial = false): Promise<Project> {
+  async function save(project: Project, caller: number | undefined, initial = false): Promise<Project> {
     if (!initial) project.updatedAt = Math.max(Date.now(), project.updatedAt + 1)
     projects.set(project.id, projectRecord(project.id, project))
     rebuild()
     await projects.flush()
-    return requireProject(project.id)
+    return projectView(ctx, requireProject(project.id), caller)
   }
 
-  async function create(input: CreateProject): Promise<Project> {
+  async function create(input: CreateProject, caller?: number): Promise<Project> {
     const now = Date.now()
     const project = { ...input, id: randomUUID(), createdAt: now, updatedAt: now, resources: input.resources ?? [] }
-    await validateProject(ctx, project, list())
-    return save(project, true)
+    const check = () => ctx.host.assertResourceAccess([projectRef(project.id)], 'write', caller)
+    check()
+    const recheck = await validateProject(ctx, project, list(), undefined, caller)
+    check()
+    recheck()
+    return save(project, caller, true)
   }
 
-  async function update({ projectId, expectedUpdatedAt, ...patch }: UpdateProject): Promise<Project> {
+  async function update({ projectId, expectedUpdatedAt, ...patch }: UpdateProject, caller?: number): Promise<Project> {
+    const check = () => ctx.host.assertResourceAccess([projectRef(projectId)], 'write', caller)
+    check()
     assertNotDeleting(projectId)
     const previous = requireProject(projectId)
     if (expectedUpdatedAt !== undefined && expectedUpdatedAt !== previous.updatedAt) {
       throw new HelmxError('project_conflict', `Project '${projectId}' has changed. Reload it before editing.`, 409, { expectedUpdatedAt, updatedAt: previous.updatedAt })
     }
+    // A filtered view cannot replace the full set or implicitly clear its hidden default.
+    function checkReplacement() {
+      if (patch.resources === undefined && patch.defaultWorkspaceId === undefined) return
+      const visible = visibleProjectResources(ctx, previous, caller)
+      if ((patch.resources !== undefined && visible.length !== previous.resources.length) ||
+          (patch.defaultWorkspaceId !== undefined && previous.defaultWorkspaceId && !visible.some(r => r.id === previous.defaultWorkspaceId))) {
+        throw new HelmxError('resource_forbidden', '无法用不完整的项目资料替换原配置', 403)
+      }
+    }
+    checkReplacement()
     const project = { ...previous, name: patch.name ?? previous.name }
     if (patch.resources !== undefined) project.resources = patch.resources ?? []
     for (const key of ['description', 'instructions', 'defaultProfileId', 'defaultWorkspaceId'] as const) {
       if (patch[key] === null) delete project[key]
       else if (patch[key] !== undefined) project[key] = patch[key]
     }
-    await validateProject(ctx, project, list(), previous)
-    return save(project)
+    const recheck = await validateProject(ctx, project, list(), previous, caller)
+    check()
+    checkReplacement()
+    recheck()
+    return save(project, caller)
   }
 
-  async function archive(projectId: string, archived: boolean): Promise<Project> {
+  async function archive(projectId: string, archived: boolean, caller?: number): Promise<Project> {
+    ctx.host.assertResourceAccess([projectRef(projectId)], 'manage', caller)
     if (archived) assertCustomProject(projectId)
     assertNotDeleting(projectId)
     const project = requireProject(projectId)
-    if (archived === (project.archivedAt !== undefined)) return project
+    if (archived === (project.archivedAt !== undefined)) return projectView(ctx, project, caller)
     if (archived) {
       assertNoRegistrations(projectId)
       project.archivedAt = Date.now()
     } else delete project.archivedAt
-    return save(project)
+    return save(project, caller)
   }
 
   function assertCustomProject(id: string) {
@@ -205,11 +223,11 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
   }
 
   // Take one synchronous snapshot while holding the write queue. Do not yield before the membership write.
-  function assertMovable(roots: number[], from: string, to: string): void {
-    const source = projectResource(from), destination = projectResource(to)
-    ctx.host.assertResourceAccess([source], 'manage')
+  function assertMovable(roots: number[], from: string, to: string, caller?: number): void {
+    const source = projectRef(from), destination = projectRef(to)
+    ctx.host.assertResourceAccess([source], 'manage', caller)
     if (!roots.length) return
-    ctx.host.assertResourceAccess([destination], 'manage')
+    ctx.host.assertResourceAccess([destination], 'manage', caller)
     const { ids } = collectTrees(ctx, roots)
     for (const [id, { sourceId }] of registrations) {
       if (ids.has(id)) busy(id)
@@ -218,8 +236,8 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
     const work = collaboration(ctx)
     for (const id of ids) {
       const target = conversationResource(id)
-      ctx.host.assertResourceAccess([target, source], 'manage')
-      ctx.host.assertResourceAccess([target, destination], 'manage')
+      ctx.host.assertResourceAccess([target, source], 'manage', caller)
+      ctx.host.assertResourceAccess([target, destination], 'manage', caller)
       const c = ctx.host.getConversation(id)
       if (ctx.host.isConversationBusy(id) || c.status === 'working' || c.status === 'blocked' || c.pendingAskCount > 0 || c.contextUsage?.compacting || work?.pending(id)) busy(id)
     }
@@ -234,25 +252,26 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
     return record
   }
 
-  async function move({ projectId, fromProjectId, conversationId: id, expectedMembershipGeneration }: MoveProjectConversation) {
+  async function move({ projectId, fromProjectId, conversationId: id, expectedMembershipGeneration }: MoveProjectConversation, caller?: number) {
+    ctx.host.assertResourceAccess([projectRef(projectId)], 'manage', caller)
     if (ctx.host.getConversation(id).parentConversationId !== undefined) {
       throw new HelmxError('validation_error', `Only top-level conversations can move. Conversation #${id} is a child.`, 400)
     }
     const previous = rootMembership(id)
+    ctx.host.assertResourceAccess([projectRef(previous.projectId)], 'manage', caller)
+    ctx.host.assertResourceAccess([conversationResource(id), projectRef(previous.projectId)], 'manage', caller)
     if (previous.projectId !== fromProjectId || (expectedMembershipGeneration !== undefined && previous.generation !== expectedMembershipGeneration)) {
       throw new HelmxError('project_membership_conflict', `Project membership of conversation #${id} has changed`, 409)
     }
     assertNotDeleting(fromProjectId)
     requireProject(fromProjectId)
     joinable(projectId)
-    if (projectId === fromProjectId) {
-      ctx.host.assertResourceAccess([conversationResource(id), projectResource(projectId)], 'manage')
-      return previous
-    }
-    assertMovable([id], fromProjectId, projectId)
+    if (projectId === fromProjectId) return previous
+    assertMovable([id], fromProjectId, projectId, caller)
     const record = transfer(id, projectId, previous)
     reviseMemberships()
     await memberships.flush()
+    ctx.host.assertResourceAccess([conversationResource(id), projectRef(projectId)], 'read', caller)
     return record
   }
 
@@ -274,32 +293,45 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
     await deletions.flush()
   }
 
-  async function remove(projectId: string): Promise<void> {
+  async function remove(projectId: string, caller?: number): Promise<void> {
+    ctx.host.assertResourceAccess([projectRef(projectId)], 'manage', caller)
     assertCustomProject(projectId)
     if (!deletions.get(projectId)) {
       requireProject(projectId)
       assertNoRegistrations(projectId)
-      assertMovable(members(projectId), projectId, DEFAULT_PROJECT_ID)
+      assertMovable(members(projectId), projectId, DEFAULT_PROJECT_ID, caller)
       deletions.set(projectId, true)
     }
     await deletions.flush()
     const roots = members(projectId)
-    assertMovable(roots, projectId, DEFAULT_PROJECT_ID)
+    assertMovable(roots, projectId, DEFAULT_PROJECT_ID, caller)
     await finishDelete(projectId, roots)
   }
 
-  const capability: ProjectContextCapability = { get, list, resolve }
+  // Internal membership, placement and writes must always see the complete stored configuration.
+  const capability: ProjectContextCapability = {
+    get(id) {
+      const project = get(id)
+      return project && projectView(ctx, project)
+    },
+    list: () => list().filter(p => canRead(ctx, [projectRef(p.id)])).map(p => projectView(ctx, p)),
+    resolve(id) {
+      const project = resolve(id)
+      return project && projectView(ctx, project, id)
+    },
+  }
   const store = {
-    ...capability, require: requireProject, joinable, membership, rootMembership, resolveMembership,
+    get, list, resolve, require: requireProject, joinable, membership, rootMembership, resolveMembership,
     members, memberIds: memberships.listConversationIds, exclusive,
   }
   function scope(project: Project | undefined): CollaborationScope | undefined {
     if (!project) return
     assertNotDeleting(project.id)
+    ctx.host.assertResourceAccess([projectRef(project.id)], 'read')
     const { id, defaultProfileId, defaultWorkspaceId, archivedAt, resources } = project
     return {
       id, defaultProfileId, defaultWorkspaceId, archived: archivedAt !== undefined,
-      workspaces: resources.flatMap(r => r.kind === 'workspace' ? [{ id: r.id, nodeId: r.nodeId, cwd: r.cwd }] : []),
+      workspaces: resources.flatMap(r => r.kind === 'workspace' && canRead(ctx, workspaceReadChain(r)) ? [{ id: r.id, nodeId: r.nodeId, cwd: r.cwd }] : []),
     }
   }
   ctx.provide<ScopeProvider>(COLLABORATION_SCOPE_CAPABILITY_ID, {
@@ -308,8 +340,8 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
   })
   ctx.provide(PROJECT_CONTEXT_CAPABILITY_ID, capability)
   const sourceMembership = (id: number) => resolveMembership(ctx.host.getConversation(id))
-  ctx.provide(CONVERSATION_INITIALIZER_CAPABILITY_ID, projectInitializer(projectId => {
-    ctx.host.assertResourceAccess([projectResource(projectId)], 'write')
+  ctx.provide(CONVERSATION_INITIALIZER_CAPABILITY_ID, projectInitializer(ctx, projectId => {
+    ctx.host.assertResourceAccess([projectRef(projectId)], 'write')
     return joinable(projectId)
   }, sourceMembership, reserve))
   registerProjectActions(ctx, store, { create, update, archive, remove, move })

@@ -51,7 +51,7 @@ import type {
 
 import { WORKFLOW_DATE_RULE_PRESETS, WORKFLOW_NOTIFY_POLICIES, type WorkflowRuntimeKind } from './contracts-types.js'
 export * from './contracts-types.js'
-export { PROJECTS_PLUGIN_ID, PROJECT_MEMBERSHIP_DOC, membershipSchema as projectMembershipSchema } from './projects/contracts.js'
+export { PROJECT_MEMBERSHIP_DOC, membershipSchema as projectMembershipSchema } from './projects/contracts.js'
 
 /** Frozen release pins. The production registry is compared against these in the integration suite. */
 export const STABLE_ACTIONS = [

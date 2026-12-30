@@ -325,7 +325,12 @@ test('项目引用整库或空目录只保存一个范围，按需列举、搜�
   await assertRejectsCode(() => read(), 'reference_provider_unavailable')
   await assertRejectsCode(() => run('create', { name: 'Unavailable', resources: [root] }), 'reference_provider_unavailable')
   const saved = await run<Project>('update', { projectId: project.id, name: 'Renamed' })
-  assert.deepEqual(saved.resources, [folder])
+  assert.deepEqual(saved.resources, [])
+  await assertRejectsCode(() => run('update', { projectId: project.id, resources: saved.resources }), 'resource_forbidden', 403)
+  await plugins.enable('builtin:notes')
+  await notes('remove_vault', { id: source.id })
+  await notes('add_vault', { id: source.id, path })
+  assert.deepEqual((await run<Project>('get', { projectId: project.id })).resources, [folder])
   assert.deepEqual((await run<Project>('update', { projectId: project.id, resources: [] })).resources, [])
 })
 
