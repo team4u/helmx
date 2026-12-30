@@ -97,7 +97,7 @@ Helmx 内置 27 个插件，隐私掩码默认关闭，其他插件默认启用�
 ### 架构与工程规范
 
 - [微内核架构总览](architecture/overview.md)：单向包依赖、机制与策略分离及进程边界。
-- [Helmx 1.0 基础架构设计提案](architecture/20261230%20Helmx%201.0%20基础架构设计文档.md) 讨论资源身份、共享接口、授权与作用域、契约版本、数据升级与恢复。现行行为仍以架构总览和各领域手册为准。
+- [Helmx 1.0 基础架构设计提案](architecture/20261230%20Helmx%201.0%20基础架构设计文档.md) 讨论资源身份、共享接口、授权与作用域、契约版本、数据升级与恢复。[三模块原型验证](architecture/resource-prototype.md)记录了 Notes、Workflow 和 Conversation 的实测结果与限制。现行行为仍以架构总览和各领域手册为准。
 - [EnvFabric 跨节点执行](architecture/envfabric.md)：出站连接、单 RPC 目录树快照、受控跨节点文件系统（`ScopedNodeFs`）、[版本化文件编辑](architecture/envfabric.md#版本化文件编辑)、只读 Git 历史与附加快照、命令执行、节点自动升级策略与 TCP 隧道。
 - [持久会话状态机与安全边界](architecture/pi-durable.md)：全平权协作边界（`human` / `helmx` 分类、`self_mutation_forbidden`）、分叉血缘（`forkedFrom`）、CAS 乐观锁、`SecretStash` 机密隔离与审批流程。
 - [生命周期 Hook 与全界面扩展点](architecture/extension-points.md)：后端 4 个 Hook 与前端 `ctx.ui` 10 种扩展点（含 8 个宿主插槽）。
