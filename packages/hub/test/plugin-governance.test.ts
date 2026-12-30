@@ -397,6 +397,64 @@ test('插件配置分层：磁盘不固化 default、sources 三态溯源、null
   for (const bad of [{ token: null }, { nope: 'x' }, { token: 42 }]) await rejectsCode(store.set('ext:req', bad, reqSchema), 'validation_error', 400)
 })
 
+test('每个内置插件的动态目标、宿主保护入口、独立工具和公开文档都经过资源接入审查', async t => {
+  const dataDir = useTempDir(t, 'helmx-access-catalog-')
+  const { app, kernel: { plugins } } = await createHubTestApp({ dataDir, cwd: dataDir })
+  t.onTestFinished(() => app.close())
+  await plugins.enable('builtin:privacy')
+  // The capability baseline already locks names and routes. Here a missing resource
+  // binding must have an explicit explanation, including for default-off plugins.
+  type Review = { host?: string; collection?: string; dynamic?: string; local?: string; tools?: string; docs?: string }
+  const reviewed: Record<string, Review> = {
+    acp: { collection: 'list', docs: 'acp_runtime acp_turns agents status' },
+    btw: { host: 'ask dismiss join keep stop turns', docs: 'btw' },
+    changes: { dynamic: 'inspect_workspace inspect_workspace_file' },
+    collaboration: {
+      host: 'brief_assistant discussion_source publish_reply suggest_discussion',
+      collection: 'activity artifacts effects handoff_candidates messages relations topics waits', docs: 'revision scope-directory',
+    },
+    'context-receipt': { host: 'get history', docs: 'receipt' },
+    'follow-up': { host: 'generate' },
+    magpie: { docs: 'meta' },
+    memory: { collection: 'dream_status search', tools: 'update_memory' },
+    mentions: { collection: 'list_artifacts list_conversations list_mentionable list_workspace_files' },
+    mermaid: {},
+    notes: { host: 'add_vault remove_vault', collection: 'complete_notes search vaults', docs: 'meta' },
+    openui: { host: 'present', local: 'validate_spec' },
+    plan: { host: 'get handoff handoff_draft set_mode toggle update_draft', tools: 'plan_propose plan_save', docs: 'plan plan-badges' },
+    'port-forward': { collection: 'list', docs: 'activity rules runtime' },
+    privacy: {},
+    projects: { dynamic: 'create', collection: 'complete_projects list', docs: 'directory membership query-revision' },
+    'skill-kits': {},
+    steps: { host: 'clear dismiss get', tools: 'update_steps', docs: 'steps' },
+    swarm: { collection: 'complete_board_members list_groups', docs: 'board-badges board-state index' },
+    terminal: { collection: 'complete_terminals list mark_read presets_list prune_exited recent_workspaces', docs: 'preferences presets sessions summary' },
+    tiers: { docs: 'meta' },
+    title: { host: 'generate' },
+    'token-speed': { docs: 'speed' },
+    triggers: { collection: 'cron_list run_summaries webhook_list', docs: 'crons_revision webhooks_revision' },
+    visual: { local: 'present validate' },
+    workflow: {
+      dynamic: 'preset_save run run_graph save subagent', collection: 'child_links complete_workflows list mark_read preset_list resume_failed runs task_page',
+      tools: 'SubagentWorkflow subagent', docs: 'run-activity run-badges runs runs-signal task-scope',
+    },
+    worktree: { dynamic: 'worktree_attach_current worktree_detach_current', collection: 'list_worktrees' },
+  }
+  const actions = plugins.listActions().filter(a => a.pluginId.startsWith('builtin:'))
+  const manifests = plugins.listManifests()
+  assert.deepEqual(manifests.map(m => m.id).sort(), Object.keys(reviewed).map(id => `builtin:${id}`).sort())
+  assert.deepEqual(actions.filter(a => a.stable).map(a => `${a.pluginId}.${a.id}`).sort(), ['builtin:notes.read_text', 'builtin:notes.save'])
+  for (const m of manifests) {
+    assert.equal(m.status, 'active', m.id)
+    const { host, collection, dynamic, local, tools, docs } = reviewed[m.id.slice('builtin:'.length)]!
+    const unbound = actions.filter(a => a.pluginId === m.id && !a.resource).map(a => a.id).sort()
+    assert.deepEqual(unbound, [host, collection, dynamic, local].flatMap(ids => ids?.split(' ') ?? []).sort(), m.id)
+    assert.equal(m.docs.map(d => d.name).sort().join(' '), docs ?? '', m.id)
+    assert.equal(m.tools.filter(t => t.sourceKind !== 'action').map(t => t.name).sort().join(' '), tools ?? '', m.id)
+  }
+  assert.equal(actions.length, 218)
+})
+
 test('createHelmx 全部内置插件的只读契约投影完整暴露 presentationMetaSchema', async (t) => {
   const dataDir = useTempDir(t, 'helmx-hub-manifests-')
   const { app, kernel } = await createHubTestApp({ dataDir, cwd: dataDir })
