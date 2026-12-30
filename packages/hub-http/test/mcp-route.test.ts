@@ -112,7 +112,7 @@ test('HTTP and MCP retain the process allowlist and principal across nested ctx.
         id: 'target', description: 'Target', inputSchema: EMPTY_OBJ, outputSchema: ANY_OBJ,
         handler: (_input, caller) => {
           calls.push('target')
-          return { principal: caller.callerPrincipal, conversationId: caller.conversationId }
+          return { principal: caller.callerPrincipal, conversationId: caller.conversationId, source: ctx.host.captureDelegation().conversationId }
         },
       })
     },
@@ -134,7 +134,7 @@ test('HTTP and MCP retain the process allowlist and principal across nested ctx.
       assert.match(result.content[0]!.text, /process_token_action_forbidden/)
       assert.deepEqual(calls, [])
     } else {
-      assert.deepEqual(await response.json(), { principal: 'worker', conversationId: 7 })
+      assert.deepEqual(await response.json(), { principal: 'worker', conversationId: 999, source: 7 })
       assert.equal(result.isError, undefined)
       assert.deepEqual(calls, ['target', 'target'])
     }
@@ -386,7 +386,7 @@ test('/api/mcp: enforces CONVERSATION_ACTION_GUARD_CAPABILITY_ID live on tools/l
       id: 'ext:notes',
       definePlugin(ctx) {
         ctx.action({ id: 'read', description: 'Read', idempotent: true, inputSchema: EMPTY_OBJ, outputSchema: ANY_OBJ, handler: () => ({ note: 'hello' }) })
-        ctx.action({ id: 'save', description: 'Save', idempotent: false, inputSchema: EMPTY_OBJ, outputSchema: ANY_OBJ, handler: () => ({ saved: ++saveCalls }) })
+        ctx.action({ id: 'save', description: 'Save', stable: true, idempotent: false, inputSchema: EMPTY_OBJ, outputSchema: ANY_OBJ, handler: () => ({ saved: ++saveCalls }) })
         ctx.action({ id: 'scoped', description: 'Scoped', idempotent: true, readOnly: true, scope: { conversationIds: [2] }, inputSchema: EMPTY_OBJ, outputSchema: ANY_OBJ, handler: () => ({}) })
         for (let i = 1; i <= 12; i++) {
           ctx.action({ id: `mutate_${i}`, description: `Mut ${i}`, idempotent: false, inputSchema: EMPTY_OBJ, outputSchema: ANY_OBJ, handler: () => ({ op: i }) })

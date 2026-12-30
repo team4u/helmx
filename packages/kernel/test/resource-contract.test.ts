@@ -17,8 +17,10 @@ const scoped = { surface: 'http', authKind: 'process', callerPrincipal: 'plugin:
 
 test('resource interfaces bind the whole advertised method set to one active contract', async t => {
   const { host } = await openTestPluginHost(t)
+  const stop = createBarrier(t)
   const id = `${provider}.document`
   const define = (pluginId: string, fault?: 'shape' | 'missing' | 'duplicate') => makeTestPlugin(pluginId, ctx => {
+    if (pluginId === provider) ctx.service({ id: 'owner', start() {}, stop: () => stop.wait() })
     if (pluginId === provider) ctx.resourceInterface({ id, version: 1, methods: { read: 'get', save: 'set' } })
     const kind = pluginId === provider ? 'page' : 'text'
     const resolve = () => [{ provider: pluginId, kind, id: '1' }]
@@ -43,9 +45,13 @@ test('resource interfaces bind the whole advertised method set to one active con
     assert.deepEqual(entry.contract, pinAction(entry))
     assert.ok(!('resolve' in entry.resource!))
   }
+  const closing = host.disable(provider, { force: true })
+  await stop.entered
+  try {
+    assert.deepEqual(host.listActions(), [])
+    await rejectsCode(host.invokeAction('test:other', 'get', {}), 'plugin_disabled', 409)
+  } finally { stop.release(); await closing }
   await host.disable('test:other')
-  assert.equal(host.listActions().length, 2)
-  await host.disable(provider)
   assert.deepEqual(host.listActions(), [])
   await host.enable(provider)
   assert.equal(host.listActions().length, 2)
@@ -72,7 +78,8 @@ test('stable calls bind the requested contract, authorized resource and current 
   assert.deepEqual(tool.contract, contract)
   await rejectsCode(host.executeTool('save_doc', {}, { conversationId: 1, expectedContract: { ...contract, fingerprint: 'b'.repeat(64) } }), 'contract_mismatch', 409)
   await rejectsCode(host.executeTool('save_doc', {}, { conversationId: 2, expectedContract: tool.contract }), 'resource_forbidden', 403)
-  host.prepareAction(provider, 'save', {}, { conversationId: 2, readResult: true }, reader)
+  await rejectsCode(host.invokeAction(provider, 'save', {}, { conversationId: 1 }, reader), 'contract_required', 409)
+  host.prepareAction(provider, 'save', {}, { conversationId: 2, expectedContract: contract, readResult: true }, reader)
   const expectedTarget = host.prepareAction(provider, 'save', {}, { expectedContract: contract }, admin).target
   assert.ok(expectedTarget)
   id = 'B'

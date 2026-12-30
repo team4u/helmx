@@ -9,6 +9,7 @@ interface Invocation {
   readonly subjects: readonly string[]
   readonly allowActions?: ReadonlySet<string>
   readonly conversationId?: number
+  readonly targetId?: number
   readonly principal?: string
   readonly query: boolean
 }
@@ -45,7 +46,9 @@ export class InvocationScope {
     }
     const subjects = new Set(parent?.subjects)
     for (const subject of ceiling?.subjects ?? []) subjects.add(subject)
-    const scopeId = parent?.allowActions ? parent.conversationId : ceiling?.allowActions ? ceiling.conversationId : conversationId ?? parent?.conversationId ?? ceiling?.conversationId
+    // A relay can select a peer for a plugin action, while the original caller still owns the delegation.
+    const scopeId = parent ? parent.conversationId : ceiling ? ceiling.conversationId : conversationId
+    const targetId = conversationId ?? parent?.targetId ?? scopeId
     if (caller.surface === 'plugin' && caller.callerPluginId) subjects.add(`plugin:${caller.callerPluginId}`)
     if (caller.surface === 'http' && caller.authKind !== 'process' && !parent) subjects.add('user:owner')
     if (conversationId !== undefined && caller.authKind !== 'user') subjects.add(`agent:${conversationId}`)
@@ -55,8 +58,8 @@ export class InvocationScope {
     for (const limit of [caller.allowActions, ceiling?.allowActions]) {
       if (limit) allowActions = new Set(limit.filter(id => !allowActions || allowActions.has(id)))
     }
-    const effective = { ...caller, callerPrincipal: principal, ...(query && { intent: 'query' as const }) }
-    return this.calls.run({ subjects: [...subjects], allowActions, principal, conversationId: scopeId, query }, () => operation(effective, scopeId))
+    const effective = { ...caller, callerPrincipal: principal, originConversationId: scopeId, ...(query && { intent: 'query' as const }) }
+    return this.calls.run({ subjects: [...subjects], allowActions, principal, conversationId: scopeId, targetId, query }, () => operation(effective, targetId))
   }
 
   assertAction(pluginId: string, actionId: string): void {

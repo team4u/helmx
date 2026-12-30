@@ -329,7 +329,7 @@ export class CapabilityRegistry {
     const caller: ActionCallerIdentity = options.caller ?? { surface: 'http' };
     this.actions.assertInvocableBy(entry, caller);
     if (context.expectedContract !== undefined) assertPin(context.expectedContract, entry.manifest.contract!);
-    if (entry.manifest.stable && caller.surface === 'http' && caller.authKind && context.expectedContract === undefined) {
+    if (entry.manifest.stable && (caller.authKind || caller.surface === 'run_action' || caller.surface === 'tool') && context.expectedContract === undefined) {
       throw new HelmxError('contract_required', 'A stable action requires a bound version and fingerprint', 409);
     }
     if (context.files?.length && entry.manifest.acceptsFiles !== true) {
@@ -349,6 +349,9 @@ export class CapabilityRegistry {
         403,
         { pluginId, actionId, intent: 'query' },
       );
+    }
+    if (caller.surface === 'plugin' && caller.originConversationId !== undefined && caller.originConversationId !== context.conversationId) {
+      options.assertConversationActionGuard?.({ conversationId: caller.originConversationId, pluginId, actionId, idempotent: flags.idempotent, surface: 'plugin' });
     }
     if ((caller.surface === 'plugin' || caller.authKind === 'process') && context.conversationId !== undefined && options.assertConversationActionGuard !== undefined) {
       options.assertConversationActionGuard({

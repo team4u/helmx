@@ -5,7 +5,7 @@
  */
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib'
 import {
-  ACTION_CATALOG_HEADERS, ACTION_FINGERPRINT_HEADER, errorMessageOf, HelmxError,
+  ACTION_CATALOG_HEADERS, ACTION_FINGERPRINT_HEADER, assertPin, errorMessageOf, HelmxError,
   isPluginSummaryActive, omitUndefined, redactJsonValue,
   type ActionManifest, type PluginActionContext, type PluginManagementPort,
 } from '@helmx/protocol'
@@ -168,10 +168,11 @@ export async function handleActionsDomain(ctx: RouteContext, kernel: Pick<Plugin
  * the conversation field even when its grant deliberately omits a conversation. */
 export function invokeHttpAction(
   ctx: RouteContext, plugins: Pick<PluginRoutesHost, 'invokeAction'>, pluginId: string, actionId: string,
-  input: unknown, bodyConversationId?: number, intent?: 'query', files?: PluginActionContext['files'],
+  input: unknown, bodyConversationId?: number, intent?: 'query', files?: PluginActionContext['files'], selected?: ActionManifest['contract'],
 ) {
   const pair = readActionContractHeaders(ctx.request.headers)
-  const expectedContract = pair && { pluginId, actionId, ...pair }
+  const expectedContract = pair ? { pluginId, actionId, ...pair } : selected
+  if (selected && expectedContract) assertPin(expectedContract, selected)
   const scope = ctx.authKind === 'process' ? ctx.processScope : undefined
   const conversationId = isScopedProcessToken(scope) ? scope.conversationId : scope?.conversationId ?? bodyConversationId
   return plugins.invokeAction(pluginId, actionId, input,

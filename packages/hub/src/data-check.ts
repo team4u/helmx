@@ -6,7 +6,7 @@ import { isAbsolute, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
 import { assertHubDataFormats, HUB_DATA_FORMATS, HUB_DATA_FILE, HUB_WRITER_LOCK, readHubGeneration } from '@helmx/env-io'
-import { AccountService, CredentialService, ProviderService } from '@helmx/platform'
+import { AccountService, CredentialService, ProviderService, ResourceAccessService } from '@helmx/platform'
 
 // Baseline of the schema created by openHelmxDatabase, independent of whitespace and creation order.
 const SCHEMA_SHA256 = 'df35f9d925e62a6e02583adf26cae6dc799c8653dd4c1cca03b6e3443b0c7ec0'
@@ -104,13 +104,14 @@ export async function inspectHubData(dataDir: string, formats: unknown, thorough
   if (files.includes('state.sqlite')) {
     const encrypted = await inspectStorage(dataDir, files, thorough)
     if (encrypted && !files.includes('master.key.id')) throw new Error('encrypted session data requires the original master key identity')
-  } else if (files.some(name => ![HUB_WRITER_LOCK, 'config.json', 'providers.json', 'credentials.json', 'keys', 'master.key.id'].includes(name))) {
+  } else if (files.some(name => ![HUB_WRITER_LOCK, 'config.json', 'providers.json', 'credentials.json', 'keys', 'master.key.id', 'resource-access'].includes(name))) {
     throw new Error(`unrecognized Hub data directory or missing state.sqlite (${dataDir}). Existing data preserved.`)
   }
   try {
     await new AccountService(dataDir).status()
     await new ProviderService(dataDir).list()
   } catch { throw new Error('invalid Hub configuration. Check config.json and providers.json.') }
+  if (thorough) new ResourceAccessService(dataDir)
   await inspectKeys(dataDir, files)
   return generation
 }
