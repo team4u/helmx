@@ -68,7 +68,7 @@ const BINDING_ID = s.string({ pattern: '^[0-9a-f]{32}$', description: 'Vault bin
 const EXPECTED_BINDING = s.optional(BINDING_ID)
 const EXPECTED_SHA = s.string({ pattern: '^[a-f0-9]{64}$', description: 'SHA-256 of the entire file from a previous read' })
 const CAS_SHA_OPT = s.optional(s.string({
-  minLength: 1,
+  pattern: /\S/,
   description: 'Optional SHA-256 digest of the previous file content for optimistic CAS conflict checks',
 }))
 const VAULT_NODE_PATH_OUT = s.object({
@@ -281,19 +281,12 @@ export const EDIT_INPUT_SCHEMA = s.object({
   expectedSha256: CAS_SHA_OPT,
 })
 
-export const CREATE_PRESENTATION_SCHEMA = s.extend(VAULT_NODE_PATH_OUT, {
-  openInWorkbench: s.boolean(),
-})
-
-const EDIT_RECEIPT_FIELDS = {
+export const EDIT_OUTPUT_SCHEMA = s.extend(VAULT_TARGET_OUT, {
+  ...FILE_SHA_STAT_PROPS,
+  bindingId: BINDING_ID,
   replaced: s.boolean({ description: 'Whether the edit changed the persisted note' }),
   diff: TOOL_EDIT_DIFF_SCHEMA,
   hints: s.optional(s.array(s.string(), { maxItems: 3, description: 'Warnings about whitespace or Unicode changes in the diff' })),
-}
-export const EDIT_PRESENTATION_SCHEMA = s.extend(VAULT_NODE_PATH_OUT, EDIT_RECEIPT_FIELDS)
-export const EDIT_OUTPUT_SCHEMA = s.extend(VAULT_TARGET_OUT, {
-  ...FILE_SHA_STAT_PROPS,
-  ...EDIT_RECEIPT_FIELDS,
   revision: REVISION_OPT,
   totalLines: s.integer({ minimum: 0, description: 'Total number of lines in the updated note file' }),
   appliedEdits: s.integer({ minimum: 1, description: 'Number of planned replacements or append operations' }),
