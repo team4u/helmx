@@ -139,6 +139,14 @@ test('trusted receipt is recorded once before disclosure, a late revocation bloc
   }))
   const options = { conversationId: 3, onCommitted: async (result: unknown) => { receipts.push(result) } }
   await rejectsCode(external.invokeAction(provider, 'edit', {}, options), 'forbidden', 403)
+  const pin = host.listActions().find(a => a.id === 'edit')!.contract!
+  const { target: digest, resources } = journal.prepareAction(provider, 'edit', {}, { conversationId: 3 })
+  assert.ok(digest && resources)
+  assert.deepEqual(resources, [target('A')])
+  assert.equal(external.prepareAction(provider, 'edit', {}).resources, undefined)
+  journal.assertReceiptAccess(pin, resources, digest, 3)
+  throwsCode(() => external.assertReceiptAccess(pin, resources, digest), 'forbidden', 403)
+  throwsCode(() => journal.assertReceiptAccess(pin, [target('B')], digest), 'resource_changed', 409)
   const work = journal.invokeAction(provider, 'edit', {}, options)
   await gate.entered
   revoked = true
@@ -146,5 +154,6 @@ test('trusted receipt is recorded once before disclosure, a late revocation bloc
   await rejectsCode(work, 'resource_forbidden', 403)
   assert.equal(calls, 1)
   assert.deepEqual(receipts, [{ count: 1 }])
+  throwsCode(() => journal.assertReceiptAccess(pin, resources, digest, 3), 'resource_forbidden', 403)
   throwsCode(() => journal.prepareAction(provider, 'edit', {}, { conversationId: 3, readResult: true }), 'resource_forbidden', 403)
 })

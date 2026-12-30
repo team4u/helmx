@@ -94,6 +94,7 @@ test('payload manifest contract: formatVersion/version/entries/checksums all hol
   assert.deepEqual({ formatVersion: manifest.formatVersion, version: manifest.version, name: manifest.name }, { formatVersion: 1, version: distPkg.version, name: distPkg.name });
   assert.match(manifest.nodeEngines, /^>=/);
   assert.deepEqual(manifest.dataFormats, HUB_DATA_FORMATS);
+  assert.deepEqual(manifest.stableActions.map(pin => `${pin.pluginId}.${pin.actionId}@${pin.version}`), ['builtin:notes.read_text@1', 'builtin:notes.save@1']);
   const keys = Object.keys(manifest.entries).sort();
   assert.deepEqual(Object.keys(manifest.entryChecksums).sort(), keys);
   for (const [key, rel] of Object.entries(manifest.entries)) {

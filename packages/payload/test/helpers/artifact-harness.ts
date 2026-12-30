@@ -29,6 +29,7 @@ export const ARCHIVED_PKGS = [
 export interface PayloadManifest {
   formatVersion: number; name: string; version: string; builtAt: string;
   dataFormats: typeof import('@helmx/env-io').HUB_DATA_FORMATS;
+  stableActions: typeof import('@helmx/plugins/contracts').STABLE_ACTIONS;
   nodeEngines: string; entries: Record<string, string>; entryChecksums: Record<string, string>;
 }
 

@@ -22,6 +22,17 @@ export function canReadNote(host: Pick<HelmxHostApi, 'assertResourceAccess'>, bi
   }
 }
 
+export function assertNoteReceipt(registry: VaultRegistry, host: HelmxHostApi, resources: readonly ResourceRef[]): void {
+  const root = resources[1]
+  if (root?.provider !== NOTES_PLUGIN_ID || root.kind !== 'vault') bindingChanged()
+  const parts: unknown = JSON.parse(root.id)
+  if (!Array.isArray(parts) || parts.length !== 4 || !parts.every(v => typeof v === 'string' && v)) bindingChanged()
+  const [nodeId, vaultId, vaultDir, bindingId] = parts
+  const current = registry.resolveVaultBinding(vaultId, bindingId)
+  if (current.nodeId !== nodeId || current.vaultDir !== vaultDir) bindingChanged()
+  host.assertResourceAccess([{ provider: 'core:nodes', kind: 'node', id: nodeId }], 'read')
+}
+
 export function assertCurrentBinding(registry: VaultRegistry, binding: VaultBinding): void {
   const current = registry.resolveVaultBinding(binding.id, binding.bindingId)
   if (current.nodeId !== binding.nodeId || current.vaultDir !== binding.vaultDir) bindingChanged()

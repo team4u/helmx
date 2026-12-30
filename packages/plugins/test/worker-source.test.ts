@@ -10,6 +10,7 @@ import {
 } from '../src/workflow/dsl/index.js'
 
 import { validateAgentCallOptions } from '../src/workflow/dsl/boundary.js'
+import { prepareTestAction } from './helpers/workflow-dsl-harness.js'
 import type { WorkerMessage } from '../src/workflow/dsl/types.js'
 
 const META = 'export const meta = { name: "worker-test", description: "test" }\n'
@@ -69,7 +70,8 @@ function makeHost(onSpawn?: (req: WorkflowSpawnRequest) => Promise<{ ok: boolean
     async resumeAgent(_id, prompt) { return { ok: true, text: `resumed:${prompt}` } },
     abortAgent() {},
     async runGate() { return { ok: true, output: '' } },
-    async invokeAction(actionId) { return { pluginId: 'test', actionId, result: null } },
+    prepareAction: prepareTestAction('test'),
+    async invokeAction(_id, _input, context) { await context.onCommitted(null) },
   }
   return { host, spawns }
 }
@@ -188,7 +190,11 @@ describe('single-source host option validation, schema parsing & redaction', () 
     assert.match(fnErr.error ?? '', /Cannot pass a function across the workflow VM boundary \(at agent\(\) opts\.fn\)/)
 
     const { host } = makeHost(async () => ({ ok: false, error: 'agent boom TOP_SECRET_KEY' }))
-    host.prepareAction = async (id) => { if (id === 'prep-fail') throw new Error('prepare failed TOP_SECRET_KEY'); return { pluginId: 'p', actionId: id, idempotent: true } }
+    const prepare = prepareTestAction('p', true)
+    host.prepareAction = (id, input, context) => {
+      if (id === 'prep-fail') throw new Error('prepare failed TOP_SECRET_KEY')
+      return prepare(id, input, context)
+    }
     host.invokeAction = async () => { throw new Error('invoke failed TOP_SECRET_KEY') }
     const journalEntries: unknown[] = []
     const res = await runWorkflow({
@@ -209,7 +215,8 @@ it('worker 的进度、阶段、消息与结果超限会终止运行，即使脚
   const host: WorkflowHost = {
     spawnAgent: async () => ({ ok: true, text: 'unused' }),
     abortAgent: () => {},
-    invokeAction: async () => { calls++; return { pluginId: 'test', actionId: 'budget', result: null } },
+    prepareAction: prepareTestAction('test'),
+    invokeAction: async (_id, _input, context) => { calls++; await context.onCommitted(null) },
   }
   const prefix = 'export const meta = { name: "worker-budget", description: "t" }\n'
   for (const body of [

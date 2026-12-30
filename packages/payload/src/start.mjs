@@ -9,6 +9,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
+import { isDeepStrictEqual } from 'node:util';
 
 const payloadRoot = path.dirname(fileURLToPath(import.meta.url));
 const EXIT_ERROR = 1;
@@ -141,6 +142,8 @@ async function runPreflight(check) {
   const failures = await probeRuntimeCapabilities(entries);
   if (failures.length) fail(`runtime capability check failed:\n${failures.map(f => `- ${f}`).join('\n')}`, EXIT_DEPS_MISSING);
   if (check) console.log('[payload] runtime capability check passed (node:sqlite + esbuild transform)');
+  const { STABLE_ACTIONS } = await import('@helmx/plugins/contracts');
+  if (!isDeepStrictEqual(manifest.stableActions, STABLE_ACTIONS)) fail('Stable action contract snapshot mismatch');
   const { assertHubCandidate } = await import('@helmx/env-io');
   await assertHubCandidate(fileURLToPath(import.meta.url), manifest.version);
   return manifest;

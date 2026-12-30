@@ -49,7 +49,7 @@ import { createNotesScopeReader } from './notes/scope.js'
 import { NOTES_SCOPE_CAPABILITY_ID, type NotesScopeReader } from './notes/scope-contract.js'
 import { registerVaultWatches } from './notes/vault-watch.js'
 import { bootstrapNotes, createVaultRegistry, newBindingId, type DefaultVaultBinding, type ResolvedVaultTarget } from './notes/vault-registry.js'
-import { assertCurrentBinding, canReadNote, noteAccessGuard, noteResourceChain } from './notes/resources.js'
+import { assertCurrentBinding, assertNoteReceipt, canReadNote, noteAccessGuard, noteResourceChain } from './notes/resources.js'
 
 const NOTES_SCREEN_TARGET = `screen:${C.NOTES_PLUGIN_ID}/${C.NOTES_SCREEN_ID}`
 /** Upper bound of timeline entries `/capture` walks back from the newest turn (reached only by very long post-`/clear` histories). */
@@ -277,6 +277,7 @@ export function createNotesPlugin(): PluginDefinition {
             kind: 'note', tick,
             ...(method && { interface: { id: method === 'read' ? 'helmx.document-text' : 'helmx.document-edit', version: 1, method } }),
             resolve: input => noteResourceChain(registry.resolveVaultBinding(input.vault, expectedBinding(input)), input.path),
+            assertCurrent: resources => assertNoteReceipt(registry, ctx.host, resources),
           },
           async handler(raw, context) {
             const input = { ...raw }
