@@ -2026,6 +2026,7 @@
       "inputFields": [
         "content",
         "folder",
+        "openInWorkbench",
         "title",
         "vault"
       ]
@@ -4386,6 +4387,7 @@
     "builtin:notes:commandPalette:view-all-notes",
     "builtin:notes:commandPalette:view-inbox",
     "builtin:notes:composer.completer:note-references",
+    "builtin:notes:plugin.slot:notes-answer-actions",
     "builtin:notes:plugin.slot:notes-capture-menu-item",
     "builtin:notes:plugin.slot:notes-picker",
     "builtin:notes:plugin.slot:notes-preview-save-button",
@@ -4394,6 +4396,8 @@
     "builtin:notes:screen:library",
     "builtin:notes:sidebar.item:notes-assistant",
     "builtin:notes:sidebar.item:notes-library",
+    "builtin:notes:tool.view:note-create",
+    "builtin:notes:tool.view:note-edit",
     "builtin:openui:markdown.codeBlock:interactive-cards",
     "builtin:openui:tool.view:present",
     "builtin:openui:workbench.panel:pinned-cards",
