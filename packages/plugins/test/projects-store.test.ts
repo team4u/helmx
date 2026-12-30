@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test, vi } from 'vitest'
-import { COMPOSER_TOOLBAR_SLOT, CONVERSATION_INITIALIZER_CAPABILITY_ID, type ConversationInitializerCapability, parseNavigationTarget, suggestResourceNames, type PluginActionContext, type PluginDefinition } from '@helmx/protocol'
+import { COMPOSER_TOOLBAR_SLOT, CONVERSATION_INITIALIZER_CAPABILITY_ID, HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, type PluginContextResolver, type ConversationInitializerCapability, parseNavigationTarget, suggestResourceNames, type PluginActionContext, type PluginDefinition } from '@helmx/protocol'
 import {
   DEFAULT_PROJECT_ID, PROJECT_CONTEXT_CAPABILITY_ID, PROJECT_DELETED_EVENT, PROJECT_DIRECTORY_DOC, PROJECT_MEMBERSHIP_DOC,
   PROJECTS_PLUGIN_ID as pluginId, PROJECT_QUERY_REVISION_DOC,
@@ -19,7 +19,7 @@ import {
 
 const workspace = { kind: 'workspace', id: 'ws', name: 'Repo', cwd: '/repo', nodeId: 'local' }
 const file = { kind: 'file', id: 'doc', name: 'Readme', path: 'D:\\repo\\README.md', nodeId: 'windows' }
-const reference = { kind: 'reference', id: 'note', name: 'Plan', reference: { provider: 'builtin:notes', kind: 'note', id: '1', label: 'Note' } }
+const reference = { kind: 'reference', id: 'note', name: 'Plan', reference: { provider: 'test:documents', kind: 'document', id: '1', label: 'Note' } }
 
 const fromDefault = { fromProjectId: DEFAULT_PROJECT_ID }
 const personal = { id: DEFAULT_PROJECT_ID, label: '个人空间' }
@@ -54,7 +54,11 @@ async function setup(t: Parameters<typeof openPluginHostHarness>[0], options: Op
     },
   }
   const h = await withMemberships(t, {
-    plugins: [plugin, collaboration], seedProfiles: [makeProfile()], deferServices: true,
+    plugins: [plugin, collaboration, { id: 'test:documents', definePlugin(ctx) {
+      ctx.provide<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
+        async resolve() { assert.fail('Listing project references must not read document bodies') },
+      })
+    } }], seedProfiles: [makeProfile()], deferServices: true,
     seedConversations: [
       makeConversationSummary({ id: 1 }), makeConversationSummary({ id: 2, ownedBy: 'helmx' }),
       makeConversationSummary({ id: 3, parentConversationId: 1 }), makeConversationSummary({ id: 4, parentConversationId: 3, ownedBy: 'helmx' }),

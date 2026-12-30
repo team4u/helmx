@@ -4,7 +4,7 @@ import { hasControlChar } from '../shared-helpers.js'
 import { NOTES_MAX_FILE_BYTES, NOTES_MAX_SCAN_FILES, NOTES_VAULT_ID_RE } from './contracts.js'
 import { deriveFilenameTitle, RESERVED_FOLDER_SEGMENTS } from './text-primitives.js'
 import type { NotesScope, NotesScopeReader, NotesScopeReadResult } from './scope-contract.js'
-import { canReadNote, noteResourceChain } from './resources.js'
+import { canReadNote, noteResourceChain, vaultResource } from './resources.js'
 import { resolveVaultPathShape } from './sources.js'
 import { FS_CONCURRENT_READS, mapScopedFsNoteError, mapVaultFiles } from './vault.js'
 import { normalizeNoteFolderRelPath, normalizeNoteRelPath } from './vault-path.js'
@@ -86,7 +86,7 @@ async function scan(fs: ScopedNodeFs, prefix: string, signal?: AbortSignal) {
 }
 
 export function createNotesScopeReader(
-  registry: Pick<VaultRegistry, 'resolveVaultTarget'>,
+  registry: Pick<VaultRegistry, 'resolveVaultTarget' | 'resolveVaultBinding'>,
   host: Pick<HelmxHostApi, 'scopedFs' | 'redact' | 'assertResourceAccess'>,
 ): NotesScopeReader {
   async function binding({ vault, nodeId, vaultPath }: NotesScope, signal?: AbortSignal) {
@@ -163,6 +163,14 @@ export function createNotesScopeReader(
   }
 
   return {
+    resolveAccess({ vault, nodeId, vaultPath, folder }, path) {
+      const current = registry.resolveVaultBinding(vault)
+      if (current.id !== vault || current.nodeId !== nodeId || current.vaultDir !== vaultPath) vaultChanged()
+      if (!visible(folder, 'folder')) outsideScope()
+      if (path === undefined) return [vaultResource(current)]
+      if (!visible(path, 'note') || (folder && !path.startsWith(`${folder}/`))) outsideScope()
+      return noteResourceChain(current, path)
+    },
     async check({ ...scope }, signal) { await resolve(scope, signal) },
     async read({ ...scope }, { query, path, signal }): Promise<NotesScopeReadResult> {
       signal?.throwIfAborted()

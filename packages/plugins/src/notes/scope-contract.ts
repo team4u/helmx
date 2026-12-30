@@ -1,3 +1,5 @@
+import type { ResourceRef } from '@helmx/protocol'
+
 export const NOTES_SCOPE_CAPABILITY_ID = 'helmx.notes-scope'
 
 export interface NotesScope {
@@ -15,6 +17,8 @@ export interface NotesScopeReadResult {
 }
 
 export interface NotesScopeReader {
+  /** Resolve the current binding without file I/O. Return [vault] for discovery or [note, vault] for a scoped path. */
+  resolveAccess(scope: NotesScope, path?: string): readonly ResourceRef[]
   check(scope: NotesScope, signal?: AbortSignal): Promise<void>
   read(scope: NotesScope, options: { query?: string; path?: string; signal?: AbortSignal }): Promise<NotesScopeReadResult>
 }

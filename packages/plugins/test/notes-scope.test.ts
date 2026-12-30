@@ -21,8 +21,10 @@ function readerFor(kernel: KernelRuntime) {
 const localScope = (vaultPath: string, folder = ''): NotesScope => ({ vault: 'default', folder, nodeId: 'local', vaultPath })
 
 function localReader(root: string, fsFor: (path: string) => ScopedNodeFs) {
+  const binding = { id: 'default', bindingId: '1'.repeat(32), nodeId: 'local', vaultDir: root, label: 'Vault', isDefault: true }
   return createNotesScopeReader({
-    async resolveVaultTarget() { return { id: 'default', bindingId: '1'.repeat(32), nodeId: 'local', vaultDir: root, label: 'Vault', isDefault: true, fs: fsFor(root) } },
+    resolveVaultBinding: () => binding,
+    async resolveVaultTarget() { return { ...binding, fs: fsFor(root) } },
   }, {
     scopedFs: t => fsFor(t.rootPath), redact: s => s,
     assertResourceAccess(chain, tick) {

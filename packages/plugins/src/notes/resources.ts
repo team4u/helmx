@@ -4,12 +4,13 @@ import { noteResource } from './reference.js'
 import { normalizeNoteRelPath } from './vault-path.js'
 import { bindingChanged, type VaultBinding, type VaultRegistry } from './vault-registry.js'
 
-export function noteResourceChain(binding: VaultBinding, rawPath: string): readonly [ResourceRef, ResourceRef] {
+export function vaultResource(binding: VaultBinding): ResourceRef {
   const root = [binding.nodeId, binding.id, binding.vaultDir, binding.bindingId]
-  return [
-    noteResource(binding, normalizeNoteRelPath(rawPath)),
-    { provider: NOTES_PLUGIN_ID, kind: 'vault', id: JSON.stringify(root) },
-  ]
+  return { provider: NOTES_PLUGIN_ID, kind: 'vault', id: JSON.stringify(root) }
+}
+
+export function noteResourceChain(binding: VaultBinding, rawPath: string): readonly [ResourceRef, ResourceRef] {
+  return [noteResource(binding, normalizeNoteRelPath(rawPath)), vaultResource(binding)]
 }
 
 // Suppress only a policy denial. Missing storage, broken policy and offline exact reads stay distinguishable.

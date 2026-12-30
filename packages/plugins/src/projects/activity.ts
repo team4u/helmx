@@ -9,7 +9,7 @@ import { membershipSchema, projectIdSchema, type ProjectActivity } from './contr
 import { projectConversationsTarget } from './navigation.js'
 import { isConsultation } from './visibility.js'
 import type { ProjectStore } from './store.js'
-import { canRead, canReadMember, findNotesScopeReader, projectReadBinding, projectRef, scopeVaults, visibleProjectResources } from './store-fields.js'
+import { canRead, canReadMember, projectReadBinding, projectRef, visibleProjectResources } from './store-fields.js'
 
 type ActivityStore = Pick<ProjectStore, 'members' | 'require' | 'membership' | 'resolve' | 'list'>
 
@@ -24,11 +24,25 @@ const searchInput = s.object({
 
 type MemberStore = Pick<ProjectStore, 'require' | 'members' | 'membership'>
 
+export function visibleTrees(ctx: HelmxPluginContext, roots: number[], projectOf: (id: number) => string | undefined, caller?: number) {
+  const selection = collectTrees(ctx, roots)
+  selection.ids.clear()
+  selection.trees = selection.trees.flatMap(([root, ...children]) => {
+    const projectId = projectOf(root)
+    if (!projectId || !canReadMember(ctx, projectId, root, caller)) return []
+    const members: [number, ...number[]] = [root, ...children.filter(id => canReadMember(ctx, projectId, id, caller))]
+    for (const id of members) selection.ids.add(id)
+    return [members]
+  })
+  return selection
+}
+
 /** An in-flight page can include counts from roots that no longer appear on the page. */
 export function guardProjectRoots(ctx: HelmxPluginContext, store: MemberStore, projectId: string, conversationId?: number) {
-  store.require(projectId)
   let initial: Map<number, number> | undefined
   return () => {
+    ctx.host.assertResourceAccess([projectRef(projectId)], 'read', conversationId)
+    store.require(projectId)
     const roots = store.members(projectId).filter(id => canReadMember(ctx, projectId, id, conversationId) && !isConsultation(ctx.host.getConversation(id)))
     const current = new Map<number, number>()
     for (const id of roots) {
@@ -50,10 +64,12 @@ export function registerProjectQueries(ctx: HelmxPluginContext, store: ActivityS
       id, description: id === 'activity' ? `Review project trees in order of ${CONVERSATION_ACTIVITY_BUCKETS.join(', ')}. Archived roots come last.`
         : 'List project trees in activity order, with archived roots last. Includes reports and the conversation to open.',
       idempotent: true, readOnly: true, exposeToPrompt: false, inputSchema: activityInput, outputSchema: activityOutput,
-      handler(input) {
+      resource: projectReadBinding,
+      handler(input, caller) {
         const { projectId } = input
+        ctx.host.assertResourceAccess([projectRef(projectId)], 'read', caller.conversationId)
         store.require(projectId)
-        const selection = collectTrees(ctx, store.members(projectId, input.rootId))
+        const selection = visibleTrees(ctx, store.members(projectId, input.rootId), () => projectId, caller.conversationId)
         let conversationCount = 0
         selection.trees = selection.trees.filter(members => {
           const root = ctx.host.getConversation(members[0])
@@ -77,7 +93,6 @@ export function registerProjectQueries(ctx: HelmxPluginContext, store: ActivityS
     resource: projectReadBinding,
     async handler({ projectId, q, ...pageOptions }, { conversationId, signal }) {
       signal?.throwIfAborted()
-      ctx.host.assertResourceAccess([projectRef(projectId)], 'read', conversationId)
       const roots = guardProjectRoots(ctx, store, projectId, conversationId)
       const { ids } = collectTrees(ctx, roots())
       const visible = (id: number) => canReadMember(ctx, projectId, id, conversationId)
@@ -99,16 +114,12 @@ export function registerProjectQueries(ctx: HelmxPluginContext, store: ActivityS
   })
   ctx.provide<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID, {
     meta: { label: { en: 'Projects', 'zh-CN': '项目' }, icon: 'folder' },
-    async search({ query, limit, conversationId }, signal) {
+    search({ query, limit, conversationId }, signal) {
       if (signal.aborted) return []
-      const activeProjects = () => store.list().filter(p => p.archivedAt === undefined && canRead(ctx, [projectRef(p.id)], conversationId))
-      const projects = activeProjects()
-      const reader = projects.some(p => p.resources.some(r => r.kind === 'noteScope')) && findNotesScopeReader(ctx)
-      const vaults = reader ? await scopeVaults(ctx, conversationId, signal) : undefined
-      const bindings = reader && reader === findNotesScopeReader(ctx) ? vaults : undefined
+      const projects = store.list().filter(p => p.archivedAt === undefined && canRead(ctx, [projectRef(p.id)], conversationId))
       return rankSearchCandidates({
-        query, limit, signal, items: reader ? activeProjects() : projects, tieBreaker: p => p.id,
-        fields: p => ({ primary: [p.name], secondary: [p.description, ...visibleProjectResources(ctx, p, conversationId, bindings).map(r => r.name)] }),
+        query, limit, signal, items: projects, tieBreaker: p => p.id,
+        fields: p => ({ primary: [p.name], secondary: [p.description, ...visibleProjectResources(ctx, p, conversationId).map(r => r.name)] }),
         toResult: (p, score) => ({ id: p.id, title: p.name, subtitle: compactOneLine(p.description), icon: 'folder', score,
           target: projectConversationsTarget(p.id) }),
       })
