@@ -9,7 +9,6 @@ import * as React from 'react'
 import { act } from 'react'
 import type { ChangesInspectorModel, UseChangesInspectorModelOptions } from '../../plugins/src/changes/client/useChangesInspectorModel.ts'
 import type { WatchedConversationSnapshot } from '../../plugins/src/changes/client/inspector-helpers.ts'
-import { extractConversationTurnChanges, findTurnChangeGroup, normalizeTurnFilePath } from '../../plugins/src/changes/client/turn-changes-model.js'
 import { firstDiffStartLine, joinRepoFilePath, parseGitDiffFileResult, resolveCwdRelativeFilePath, resolveRepoRelativeFilePath } from '../../plugins/src/changes/client/diff-model.js'
 import { loadBuiltinExports, importBuiltinClientModule } from './helpers/builtin-clients.js'
 import { ensureHappyDom, flushMacrotask } from './helpers/dom-harness.js'
@@ -323,57 +322,14 @@ describe('changes-inspector-model', () => {
     })
   })
 
-  test('turn-changes-model 聚合同一文件的省略状态并保留统计与可见差异', () => {
-    const [group] = extractConversationTurnChanges([{
-      id: 10, createdAt: 1000, kind: 'pi.tool-result', data: {}, model: [
-        { role: 'toolResult', toolName: 'edit', details: { path: 'partial.ts', diff: { addedLines: 32, removedLines: 32, truncated: true, rows: [] } } },
-        { role: 'toolResult', toolName: 'edit', details: { path: 'partial.ts', diff: { addedLines: 1, removedLines: 0, truncated: false, rows: [{ kind: 'add', newLine: 4, text: 'visible' }] } } },
-        { role: 'toolResult', toolName: 'edit', details: { path: 'omitted.ts', diff: { addedLines: 15, removedLines: 10, truncated: true, rows: [] } } },
-        { role: 'toolResult', toolName: 'edit', details: { path: 'unchanged.ts', diff: { addedLines: 0, removedLines: 0, truncated: false, rows: [] } } },
-      ],
-    }])
-    const partial = group?.fileResults.get('partial.ts')
-    assert.ok(partial?.kind === 'diff')
-    assert.deepEqual([partial.truncated, partial.additions, partial.deletions], [true, 33, 32])
-    assert.deepEqual(partial.hunks.flatMap((hunk) => hunk.rows), [{ kind: 'add', newLine: 4, text: 'visible' }])
-    assert.deepEqual(group?.fileResults.get('omitted.ts'), {
-      kind: 'diff', filePath: 'omitted.ts', status: 'M', additions: 15, deletions: 10, hunks: [], truncated: true,
-    })
-    assert.deepEqual(group?.fileResults.get('unchanged.ts'), { kind: 'unchanged', filePath: 'unchanged.ts' })
-  })
-
-  test('turn-changes-model 提取每轮成功 edit/write、忽略失败/回退条目并识别工作区内外路径', () => {
-    for (const [raw, cwd, relative] of [
-      ['/repo/main/src/index.ts', '/repo/main', 'src/index.ts'],
-      ['/etc/hosts', '/repo/main', undefined],
-      ['/repo/main/../outside', '/repo/main', undefined],
-      ['/repo/main/other/..', '/repo/main', undefined],
-      ['C:\\repo\\..\\outside', 'C:\\repo', undefined],
-      ['C:\\Repo\\src\\file.ts', 'c:\\repo', 'src/file.ts'],
-      ['/src/index.ts', '/', 'src/index.ts'],
-    ] as const) assert.deepEqual(normalizeTurnFilePath(raw, cwd), { path: relative ?? raw, outsideCwd: relative === undefined })
-
-    const groups = extractConversationTurnChanges([
-      { id: 10, createdAt: 1000, kind: 'helmx.input', data: { text: 'Fix greeting\nMore detail' }, model: [] },
-      { id: 11, createdAt: 1001, kind: 'pi.assistant', data: {}, model: [{ role: 'assistant', content: [
-        { type: 'toolCall', id: 'c1', name: 'edit', arguments: { path: '/repo/main/src/a.ts' } },
-        { type: 'toolCall', id: 'c2', name: 'write', arguments: { file_path: '../outside/tmp.txt', content: 'hi\nworld' } },
-        { type: 'toolCall', id: 'c3', name: 'edit', arguments: { path: 'src/fail.ts' } },
-      ] }] },
-      { id: 12, createdAt: 1002, kind: 'pi.tool-result', data: {}, model: [
-        { role: 'toolResult', toolCallId: 'c1', toolName: 'edit', isError: false, details: { path: '/repo/main/src/a.ts', diff: { addedLines: 1, removedLines: 1, firstChangedLine: 4, truncated: false, rows: [{ kind: 'remove', oldLine: 4, text: 'oldLine' }, { kind: 'add', newLine: 4, text: 'newLine' }] } }, content: [] },
-        { role: 'toolResult', toolCallId: 'c2', toolName: 'write', isError: false, content: [] },
-        { role: 'toolResult', toolCallId: 'c3', toolName: 'edit', isError: true, content: [{ type: 'text', text: 'failed' }] },
-      ] },
-      { id: 13, createdAt: 1003, kind: 'helmx.input', data: { text: 'Rewound edit' }, model: [] },
-      { id: 14, createdAt: 1004, kind: 'pi.tool-result', data: {}, model: [{ role: 'toolResult', toolCallId: 'c4', toolName: 'edit', isError: false, details: { path: 'src/rewound.ts', diff: { addedLines: 1, removedLines: 0, firstChangedLine: 1, truncated: false, rows: [{ kind: 'add', newLine: 1, text: 'x' }] } }, content: [] }] },
-      { id: 15, createdAt: 1005, kind: 'helmx.rewind', data: { fromEntryId: '13', throughEntryId: '14' }, model: [] },
-    ], '/repo/main')
-
-    assert.equal(groups.length, 1)
-    assert.deepEqual([groups[0]?.turnNumber, groups[0]?.turnEntryId, groups[0]?.promptPreview], [1, 11, 'Fix greeting'])
-    assert.deepEqual(groups[0]?.files.map((f) => f.path), ['src/a.ts', '../outside/tmp.txt'])
-    assert.deepEqual([groups[0]?.fileOutsideCwd.has('../outside/tmp.txt'), groups[0]?.fileOutsideCwd.has('src/a.ts')], [true, false])
-    assert.equal(findTurnChangeGroup(groups, '10')?.turnEntryId, 11)
+  test('时间线进入按轮范围时清除旧工作树和搜索条件，并原样保留资源键', async () => {
+    const h = await importBuiltinClientModule('builtin:changes', 'inspector-helpers.ts') as typeof import('../../plugins/src/changes/client/inspector-helpers.ts')
+    const file = 'resource:["builtin:notes","note","work:docs/a.md"]'
+    const next = h.applyExplicitWorkbenchParams(
+      { wt: 'wt-1', file: 'old.ts', worktreeScope: 'committed', workspaceScope: 'working' },
+      { scope: 'turn', turnEntryId: '22', file }, { resetTarget: false },
+    )
+    assert.deepEqual(next, { selection: { workspaceScope: 'turn', worktreeScope: 'all', turnEntryId: '22', file }, clearSearch: true })
+    assert.deepEqual(h.parsePersistedWorkbenchSelection(next.selection), next.selection)
   })
 })

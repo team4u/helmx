@@ -3,9 +3,12 @@
  * Inspector screen, Workbench panel, WorktreeActionsSlot, PreviewFileDiffSlot & narrow/wide URL params.
  */
 import './helpers/register-happy-dom.js'
-import { workspaceFileAddress } from '@helmx/protocol/browser'
+import { resourceKey, workspaceFileAddress, type ConversationEntry } from '@helmx/protocol/browser'
 import assert from 'node:assert/strict'
-import { describe, onTestFinished, test } from 'vitest'
+import { describe, onTestFinished, test, vi } from 'vitest'
+import { deferred } from '@helmx/test-kit'
+import { assistantEntry, humanEntry, toolCall, toolRes } from './helpers/timeline-entries.js'
+import { conversationsApi } from '../src/lib/api.js'
 import * as React from 'react'
 import type { ConversationDetail, ConversationSummary, PreviewToolbarSlotProps, ToolDiffRow } from '@helmx/protocol/browser'
 import { clickBuiltinControl as clickAndFlush, loadBuiltinExports } from './helpers/builtin-clients.js'
@@ -416,13 +419,13 @@ describe('changes-client-interactions', () => {
   test('ChangesWorkbenchPanel 区分完全省略、部分省略、完整预览和无差异', async () => {
     const conv = makeConv(1)
     const edit = (path: string, addedLines: number, removedLines: number, truncated: boolean, rows: ToolDiffRow[] = []) => ({
-      role: 'toolResult', toolName: 'edit', details: { path, diff: { addedLines, removedLines, truncated, rows } },
+      role: 'toolResult', toolName: 'edit', details: { path, nodeId: 'local', replaced: true, diff: { addedLines, removedLines, truncated, rows } },
     })
     const detail: ConversationDetail = {
       ...conv,
       entries: [{ id: 22, createdAt: 1000, kind: 'pi.tool-result', data: {}, model: [
         edit('omitted.ts', 32, 32, true),
-        edit('partial.ts', 15, 10, true),
+        edit('partial.ts', 15, 10, true, [{ kind: 'add', newLine: 1, text: 'first row' }]),
         edit('partial.ts', 1, 0, false, [{ kind: 'add', newLine: 4, text: 'partial row' }]),
         edit('complete.ts', 1, 0, false, [{ kind: 'add', newLine: 1, text: 'complete row' }]),
         edit('unchanged.ts', 0, 0, false),
@@ -445,7 +448,7 @@ describe('changes-client-interactions', () => {
 
         await clickAndFlush(buttonByText(host, 'partial.ts'))
         assert.match(bodyText(), /Some changes were omitted/)
-        assert.match(bodyText(), /partial row/)
+        assert.match(bodyText(), /Edit 1.*first row.*Edit 2.*partial row/)
         assert.match(headerText(), /\+16.*−10/)
 
         await clickAndFlush(buttonByText(host, 'complete.ts'))
@@ -456,6 +459,126 @@ describe('changes-client-interactions', () => {
         assert.match(bodyText(), /No diff in the current scope/)
       },
     ))
+  })
+
+  test('按轮用资源键区分同路径的笔记库和普通文件，引用、选区与打开保留绑定和来源', async () => {
+    const inserted = captureInserts()
+    const conv = makeConv(1)
+    const pluginId = 'builtin:notes'
+    const path = 'docs/plan.md'
+    const binding = 'a'.repeat(32)
+    const work = { provider: pluginId, kind: 'note', id: JSON.stringify(['local', 'work', binding, path]), label: 'plan', hint: `work · ${path}`,
+      target: `screen:${pluginId}/library?vault=work&path=docs%2Fplan.md&binding=${binding}` }
+    const home = { provider: pluginId, kind: 'note', id: JSON.stringify(['local', 'home', 'b'.repeat(32), path]), label: 'plan', hint: `home · ${path}` }
+    const edit = (text?: string) => toolRes(13, 'edit', 'run_action', { details: {
+      path, reference: work, replaced: true, diff: { addedLines: 1, removedLines: 0, truncated: !text, rows: text ? [{ kind: 'add', newLine: 2, text }] : [] },
+    } })
+    const summary = edit()
+    const load = vi.spyOn(conversationsApi, 'getEntry').mockResolvedValue(edit('work plan'))
+    onTestFinished(() => { load.mockRestore() })
+    const detail = { ...conv, entries: [
+      humanEntry(10, 'Update plans'), assistantEntry(11, [
+        toolCall('write', 'write', { path, content: 'workspace text\n' }),
+        toolCall('edit', 'run_action', { actionId: `${pluginId}.edit`, input: { path } }),
+        toolCall('create', 'create_note', { path }),
+      ]), toolRes(12, 'write', 'write'),
+      { ...summary, model: [{ ...summary.model![0] as object, truncated: true }] },
+      toolRes(14, 'create', 'create_note', { details: { path, reference: home, openInWorkbench: false } }),
+      humanEntry(15, 'Next turn'), assistantEntry(16, [toolCall('next', 'write', { path, content: 'later text' })]), toolRes(17, 'next', 'write'),
+    ] }
+    const openTarget = vi.fn()
+    seedPluginClientModule('builtin:changes', 'workbench.tsx', { ChangesWorkbenchPanel: C.ChangesWorkbenchPanel })
+    const store = makeTestStore({
+      conversations: [conv], primaryTarget: { kind: 'conversation', conversationId: 1 }, plugins: [pluginSummary, makePlugin({ id: pluginId })],
+      conversationDetails: { 1: detail }, workbenchOpen: true, workbenchTab: 'plugin:builtin:changes/changes',
+      actionOverrides: { openTarget, loadConversationDetail: async () => undefined },
+      uiContributions: [
+        { pluginId, surface: 'screen', spec: { id: 'library', label: 'Notes', includeSourceConversationId: true, client: { module: 'notes.tsx', export: 'Notes' } } },
+        { pluginId, surface: 'tool.view', spec: { id: 'edit', toolNames: ['edit_note'], actionId: 'edit', change: 'edit' } },
+        { pluginId, surface: 'tool.view', spec: { id: 'create', toolNames: ['create_note'], change: 'create' } },
+      ],
+    })
+    const requests: string[] = []
+    await withFetchStub(async input => { requests.push(String(input)); return jsonOk({}) }, () => withMountedRoot(
+      makeChangesWorkbenchElement(store, conv, { scope: 'turn', turnEntryId: '11', file: `resource:${resourceKey(work)}` }), async ({ host }) => {
+        await waitForCondition(() => host.querySelector('.chg-viewer-body') !== null)
+        const rows = [...host.querySelectorAll<HTMLButtonElement>('.chg-file-row')]
+        const body = () => mustQuery(host, '.chg-viewer-body').textContent ?? ''
+        const selected = () => rows.filter(row => row.getAttribute('aria-selected') === 'true').map(row => row.textContent)
+        assert.deepEqual(rows.map(row => row.getAttribute('draggable')), ['true', 'false', 'false'])
+        assert.ok(rows.every(row => row.textContent?.includes('plan.md')))
+        assert.equal(dispatchDragStart(rows[1]!).size, 0)
+        assert.match(selected().join(), /work/)
+        await waitForCondition(() => body().includes('work plan'))
+        assert.deepEqual(load.mock.calls.map(([id, entryId]) => [id, entryId]), [[1, 13]])
+        assert.equal(mustQuery(host, '.chg-viewer-path').textContent, work.hint)
+        assert.ok(!host.querySelector('.helmx-diff-num-btn'))
+        await clickAndFlush(mustQuery(host, '[aria-label="Open full file"]'))
+        assert.deepEqual(openTarget.mock.calls[0]?.slice(0, 2), [`${work.target}&sourceConversationId=1`, { split: true, tabMode: 'pinned' }])
+        await clickAndFlush(mustQuery(host, '[aria-label="Reference in composer"]'))
+        assert.deepEqual(inserted[0]?.references, [work])
+        await selectNodeText(mustQuery(host, '.helmx-diff-row-add .helmx-diff-content'))
+        await clickAndFlush(buttonByText(host, 'Ask AI'))
+        const quote = inserted[1]?.references[0]
+        assert.deepEqual([quote?.id, quote?.target, quote?.quote?.sourceProvider, quote?.quote?.conversationId], [work.id, work.target, pluginId, 1])
+        await clickAndFlush(mustQuery(host, '[aria-label="Next file"]'))
+        assert.match(selected().join(), /home/)
+        assert.match(body(), /Document created/)
+        assert.ok(!host.querySelector('[aria-label="Open full file"]'))
+        await clickAndFlush(rows[0]!)
+        assert.match(body(), /workspace text/)
+        assert.equal(workspaceFileAddress(JSON.parse(dispatchDragStart(rows[0]!).get('application/x-helmx-context-ref')!)[0])?.path, path)
+        assert.ok(host.querySelector('.helmx-diff-num-btn'))
+        await clickAndFlush(rows[1]!)
+        await waitForCondition(() => body().includes('work plan'))
+        assert.deepEqual(requests, [])
+      },
+    ))
+  })
+
+  test('按轮只向来源会话补读选中文件的延迟编辑，支持单次重试并在翻页时取消', async () => {
+    const conv = makeConv(1)
+    const linked = makeConv(2, { parentConversationId: 1, cwd: '/linked' })
+    const path = '/linked/edit.ts'
+    const receipt = (id: number, callId: string, text?: string) => {
+      const entry = toolRes(id, callId, 'edit', { details: { path, nodeId: 'local', replaced: true, diff: {
+        addedLines: 1, removedLines: 0, truncated: !text, rows: text ? [{ kind: 'add', newLine: 1, text }] : [],
+      } } })
+      return text ? entry : { ...entry, model: [{ ...entry.model![0] as object, truncated: true }] }
+    }
+    const detail = { ...conv, entries: [humanEntry(1, 'Write and edit'), assistantEntry(2, [
+      toolCall('w', 'write', { path: 'first.md', content: 'written' }), toolCall('a', 'edit', { path }), toolCall('b', 'edit', { path }),
+    ]), toolRes(3, 'w', 'write'), receipt(4, 'a'), receipt(5, 'b')] }
+    const late = deferred<ConversationEntry>()
+    const load = vi.spyOn(conversationsApi, 'getEntry').mockResolvedValueOnce(receipt(4, 'wrong', 'unrelated'))
+      .mockImplementationOnce(() => late.promise).mockResolvedValueOnce(receipt(4, 'a', 'retried change'))
+      .mockResolvedValueOnce(receipt(4, 'a', 'first change')).mockResolvedValueOnce(receipt(5, 'b', 'second change'))
+    onTestFinished(() => { load.mockRestore() })
+    seedPluginClientModule('builtin:changes', 'workbench.tsx', { ChangesWorkbenchPanel: C.ChangesWorkbenchPanel })
+    const store = makeTestStore({
+      conversations: [conv, linked], primaryTarget: { kind: 'conversation', conversationId: 1 }, plugins: [pluginSummary],
+      conversationDetails: { 1: detail }, workbenchOpen: true, workbenchTab: 'plugin:builtin:changes/changes',
+      actionOverrides: { loadConversationDetail: async () => undefined },
+    })
+    await withMountedRoot(makeChangesWorkbenchElement(store, conv, { scope: 'turn', file: 'first.md' }), async ({ host }) => {
+      const body = () => mustQuery(host, '.chg-viewer-body').textContent ?? ''
+      await waitForCondition(() => host.textContent?.includes('written') === true)
+      assert.equal(load.mock.calls.length, 0)
+      await clickAndFlush(buttonByText(host, 'edit.ts'))
+      assert.deepEqual(load.mock.calls.map(([id, entryId]) => [id, entryId]), [[1, 4], [1, 5]])
+      assert.match(body(), /Retry.*Edit 2.*Loading/)
+      assert.match(mustQuery(host, '.chg-viewer-head').textContent ?? '', /\+2.*−0/)
+      await clickAndFlush(buttonByText(host, 'Retry'))
+      assert.match(body(), /retried change/)
+      assert.equal(load.mock.calls.length, 3)
+      await clickAndFlush(mustQuery(host, '[aria-label="Previous file"]'))
+      assert.ok(load.mock.calls[1]?.[2]?.signal?.aborted)
+      await React.act(async () => late.resolve(receipt(5, 'b', 'late change')))
+      assert.match(body(), /written/)
+      assert.doesNotMatch(body(), /change/)
+      await clickAndFlush(buttonByText(host, 'edit.ts'))
+      assert.match(body(), /first change.*second change/)
+    })
   })
 
   test('ChangesWorkbenchPanel under ScreenParamsContext: narrow <=680px pushes history, wide >680px replaces, back/scope clear file', async () => {
@@ -531,7 +654,7 @@ describe('changes-client-interactions', () => {
       entries: [
         { id: 21, createdAt: 1000, kind: 'helmx.input', data: { text: 'Edit notes' }, model: [] },
         { id: 22, createdAt: 1001, kind: 'pi.assistant', data: {}, model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'tc-1', name: 'edit', arguments: { path: '/tmp/non-git-dir/notes.md' } }] }] },
-        { id: 23, createdAt: 1002, kind: 'pi.tool-result', data: {}, model: [{ role: 'toolResult', toolCallId: 'tc-1', toolName: 'edit', isError: false, details: { path: '/tmp/non-git-dir/notes.md', diff: { addedLines: 1, removedLines: 0, firstChangedLine: 3, truncated: false, rows: [{ kind: 'add', newLine: 3, text: 'hello turn diff' }] } }, content: [] }] },
+        { id: 23, createdAt: 1002, kind: 'pi.tool-result', data: {}, model: [{ role: 'toolResult', toolCallId: 'tc-1', toolName: 'edit', isError: false, details: { path: '/tmp/non-git-dir/notes.md', nodeId: 'local', replaced: true, diff: { addedLines: 1, removedLines: 0, firstChangedLine: 3, truncated: false, rows: [{ kind: 'add', newLine: 3, text: 'hello turn diff' }] } }, content: [] }] },
       ],
     }
     const store = makeTestStore({ conversations: [conv1], primaryTarget: { kind: 'conversation', conversationId: 1 }, plugins: [pluginSummary], conversationDetails: { 1: conv1Detail }, workbenchOpen: true, workbenchTab: 'plugin:builtin:changes/changes' })

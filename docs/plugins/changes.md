@@ -1,6 +1,6 @@
 # 通用改动检视插件（`builtin:changes`）
 
-`builtin:changes` 在会话右侧统一工作台与独立分屏中共用同一套自适应只读 Git 彩色 Diff 检视舞台，跨越普通工作区与受管工作树，并与 `builtin:worktree`、`builtin:workflow`、`builtin:swarm` 保持零静态依赖。
+`builtin:changes` 在会话工作台中按对话轮次展示文件和笔记的改动。工作台与独立检视页也能查看普通工作区和受管工作树的 Git 差异。两种检视均为只读。
 
 ## 为什么好用 / 适用场景
 
@@ -12,7 +12,7 @@
 
 ### Web 入口
 
-1. **右侧工作台「改动」面板（主路径）**：在带 Git 工作目录的会话（或右侧子代理会话的内联「改动」页签）点击「改动」（`workbenchPanel: changes`，声明 `layout: 'full-bleed'`、`preferredWidth: 'wide'`、`purpose: 'workspace-changes'`），宿主通过显式 `purpose` 能力声明零硬编码发现该面板，默认以 `50%` 宽度（且支持自动扩宽与右上角「放大/还原」）承载统一 `<ChangesInspectorStage>`；当会话存在活跃受管工作树时，顶部可直接在「当前工作区」与各工作树分支间切换。
+1. **右侧工作台「改动」面板**。在时间线的改动摘要或单个文件的差异预览中点击「查看改动」，可直接定位到对应轮次或文件。也可以在会话工作台点击「改动」（`workbenchPanel: changes`，声明 `layout: 'full-bleed'`、`preferredWidth: 'wide'`、`purpose: 'workspace-changes'`），宿主通过显式 `purpose` 能力声明零硬编码发现该面板，默认以 `50%` 宽度（且支持自动扩宽与右上角「放大/还原」）承载统一 `<ChangesInspectorStage>`；当会话存在活跃受管工作树时，顶部可直接在「当前工作区」与各工作树分支间切换。
 2. **工作流 / Swarm 直达入口**：在「工作流与子代理」面板、子代理轨迹行或「Swarm 协同编组」面板中，点击工作树旁的「查看改动」/ Diff 图标，可直接跳转到工作台「改动」页签并自动选中对应工作树；若已在右侧查看某子代理会话，则会直接在当前会话内联切换到「改动」页签，不另开嵌套抽屉。
 3. **独立 / 全屏检视台**：经 `⌘K` Omnibox 搜索「改动」或在无会话上下文的受管工作树动作处进入 `screen:builtin:changes/inspector`。
 
@@ -41,6 +41,14 @@ helmx changes file --current --file-path packages/plugins/src/changes.ts --conte
   - 宽容器（`@container > 680px`）渲染左右双栏（左栏文件列表 + 右侧吸顶行号彩色 Diff，工作台模式默认 `240px`、独立屏模式 `300px`）；
   - 窄容器（`@container <= 680px`）自动折叠为单栏视图：仅单文件改动时直接进入 Diff，顶部提供 `< i/n >` 快速翻页与「返回文件列表」按钮，同时 `screen` 模式将筛选与文件切换同步到 URL 参数 `?wt` / `?conv` / `?scope` / `?commit` / `?base` / `?file`。
   - 支持增删行词级高亮（`computeWordDiffSegments`）、横向滚动 / `wrap-text` 自动换行切换、一键「打开完整文件」（按当前工作区 `repoRoot` 或受管工作树权威目录拼接路径并跳到首个变更行，已删除文件或无会话上下文时自动隐藏），以及超过阈值时自动折叠保护；显式指定 `file` 参数在当前范围无差异时诚实提示，不静默跳转到其他文件。
+
+#### 在工作台按轮核对改动
+
+「按轮」读取来源会话已加载的历史，即使工作目录没有 Git 仓库也能使用。轮次选择器显示提问摘要和增删行数。「在对话中定位」跳回对应回合。时间线与工作台共用宿主的 `useTurnChanges(detail)`，由宿主处理回退、工具执行结果和统计。
+
+- 时间线通过 `scope=turn`、`turnEntryId` 和可选的 `file` 打开工作台。`file` 传入宿主提供的 `TurnTouchedFile.key`。列表、选中项和翻页沿用同一标识。不同笔记库里的同路径笔记与同名工作区文件各自列出，可通过文件名和库提示辨认。
+- 同一文件的多次编辑按执行顺序展示，保留每次的增删行数和省略提示。若历史只保留了摘要，选中文件时通过 `useLoadTurnEditDiff()` 从来源会话读取对应的工具结果。切换文件会取消未完成的请求。单次读取失败时可单独重试，其他差异仍然可见。
+- 普通文件写入预览最多展示 400 行。笔记创建记录没有差异时显示创建提示。打开笔记会沿用引用中的库绑定并带上来源会话。若引用缺少可用的页面目标，工作台隐藏打开按钮。引用到输入框和划词提问均保留资源身份。插件文档不参与工作区文件拖拽、目录拼接或 Git 探测。
 
 ### 2. 入口模式差异（`workbench` vs `screen`）
 
@@ -97,7 +105,7 @@ flowchart LR
 | 插件入口与 UI 注册 | [`packages/plugins/src/changes.ts`](../../packages/plugins/src/changes.ts) |
 | 工作区只读动作与授权 | [`actions.ts`](../../packages/plugins/src/changes/actions.ts)、[`access.ts`](../../packages/plugins/src/changes/access.ts) |
 | 共享只读 Git 探测引擎 | `packages/plugins/src/git-diff/`（`git-diff-probe.ts`、`git-diff-parser.ts`、`git-diff-schemas.ts`、`git-diff-types.ts`） |
-| 前端共享舞台、工作台、独立屏与插槽 | `packages/plugins/src/changes/client/`（`ChangesInspectorStage.tsx`、`workbench.tsx`、`screen.tsx`、`slots.tsx`、`DiffViewer.tsx`、`useChangesInspectorModel.ts`、`diff-model.ts`、`inspector-helpers.ts`、`copy.ts`、`styles.css`） |
+| 前端共享舞台、工作台、独立屏与插槽 | `packages/plugins/src/changes/client/`（`ChangesInspectorStage.tsx`、`workbench.tsx`、`screen.tsx`、`slots.tsx`、`DiffViewer.tsx`、`useChangesInspectorModel.ts`、`turn-changes-model.ts`、`diff-model.ts`、`inspector-helpers.ts`、`copy.ts`、`styles.css`） |
 | 单测、集成与前端测试 | [`packages/plugins/test/git-diff.test.ts`](../../packages/plugins/test/git-diff.test.ts)、[`packages/hub/test/changes-inspect.integration.test.ts`](../../packages/hub/test/changes-inspect.integration.test.ts)、[`packages/web/test/changes-client-interactions.test.tsx`](../../packages/web/test/changes-client-interactions.test.tsx)、[`packages/web/test/changes-inspector-model.test.tsx`](../../packages/web/test/changes-inspector-model.test.tsx) |
 
 相关文档：

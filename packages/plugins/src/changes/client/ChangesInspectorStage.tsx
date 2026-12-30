@@ -12,7 +12,7 @@ import type { ContextReference } from '@helmx/protocol/browser'
 import { workspaceFileRef, selectionReference, selectionSizeIssue, usePluginContext, usePluginLocale } from '@helmx/plugin-client'
 import { CHG_COPY, chgCommitsAheadBadge, chgSummaryText, chgUnmergedBadge, chgUnpushedBadge, chgUntrackedBadge } from './copy.ts'
 import { DiffViewer, type DiffTextSelection } from './DiffViewer.tsx'
-import { firstDiffStartLine, joinRepoFilePath, resolveCwdRelativeFilePath, splitFilePath, type ChangesTargetSelection } from './diff-model.ts'
+import { fileSelectionKey, firstDiffStartLine, joinRepoFilePath, resolveCwdRelativeFilePath, splitFilePath, type ChangesFileEntry, type ChangesTargetSelection } from './diff-model.ts'
 import { ALL_COMMITTED_VALUE } from './inspector-helpers.ts'
 import type { ChangesInspectorModel } from './useChangesInspectorModel.ts'
 
@@ -111,8 +111,8 @@ export function ChangesInspectorStage({
   const effectiveStageRef = stageRef ?? internalRootRef
 
   const {
-    activeScope, effectiveWorkspaceScope, isTurnScope, selectedTurnGroup, turnOptions, turnSelectValue, isTurnEmpty,
-    selectedFileOutsideCwd, scopedConversationId, summaryLoading, isSummaryInitialLoading, summaryError, currentWorktree,
+    activeScope, effectiveWorkspaceScope, isTurnScope, turnPreview, turnOptions, turnSelectValue, isTurnEmpty,
+    referenceTarget, scopedConversationId, summaryLoading, isSummaryInitialLoading, summaryError, currentWorktree,
     currentWorkspace, isUnavailableWorktree, isNonGitWorkspace, hasReadySummary, isFilesTruncated, activeFiles,
     filteredFiles, activeCommits, showSearch, explicitFile, requestedFilePath, isExplicitFileMissing, selectedFileEntry,
     fileOpenConversationId, fileOpenRootPath, fileLoading, fileError, activeFileResult, activeDiffBase, activeBaseCommit,
@@ -121,13 +121,14 @@ export function ChangesInspectorStage({
 
   const effectiveFileStatus = (activeFileResult && 'status' in activeFileResult ? activeFileResult.status : undefined) ?? selectedFileEntry?.status
   const selectedPath = selectedFileEntry?.path
-  const fullPath = selectedPath && fileOpenRootPath !== undefined && !selectedFileOutsideCwd
+  const reference = turnPreview?.file.reference
+  const fullPath = selectedPath && fileOpenRootPath !== undefined && !model.selectedFileOutsideCwd
     ? joinRepoFilePath(fileOpenRootPath, selectedPath) : selectedPath
   const canOpenFullFile = ctx.openWorkspaceFile && fullPath && fileOpenConversationId !== undefined &&
-    (fileOpenRootPath !== undefined || selectedFileOutsideCwd) && effectiveFileStatus !== 'D' &&
+    (fileOpenRootPath !== undefined || isTurnScope) && effectiveFileStatus !== 'D' &&
     activeFileResult?.kind !== 'absent' && activeFileResult?.kind !== 'special_file'
 
-  const handleOpenFullFile = async (startLine = firstDiffStartLine(activeFileResult)) => {
+  const handleOpenFullFile = async (startLine = turnPreview?.file.startLine ?? firstDiffStartLine(activeFileResult)) => {
     if (!canOpenFullFile || openingFileRef.current) return
     openingFileRef.current = true
     setOpeningFullFile(true)
@@ -148,7 +149,7 @@ export function ChangesInspectorStage({
   const dispatchHostInsert = (payload: { references?: ReadonlyArray<ContextReference>; insertText?: string }): void => {
     if (scopedConversationId === undefined) return
     if (!dispatchHostEvent(WORKBENCH_COMPOSER_INSERT_EVENT, { conversationId: scopedConversationId, ...payload, focus: true })) {
-      if (payload.references?.some(r => r.quote)) {
+      if (payload.references && (reference || payload.references.some(r => r.quote))) {
         ctx.openScreen(`conversation:${scopedConversationId}`, { draft: { text: '', references: payload.references } })
         return
       }
@@ -168,9 +169,12 @@ export function ChangesInspectorStage({
     }
   }
 
-  const resolveFileWorkspaceRefPath = (file: { path: string; status: string }): string | undefined => {
+  const resolveFileWorkspaceRefPath = (file: ChangesFileEntry): string | undefined => {
     if (!model.referenceWorkspace || activeSelection?.kind !== 'workspace' || activeSelection.conversationId === undefined || file.status === 'D') return undefined
-    if (isTurnScope) return selectedTurnGroup?.fileOutsideCwd.has(file.path) ? undefined : file.path
+    if (file.turnFile) {
+      const { reference, outsideCwd, conversationId } = file.turnFile
+      return reference || outsideCwd || conversationId !== activeSelection.conversationId ? undefined : file.path
+    }
     return currentWorkspace?.isGitRepo ? resolveCwdRelativeFilePath({ repoRoot: currentWorkspace.repoRoot, cwd: currentWorkspace.cwd, repoRelativePath: file.path }) : undefined
   }
 
@@ -178,14 +182,15 @@ export function ChangesInspectorStage({
 
   const handleReferenceSelectedFile = (): void => {
     if (selectedFileEntry === undefined || scopedConversationId === undefined) return
+    if (reference) { dispatchHostInsert({ references: [reference] }); return }
     if (selectedWorkspaceRefPath !== undefined) { dispatchHostInsert({ references: [buildWorkspaceContextRef(model.referenceWorkspace!, selectedWorkspaceRefPath)] }); return }
     dispatchHostInsert({ insertText: `\`${fullPath}\`` })
   }
 
   const handleAskDiffSelection = (sel: DiffTextSelection): void => {
     if (selectedFileEntry === undefined || scopedConversationId === undefined) return
-    const source = selectedWorkspaceRefPath === undefined ? { id: selectedFileEntry.path, label: selectedFileEntry.path }
-      : buildWorkspaceContextRef(model.referenceWorkspace!, selectedWorkspaceRefPath, sel.startLine, sel.endLine)
+    const source = reference ?? (selectedWorkspaceRefPath === undefined ? { id: selectedFileEntry.path, label: selectedFileEntry.path }
+      : buildWorkspaceContextRef(model.referenceWorkspace!, selectedWorkspaceRefPath, sel.startLine, sel.endLine))
     const ref = selectionReference(sel.text, { ...source, label: `Diff · ${source.label}` }, scopedConversationId)
     const issue = selectionSizeIssue(ref, locale)
     if (issue) { ctx.notify(issue, 'error'); return }
@@ -194,9 +199,11 @@ export function ChangesInspectorStage({
 
   const isSingleFile = activeFiles.length === 1
   const isNarrowDiff = !isSingleFile && explicitFile !== undefined
-  const navFiles = useMemo(() => (selectedFileEntry && filteredFiles.some((f) => f.path === selectedFileEntry.path) ? filteredFiles : activeFiles), [activeFiles, filteredFiles, selectedFileEntry])
-  const selectedIndex = useMemo(() => (selectedFileEntry ? navFiles.findIndex((f) => f.path === selectedFileEntry.path) : -1), [navFiles, selectedFileEntry])
-  const stepFile = (delta: -1 | 1): void => { const next = selectedIndex >= 0 ? navFiles[selectedIndex + delta] : undefined; if (next) onStepFile(next.path) }
+  const selectedKey = selectedFileEntry && fileSelectionKey(selectedFileEntry)
+  const filteredIndex = useMemo(() => filteredFiles.findIndex(file => fileSelectionKey(file) === selectedKey), [filteredFiles, selectedKey])
+  const navFiles = filteredIndex >= 0 ? filteredFiles : activeFiles
+  const selectedIndex = filteredIndex >= 0 ? filteredIndex : activeFiles.findIndex(file => fileSelectionKey(file) === selectedKey)
+  const stepFile = (delta: -1 | 1): void => { const next = selectedIndex >= 0 ? navFiles[selectedIndex + delta] : undefined; if (next) onStepFile(fileSelectionKey(next)) }
   const fileNav = useArrowItemNavigation<HTMLDivElement>({ itemSelector: '.chg-file-row', orientation: 'vertical', roving: true })
 
   const handleDetailKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
@@ -293,8 +300,10 @@ export function ChangesInspectorStage({
               <EmptyState compact title={t(CHG_COPY.noMatchingFiles)} />
             ) : (
               filteredFiles.map((file) => {
-                const selected = selectedFileEntry?.path === file.path
+                const key = fileSelectionKey(file)
+                const selected = key === selectedKey
                 const { dir, name } = splitFilePath(file.path)
+                const subtitle = [file.hint, dir].filter(Boolean).join(' · ')
                 const refPath = resolveFileWorkspaceRefPath(file)
                 const onDragStart = (ev: DragEvent<HTMLButtonElement>): void => {
                   if (refPath === undefined || ev.dataTransfer === null) return
@@ -304,19 +313,19 @@ export function ChangesInspectorStage({
                 }
                 return (
                   <button
-                    key={file.path}
+                    key={key}
                     type="button"
                     role="option"
                     aria-selected={selected}
                     draggable={refPath !== undefined}
-                    onDragStart={onDragStart}
+                    onDragStart={refPath !== undefined ? onDragStart : undefined}
                     className={`chg-file-row flex-row w-full min-w-0${selected ? ' is-selected' : ''}`}
-                    onClick={() => onSelectFile(file.path)}
+                    onClick={() => onSelectFile(key)}
                   >
                     <span className={`chg-status-glyph shrink-0 mono chg-status-${file.status}`}>{file.status}</span>
-                    <span className="flex-col flex-1" title={file.oldPath ? `${file.oldPath} -> ${file.path}` : file.path}>
+                    <span className="flex-col flex-1 min-w-0" title={file.oldPath ? `${file.oldPath} -> ${file.path}` : [file.hint, file.path].filter(Boolean).join(' · ')}>
                       <span className="font-medium truncate">{name}</span>
-                      {dir !== '' ? <span className="chg-file-dir mono truncate">{dir}</span> : null}
+                      {subtitle ? <span className="chg-file-dir mono truncate">{subtitle}</span> : null}
                     </span>
                     <span className="flex-row-sm shrink-0 text-xs mono tabular-nums">
                       {file.binary ? <span className="text-muted">BIN</span> : file.untracked ? <span className="chg-stat-add">NEW</span> : (
@@ -338,7 +347,10 @@ export function ChangesInspectorStage({
         <div className="flex-col flex-1 min-h-0" tabIndex={-1} data-testid="changes-diff-detail" data-helmx-toast-layout onKeyDown={handleDetailKeyDown}>
           <DiffViewer
             filePath={selectedFileEntry?.path}
-            missingFilePath={isExplicitFileMissing ? requestedFilePath : undefined}
+            hint={selectedFileEntry?.hint}
+            turnPreview={turnPreview}
+            missingFile={isExplicitFileMissing}
+            missingFilePath={isExplicitFileMissing && !isTurnScope ? requestedFilePath : undefined}
             oldPath={selectedFileEntry?.oldPath}
             status={selectedFileEntry?.status}
             loading={fileLoading}
@@ -353,7 +365,8 @@ export function ChangesInspectorStage({
             onNextFile={selectedIndex >= 0 && selectedIndex < navFiles.length - 1 ? () => stepFile(1) : undefined}
             onRetry={() => void reloadSelectedFile(true)}
             onBack={isNarrowDiff ? onBackToFiles : undefined}
-            onOpenFullFile={canOpenFullFile ? () => handleOpenFullFile() : undefined}
+            onOpenFullFile={referenceTarget ? () => ctx.openSplitScreen(referenceTarget, { tabMode: 'pinned', allowOverlay: true })
+              : canOpenFullFile ? () => handleOpenFullFile() : undefined}
             onJumpToLine={canOpenFullFile ? handleOpenFullFile : undefined}
             onReferenceFile={selectedFileEntry !== undefined && scopedConversationId !== undefined ? handleReferenceSelectedFile : undefined}
             onAskSelection={selectedFileEntry !== undefined && scopedConversationId !== undefined ? handleAskDiffSelection : undefined}

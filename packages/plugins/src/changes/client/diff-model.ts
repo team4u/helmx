@@ -2,7 +2,7 @@
  * Pure data models, boundary parsers, and URL/path helpers for `builtin:changes`.
  * Zero React/DOM dependencies; self-contained inside `changes/client/` (Fast Refresh compliant).
  */
-import { asRecord, isNonNegInt, parseStrictArray } from '@helmx/plugin-client'
+import { asRecord, isNonNegInt, parseStrictArray, type TurnTouchedFile } from '@helmx/plugin-client'
 import {
   GIT_DIFF_FILE_KINDS, GIT_DIFF_FILE_STATUSES, GIT_DIFF_LIMIT_REASONS, GIT_DIFF_ROW_KINDS, GIT_DIFF_SUMMARY_COUNTS,
   NON_GIT_REASONS, WORKSPACE_DIFF_BASES, WORKSPACE_DIFF_SCOPES,
@@ -30,7 +30,12 @@ export interface WorktreeInspectView extends Omit<WorktreeInspectResult, 'record
   record: ManagedWorktreeSummaryView
 }
 
-export type ChangesFileResult = GitDiffFileResult & { truncated?: true }
+export interface ChangesFileEntry extends GitDiffFileEntry {
+  turnFile?: TurnTouchedFile
+  hint?: string
+}
+
+export const fileSelectionKey = (file: ChangesFileEntry): string => file.turnFile?.key ?? file.path
 
 export type ChangesTargetSelection =
   | { kind: 'worktree'; worktreeId: string }
@@ -209,9 +214,9 @@ export function splitFilePath(path: string): { dir: string; name: string } {
   return idx < 0 ? { dir: '', name: path } : { dir: path.slice(0, idx + 1), name: path.slice(idx + 1) }
 }
 
-export function filterFiles(files: readonly GitDiffFileEntry[], query: string): GitDiffFileEntry[] {
+export function filterFiles(files: ChangesFileEntry[], query: string): ChangesFileEntry[] {
   const q = query.trim().toLowerCase()
-  return q === '' ? [...files] : files.filter((f) => f.path.toLowerCase().includes(q) || (f.oldPath?.toLowerCase().includes(q) ?? false))
+  return q === '' ? files : files.filter(f => [f.path, f.oldPath, f.hint].some(text => text?.toLowerCase().includes(q)))
 }
 
 export function formatInspectGitCommand(p: { filePath: string; diffBase: 'baseCommit' | 'HEAD' | 'upstream' | 'commit'; baseCommit?: string; selectedCommit?: string }): string {
@@ -263,18 +268,6 @@ export function resolveCwdRelativeFilePath({ repoRoot, cwd, repoRelativePath }: 
   const file = slashPath(repoRelativePath)
   if (!file || file.split('/').includes('..') || !absolute(slashPath(repoRoot))) return
   return relativeTo(cwd, joinRepoFilePath(repoRoot, file))
-}
-
-export function normalizeTurnFilePath(rawPath: string, workspaceCwd?: string): { path: string; outsideCwd: boolean } {
-  const path = rawPath.trim()
-  const file = slashPath(path)
-  // Never turn parent traversal into a draggable workspace reference, even after a matching prefix.
-  if (file.split('/').includes('..') || file.startsWith('~/')) return { path, outsideCwd: true }
-  if (!absolute(file)) return { path: file.replace(/^\.\//, '').replace(/\/+$/, ''), outsideCwd: false }
-  const cwd = workspaceCwd?.trim()
-  if (cwd && normalizePath(cwd) === normalizePath(file)) return { path: '.', outsideCwd: false }
-  const relative = cwd && relativeTo(cwd, file)
-  return relative ? { path: relative, outsideCwd: false } : { path, outsideCwd: true }
 }
 
 export function firstDiffStartLine(result: GitDiffFileResult | undefined): number | undefined {

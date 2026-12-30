@@ -3,13 +3,13 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { formatCompactTimestamp, resolveLocalizedText, type LocalizedText, type SelectOption } from '@helmx/ui'
-import { useConversation, usePluginContext, usePluginLocale, usePlugins } from '@helmx/plugin-client'
+import { useConversation, usePluginContext, usePluginLocale, usePlugins, useTurnChanges } from '@helmx/plugin-client'
 import type { GitDiffFileResult, WorkspaceInspectResult, WorktreeDiffScope } from '../../contracts-types.js'
 import { CHG_COPY, chgTurnOptionLabel } from './copy.ts'
 import {
-  buildFileCacheKey, filterFiles, parseGitDiffFileResult, parseWorkspaceInspectResult,
+  buildFileCacheKey, fileSelectionKey, filterFiles, parseGitDiffFileResult, parseWorkspaceInspectResult,
   parseWorktreeInspectResult, parseWorktreeListResult, resolveRepoRelativeFilePath,
-  type ChangesFileResult, type ChangesTargetSelection, type ManagedWorktreeSummaryView, type WorktreeInspectView,
+  type ChangesFileEntry, type ChangesTargetSelection, type ManagedWorktreeSummaryView, type WorktreeInspectView,
 } from './diff-model.ts'
 import {
   ALL_COMMITTED_VALUE, MAX_FILE_CACHE_ENTRIES, SEARCH_VISIBILITY_THRESHOLD, WORKTREE_PLUGIN_ID,
@@ -18,7 +18,7 @@ import {
   putBoundedCacheEntry, resolveEffectiveChangesScope, toGitWorkspaceScope,
   type ChangesActionRequest, type ChangesWorkbenchScope, type WatchedConversationSnapshot,
 } from './inspector-helpers.ts'
-import { extractConversationTurnChanges, findTurnChangeGroup, normalizeTurnFilePath } from './turn-changes-model.ts'
+import { findTurnChangeGroup, turnFileEntries, turnReferenceTarget } from './turn-changes-model.ts'
 
 export interface UseChangesInspectorModelOptions {
   selection: ChangesTargetSelection | undefined
@@ -132,7 +132,7 @@ const emptyWorktrees: ManagedWorktreeSummaryView[] = []
 export function useChangesInspectorModel(options: UseChangesInspectorModelOptions) {
   const { selection, worktreeScope, workspaceScope, commit, base, turnEntryId, filePath, autoSelectFirstFile, searchQuery, fallbackConversationId, resetKey } = options
   const locale = usePluginLocale()
-  const { plugins } = usePlugins()
+  const { plugins, screens } = usePlugins()
   const worktreeEnabled = plugins.some(p => p.id === WORKTREE_PLUGIN_ID && p.enabled && (!p.status || p.status === 'active'))
   const selConvId = selection?.kind === 'workspace' ? selection.conversationId : undefined
   const targetKey = formatTargetKey(selection)
@@ -199,8 +199,7 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
     previous.current = nextSnap
   }, [watchedConvId, watchedConv.summary])
 
-  const turnWorkspaceCwd = watchedConv.summary?.cwd ?? currentWorkspace?.cwd ?? readyWorkspace?.repoRoot
-  const turnChanges = useMemo(() => (watchedConv.detail !== undefined ? extractConversationTurnChanges(watchedConv.detail.entries, turnWorkspaceCwd) : []), [watchedConv.detail, turnWorkspaceCwd])
+  const turnChanges = useTurnChanges(watchedConv.detail)
   const selectedTurnGroup = useMemo(() => (isTurnScope ? findTurnChangeGroup(turnChanges, turnEntryId) : undefined), [isTurnScope, turnChanges, turnEntryId])
 
   const isUnavailableWorktree = currentWorktree !== undefined && !currentWorktree.exists
@@ -211,22 +210,26 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
   const isSummaryInitialLoading = isTurnScope ? isTurnLoading : (summaryLoading && currentWorktree === undefined && currentWorkspace === undefined)
   const isFilesTruncated = !isTurnScope && Boolean(readySummary?.filesTruncated)
 
-  const activeFiles = useMemo(() => (isTurnScope ? (selectedTurnGroup?.files ?? []) : (readySummary?.files ?? [])), [isTurnScope, selectedTurnGroup, readySummary])
+  const activeFiles = useMemo<ChangesFileEntry[]>(() => isTurnScope
+    ? turnFileEntries(selectedTurnGroup?.files ?? [])
+    : readySummary?.files ?? [], [isTurnScope, selectedTurnGroup, readySummary])
   const filteredFiles = useMemo(() => filterFiles(activeFiles, searchQuery), [activeFiles, searchQuery])
   const activeCommits = useMemo(() => readySummary?.commits ?? [], [readySummary])
   const showSearch = activeFiles.length >= SEARCH_VISIBILITY_THRESHOLD || searchQuery !== ''
 
   const explicitFile = useMemo(() => {
     if (filePath === undefined) return
-    const direct = activeFiles.find(file => file.path === filePath)
-    if (direct) return direct
-    const relative = isTurnScope ? normalizeTurnFilePath(filePath, turnWorkspaceCwd).path
-      : readyWorkspace && resolveRepoRelativeFilePath({ ...readyWorkspace, path: filePath })
+    const direct = activeFiles.find(file => fileSelectionKey(file) === filePath)
+    if (direct || isTurnScope || !readyWorkspace) return direct
+    const relative = resolveRepoRelativeFilePath({ ...readyWorkspace, path: filePath })
     return activeFiles.find(file => file.path === relative)
-  }, [activeFiles, filePath, isTurnScope, turnWorkspaceCwd, readyWorkspace])
+  }, [activeFiles, filePath, isTurnScope, readyWorkspace])
   const isExplicitFileMissing = filePath !== undefined && hasReadySummary && activeFiles.length > 0 && !explicitFile
   const selectedFileEntry = filePath !== undefined || !autoSelectFirstFile ? explicitFile : filteredFiles[0] ?? activeFiles[0]
-  const selectedFileOutsideCwd = isTurnScope && selectedFileEntry !== undefined && (selectedTurnGroup?.fileOutsideCwd.has(selectedFileEntry.path) ?? false)
+  const turnFile = selectedFileEntry?.turnFile
+  const referenceTarget = turnFile?.reference && selConvId !== undefined ? turnReferenceTarget(turnFile.reference, selConvId, screens) : undefined
+  const turnPreview = turnFile && selConvId !== undefined && selectedTurnGroup
+    ? { file: turnFile, conversationId: selConvId, turnEntryId: selectedTurnGroup.turnEntryId } : undefined
 
   const fileOpenTarget = useMemo<{ conversationId?: number; rootPath?: string }>(() => {
     if (currentWorktree?.exists) {
@@ -236,11 +239,15 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
       return scopedConversationId !== undefined && watchedConv.summary !== undefined && watchedNode === wtNode ? { conversationId: scopedConversationId, rootPath } : {}
     }
     if (selection?.kind === 'workspace' && selection.conversationId !== undefined) {
-      if (isTurnScope) return { conversationId: selection.conversationId, ...(turnWorkspaceCwd !== undefined ? { rootPath: turnWorkspaceCwd } : {}) }
+      if (isTurnScope) {
+        if (!turnFile || turnFile.reference) return {}
+        const rootPath = turnFile.conversationId === selection.conversationId ? watchedConv.detail?.cwd : undefined
+        return { conversationId: turnFile.conversationId, rootPath }
+      }
       if (currentWorkspace?.isGitRepo) return { conversationId: selection.conversationId, rootPath: currentWorkspace.repoRoot }
     }
     return {}
-  }, [currentWorktree, currentWorkspace, isTurnScope, scopedConversationId, selection, turnWorkspaceCwd, watchedConv.summary])
+  }, [currentWorktree, currentWorkspace, isTurnScope, scopedConversationId, selection, turnFile, watchedConv.detail?.cwd, watchedConv.summary])
 
   const activeFileCacheKey =
     !isTurnScope && selection && selectedFileEntry
@@ -255,9 +262,7 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
     parse: parseGitDiffFileResult, invalid: CHG_COPY.invalidFileResponse,
   } : undefined, { resetKey, cache: fileCache })
   const { loading: fileLoading, reload: reloadSelectedFile } = file
-  const activeFileResult: ChangesFileResult | undefined = isTurnScope
-    ? (selectedFileEntry !== undefined ? selectedTurnGroup?.fileResults.get(selectedFileEntry.path) : undefined)
-    : file.data
+  const activeFileResult = isTurnScope ? undefined : file.data
   const activeDiffBase = currentWorktree?.diffBase ?? readyWorkspace?.diffBase ?? 'HEAD'
   const activeBaseCommit = currentWorktree?.record.baseCommit ?? readyWorkspace?.baseCommit
   const activeSelectedCommit = currentWorktree?.selectedCommit ?? readyWorkspace?.selectedCommit
@@ -315,7 +320,8 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
     referenceWorkspace: isTurnScope ? watchedConv.summary : currentWorkspace,
     fileOpenConversationId: fileOpenTarget.conversationId, fileOpenRootPath: fileOpenTarget.rootPath,
     targetKey, activeScope, effectiveWorkspaceScope, effectiveCommit, effectiveBase,
-    isTurnScope, turnChanges, selectedTurnGroup, turnOptions, turnSelectValue, isTurnLoading, isTurnEmpty, selectedFileOutsideCwd,
+    isTurnScope, turnChanges, selectedTurnGroup, turnOptions, turnSelectValue, isTurnLoading, isTurnEmpty,
+    selectedFileOutsideCwd: turnFile?.outsideCwd ?? false, ...(turnPreview && { turnPreview, referenceTarget }),
     summaryScopeKey, summaryLoading, isSummaryInitialLoading, summaryError, currentWorktree, currentWorkspace,
     isUnavailableWorktree, isNonGitWorkspace, hasReadySummary, isFilesTruncated,
     activeFiles, filteredFiles, activeCommits, showSearch, explicitFile, requestedFilePath: filePath, isExplicitFileMissing, selectedFileEntry,

@@ -32,9 +32,6 @@ const PARAM_KEYS = ['wt', 'scope', 'commit', 'base', 'file', 'turnEntryId', 'tur
 
 const fields = ['wt', 'commit', 'base', 'file', 'turnEntryId'] as const
 
-export const readNonEmptyString = (raw: unknown): string | undefined =>
-  typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : undefined
-
 export function parsePositiveIntParam(raw: string | undefined): number | undefined {
   if (raw === undefined || !/^\d+$/.test(raw)) return undefined
   const num = Number(raw)
@@ -86,7 +83,7 @@ export function applyExplicitWorkbenchParams(
 ): { selection: PersistedWorkbenchSelection; clearSearch: boolean } {
   const parsed = readWorkbenchChangesParams(params)
   if (typeof params.wt === 'string') return { selection: parsed, clearSearch: true }
-  if (options.resetTarget) return { selection: { ...parsed, worktreeScope: 'all' }, clearSearch: true }
+  if (options.resetTarget || parsed.workspaceScope === 'turn') return { selection: { ...parsed, worktreeScope: 'all' }, clearSearch: true }
 
   const next = { ...base }
   const turn = typeof params.turnEntryId === 'string' || typeof params.turn === 'string'
