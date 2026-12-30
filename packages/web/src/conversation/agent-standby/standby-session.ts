@@ -4,7 +4,7 @@ import { isStandbyRequestId, parseStandbyPendingRequest } from './standby-reques
 import { isDraftId } from '../../lib/target-path-model.js'
 import { formatResolvedTargetToken, parseResolvedTargetToken, type WorkspaceLocationState } from '../../lib/url-hash-model.js'
 import { COMPOSER_DRAFT_KEY, draftAddress, parsePersistedSessionDraft, standbyDraftScopeKey } from '../composer-persistence.js'
-import { containsSensitiveCredentialPattern } from '../credential-patterns.js'
+import { containsSensitiveCredentialPattern } from '@helmx/plugin-client/pure'
 import {
   getStandbyDraft, isStandbyDraftDirty, registerTopic, resolveTopicDraft, standbyDirtyDraftKeys, subscribeStandbyDrafts,
   topicById, updateStandbyDraft, type StandbyDraftState,

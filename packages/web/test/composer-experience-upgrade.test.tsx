@@ -14,7 +14,7 @@ import {
   flushPendingComposerInserts,
 } from '../src/conversation/composer-inserts.js'
 import { resolveContextReferenceAction } from '../src/conversation/context-references.js'
-import { containsSensitiveCredentialPattern } from '../src/conversation/credential-patterns.js'
+import { containsSensitiveCredentialPattern } from '@helmx/plugin-client/pure'
 import { isComposerLongDraft } from '../src/conversation/composer-model-layout.js'
 import {
   COMPOSER_DRAFT_KEY, COMPOSER_INPUT_HISTORY_KEY, buildMergedInputHistory, parsePersistedInputHistory,

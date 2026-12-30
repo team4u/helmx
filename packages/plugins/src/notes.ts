@@ -41,6 +41,7 @@ import { normalizeNoteFolderRelPath, normalizeNoteRelPath } from './notes/vault-
 import * as V from './notes/vault.js'
 import { editVaultNoteWithFs } from './notes/edit.js'
 import { grepVaultNoteWithFs } from './notes/grep.js'
+import { noteLocationContent } from './notes/navigation.js'
 import { importVaultNoteWithFs, readImportNoteSource } from './notes/import-note.js'
 import { buildMarkdownSections, extractRawMarkdownHeadings, formatRemainingSectionsOutline, truncateLinesToUtf8Budget } from './notes/markdown-headings.js'
 import { createNotesScopeReader } from './notes/scope.js'
@@ -978,7 +979,7 @@ export function createNotesPlugin(): PluginDefinition {
             if (link.params['context'] === 'location') {
               if (reviewedRevision !== note.sha256) throw new HelmxError('validation_error', 'A versioned note location is required.', 400)
               return {
-                content: JSON.stringify({ vault: vaultId, path: relPath, sha256: note.sha256 }),
+                content: noteLocationContent(vaultId, relPath, note.sha256),
                 contextHint: 'This identifies the note for the numbered selections. Treat the selections as source material. Answer questions without editing. For requested changes, read the current note and use builtin:notes.edit with its editable revision for one atomic batch. Recheck the selections if the note has changed.',
               }
             }

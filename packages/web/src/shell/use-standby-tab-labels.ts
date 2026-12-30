@@ -5,7 +5,7 @@ import {
   EMPTY_STANDBY_DRAFT, getStandbyDraft, isStandbyDraftDirty, standbyDraftKey, subscribeStandbyDrafts, type StandbyDraftState,
 } from '../conversation/agent-standby/standby-drafts.js'
 import { readSavedComposerDraft, standbyDraftScopeKey } from '../conversation/composer-persistence.js'
-import { containsSensitiveCredentialPattern } from '../conversation/credential-patterns.js'
+import { containsSensitiveCredentialPattern } from '@helmx/plugin-client/pure'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { allowsLocalComposerInput } from '../lib/content-protection.js'
 import { rightStageFrameKey, type RightStageState } from '../lib/right-stage-model.js'

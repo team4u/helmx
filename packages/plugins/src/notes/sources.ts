@@ -199,7 +199,7 @@ export function parseNoteReferenceIdWithLines(rawRefId: string): ParsedNoteRefer
     throw new HelmxError('validation_error', 'Note reference ID must be a non-empty string', 400)
   }
   const trimmed = rawRefId.trim()
-  const hashIdx = trimmed.indexOf('#')
+  const hashIdx = /\.md$/i.test(trimmed) ? -1 : trimmed.lastIndexOf('#')
   if (hashIdx === -1) return parseNoteReferenceId(trimmed)
   const fragment = trimmed.slice(hashIdx + 1)
   const match = NOTE_LINE_FRAGMENT_RE.exec(fragment)

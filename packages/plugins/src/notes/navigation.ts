@@ -27,6 +27,11 @@ export function readNoteTargetParams(target: string): URLSearchParams | null {
   return new URLSearchParams(target.slice(NOTES_DOCUMENT_PREFIX.length).split('#', 1)[0])
 }
 
+/** Keep the location inside a single context element even for external Vault filenames. */
+export function noteLocationContent(vault: string, path: string, sha256: string): string {
+  return JSON.stringify({ vault, path, sha256 }).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e')
+}
+
 export const validateNoteRevision = (revision: string | undefined): string | undefined =>
   revision && /^[a-f0-9]{64}$/.test(revision) ? revision : undefined
 

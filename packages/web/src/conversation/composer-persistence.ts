@@ -10,7 +10,7 @@ import { isDraftScope } from '../lib/target-path-model.js'
 import { normalizeDroppedArtifact } from './composer-drag-drop.js'
 import { normalizeNextTurnOverride, type NextTurnModelOverride, type PendingAttachment } from './composer-model.js'
 import { contextReferenceKey, mergeContextReferences } from './context-references.js'
-import { containsSensitiveCredentialPattern } from './credential-patterns.js'
+import { containsSensitiveCredentialPattern } from '@helmx/plugin-client/pure'
 import { filterRewoundEntries } from './timeline-entries.js'
 import { parseHelmxInputData } from './timeline-input.js'
 

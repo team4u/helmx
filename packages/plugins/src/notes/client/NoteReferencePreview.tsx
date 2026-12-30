@@ -11,7 +11,7 @@ import { NoteMarkdownView } from './NoteMarkdownView.tsx'
 
 function readReferenceLocation(reference: ContextReference) {
   if (reference.provider !== NOTES_PLUGIN_ID) return null
-  const hash = reference.id.indexOf('#')
+  const hash = MARKDOWN_EXT_RE.test(reference.id) ? -1 : reference.id.lastIndexOf('#')
   const base = hash < 0 ? reference.id : reference.id.slice(0, hash)
   const colon = base.indexOf(':')
   const vaultId = colon < 0 ? NOTES_DEFAULT_VAULT_ID : parsePersistedVaultId(base.slice(0, colon))

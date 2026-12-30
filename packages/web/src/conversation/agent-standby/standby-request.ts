@@ -7,7 +7,7 @@ import { isDraftScope, isWorkspaceId } from '../../lib/target-path-model.js'
 import type { SubmitInputPayload } from '../../lib/api.js'
 import { isValidArtifactId } from '../composer-drag-drop.js'
 import { mergeContextReferences } from '../context-references.js'
-import { containsSensitiveCredentialPattern } from '../credential-patterns.js'
+import { containsSensitiveCredentialPattern } from '@helmx/plugin-client/pure'
 
 export type StandbySubmission = Pick<SubmitInputPayload, 'text' | 'model' | 'thinkingLevel' | 'meta' | 'attachments' | 'references'>
 export type StandbyPendingRequest =

@@ -11,7 +11,7 @@ import { buildNoteTarget, NOTES_PLUGIN_ID, NOTES_PROFILE_ID } from '../src/notes
 import { openNotesTestVault } from './helpers/notes-test-harness.js'
 import { fauxToolMsg } from './helpers/plugin-test-env.js'
 
-const path = 'topics/发布计划.md'
+const path = 'topics/发布计划 #2.md'
 const first = '周一开始灰度。', second = '周五全量发布。'
 const original = `# 发布计划\n内部代号青禾。${first}值班人小陈。\n检查日志。\n保留中间段落。\n${second}\n`
 const userVersion = original + '用户补充了回滚条件。\n'

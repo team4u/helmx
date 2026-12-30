@@ -4,6 +4,7 @@ import {
   selectionReference, selectionSizeIssue, utf8ByteLength,
 } from '@helmx/plugin-client'
 import { indexCommentSource, type NoteCommentAnchor } from '../comment-anchor.js'
+import { noteLocationContent } from '../navigation.js'
 import {
   buildClientNoteDeepLinkTarget, formatNoteReferenceId, NOTES_PLUGIN_ID, NOTES_PROFILE_ID,
   noteLineAnchor, validateNoteRevision, type NoteReadResult,
@@ -63,7 +64,7 @@ export async function sendNoteComments(ctx: Pick<PluginClientContext, 'callActio
     lines.push(`${label}\n${comment.trim()}`)
   }
   // Leave room for the live location or the host can skip resolution when out of budget.
-  if (bytes + utf8ByteLength(JSON.stringify({ vault, path, sha256: note.sha256 })) > CONTEXT_REF_MAX_TOTAL_BYTES) {
+  if (bytes + utf8ByteLength(noteLocationContent(vault, path, note.sha256)) > CONTEXT_REF_MAX_TOTAL_BYTES) {
     throw new Error(zh ? '选区总长度超限，请缩短后重试。' : 'Shorten the selections and try again.')
   }
   const text = [zh ? '笔记批注' : 'Note comments', ...lines, input.summary?.trim()].filter(Boolean).join('\n\n')
