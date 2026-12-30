@@ -72,7 +72,8 @@ test('策略在真实请求生效，提醒与指定供应商发送原值，拦�
     const policy = { ...config, actions: { PASSWORD: 'warn' } }
     const read = () => action(env, 'get', {}) as Promise<{ revision: string }>
     const initial = await read()
-    const agent = (name: string, input: unknown) => kernel.plugins.invokeAction(plugin, name, input, {}, { surface: 'run_action' })
+    await assert.rejects(kernel.plugins.invokeAction(plugin, 'get', {}, {}, { surface: 'run_action' }), { code: 'resource_forbidden' })
+    const agent = (name: string, input: unknown) => kernel.plugins.invokeAction(plugin, name, input, { conversationId: 1 }, { surface: 'run_action' })
     assert.deepEqual(await agent('get', {}), initial)
     const saved = await agent('save', { ...initial, config: policy })
     assert.deepEqual(await read(), saved)

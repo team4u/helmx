@@ -10,6 +10,8 @@ import {
   HelmxError, isJsonObject, type HelmxHostApi,
   type ModelCatalog, type PluginDocHandle, type TurnSettledPayload,
 } from '@helmx/protocol'
+import { assertSameScope, visible, type Guard, type MemoryAccess } from './access.js'
+import { canAccess } from '../resource-access.js'
 import { dreamScopeCheck } from './dream-scope.js'
 import { MEMORY_ADMISSION, MEMORY_EXCLUSIONS, MEMORY_REVISION } from './guidance.js'
 import { isContextualEdit, memoryTarget, outsideScope, projectIdOf, projectKey, referencesOtherProject, type ProjectMemory } from './project.js'
@@ -68,6 +70,7 @@ export interface DreamStatusView {
 }
 export interface DreamEngineOptions { clock?: DreamClock; modelTimeoutMs?: number }
 export interface DreamHostPorts extends Pick<HelmxHostApi, 'visitConversations' | 'getConversation'> {
+  access: Pick<MemoryAccess, 'check' | 'guardConversation' | 'bind'>
   candidates: DreamCandidates
   projects?: ProjectMemory
   doc: PluginDocHandle<DreamDoc>
@@ -84,8 +87,8 @@ export interface DreamHostPorts extends Pick<HelmxHostApi, 'visitConversations' 
 export interface DreamRuntime {
   forget(key: string): void
   collectFromSettledTurn(payload: TurnSettledPayload): Promise<void>
-  dreamFor(key: string, trigger?: DreamTriggerSource): Promise<DreamRunSummary>
-  status(profileId?: string): Promise<DreamStatusView>
+  dreamFor(key: string, trigger?: DreamTriggerSource, check?: Guard): Promise<DreamRunSummary>
+  status(profileId?: string, assertRead?: (key: string) => void): Promise<DreamStatusView>
   projectStatus(projectId: string): Promise<DreamProjectStatus>
   configure(patch: { enabled?: unknown; hour?: unknown; timezone?: unknown }): Promise<DreamConfig & { nextRunAt?: number }>
   start(): Promise<void>; stop(): Promise<void>; liveTasks(): string[]; settle(): Promise<void>
@@ -425,10 +428,10 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
   const inflight = new Map<string, {
     controller: AbortController
     promise: Promise<DreamRunSummary>
-    followUp?: DreamTriggerSource
+    followUp?: Guard
   }>()
   const collecting = new Map<Promise<void>, number>()
-  const projects = ports.projects
+  const { projects, access } = ports
   // Reserve arrival order before path resolution, which can complete out of order.
   const collectionQueue = createKeyedMutex<string>()
   const lastAutoFailureAt = new Map<string, number>()
@@ -439,18 +442,22 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
     ...collecting.keys(),
   ]
 
-  const mutateCandidates = (key: string, fn: Parameters<DreamCandidates['updateLocked']>[1]) =>
-    ports.store.withDreamLock(key, () => ports.candidates.updateLocked(key, fn))
+  const mutateCandidates = (key: string, fn: Parameters<DreamCandidates['updateLocked']>[1], check = () => access.check(key, 'write')) =>
+    ports.store.withDreamLock(key, () => {
+      check()
+      return ports.candidates.updateLocked(key, fn, check)
+    })
 
-  const retainCandidates = (key: string, keep: (c: DreamCandidate) => boolean) => mutateCandidates(key, ({ candidates: cur }) => {
+  const retainCandidates = (key: string, keep: (c: DreamCandidate) => boolean, check?: Guard) => mutateCandidates(key, ({ candidates: cur }) => {
     const next = cur.filter(keep)
     return next.length === cur.length ? undefined : next
-  })
+  }, check)
   const isFresh = (c: DreamCandidate, now: number): boolean => now - c.collectedAt < CANDIDATE_TTL_MS
   const readDoc = (): DreamDoc => parseDreamDoc(ports.doc.get())
   const updateDoc = async (mutate: (doc: DreamDoc) => DreamDoc): Promise<void> => { ports.doc.update(mutate); await ports.doc.flush() }
 
   const recordRun = async (key: string, record: DreamProfileRunRecord): Promise<void> => {
+    access.check(key, 'write')
     const sanitized = record.error !== undefined ? { ...record, error: ports.redact(record.error).slice(0, 300) } : record
     const id = projectIdOf(key)
     if (id && projects) {
@@ -477,7 +484,7 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
     const lastFail = lastAutoFailureAt.get(key)
     if (lastFail !== undefined && scheduler.clock.now() - lastFail < AUTO_TRIGGER_FAILURE_COOLDOWN_MS) return
     const existing = inflight.get(key)
-    if (existing) { existing.followUp = trigger; return }
+    if (existing) { existing.followUp = access.bind(() => triggerBackgroundDream(key, trigger)); return }
     void dreamFor(key, trigger).catch(() => undefined)
   }
 
@@ -504,8 +511,8 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
           return []
         })
         for (const id of ids) {
-          if (projects.provider?.get(id)) {
-            const key = projectKey(id)
+          const key = projectKey(id)
+          if (canAccess(() => access.check(key, 'write')) && visible(() => projects.provider?.get(id))) {
             existing.add(key)
             keys.push(key)
           }
@@ -513,6 +520,7 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
       }
       for (const key of keys) {
         if (scheduler.isStopping()) return
+        if (!canAccess(() => access.check(key, 'write'))) continue
         try {
           await retainCandidates(key, c => isFresh(c, scheduler.clock.now()))
         } catch (err) {
@@ -540,18 +548,19 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
     ports.emitError(`memory dream of scope '${key}' failed`, err)
   }
 
-  const dreamFor = (key: string, trigger: DreamTriggerSource = 'manual'): Promise<DreamRunSummary> => {
+  const dreamFor = (key: string, trigger: DreamTriggerSource = 'manual', check?: Guard): Promise<DreamRunSummary> => {
     const existing = inflight.get(key)
     if (existing) return existing.promise
     const controller = new AbortController()
     let appliedOk = false
-    const promise = runDream(key, trigger, controller)
+    const promise = runDream(key, trigger, controller, check)
       .then((summary) => {
         if (summary.conflict) lastAutoFailureAt.set(key, scheduler.clock.now())
         else if (summary.applied) { appliedOk = true; lastAutoFailureAt.delete(key) }
         return summary
       })
       .catch((err) => {
+        if (err instanceof HelmxError && err.code === 'resource_forbidden') throw err
         const projectId = projectIdOf(key)
         if (!projectId || projects?.provider?.get(projectId)) {
           lastAutoFailureAt.set(key, scheduler.clock.now())
@@ -562,13 +571,18 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
       .finally(() => {
         const followUp = inflight.get(key)?.followUp
         inflight.delete(key)
-        if (followUp && appliedOk && !scheduler.isStopping()) triggerBackgroundDream(key, followUp)
+        if (followUp && appliedOk && !scheduler.isStopping()) followUp()
       })
     inflight.set(key, { controller, promise })
     return promise
   }
 
-  const runDream = async (key: string, trigger: DreamTriggerSource, controller: AbortController): Promise<DreamRunSummary> => {
+  const runDream = async (key: string, trigger: DreamTriggerSource, controller: AbortController, check?: Guard): Promise<DreamRunSummary> => {
+    const checkWrite = () => {
+      check?.()
+      access.check(key, 'write')
+    }
+    checkWrite()
     if (scheduler.isStopping()) throw new HelmxError('plugin_stopping', 'the dream engine is stopping; no new dream can start', 409, memoryTarget(key))
     const now = scheduler.clock.now()
     const { signal } = controller
@@ -592,7 +606,9 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
     }
     checkAborted()
 
-    const candidates = (await ports.candidates.read(key)).candidates.filter((c) => isFresh(c, now))
+    checkWrite()
+    const candidates = (await ports.candidates.read(key)).candidates.filter((c) => isFresh(c, now) &&
+      canAccess(() => access.check(key, 'write', c.conversationId)))
     const baseOpts = { candidateCount: candidates.length, beforeChars: snapshot.memory.length }
     if (candidates.length === 0) return finish('no_candidates', { beforeChars: snapshot.memory.length })
     if (!canRun()) return finish(blockedReason(), baseOpts)
@@ -600,15 +616,29 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
     let modelConversationId: number | undefined
     const provider = projects?.provider
     ports.visitConversations({ level: 'top', ownedBy: 'human', sort: 'updatedAt', profileId: projectId ? undefined : key, visit({ id }) {
-      if (projectId && provider?.resolve(id)?.id !== projectId) return
+      if (!visible(() => {
+        access.check(key, 'read', id)
+        access.guardConversation(id, 'run')
+        return !projectId || provider?.resolve(id)?.id === projectId
+      })) return
       modelConversationId = id
       return false
     } })
     if (modelConversationId === undefined) return finish('no_conversation_for_model', baseOpts)
     const modelConv = ports.getConversation(modelConversationId)
+    const guardModel = access.guardConversation(modelConv.id, 'run')
 
     const sent = selectCandidatesForDream(candidates, DREAM_CANDIDATE_SEND_BUDGET_CHARS)
     const sources = new Set(sent.map(c => c.conversationId))
+    const checkAccess = () => {
+      checkWrite()
+      guardModel()
+      access.check(key, 'read', modelConv.id)
+      if (projectId && projects) assertSameScope(projectId, projects.resolve(modelConv.id))
+      else assertSameScope(key, ports.getConversation(modelConv.id).profileId)
+      // Excerpts stay with the original scope even when the source conversation moves.
+      for (const id of sources) access.check(key, 'write', id)
+    }
     const sourceIds = (batch: DreamCandidate[]) => batch.filter(c => sources.has(c.conversationId)).map(c => c.id)
     const expectedIds = sourceIds(candidates)
     const coreBudget = dreamBudgetChars(snapshot.memory.length)
@@ -638,11 +668,12 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
     const deadline = setTimeout(() => controller.abort(), modelTimeoutMs)
     deadline.unref?.()
     const scopeKey = projects?.scopeKey
+    const patterns = projects?.patterns
     const validationOpts: ValidateDreamOutputOptions = {
       redact: ports.redact,
       existingTopics: new Set(snapshot.topics.map(t => t.topic)),
       indexOnlyTopics: new Set(indexOnlyTopics.map(t => t.topic)),
-      scopeViolation: dreamScopeCheck(snapshot, text => outsideScope(text, projectId, projects)),
+      scopeViolation: dreamScopeCheck(snapshot, text => outsideScope(text, projectId, patterns)),
     }
     let patch: DreamMemoryCommitPatch
     try {
@@ -655,11 +686,13 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
             ? buildDreamRepairUserText(snapshot.memory, repair.draft, repair.error, coreBudget, shownTopics, indexOnlyTopics)
             : buildDreamUserText(snapshot.memory, shownTopics, indexOnlyTopics, sent, coreBudget)
           checkAborted()
+          checkAccess()
           raw = await raceModelWithAbort(ports.completeText({
             conversationId: modelConv.id, ...(configuredModel ? { model: configuredModel } : {}),
             systemPrompt, text, maxTokens: DREAM_MAX_TOKENS, signal,
           }), signal)
         } catch (err) {
+          if (err instanceof HelmxError && ['resource_forbidden', 'project_membership_conflict', 'resource_changed'].includes(err.code)) throw err
           if (!repair && !configuredModel && err instanceof HelmxError && (err.code === 'acp_stateless_completion_unsupported' || err.code === 'stateless_completion_unsupported')) {
             return skipForAgentTurnModel(modelConv.model)
           }
@@ -667,6 +700,7 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
           const message = ports.redact(err instanceof Error ? `${err.name}: ${err.message}` : String(err))
           return failRun(new HelmxError('dream_model_failed', message.slice(0, 300), 502))
         }
+        checkAccess()
         const result = validateDreamModelOutput(raw, coreBudget, validationOpts)
         if (result.ok) {
           patch = result.patch
@@ -686,6 +720,7 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
     let committed: DreamCommitResult
     try {
       committed = await ports.store.commitDreamSnapshot(key, snapshot.hash, patch, {
+        checkAccess,
         guard: () => !signal.aborted && !scheduler.isStopping() && canRun() && projects?.scopeKey === scopeKey,
         // A follow-up may withdraw a proposal while the model is running, even with unchanged memory.
         candidatesCurrent: async () => {
@@ -717,6 +752,7 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
     const bestEffort = async (label: string, fn: () => Promise<unknown>): Promise<void> => {
       try { await fn() } catch (err) { ports.emitError(`memory dream ${label} failed (result stays committed)`, err) }
     }
+    checkAccess()
     const change = committed.change
     if (change && projectId && projects?.provider?.get(projectId)) {
       await bestEffort('change preview', async () => projects.update(projectId, { lastChange: { ...change, at: scheduler.clock.now() } }))
@@ -729,7 +765,7 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
         if (!sentIds.has(c.id)) return true
         removed++
         return false
-      })
+      }, checkAccess)
       consumed = removed
     })
 
@@ -756,28 +792,39 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
     if (prior) links.delete(conv.id)
     if (payload.outcome !== 'completed') return
     // Freeze ownership before any await. Unknown membership must never default to the Profile.
-    const projectId = projects.resolve(conv.id)
+    const projectId = visible(() => projects.resolve(conv.id))
+    if (!projectId) return
     // One candidate combines every steer and a shared reply. Check the whole turn before
     // discarding noise or truncating excerpts, including references on an empty steer.
     if (payload.inputs.some(i => i.origin !== 'human') || referencesOtherProject(payload.inputs, projectId)) return
     const key = projectKey(projectId)
-    if (!ports.isMemoryEnabled(key)) return
+    if (!canAccess(() => access.check(key, 'write', conv.id)) || !ports.isMemoryEnabled(key)) return
+    const membership = visible(() => access.guardConversation(conv.id, 'read'))
+    if (!membership) return
+    const check = () => {
+      membership()
+      access.check(key, 'write', conv.id)
+      assertSameScope(projectId, projects.resolve(conv.id))
+    }
     const inputs = payload.inputs.map(i => ({ text: stripExcerptNoise(i.text), createdAt: i.createdAt }))
       .filter(i => !looksLikeLowValueHumanInput(i.text))
     if (!inputs.length) return
-    if (payload.inputs.some(i => outsideScope(i.text, projectId, projects))) return
-    if (payload.assistantText && outsideScope(payload.assistantText, projectId, projects)) return
+    const patterns = projects.patterns
+    if (payload.inputs.some(i => outsideScope(i.text, projectId, patterns))) return
+    if (payload.assistantText && outsideScope(payload.assistantText, projectId, patterns)) return
     // Titles can outlive the cross-project discussion. Do not let an old title taint a new preference.
-    const title = outsideScope(conv.title, projectId, projects) ? '' : conv.title
+    const title = outsideScope(conv.title, projectId, patterns) ? '' : conv.title
     const cleanedAssistant = typeof payload.assistantText === 'string' && payload.assistantText.trim() !== '' ? stripExcerptNoise(payload.assistantText.trim()) : ''
 
     const now = scheduler.clock.now()
     const id = randomUUID()
     links.set(conv.id, id)
-    const task = collectionQueue.run(key, async () => {
+    const task = collectionQueue.run(key, access.bind(async () => {
       try {
+        check()
         if (!projects.read(projectId).initialized) {
-          await ports.store.ensureMemory(key)
+          await ports.store.ensureMemory(key, 'edit', check)
+          check()
           projects.update(projectId, { initialized: true })
         }
         const writtenList = await mutateCandidates(key, ({ candidates: cur, discardThrough }) => {
@@ -802,8 +849,9 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
             return undefined
           }
           return pruneCandidatesToCap([...fresh, candidate])
-        })
+        }, check)
         if (writtenList) {
+          check()
           const totalChars = writtenList.reduce((sum, c) => sum + candidatePayloadChars(c), 0)
           if (writtenList.length >= DREAM_AUTO_TRIGGER_CANDIDATES || totalChars >= DREAM_CANDIDATE_SEND_BUDGET_CHARS) {
             triggerBackgroundDream(key, 'backlog')
@@ -812,7 +860,7 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
       } catch (err) {
         ports.emitError(`memory dream candidate collection of conversation ${conv.id} failed`, err)
       }
-    })
+    }))
 
     collecting.set(task, conv.id)
     try { await task } finally { collecting.delete(task) }
@@ -841,13 +889,20 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
       }
     },
     dreamFor,
-    async status(focusProfileId?: string): Promise<DreamStatusView> {
+    async status(focusProfileId, assertRead): Promise<DreamStatusView> {
       const cur = readDoc()
       const profileIds = focusProfileId !== undefined ? [focusProfileId] : await ports.candidates.profiles()
       const profiles: DreamStatusView['profiles'] = []
-      for (const profileId of profileIds) profiles.push({ profileId, ...await counts(profileId, cur.runs[profileId]) })
-      const running = [...inflight.keys()].filter((key) => !projectIdOf(key)).sort()
-      return { config: cur.config, ...(cur.nextRunAt !== undefined ? { nextRunAt: cur.nextRunAt } : {}), running, profiles }
+      const visible = (key: string) => canAccess(() => {
+        assertRead?.(key)
+        access.check(key, 'read')
+      })
+      for (const profileId of profileIds) {
+        if (visible(profileId)) profiles.push({ profileId, ...await counts(profileId, cur.runs[profileId]) })
+      }
+      const running = [...inflight.keys()].filter(key => !projectIdOf(key) &&
+        (focusProfileId === undefined || key === focusProfileId) && visible(key)).sort()
+      return { config: cur.config, ...(cur.nextRunAt !== undefined ? { nextRunAt: cur.nextRunAt } : {}), running, profiles: profiles.filter(p => visible(p.profileId)) }
     },
     async projectStatus(projectId) {
       if (!projects) throw new HelmxError('project_context_unavailable', 'Project context is unavailable', 409)
