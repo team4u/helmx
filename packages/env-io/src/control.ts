@@ -79,6 +79,8 @@ export async function readHubControlRecord(dataDir: string): Promise<HubControlR
 export interface ControlResponse {
   ok: boolean;
   pid?: number;
+  /** Parent of the serving process: the only cross-platform proof that it is a launcher's direct child. */
+  ppid?: number;
   instanceId?: string;
   state?: string;
   version?: string;
@@ -148,7 +150,7 @@ export interface ControlServer {
 export function createControlServer(options: {
   endpoint: string;
   instanceId: string;
-  onStatus: () => { pid: number; state: string; version?: string; installMode?: 'source' | 'release' };
+  onStatus: () => { pid: number; ppid?: number; state: string; version?: string; installMode?: 'source' | 'release' };
   onStop: () => Promise<void>;
   onUpgrade?: (input: unknown) => Promise<unknown>;
   isUpgrading?: () => boolean;
@@ -213,7 +215,7 @@ export function createControlServer(options: {
       if (req.type === 'status') {
         const snap = onStatus();
         reply({
-          ok: true, pid: snap.pid, instanceId, state: snap.state,
+          ok: true, pid: snap.pid, ...(snap.ppid !== undefined ? { ppid: snap.ppid } : {}), instanceId, state: snap.state,
           ...(snap.version !== undefined ? { version: snap.version } : {}),
           ...(snap.installMode !== undefined ? { installMode: snap.installMode } : {}),
         });

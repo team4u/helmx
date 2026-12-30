@@ -128,7 +128,9 @@ test('ACP scopes process totals, public config, traces and park by agent, conver
   const list = await h.listStatus()
   assert.deepEqual(list.agents.map(a => a.id), ['other'])
   assert.equal(list.warmIdleProcesses, 1)
-  assert.doesNotMatch(JSON.stringify([h.doc(ACP_AGENTS_DOC), h.doc(ACP_STATUS_DOC)]), /runner/)
+  // Match agent ids, not the bare word: a hosted checkout path such as /home/runner/work contains it.
+  const [agentsDoc, statusDoc] = [h.doc(ACP_AGENTS_DOC), h.doc(ACP_STATUS_DOC)] as [{ agents: { id: string }[] }, { byAgent: Record<string, unknown> }]
+  assert.deepEqual([agentsDoc.agents.map(a => a.id), Object.keys(statusDoc.byAgent)], [['other'], ['other']])
   assert.deepEqual(h.read(() => h.getTurns()), { turns: [] })
   assert.equal(h.read(() => h.getRuntime()), null)
   await assert.rejects(h.invoke('park'), denied)

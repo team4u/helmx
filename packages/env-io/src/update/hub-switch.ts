@@ -11,7 +11,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import { atomicWriteJson } from '../atomic-write.js';
-import { controlRequest, CONTROL_STOP_TIMEOUT_MS, readHubControlRecord } from '../control.js';
+import { controlRequest, CONTROL_STOP_TIMEOUT_MS, CONTROL_TIMEOUT_MS, readHubControlRecord, type ControlResponse, type HubControlRecord } from '../control.js';
 import { killChildProcessTree, killProcessTree } from '../node-shell-config-io.js';
 import { isProcessAlive, readLogFrom, readLogTailBounded, readProcessPpid, readProcessStartTime, waitForPidExit } from '../process-utils.js';
 import { assertStrictSemver } from './semver.js';
@@ -321,6 +321,10 @@ export type StopHubViaControlOutcome =
 
 const unverifiableIdentityError = (message: string): Error => Object.assign(new Error(message), { code: 'hub_identity_unverifiable' });
 
+/** Verified `status` round trip to the instance a control record describes (`null` on timeout, error or identity mismatch). */
+const askControlStatus = (control: HubControlRecord): Promise<ControlResponse | null> =>
+  controlRequest(control.endpoint, { type: 'status', instanceId: control.instanceId }, CONTROL_TIMEOUT_MS, { pid: control.pid, instanceId: control.instanceId });
+
 export async function stopHubViaControlChannel(options: StopHubViaControlOptions): Promise<StopHubViaControlOutcome> {
   if (!options.dataDir) return { stopped: false, reason: 'no_control_record', detail: 'no data directory provided' };
   const control = await readHubControlRecord(options.dataDir);
@@ -335,7 +339,8 @@ export async function stopHubViaControlChannel(options: StopHubViaControlOptions
 
   if (options.pid !== undefined) {
     if (options.pid !== control.pid) {
-      const controlPpid = await readParentPid(control.pid);
+      // /proc is Linux-only; elsewhere only the Hub itself can name its parent, over the channel its record describes.
+      const controlPpid = (await readParentPid(control.pid)) ?? (await askControlStatus(control))?.ppid;
       if (controlPpid !== options.pid) {
         return {
           stopped: false,

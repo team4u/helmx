@@ -834,9 +834,9 @@ describe('update-engine', { concurrent: true }, () => {
     await assert.rejects(() => stopHubViaControlChannel({ dataDir: emptyDir }), /corrupt/);
 
     const [controlPid, wrapperPid] = [55_501, 55_500];
-    const openControl = async (dir: string, instanceId: string, onStop: () => Promise<void> = async () => {}) => {
+    const openControl = async (dir: string, instanceId: string, onStop: () => Promise<void> = async () => {}, reportedPpid: number | undefined = wrapperPid) => {
       const endpoint = controlEndpoint(dir, instanceId, HUB_CONTROL_PRODUCT);
-      const server = createControlServer({ endpoint, instanceId, onStatus: () => ({ pid: controlPid, state: 'serving', version: '1.0.0' }), onStop });
+      const server = createControlServer({ endpoint, instanceId, onStatus: () => ({ pid: controlPid, ...(reportedPpid !== undefined ? { ppid: reportedPpid } : {}), state: 'serving', version: '1.0.0' }), onStop });
       await server.listening;
       t.onTestFinished(() => server.close());
       await atomicWriteJson(hubControlRecordPath(dir), { instanceId, endpoint, pid: controlPid, version: '1.0.0', port: 3202, startedAt: new Date().toISOString() }, { mode: 0o600 });
@@ -864,6 +864,17 @@ describe('update-engine', { concurrent: true }, () => {
     const escalated = await stopHubViaControlChannel({ ...baseEscalation, dataDir: dir2, expectedStartTime: 100, escalationWaitMs: 200, isAlive: () => alive3, readStartTime: async () => 100, killTree: (p: number) => { killedPids.push(p); alive3 = false; } });
     assert.deepEqual(escalated, { stopped: true, pid: wrapperPid, escalated: true });
     assert.deepEqual(killedPids, [wrapperPid]);
+
+    // Without /proc (Windows) the Hub's own parent pid, named over its verified channel, proves the wrapper relation.
+    const dir3 = useTempDir(t, 'hub-switch-ctrl-verify3-');
+    let stopInvoked3 = 0;
+    await openControl(dir3, '7'.repeat(32), async () => { stopInvoked3 += 1; }, 55_999);
+    const noProc = { pid: wrapperPid, stopTimeoutMs: 50, readParentPid: async () => null, isAlive: () => false };
+    const foreign = await stopHubViaControlChannel({ ...noProc, dataDir: dir3 });
+    assert.ok(!foreign.stopped && foreign.reason === 'control_rejected' && /ppid 55999/.test(foreign.detail));
+    assert.equal(stopInvoked3, 0);
+    await openControl(dir3, '8'.repeat(32), async () => { stopInvoked3 += 1; });
+    assert.deepEqual([await stopHubViaControlChannel({ ...noProc, dataDir: dir3 }), stopInvoked3], [{ stopped: true, pid: wrapperPid, escalated: false }, 1]);
   });
 
   test('waitForHubListenLine: reports known or delayed exit detail and stays bounded when detail never arrives', async (t) => {

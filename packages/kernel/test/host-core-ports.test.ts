@@ -455,7 +455,11 @@ describe('host public mechanism suite', () => {
     assert.deepEqual(settled.map(turn => [turn.quiet, turn.inputs.map(i => i.origin)]), [[undefined, ['agent', 'human']]])
     const summary = host.getConversation(id)
     assert.ok(summary.unread && !summary.quiet && !summary.quietCompletion)
-    assert.equal(summary.touchedAt, replyAt)
+    // 交流时间取公开答复的结束时刻（时间戳 + 事件流实测时长）；实测时长随负载非确定，不固定等于回复时间戳。
+    const { entries } = await host.getConversationDetail(id)
+    const reply = entries.at(-1)!.model?.find(m => (m as { role?: string } | null)?.role === 'assistant') as { timestamp: number; durationMs?: number } | undefined
+    assert.ok(reply)
+    assert.equal(summary.touchedAt, replyAt + (reply.durationMs ?? 0))
   })
 
   test('a model action can publish only the current quiet turn’s final reply, even across tool handovers', async t => {

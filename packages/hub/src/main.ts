@@ -44,7 +44,9 @@ await withHubWriterLock(dataDir, async () => {
     // Older launchers can roll back a failed start. They must never reach createHelmx.
     if (!current?.hubSwitchId) throw new Error('managed Hub requires a committed switch. Update the CLI and run helmx update.')
     const entry = current.entries.entryPath
-    if (!entry || current.version !== version || await realpath(entry) !== join(payloadDir, 'start.mjs')) {
+    // Canonicalize both sides: Windows 8.3 short names (e.g. RUNNER~1 in %TEMP%) resolve through the native
+    // realpath, while import.meta.url only resolves symlinks, so the same file can be spelled differently.
+    if (!entry || current.version !== version || await realpath(entry) !== await realpath(join(payloadDir, 'start.mjs'))) {
       throw new Error('running Hub does not match the committed release in current.json')
     }
   }

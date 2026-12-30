@@ -6,6 +6,7 @@
  */
 import { describe, test, type TestContext } from 'vitest'
 import assert from 'node:assert/strict'
+import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { waitFor as kitWaitFor } from '@helmx/test-kit/node'
 import { fixtureNodeRegisterInput, openNodeWsConnection } from '@helmx/test-kit/node-ws'
@@ -187,12 +188,14 @@ test('offline node renegotiates on every socket: no work, manual recovery or ver
   await assert.rejects(app.kernel.nodes.checkNodeUpgrade(nodeId), /manually/)
   await assert.rejects(app.kernel.nodes.upgradeNode(nodeId, { force: true }), /manually/)
   assert.throws(() => app.kernel.nodes.retryNodeAutoUpgrade(nodeId), /manually/)
+  // An offline node is normalized against the Hub's own platform, so the cwd must be a valid absolute path on the test host.
+  const cwd = path.resolve('repo')
   const noWork = async () => {
     assert.equal(app.kernel.envFabric.isOnline(nodeId), false)
-    await assert.rejects(app.kernel.nodes.execEnv({ nodeId, cwd: '/repo', command: 'echo blocked' }), { code: 'node_offline' })
+    await assert.rejects(app.kernel.nodes.execEnv({ nodeId, cwd, command: 'echo blocked' }), { code: 'node_offline' })
     await assert.rejects(app.kernel.nodes.listNodeDirectories(nodeId), { code: 'node_offline' })
     await assert.rejects(app.kernel.envFabric.openTunnel(nodeId, { port: 80 }), { code: 'node_protocol_incompatible' })
-    await assert.rejects(app.kernel.envFabric.openPipeProcess(nodeId, { command: 'blocked', cwd: '/repo' }), { code: 'node_protocol_incompatible' })
+    await assert.rejects(app.kernel.envFabric.openPipeProcess(nodeId, { command: 'blocked', cwd }), { code: 'node_protocol_incompatible' })
     assert.deepEqual(work, [])
   }
   await noWork()

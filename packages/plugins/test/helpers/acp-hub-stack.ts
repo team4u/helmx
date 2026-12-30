@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { NotificationEvent, PluginDefinition } from '@helmx/protocol'
 import { startHub } from '@helmx/hub-http'
+import { removeDirSync } from '@helmx/test-kit/node'
 import { createAcpPlugin, ACP_PLUGIN_ID, ACP_RUNTIME_DOC, ACP_TURNS_DOC, type AcpSessionRuntimeDoc, type AcpTurnsSessionDoc } from '../../src/acp.js'
 import { saveFakeAcpAgent, type SaveFakeAcpAgentInput } from './acp-test-harness.js'
 import { makeFauxProvider, openMinimalRuntime } from './plugin-test-env.js'
@@ -59,7 +60,8 @@ export async function openHubStack(prefix: string, opts?: AcpStackOptions & { da
     async close(keepDisk = false) {
       unsubNotif()
       await app.close().catch(() => {})
-      if (ownsRoot && !keepDisk) rmSync(rootDir, { recursive: true, force: true })
+      // A just-exited fake agent still holds its directory briefly on Windows; the shared retry rides that out.
+      if (ownsRoot && !keepDisk) removeDirSync(rootDir)
     },
   }
 }
