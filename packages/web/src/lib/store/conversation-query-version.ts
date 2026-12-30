@@ -12,7 +12,7 @@ function summaryChanged(a: ConversationSummary | undefined, b: ConversationSumma
   return a.stateChangeSeq !== b.stateChangeSeq || a.touchedAt !== b.touchedAt || a.updatedAt !== b.updatedAt || a.createdAt !== b.createdAt ||
     a.parentConversationId !== b.parentConversationId || a.ownedBy !== b.ownedBy || a.hasGroupMembership !== b.hasGroupMembership ||
     a.inDefaultGroup !== b.inDefaultGroup ||
-    a.title !== b.title || a.profileId !== b.profileId || a.nodeId !== b.nodeId || a.cwd !== b.cwd || a.model !== b.model ||
+    a.title !== b.title || a.profileId !== b.profileId || a.nodeId !== b.nodeId || a.cwd !== b.cwd || a.model !== b.model || a.thinkingLevel !== b.thinkingLevel ||
     a.status !== b.status || a.quiet !== b.quiet || a.pinned !== b.pinned || a.unread !== b.unread ||
     a.pendingAskCount !== b.pendingAskCount || a.pendingAskSince !== b.pendingAskSince || a.runStartedAt !== b.runStartedAt ||
     a.completionSeq !== b.completionSeq || a.failureTaskId !== b.failureTaskId ||

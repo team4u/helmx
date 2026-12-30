@@ -28,6 +28,11 @@ test('sparse activity readers share the same merged catalog until a retained sum
   assert.ok(merged !== updated)
   assert.equal(updated[0]?.status, 'working')
   assert.equal(merged[0]?.status, 'blocked')
+  const ahead = { ...live[0]!, touchedAt: 10000, status: 'working' as const }
+  const covered = mergeActivityConversations(live, [retained, ahead])
+  assert.equal(covered.length, live.length + 1)
+  assert.ok(conversationIndex(covered).get(ahead.id) === ahead)
+  assert.ok(conversationIndex(mergeActivityConversations(live, [retained])).get(ahead.id) === live[0])
 })
 
 test('10k summaries share the ID index, isolate streaming frames and only replace one tree/card per change', () => {

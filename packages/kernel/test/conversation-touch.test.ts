@@ -121,10 +121,11 @@ test('an observed conversation with a checkpoint ahead of the SDK restores its o
   const dir = useTempDir(t, 'helmx-touch-ahead-')
   await withResource(openTrackerHarness(dir), async ({ createConv, store, tracker }) => {
     const { id, conv } = await createConv({ createdAt: 1, touchedAt: 1 })
+    await conv.commit(tx => tx.appendEntry(conv.id, { kind: 'pi.assistant', model: [answer('first', 100)] }), BACKGROUND_CONTEXT)
     const entry = await conv.commit(tx => tx.appendEntry(conv.id, { kind: 'pi.assistant', model: [answer('saved', 50)] }), BACKGROUND_CONTEXT)
     store.setConversationTouch(id, 500, entry.id + 1)
     await tracker.observe(id)
-    assert.equal(tracker.summaryOf(id).touchedAt, 50)
+    assert.equal(tracker.summaryOf(id).touchedAt, 100)
     assert.equal(store.getConv(id)?.touchThrough, entry.id)
   })
 })
@@ -150,6 +151,7 @@ test('cold recovery scans only the SDK suffix, skips internal traffic and checkp
       await append(Object.assign(answer('private', 43), { helmxQuiet: true }))
       await append(Object.assign(answer('internal receipt', 44), { helmxInternalReply: true }))
       await append(Object.assign(answer('partial', 45), { stopReason: 'aborted' }))
+      await append(Object.assign(answer('incomplete', 46), { stopReason: 'pending' }))
       for (let i = 0; i < 25; i++) await tx.appendEntry(conv.id, { kind: 'helmx.input', data: { origin: 'agent', createdAt: 100 + i } })
       return (await tx.appendEntry(conv.id, { kind: 'helmx.turn_failure' })).id
     }, BACKGROUND_CONTEXT)

@@ -102,7 +102,9 @@ function describeMessages(row: ReadingRow, model: readonly unknown[] | undefined
       row.text = true
       if (!toolRound && !failed && msg.helmxQuiet !== true) {
         row.reply = true
-        if (timed && msg.helmxInternalReply !== true) touchedAt = row.endedAt
+        if (timed && msg.helmxInternalReply !== true && (msg.stopReason === 'stop' || msg.stopReason === 'length')) {
+          touchedAt = Math.max(touchedAt ?? 0, row.endedAt!)
+        }
       }
       if (tools && /^ {0,3}#{1,6}\s+\S|^.+\n {0,3}(?:=+|-+)\s*$/m.test(text)) row.heading = true
     }

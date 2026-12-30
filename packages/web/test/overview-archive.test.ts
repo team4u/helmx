@@ -191,6 +191,25 @@ test('进行中分组的卡片更新保留空闲组续页和跨页选择', async
   }))
 })
 
+test.each([false, true])('同组刷新后只复用已重新核实的选择（选中行变化 %s）', async changed => {
+  const roots = archived(2)
+  const store = overviewStore({ conversations: roots, primaryTarget: { kind: 'overview', params: { bucket: 'archived' } } })
+  const writes: unknown[] = []
+  await withFetchJson({
+    'POST /api/conversations/query': (call: RecordedFetchCall) => archiveQueryFixture(store, query(call)),
+    'PATCH /api/conversations/2': (call: RecordedFetchCall) => { writes.push(call.json); return { ...roots[1], pinned: true } },
+  }, () => withQueryOverview(store, async ({ container }) => {
+    await setOverviewBatchMode(container, true)
+    await actClick(container.querySelector('.overview-card[data-conversation-id="2"]'))
+    await act(async () => store.updateLive(live => ({ ...live, seq: live.seq + 1,
+      conversations: live.conversations.map(c => c.id === 1 ? { ...c, touchedAt: c.touchedAt + 1 }
+        : changed ? { ...c, stateChangeSeq: c.stateChangeSeq + 1 } : c),
+    })))
+    await actClick(buttonByText(container, 'Pin (1)'))
+    assert.deepEqual(writes, changed ? [] : [{ pinned: true, expectedStateSeq: roots[1]!.stateChangeSeq }])
+  }))
+})
+
 test('Shift 补页失败后再次点击相同终点仍从原卡片选取', async () => {
   const store = overviewStore({ conversations: archived(51), primaryTarget: { kind: 'overview', params: { bucket: 'archived' } } })
   let attempts = 0
