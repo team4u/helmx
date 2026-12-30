@@ -1,4 +1,4 @@
-import { matchingTopic, topicById } from '../conversation/agent-standby/standby-drafts.js'
+import { matchingTopic, resetEmptyTopicModel, topicById } from '../conversation/agent-standby/standby-drafts.js'
 import { flushSync } from 'react-dom'
 import { DEFAULT_PROFILE_ID, isPluginSummaryActive, type ConversationSummary } from '@helmx/protocol/browser'
 import { conversationDraftProviders, conversationNewTopicTarget, draftGroupCatalog } from '../conversation/agent-standby/conversation-draft-scope.js'
@@ -192,10 +192,17 @@ export async function startNewTopic(store: HelmxExternalStore | null, options: T
       onNavigate = undefined
       if (!isSameResolvedTarget(origin, screen(panel)) || !isSameResolvedTarget(companion, screen(other)) || mounted !== editor()) return
       if (mounted.focus()) {
+        resetEmptyTopicModel(mounted.key)
         store.actions.setFocusedPanel(mounted.panel)
         return
       }
     }
   }
-  openNewTopic({ target, panel, openTarget, store }, { flush: options.flush, onNavigate })
+  openNewTopic({ target, panel, openTarget, store }, {
+    flush: options.flush, onNavigate,
+    prefill: ({ draftId }) => {
+      if (draftId) resetEmptyTopicModel(draftId)
+      return true
+    },
+  })
 }

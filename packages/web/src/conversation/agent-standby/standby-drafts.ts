@@ -85,9 +85,22 @@ const standbyStore = createStore<StandbyStoreState>()(subscribeWithSelector((): 
 const hasStandbyUserContent = (d: StandbyDraftState): boolean =>
   d.text.trim() !== '' || d.templateSession !== undefined || d.references.length > 0 || d.localFiles.length > 0
 
+const hasStandbyMessage = (d: StandbyDraftState): boolean =>
+  hasStandbyUserContent(d) || d.uploaded.length > 0 || !!d.pendingRequest || d.sending || d.conversationId !== undefined || !!d.inputMeta
+
+const hasModelSelection = (d: StandbyDraftState) => !!(d.model || d.nextTurnModel || d.thinkingLevel || d.nextTurnThinkingLevel)
+
 const isStandbyRecordDirty = (d: StandbyDraftState): boolean =>
-  hasStandbyUserContent(d) || d.uploaded.length > 0 || !!d.pendingRequest || d.sending || d.conversationId !== undefined || !!d.inputMeta || d.envCustomized ||
-  !!(d.model || d.nextTurnModel || d.thinkingLevel || d.nextTurnThinkingLevel)
+  hasStandbyMessage(d) || d.envCustomized || hasModelSelection(d)
+
+export function resetEmptyTopicModel(key: string): void {
+  const draft = getStandbyDraft(key)
+  if (!hasModelSelection(draft) || hasStandbyMessage(draft)) return
+  updateStandbyDraft(key, {
+    model: undefined, thinkingLevel: undefined, nextTurnModel: undefined, nextTurnThinkingLevel: undefined,
+    templateModelRollback: undefined, thinkingLevelSynced: undefined,
+  })
+}
 
 export const canRestoreStandbyDraft = (draft: StandbyDraftState): boolean =>
   draft.text === '' && !isStandbyRecordDirty(draft)
@@ -263,8 +276,8 @@ export function clearStandbyDraft(key: string, store?: TopicCatalog): void {
   if (!current) return
   const topic = topicById(key)
   if (store && topic && changesToOccupiedEnvironment(topic, current, EMPTY_STANDBY_DRAFT, store)) {
-    const { envCustomized, envNodeId, envCwd, model } = current
-    drafts.set(key, { ...EMPTY_STANDBY_DRAFT, envCustomized, envNodeId, envCwd, model })
+    const { envCustomized, envNodeId, envCwd } = current
+    drafts.set(key, { ...EMPTY_STANDBY_DRAFT, envCustomized, envNodeId, envCwd })
   } else drafts.delete(key)
   setStandbyDrafts(drafts, key)
 }

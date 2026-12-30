@@ -392,6 +392,34 @@ describe('agent-standby', () => {
     assert.deepEqual(state.createCalls[0], { profileId: 'coder', model: 'tier/review', nodeId: 'local', cwd: '/work' })
   })
 
+  test('new topic restores the profile model and drops one-turn overrides without changing the directory', async () => {
+    const store = await mountStandbyPane({ ...coder, cwd: '/work' }, modelSetup)
+    await pickModelLevel('alternate', 'high', true)
+    assert.equal(getStandbyDraft(activeId()).nextTurnModel, 'faux/alternate')
+    await act(async () => startNewTopic(store))
+    assert.equal(q('.composer-model-label')?.textContent?.trim(), 'main')
+    assert.equal(getStandbyDraft(activeId()).nextTurnThinkingLevel, undefined)
+    assert.equal(q('.agent-standby-directory')?.textContent, '/work')
+  })
+
+  test('new topic resets model-only choices but preserves an unfinished message and its model', async () => {
+    state.modelsOverride = { ...TWO_MODELS, defaultModel: 'faux/glm-4.6' }
+    const store = await mountStandbyPane()
+    await pickModelLevel('claude-opus-4-6', 'max')
+    await act(async () => startNewTopic(store))
+    assert.equal(q('.composer-model-label')?.textContent?.trim(), 'glm-4.6')
+    assert.equal(getStandbyDraft(activeId()).thinkingLevel, undefined)
+    typeText(textarea(), 'unfinished')
+    await pickModelLevel('claude-opus-4-6', 'max')
+    await act(async () => startNewTopic(store))
+    assert.equal(textarea().value, 'unfinished')
+    assert.equal(getStandbyDraft(activeId()).thinkingLevel, 'max')
+    await actKey(textarea(), 'Enter')
+    await waitForCondition(() => store.getPrimaryTarget().kind === 'conversation')
+    await act(async () => startNewTopic(store, { source: { kind: 'agent', profileId: 'assistant' } }))
+    assert.equal(q('.composer-model-label')?.textContent?.trim(), 'glm-4.6')
+  })
+
   test('model selection, default reset, zero/no-default onboarding CTAs, preflight block, and one-turn Temp override', async () => {
     await mountStandbyPane()
     await pickModelLevel('glm-4.6', 'high')
