@@ -628,9 +628,9 @@ export class RunCoordinatorCore {
     }
     for (const key of receiptKeys) {
       const binding = bindings.get(key)
-      if (!binding?.target || !binding.resources?.length) throw new HelmxError('journal_read_failed', '缺少原动作回执', 409)
+      if (!binding?.disclosure) throw new HelmxError('journal_read_failed', '缺少原动作回执', 409)
       if (binding.runId !== header.id) assertRunAccess(this.host, binding.runId, 'read', caller, delegation)
-      this.host.assertReceiptAccess(binding.pin, binding.resources, binding.target, caller, delegation)
+      this.host.assertReceiptAccess(binding.pin, binding.resources ?? [], binding.target, caller, delegation, binding.disclosure.reads)
     }
   }
 

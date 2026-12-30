@@ -156,7 +156,7 @@ export function makeWorkflowServiceHost(
     async invokeAction(p, a, input, context) {
       if (!invokeAction) throw new Error('unexpected invokeAction in test host')
       const result = await invokeAction(p, a, input, context)
-      await context?.onCommitted?.(result)
+      await context?.onCommitted?.(result, [])
       return result
     },
     listActions: () => listActions?.().map(withTestContract) ?? [],

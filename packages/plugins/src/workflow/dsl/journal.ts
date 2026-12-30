@@ -5,7 +5,7 @@
 import { createHash } from 'node:crypto'
 import { closeSync, constants, existsSync, fstatSync, openSync, readSync } from 'node:fs'
 import { appendFile, open, type FileHandle } from 'node:fs/promises'
-import { assertPin, errorMessageOf, pinAction, type AgentSpawnRequest } from '@helmx/protocol'
+import { assertPin, errorMessageOf, pinAction, resourceKey, type AgentSpawnRequest, type ReceiptRead } from '@helmx/protocol'
 import { createSerialQueue } from '../../shared-helpers.js'
 import { EXECUTION_FIELDS } from '../agent-execution.js'
 import { checkJsonBudget, encodeBoundedJson, MAX_JOURNAL_BYTES, MAX_JOURNAL_LINE_BYTES, MAX_JOURNAL_ROWS, WorkflowBudgetError } from '../budgets.js'
@@ -90,7 +90,11 @@ const isGateShape = (v: unknown): v is WorkflowGateResult =>
   (v['exitCode'] === undefined || v['exitCode'] === null || Number.isInteger(v['exitCode'])) &&
   isOptBool(v['timedOut'])
 
-function validBinding(value: unknown, idempotent: unknown): value is ActionBinding | 'node-script' {
+export function receiptDisclosure(binding: ActionBinding, reads: readonly ReceiptRead[]) {
+  return { reads, digest: sha256Prefix([binding.request, binding.runId, binding.pin, binding.target ?? null, reads]) }
+}
+
+function validBinding(value: unknown, idempotent: unknown, success = false): value is ActionBinding | 'node-script' {
   if (value === 'node-script') return true
   if (!isRec(value) || !isRec(value.pin) || !isRec(value.manifest) || typeof value.request !== 'string' || !value.request) return false
   const { pin, manifest } = value as unknown as ActionBinding
@@ -101,6 +105,17 @@ function validBinding(value: unknown, idempotent: unknown): value is ActionBindi
     if (typeof value.target !== 'string' || !value.target || !Array.isArray(value.resources) || !value.resources.length) return false
   } else if (value.target !== undefined || value.resources !== undefined) return false
   try {
+    const binding = value as unknown as ActionBinding
+    if (success) {
+      const evidence = binding.disclosure
+      if (!evidence || !Array.isArray(evidence.reads) || evidence.digest !== receiptDisclosure(binding, evidence.reads).digest) return false
+      for (const read of evidence.reads as readonly ReceiptRead[]) {
+        if (!Array.isArray(read.subjects) || !read.subjects.length || !read.subjects.every(s => typeof s === 'string' && s) ||
+            !Array.isArray(read.chain) || !read.chain.length || !isOptTrue(read.guarded) ||
+            (read.membership !== undefined && (!isPosInt(read.membership.root) || !isPosInt(read.membership.generation)))) return false
+        read.chain.forEach(resourceKey)
+      }
+    } else if (binding.disclosure !== undefined) return false
     assertPin(pin, pinAction(manifest, pin.version))
     return true
   } catch { return false }
@@ -126,7 +141,7 @@ function isValidJournalEntry(value: unknown): value is WorkflowJournalEntry {
     case 'action_started': return isOptTrue(e.idempotent) && validBinding(e.binding, e.idempotent)
     case 'action': return typeof e.ok === 'boolean' && isOptTrue(e.idempotent) && (e.binding === 'preflight'
       ? !e.ok && e.idempotent === true
-      : validBinding(e.binding, e.idempotent))
+      : validBinding(e.binding, e.idempotent, e.ok))
     case 'sleep_started': return isNonNegInt(e['startedAt']) && isNonNegInt(e['durationMs'])
     case 'sleep': return e['ok'] === true && isNonNegInt(e['durationMs'])
     default: return false
@@ -263,7 +278,9 @@ function hasUnsettledIntent(entries: readonly WorkflowJournalEntry[]): boolean {
     } else if (entry.type === 'action' && entry.binding !== 'preflight') {
       const key = actionIntentKey(entry)
       const intent = pending.get(key)
-      if (intent && (intent.idempotent !== entry.idempotent || !equalJournalJson(intent.binding, entry.binding))) return true
+      const binding = typeof entry.binding === 'object' ? { ...entry.binding } : entry.binding
+      if (typeof binding === 'object') delete binding.disclosure
+      if (intent && (intent.idempotent !== entry.idempotent || !equalJournalJson(intent.binding, binding))) return true
       pending.delete(key)
     }
   }

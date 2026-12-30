@@ -912,7 +912,7 @@ describe('WorkflowService', { concurrent: true }, () => {
         invokeAction: async (p, a, inp, ctx) => {
           if (a !== 'good_act') return base.invokeAction(p, a, inp, ctx)
           fixedRuns++
-          await ctx?.onCommitted?.({ success: true })
+          await ctx?.onCommitted?.({ success: true }, [])
         },
         listActions: () => [withTestContract({ pluginId: 'builtin:demo', id: 'good_act', description: '', idempotent: true, inputSchema: { type: 'object', properties: { count: { type: 'number' } }, required: ['count'], additionalProperties: false }, outputSchema: {} })],
         prepareAction: (_p, a, inp) => {

@@ -1,7 +1,7 @@
 /**
  * dsl/types.ts — Pure deterministic DSL engine contracts (zero kernel/storage dependencies).
  */
-import type { ActionManifest, ActionPin, AgentExecutionInfo, AgentGateResult, AgentSpawnRequest, ResourceRef } from '@helmx/protocol'
+import type { ActionManifest, ActionPin, AgentExecutionInfo, AgentGateResult, AgentSpawnRequest, ReceiptRead, ResourceRef } from '@helmx/protocol'
 import type {
   WorkflowNodeState,
   WorkflowProgressEntry,
@@ -68,6 +68,8 @@ export interface ActionBinding {
   request: string
   target?: string
   resources?: readonly ResourceRef[]
+  /** Known only after successful execution, never part of the intent. */
+  disclosure?: { reads: readonly ReceiptRead[]; digest: string }
 }
 
 export interface PreparedAction {
@@ -176,7 +178,7 @@ export interface WorkflowHost {
   invokeAction(
     actionId: string,
     input: unknown,
-    context: { index: number; signal?: AbortSignal; depth: number; binding: ActionBinding; onCommitted(result: unknown): Promise<void> },
+    context: { index: number; signal?: AbortSignal; depth: number; binding: ActionBinding; onCommitted(result: unknown, reads?: readonly ReceiptRead[]): Promise<void> },
   ): Promise<void>
   runNodeScript?(
     request: WorkflowNodeScriptCallRequest,

@@ -1,11 +1,14 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import {
   HelmxError, RESOURCE_TICKS, resourceKey,
-  type ResourceRef, type ResourceTick, type ResourceAccessPort, type ResourceDelegation,
+  type ResourceRef, type ResourceTick, type ResourceAccessPort, type ResourceDelegation, type ReceiptRead,
 } from '@helmx/protocol'
 import type { ActionCallerIdentity } from './capability-registry/action-registry.js'
 
+type RecordAccess = (chain: readonly ResourceRef[], subjects: readonly string[]) => void
+
 interface Invocation {
+  readonly record?: RecordAccess
   readonly subjects: readonly string[]
   readonly allowActions?: ReadonlySet<string>
   readonly conversationId?: number
@@ -38,6 +41,27 @@ export class InvocationScope {
     return !allowed || allowed.has(`${pluginId}.${actionId}`)
   }
 
+  /** Only a journaled call collects evidence. Detached tasks cannot append after the sink closes. */
+  journal<T>(describe: (chain: readonly ResourceRef[], subjects: readonly string[]) => ReceiptRead,
+    operation: (take: () => readonly ReceiptRead[]) => Promise<T>): Promise<T> {
+    const current = this.calls.getStore()
+    if (!current) throw new HelmxError('resource_forbidden', 'Missing receipt identity', 403)
+    let reads: Map<string, ReceiptRead> | undefined = new Map()
+    const record: RecordAccess = (chain, subjects) => {
+      if (!reads) return
+      const key = JSON.stringify([chain.map(resourceKey), subjects])
+      if (!reads.has(key)) reads.set(key, describe(chain, subjects))
+      current.record?.(chain, subjects)
+    }
+    const take = () => {
+      if (!reads) throw new HelmxError('resource_changed', 'Receipt already recorded', 409)
+      const snapshot = [...reads.values()]
+      reads = undefined
+      return snapshot
+    }
+    return this.calls.run({ ...current, record }, () => operation(take)).finally(() => { reads = undefined })
+  }
+
   run<T>(caller: ActionCallerIdentity, conversationId: number | undefined, operation: (caller: ActionCallerIdentity, conversationId?: number) => T, ceiling?: ResourceDelegation): T {
     const parent = this.calls.getStore()
     const principal = parent?.principal ?? caller.callerPrincipal ?? ceiling?.principal
@@ -65,7 +89,7 @@ export class InvocationScope {
       if (limit) allowActions = new Set(limit.filter(id => !allowActions || allowActions.has(id)))
     }
     const effective = { ...caller, callerPrincipal: principal, originConversationId: scopeId, ...(query && { intent: 'query' as const }) }
-    return this.calls.run({ subjects: [...subjects], allowActions, principal, conversationId: scopeId, targetId, query }, () => operation(effective, targetId))
+    return this.calls.run({ subjects: [...subjects], allowActions, principal, conversationId: scopeId, targetId, query, record: parent?.record }, () => operation(effective, targetId))
   }
 
   assertAction(pluginId: string, actionId: string): void {
@@ -86,5 +110,6 @@ export class InvocationScope {
       subjects.add('service:host')
     }
     for (const subject of subjects) this.access.assertAccess(subject, chain, tick)
+    if (tick === 'read' || tick === 'write') this.calls.getStore()?.record?.(chain, [...subjects])
   }
 }

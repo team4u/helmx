@@ -249,7 +249,10 @@ export function prepareEngineAction(
   if ((binding.manifest.resource && (!prepared.target || !prepared.resources?.length)) || (expected && expected.target !== prepared.target)) {
     throw new HelmxError('resource_changed', '无法核实原动作目标', 409)
   }
-  if (readResult && expected?.manifest.resource) rememberReceipt(run, expected)
+  if (readResult && expected && (expected.manifest.resource || expected.disclosure?.reads.length)) {
+    host.assertReceiptAccess(expected.pin, expected.resources ?? [], expected.target, conversationId, delegation, expected.disclosure?.reads)
+    rememberReceipt(run, expected)
+  }
   return { binding: compactObj({ ...binding, target: prepared.target, resources: prepared.resources }), idempotent: prepared.idempotent }
 }
 

@@ -6,6 +6,7 @@ import {
   resourceKey,
   type ResourceInterfaceSpec,
   type ResourceReceiptSpec,
+  type ReceiptRead,
   type PreparedPluginAction,
   type ActionPin,
   type ResourceRef,
@@ -83,6 +84,7 @@ export interface CapabilityExecutionOptions {
   isCoreOperation?: (pluginId: string) => boolean;
   caller?: ActionCallerIdentity;
   assertResourceAccess?: (chain: readonly ResourceRef[], tick: ResourceTick) => void;
+  takeReceiptReads?: () => readonly ReceiptRead[];
   toolPolicy?: (conversationId: number) => ConversationToolPolicy | undefined;
   assertConversationActionGuard?: ConversationActionGuardCapability['assertActionAllowed'];
 }
@@ -325,15 +327,17 @@ export class CapabilityRegistry {
     return out;
   }
 
-  assertReceiptAccess(pin: ActionPin, resources: readonly ResourceRef[], target: string, options: ActionChecks): void {
+  assertReceiptAccess(pin: ActionPin, resources: readonly ResourceRef[], target: string | undefined, options: ActionChecks): void {
     const { pluginId, actionId } = pin;
     options.assertActive(pluginId);
     const retained = this.actions.receipt(pluginId, pin.fingerprint);
     const active = this.actions.get(pluginId, actionId);
     const contract = retained?.contract ?? active?.manifest.contract;
     const kind = retained?.kind ?? active?.manifest.resource?.kind;
-    if (!contract || !kind) throw new HelmxError('contract_mismatch', 'Receipt locator unavailable', 409);
+    if (!contract) throw new HelmxError('contract_mismatch', 'Receipt locator unavailable', 409);
     assertPin(pin, contract);
+    if (!kind && !resources.length && target === undefined) return;
+    if (!kind) throw new HelmxError('resource_changed', 'Unexpected receipt target', 409);
     if (resourceTarget(resources, pluginId, kind) !== target) throw new HelmxError('resource_changed', 'Receipt target changed', 409);
     if (!options.assertResourceAccess) throw new HelmxError('platform_unavailable', 'Missing resource access port', 503);
     options.assertResourceAccess(resources, 'read');
@@ -463,7 +467,10 @@ export class CapabilityRegistry {
       const raw = await handler(input, effectiveContext);
       validatePluginOutput(pluginId, actionId, entry.manifest.outputSchema, raw);
       const result = jsonClone(raw);
-      if (context.onCommitted) await context.onCommitted(jsonClone(result));
+      if (context.onCommitted) {
+        if (!options.takeReceiptReads) throw new HelmxError('platform_unavailable', 'Receipt recording unavailable', 503);
+        await context.onCommitted(jsonClone(result), options.takeReceiptReads());
+      }
       recheck?.();
       return result;
     });

@@ -38,7 +38,7 @@ import type {
   WhenPendingAsk,
 } from './conversation.js'
 import type { ContextReference } from './context-reference.js'
-import type { ActionPin, ResourceDelegation, ResourceOperation, ResourceRef, ResourceTick } from './resource-contract.js'
+import type { ActionPin, ReceiptRead, ResourceDelegation, ResourceOperation, ResourceRef, ResourceTick } from './resource-contract.js'
 import type { ProcessTokenScope, ScopedProcessTokenHandle } from './core-ops/types.js'
 import type {
   EnvExecRequest,
@@ -172,7 +172,7 @@ export interface PluginActionContext extends PluginTurnContext {
   readonly expectedTarget?: string
   readonly delegation?: ResourceDelegation
   /** Trusted journal sink. This hook records a completed action before checking result disclosure. */
-  readonly onCommitted?: (result: unknown) => Promise<void>
+  readonly onCommitted?: (result: unknown, reads: readonly ReceiptRead[]) => Promise<void>
   /** For prepareAction only. Recheck result disclosure without admitting execution. */
   readonly readResult?: boolean
   readonly assertResourceAccess?: (chain: readonly ResourceRef[], tick: ResourceTick) => void
@@ -684,7 +684,7 @@ export interface HelmxHostActionApi {
   /** Check now. Call the returned guard again at commit or disclosure to verify both policy and membership. */
   guardConversationAccess(id: number, tick: ResourceTick, delegation?: ResourceDelegation): () => void
   assertResourceAccess(chain: readonly ResourceRef[], tick: ResourceTick, conversationId?: number, delegation?: ResourceDelegation): void
-  assertReceiptAccess(pin: ActionPin, resources: readonly ResourceRef[], target: string, conversationId?: number, delegation?: ResourceDelegation): void
+  assertReceiptAccess(pin: ActionPin, resources: readonly ResourceRef[], target: string | undefined, conversationId?: number, delegation?: ResourceDelegation, reads?: readonly ReceiptRead[]): void
   prepareAction(pluginId: string, actionId: string, input: unknown, context?: PluginActionContext): PreparedPluginAction
   invokeAction(pluginId: string, actionId: string, input: unknown, context?: PluginActionContext): Promise<unknown>
   listActions(): ActionManifest[]

@@ -317,7 +317,7 @@ describe('startBackgroundAgent', () => {
     h3.invokeAction = async (_p, id, _input, context) => {
       if (id !== 'step1') step2Invoked = true
       actClosing = true
-      await context?.onCommitted?.({ done: 1 })
+      await context?.onCommitted?.({ done: 1 }, [])
     }
     const r3 = await s3.run({ conversationId: 1, script: 'export const meta = { name: "closing-action-journal", description: "test" }\nreturn [await action("test.step1", { x: 1 }), await action("test.step2", { x: 2 })]' })
     await s3.wait(r3.id)

@@ -43,13 +43,13 @@ export function statusOnly(run: WorkflowRunSummary, denied = false): WorkflowRun
 }
 
 const digest = (value: unknown) => createHash('sha256').update(canonicalJsonStringify(value)).digest('hex')
-export const receiptKey = (binding: ActionBinding) => digest([binding.runId, binding.pin, binding.target])
+export const receiptKey = (binding: ActionBinding) => digest([binding.runId, binding.pin, binding.target ?? null, binding.disclosure?.digest ?? null])
 export const receiptDigest = (detail: RunDetail) => digest([detail.id, detail.delegation, detail.receiptKeys?.slice().sort()])
 
 export function receiptBindings(entries: readonly WorkflowJournalEntry[]): Map<string, ActionBinding> {
   const bindings = new Map<string, ActionBinding>()
   for (const row of entries) {
-    if (row.type !== 'action' || !row.ok || typeof row.binding !== 'object' || !row.binding.manifest.resource) continue
+    if (row.type !== 'action' || !row.ok || typeof row.binding !== 'object' || (!row.binding.manifest.resource && !row.binding.disclosure?.reads.length)) continue
     bindings.set(receiptKey(row.binding), row.binding)
   }
   return bindings
@@ -57,7 +57,7 @@ export function receiptBindings(entries: readonly WorkflowJournalEntry[]): Map<s
 
 // Index only results actually disclosed to this run. A replay can consume a subset of its ancestors.
 export function rememberReceipt(run: ActiveRun, binding: ActionBinding): void {
-  if (run.header.kind !== 'workflow' || !binding.resources?.length || !binding.target) {
+  if (run.header.kind !== 'workflow' || !binding.disclosure || (binding.manifest.resource && (!binding.resources?.length || !binding.target))) {
     throw new HelmxError('resource_changed', '缺少动作回执定位信息', 409)
   }
   const receipts = run.receipts ??= new Map()

@@ -30,6 +30,20 @@ export interface ResourceDelegation {
   readonly query: boolean
 }
 
+/** A successful resource check made while producing a result, never a cached authorization. */
+export interface ReceiptRead {
+  readonly chain: readonly ResourceRef[]
+  readonly subjects: readonly string[]
+  readonly membership?: { readonly root: number; readonly generation: number }
+  readonly guarded?: true
+}
+
+/** Providers with remountable identities verify them again before historical disclosure. */
+export const RECEIPT_GUARD_CAPABILITY_ID = 'helmx.receipt-guard'
+export interface ReceiptGuard {
+  assertCurrent(chain: readonly ResourceRef[]): void
+}
+
 export interface ActionPin {
   readonly pluginId: string
   readonly actionId: string

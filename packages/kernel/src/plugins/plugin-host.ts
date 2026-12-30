@@ -6,7 +6,7 @@ import { createKeyedMutex } from '@helmx/env-io';
 import {
   errorMessageOf,
   CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
-  conversationResource,
+  conversationResource, CORE_CONVERSATION_REF_PROVIDER, RECEIPT_GUARD_CAPABILITY_ID, type ReceiptGuard, type ReceiptRead,
   CONVERSATION_MEMBERSHIP_CAPABILITY_ID,
   type ConversationMembershipCapability,
   CONVERSATION_TOOL_POLICY_CAPABILITY_ID,
@@ -811,6 +811,39 @@ export class PluginHost {
     this.invocation.assertAccess(chain, tick, conversationId);
   }
 
+  private receiptGuard(provider: string) {
+    return this.consumeCapability<ReceiptGuard>(RECEIPT_GUARD_CAPABILITY_ID).find(p => p.pluginId === provider)?.impl;
+  }
+
+  private describeRead(chain: readonly ResourceRef[], subjects: readonly string[]): ReceiptRead {
+    const first = chain[0]!;
+    const membership = first.provider === CORE_CONVERSATION_REF_PROVIDER && first.kind === 'conversation'
+      ? this.resolveConversationMembership(Number(first.id)) : undefined;
+    return {
+      chain: chain.map(({ provider, kind, id }) => ({ provider, kind, id })), subjects,
+      ...(membership && { membership: { root: membership.rootConversationId, generation: membership.generation } }),
+      ...(this.receiptGuard(first.provider) && { guarded: true as const }),
+    };
+  }
+
+  private checkReceiptRead(read: ReceiptRead) {
+    const { chain, subjects, membership } = read;
+    this.invocation.run({ surface: 'plugin' }, undefined, () => {
+      this.assertResourceAccess(chain, 'read');
+      const first = chain[0]!;
+      if (first.provider === CORE_CONVERSATION_REF_PROVIDER && first.kind === 'conversation') {
+        const current = this.resolveConversationMembership(Number(first.id));
+        if (current?.generation !== membership?.generation || current?.rootConversationId !== membership?.root) {
+          throw new HelmxError('project_membership_conflict', 'Receipt conversation has moved', 409);
+        }
+      }
+      if (read.guarded) {
+        const guard = this.receiptGuard(first.provider);
+        if (!guard || guard.assertCurrent(chain) !== undefined) throw new HelmxError('resource_changed', 'Resource guard unavailable', 409);
+      }
+    }, { subjects, query: true });
+  }
+
   private capabilityExecOpts() {
     return {
       assertActive: (pluginId: string) => {
@@ -864,7 +897,9 @@ export class PluginHost {
     return this.invocation.run(caller, context.conversationId, (identity, conversationId) => {
       this.invocation.assertAction(pluginId, actionId);
       const stamped = { ...context, conversationId, ...this.turnContext(modelCall ? conversationId : undefined) };
-      return this.capabilityRegistry.invokeAction(pluginId, actionId, input, stamped, { ...this.capabilityExecOpts(), caller: identity });
+      const invoke = (takeReceiptReads?: () => readonly ReceiptRead[]) =>
+        this.capabilityRegistry.invokeAction(pluginId, actionId, input, stamped, { ...this.capabilityExecOpts(), caller: identity, takeReceiptReads });
+      return context.onCommitted ? this.invocation.journal((chain, subjects) => this.describeRead(chain, subjects), invoke) : invoke();
     }, context.delegation);
   }
 
@@ -1022,9 +1057,10 @@ export class PluginHost {
           return () => this.invocation.run(caller, undefined, recheck, captured);
         }, limit),
         assertConversationRead: id => this.invocation.run(caller, undefined, () => this.assertConversationAccess(id, 'read')),
-        assertReceiptAccess: (pin, resources, target, id, limit) => this.invocation.run(caller, id, () => {
+        assertReceiptAccess: (pin, resources, target, id, limit, reads) => this.invocation.run(caller, id, () => {
           this.invocation.assertAction(pin.pluginId, pin.actionId);
           this.capabilityRegistry.assertReceiptAccess(pin, resources, target, this.capabilityExecOpts());
+          for (const read of reads ?? []) this.checkReceiptRead(read);
         }, limit),
         assertResourceAccess: (chain, tick, id, limit) => this.invocation.run(caller, id, () => this.assertResourceAccess(chain, tick, id), limit),
         invokeAction: (t, a, i, c) => this.invokeAction(t, a, i, c, caller),

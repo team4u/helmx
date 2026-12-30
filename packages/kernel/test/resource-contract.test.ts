@@ -131,6 +131,12 @@ test('delegation stays narrow across parallel calls, nested plugins, persisted s
   const delegation = structuredClone(saved)
   assert.ok(delegation.subjects.includes('agent:2'))
   await rejectsCode(api.invokeAction(provider, 'save', {}, { delegation }), 'process_token_action_forbidden', 403)
+  await rejectsCode(api.withDelegation(delegation, async () => {
+    await Promise.resolve()
+    return api.invokeAction(provider, 'save', {})
+  }), 'process_token_action_forbidden', 403)
+  await rejectsCode(api.withDelegation({ subjects: ['user:owner'], query: true }, () => api.invokeAction(provider, 'save', {})), 'action_not_read_only', 403)
+  throwsCode(() => api.withDelegation({ subjects: [], query: false }, () => assert.fail()), 'resource_forbidden', 403)
   await rejectsCode(host.invokeAction('test:relay', 'forward', {}, {}, { ...admin, intent: 'query' }), 'action_not_read_only', 403)
   assert.equal(hits, 1)
 })

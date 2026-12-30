@@ -7,7 +7,7 @@
 import { PendingTasks, wakeAfter } from '../../task-lifetime.js'
 import { RunProgress } from './progress.js'
 import { Worker } from 'node:worker_threads'
-import { assertPin, errorMessageOf, HelmxError, pinAction, validateOrThrow } from '@helmx/protocol'
+import { assertPin, errorMessageOf, HelmxError, pinAction, validateOrThrow, type ReceiptRead } from '@helmx/protocol'
 import {
   encodeBoundedJson, MAX_PROGRESS_BYTES, MAX_RUN_NODES_BYTES, MAX_WORKER_MESSAGE_BYTES, MAX_WORKER_TRANSFER_BYTES,
   RUN_SETUP_TIMEOUT_MS, WorkflowBudgetError,
@@ -22,7 +22,7 @@ import {
 } from './boundary.js'
 import { validateScript } from './meta.js'
 import {
-  actionJournalKey, journalCoordKey, JournalReplay, JournalWriteError, nodeScriptJournalKey, sleepJournalKey,
+  actionJournalKey, journalCoordKey, JournalReplay, JournalWriteError, nodeScriptJournalKey, receiptDisclosure, sleepJournalKey,
 } from './journal.js'
 import { handleAgentCall } from './agent-execute.js'
 import type {
@@ -293,7 +293,7 @@ export class WorkflowRunState {
     scope: JournalScope,
     key: string,
     options: { idempotent?: boolean; withMeta?: boolean; prepare?: (expected?: ActionBinding, readResult?: boolean) => PreparedAction },
-    execute: (binding: ActionBinding | 'node-script', commit: (result: unknown) => Promise<void>) =>
+    execute: (binding: ActionBinding | 'node-script', commit: (result: unknown, reads?: readonly ReceiptRead[]) => Promise<void>) =>
       Promise<void | Pick<WorkflowNodeState, 'output' | 'streamOutput' | 'nodeId' | 'effectiveCwd'>>,
   ): Promise<void> {
     if (this.workerStopped) return
@@ -402,13 +402,14 @@ export class WorkflowRunState {
 
       const task = (async () => {
         type Receipt = { ok: true; result: unknown } | { ok: false; error: string }
+        let completed = intent.binding
         const persist = (receipt: Receipt) => this.inflightActionWrites.track(Promise.resolve().then(() =>
-          this.appendJournal?.({ type: 'action', ...intent, ...receipt })))
+          this.appendJournal?.({ type: 'action', ...intent, binding: completed, ...receipt })))
         let committing = false
         let committed = false
         let result: unknown
         // The host may still deny delivery after committing. Never append a second terminal row.
-        const commit = async (output: unknown) => {
+        const commit = async (output: unknown, reads: readonly ReceiptRead[] = []) => {
           if (committing || this.settled) throw new Error('Cannot accept this action receipt')
           committing = true
           const json = encodeBoundedJson(output, MAX_WORKER_MESSAGE_BYTES, `${kindLabel} result`)
@@ -417,6 +418,12 @@ export class WorkflowRunState {
           assertBoundarySafe(output, `${kindLabel} result`, script)
           result = script ? output : redactPlainValue(output, this.redactText)
           if (!script) encodeBoundedJson(result, MAX_WORKER_MESSAGE_BYTES, `redacted ${kindLabel} result`)
+          if (intent.binding !== 'node-script') {
+            if (this.options.redact && JSON.stringify(redactPlainValue(reads, this.redactText)) !== JSON.stringify(reads)) {
+              throw new Error('Resource evidence contains a registered secret')
+            }
+            completed = { ...intent.binding, disclosure: receiptDisclosure(intent.binding, reads) }
+          }
           await persist({ ok: true, result })
           committed = true
         }
@@ -441,7 +448,7 @@ export class WorkflowRunState {
         }
         node.settledAt = Date.now()
         node.durationMs = Math.max(0, node.settledAt - startedAt)
-        deliver(intent.binding, result)
+        deliver(completed, result)
       })()
 
       await this.inflightActions.track(task)
