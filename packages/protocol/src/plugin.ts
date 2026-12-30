@@ -679,6 +679,10 @@ export interface PreparedPluginAction {
 
 export interface HelmxHostActionApi {
   captureDelegation(): ResourceDelegation
+  /** Restore a captured ceiling for the whole callback, including nested host calls. */
+  withDelegation<T>(delegation: ResourceDelegation, operation: () => T): T
+  /** Check now. Call the returned guard again at commit or disclosure to verify both policy and membership. */
+  guardConversationAccess(id: number, tick: ResourceTick, delegation?: ResourceDelegation): () => void
   assertResourceAccess(chain: readonly ResourceRef[], tick: ResourceTick, conversationId?: number, delegation?: ResourceDelegation): void
   assertReceiptAccess(pin: ActionPin, resources: readonly ResourceRef[], target: string, conversationId?: number, delegation?: ResourceDelegation): void
   prepareAction(pluginId: string, actionId: string, input: unknown, context?: PluginActionContext): PreparedPluginAction

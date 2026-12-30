@@ -81,6 +81,7 @@ import { enabledStatesInDependencyOrder, enabledStatesInReconcileOrder, getActiv
 import { buildPluginConfigCatalogEntry, buildPluginManifestProjection, buildPluginSummary, readPluginConfig } from './plugin-projections.js';
 import { assertProviderAvailable } from './plugin-providers.js';
 import { InvocationScope } from './invocation.js';
+import { guardConversationAccess } from '../runtime/conversation-service/resource-access.js';
 import { PluginHostGate } from './plugin-host-gate.js';
 import {
   assertActive,
@@ -1014,6 +1015,12 @@ export class PluginHost {
         list: () => this.list(), listUi: () => this.listUi(), listActions: () => this.listActions(),
         withConversationQuery: operation => this.invocation.run(caller, undefined, operation),
         captureDelegation: () => this.invocation.capture(pluginId),
+        withDelegation: (limit, operation) => this.invocation.run(caller, undefined, operation, limit),
+        guardConversationAccess: (id, tick, limit) => this.invocation.run(caller, undefined, () => {
+          const captured = this.invocation.capture(pluginId);
+          const recheck = guardConversationAccess(this, id, [tick]);
+          return () => this.invocation.run(caller, undefined, recheck, captured);
+        }, limit),
         assertConversationRead: id => this.invocation.run(caller, undefined, () => this.assertConversationAccess(id, 'read')),
         assertReceiptAccess: (pin, resources, target, id, limit) => this.invocation.run(caller, id, () => {
           this.invocation.assertAction(pin.pluginId, pin.actionId);

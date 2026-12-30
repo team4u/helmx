@@ -63,6 +63,8 @@ export interface HostApiDependencies {
   assertResourceAccess: HelmxHostApi['assertResourceAccess'];
   assertConversationRead(id: number): void;
   captureDelegation: HelmxHostApi['captureDelegation'];
+  withDelegation: HelmxHostApi['withDelegation'];
+  guardConversationAccess: HelmxHostApi['guardConversationAccess'];
   invokeAction(targetPluginId: string, actionId: string, input: unknown, context?: PluginActionContext): Promise<unknown>;
   prepareAction: HelmxHostApi['prepareAction'];
   assertReceiptAccess: HelmxHostApi['assertReceiptAccess'];
@@ -561,6 +563,16 @@ export function wrapHostApi(state: PluginState, deps: HostApiDependencies): Helm
     },
     listActions: () => { guard('host.listActions'); return deps.listActions(); },
     captureDelegation: () => { guard('host.captureDelegation'); return deps.captureDelegation(); },
+    withDelegation: <T>(delegation: ReturnType<HelmxHostApi['captureDelegation']>, operation: () => T) => {
+      guard('host.withDelegation');
+      if (!delegation) throw new HelmxError('resource_forbidden', 'Missing delegation', 403);
+      return deps.withDelegation(delegation, operation);
+    },
+    guardConversationAccess: (...args: Parameters<HelmxHostApi['guardConversationAccess']>) => {
+      guard('host.guardConversationAccess');
+      const recheck = deps.guardConversationAccess(...args);
+      return () => { guard('host.guardConversationAccess'); recheck(); };
+    },
     assertReceiptAccess: (...args: Parameters<HelmxHostApi['assertReceiptAccess']>) => {
       guard('host.assertReceiptAccess');
       if (!isBuiltinNamespace(pluginId)) throw new HelmxError('forbidden', 'A receipt requires a trusted journal', 403);
