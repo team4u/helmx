@@ -32,8 +32,8 @@ import {
   type DispatchToolsCapability, type ToolNamesCapability,
 } from '@helmx/protocol'
 import { WORKFLOW_PLUGIN_ID } from './workflow/reference-model.js'
-import { actionOrigin, type SpawnParent } from './workflow/action-origin.js'
-export { actionOrigin, type SpawnParent }
+import type { ActionOrigin, SpawnParent } from './workflow/action-origin.js'
+export type { SpawnParent }
 import type {
   ConversationExecution,
   ExecutionSource,
@@ -643,10 +643,17 @@ export const EXECUTION_SOURCE_SCHEMA = s.union([
   s.object({ conversationId: s.optional(s.integer({ minimum: 1 })), upstreamExecutionId: s.string({ minLength: 1 }) }),
 ] as const)
 
+// A relay may enter another Hub on the same async chain. Only its own workflow can supply ancestry.
+export function actionOrigin(ctx: Pick<HelmxPluginContext, 'consume'>, context: { callerPluginId?: string }): ActionOrigin | undefined {
+  if (!context.callerPluginId) return
+  return ctx.consume<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID)
+    .find(entry => entry.pluginId === WORKFLOW_PLUGIN_ID)?.impl.actionOrigin?.()
+}
+
 /** No inference from the target's current conversation, prompt or last stored message. */
 export function turnSource(ctx: Pick<HelmxPluginContext, 'consume'>, context: { conversationId?: number; turnInputs?: readonly { id: string }[]; callerPluginId?: string }): ExecutionSource | undefined {
   const { conversationId, turnInputs } = context
-  if (!conversationId || !turnInputs?.length) return actionOrigin(context)?.source
+  if (!conversationId || !turnInputs?.length) return actionOrigin(ctx, context)?.source
   const parents = ctx.consume<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID)
     .map(({ impl }) => impl.parentExecutionId?.(conversationId)).filter(id => id !== undefined)
   if (parents.length > 1) throw new HelmxError('ownership_conflict', '无法确定唯一上游执行', 409)
@@ -682,6 +689,7 @@ export interface ConversationActivityCapability {
   /** Public session projections that signal changes to the owning conversation's executions. */
   readonly activityDocs: readonly string[]
   active(conversationIds: ReadonlySet<number>): Array<{ conversationId: number; execution: ConversationExecution }>
+  actionOrigin?(): ActionOrigin | undefined
   parentExecutionId?(conversationId: number): string | undefined
   hasBrief?(conversationId: number, source: ExecutionSource, brief: string): boolean
   /** Look up a live or settled execution by exact parent, execution ID and optionally child. */

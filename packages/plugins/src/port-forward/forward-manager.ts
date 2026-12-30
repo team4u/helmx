@@ -17,7 +17,7 @@ import type {
   PortForwardActivityDoc, PortForwardListenerState, StoredRule,
   PortForwardRuntimeDoc, PortForwardRuntimeEntry,
 } from './contracts.js'
-import { assertListenHostAllowed, formatEndpoint, sameForwardingEndpoints } from './validation.js'
+import { assertListenHostAllowed, formatEndpoint, hubListenPort, normalizePort, sameForwardingEndpoints } from './validation.js'
 
 const DEFAULT_RUNTIME_THROTTLE_MS = 1000
 const ACTIVITY_SUBTITLE_MAX_CHARS = 160
@@ -235,6 +235,8 @@ export class PortForwardManager {
     })
 
     try {
+      // A restored rule may predate a change to this Hub's listener.
+      normalizePort(rule.listenPort, 'listenPort', hubListenPort(this.#ports.host))
       await this.#authorized(rule, recheck => new Promise<void>((resolve, reject) => {
         const onListenError = (err: NodeJS.ErrnoException): void => reject(
           new HelmxError('port_forward_listen_failed', `Failed to listen on ${rule.listenHost}:${rule.listenPort}: ${err.message}`, 409, {

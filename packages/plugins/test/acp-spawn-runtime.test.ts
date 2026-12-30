@@ -87,6 +87,32 @@ describe('builtin:acp provider runtime, priority:250 inheritance, MCP readiness 
     )
   })
 
+  test('同一 agent 和会话 ID 的 ACP 进程池独立挂载 MCP，停用一端不回收另一端的热进程', async t => {
+    const first = async (localHubUrl: string) => {
+      const env = await setupHost(t, { localHubUrl, parentProfile: { id: 'assistant', name: 'Assistant' } })
+      const trace = join(env.tmp, 'trace.json')
+      await env.save('shared', { env: { FAKE_ACP_STATE_FILE: trace } })
+      const message = await env.runProviderTurn({ conversationId: 1, agentId: 'shared', prompt: 'first' })
+      assert.equal(message.stopReason, 'stop')
+      const servers = readTrace(trace).find(e => e.event === 'session/new')?.mcpServers as Array<{ url: string }>
+      assert.deepEqual(servers.map(s => s.url), localHubUrl ? [`${localHubUrl}/api/mcp`] : [])
+      const pid = assistantTextOf(message).match(/pid=(\d+)/)?.[1]
+      assert.ok(pid)
+      return { ...env, message, pid }
+    }
+    const [a, b] = await Promise.all([first('http://127.0.0.1:45201'), first('http://127.0.0.1:45202')])
+    assert.notEqual(a.tmp, b.tmp)
+    assert.notEqual(a.pid, b.pid)
+    await a.host.disable(ACP_PLUGIN_ID)
+    assert.deepEqual([a.issuedTokens[0]?.disposed, b.issuedTokens[0]?.disposed], [true, false])
+    const next = await b.runProviderTurn({ conversationId: 1, agentId: 'shared', prompt: 'again',
+      history: [{ role: 'user', content: 'first', timestamp: 1 }, b.message] })
+    assert.ok(assistantTextOf(next).includes(`pid=${b.pid}`) && assistantTextOf(next).includes('turn=2'))
+    const missing = await first('')
+    assert.equal(missing.getRuntime(1)?.mcpStatus, 'hub_url_missing')
+    assert.equal(missing.issuedTokens.length, 0)
+  })
+
   test('warm reuse, park, cold session/resume & session/load fallback (replay filtered) + model/thinking re-apply', async (t) => {
     const { host, tmp, save, runProviderTurn } = await setupHost(t)
     const traceFile = join(tmp, 'trace.json')

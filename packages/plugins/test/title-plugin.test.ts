@@ -123,6 +123,26 @@ test('manual title sends attributed visible dialogue and the published backgroun
   } finally { await h.close() }
 })
 
+test('两个实例给同一会话 ID 生成标题，关闭一端仅取消本端写回', async t => {
+  const start = async () => {
+    const env = await openTitleHarness(t)
+    const result = deferred<string>()
+    env.setCompleteHandler(() => result.promise)
+    const text = '同一个标题请求'
+    await env.host.runHook('turn_settled', settled(env.seed(1, text), text))
+    await waitFor(() => env.completeCalls.length === 1)
+    return { ...env, result, signal: env.completeCalls[0]!.signal }
+  }
+  const a = await start(), b = await start()
+  await a.close()
+  assert.deepEqual([a.signal?.aborted, b.signal?.aborted], [true, false])
+  a.result.resolve('已关闭的标题')
+  b.result.resolve('继续运行的标题')
+  await waitFor(() => b.updateCalls.length === 1)
+  assert.deepEqual(a.updateCalls, [])
+  assert.equal(b.conversations.get(1)?.title, '继续运行的标题')
+})
+
 test('auto-title: silent writeback on done->idle, skip matrix, writeback vetoes, and turn-2 prefix guard', async t => {
   const hDis = await openTitleHarness(t, { initialConfig: { autoTitle: false } })
   try {

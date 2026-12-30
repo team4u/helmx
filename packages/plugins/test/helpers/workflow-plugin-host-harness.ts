@@ -153,9 +153,9 @@ export function makeWorkflowServiceHost(
   return {
     ...testRunContext,
     async spawnAgent() { throw new Error('unexpected spawnAgent in test host') },
-    async invokeAction(p, a, input, context) {
+    async invokeAction(p, a, input, context, origin) {
       if (!invokeAction) throw new Error('unexpected invokeAction in test host')
-      const result = await invokeAction(p, a, input, context)
+      const result = await invokeAction(p, a, input, context, origin)
       await context?.onCommitted?.(result, [])
       return result
     },

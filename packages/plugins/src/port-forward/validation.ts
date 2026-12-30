@@ -2,7 +2,7 @@
  * Pure input normalization, security boundary checks, and address-conflict
  * detection for `builtin:port-forward`.
  */
-import { HelmxError, isJsonObject } from '@helmx/protocol'
+import { DEFAULT_NODE_ID, HelmxError, isJsonObject, type HelmxHostApi } from '@helmx/protocol'
 import { isLoopbackHost, isPortNum, parseHost, RESERVED_HUB_PORTS } from './endpoints.js'
 import type { PortForwardRule, StoredRule } from './contracts.js'
 
@@ -32,14 +32,15 @@ export function normalizeHost(raw: unknown, field: 'listenHost' | 'targetHost', 
   return 'host' in result ? result.host : badInput(`${field} ${result.error}`, { field })
 }
 
-export function normalizePort(raw: unknown, field: 'listenPort' | 'targetPort', env: NodeJS.ProcessEnv = process.env): number {
+export function hubListenPort(host: HelmxHostApi): number | undefined {
+  return host.nodeIpc.listNodes?.().find(node => node.id === DEFAULT_NODE_ID)?.hubAccess?.listenPort
+}
+
+export function normalizePort(raw: unknown, field: 'listenPort' | 'targetPort', hubPort?: number): number {
   if (!isPortNum(raw)) badInput(`${field} must be an integer between 1 and 65535 (port 0 is disallowed)`, { field, value: raw })
   const port = raw
-  if (field === 'listenPort') {
-    const hubPort = Number(env['HELMX_PORT'])
-    if (RESERVED_HUB_PORTS.has(port) || (Number.isSafeInteger(hubPort) && hubPort > 0 && port === hubPort)) {
-      badInput(`listenPort ${port} is reserved by Helmx Hub/Web and cannot be bound by port-forward`, { field, port, reason: 'reserved_port' })
-    }
+  if (field === 'listenPort' && (RESERVED_HUB_PORTS.has(port) || port === hubPort)) {
+    badInput(`listenPort ${port} is reserved by Helmx Hub/Web and cannot be bound by port-forward`, { field, port, reason: 'reserved_port' })
   }
   return port
 }

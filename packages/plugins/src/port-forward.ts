@@ -22,7 +22,7 @@ import {
 } from './port-forward/contracts.js'
 import { PortForwardManager } from './port-forward/forward-manager.js'
 import {
-  assertListenHostAllowed, assertNoListenConflict, defaultRuleName, formatEndpoint,
+  assertListenHostAllowed, assertNoListenConflict, defaultRuleName, formatEndpoint, hubListenPort,
   normalizeHost, normalizeNodeId, normalizePort, normalizeRuleName, sameForwardingEndpoints, sanitizeRulesDoc,
 } from './port-forward/validation.js'
 
@@ -73,11 +73,12 @@ const LABEL: LocalizedText = { en: 'Port Forwarding', 'zh-CN': '端口映射' }
 
 function normalizeRuleFields(
   input: Partial<Infer<typeof CREATE_INPUT_SCHEMA>>,
+  hubPort: number | undefined,
   prev?: PortForwardRule,
 ): Pick<PortForwardRule, 'name' | 'nodeId' | 'listenHost' | 'listenPort' | 'targetHost' | 'targetPort' | 'enabled'> {
   const nodeId = !prev || input.nodeId !== undefined ? normalizeNodeId(input.nodeId) : prev.nodeId
   const listenHost = !prev || input.listenHost !== undefined ? normalizeHost(input.listenHost, 'listenHost', '127.0.0.1') : prev.listenHost
-  const listenPort = !prev || input.listenPort !== undefined ? normalizePort(input.listenPort, 'listenPort') : prev.listenPort
+  const listenPort = !prev || input.listenPort !== undefined ? normalizePort(input.listenPort, 'listenPort', hubPort) : prev.listenPort
   const targetHost = !prev || input.targetHost !== undefined ? normalizeHost(input.targetHost, 'targetHost', '127.0.0.1') : prev.targetHost
   const targetPort = !prev || input.targetPort !== undefined ? normalizePort(input.targetPort, 'targetPort') : prev.targetPort
   const enabled = input.enabled ?? prev?.enabled ?? true
@@ -201,7 +202,7 @@ export function createPortForwardPlugin(): PluginDefinition {
         inputSchema: CREATE_INPUT_SCHEMA, outputSchema: MUTATION_OUTPUT_SCHEMA,
         handler: (input) =>
           writeQueue.enqueue(async () => {
-            const fields = normalizeRuleFields(input)
+            const fields = normalizeRuleFields(input, hubListenPort(ctx.host))
             assertListenHostAllowed(fields.listenHost, getAllowPublicBind())
             const now = Date.now()
             const rule: StoredRule = { id: randomUUID(), ...fields, createdAt: now, updatedAt: now, delegation: captureDelegation() }
@@ -229,7 +230,7 @@ export function createPortForwardPlugin(): PluginDefinition {
         inputSchema: UPDATE_INPUT_SCHEMA, outputSchema: MUTATION_OUTPUT_SCHEMA,
         handler: (input) =>
           withRule(input.id, async (prev, items) => {
-            const fields = normalizeRuleFields(input, prev)
+            const fields = normalizeRuleFields(input, hubListenPort(ctx.host), prev)
             if (fields.enabled || input.listenHost !== undefined) assertListenHostAllowed(fields.listenHost, getAllowPublicBind())
             const nextRule: StoredRule = { ...prev, ...fields, updatedAt: Date.now(), delegation: captureDelegation() }
             assertManage(nextRule)

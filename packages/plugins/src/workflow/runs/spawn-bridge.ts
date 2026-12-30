@@ -4,7 +4,6 @@
  * timeoutMs control, guarded abort with state_seq_conflict retry, and subagent title derivation.
  */
 import { normalizeThinkingLevel } from '../../shared-helpers.js'
-import { withActionOrigin } from '../action-origin.js'
 import { watchTask } from '../../task-lifetime.js'
 import {
   ENV_EXEC_MAX_TIMEOUT_MS,
@@ -301,19 +300,18 @@ export async function invokeEngineAction(
       [{ chain, subjects: [...subjects] }])
   }
   const nesting = run.header.kind === 'workflow' ? run.header.nesting : undefined
-  await withActionOrigin({
+  await host.invokeAction(pluginId, actionId, structuredClone(input), compactObj({
+    conversationId, delegation, signal: context.signal, expectedContract: pin, expectedTarget: target, onCommitted: context.onCommitted,
+  }), {
     source: { ...(run.header.source ?? compactObj({ conversationId })), upstreamExecutionId: run.runId },
     spawnParent: run.header.spawnParent,
     nesting: { depth: context.depth, scripts: nesting?.scripts ?? [] },
-  }, () => host.invokeAction(pluginId, actionId, structuredClone(input), compactObj({
-    conversationId, delegation, signal: context.signal, expectedContract: pin, expectedTarget: target, onCommitted: context.onCommitted,
-  })))
+  })
 }
 
 type EngineHostPorts = Pick<
   HelmxHostApi,
   | 'spawnAgent'
-  | 'invokeAction'
   | 'assertResourceAccess'
   | 'assertReceiptAccess'
   | 'captureDelegation'
@@ -328,7 +326,7 @@ type EngineHostPorts = Pick<
 > &
   { abortConversationGuarded(id: number, guard: Parameters<HelmxHostApi['abortConversationGuarded']>[1], runId?: string): Promise<void> } &
   Partial<Pick<HelmxHostApi, 'createConversation' | 'executionEnv'>> &
-  Pick<WorkflowServiceHost, 'hasProfile' | 'isProfileRestrictedToCwd' | 'isNodeOnline' | 'readSkillFile'>
+  Pick<WorkflowServiceHost, 'invokeAction' | 'hasProfile' | 'isProfileRestrictedToCwd' | 'isNodeOnline' | 'readSkillFile'>
 
 /** Shared readable title derivation from a subagent prompt. */
 export function deriveSubagentNameFromPrompt(prompt: string, redact: (text: string) => string): string | undefined {
@@ -395,7 +393,7 @@ export function createWorkflowEngineHost(deps: {
     captureDelegation: () => host.captureDelegation(),
     assertResourceAccess: (...args) => host.assertResourceAccess(...args),
     assertReceiptAccess: (...args) => host.assertReceiptAccess(...args),
-    invokeAction: (pluginId, actionId, input, invokeContext) => host.invokeAction(pluginId, actionId, input, invokeContext),
+    invokeAction: host.invokeAction.bind(host),
     prepareAction: (pluginId, actionId, input, prepareContext) => host.prepareAction(pluginId, actionId, input, prepareContext),
     execEnv: (req, signal) => host.execEnv(req, { signal }),
     executionEnv: host.executionEnv !== undefined ? (nodeId: string, cwd: string) => host.executionEnv!(nodeId, cwd) : undefined,

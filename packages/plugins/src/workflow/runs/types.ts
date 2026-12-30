@@ -16,7 +16,7 @@ import type {
   PreparedPluginAction,
   ResourceDelegation,
 } from '@helmx/protocol'
-import type { SpawnParent, WorkflowNesting } from '../action-origin.js'
+import type { ActionOrigin, SpawnParent, WorkflowNesting } from '../action-origin.js'
 import type { WorkflowRunSummary } from '../../contracts.js'
 import type { ActionBinding } from '../dsl/types.js'
 import type { RunProgress, RunProgressSnapshot } from '../dsl/progress.js'
@@ -36,7 +36,8 @@ export interface WorkflowServiceHost extends Pick<HelmxHostApi, 'spawnAgent' | '
     pluginId: string,
     actionId: string,
     input: unknown,
-    context?: Omit<PluginActionContext, 'readResult'>,
+    context: Omit<PluginActionContext, 'readResult'>,
+    origin: ActionOrigin,
   ): Promise<unknown>
   prepareAction?(
     pluginId: string,

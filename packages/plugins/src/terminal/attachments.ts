@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { HelmxError, readBody, readBoundedBytes, sniffBinaryMime, type HelmxHostApi, type PluginActionContext, type ScopedFsTarget, type ScopedNodeFs } from '@helmx/protocol'
 import type { TerminalExecResult, TerminalNodeDescriptor } from './actor-io.js'
 import type { TerminalSession, UploadAttachmentInput } from './contracts.js'
+import { assertValidOwnerId } from './tmux-commands.js'
 
 import { MAX_TERMINAL_ATTACHMENT_BYTES } from './terminal-values.js'
 export { MAX_TERMINAL_ATTACHMENT_BYTES } from './terminal-values.js'
@@ -213,15 +214,17 @@ export class TerminalAttachmentStore {
       const safeId = sanitizeTerminalDirSegment(session.id)
       const filename = generateAttachmentFilename({ rawName: rawFilename, fallbackExt: sniffed?.ext, nowMs: this.#deps.now?.(), randHex: this.#deps.randomHex?.() })
 
+      // A workspace or a remote node cache can be shared by several Hubs.
+      const sharedDir = `${safeId}.${assertValidOwnerId(session.ownerId)}`
       let rootPath: string, relDir: string
       if (restricted) {
-        rootPath = session.cwd; relDir = `${TERMINAL_ATTACHMENT_RESTRICTED_SUBDIR}/${safeId}`
+        rootPath = session.cwd; relDir = `${TERMINAL_ATTACHMENT_RESTRICTED_SUBDIR}/${sharedDir}`
       } else if (session.nodeId === 'local') {
         rootPath = this.localCacheRoot; relDir = safeId
         await mkdir(rootPath, { recursive: true, mode: 0o700 })
         await mkdir(join(rootPath, safeId), { recursive: true, mode: 0o700 })
       } else {
-        rootPath = await this.#resolveRemoteCacheRoot(session.nodeId, platform); relDir = safeId
+        rootPath = await this.#resolveRemoteCacheRoot(session.nodeId, platform); relDir = sharedDir
       }
 
       const relPath = `${relDir}/${filename}`

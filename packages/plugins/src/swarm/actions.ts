@@ -168,7 +168,7 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
     id: 'dispatch_worker', resource: groupResource('run'), cli: 'Recruit a named swarm peer worker',
     description: 'Recruit a named board peer asynchronously. Use wake: false for standby. Free slots by archiving idle members.',
     inputSchema: Schemas.dispatchInputSchema, outputSchema: Schemas.dispatchWorkerOutputSchema,
-    handler: (input, c) => dispatchWorker(input, c.conversationId, c.signal, callKeyOf(c), readCallerPrincipal(c), turnSource(ctx, c), actionOrigin(c)?.spawnParent),
+    handler: (input, c) => dispatchWorker(input, c.conversationId, c.signal, callKeyOf(c), readCallerPrincipal(c), turnSource(ctx, c), actionOrigin(ctx, c)?.spawnParent),
     formatOutput: (_i, r) => `Dispatched @${r.name} (#${r.workerConversationId})${r.wake ? '' : ' [standby, wake=false]'} in group ${r.groupId}${r.worktreeId ? `, worktree=${r.worktreeId}` : ''}, brief=#${r.postSeq} (activeWorkers=${r.activeWorkerCount}/${r.maxWorkersPerGroup}, remaining=${r.remainingWorkerSlots}).`,
     projectPresentationMeta: (_i, r) => ({
       summary: r.wake ? `@${r.name}` : { en: `@${r.name} · standby`, 'zh-CN': `@${r.name} · 待命` },

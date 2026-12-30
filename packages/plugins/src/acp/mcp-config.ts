@@ -11,8 +11,7 @@ export interface AcpMcpServerHttpSpec {
 }
 
 /**
- * Resolve the reachable Hub URL for `nodeId` without ever falling back to `127.0.0.1` on remote nodes.
- * Returns `undefined` when a remote node has no reported `hubUrl`.
+ * Only the owning Hub can supply the endpoint that receives its scoped MCP token.
  */
 export function resolveOptionalHubUrlForNode(
   ctx: Pick<HelmxPluginContext, 'host'>,
@@ -38,9 +37,7 @@ export function resolveOptionalHubUrlForNode(
       return `http://127.0.0.1:${localNode.hubAccess.listenPort}`
     }
   }
-  const envPort = process.env['HELMX_PORT']
-  const port = envPort && /^\d+$/.test(envPort) ? envPort : '3202'
-  return `http://127.0.0.1:${port}`
+  return undefined
 }
 
 export function buildMcpHttpSpec(hubUrl: string, token: string): AcpMcpServerHttpSpec {

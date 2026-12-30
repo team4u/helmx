@@ -58,6 +58,7 @@ const openTcpHold = (port: number): Promise<{ close: () => Promise<void>; waitCl
 })
 
 async function openPortForwardHost(opts: {
+  hubPort?: number
   initialConfig?: Record<string, unknown>
   onlineNodes?: Set<string>
   onOpenTunnel?: (nodeId: string, target: { host?: string; port: number }, signal?: AbortSignal) => Promise<net.Socket | PassThrough>
@@ -76,7 +77,12 @@ async function openPortForwardHost(opts: {
       emitEvent: (type: string, payload: unknown) => { emittedEvents.push({ type, payload }) },
       onEvent: () => () => {},
       redact: (t) => t.replace(/secret_token_123/g, '[REDACTED]'),
-      nodeIpc: { isOnline: (n) => onlineNodes.has(n) },
+      nodeIpc: {
+        isOnline: (n) => onlineNodes.has(n),
+        listNodes: () => [{ id: 'local', kind: 'local', online: true, hubAccess: {
+          listenHost: '127.0.0.1', listenPort: opts.hubPort ?? 3202, loopbackOnly: true, wildcard: false, endpoints: [],
+        } }],
+      },
       openTunnel: async (nodeId, target, signal) => {
         if (opts.onOpenTunnel) return opts.onOpenTunnel(nodeId, target, signal)
         if (!onlineNodes.has(nodeId)) throw new HelmxError('node_offline', `node ${nodeId} is offline`, 409, { nodeId })
@@ -191,6 +197,38 @@ test('error handling: EADDRINUSE rollback on create/update & offline remote node
     const afterUpd = await env.list()
     assert.deepEqual([afterUpd.items[0]?.listenPort, afterUpd.items[0]?.listenerState], [freePort, 'listening'])
   } finally { await env.close(); await occupied.close() }
+})
+
+test('同 ID 规则按各自 Hub 监听端口校验，关闭一个实例不影响另一个实例的 TCP 连接', async t => {
+  const echo = await startEchoServer()
+  t.onTestFinished(echo.close)
+  const [portA, portB, hubA, hubB] = await reserveFreePorts(4) as [number, number, number, number]
+  const open = async (hubPort: number, listenPort: number) => {
+    const env = await openPortForwardHost({ hubPort })
+    t.onTestFinished(env.close)
+    const rule = {
+      id: 'same', nodeId: 'local', listenHost: '127.0.0.1', listenPort, targetHost: '127.0.0.1', targetPort: echo.port,
+      enabled: true, delegation: { subjects: ['user:owner'], query: false },
+    }
+    env.docs.set(`${PORT_FORWARD_PLUGIN_ID}:bindings`, { items: [rule, { ...rule, id: 'conflict', listenPort: hubPort }] })
+    await env.start()
+    assert.equal(env.runtimeById().conflict?.listenerState, 'error')
+    await env.invoke('delete', { id: 'conflict' })
+    return env
+  }
+  const a = await open(hubA, portA)
+  const b = await open(hubB, portB)
+  assert.notEqual(a.dataDir, b.dataDir)
+  await a.roundTrip(portA, 'same', 'hub-a')
+  const held = await openTcpHold(portB)
+  await waitFor(() => b.runtimeById().same?.activeConnections === 1)
+  await a.host.dispose()
+  assert.equal(b.runtimeById().same?.activeConnections, 1)
+  await held.close()
+  await b.roundTrip(portB, 'same', 'hub-b')
+  const rule = { nodeId: 'local', targetPort: echo.port, enabled: false }
+  await b.create({ ...rule, listenPort: hubA })
+  await assertRejectsCode(() => b.create({ ...rule, listenPort: hubB }), 'validation_error', 400)
 })
 
 test('governance & lifecycle: inUse/liveTasks guards, pause_runtime preserves enabled for reconcile, and stop_all', () =>

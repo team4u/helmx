@@ -408,7 +408,7 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
           if (resolveOptionalHubUrlForNode(ctx, nodeId) === undefined) {
             throw new HelmxError(
               'acp_remote_hub_url_missing',
-              `Remote compute node '${nodeId}' has no reachable Hub URL reported; cannot mount /api/mcp for ACP agent '${agent.id}'`,
+              `Compute node '${nodeId}' has no reported Hub URL for mounting /api/mcp for ACP agent '${agent.id}'`,
               409,
               { agentId: agent.id, nodeId },
             )
