@@ -7,7 +7,7 @@ import { NotesWorkspaceStore } from '../src/notes/client/notes-workspace-store.t
 import { makeNoteTabKey } from '../src/notes/client/models.ts'
 
 test('shared index refreshes coalesce and late responses cannot replace newer previews or clear pending reads', async () => {
-  const reads = Array.from({ length: 4 }, () => deferred<{ vault: string; vaultDir: string }>())
+  const reads = Array.from({ length: 5 }, () => deferred<{ vault: string; vaultDir: string }>())
   let calls = 0
   const ctx = createProxyMock<PluginContext>({ callAction: () => reads[calls++]!.promise })
   const load = (force = false) => ensureNotesVaultIndex(ctx, 'work', { force })
@@ -31,6 +31,10 @@ test('shared index refreshes coalesce and late responses cannot replace newer pr
     assert.equal(calls, 4)
     reads[3]!.resolve({ vault: 'work', vaultDir: '/latest' })
     for (const result of await Promise.all([afterReset, secondJoin])) assert.equal(result.data?.vaultDir, '/latest')
+    const revoked = load(true)
+    reads[4]!.reject({ code: 'resource_forbidden', status: 403 })
+    assert.equal((await revoked).data, undefined)
+    assert.equal(getCachedVaultIndex('work')?.data, undefined)
   } finally {
     resetNotesCacheForTests()
   }
@@ -54,12 +58,12 @@ test('a new metadata revision refreshes the index as soon as the previous read r
   }
 })
 
-test('a vault catalog request belongs to one source snapshot and metadata revision across tabs', async () => {
+test('a vault catalog request belongs to one metadata revision across tabs', async () => {
   resetNotesCacheForTests()
   const old = deferred<unknown>()
   let calls = 0
-  const ctx = createProxyMock<PluginContext>({ callAction: async () => ++calls === 1 ? old.promise : { vaults: [{ id: 'new' }] } })
-  const load = (metaRev: number) => ensureNotesVaults(ctx, { metaRev, sourcesKey: 'same' })
+  const ctx = createProxyMock<PluginContext>({ callAction: async () => ++calls === 1 ? old.promise : { vaults: calls === 2 ? [{ id: 'new' }] : [] } })
+  const load = (metaRev: number) => ensureNotesVaults(ctx, { metaRev })
   try {
     const joined = Promise.all([load(1), load(1)])
     assert.equal(calls, 1)
@@ -68,6 +72,7 @@ test('a vault catalog request belongs to one source snapshot and metadata revisi
     await joined
     assert.equal((await load(2))?.[0]?.id, 'new')
     assert.equal(calls, 2)
+    assert.deepEqual(await load(3), [])
   } finally {
     resetNotesCacheForTests()
   }

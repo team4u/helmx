@@ -2,7 +2,7 @@ import { useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'r
 import { PluginQueryState, useHostNodes, usePluginQuery, usePluginDoc, usePluginLocale, type HostNodesSlice } from '@helmx/plugin-client'
 import { Button, Callout, Checkbox, EmptyState, HelmxIcon, SearchBox, Stack, TreeSelect, useIsomorphicLayoutEffect } from '@helmx/ui'
 import type { NoteScopeChoice, NoteSelection, NotesPickerProps, NotesIndexResult, NotesVaultInfo, NotesVaultsResult, SearchNotesResult } from '../contracts.js'
-import { NOTES_META_DOC, NOTES_PLUGIN_ID, NOTES_SOURCES_DOC, readVaultSources } from '../navigation.js'
+import { NOTES_META_DOC, NOTES_PLUGIN_ID } from '../navigation.js'
 import { readMetaRev } from './models.ts'
 import { choiceId, choicePath, choiceVaultId, inVault, missingChoices, noteBranches, scopeChoice, unavailableChoices } from './note-selection.ts'
 import './notes-picker.css'
@@ -21,11 +21,9 @@ function nodeOnline(vault: NotesVaultInfo, nodes: HostNodesSlice | undefined) {
 
 function usePickerVaults() {
   const nodes = useHostNodes()
-  const sources = usePluginDoc(NOTES_SOURCES_DOC)
-  const meta = readMetaRev(usePluginDoc(NOTES_META_DOC))
-  const version = useMemo(() => JSON.stringify([meta, readVaultSources(sources)]), [meta, sources])
+  const version = readMetaRev(usePluginDoc(NOTES_META_DOC))
   const [request, setRequest] = useState({ version, nodes, revision: 0 })
-  // A source edit or a reconnect can publish both a doc change and a meta revision.
+  // Reconnects can publish both a node change and a meta revision.
   const query = usePluginQuery<NotesVaultsResult>('vaults', {}, { revision: request.revision, delay: request.revision ? 80 : 0, retainData: true })
   const vaults = query.data?.vaults
   if (request.version !== version || vaults?.some(v => nodeOnline(v, nodes) !== nodeOnline(v, request.nodes))) {

@@ -1,9 +1,27 @@
-import { HelmxError } from '@helmx/protocol'
+import { HelmxError, type ScopedNodeFs } from '@helmx/protocol'
 import { hasControlChar } from '../shared-helpers.js'
 import { validateNoteFilenameTitle } from './note-markdown.js'
-import { NOTES_ASSET_DIR, RESERVED_FOLDER_SEGMENTS } from './text-primitives.js'
+import { MARKDOWN_EXT_RE, NOTES_ASSET_DIR, RESERVED_FOLDER_SEGMENTS } from './text-primitives.js'
 
 const MAX_REL_PATH_LENGTH = 512
+
+// ScopedNodeFs follows links inside its root. A Notes grant names one path and must not authorize an alias.
+export async function assertDirectVaultPath(fs: ScopedNodeFs, path: string, signal?: AbortSignal) {
+  let parent = ''
+  for (const name of path.split('/')) {
+    const entry = (await fs.listDir(parent, signal)).find(item => item.name === name)
+    if (!entry) {
+      // Missing suffixes are valid for creation. An existing differently spelled path is ambiguous.
+      try { await fs.stat(parent ? `${parent}/${name}` : name, signal) }
+      catch (error) {
+        if (error instanceof HelmxError && error.code === 'not_found') return
+        throw error
+      }
+    }
+    if (!entry || entry.kind === 'symlink') throw new HelmxError('notes_path_escape', 'Use the direct Vault path without aliases or symbolic links', 403)
+    parent = entry.relPath
+  }
+}
 
 export function validateVaultRelPathSegments(raw: string, kind: 'path' | 'folder' | 'asset', allowAnyVaultFolder = false): string {
   const asset = kind === 'asset'
@@ -33,6 +51,14 @@ export function validateVaultRelPathSegments(raw: string, kind: 'path' | 'folder
     }
   }
   return trimmed
+}
+
+export function normalizeAssetRelPath(rawPath: string, options: { allowAnyVaultFolder?: boolean } = {}): string {
+  const normalized = validateVaultRelPathSegments(rawPath, 'asset', options.allowAnyVaultFolder)
+  if (MARKDOWN_EXT_RE.test(normalized)) {
+    throw new HelmxError('validation_error', `Markdown (.md) files are managed as notes, not binary assets: '${normalized}'`, 400, { path: normalized })
+  }
+  return normalized
 }
 
 export function normalizeNoteRelPath(rawPath: string): string {

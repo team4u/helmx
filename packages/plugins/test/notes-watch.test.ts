@@ -78,7 +78,7 @@ test('public watch shares the reconciled Vault feed without a ticket and release
   t.onTestFinished(feed.close)
   await waitFor(() => feed.frames[0]?.type === 'ready')
   const abort = new AbortController()
-  const pending = h.invoke('watch', { timeoutMs: 5000 }, {}, { surface: 'run_action' })
+  const pending = h.invoke('watch', { timeoutMs: 5000 }, { conversationId: 1 }, { surface: 'run_action' })
   const cancelled = h.invoke('watch', {}, { signal: abort.signal })
   assert.deepEqual(await h.invoke('watch', { timeoutMs: 10 }), {
     vault: 'default', nodeId: 'local', status: 'timeout', paths: [], tree: false, overflow: false,
@@ -127,7 +127,5 @@ test('Notes subscriptions resolve only mounted vaults, isolate writes and stop o
   await waitFor(() => feed.frames.some(f => f.type === 'changed' && f.paths.includes('Internal.md')))
   await h.invoke('remove_vault', { id: 'external' })
   assert.equal(feed.closed(), true)
-  const missing = await attachNotesWatch(h, { vault: 'external' })
-  assert.ok(missing.frames[0]?.type === 'failed' && missing.frames[0].code === 'not_found')
-  assert.ok(missing.closed())
+  await assert.rejects(attachNotesWatch(h, { vault: 'external' }), { code: 'not_found' })
 })

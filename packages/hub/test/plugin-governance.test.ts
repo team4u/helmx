@@ -468,7 +468,7 @@ test('createHelmx 全部内置插件的只读契约投影完整暴露 presentati
     assert.equal(uiSpec('builtin:memory', 'plugin.slot', 'project-memory-section')?.target, 'builtin:projects/memory')
 
     const notes = get('builtin:notes')
-    assert.deepEqual([docFlags('builtin:notes', 'meta'), docFlags('builtin:notes', 'sources'), notes.tools.length], [[false, true], [true, true], 0])
+    assert.deepEqual([docFlags('builtin:notes', 'meta'), docFlags('builtin:notes', 'sources'), notes.tools.length], [[false, true], undefined, 0])
     assert.deepEqual(notes.actions.map((a) => a.id).sort(), ['add_vault', 'capture_conversation', 'complete_notes', 'create', 'create_folder', 'delete', 'delete_asset', 'delete_folder', 'download_asset', 'edit', 'grep', 'history', 'import', 'import_asset', 'index', 'init_git', 'list_assets', 'read', 'read_text', 'remove_vault', 'rename', 'rename_folder', 'revision', 'save', 'search', 'update_vault', 'vaults', 'watch'])
     assert.ok(notes.actions.every((a) => a.visibility === 'public' && a.exposeToPrompt === false && a.cli?.command?.[0] === 'notes'))
     for (const id of ['read_text', 'grep']) assert.equal(act('builtin:notes', id)?.readOnly, true)

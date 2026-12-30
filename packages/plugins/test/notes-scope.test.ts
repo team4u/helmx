@@ -28,7 +28,7 @@ function localReader(root: string, fsFor: (path: string) => ScopedNodeFs) {
   }, {
     scopedFs: t => fsFor(t.rootPath), redact: s => s,
     assertResourceAccess(chain, tick) {
-      assert.deepEqual(chain.map(ref => ref.kind), ['note', 'vault'])
+      assert.deepEqual(chain.map(ref => ref.kind), chain.length === 1 ? ['vault'] : ['note', 'vault'])
       assert.equal(tick, 'read')
     },
   })

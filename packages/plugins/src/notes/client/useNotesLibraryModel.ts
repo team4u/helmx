@@ -24,7 +24,6 @@ import {
 } from '@helmx/plugin-client'
 import {
   NOTES_META_DOC,
-  NOTES_SOURCES_DOC,
   NOTES_DEFAULT_VAULT_ID,
   collectAllDirPaths,
   collectAncestorDirPaths,
@@ -40,7 +39,6 @@ import {
   parsePersistedExpandedNoteDirs,
   parsePersistedNoteSearchQuery,
   parsePersistedVaultId,
-  readVaultSources,
   readMetaRev,
   sanitizeExpandedNoteDirs,
   stringArraysEqual,
@@ -77,7 +75,6 @@ function useWorkspaceHost(props: NotesLibraryScreenProps) {
   const previewConversation = useConversationPreview()
   const hostNodes = useHostNodes()
   const metaRev = readMetaRev(usePluginDoc(NOTES_META_DOC))
-  const rawSourcesDoc = usePluginDoc(NOTES_SOURCES_DOC)
 
   const [localParams, setLocalParams] = useState<Record<string, string>>(() => ({ ...(props.params ?? {}) }))
   const params = screenScope?.params ?? props.params ?? localParams
@@ -129,15 +126,13 @@ function useWorkspaceHost(props: NotesLibraryScreenProps) {
   useSyncExternalStore(subscribeNotesCache, getNotesCacheVersion, getNotesCacheVersion)
   const cachedEntry = getCachedVaultIndex(activeVaultId)
   const cachedVaults = getCachedVaultsSnapshot()
-  const docVaultSources = useMemo(() => readVaultSources(rawSourcesDoc), [rawSourcesDoc])
-  const sourcesKey = useMemo(() => JSON.stringify(docVaultSources), [docVaultSources])
 
   const index = cachedEntry?.data
   const defaultVaultDir = index?.vaultDir ?? ''
   const vaults = useMemo<NotesVaultInfo[]>(() => {
     const nodeOnlineMap = new Map((Array.isArray(hostNodes) ? hostNodes : []).map((n) => [n.id, n.online]))
     const isOnline = (nodeId: string, fallback: boolean) => (nodeId === 'local' ? true : (nodeOnlineMap.get(nodeId) ?? fallback))
-    if (cachedVaults.vaults && cachedVaults.vaults.length > 0) {
+    if (cachedVaults.vaults) {
       return cachedVaults.vaults.map((v) => {
         const nodeId = typeof v.nodeId === 'string' && v.nodeId.trim() ? v.nodeId : 'local'
         return { ...v, nodeId, online: isOnline(nodeId, v.online !== false) }
@@ -145,9 +140,8 @@ function useWorkspaceHost(props: NotesLibraryScreenProps) {
     }
     return [
       { id: NOTES_DEFAULT_VAULT_ID, label: 'Default Vault', nodeId: 'local', path: activeVaultId === NOTES_DEFAULT_VAULT_ID ? defaultVaultDir : '', isDefault: true, exists: true, online: true },
-      ...docVaultSources.map((src) => ({ ...src, isDefault: false, exists: true, online: isOnline(src.nodeId, true) })),
     ]
-  }, [cachedVaults.vaults, docVaultSources, activeVaultId, defaultVaultDir, hostNodes])
+  }, [cachedVaults.vaults, activeVaultId, defaultVaultDir, hostNodes])
 
   const activeVaultInfo = useMemo(() => vaults.find((v) => v.id === activeVaultId), [vaults, activeVaultId])
   const activeVaultNodeId = activeVaultInfo?.nodeId ?? 'local'
@@ -161,7 +155,7 @@ function useWorkspaceHost(props: NotesLibraryScreenProps) {
     ...useCommentDrafts(activeVaultInfo?.path ? JSON.stringify([activeVaultId, activeVaultNodeId, activeVaultInfo.path]) : undefined,
       selectedPath, sourceConversationId(params['sourceConversationId']), protectedInput),
     ctx, locale, isSplit, hostTabActive, pinHostTab, closeHostTab, getConversationWorkingSet, previewConversation,
-    activeVaultId, folder, selectedPath, anchor, revision, metaRev, sourcesKey, vaults, index, allNotes,
+    activeVaultId, folder, selectedPath, anchor, revision, metaRev, vaults, index, allNotes,
     activeVaultOffline, persistedExpandedDirs, writeExpandedDirs, setPersistedVaultId,
     clearPersistedVaultId, setQueryPersisted, clearQueryPersisted, updateParams,
     activeVaultNodeId, activeVaultInfo, cachedVaults, cachedEntry, vaultLabels, query, params,
@@ -177,7 +171,7 @@ export type NotesLibraryModel = ReturnType<typeof useNotesLibraryModel>
 export function useNotesLibraryModel(props: NotesLibraryScreenProps) {
   const host = useWorkspaceHost(props)
   const {
-    isSplit, hostTabActive, activeVaultId, selectedPath, folder, sourcesKey, metaRev, vaults, index, allNotes,
+    isSplit, hostTabActive, activeVaultId, selectedPath, folder, metaRev, vaults, index, allNotes,
     activeVaultOffline, persistedExpandedDirs, writeExpandedDirs, setPersistedVaultId, clearPersistedVaultId,
     updateParams, activeVaultNodeId, activeVaultInfo, cachedVaults, cachedEntry, query, params, persistedVaultId, hasExplicitUrlVault,
   } = host
@@ -200,10 +194,10 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps) {
     else if (persistedVaultId !== activeVaultId) setPersistedVaultId(activeVaultId)
   }, [isSplit, hasExplicitUrlVault, activeVaultId, persistedVaultId, setPersistedVaultId, clearPersistedVaultId])
 
-  useEffect(() => { void store.fetchVaults() }, [store, sourcesKey])
+  useEffect(() => { void store.fetchVaults() }, [store])
   useEffect(() => { void store.fetchIndex({ vaultId: activeVaultId }) }, [store, activeVaultId])
   // Stale snapshots may still render, but only a current response can prune navigation or persisted state.
-  const currentCatalog = cachedVaults.loaded && !cachedVaults.stale && cachedVaults.sourcesKey === sourcesKey && cachedVaults.metaRev === metaRev
+  const currentCatalog = cachedVaults.loaded && !cachedVaults.stale && cachedVaults.metaRev === metaRev
   useEffect(() => {
     if (!currentCatalog || activeVaultId === NOTES_DEFAULT_VAULT_ID || vaults.some((v) => v.id === activeVaultId)) return
     clearPersistedVaultId()

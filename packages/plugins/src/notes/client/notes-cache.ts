@@ -6,7 +6,7 @@ import type { NotesIndexResult, NotesVaultsResult } from '../contracts.js'
 import type { PluginClientContext } from '@helmx/protocol/browser'
 import type { NoteViewportSnapshot } from './viewport-anchor.ts'
 import {
-  isNodeOfflineError,
+  isNodeOfflineError, isVaultAccessLost,
   vaultActionParam,
   type NoteReadResult,
   type NoteTabSession,
@@ -26,7 +26,6 @@ export interface CachedVaultsSnapshot {
   readonly vaults: NotesVaultInfo[] | null
   readonly loaded: boolean
   readonly metaRev: number | null
-  readonly sourcesKey: string
   readonly stale: boolean
 }
 
@@ -39,10 +38,10 @@ export interface DocumentSeed extends Partial<Pick<NoteTabSession, 'draftContent
 }
 
 const emptyCatalog = (): CachedVaultsSnapshot => ({
-  vaults: null, loaded: false, metaRev: null, sourcesKey: '', stale: true,
+  vaults: null, loaded: false, metaRev: null, stale: true,
 })
 
-type LoadOptions = { metaRev?: number; force?: boolean; sourcesKey?: string }
+type LoadOptions = { metaRev?: number; force?: boolean }
 interface Resource<T> {
   value?: T
   pending?: LoadOptions & { request: Promise<T> }
@@ -77,9 +76,8 @@ export const getCachedVaultsSnapshot = () => store.catalog.value!
 function ensure<T extends CachedVaultsSnapshot | CachedVaultIndexEntry>(
   slot: Resource<T>, options: LoadOptions, load: () => Promise<T>,
 ): Promise<T> {
-  const { metaRev, sourcesKey, force } = options
-  const matches = (entry: { metaRev?: number | null; sourcesKey?: string }) =>
-    (metaRev === undefined || entry.metaRev === metaRev) && (sourcesKey === undefined || entry.sourcesKey === sourcesKey)
+  const { metaRev, force } = options
+  const matches = (entry: { metaRev?: number | null }) => metaRev === undefined || entry.metaRev === metaRev
   if (!force && slot.value && !slot.value.stale && matches(slot.value)) return Promise.resolve(slot.value)
   if (!force && slot.pending && matches(slot.pending)) return slot.pending.request
   // The promise itself is the generation token. A synchronous client error also settles after registration.
@@ -92,7 +90,7 @@ function ensure<T extends CachedVaultsSnapshot | CachedVaultIndexEntry>(
     }
     return next
   })
-  slot.pending = { metaRev, sourcesKey, request }
+  slot.pending = { metaRev, request }
   return request
 }
 
@@ -101,11 +99,13 @@ export async function ensureNotesVaults(ctx: PluginClientContext, options: LoadO
     const catalog = getCachedVaultsSnapshot()
     try {
       const res = await ctx.callAction('vaults', {}) as NotesVaultsResult
-      if (Array.isArray(res?.vaults) && res.vaults.length) return {
+      if (Array.isArray(res?.vaults)) return {
         vaults: res.vaults, loaded: true, stale: false,
-        metaRev: options.metaRev ?? catalog.metaRev, sourcesKey: options.sourcesKey ?? catalog.sourcesKey,
+        metaRev: options.metaRev ?? catalog.metaRev,
       }
-    } catch { /* Retain the last catalog until the next successful refresh. */ }
+    } catch (error) {
+      if (isVaultAccessLost(error)) return { ...emptyCatalog(), vaults: [] }
+    }
     return catalog
   })
   return result.vaults
@@ -121,7 +121,7 @@ export function ensureNotesVaultIndex(ctx: PluginClientContext, vaultId: string,
       return { data, revision: store.version + 1, nodeOffline: false, metaRev: metaRev ?? null, stale: false }
     } catch (err) {
       return {
-        ...slot.value, error: err instanceof Error ? err.message : String(err),
+        ...(isVaultAccessLost(err) ? {} : slot.value), error: err instanceof Error ? err.message : String(err),
         nodeOffline: isNodeOfflineError(err), metaRev: metaRev ?? slot.value?.metaRev ?? null, stale: true,
       }
     }

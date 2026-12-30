@@ -98,11 +98,21 @@ export function createNotesScopeReader(
     return target
   }
 
-  async function resolve(scope: NotesScope, signal?: AbortSignal) {
-    const { vault, folder, nodeId, vaultPath } = scope
+  const resolveAccess: NotesScopeReader['resolveAccess'] = ({ vault, folder, nodeId, vaultPath }, path) => {
     if (typeof vault !== 'string' || !NOTES_VAULT_ID_RE.test(vault) || !visible(folder, 'folder')) {
       throw new HelmxError('validation_error', '笔记库 ID 或库内目录无效', 400)
     }
+    const target = registry.resolveVaultBinding(vault)
+    if (target.id !== vault || target.nodeId !== nodeId || target.vaultDir !== vaultPath) vaultChanged()
+    if (path === undefined) return [vaultResource(target)]
+    if (!visible(path, 'note') || (folder && !path.startsWith(`${folder}/`))) outsideScope()
+    return noteResourceChain(target, path)
+  }
+
+  async function resolve(scope: NotesScope, signal?: AbortSignal, path?: string) {
+    const { folder, nodeId, vaultPath } = scope
+    const chain = resolveAccess(scope, path)
+    host.assertResourceAccess(chain, 'read')
     const target = await binding(scope, signal)
     const vaultFs = target.fs
     const disclosed = new Set<string>()
@@ -114,6 +124,7 @@ export function createNotesScopeReader(
       if (await vaultFs.canonicalRoot(signal) !== vaultPath) vaultChanged()
       if (folder && await fs.canonicalRoot(signal) !== rootPath) outsideScope()
       if ((await binding(scope, signal)).bindingId !== target.bindingId) vaultChanged()
+      host.assertResourceAccess(chain, 'read')
       for (const path of disclosed) check(path)
     }
     await verify()
@@ -163,25 +174,17 @@ export function createNotesScopeReader(
   }
 
   return {
-    resolveAccess({ vault, nodeId, vaultPath, folder }, path) {
-      const current = registry.resolveVaultBinding(vault)
-      if (current.id !== vault || current.nodeId !== nodeId || current.vaultDir !== vaultPath) vaultChanged()
-      if (!visible(folder, 'folder')) outsideScope()
-      if (path === undefined) return [vaultResource(current)]
-      if (!visible(path, 'note') || (folder && !path.startsWith(`${folder}/`))) outsideScope()
-      return noteResourceChain(current, path)
-    },
+    resolveAccess,
     async check({ ...scope }, signal) { await resolve(scope, signal) },
     async read({ ...scope }, { query, path, signal }): Promise<NotesScopeReadResult> {
       signal?.throwIfAborted()
       if (query !== undefined && path !== undefined) throw new HelmxError('validation_error', 'query 与 path 不能同时使用', 400)
       const needles = query === undefined ? undefined : searchTerms(query)
       const prefix = scope.folder ? `${scope.folder}/` : ''
-      const { fs, readText, readable, verify } = await resolve(scope, signal)
+      const { fs, readText, readable, verify } = await resolve(scope, signal, path)
       let content: string
       let hints: string[] = []
       if (path !== undefined) {
-        if (!visible(path, 'note') || !path.startsWith(prefix)) outsideScope()
         const relative = path.slice(prefix.length)
         await checkNotePath(fs, relative, signal)
         content = await readText(relative)

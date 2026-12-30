@@ -50,11 +50,12 @@ export interface VaultRegistry {
   verifyNodeRegisteredAndOnline(nodeId: string): void
   resolveDefaultVaultCoordinates(): Promise<{ nodeId: string; vaultDir: string }>
   ensureDefaultVaultSubdirsIfOnline(nodeId: string, vaultDir: string, signal?: AbortSignal): Promise<void>
+  bindings(): VaultBinding[]
   refreshDefaultBinding(): void
   resolveVaultBinding(rawVault?: string, expectedBindingId?: string): VaultBinding
   resolveVaultTarget(rawVault?: string, expectedBindingId?: string): Promise<ResolvedVaultTarget>
   probeVaultExistsWhenOnline(nodeId: string, vaultDir: string, signal?: AbortSignal): Promise<{ online: boolean; exists: boolean }>
-  listAllVaults(signal?: AbortSignal): Promise<NotesVaultInfo[]>
+  listAllVaults(signal?: AbortSignal, visible?: (binding: VaultBinding) => boolean): Promise<NotesVaultInfo[]>
 }
 
 export function createVaultRegistry(deps: VaultRegistryDeps): VaultRegistry {
@@ -124,6 +125,10 @@ export function createVaultRegistry(deps: VaultRegistryDeps): VaultRegistry {
     return { id, label: ext.label, nodeId: ext.nodeId, vaultDir: ext.path, bindingId: ext.bindingId, isDefault: false }
   }
 
+  const bindings = (): VaultBinding[] => [resolveVaultBinding(), ...readVaultSources(sourcesDoc.get()).map(({ path, ...source }) => ({
+    ...source, vaultDir: path, isDefault: false,
+  }))]
+
   const ensureLocalVaultSubdirs = async (vaultDir: string): Promise<void> => {
     await mkdir(vaultDir, { recursive: true })
     await Promise.all(NOTES_VAULT_SUBDIRS.map((sub) => mkdir(path.join(vaultDir, sub), { recursive: true })))
@@ -163,6 +168,7 @@ export function createVaultRegistry(deps: VaultRegistryDeps): VaultRegistry {
     resolveDefaultVaultCoordinates,
     ensureDefaultVaultSubdirsIfOnline,
     refreshDefaultBinding,
+    bindings,
     resolveVaultBinding,
     async resolveVaultTarget(rawVault, expectedBindingId) {
       const binding = resolveVaultBinding(rawVault, expectedBindingId)
@@ -170,13 +176,9 @@ export function createVaultRegistry(deps: VaultRegistryDeps): VaultRegistry {
       return { ...binding, fs: host.scopedFs({ nodeId: binding.nodeId, rootPath: binding.vaultDir }) }
     },
     probeVaultExistsWhenOnline,
-    async listAllVaults(signal) {
-      const { vaultDir: path, ...primary } = resolveVaultBinding()
-      const entries = [
-        { ...primary, path },
-        ...readVaultSources(sourcesDoc.get()).map(s => ({ ...s, isDefault: false })),
-      ]
-      return Promise.all(entries.map((entry) => buildVaultInfo(entry, signal)))
+    async listAllVaults(signal, visible) {
+      const entries = bindings()
+      return Promise.all((visible ? entries.filter(visible) : entries).map(({ vaultDir, ...entry }) => buildVaultInfo({ ...entry, path: vaultDir }, signal)))
     },
   }
 }

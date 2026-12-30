@@ -180,7 +180,7 @@ test('Phase 2 E2E: real Hub /api/mcp + hxr~ scoped token + Swarm external ACP me
     posts: Array<{ from: string; kind: string; body: string; worktreeSnapshot?: { worktreeId: string } }>
   }
   const done = read.posts.find(p => p.from === 'acp-coder' && p.kind === 'done')
-  assert.ok(done?.body.includes('ACP MCP turn 1 complete'))
+  assert.ok(done && done.body.includes('ACP MCP turn 1 complete'))
   assert.equal(done.worktreeSnapshot?.worktreeId, coder.worktreeId)
 
   const denied = async (action: string, input: object, authorization = authHeader) => {
