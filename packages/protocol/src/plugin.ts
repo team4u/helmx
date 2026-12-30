@@ -765,6 +765,11 @@ export interface ResourceReceiptSpec {
   resolve(input: unknown, context: PluginActionContext): readonly ResourceRef[]
 }
 
+/** Synchronous public projection for the reader. Storage and plugin-owned handles remain private to the provider. */
+export interface PluginDocProjection<T> {
+  project?(value: T, conversationId?: number): T
+}
+
 export interface HelmxPluginContext<TConfig = Record<string, unknown>> {
   readonly pluginId: string
   readonly dataDir: string
@@ -777,9 +782,9 @@ export interface HelmxPluginContext<TConfig = Record<string, unknown>> {
   tool<TIn>(spec: PluginToolSpec<TIn>): void
   route(spec: PluginRouteSpec): void
   channel<TScope = unknown>(spec: PluginChannelSpec<TScope>): void
-  doc<TState>(name: string, initial: TState, opts?: PluginDocOptions): PluginDocHandle<TState>
+  doc<TState>(name: string, initial: TState, opts?: PluginDocOptions & PluginDocProjection<TState>): PluginDocHandle<TState>
   sessionDoc<TState>(name: string, initial: TState, opts: PluginSessionDocOptions & { encrypted: true }): EncryptedPluginSessionDocHandle<TState>
-  sessionDoc<TState>(name: string, initial: TState, opts?: PluginSessionDocOptions): PluginSessionDocHandle<TState>
+  sessionDoc<TState>(name: string, initial: TState, opts?: PluginSessionDocOptions & PluginDocProjection<TState>): PluginSessionDocHandle<TState>
   kv<T = unknown>(namespace: string): PluginKvHandle<T>
   provide<T>(capabilityId: string, impl: T): () => void
   consume<T>(capabilityId: string): ReadonlyArray<ProvidedCapability<T>>
