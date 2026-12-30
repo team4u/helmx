@@ -2,7 +2,10 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { act } from 'react'
 import { afterEach, beforeAll, test } from 'vitest'
-import { CONVERSATION_HEADER_SLOT } from '@helmx/protocol/browser'
+import { CONVERSATION_HEADER_SLOT, OVERVIEW_CARD_META_SLOT, OVERVIEW_CARD_PROGRESS_SLOT, type ConversationHeaderSlotProps, type ConversationSummary, type ConversationTreeQuery } from '@helmx/protocol/browser'
+import { applyEventFrame } from '../src/lib/live-state.js'
+import { Sidebar } from '../src/shell/Sidebar.js'
+import { OverviewCardSlot } from '../src/overview/OverviewRunningCard.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { ConversationOverview } from '../src/overview/ConversationOverview.js'
 import { useHelmxStore } from '../src/lib/store-context.js'
@@ -12,7 +15,8 @@ import { actClick, actEvent, actKey, buttonByText, mockMatchMedia, mustQuery, re
 import { actPointerDown, clickMenuItem, getByRole, queryByRole } from './helpers/dom-interactions.js'
 import { deferred, makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
 import { withStoreRoot } from './helpers/host-store.js'
-import { withOverviewStoreRoot } from './helpers/overview-harness.js'
+import { archiveQueryFixture, withOverviewStoreRoot } from './helpers/overview-harness.js'
+import { withFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { importBuiltinClientModule } from './helpers/builtin-clients.js'
 
 const projects = 'builtin:projects'
@@ -64,6 +68,75 @@ const more = (id: number) => mustQuery<HTMLButtonElement>(row(id), 'button[aria-
 const item = (name: string) => queryByRole(document.body, 'menuitem', { name, exact: true })
 const choose = (name: string) => clickMenuItem(getByRole(document.body, 'menuitem', { name, exact: true }))
 const rightClick = (el: HTMLElement) => actEvent(el, new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 80, clientY: 50 }))
+
+test('查询领先时按每张卡片水位补充用量，菜单和运行来源保留各自的作用域', async () => {
+  const pluginId = 'test:usage'
+  const root = makeConversation(1, { title: 'Live root', tags: ['local'], contextUsage: { tokens: 1 } })
+  const child = makeConversation(2, { title: 'Live worker', parentConversationId: 1, status: 'working', contextUsage: { tokens: 2 } })
+  const other = makeConversation(3)
+  const menu: ConversationSummary[] = []
+  const label = (c: ConversationSummary) => `${c.title} ${c.contextUsage?.tokens ?? '-'}`
+  seedPluginClientModule(pluginId, 'usage.tsx', {
+    Meta: ({ rootConversation }: { rootConversation: ConversationSummary }) => <span data-meta="">{label(rootConversation)}</span>,
+    Progress: ({ conversation }: { conversation: ConversationSummary }) => <span data-progress="">{label(conversation)}</span>,
+    Header: Object.assign(({ conversation }: ConversationHeaderSlotProps) => { menu.push(conversation); return null }, { supportsMenuOnly: true }),
+  })
+  const store = makeTestStore({ primaryTarget: { kind: 'overview' }, kernelBootId: 'boot', conversations: [other, child, root],
+    plugins: [makePlugin({ id: pluginId, clientHashes: { 'usage.tsx': 'seeded' } })],
+    uiContributions: ([[OVERVIEW_CARD_META_SLOT, 'Meta'], [OVERVIEW_CARD_PROGRESS_SLOT, 'Progress'], [CONVERSATION_HEADER_SLOT, 'Header']] as const)
+      .map(([target, name]) => ({ pluginId, surface: 'plugin.slot' as const, spec: {
+        id: name, target, scope: { tags: ['page', 'local'] }, client: { module: 'usage.tsx', export: name },
+      } })),
+  })
+  store.updateLive(s => ({ ...s, seq: 0 }))
+  const publish = (summary: ConversationSummary, tokens: number) => act(async () => store.updateLive(s => applyEventFrame(s, {
+    seq: s.seq + 1, event: { type: 'conversation.upsert', conversation: { ...summary, contextUsage: { tokens } } },
+  })))
+  const server = [{ ...root, title: 'Page root', tags: ['page'] }, { ...child, title: 'Page worker', tags: ['page'] }]
+  const scoped = { ...root, title: 'Scoped', contextUsage: undefined }
+  let queries = 0
+  await withFetchJson({ 'POST /api/conversations/query': (call: RecordedFetchCall) => {
+    queries++
+    return { ...archiveQueryFixture(store, call.json as ConversationTreeQuery, server), seq: 3 }
+  } }, () => withStoreRoot(store, <>
+    <Sidebar /><ConversationOverview />
+    <aside data-other-view="">
+      <OverviewCardSlot summary={scoped} members={[]} />
+      <OverviewCardSlot summary={scoped} members={[]} cursor={{ bootId: 'old', seq: 1 }} />
+      <OverviewCardSlot summary={{ ...scoped, stateChangeSeq: 2 }} members={[]} cursor={{ bootId: 'boot', seq: 1 }} />
+      <OverviewCardSlot summary={scoped} members={[]} cursor={{ bootId: 'boot', seq: 5 }} />
+    </aside>
+  </>, async ({ host }) => {
+    const meta = () => host.querySelector('.overview-card [data-meta]')?.textContent
+    const progress = () => host.querySelector('.overview-card [data-progress]')?.textContent
+    const otherView = () => [...host.querySelectorAll('[data-other-view] [data-meta]')].map(el => el.textContent)
+    const initial = queries
+    assert.deepEqual([meta(), progress()], ['Page root -', 'Page worker -'])
+    await actPointerDown(mustQuery(host, '.overview-card-actions button[aria-haspopup="menu"]'))
+    assert.equal(label(menu.at(-1)!), 'Page root -')
+    const before = menu.length
+    await publish(root, 10)
+    await publish(child, 20)
+    assert.equal(menu.length, before)
+    assert.deepEqual([meta(), progress()], ['Page root -', 'Page worker -'])
+    await publish(root, 30)
+    assert.deepEqual([meta(), progress(), label(menu.at(-1)!)], ['Page root 30', 'Page worker 20', 'Page root 30'])
+    assert.deepEqual(menu.at(-1)!.tags, ['page'])
+    assert.deepEqual(otherView(), ['Scoped -', 'Scoped -', 'Scoped -', 'Scoped -'])
+    const caughtUp = menu.length
+    await publish(child, 40)
+    await publish(other, 50)
+    assert.equal(menu.length, caughtUp)
+    assert.equal(progress(), 'Page worker 40')
+    await actKey(document.querySelector('[role="menu"]'), 'Escape')
+    await actPointerDown(more(1))
+    assert.equal(label(menu.at(-1)!), 'Live root 30')
+    await publish(root, 60)
+    assert.equal(label(menu.at(-1)!), 'Live root 60')
+    assert.deepEqual(otherView(), ['Scoped -', 'Scoped -', 'Scoped -', 'Scoped 60'])
+    assert.equal(queries, initial)
+  }, { tooltip: true }))
+})
 
 test('sidebar root menus share scoped actions, keep host items, skip header-only clients and update on disable', async () => {
   const h = setup()

@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useSyncExternalStore } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import { useStore } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 import { createStore, type StoreApi } from 'zustand/vanilla'
@@ -14,7 +14,8 @@ import type {
   AuthSlice, ConversationBackgroundSlice, HelmxExternalStore, HelmxStoreActions, HelmxZustandState,
   LocationTargetsSlice, PluginsUiSlice, PrefsSlice, ProfilesSlice, WorkbenchParamsState, WorkbenchSlice,
 } from './helmx-store.js'
-import { isPluginSummaryActive } from './live-state.js'
+import { isPluginSummaryActive, type SseCursor } from './live-state.js'
+import { conversationIndex } from './conversation-index.js'
 import type { SessionDocKey } from './session-docs.js'
 import { EMPTY_TREE_WORKSPACES, selectLocationTargets } from './store/zustand-state.js'
 import type { ActiveModal, FocusedPanel, GroupedUiSpecs, HelmxStoreValue, ResolvedTarget, RightStageState, SearchFocusAnchor, ToastNotice } from './types.js'
@@ -91,7 +92,8 @@ export const useSkills = (): SkillSummary[] => useHelmxSelector((s) => s.catalog
 export const useOptionalSkills = (): SkillSummary[] | undefined => useHelmxSelector((s) => s.catalog.skills, () => undefined)
 export const usePluginConfigCatalog = (): PluginConfigCatalogEntry[] => useHelmxSelector((s) => s.catalog.pluginConfigCatalog)
 export const useTemplates = (): PromptTemplate[] => useHelmxSelector((s) => s.catalog.templates)
-export const useConversationWorkingSet = (): ConversationSummary[] => useHelmxSelector((s) => s.live.conversations)
+export const useConversationList = () => useHelmxSelector(s => s.conversationList)
+export const useConversationListSummary = (id: number | undefined) => useHelmxSelector(s => id === undefined ? undefined : conversationIndex(s.conversationList).get(id))
 export const usePendingAsks = (): AskSpec[] => useHelmxSelector((s) => s.live.pendingAsks)
 export const usePlugins = (): PluginSummary[] => useHelmxSelector((s) => s.live.plugins)
 export const useOptionalPlugins = (): PluginSummary[] | undefined => useHelmxSelector((s) => s.live.plugins, () => undefined)
@@ -131,8 +133,21 @@ export const useConversationBackgroundSlice = (): ConversationBackgroundSlice =>
 export const useConversationSummary = (id: number | undefined): ConversationSummary | undefined => useHelmxSelector((s) => (id !== undefined ? s.summaryById.get(id) : undefined))
 export const useOptionalConversationSummary = (id: number | undefined): ConversationSummary | undefined => useHelmxSelector((s) => (id !== undefined ? s.summaryById.get(id) : undefined), () => undefined)
 
-export function useConversationSummaryState(id: number | undefined) {
-  const cache = useHelmxExternalStore()?.requestActions.conversationSummaries
+// A list snapshot may omit usage. Never replace a scoped projection with the full live summary.
+export function useConversationPluginSummary(summary: ConversationSummary, cursor: SseCursor | undefined, enabled: boolean) {
+  const usage = useStoreSelection(s => {
+    if (cursor) {
+      if (s.live.seq < cursor.seq || (s.auth.kernelBootId !== null && s.auth.kernelBootId !== cursor.bootId)) return summary.contextUsage
+    } else if (conversationIndex(s.conversationList).get(summary.id) !== summary) return summary.contextUsage
+    const current = s.summaryById.get(summary.id)
+    return current?.stateChangeSeq === summary.stateChangeSeq ? current.contextUsage : summary.contextUsage
+  }, undefined, enabled ? undefined : () => summary.contextUsage)
+  return useMemo(() => usage === summary.contextUsage ? summary : { ...summary, contextUsage: usage }, [summary, usage])
+}
+
+export function useConversationSummaryState(id: number | undefined, view: 'full' | 'list' = 'full') {
+  const summaries = useHelmxExternalStore()?.requestActions.conversationSummaries
+  const cache = view === 'list' ? summaries?.list : summaries
   const subscribe = useCallback((listener: () => void) =>
     cache && id !== undefined ? cache.subscribeConversationSummaryState(id, listener) : () => {}, [cache, id])
   const read = useCallback(() => id === undefined ? undefined : cache?.getConversationSummaryState(id), [cache, id])

@@ -338,6 +338,7 @@ describe('host public mechanism suite', () => {
     await host.deliverAgentReport(id, 'internal input', options)
     await turn.started
     assert.equal(host.getConversation(id).quiet, true)
+    assert.equal(host.getConversation(id).touchedAt, host.getConversation(id).createdAt)
     const query = async () => (await runtime.queryConversationTrees({ rootsOnly: true, q: `#${id}` })).page?.rows[0]
     assert.equal((await query())?.bucket, 'running')
     turn.resolve('internal answer')
@@ -346,6 +347,7 @@ describe('host public mechanism suite', () => {
     assert.partialDeepStrictEqual(host.getConversation(id), { title: '', quiet: true, unread: false, status: 'idle', completionSeq: 1 })
     assert.partialDeepStrictEqual(settled[0], { quiet: true, outcome: 'completed', assistantText: 'internal answer' })
     assert.equal(notifications.length, 0)
+    assert.equal(host.getConversation(id).touchedAt, host.getConversation(id).createdAt)
     assert.equal((await query())?.bucket, 'idle')
     const { entries } = await host.getConversationDetail(id)
     assert.partialDeepStrictEqual(entries.find(e => e.kind === 'helmx.input'), { quiet: true, data: { quiet: true, origin: 'agent', id: 'quiet-1' } })
@@ -400,7 +402,7 @@ describe('host public mechanism suite', () => {
     assert.equal(host.getConversation(id).quiet, undefined)
     first.resolve('checked')
     await runtime.conversations.waitForIdle(id)
-    assert.partialDeepStrictEqual(frames.at(-1), { status: 'idle', quietCompletion: true, unread: false })
+    assert.partialDeepStrictEqual(frames.at(-1), { status: 'idle', quietCompletion: true, unread: false, touchedAt: host.getConversation(id).createdAt })
     assert.partialDeepStrictEqual(settled[0], { quiet: true, assistantText: 'checked', inputs: [{ quietCompletion: true }] })
     assert.equal(notifications.length, 0)
 
@@ -412,10 +414,13 @@ describe('host public mechanism suite', () => {
     const queued = await host.getConversationSubmission(id, 'queued')
     assert.ok(queued && queued.status === 'queued')
     assert.partialDeepStrictEqual(await runtime.conversations.readQueuedInput(id, queued.id), { mode: 'followUp', input: { quietCompletion: true } })
-    faux.appendResponses([fauxAssistantMessage('rechecked'), fauxAssistantMessage('failure', { stopReason: 'error', errorMessage: 'boom' }), fauxAssistantMessage('retried')])
+    const internalTime = Date.now() + 60_000
+    faux.appendResponses([fauxAssistantMessage('rechecked', { timestamp: internalTime }), fauxAssistantMessage('failure', { stopReason: 'error', errorMessage: 'boom' }), fauxAssistantMessage('retried')])
     human.resolve('answer')
     await runtime.conversations.waitForIdle(id)
     assert.partialDeepStrictEqual(host.getConversation(id), { status: 'done', quietCompletion: true, unread: true, completionSeq: 3 })
+    assert.equal(host.getConversation(id).touchedAt, settled[1]!.conversation.touchedAt)
+    assert.ok(host.getConversation(id).touchedAt < internalTime)
     assert.equal(notifications.length, 1)
     await host.deliverAgentReport(id, 'another', { ...report, requestId: 'failure' })
     await runtime.conversations.waitForIdle(id)
@@ -438,7 +443,8 @@ describe('host public mechanism suite', () => {
     const { id } = await host.createConversation({ ownedBy: 'human' })
     const settled = await collectSettled(runtime)
     const hold = await registerHoldTool(runtime, t, 'test:hold', 'hold_step')
-    faux.setResponses([fauxToolMsg('hold_step', {}), fauxAssistantMessage('combined')])
+    const replyAt = Date.now() + 60_000
+    faux.setResponses([fauxToolMsg('hold_step', {}), fauxAssistantMessage('combined', { timestamp: replyAt })])
     await host.deliverAgentReport(id, 'check', { requestId: 'task', quietCompletion: true, meta: { renderer: 'test:task' } })
     await hold.started
     const steer = await runtime.conversations.submitInput(id, 'include the user question', { whenBusy: 'steer' })
@@ -449,6 +455,7 @@ describe('host public mechanism suite', () => {
     assert.deepEqual(settled.map(turn => [turn.quiet, turn.inputs.map(i => i.origin)]), [[undefined, ['agent', 'human']]])
     const summary = host.getConversation(id)
     assert.ok(summary.unread && !summary.quiet && !summary.quietCompletion)
+    assert.equal(summary.touchedAt, replyAt)
   })
 
   test('a model action can publish only the current quiet turn’s final reply, even across tool handovers', async t => {
@@ -468,16 +475,18 @@ describe('host public mechanism suite', () => {
     }))
     runtime.refreshPluginTools()
     const opts = { requestId: 'publish', quiet: true, meta: { renderer: 'test:wake' } }
+    const replyAt = Date.now() + 60_000
     faux.setResponses([
       fauxToolMsg('run_action', { actionId: 'test:owner.deliver', input: {} }),
       fauxToolMsg('run_action', { discover: true }),
-      fauxAssistantMessage('requested final'),
+      fauxAssistantMessage('requested final', { timestamp: replyAt }),
     ])
     await host.deliverAgentReport(id, 'privateinstruction', opts)
     await runtime.conversations.waitForIdle(id)
     assert.ok(publish)
     assert.equal(settled[0]?.quiet, undefined)
     assert.equal(settled[0]?.assistantText, 'requested final')
+    assert.equal(settled[0]?.conversation.touchedAt, replyAt)
     assert.equal(settled[0]?.inputs[0]?.quiet, true)
     assert.partialDeepStrictEqual(host.getConversation(id), { status: 'done', unread: true })
     const { entries } = await host.getConversationDetail(id)
@@ -494,6 +503,7 @@ describe('host public mechanism suite', () => {
       assert.deepEqual((await runtime.conversations.search('requested final')).hits.map(hit => hit.entryId), [answerId])
     }
     const fork = await runtime.conversations.forkConversation(id, { entryId: answerId })
+    assert.equal(fork.touchedAt, fork.createdAt)
     assert.deepEqual((await host.getConversationDetail(fork.id, { view: 'outline' })).outline, outline)
     await runtime.conversations.updateConversation(id, { unread: false })
     const next = holdNextTurn(runtime, t)

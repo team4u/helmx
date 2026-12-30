@@ -25,6 +25,7 @@ export function makeConversationSummary(
     pinned: false,
     pendingAskCount: 0,
     createdAt: 1,
+    touchedAt: overrides.createdAt ?? 1,
     updatedAt: 1,
     ...overrides,
   }

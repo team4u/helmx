@@ -67,7 +67,7 @@ test('conversation grouping validates public documents and keeps same-named grou
 test('关联卡片按状态和创建时间排序，来源单列且保留折叠状态', () => {
   const ordered = localCards([
     conv({ id: 1, status: 'blocked' }), conv({ id: 2, status: 'working' }), conv({ id: 3, status: 'done', unread: true }),
-    conv({ id: 4, status: 'idle' }), conv({ id: 5, status: 'done', unread: false }),
+    conv({ id: 4, status: 'idle', touchedAt: 12_000 }), conv({ id: 5, status: 'done', unread: false }),
   ])
   assert.deepEqual(ordered.map(c => [c.root.id, c.bucket]), [[1, 'needs_attention'], [3, 'unread_done'], [2, 'running'], [5, 'idle'], [4, 'idle']])
   const sections = conversationSections(ordered, enT, {
@@ -269,10 +269,12 @@ test('日期分组按指定时区跨日，置顶不改变日期组的顺序', ()
   const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-13T15:59:59Z'))
   try {
     const conversations = [
-      conv({ id: 1, updatedAt: Date.parse('2026-12-12T16:00:00Z') }),
-      conv({ id: 2, updatedAt: Date.parse('2026-12-12T15:59:59Z') }),
-      conv({ id: 3, updatedAt: Date.parse('2026-12-11T15:59:59Z'), pinned: true }),
+      conv({ id: 1, touchedAt: Date.parse('2026-12-12T16:00:00Z'), updatedAt: Date.now() }),
+      conv({ id: 2, touchedAt: Date.parse('2026-12-12T15:59:59Z'), updatedAt: Date.now() }),
+      conv({ id: 3, touchedAt: Date.parse('2026-12-11T15:59:59Z'), updatedAt: Date.now(), pinned: true }),
+      conv({ id: 4, parentConversationId: 2, touchedAt: Date.now(), updatedAt: Date.now() }),
     ]
+    assert.deepEqual(queryGroups(conversations, { groupBy: 'date', timeZone: 'Asia/Shanghai', q: '#4' }), [['date:today', 'Today', [4]]])
     const dates = () => queryGroups(conversations, { groupBy: 'date', timeZone: 'Asia/Shanghai' })
     assert.deepEqual(dates(), [['date:today', 'Today', [1]], ['date:yesterday', 'Yesterday', [2]], ['date:earlier', 'Earlier', [3]]])
     clock.mockReturnValue(Date.parse('2026-12-13T16:00:00Z'))

@@ -196,7 +196,7 @@ export const shellMessages = defineMessages({
   'shell.overview.longTaskHint': ['Long-running task', '长耗时任务'],
   'shell.overview.totalRun': ['Total {duration}', '累计 {duration}'],
   'shell.overview.createdAt': ['Created at {time}', '创建于 {time}'],
-  'shell.overview.updatedAt': ['Updated at {time}', '更新于 {time}'],
+  'shell.overview.touchedAt': ['Last interaction at {time}', '最近交流 {time}'],
   'shell.overview.projectFilter': ['All directories', '全部目录'],
   'shell.overview.projectFilterLabel': ['Filter by directory', '按目录筛选'],
   'shell.overview.noProject': ['No directory', '未指定目录'],

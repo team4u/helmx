@@ -19,7 +19,7 @@ const BAD_NON_NEG_INTS: readonly unknown[] = [-1, 1.5, Number.NaN, '42', Number.
 const BASE_SUMMARY = {
   id: 1, title: 't', profileId: 'assistant', tags: [] as string[], cwd: '/tmp', model: 'm',
   thinkingLevel: '', status: 'working' as const, stateChangeSeq: 1, completionSeq: 0,
-  unread: false, pinned: false, pendingAskCount: 0, createdAt: 1_000, updatedAt: 2_000,
+  unread: false, pinned: false, pendingAskCount: 0, createdAt: 1_000, touchedAt: 1_500, updatedAt: 2_000,
 }
 
 const VALID_TURN_CONTEXT = {
@@ -131,7 +131,7 @@ describe('shared ConversationSummary and ConversationInput DTO parity', () => {
     }
     for (const over of [
       { id: 0 }, { id: 1.5 }, { stateChangeSeq: -1 }, { completionSeq: 1.5 }, { pendingAskCount: -1 },
-      { createdAt: 1.5 }, { updatedAt: -1 }, { profileId: '' }, { cwd: '' }, { tags: 'x' }, { tags: [1] },
+      { createdAt: 1.5 }, { touchedAt: -1 }, { touchedAt: undefined }, { updatedAt: -1 }, { profileId: '' }, { cwd: '' }, { tags: 'x' }, { tags: [1] },
       { ownedBy: 'robot' }, { parentConversationId: 0 }, { nodeId: 1 }, { thinkingLevel: 5 }, { thinkingLevelOverride: false },
       { lastEntryId: -1 }, { contextUsage: { tokens: -1 } }, { contextUsage: { tokens: 1, stray: true } },
       { effectiveModelRef: 1 }, { runtimeModelOverride: 'yes' },

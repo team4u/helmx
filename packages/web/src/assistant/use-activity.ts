@@ -1,7 +1,8 @@
 import { useMemo } from 'react'
 import type { ConversationRelation } from '@helmx/protocol/browser'
 import type { ConversationActivity } from '../overview/use-conversation-activity.js'
-import { useHelmxSelector } from '../lib/store-context.js'
+import { conversationIndex } from '../lib/conversation-index.js'
+import { useConversationList } from '../lib/store-context.js'
 import { useDirectoryMembers } from '../overview/use-conversation-grouping.js'
 import { ACTIVITY_PRIORITY } from '../shell/conversation-status-model.js'
 import { collectChanges, type ActivityItem } from './activity-model.js'
@@ -42,7 +43,7 @@ export function useRelatedActivity(sources: ConversationActivity, registered = e
 
 export function useActivityTone(sources: ConversationActivity, items: ActivityItem[], relations: readonly ConversationRelation[], registered = empty) {
   // Idle peers can still have outstanding collaboration requests outside the live snapshot.
-  const live = useHelmxSelector(s => s.summaryById)
+  const live = conversationIndex(useConversationList())
   const cold = registered.filter(row => !row.restricted && !live.has(row.conversationId) && row.conversationId !== sources.scope?.id &&
     (row.failed || row.activity === 'needs_attention' || row.activity === 'running'))
   const membership = useDirectoryMembers(sources.directories, sources.directoryIssue ? [] : cold.map(row => row.conversationId))

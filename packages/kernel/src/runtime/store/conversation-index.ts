@@ -10,7 +10,7 @@ export const ownerOf = (flags: number): ConversationOwnership => (flags & HELMX_
 export type SharedFields = Pick<ReadonlyConvMeta, 'profileId' | 'tags' | 'nodeId' | 'model' | 'thinkingLevel'>
 export type ExtraFields = Pick<ReadonlyConvMeta, 'parentConversationId' | 'parentToolCallId' | 'modelOverride' | 'thinkingLevelOverride' | 'runStartedAt' | 'failureAckTaskId'>
 
-type StoredFields = Pick<ReadonlyConvMeta, 'title' | 'cwd' | 'stateChangeSeq' | 'completionSeq' | 'runDurationMs' | 'createdAt' | 'updatedAt' | 'lastEntryId'> & {
+type StoredFields = Pick<ReadonlyConvMeta, 'title' | 'cwd' | 'stateChangeSeq' | 'completionSeq' | 'runDurationMs' | 'createdAt' | 'updatedAt' | 'touchedAt' | 'touchThrough' | 'lastEntryId'> & {
   flags: number
   shared: SharedFields
   extra: ExtraFields | undefined
@@ -20,6 +20,8 @@ const enum Column {
   Id,
   CreatedAt,
   UpdatedAt,
+  TouchedAt,
+  TouchThrough,
   StateChangeSeq,
   CompletionSeq,
   RunDurationMs,
@@ -73,6 +75,8 @@ export class ConversationIndex {
     const n = this.numbers
     n[offset + Column.CreatedAt] = row.createdAt
     n[offset + Column.UpdatedAt] = row.updatedAt
+    n[offset + Column.TouchedAt] = row.touchedAt
+    n[offset + Column.TouchThrough] = row.touchThrough
     n[offset + Column.StateChangeSeq] = row.stateChangeSeq
     n[offset + Column.CompletionSeq] = row.completionSeq
     n[offset + Column.RunDurationMs] = row.runDurationMs
@@ -149,6 +153,22 @@ export class ConversationIndex {
     return previous
   }
 
+  getTouch(id: number) {
+    const offset = this.offsets.get(id)
+    if (offset === undefined) return
+    const n = this.numbers
+    return { id, createdAt: n[offset + Column.CreatedAt]!, touchedAt: n[offset + Column.TouchedAt]!, touchThrough: n[offset + Column.TouchThrough]! }
+  }
+
+  setTouch(id: number, touchedAt: number, through: number): boolean | undefined {
+    const offset = this.offsets.get(id)
+    if (offset === undefined) return
+    const changed = this.numbers[offset + Column.TouchedAt] !== touchedAt
+    this.numbers[offset + Column.TouchedAt] = touchedAt
+    this.numbers[offset + Column.TouchThrough] = through
+    return changed
+  }
+
   setLastEntryId(id: number, lastEntryId: number): void {
     const offset = this.offsets.get(id)
     if (offset !== undefined) this.numbers[offset + Column.LastEntryId] = lastEntryId
@@ -168,7 +188,7 @@ export class ConversationIndex {
     return true
   }
 
-  previousFields(id: number): { title: string; ownedBy: ConversationOwnership; lastEntryId?: number } | undefined {
+  previousFields(id: number): Pick<ConvMeta, 'title' | 'ownedBy' | 'lastEntryId' | 'touchedAt' | 'touchThrough'> | undefined {
     const offset = this.offsets.get(id)
     if (offset === undefined) return undefined
     const n = this.numbers
@@ -176,6 +196,7 @@ export class ConversationIndex {
     return {
       title: this.fields[offset / NUMBER_TO_FIELD_STRIDE + Field.Title] as string,
       ownedBy: ownerOf(n[offset + Column.Flags]!),
+      touchedAt: n[offset + Column.TouchedAt]!, touchThrough: n[offset + Column.TouchThrough]!,
       lastEntryId: lastEntryId === NO_ENTRY ? undefined : lastEntryId,
     }
   }
@@ -215,6 +236,7 @@ export class ConversationIndex {
       unread: (flags & UNREAD) !== 0, pinned: (flags & PINNED) !== 0,
       stateChangeSeq: n[offset + Column.StateChangeSeq]!, completionSeq: n[offset + Column.CompletionSeq]!, runDurationMs: n[offset + Column.RunDurationMs]!,
       createdAt: n[offset + Column.CreatedAt]!, updatedAt: n[offset + Column.UpdatedAt]!,
+      touchedAt: n[offset + Column.TouchedAt]!, touchThrough: n[offset + Column.TouchThrough]!,
     }
     if (extra?.runStartedAt !== undefined) meta.runStartedAt = extra.runStartedAt
     if (extra?.failureAckTaskId !== undefined) meta.failureAckTaskId = extra.failureAckTaskId

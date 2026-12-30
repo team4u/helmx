@@ -20,10 +20,11 @@ import {
 } from '../lib/right-stage-model.js'
 import {
   HelmxExternalStoreContext, useConversationArtifacts, useConversationBackgroundSlice,
-  useConversationDetail, useConversationWorkingSet, useConversationSummary, useFocusedPanel, useGroupedUi, useHelmxExternalStore, useHelmxSelector,
+  useConversationDetail, useConversationList, useConversationSummary, useFocusedPanel, useGroupedUi, useHelmxExternalStore, useHelmxSelector,
   useLocationTargets, usePluginDocsSubset, usePlugins, useRememberedRightDrafts, useRememberedRightConversationIds, useRightLocked,
   useRightMaximized, useRightStage, useRightTabMeta, useStoreActions, useUiPreferences,
 } from '../lib/store-context.js'
+import { conversationIndex } from '../lib/conversation-index.js'
 import { applyRouteParamsPatch, partitionScreenParamsPatch } from '../lib/space-navigation.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { useRetainedConversationSummaries } from '../lib/store/use-retained-conversation-summaries.js'
@@ -358,8 +359,8 @@ export function RightStageShell({
   const focusedPanel = useFocusedPanel()
   const rightMaximized = useRightMaximized()
   const rightLocked = useRightLocked()
-  const liveConversations = useConversationWorkingSet()
-  const liveById = useHelmxSelector(s => s.summaryById)
+  const liveConversations = useConversationList()
+  const liveById = conversationIndex(liveConversations)
   const { snapshot: backgroundSnapshot } = useConversationBackgroundSlice()
   const groupedUi = useGroupedUi()
   const rightStageWindows = useHelmxSelector(s => s.rightStageWindows)
@@ -386,7 +387,7 @@ export function RightStageShell({
     if (workbenchScopeConvId !== undefined) ids.add(workbenchScopeConvId)
     return ids
   }, [frameIds, convWindows, workbenchScopeConvId])
-  const { summaries: retained, missing } = useRetainedConversationSummaries(retainedIds, 'parents')
+  const { summaries: retained, missing } = useRetainedConversationSummaries(retainedIds, 'parents', 'list')
   const conversations = useMemo(() => {
     const newer = retained.filter(summary => liveById.get(summary.id) !== summary)
     if (!newer.length && !missing.size) return liveConversations

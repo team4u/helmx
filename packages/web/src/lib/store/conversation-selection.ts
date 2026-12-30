@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { CONVERSATION_TREE_MAX_LIMIT, type ConversationTreeQueryResult } from '@helmx/protocol/browser'
+import { CONVERSATION_TREE_MAX_LIMIT, sameJsonValue, type ConversationTreeQueryResult } from '@helmx/protocol/browser'
 import type { HelmxExternalStore } from '../helmx-store.js'
 import { pageMatches, readCatalog, rowsChanged, type Catalog } from './conversation-query.js'
 import type { ConversationQuery, GroupPage } from './use-conversation-query.js'
@@ -68,9 +68,16 @@ function conversationSelection(store: HelmxExternalStore, query: ConversationQue
   async function verifySelection(signal: AbortSignal, roots: readonly SelectionRoot[]) {
     if (!query || !result || !roots.every(valid)) throw rowsChanged()
     const selected = new Map<string, string | undefined>()
-    for (const { groupKey, projectionRevision } of roots) {
-      if (selected.has(groupKey) && selected.get(groupKey) !== projectionRevision) throw rowsChanged()
-      selected.set(groupKey, projectionRevision)
+    for (const item of roots) {
+      const group = groups.get(item.groupKey)
+      if (!group) throw rowsChanged()
+      if (group.projectionRevision !== item.projectionRevision) {
+        // A sibling may have refreshed the group. Only a reloaded, identical selection can renew its proof.
+        const current = group.roots.find(row => row.root.id === item.root.id)
+        if (!current || !valid(current) || current.bucket !== item.bucket || current.subtreeRevision !== item.subtreeRevision ||
+          !sameJsonValue(current.root, item.root)) throw rowsChanged()
+      }
+      selected.set(item.groupKey, group.projectionRevision)
     }
     await readCatalog(read, query, signal, result, selected)
     if (!roots.every(valid)) throw rowsChanged()

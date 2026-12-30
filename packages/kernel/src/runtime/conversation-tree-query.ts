@@ -1,7 +1,7 @@
 import { createHash, hash } from 'node:crypto'
 import {
   ARCHIVED_TAG, CONVERSATION_TREE_BUCKETS, CONVERSATION_TREE_DEFAULT_LIMIT, CONVERSATION_TREE_MAX_ANCESTORS,
-  collectBackgroundBadgeDocs, collectBackgroundBadgePanels, conversationActivityBucket, hasUnreadConversationResult, createPluginBackgroundActivityProjection,
+  collectBackgroundBadgeDocs, collectBackgroundBadgePanels, compareConversationRecency, conversationActivityBucket, hasUnreadConversationResult, createPluginBackgroundActivityProjection,
   normalizeProjectPathKey, projectPathLabels, HelmxError, isConversationArchived, isProfileOwnerActive,
   isRecord, isConversationRunning, parseCanonicalId, parseNavigationTarget, parsePluginUiContribution,
   resolveConversationTreeRootId, resolveLocalizedText, summarizeConversationActivity,
@@ -20,7 +20,7 @@ type MetadataPage = Pick<ConversationTreeQueryResult, 'groups' | 'coverage' | 'o
 type MetadataCatalog = { revision: string; pages: Map<number, MetadataPage> }
 type DirectoryGroup = DirectoryOption['groups'][number] & { nodeId?: string; cwd?: string }
 type Memberships = Pick<ReadonlyMap<number, DirectoryGroup>, 'get' | 'has'>
-type Directory = { key: string; label: string; groups: Map<string, DirectoryGroup>; byConversation: Memberships }
+type Directory = { key: string; label: string; groups: Map<string, DirectoryGroup>; byConversation: Memberships; readMembership?: (id: number) => string | null }
 type DirectoryHost = Pick<PluginHost, 'listUi' | 'getPublicDoc'>
 
 function publicQueryDoc(host: DirectoryHost, pluginId: string, name: string): unknown {
@@ -51,7 +51,7 @@ function readDirectory(value: unknown, redact: Redact, readMembership?: (id: num
       get: id => groups.get(readMembership(id) ?? ''),
       has: id => readMembership(id) !== null,
     }
-    return { groups: publicGroups, byConversation }
+    return { groups: publicGroups, byConversation, readMembership }
   }
   if (!isRecord(value.byConversation)) return
   const byConversation = new Map<number, DirectoryGroup>()
@@ -101,7 +101,7 @@ function resolveScope(scope: string | undefined, { directories, unavailableDirec
   return id => group ? directory.byConversation.get(id) === group : !directory.byConversation.has(id)
 }
 
-type RootMeta = BackgroundBadgeCandidate & Pick<ConversationSummary, 'title' | 'nodeId' | 'cwd' | 'pinned' | 'unread' | 'createdAt' | 'updatedAt' | 'stateChangeSeq'> & { failureAckTaskId?: number }
+type RootMeta = BackgroundBadgeCandidate & Pick<ConversationSummary, 'title' | 'nodeId' | 'cwd' | 'thinkingLevel' | 'runtimeModelOverride' | 'pinned' | 'unread' | 'createdAt' | 'touchedAt' | 'updatedAt' | 'stateChangeSeq'> & { failureAckTaskId?: number }
 
 /** All reads in a query share one synchronous mirror revision. */
 export interface ConversationTreeSource {
@@ -252,7 +252,7 @@ function cardConversation(c: ConversationSummary, redact: Redact): ConversationT
     model: redact(c.model), thinkingLevel: redact(c.thinkingLevel), parentConversationId: c.parentConversationId,
     hasGroupMembership: c.hasGroupMembership, inDefaultGroup: c.inDefaultGroup, quiet: c.quiet, pendingAskCount: c.pendingAskCount, pendingAskSince: c.pendingAskSince,
     completionSeq: c.completionSeq, failureTaskId: c.failureTaskId, lastEntryId: c.lastEntryId,
-    runStartedAt: c.runStartedAt, runDurationMs: c.runDurationMs, createdAt: c.createdAt, updatedAt: c.updatedAt,
+    runStartedAt: c.runStartedAt, runDurationMs: c.runDurationMs, createdAt: c.createdAt, touchedAt: c.touchedAt, updatedAt: c.updatedAt,
     doing: isConversationRunning(c) && !c.quiet && c.doing !== undefined ? redact(c.doing) : undefined,
     lastError: c.status === 'error' && c.lastError !== undefined ? redact(c.lastError) : undefined,
     archived: isConversationArchived(c), compacting: compacting(c),
@@ -376,7 +376,7 @@ function treeSearch(query: Query, snapshot: QuerySnapshot) {
 const statusGroupKeys = CONVERSATION_TREE_BUCKETS.map(status => `bucket:${status}`)
 
 function treeGrouping(query: Query, { directories: { directories, unavailableDirectories }, redact }: QuerySnapshot) {
-  const { groupBy, scope, source, needle, date } = query
+  const { groupBy, scope, source, date } = query
   const linked = directories.get(groupBy)
   if (groupBy.startsWith('groups:') && !linked) {
     if (unavailableDirectories.has(groupBy)) throw new HelmxError('conversation_directory_unavailable', 'The grouping directory is unavailable', 409)
@@ -384,7 +384,7 @@ function treeGrouping(query: Query, { directories: { directories, unavailableDir
   }
   const flat = groupBy === 'status' && query.bucket !== 'all' || groupBy === 'profile' && query.profileId ||
     groupBy === 'node' && query.nodeId || groupBy === 'project' && query.project || linked && scope?.startsWith(`${linked.key}/`)
-  return ({ root, representative, bucket, profile, label, node, project }: Tree, child: boolean): Omit<Group, 'count'> => {
+  return ({ root, bucket, profile, label, node, project }: Tree, hit: TreeMember): Omit<Group, 'count'> => {
     if (source === 'all' && root.ownedBy === 'helmx') return { key: 'partition:automated', kind: 'source' }
     if (flat) return { key: 'flat', kind: 'flat' }
     if (linked) {
@@ -394,10 +394,7 @@ function treeGrouping(query: Query, { directories: { directories, unavailableDir
     if (groupBy === 'profile') return { key: `profile:${profile}`, kind: 'profile', label }
     if (groupBy === 'node') return { key: `node:${node}`, kind: 'node' }
     if (groupBy === 'project') return { key: project ? `project:${project}` : 'project', kind: 'project' }
-    if (groupBy === 'date') {
-      const time = needle && !child ? root.updatedAt : Math.max(root.updatedAt, representative.updatedAt)
-      return { key: `date:${date!.classify(time)}`, kind: 'date' }
-    }
+    if (groupBy === 'date') return { key: `date:${date!.classify(hit.touchedAt)}`, kind: 'date' }
     return { key: `bucket:${bucket}`, kind: 'bucket' }
   }
 }
@@ -444,24 +441,31 @@ function filterOptions(query: Query, directories: ReadonlyMap<string, Directory>
 
 function rowIndex(query: Query, snapshot: QuerySnapshot) {
   const groupOf = treeGrouping(query, snapshot)
+  const memberships = [...snapshot.directories.directories.values()].flatMap(d => d.readMembership ?? [])
+  // Runtime model switches and flag edits during an approval need not advance the CAS sequence.
+  function memberKey(c: TreeMember) {
+    const override = c.runtimeModelOverride ? JSON.stringify([c.model, c.thinkingLevel]) : ''
+    return `${c.id},${c.stateChangeSeq},${c.touchedAt},${Number(c.pinned)}${Number(c.unread)}${override}`
+  }
   const sections = new Map<string, ConversationTreeRows>(), details = new Map<number, Detail>()
   let estimatedRowBytes = 0
   function append(tree: Tree, hits: TreeMember[]) {
     const { root, detail, members, background, position } = tree
-    let projection = `\n${root.id},${root.stateChangeSeq},${JSON.stringify(tree.label)}`
+    let projection = `\n${memberKey(root)},${JSON.stringify(tree.label)}`
+    for (const read of memberships) projection += `,${JSON.stringify(read(root.id))}`
     if (detail) {
       details.set(root.id, detail)
       estimatedRowBytes += (detail.activity ? 384 : 144) + 8 * ((detail.descendants?.length ?? 0) + (detail.activity?.attentionIds?.length ?? 0))
       // Ancestor and representative changes invalidate cards without disturbing pagination.
       projection += JSON.stringify([detail.status, detail.representativeId, detail.activity])
-      for (const c of members) if (c !== root) projection = extendRevision(projection, `:${c.id},${c.parentConversationId},${c.stateChangeSeq}`)
+      for (const c of members) if (c !== root) projection = extendRevision(projection, `:${c.parentConversationId},${memberKey(c)}`)
     }
     // Date grouping can place a root and its matching descendants in different groups.
-    let childGroup: Omit<Group, 'count'> | undefined
+    const sharedGroup = query.groupBy === 'date' ? undefined : groupOf(tree, root)
     for (const hit of hits) {
       const child = hit !== root, busy = child && background.has(hit.id)
       const at: Position = child ? [...position, 2 - attentionRank(hit, busy), -hit.createdAt, -hit.id] : [...position, 0, 0, 0]
-      const group = child ? childGroup ??= groupOf(tree, true) : groupOf(tree, false)
+      const group = sharedGroup ?? groupOf(tree, hit)
       let rows = sections.get(group.key)
       if (!rows) {
         rows = new ConversationTreeRows(group, at, query.needle && !query.rootsOnly ? 3 : 1)
@@ -518,10 +522,10 @@ export function indexConversationTreeQuery(query: Query, snapshot: QuerySnapshot
     if (query.bucket === 'all' ? archived : query.bucket !== tree.bucket) continue
     if (!query.recentIdle) rows.append(tree, hits)
     else if (!root.pinned && tree.bucket === 'idle') {
-      tree.position = [tree.position[0], 0, -root.updatedAt, -root.createdAt, -root.id]
-      if (recent.length === query.recentIdle && comparePosition(tree.position, recent.at(-1)!.position) >= 0) continue
+      if (recent.length === query.recentIdle && compareConversationRecency(root, recent.at(-1)!.root) >= 0) continue
+      tree.position = [tree.position[0], 0, -root.touchedAt, -root.createdAt, -root.id]
       recent.push(tree)
-      recent.sort((a, b) => comparePosition(a.position, b.position))
+      recent.sort((a, b) => compareConversationRecency(a.root, b.root))
       if (recent.length > query.recentIdle) recent.pop()
     }
   }

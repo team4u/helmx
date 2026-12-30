@@ -12,7 +12,7 @@ import { treeAttention } from './tree-attention.js'
 export function useConversationActivity(conversationId?: number, peers?: readonly ConversationSummary[]) {
   const { all: catalog, directoryIssue: catalogIssue } = useConversationGrouping('status')
   // A pane opened from a query can have a detail but no working-set summary.
-  const conversation = useConversationSummaryState(conversationId)?.summary
+  const conversation = useConversationSummaryState(conversationId, 'list')?.summary
   const retained = useMemo(() => conversation && !peers?.some(peer => peer.id === conversation.id)
     ? [...(peers ?? []), conversation] : peers, [peers, conversation])
   const { trees, conversations, asks, background, pendingBadgeDocs } = useActivityTrees(retained)

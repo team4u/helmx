@@ -50,6 +50,9 @@ export const emptyActivity = (): HubActivityCounts => ({
 export const isQuietTurn = (inputs: readonly ConversationInput[]) =>
   inputs.length > 0 && inputs.every(input => input.origin === 'agent' && input.quiet === true)
 
+export const isInternalTurn = (inputs: readonly ConversationInput[]) =>
+  inputs.length > 0 && inputs.every(input => input.origin === 'agent' && (input.quiet || input.quietCompletion))
+
 export class ConversationMirror {
   observationUsers = 0
   detach: (() => void) | undefined

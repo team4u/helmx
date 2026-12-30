@@ -8,10 +8,12 @@ import type { SqliteMirrorQueue } from './write-queue.js'
 export interface ConvMeta extends Pick<ConversationSummary,
   | 'id' | 'title' | 'profileId' | 'tags' | 'parentConversationId' | 'parentToolCallId' | 'ownedBy'
   | 'cwd' | 'model' | 'modelOverride' | 'thinkingLevel' | 'thinkingLevelOverride' | 'unread' | 'pinned'
-  | 'stateChangeSeq' | 'completionSeq' | 'runStartedAt' | 'lastEntryId' | 'createdAt' | 'updatedAt'
+  | 'stateChangeSeq' | 'completionSeq' | 'runStartedAt' | 'lastEntryId' | 'createdAt' | 'updatedAt' | 'touchedAt'
 > {
   nodeId: string
   runDurationMs: number
+  /** Last visible SDK entry accounted for by touchedAt, including non-exchanges. */
+  touchThrough: number
   failureAckTaskId?: number
 }
 
@@ -26,6 +28,8 @@ export function initialConversationState(now: number) {
     completionSeq: 0,
     runDurationMs: 0,
     createdAt: now,
+    touchedAt: now,
+    touchThrough: 0,
     updatedAt: now,
   }
 }
@@ -47,13 +51,15 @@ const sql = mirrorSql('helmx_conversations', [
   'id', 'title', 'profile_id', 'tags', 'parent_conversation_id', 'parent_tool_call_id', 'owned_by', 'node_id', 'cwd',
   'model', 'model_override', 'thinking_level', 'thinking_level_override', 'unread', 'pinned', 'state_change_seq',
   'completion_seq', 'run_duration_ms', 'run_started_at', 'failure_ack_task_id', 'created_at', 'updated_at',
-], ['created_at'])
+  'touched_at', 'touch_through',
+], ['created_at', 'touched_at', 'touch_through'])
 
 type ConversationRow = [
   id: number, title: string, profileId: string, tags: string, parentConversationId: number | null, parentToolCallId: string | null,
   ownedBy: string | null, nodeId: string | null, cwd: string, model: string, modelOverride: string | null, thinkingLevel: string | null,
   thinkingLevelOverride: string | null, unread: number, pinned: number, stateChangeSeq: number, completionSeq: number,
   runDurationMs: number, runStartedAt: number | null, failureAckTaskId: number | null, createdAt: number, updatedAt: number,
+  touchedAt: number, touchThrough: number,
 ]
 
 const SHARED_FIELDS_CACHE_LIMIT = 512
@@ -115,14 +121,15 @@ export class ConversationRepo {
   private loadRow(index: ConversationIndex, [
     id, title, profileId, tags, parentConversationId, parentToolCallId, ownedBy, nodeId, cwd, model, modelOverride,
     thinkingLevel, thinkingLevelOverride, unread, pinned, stateChangeSeq, completionSeq, runDurationMs, runStartedAt,
-    failureAckTaskId, createdAt, updatedAt,
+    failureAckTaskId, createdAt, updatedAt, touchedAt, touchThrough,
   ]: ConversationRow): void {
     if (ownedBy !== null && ownedBy !== 'human' && ownedBy !== 'helmx') {
       throw new HelmxError('store_data_corrupted', `Persisted data corrupted (helmx_conversations#${id}.owned_by): invalid ownership '${String(ownedBy)}'`, 500, { id, ownedBy })
     }
     if ((parentConversationId !== null && !Number.isSafeInteger(parentConversationId)) ||
       !Number.isFinite(stateChangeSeq) || !Number.isFinite(completionSeq) || !Number.isFinite(runDurationMs) ||
-      !Number.isFinite(createdAt) || !Number.isFinite(updatedAt)) {
+      !Number.isFinite(createdAt) || !Number.isFinite(updatedAt) || !Number.isSafeInteger(touchedAt) || touchedAt < createdAt ||
+      !Number.isSafeInteger(touchThrough) || touchThrough < 0) {
       throw new HelmxError('store_data_corrupted', `Persisted data corrupted (helmx_conversations#${id}): invalid numeric metadata`, 500, { id })
     }
     index.appendLoaded(id, {
@@ -135,7 +142,7 @@ export class ConversationRepo {
         runStartedAt: runStartedAt ?? undefined, failureAckTaskId: failureAckTaskId ?? undefined,
       }),
       lastEntryId: undefined,
-      stateChangeSeq, completionSeq, runDurationMs, createdAt, updatedAt,
+      stateChangeSeq, completionSeq, runDurationMs, createdAt, updatedAt, touchedAt, touchThrough,
     })
   }
 
@@ -153,6 +160,20 @@ export class ConversationRepo {
     assertValidLastEntryId(lastEntryId)
     // Entry anchors are read fresh when projecting a selected row.
     this.index.setLastEntryId(id, lastEntryId)
+  }
+
+  getTouch(id: number) { return this.index.getTouch(id) }
+
+  setTouch(id: number, touchedAt: number, through: number): boolean {
+    this.queue.assertWritable()
+    if (!Number.isSafeInteger(touchedAt) || touchedAt < 0 || !Number.isSafeInteger(through) || through < 0) {
+      throw new HelmxError('validation_error', `Invalid exchange checkpoint for conversation ${id}`, 400, { id, touchedAt, through })
+    }
+    const changed = this.index.setTouch(id, touchedAt, through)
+    if (changed === undefined) return false
+    if (changed) this.queryVersion++
+    this.queue.enqueue(() => this.queue.db.run('UPDATE helmx_conversations SET touched_at = ?, touch_through = ? WHERE id = ?', touchedAt, through, id))
+    return changed
   }
 
   advanceStateInMemory(id: number, updatedAt: number): number | undefined {
@@ -186,6 +207,8 @@ export class ConversationRepo {
     }
     const { id, title, profileId, nodeId, cwd, model, thinkingLevel, stateChangeSeq, completionSeq, createdAt, updatedAt } = meta
     const prev = this.index.previousFields(id)
+    // Only the history projection can change these columns, even if an administrative write held an older snapshot.
+    const { touchedAt, touchThrough } = prev ?? meta
     const titleChanged = prev?.title !== title
     const ownedBy = normalizeOwner(meta.ownedBy ?? prev?.ownedBy)
     const flags = (ownedBy === 'helmx' ? HELMX_OWNER : 0) | (meta.unread ? UNREAD : 0) | (meta.pinned ? PINNED : 0)
@@ -199,11 +222,11 @@ export class ConversationRepo {
       nodeId || 'local', cwd, model, extra?.modelOverride ?? null, thinkingLevel || '',
       extra?.thinkingLevelOverride ?? null, (flags & UNREAD) !== 0 ? 1 : 0, (flags & PINNED) !== 0 ? 1 : 0,
       stateChangeSeq, completionSeq, runDurationMs,
-      extra?.runStartedAt ?? null, extra?.failureAckTaskId ?? null, createdAt, updatedAt,
+      extra?.runStartedAt ?? null, extra?.failureAckTaskId ?? null, createdAt, updatedAt, touchedAt, touchThrough,
     ] as const
     const row = {
       title, cwd: this.shareCwd(cwd), shared: this.shareFields(id, profileId, tagsJson, nodeId, model, thinkingLevel), flags, extra, lastEntryId,
-      stateChangeSeq, completionSeq, runDurationMs, createdAt, updatedAt,
+      stateChangeSeq, completionSeq, runDurationMs, createdAt, updatedAt, touchedAt, touchThrough,
     }
     const publish = (redactedTitle?: string) => {
       this.index.upsert(id, row)
@@ -254,6 +277,6 @@ export function summaryOf({
     unread: meta.unread, pinned: meta.pinned, pendingAskCount, runDurationMs: meta.runDurationMs,
     ...(meta.runStartedAt !== undefined ? { runStartedAt: meta.runStartedAt } : {}),
     ...(pendingAskCount > 0 && pendingAskSince !== undefined ? { pendingAskSince } : {}),
-    createdAt: meta.createdAt, updatedAt: meta.updatedAt,
+    createdAt: meta.createdAt, touchedAt: meta.touchedAt, updatedAt: meta.updatedAt,
   }
 }

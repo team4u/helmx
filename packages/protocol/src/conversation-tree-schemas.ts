@@ -30,7 +30,7 @@ export const conversationTreeQuerySchema = s.object({
   metadataOffset: s.optional(s.integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: 'Continue reading the catalog at nextMetadataOffset.' })),
   metadataRevision: s.optional(s.string({ minLength: 1, maxLength: 128, description: 'Catalog revision returned with nextMetadataOffset.' })),
   rootsOnly: s.optional(s.boolean({ description: 'Match only roots and keep their tree activity on each row.' })),
-  recentIdle: s.optional(s.literal(true, { description: 'Return a single updatedAt-ordered page of unpinned idle human roots in scope.' })),
+  recentIdle: s.optional(s.literal(true, { description: 'Return a single touchedAt-ordered page of unpinned idle human roots in scope.' })),
   includeDirectoryMatches: s.optional(s.boolean({ description: 'Match text against linked directory labels, nodes and paths. Defaults to true.' })),
   rowsRevision: s.optional(s.string({ minLength: 1, maxLength: 128, description: 'Require the rows and sort keys to match a previous response.' })),
   groupKey: s.optional(groupKey),
@@ -71,7 +71,7 @@ const cardConversation = s.object({
   pendingAskCount: summary.pendingAskCount, pendingAskSince: summary.pendingAskSince, completionSeq: summary.completionSeq,
   failureTaskId: summary.failureTaskId, lastEntryId: summary.lastEntryId,
   runStartedAt: summary.runStartedAt, runDurationMs: summary.runDurationMs,
-  createdAt: summary.createdAt, updatedAt: summary.updatedAt,
+  createdAt: summary.createdAt, touchedAt: summary.touchedAt, updatedAt: summary.updatedAt,
   doing: summary.doing, lastError: summary.lastError, archived: field.bool, compacting: field.bool,
 })
 const hit = { rowId: POS, bucket, subtreeRevision: field.optNonEmpty, descendantCount: COUNT }

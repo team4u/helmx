@@ -20,6 +20,7 @@ import {
 import { contextReferencesViolation, conversationInputViolation } from '../../shared/conversation-shape.js'
 import { assertReferenceProviders, redactAndDedupeContextReferences, resolveContextReferencesBlock } from '../context-references.js'
 import { historyPages, rewindIntervalOf } from '../conversation-pagination.js'
+import { retainedTouch } from '../conversation-touch.js'
 import { readEntryById } from '../entries.js'
 import { requireConv } from '../conversation-require.js'
 import { assertConversationExpectedStateSeq } from '../guards/conversation-guards.js'
@@ -333,6 +334,7 @@ async function rewriteConversationFrom(
           }
           if (e.kind !== 'helmx.rewind' && numId !== baselineSystemId) omittedEntryIds.push(numId)
         }
+        const retainedTouchedAt = await retainedTouch(tx, id, replaceFromEntryId, tailEntries)
         assertBeforeRewrite()
         const submissionId: SubmissionId = await conversation.admit(tx, {
           type: 'input', content: queued.content, whenBusy: 'reject', requestId: newInput.finalInput.id, entry: queued.entry,
@@ -340,7 +342,7 @@ async function rewriteConversationFrom(
         const edits = omittedEntryIds.map((t) => ({ target: asEntryId(t), action: 'omit' as const }))
         await tx.appendEntry(convId, {
           kind: 'helmx.rewind',
-          data: copyJson({ fromEntryId: replaceFromEntryId, throughEntryId: tailId, omittedEntryIds, omittedInputIds, createdAt }, { omitUndefinedProperties: true }),
+          data: copyJson({ fromEntryId: replaceFromEntryId, throughEntryId: tailId, retainedTouchedAt, omittedEntryIds, omittedInputIds, createdAt }, { omitUndefinedProperties: true }),
           ...(edits.length > 0 ? { edits } : {}),
         })
         return { submissionId, ftsKeys }

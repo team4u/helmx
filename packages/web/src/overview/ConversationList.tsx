@@ -6,8 +6,9 @@ import { resultPreview } from '../assistant/result-preview.js'
 import { stripInlineMarkdown } from '../conversation/outline-model.js'
 import { ConversationCard, ConversationReadActions, ConversationSection, MarkAllReadButton } from './ConversationCard.js'
 import { memo, useCallback, useId, useMemo, useRef, useState, type ReactNode } from 'react'
-import { isConversationRunning, OVERVIEW_CARD_META_SLOT, type AskSpec, type ConversationDetail, type ConversationSummary } from '@helmx/protocol/browser'
-import { PluginSlot, useSharedNowMs } from '@helmx/plugin-client'
+import { shallow } from 'zustand/vanilla/shallow'
+import { isConversationRunning, sameJsonValue, type AskSpec, type ConversationDetail, type ConversationSummary } from '@helmx/protocol/browser'
+import { useSharedNowMs } from '@helmx/plugin-client'
 import {
   Button, HelmxIcon, IconButton, List, TRIAGE_CARD_ACTION_SELECTOR, TRIAGE_CARD_SELECTOR, TRIAGE_CARD_TRIGGER_SELECTOR,
   TriageCard, TriageCardGrid, TriageProjectPill,
@@ -15,7 +16,7 @@ import {
 } from '@helmx/ui'
 import { AskReminder } from '../conversation/ask-dock/AskReminder.js'
 import { ConversationAncestorPath } from './ConversationAncestorPath.js'
-import { OverviewRunningActivity, OverviewRunningDescendants } from './OverviewRunningCard.js'
+import { OverviewCardSlot, OverviewRunningActivity, OverviewRunningDescendants } from './OverviewRunningCard.js'
 import type { useOverviewBatch } from './use-overview-batch.js'
 import type { OverviewGridSlot, usePagedOverview } from './use-paged-overview.js'
 import { overviewCardHeight, type OverviewPosition } from './overview-window.js'
@@ -24,7 +25,7 @@ import { formatDurationMs, formatFullTimestamp, formatStopwatchMs } from '../lib
 import { useHelmxExternalStore, useStoreActions } from '../lib/store-context.js'
 import { ElapsedTimer } from '../shell/ElapsedTimer.js'
 import { isConversationBulkSelectable } from '../shell/sidebar-model.js'
-import { ConversationBatchCheckbox, ConversationUpdatedTime, ConversationViewActionsMenu } from '../ui/ConversationItemPrimitives.js'
+import { ConversationBatchCheckbox, ConversationInteractionTime, ConversationViewActionsMenu } from '../ui/ConversationItemPrimitives.js'
 import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
 import {
   OVERVIEW_DESCENDANT_LIMIT, acknowledgeConversationErrors, batchToggleLabel, conversationItemTitle,
@@ -245,7 +246,10 @@ function OverviewChildMatch({ hit, rootId, asks, tabIndex, ctx, project }: {
       actionsClassName="overview-card-actions"
       actions={batchMode ? undefined : <ConversationViewActionsMenu conversation={conv} onOpenSplit={openSplit} checkScope={checkScope} expectedScope={ctx.expectedScope} triggerTabIndex={-1} contextMenu={menu.menuProps} />}
       subtitleClassName="overview-card-sub"
-      subtitle={<ConversationAncestorPath id={pathId} conversation={conv} serverPath={hit.ancestorPath} />}
+      subtitle={<>
+        <ConversationAncestorPath id={pathId} conversation={conv} serverPath={hit.ancestorPath} />
+        <ConversationInteractionTime touchedAt={conv.touchedAt} />
+      </>}
       {...menu.triggerProps}
     >
       {!batchMode && failed && <OverviewErrorActions errors={[conv]} conversationId={conv.id} rootId={rootId} path={hit.ancestorPath} ctx={ctx} />}
@@ -258,7 +262,7 @@ function OverviewChildMatch({ hit, rootId, asks, tabIndex, ctx, project }: {
 interface CardProps {
   card: OverviewCard
   tabIndex: number
-  cardPendingAsks?: ReadonlyArray<AskSpec>
+  cardPendingAsks: ReadonlyArray<AskSpec>
   project?: OverviewProject
   selected?: boolean
   expanded?: boolean
@@ -266,8 +270,22 @@ interface CardProps {
   extra?: ReturnType<EmbeddedList['supplement']>
 }
 
-const OverviewCardView = memo(function OverviewCardView({
-  card, tabIndex, cardPendingAsks = EMPTY_PENDING_ASKS, project, selected = false, expanded = false, ctx, extra,
+const OverviewCardView = memo(function OverviewCardView(props: CardProps) {
+  const { card, tabIndex, cardPendingAsks, ctx, project } = props
+  return card.childMatch
+    ? <OverviewChildMatch hit={card.childMatch} rootId={card.root.id} asks={cardPendingAsks} tabIndex={tabIndex} ctx={ctx} project={project} />
+    : <OverviewRootCard {...props} />
+}, ({ card, project, cardPendingAsks, ...rest }, next) => {
+  const { card: other, project: nextProject, cardPendingAsks: nextAsks, ...nextRest } = next
+  if (!shallow(rest, nextRest) || !shallow(project, nextProject) || !shallow(cardPendingAsks, nextAsks)) return false
+  if (card === other) return true
+  // Wire rows can be rebuilt on revalidation. Local slots rely on the exact list snapshot to read usage.
+  return !rest.ctx.embedded && (card.rootCursor !== undefined || card.root === other.root) &&
+    (card.activeSourceCursor !== undefined || card.activeSource === other.activeSource) && sameJsonValue(card, other)
+})
+
+function OverviewRootCard({
+  card, tabIndex, cardPendingAsks, project, selected = false, expanded = false, ctx, extra,
 }: CardProps): ReactNode {
   const { t } = useWebLocale()
   const attentionId = useId()
@@ -300,8 +318,8 @@ const OverviewCardView = memo(function OverviewCardView({
   }
   if (staticTiming?.settledRunMs !== undefined) {
     const cAt = formatFullTimestamp(card.root.createdAt)
-    const uAt = formatFullTimestamp(card.root.updatedAt)
-    const tip = [cAt && t('shell.overview.createdAt', { time: cAt }), uAt && t('shell.overview.updatedAt', { time: uAt })].filter(Boolean).join('\n')
+    const interaction = formatFullTimestamp(card.root.touchedAt)
+    const tip = [cAt && t('shell.overview.createdAt', { time: cAt }), interaction && t('shell.overview.touchedAt', { time: interaction })].filter(Boolean).join('\n')
     leadingParts.push(<span key="timing" className="overview-card-sub-time mono tabular-nums" title={tip || undefined}>{t('shell.overview.totalRun', { duration: formatDurationMs(staticTiming.settledRunMs) })}</span>)
   }
   const text = summary || card.summaryText
@@ -356,7 +374,7 @@ const OverviewCardView = memo(function OverviewCardView({
   </>
   const hasSubtitle = leadingParts.length > 0 || liveTimerNode !== null || trailingSummary !== null
   const runningSubtitle = running && <>
-    {card.activeSource ? <OverviewRunningActivity rootId={card.root.id} conversation={card.activeSource} showProgress={!extra?.restricted && !(ctx.embedded && card.activeSource.quiet)} overview={!ctx.embedded} />
+    {card.activeSource ? <OverviewRunningActivity rootId={card.root.id} conversation={card.activeSource} cursor={card.activeSourceCursor} showProgress={!extra?.restricted && !(ctx.embedded && card.activeSource.quiet)} overview={!ctx.embedded} />
       : <span className="overview-running-activity truncate">{ctx.embedded && text ? text : t('status.running')}</span>}
     {(hasSubtitle || runningDescLabel) && <div className="overview-running-footer">
       {hasSubtitle && <div className="overview-running-metadata">{metadata}
@@ -399,12 +417,11 @@ const OverviewCardView = memo(function OverviewCardView({
           {metadata}
           {liveTimerNode === null && leadingParts.length > 0 && trailingSummary !== null && <span className="overview-card-sub-sep" aria-hidden="true">·</span>}
           {trailingSummary}
-          {!needsAttention && <ConversationUpdatedTime updatedAt={card.root.updatedAt} />}
+          {!needsAttention && <ConversationInteractionTime touchedAt={card.root.touchedAt} />}
         </div>
       </> : undefined}
       context={<>
-        {!extra?.restricted && <PluginSlot ownerPluginId="builtin:overview" name={OVERVIEW_CARD_META_SLOT} conversationId={card.root.id} scopeTarget={card.root}
-          slotProps={{ rootConversation: card.root, memberIds: card.tree.members.map(member => member.id) }} className="overview-card-meta-slot" />}
+        {!extra?.restricted && <OverviewCardSlot summary={card.root} cursor={card.rootCursor} members={card.tree.members} />}
         {collapseByDefault && descToggle}
       </>}
       {...contextMenu.triggerProps}
@@ -446,7 +463,7 @@ const OverviewCardView = memo(function OverviewCardView({
       )}
     </ConversationCard>
   )
-})
+}
 
 interface PageControls {
   batch: ReturnType<typeof useOverviewBatch>
@@ -528,10 +545,9 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
     const owner = page?.projectDirectories.length ? projectOf(page.projectDirectories, card.root.id) : undefined
     const project = owner?.group && !extra?.restricted
       ? { key: conversationScopeKey(owner.directory, owner.group.id), label: owner.group.label } : undefined
-    if (card.childMatch) return <OverviewChildMatch key={id} hit={card.childMatch} rootId={card.root.id} asks={asks} tabIndex={slot === tabStop ? 0 : -1} ctx={cardCtx} project={project} />
     return (
       <OverviewCardView extra={extra}
-        key={card.root.id}
+        key={id}
         card={card}
         tabIndex={slot === tabStop ? 0 : -1}
         cardPendingAsks={asks}

@@ -10,6 +10,9 @@ import {
   MAX_CONTEXT_REFERENCES_PER_INPUT,
   MAX_CONVERSATION_LIST_FUZZY_QUERY_LENGTH,
   REQUEST_SCHEMAS,
+  RECENT_CONVERSATION_ROOTS,
+  conversationWorkingSetTargets,
+  selectConversationWorkingSet,
   assertSchemaCompilable,
   isConversationStatus,
   validateOrThrow,
@@ -76,6 +79,31 @@ describe('CONVERSATION_DTO_SCHEMAS & CONVERSATION_STATUSES', () => {
     rejects(summaryCheck, makeSummary({ contextUsage: { tokens: 10, compacting: true, stray: 1 } as never }), 'extra contextUsage keys')
   })
 
+  it('keeps recent exchanges outside the technical update window and resolves shortcuts independently', () => {
+    const rows = Array.from({ length: RECENT_CONVERSATION_ROOTS + 3 }, (_, i) => makeSummary({
+      id: i + 1, status: 'idle', pendingAskCount: 0, pinned: false, updatedAt: 3000 - i, touchedAt: 1100 + i,
+    }))
+    const select = (ordered: ConversationSummary[]) => selectConversationWorkingSet({
+      scan: () => ordered, read: id => rows[id - 1], required: [], targets: conversationWorkingSetTargets([]),
+      isActive: row => row.status === 'working', inDefaultGroup: () => true,
+    })
+    const expected = new Set([1, ...rows.slice(3).map(row => row.id)])
+    assert.deepEqual(select(rows), expected)
+    assert.deepEqual(select(rows.toReversed()), expected)
+    rows[1]!.touchedAt = rows[3]!.touchedAt
+    assert.deepEqual(select(rows), expected)
+    rows[1]!.createdAt++
+    expected.delete(4)
+    expected.add(2)
+    assert.deepEqual(select(rows), expected)
+    const children = rows.slice(-2).map((root, i) => makeSummary({ id: rows.length + i + 1, parentConversationId: root.id }))
+    for (const child of children) expected.add(child.id)
+    expected.add(3)
+    expected.add(4)
+    assert.deepEqual(select([...rows, ...children]), expected)
+    assert.deepEqual(select([...children, ...rows]), expected)
+  })
+
   it('requires explicit human origin without channel or quiet metadata for direct input', () => {
     assert.equal(browserExports.isDirectHumanInput, rootExports.isDirectHumanInput)
     const direct = makeInput()
@@ -118,7 +146,7 @@ describe('CONVERSATION_DTO_SCHEMAS & CONVERSATION_STATUSES', () => {
     const invalid: Array<Record<string, unknown>> = [
       { id: 0 }, { id: -1 }, { id: 1.5 }, { id: Number.MAX_SAFE_INTEGER + 1 }, { profileId: '' }, { cwd: '' },
       { tags: 'alpha' }, { tags: [1] }, { status: 'paused' }, { stateChangeSeq: -1 }, { stateChangeSeq: 1.5 },
-      { completionSeq: Number.NaN }, { pendingAskCount: -1 }, { createdAt: 1.5 }, { updatedAt: -5 },
+      { completionSeq: Number.NaN }, { pendingAskCount: -1 }, { createdAt: 1.5 }, { touchedAt: -1 }, { touchedAt: undefined }, { updatedAt: -5 },
       { unread: 'yes' }, { pinned: 0 }, { parentConversationId: 0 }, { parentToolCallId: 7 }, { ownedBy: 'robot' },
       { nodeId: 1 }, { model: undefined }, { runtimeModelOverride: 'yes' }, { thinkingLevel: 5 },
       { thinkingLevelOverride: false }, { doing: [] }, { lastError: {} }, { lastEntryId: -1 }, { lastEntryId: 1.5 },

@@ -16,7 +16,7 @@ import {
 const makeConv = (id: number, overrides: Partial<ConversationSummary> = {}): ConversationSummary => ({
   id, title: `测试会话 ${id}`, profileId: 'assistant', tags: [], ownedBy: 'human', cwd: '/tmp',
   model: 'faux/model', thinkingLevel: '', status: 'idle', stateChangeSeq: 1, completionSeq: 0,
-  unread: false, pinned: false, pendingAskCount: 0, createdAt: id, updatedAt: id, ...overrides,
+  unread: false, pinned: false, pendingAskCount: 0, createdAt: id, touchedAt: id, updatedAt: id, ...overrides,
 })
 
 test('panel-focus: split focus, composer routing, and two-phase Mod+I plan', () => {

@@ -191,7 +191,8 @@ flowchart TB
 ### 会话摘要、查询与订阅
 
 - **按 ID 读取**。已知会话使用 `conversations.list` 的 `conversationIds` 和 `withWatermark`。Web 宿主合并同一批订阅，最后一个订阅释放后回收按需摘要。读取失败或工作集未命中时保留标签页和草稿。只有明确删除事件、完整快照缺失，或同一 `bootId` 下水位不早于待核对快照的完整按 ID 响应，才能确认删除。
-- **按条件查询**。`conversations.query` 在索引上计算分组、计数和顺序，按页生成卡片。侧栏只匹配根会话，总览搜索可返回子会话和祖先路径。`rowsRevision` 约束整次查询的排序和成员，`metadataRevision` 约束目录续读，`projectionRevision` 标识组内卡片内容。宿主负责版本校验和锚点恢复。各视图独立管理浏览位置，只共享同时进行的普通读取。
+- **时间语义**。`createdAt` 用于总览的稳定排序。`touchedAt` 初始取自身创建时间，此后跟踪进入历史的人类输入和面向用户的正式答复。内部通信、运行步骤和审批不改变交流时间。`updatedAt` 保留技术更新时间语义，`conversations.list` 默认排序和助手快捷入口继续使用它。
+- **按条件查询**。`conversations.query` 在索引上计算分组、计数和顺序，按页生成卡片。`recentIdle`、工作集最近候选和侧栏「最近」均按 `touchedAt`、`createdAt`、`id` 依次降序选取。侧栏只匹配根会话，总览搜索可返回子会话和祖先路径。`rowsRevision` 约束整次查询的排序和成员，`metadataRevision` 约束目录续读，`projectionRevision` 标识组内卡片内容。宿主负责版本校验和锚点恢复。各视图独立管理浏览位置，只共享同时进行的普通读取。
 - **订阅变化**。SSE 用 `bootId` 和 `seq` 排序与恢复，稀疏快照只提供实时工作集。历史查询的缓存按相关数据变化失效，无关事件不会使归档索引失效。服务端插件按需通过 `ctx.host.visitConversations` 扫描索引，遇到所需记录即可停止。
 
 批选独立保存已确认根会话及写入条件。`selectionOnly` 沿用卡片顺序，只有直接命中的顶层会话带可选根数据。确认后每次写入都独立复核目录，服务端按操作校验 `expectedStateSeq`、`expectedSubtrees` 和 `expectedScope`。浏览窗口回收卡片时保留位置、估算高度和键盘导航所需的禁选状态。

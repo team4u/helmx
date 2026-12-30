@@ -65,6 +65,13 @@ export interface ConversationForkSource extends NonNullable<ConversationSummary[
 
 export interface ConversationSummary extends ConversationDto<'summary'> {}
 
+type ConversationRecency = Pick<ConversationSummary, 'id' | 'createdAt' | 'touchedAt'>
+
+/** Recent exchanges are independent of runtime updates and administrative edits. */
+export function compareConversationRecency(a: ConversationRecency, b: ConversationRecency): number {
+  return b.touchedAt - a.touchedAt || b.createdAt - a.createdAt || b.id - a.id
+}
+
 export interface ConversationInit extends RequestBody<'conversationInit'> {}
 
 export interface ConversationForkOptions {

@@ -3,7 +3,7 @@ import type { ConversationEntry, ConversationSummary } from '@helmx/protocol/bro
 import { isConversationTailTrimmed } from '../conversation/entry-window-model.js'
 import { coreRpc } from '../lib/api.js'
 import { isQuiet } from '../lib/quiet-turn.js'
-import { useConversationSummary, useHelmxExternalStore, useHelmxSelector } from '../lib/store-context.js'
+import { useConversationListSummary, useHelmxExternalStore, useHelmxSelector } from '../lib/store-context.js'
 
 const ENTRY_LIMIT = 8
 const EMPTY: ConversationEntry[] = []
@@ -35,16 +35,19 @@ async function fetchTail(id: number, signal: AbortSignal, quiet: boolean, lastEn
 
 export function useTaskPreviewTail(id: number | undefined, card?: ConversationSummary) {
   const store = useHelmxExternalStore()
-  const live = useConversationSummary(id)
+  const live = useConversationListSummary(id)
   const summary = card && (!live || card.stateChangeSeq >= live.stateChangeSeq) ? card : live
   const quiet = summary?.quiet === true
-  const cached = useHelmxSelector((state) => id === undefined ? undefined : state.live.conversationDetails[id])
-  const current = !quiet && cached && !isConversationTailTrimmed(cached) && cached.lastEntryId === summary?.lastEntryId && cached.completionSeq === summary?.completionSeq
+  const cached = useHelmxSelector(state => {
+    const detail = id === undefined || quiet ? undefined : state.live.conversationDetails[id]
+    return detail && !isConversationTailTrimmed(detail) && detail.lastEntryId === summary?.lastEntryId && detail.completionSeq === summary?.completionSeq
+      ? detail.entries : undefined
+  })
   const tail = useMemo(() => {
-    if (!current) return
-    const entries = cached.entries.slice(-ENTRY_LIMIT)
+    if (!cached) return
+    const entries = cached.slice(-ENTRY_LIMIT)
     return entries.length && entries.every(isQuiet) ? undefined : entries
-  }, [current, cached])
+  }, [cached])
   const key = summary?.lastEntryId && !tail ? `${id}:${summary.lastEntryId}:${summary.completionSeq}:${quiet}` : undefined
   const [snapshot, setSnapshot] = useState<{ key: string; entries: ConversationEntry[] }>()
   useEffect(() => {

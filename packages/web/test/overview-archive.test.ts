@@ -191,6 +191,25 @@ test('进行中分组的卡片更新保留空闲组续页和跨页选择', async
   }))
 })
 
+test.each([false, true])('同组刷新后只复用已重新核实的选择（选中行变化 %s）', async changed => {
+  const roots = archived(2)
+  const store = overviewStore({ conversations: roots, primaryTarget: { kind: 'overview', params: { bucket: 'archived' } } })
+  const writes: unknown[] = []
+  await withFetchJson({
+    'POST /api/conversations/query': (call: RecordedFetchCall) => archiveQueryFixture(store, query(call)),
+    'PATCH /api/conversations/2': (call: RecordedFetchCall) => { writes.push(call.json); return { ...roots[1], pinned: true } },
+  }, () => withQueryOverview(store, async ({ container }) => {
+    await setOverviewBatchMode(container, true)
+    await actClick(container.querySelector('.overview-card[data-conversation-id="2"]'))
+    await act(async () => store.updateLive(live => ({ ...live, seq: live.seq + 1,
+      conversations: live.conversations.map(c => c.id === 1 ? { ...c, touchedAt: c.touchedAt + 1 }
+        : changed ? { ...c, stateChangeSeq: c.stateChangeSeq + 1 } : c),
+    })))
+    await actClick(buttonByText(container, 'Pin (1)'))
+    assert.deepEqual(writes, changed ? [] : [{ pinned: true, expectedStateSeq: roots[1]!.stateChangeSeq }])
+  }))
+})
+
 test('Shift 补页失败后再次点击相同终点仍从原卡片选取', async () => {
   const store = overviewStore({ conversations: archived(51), primaryTarget: { kind: 'overview', params: { bucket: 'archived' } } })
   let attempts = 0
@@ -291,11 +310,12 @@ test('固定范围归档按日期分组，Shift 和整组选择覆盖未加载�
   const fixture = groupDirectoryFixture()
   const params = { fixed: '1', scope: 'groups:demo:teams/roster/a', group: 'date', bucket: 'archived' }
   const today = new Date().setHours(0, 0, 0, 0)
-  const roots = archived(7).map(root => ({ ...root, status: 'done' as const, unread: true,
-    updatedAt: root.id === 1 ? today - 1 : root.id === 2 ? 1 : today,
-  }))
+  const roots = archived(7).map(root => {
+    const touchedAt = root.id === 1 ? today - 1 : root.id === 2 ? 1 : today
+    return { ...root, status: 'done' as const, unread: true, touchedAt, updatedAt: touchedAt }
+  })
   const store = overviewStore({
-    ...fixture, primaryTarget: { kind: 'overview', params }, conversations: [...roots, conv({ id: 54, tags: [ARCHIVED_TAG], updatedAt: today })],
+    ...fixture, primaryTarget: { kind: 'overview', params }, conversations: [...roots, conv({ id: 54, tags: [ARCHIVED_TAG], touchedAt: today, updatedAt: today })],
     pluginDocs: { 'demo:teams/roster': { ...fixture.pluginDocs['demo:teams/roster'], byConversation: Object.fromEntries(roots.map(root => [root.id, 'a'])) } },
   })
   const patches: number[] = []
@@ -352,7 +372,7 @@ test('固定范围归档按日期分组，Shift 和整组选择覆盖未加载�
 test('归档搜索使用真实子命中与服务端祖先路径，丢弃旧筛选响应并补充实时摘要', async () => {
   const roots = archived(1)
   const parent = conv({ id: 201, parentConversationId: 1, title: 'Child title' })
-  const grandchild = conv({ id: 202, parentConversationId: 201, title: 'Unique grandchild' })
+  const grandchild = conv({ id: 202, parentConversationId: 201, title: 'Unique grandchild', touchedAt: 300_000, updatedAt: 400_000 })
   const store = overviewStore({ conversations: roots, primaryTarget: { kind: 'overview', params: { bucket: 'archived' } } })
   const first = deferred<void>()
   const requests: RecordedFetchCall[] = []
@@ -375,7 +395,8 @@ test('归档搜索使用真实子命中与服务端祖先路径，丢弃旧筛�
     assert.ok(container.textContent?.includes('Matches (1)'))
     assert.deepEqual(cards(container), ['#202'])
     assert.equal(container.querySelector('.overview-card-title')?.textContent, 'Unique grandchild')
-    assert.equal(container.querySelector('.overview-card-sub')?.textContent, 'Archive 1 / Child title')
+    assert.equal(container.querySelector('.conversation-ancestor-path')?.textContent, 'Archive 1 / Child title')
+    assert.equal(container.querySelector('.overview-card-sub time')?.getAttribute('datetime'), new Date(grandchild.touchedAt).toISOString())
     await apply(store, '&sp.q=%23202')
     assert.equal(query(requests.at(-1)!).q, '#202')
     const requestsBeforeRename = requests.length

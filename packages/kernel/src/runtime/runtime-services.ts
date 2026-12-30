@@ -166,8 +166,7 @@ export function assembleRuntimeServices(
       if ('plugin' in event && !isPluginSummaryActive(event.plugin)) sessionDocStreams.closeForPlugin(event.plugin.id)
     } else if (event.type === 'profile.changed') {
       pluginPrefixEpoch += 1
-    } else if (event.type === 'conversation.upsert' || event.type === 'ask.upsert' || event.type === 'ask.resolved') {
-      // Token/live frames do not change query membership or activity buckets.
+    } else if (event.type === 'ask.upsert' || event.type === 'ask.resolved') {
       conversationActivityRevision++
     } else if (event.type === 'conversation.deleted' && 'conversationId' in event) {
       sessionDocStreams.closeForConversation(event.conversationId)
@@ -313,8 +312,10 @@ export function assembleRuntimeServices(
       onStopObserving: (id) => streamObserver.clearConversation(id),
       onSettleInflight: options.onSettleInflight,
       events: {
-        onSummaryChanged: (summary) => {
+        onSummaryChanged: (summary, usageOnly) => {
           if (store.getConv(summary.id) !== undefined && !store.isDeleted(summary.id)) {
+            // Metadata and plugin changes already carry their own revisions. Token counts never affect a tree query.
+            if (!usageOnly) conversationActivityRevision++
             events.publish('conversation.upsert', late.conversations.get().withOwnership(summary))
           }
         },

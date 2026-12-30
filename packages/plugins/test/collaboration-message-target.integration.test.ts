@@ -37,6 +37,7 @@ test('个人空间会话保留派工和追加的执行记录，只有发起方�
   await conversations.waitForIdle(worker)
   const detail = await conversations.getConversationDetail(worker, { view: 'dialogue' })
   assert.partialDeepStrictEqual(detail, { status: 'idle', unread: false, completionSeq: 2, quietCompletion: true })
+  assert.equal(detail.touchedAt, detail.createdAt)
   assert.ok(!detail.quiet && detail.entries.every(e => !e.quiet))
   assert.deepEqual(detail.entries.filter(e => e.kind === 'helmx.input').map(e => (e.data as ConversationInput).id), [request.inputId, append.inputId])
   assert.partialDeepStrictEqual(detail.entries.filter(e => e.kind === 'pi.assistant'), [
@@ -49,6 +50,7 @@ test('个人空间会话保留派工和追加的执行记录，只有发起方�
   await conversations.waitForIdle(source)
   const reviewed = conversations.getConversation(source)
   assert.partialDeepStrictEqual(reviewed, { status: 'done', unread: true })
+  assert.ok(reviewed.touchedAt > reviewed.createdAt)
   assert.ok(!reviewed.quiet && !reviewed.quietCompletion)
 })
 

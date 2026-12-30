@@ -63,10 +63,22 @@ export async function describeReadingRow(raw: EntryRecord, storage: Submissions,
   }
   if (raw.kind !== 'pi.assistant' && raw.kind !== 'pi.tool-result') return row
   if (raw.kind === 'pi.assistant' && stampedSource(raw.model)) row.published = true
-  for (const msg of (raw.model ?? []) as readonly unknown[]) {
+  describeMessages(row, raw.model, tools)
+  return row
+}
+
+/** Use the same text, failure, tool and duration rules for the timeline and the durable exchange clock. */
+export function replyTime(raw: EntryRecord): number | undefined {
+  return describeMessages({ id: raw.id, kind: raw.kind }, raw.model)
+}
+
+function describeMessages(row: ReadingRow, model: readonly unknown[] | undefined, tools?: ReadingTools) {
+  let touchedAt: number | undefined
+  for (const msg of model ?? []) {
     if (!isPlainObject(msg)) continue
     const at = msg.timestamp
-    if (typeof at === 'number' && Number.isSafeInteger(at) && at >= 0) {
+    const timed = typeof at === 'number' && Number.isSafeInteger(at) && at >= 0
+    if (timed) {
       const duration = typeof msg.durationMs === 'number' && msg.durationMs >= 0 ? Math.round(msg.durationMs) : 0
       row.startedAt ??= msg.role === 'assistant' ? at : Math.max(0, at - duration)
       row.endedAt = msg.role === 'assistant' && Number.isSafeInteger(at + duration) ? at + duration : at
@@ -81,18 +93,23 @@ export async function describeReadingRow(raw: EntryRecord, storage: Submissions,
       if (block.type !== 'toolCall' && block.type !== 'tool_use') continue
       row.tools = (row.tools ?? 0) + 1
       toolRound = true
-      if (tools.match(block)) row.candidate = true
+      if (tools?.match(block)) row.candidate = true
     }
     if (msg.helmxQuiet === true) row.quiet = true
     if (toolRound) row.toolRound = true
     const text = textContentOf(msg.content)
     if (text.trim()) {
       row.text = true
-      if (!toolRound && !failed && msg.helmxQuiet !== true) row.reply = true
-      if (/^ {0,3}#{1,6}\s+\S|^.+\n {0,3}(?:=+|-+)\s*$/m.test(text)) row.heading = true
+      if (!toolRound && !failed && msg.helmxQuiet !== true) {
+        row.reply = true
+        if (timed && msg.helmxInternalReply !== true && (msg.stopReason === 'stop' || msg.stopReason === 'length')) {
+          touchedAt = Math.max(touchedAt ?? 0, row.endedAt!)
+        }
+      }
+      if (tools && /^ {0,3}#{1,6}\s+\S|^.+\n {0,3}(?:=+|-+)\s*$/m.test(text)) row.heading = true
     }
   }
-  return row
+  return touchedAt
 }
 
 function sameExecution(a: ReadingRow, b: ReadingRow) {

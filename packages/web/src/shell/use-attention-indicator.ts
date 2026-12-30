@@ -7,7 +7,7 @@ import {
   useActiveModal,
   useAuthenticated,
   useConversationBackgroundSlice,
-  useConversationWorkingSet,
+  useConversationList,
   usePlugins,
   useHelmxSelector,
   useGroupedUi,
@@ -51,7 +51,7 @@ type Trees = ReturnType<typeof collectAttentionTrees>
 const projections = new WeakMap<Trees, { asks: HelmxZustandState['pendingAsksByConv']; trees: Trees }>()
 
 export function selectAttentionTrees(state: HelmxZustandState, sources?: { conversations: readonly ConversationSummary[]; background: ConversationBackgroundIndex }): Trees {
-  const conversations = sources?.conversations ?? state.live.conversations
+  const conversations = sources?.conversations ?? state.conversationList
   const background = sources?.background ?? state.conversationBackground.snapshot.byConversation
   const raw = collectAttentionTrees({ conversations, plugins: state.live.plugins, profiles: state.profilesSlice.profiles, background })
   const asks = state.pendingAsksByConv
@@ -70,8 +70,11 @@ const mergedCatalogs = new WeakMap<readonly ConversationSummary[], WeakRef<reado
 export function mergeActivityConversations(live: readonly ConversationSummary[], retained: readonly ConversationSummary[]) {
   if (!retained.length) return live
   const byId = conversationIndex(live)
-  const extra = retained.filter(c => !byId.has(c.id))
+  // The retained cache keeps a point read until a newer SSE frame arrives for that ID.
+  const extra = retained.filter(c => byId.get(c.id) !== c)
   if (!extra.length) return live
+  const replacements = new Set(extra.filter(c => byId.has(c.id)).map(c => c.id))
+  if (replacements.size) return [...live.filter(c => !replacements.has(c.id)), ...extra].sort(compareSummaries)
   const cached = mergedCatalogs.get(live)?.deref()
   if (cached?.length === live.length + extra.length && extra.every(c => conversationIndex(cached).get(c.id) === c)) return cached
   const merged = [...live, ...extra].sort(compareSummaries)
@@ -81,7 +84,7 @@ export function mergeActivityConversations(live: readonly ConversationSummary[],
 
 /** Unscoped live summaries plus retained activity references, with badge state for the same set. */
 export function useActivityConversations(referencedIds?: ReadonlySet<number>, enabled = true, peers?: readonly ConversationSummary[]) {
-  const live = useConversationWorkingSet()
+  const live = useConversationList()
   const liveById = conversationIndex(live)
   const asks = useHelmxSelector(s => s.pendingAsksByConv)
   const { workbenchPanels } = useGroupedUi()
@@ -117,23 +120,26 @@ export function useActivityConversations(referencedIds?: ReadonlySet<number>, en
     for (const [id, activity] of liveBackground) if (activity.active) include(id)
     return ids
   }, [enabled, liveById, missingParents, referencedIds, asks, badgeIds, liveBackground])
-  const { summaries, missing } = useRetainedConversationSummaries(ids, 'parents')
+  const { summaries, missing } = useRetainedConversationSummaries(ids, 'parents', 'list')
   const conversations = useMemo(() => {
     const merged = mergeActivityConversations(live, summaries)
     return peers ? mergeActivityConversations(merged, peers) : merged
   }, [live, summaries, peers])
   return useMemo(() => {
     if (conversations === live) return { conversations, background: liveBackground, pendingBadgeDocs: livePending, missing, asks }
-    const cold = conversations.filter(c => !liveById.has(c.id))
+    const cold = conversations.filter(c => liveById.get(c.id) !== c)
     const activity = summarizeConversationBackgroundActivity({ panels: workbenchPanels, conversations: cold, pluginDocs: docs, locale, t })
     const pendingBadgeDocs = new Set(livePending)
     for (const { pluginId, doc } of collectBackgroundBadgeDocs(workbenchPanels, cold)) {
       const key = `${pluginId}/${doc}`
       if (!Object.hasOwn(docs, key)) pendingBadgeDocs.add(key)
     }
+    const combined = new Map(liveBackground)
+    for (const c of cold) combined.delete(c.id)
+    for (const [id, value] of activity) combined.set(id, value)
     return {
       conversations, asks,
-      background: activity.size ? publishBackgroundIndex(new Map([...liveBackground, ...activity])) : liveBackground,
+      background: publishBackgroundIndex(combined),
       pendingBadgeDocs: pendingBadgeDocs.size === livePending.size ? livePending : pendingBadgeDocs,
       missing,
     }

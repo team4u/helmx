@@ -12,6 +12,7 @@ import { getStandbyFocusRequest } from '../src/conversation/standby-focus.js'
 import { resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/agent-standby/standby-drafts.js'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { patchOverviewSearchDebounceMs } from '../src/overview/overview-model.js'
+import { applyEventFrame, applyTransientLiveFrame } from '../src/lib/live-state.js'
 import { parseLocationHash, shouldPushLocationHistory } from '../src/lib/url-hash-model.js'
 import { actClick, actKey, actType, buttonByText, flushMacrotask, makeRect, waitForCondition, mockMatchMedia, withMountedRoot } from './helpers/dom-harness.js'
 import { archiveQueryFixture, cardById, clickOverviewViewMenuItem, closeOverviewPreview as closePreview, conv, disposeOverviewTestEnv, groupDirectoryFixture, openDropdownTrigger, openOverviewFilters, overviewPreview as previewDialog, overviewScenarioStore, overviewSettle, overviewStore, runAct, setOverviewBatchMode, withArchiveOverview, withOverview, withQueryOverview } from './helpers/overview-harness.js'
@@ -248,7 +249,8 @@ test('分屏固定项目删除后保留参数并明确提示，返回全局只�
 
 test('按日期分组在本地午夜更新，跨日不依赖新会话或活动秒表', async () => {
   const now = new Date(2026, 6, 12, 23, 59, 59)
-  const store = overviewStore({ conversations: [conv({ id: 1, updatedAt: now.getTime() }), conv({ id: 2, updatedAt: new Date(2026, 6, 11, 18).getTime() })],
+  const store = overviewStore({ conversations: [conv({ id: 1, touchedAt: now.getTime(), updatedAt: now.getTime() }),
+    conv({ id: 2, touchedAt: new Date(2026, 6, 11, 18).getTime(), updatedAt: new Date(2026, 6, 11, 18).getTime() })],
     primaryTarget: { kind: 'overview', params: { group: 'date' } } })
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now })
   try {
@@ -687,6 +689,68 @@ test('总览在手机弹层内选中指定子会话审批并保留原页', async
   } finally { media.restore() }
 })
 
+test('纯用量与流式更新不重绘侧栏或无关卡片，不重查总览，版本变化仍复核', async () => {
+  const { ConversationOverview } = await import('../src/overview/ConversationOverview.js')
+  const running = conv({ id: 1, status: 'working' })
+  const { ConversationActivityLine } = await import('../src/conversation/ConversationActivityLine.js')
+  const rendered: number[] = []
+  seedPluginClientModule('demo:counts', 'counter.tsx', {
+    Counter: ({ rootConversation }: { rootConversation: typeof running }) => {
+      rendered.push(rootConversation.id)
+      return e('span', { className: 'usage-count' }, rootConversation.contextUsage?.tokens)
+    },
+  })
+  const idle = conv({ id: 2 })
+  const fixture = groupDirectoryFixture()
+  const store = overviewStore({ ...fixture, conversations: [idle, running], conversationDetails: { 1: makeConversationDetail(running) },
+    primaryTarget: { kind: 'overview' }, rightTarget: { kind: 'conversation', conversationId: 1 },
+    plugins: [...fixture.plugins, makePlugin({ id: 'demo:counts', clientHashes: { 'counter.tsx': 'seeded' } })],
+    uiContributions: [...fixture.uiContributions, { pluginId: 'demo:counts', surface: 'plugin.slot',
+      spec: { id: 'counter', target: OVERVIEW_CARD_META_SLOT, client: { module: 'counter.tsx', export: 'Counter' } } }],
+  })
+  store.updateLive(live => ({ ...live, seq: 0 }))
+  let queries = 0, sidebar = 0, activity = 0
+  const upsert = (conversation: typeof running) => runAct(() => store.updateLive(live => applyEventFrame(live, {
+    seq: live.seq + 1, event: { type: 'conversation.upsert', conversation },
+  })))
+  await withFetchJson({ 'POST /api/conversations/query': (call: RecordedFetchCall) => {
+    queries++
+    return archiveQueryFixture(store, call.json as ConversationTreeQuery)
+  } }, () => withMountedRoot(e(HostStoreProviders, { value: store },
+    e(React.Profiler, { id: 'sidebar', onRender: () => { sidebar++ } }, e(Sidebar)),
+    e(React.Profiler, { id: 'activity', onRender: () => { activity++ } }, e(ConversationActivityLine, { conversationId: 1, status: 'working' })),
+    e(ConversationOverview)), async ({ container }) => {
+    assert.deepEqual(new Set(rendered), new Set([1, 2]))
+    const initial = queries
+    assert.ok(initial > 0)
+    sidebar = 0
+    rendered.length = 0
+    for (let i = 1; i <= 5; i++) {
+      activity = 0
+      await upsert({ ...running, tags: [], contextUsage: { tokens: i, contextWindow: 1000 } })
+      assert.equal(activity, 0)
+      await runAct(() => store.updateLive(s => applyTransientLiveFrame(s, { live: {
+        conversationId: 1, text: `output ${i}`, tools: [], updatedAt: i,
+      } })))
+    }
+    assert.ok(activity > 0)
+    assert.equal(store.getConversationDetail(1)?.contextUsage?.tokens, 5)
+    assert.equal(store.getConversationSummary(1)?.contextUsage?.tokens, 5)
+    assert.equal(cardById(container, 1)!.querySelector('.usage-count')?.textContent, '5')
+    assert.match(cardById(container, 1)!.textContent!, /output 5/)
+    assert.deepEqual([sidebar, rendered.filter(id => id === 2).length, queries], [0, 0, initial])
+    rendered.length = 0
+    await upsert({ ...running, stateChangeSeq: 2, title: 'Renamed' })
+    assert.ok(queries > initial)
+    assert.equal(cardById(container, 1)!.querySelector('.overview-card-title')?.textContent, 'Renamed')
+    assert.ok(!rendered.includes(2))
+    const afterRename = queries
+    await upsert({ ...idle, touchedAt: 9000 })
+    assert.ok(queries > afterRename)
+    assert.equal(cardById(container, 2)!.querySelector('time')?.getAttribute('datetime'), new Date(9000).toISOString())
+  }))
+})
+
 test('ConversationOverview：卡片 meta slot 卸载零残留与侧栏总览入口/rail 状态点契约', async () => {
   const received: Array<Record<string, unknown>> = []
   seedPluginClientModule('demo-desk', 'overview-meta.tsx', {
@@ -1041,17 +1105,17 @@ test('ConversationOverview：实时秒表/0-1共享定时器门控、长耗时�
     await withOverview(overviewStore({
       locale: 'zh-CN', primaryTarget: { kind: 'overview' },
       conversations: [
-        conv({ id: 4, title: '已完成卡片', status: 'done', unread: true, runDurationMs: 125_000, createdAt: new Date(2026, 10, 10, 14, 0, 0).getTime(), updatedAt: new Date(2026, 10, 10, 14, 5, 0).getTime() }),
+        conv({ id: 4, title: '已完成卡片', status: 'done', unread: true, runDurationMs: 125_000, createdAt: new Date(2026, 10, 10, 14, 0, 0).getTime(), touchedAt: new Date(2026, 10, 10, 14, 5, 0).getTime(), updatedAt: new Date(2026, 10, 10, 15).getTime() }),
         conv({ id: 5, title: '纯安静卡片', runDurationMs: 0, createdAt: 5000 }), conv({ id: 51, parentConversationId: 5, createdAt: 5100 }),
       ],
     }), ({ container }) => {
       assert.equal(intervalCount, 0)
       const doneTime = cardById(container, 4)!.querySelector<HTMLElement>('.overview-card-sub-time')!
-      const updated = cardById(container, 4)!.querySelector('time')!
-      assert.equal(updated.getAttribute('aria-label'), '更新于 2026-11-10 14:05:00')
-      assert.match(updated.textContent ?? '', /14:05$/)
+      const interaction = cardById(container, 4)!.querySelector('time')!
+      assert.equal(interaction.getAttribute('aria-label'), '最近交流 2026-11-10 14:05:00')
+      assert.match(interaction.textContent ?? '', /14:05$/)
       assert.equal(doneTime.textContent, '累计 2m5s')
-      assert.match(doneTime.getAttribute('title') ?? '', /创建于 2026-11-10 14:00:00[\s\S]*更新于 2026-11-10 14:05:00/)
+      assert.match(doneTime.getAttribute('title') ?? '', /创建于 2026-11-10 14:00:00[\s\S]*最近交流 2026-11-10 14:05:00/)
       assert.ok(cardById(container, 5)?.querySelector('.overview-card-sub-time') === null)
     })
 
@@ -1143,7 +1207,7 @@ test('总览卡片显示真实项目归属，标题标签筛选同项目的不�
 const releaseTree = [
   conv({ id: 1, title: '版本排期' }),
   conv({ id: 2, title: '整理需求', profileId: 'coder', parentConversationId: 1 }),
-  conv({ id: 3, title: '确认上线日期', parentConversationId: 2, ownedBy: 'helmx', profileId: 'coder' }),
+  conv({ id: 3, title: '确认上线日期', parentConversationId: 2, ownedBy: 'helmx', profileId: 'coder', touchedAt: 12_000, updatedAt: 20_000 }),
   conv({ id: 4, title: '确认上线范围', parentConversationId: 2 }),
   conv({ id: 5, title: '审批', parentConversationId: 2, status: 'blocked', pendingAskCount: 1 }),
 ]
@@ -1154,7 +1218,9 @@ test('总览同树命中可独立打开，标题路径、工作台、菜单和�
     assert.equal(cardsCount(container), 2)
     const hit = cardById(container, 3)!
     assert.equal(hit.querySelector('.overview-card-title')?.textContent, '确认上线日期')
-    assert.equal(hit.querySelector('.overview-card-sub')?.textContent, '版本排期 / 整理需求')
+    assert.equal(hit.querySelector('.conversation-ancestor-path')?.textContent, '版本排期 / 整理需求')
+    assert.equal(hit.querySelector('time')?.getAttribute('datetime'), new Date(12_000).toISOString())
+    assert.match(hit.querySelector('time')!.title, /^Last interaction at /)
     assert.ok(!container.querySelector('.overview-chips, .ask-reminder'))
     await actKey(hit.querySelector('.overview-card-open'), 'Enter', { ctrlKey: true })
     assert.deepEqual(store.getRightTarget(), { kind: 'conversation', conversationId: 3 })

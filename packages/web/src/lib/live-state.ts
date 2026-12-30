@@ -66,7 +66,7 @@ export function retainConversationWorkingSet(state: LiveState, retained: Readonl
   const background = createPluginBackgroundActivityProjection({ panels: collectBackgroundBadgePanels(state.uiContributions), pluginDocs: state.pluginDocs })
   const changed = summaryChange(state.conversations)?.after?.id
   const ids = selectConversationWorkingSet({
-    ordered: state.conversations, read: id => byId.get(id), targets: conversationWorkingSetTargets(state.uiContributions),
+    scan: () => state.conversations, read: id => byId.get(id), targets: conversationWorkingSetTargets(state.uiContributions),
     required: [...retained, ...(changed === undefined ? [] : [changed])],
     isActive: summary => summary.status === 'working' || summary.status === 'blocked' || summary.status === 'error' ||
       summary.pendingAskCount > 0 || summary.contextUsage?.compacting === true || background.has(summary),

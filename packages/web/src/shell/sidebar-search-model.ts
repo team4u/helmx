@@ -1,7 +1,7 @@
-import { isConversationArchived, type ConversationSummary } from '@helmx/protocol/browser'
+import { compareConversationRecency, isConversationArchived, type ConversationSummary } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import type { querySummaries, QueryRow } from '../lib/store/conversation-query.js'
-import { SIDEBAR_RECENT_LIMIT, cardFromTree, compareOverviewCards, projectQueryCard, projectViewedOverviewCards, type OverviewCard } from '../overview/overview-model.js'
+import { SIDEBAR_RECENT_LIMIT, cardFromTree, compareSidebarCards, projectQueryCard, projectViewedOverviewCards, type OverviewCard } from '../overview/overview-model.js'
 import { composeHonestTreeSummary, resolveViewedAttentionBucket, type AttentionTreeAggregate } from './attention-model.js'
 import type { ConversationBackgroundIndex } from './conversation-status-model.js'
 
@@ -35,21 +35,17 @@ export function buildSidebarLiveCards(input: {
     if (retained || queryIds.has(root.id) || root.pinned || bucket !== 'idle') {
       emit(tree)
     } else {
-      const index = recent.findIndex(other => compareSidebarRecency(root, other.root) < 0)
+      const index = recent.findIndex(other => compareConversationRecency(root, other.root) < 0)
       if (index !== -1) recent.splice(index, 0, tree)
       else if (recent.length < SIDEBAR_RECENT_LIMIT) recent.push(tree)
       if (recent.length > SIDEBAR_RECENT_LIMIT) recent.pop()
     }
   }
   for (const tree of recent) emit(tree)
-  return projectViewedOverviewCards(cards.sort(compareOverviewCards), viewed)
+  return projectViewedOverviewCards(cards.sort(compareSidebarCards), viewed, compareSidebarCards)
 }
 
-function compareSidebarRecency(a: ConversationSummary, b: ConversationSummary) {
-  return b.updatedAt - a.updatedAt || b.createdAt - a.createdAt || b.id - a.id
-}
-
-export interface SidebarSearchResult { latest: ReturnType<typeof querySummaries>; rows: readonly QueryRow[]; total: number; stale?: boolean }
+export interface SidebarSearchResult { bootId: string; latest: ReturnType<typeof querySummaries>; rows: readonly QueryRow[]; total: number; stale?: boolean }
 
 export function mergeSidebarSearchCards(input: {
   liveCards: readonly OverviewCard[]
@@ -83,7 +79,7 @@ export function mergeSidebarSearchCards(input: {
         continue
       }
     }
-    const card = projectQueryCard(row, seq, read, local?.tree.members ?? [], background, t, local?.profileLabel)
+    const card = projectQueryCard(row, { bootId: result.bootId, seq }, read, local?.tree.members ?? [], background, t, local?.profileLabel)
     // Missing siblings may still own a failure or request. Only add positive live evidence.
     if (validating && local?.root === root && (local.bucket === 'needs_attention' || local.bucket === 'running')) {
       const hasError = card.hasError || local.hasError
@@ -93,6 +89,7 @@ export function mergeSidebarSearchCards(input: {
         representative: local.hasError ? local.representative : card.representative,
         targetConversationId: local.hasWaiting ? local.targetConversationId : card.targetConversationId,
         activeSource: local.activeSource ?? card.activeSource,
+        activeSourceCursor: local.activeSource ? local.activeSourceCursor : card.activeSourceCursor,
         activeDescendantCount: Math.max(card.activeDescendantCount, local.activeDescendantCount),
         backgroundActive: local.backgroundActive || card.backgroundActive,
         backgroundSummary: local.backgroundSummary || card.backgroundSummary,
@@ -100,5 +97,5 @@ export function mergeSidebarSearchCards(input: {
       cards.set(root.id, { ...combined, summaryText: composeHonestTreeSummary({ ...combined, t }) })
     } else cards.set(root.id, card)
   }
-  return [...cards.values()].sort(compareOverviewCards)
+  return [...cards.values()].sort(compareSidebarCards)
 }

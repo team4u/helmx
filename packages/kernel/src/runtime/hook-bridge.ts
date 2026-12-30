@@ -20,7 +20,7 @@ import { assertJsonSafe, errorMessageOf, KERNEL_TOOL_PRESENTATION_META_SCHEMAS, 
 import { randomUUID } from 'node:crypto'
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
 import { descriptorSchemas, type CapabilityDescriptor, type CapabilitySchemas, type PluginHost } from '../plugins/index.js'
-import { isQuietTurn } from './conversation-mirror.js'
+import { isInternalTurn, isQuietTurn } from './conversation-mirror.js'
 import { actionCliCommand, projectActionPromptSection, renderAvailableActionsSection, type ActionDirectoryEntry } from './action-prompts.js'
 import { assertSafeMessageSurgery, projectToolPromptSections, sectionsEqual, systemSectionsOf, withDynamicContext, withSections, withToolDeclarations } from './hook-projection.js'
 import { guardToolExecutionResult, pluginToolResult, type GuardToolResultOptions } from './tools/tool-result-contract.js'
@@ -175,7 +175,7 @@ export class HookBridge {
             afterResponse: (message, api) => {
               this.activeTurnCleanups.get(api.taskId)?.cleanup()
               // The SDK will persist this response. A history page can contain just this reply, without its inputs.
-              const response = message as typeof message & { helmxQuiet?: true; helmxReplySource?: string; helmxReplyDetail?: QuietReplySource['detail'] }
+              const response = message as typeof message & { helmxQuiet?: true; helmxInternalReply?: true; helmxReplySource?: string; helmxReplyDetail?: QuietReplySource['detail'] }
               const success = message.stopReason === 'stop' || message.stopReason === 'length' || message.stopReason === 'toolUse'
               const toolRound = message.stopReason === 'toolUse' && message.content.some(p => p.type === 'toolCall')
               const inputs = this.options.currentRunInputs(api.conversationId)
@@ -194,6 +194,12 @@ export class HookBridge {
               } else delete response.helmxReplySource
               if (quiet && !reply) response.helmxQuiet = true
               else delete response.helmxQuiet
+              // Agent-only child turns report to the parent. Human interventions and published replies stay public.
+              delete response.helmxInternalReply
+              if (!quiet && success && !toolRound && inputs.length && inputs.every(input => input.origin === 'agent') &&
+                (isInternalTurn(inputs) || this.options.safeSummary(api.conversationId)?.parentConversationId !== undefined)) {
+                response.helmxInternalReply = true
+              }
               if (toolRound) return
               if (this.options.shouldResetRuntimeModelOnRunEnd?.(api.conversationId) !== true) return
               return this.options.onAfterRunBoundary?.(api.conversationId).catch((error) => {

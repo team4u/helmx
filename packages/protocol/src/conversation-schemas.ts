@@ -108,6 +108,7 @@ export const CONVERSATION_DTO_SCHEMAS = Object.freeze({
     runStartedAt: field.optNonNegInt,
     pendingAskSince: field.optNonNegInt,
     createdAt: field.safeNonNegInt,
+    touchedAt: field.safeNonNegInt,
     updatedAt: field.safeNonNegInt,
   }),
 })

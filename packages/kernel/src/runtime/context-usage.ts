@@ -124,6 +124,3 @@ export function assembleContextUsage(parts: { estimate: ContextUsageEstimate; co
     ...(parts.compacting !== undefined ? { compacting: parts.compacting } : {}),
   }
 }
-
-export const contextUsageKeyOf = (usage: ConversationContextUsage | undefined): string =>
-  usage === undefined ? '' : JSON.stringify([usage.tokens, usage.contextWindow ?? null, usage.compacting ?? null])

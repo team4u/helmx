@@ -5,7 +5,7 @@ import { isImeComposing } from '../lib/ime.js'
 import { isBriefNotice, isTransientNotice, selectVisibleNotices } from '../lib/toast-notice-model.js'
 import { useIsMobileViewport } from '../lib/use-media-query.js'
 import {
-  useConversationWorkingSet, useHelmxSelector,
+  useConversationList, useHelmxSelector,
   useGroupedUi,
   useHelmxExternalStore,
   useNotices,
@@ -72,7 +72,7 @@ const subscribeToVisibility = (listener: () => void) => {
 }
 
 function ToastOverlayList({ notices, container = null, onView }: ToastOverlayProps & { notices: ReadonlyArray<ToastNotice> }) {
-  const liveConversations = useConversationWorkingSet()
+  const liveConversations = useConversationList()
   const background = useHelmxSelector(s => s.conversationBackground.snapshot.byConversation)
   const pendingAsks = useHelmxSelector(s => s.pendingAsksByConv)
   const plugins = usePlugins()
@@ -121,7 +121,7 @@ function ToastOverlayList({ notices, container = null, onView }: ToastOverlayPro
     }
     return ids
   }, [visibleNotices, liveConversations])
-  const { summaries } = useRetainedConversationSummaries(targetIds)
+  const { summaries } = useRetainedConversationSummaries(targetIds, 'none', 'list')
   const conversations = useMemo(() => mergeActivityConversations(liveConversations, summaries), [liveConversations, summaries])
   const getColdWatermark = useHelmxExternalStore()?.requestActions.conversationSummaries.getColdWatermark
 

@@ -101,6 +101,8 @@ export class HelmxStore {
     return row !== undefined
   }
   setLastEntryId(id: number, lastEntryId: number): void { this.convRepo.setLastEntryId(id, lastEntryId) }
+  getConversationTouch(id: number) { return this.convRepo.getTouch(id) }
+  setConversationTouch(id: number, touchedAt: number, through: number): boolean { return this.convRepo.setTouch(id, touchedAt, through) }
   setConvOwnership(id: number, owner: ConversationOwnership): boolean {
     return this.convRepo.setOwnership(id, owner)
   }
