@@ -1,6 +1,7 @@
-import { isConversationArchived, s, type ConversationSummary, type HelmxPluginContext, type Infer } from '@helmx/protocol'
+import { conversationResource, isConversationArchived, s, type ConversationSummary, type HelmxPluginContext, type Infer } from '@helmx/protocol'
 import { activitySnapshot } from '../collaboration/activity.js'
-import { collectTrees } from '../collaboration/query-scope.js'
+import { visibleTrees } from './activity.js'
+import { canAccess, projectReadBinding, projectRef } from './store-fields.js'
 import { projectConversationIdSchema, projectIdSchema } from './contracts.js'
 import type { ProjectStore } from './store.js'
 import { isConsultation } from './visibility.js'
@@ -16,15 +17,20 @@ export type ProjectSummary = Infer<typeof projectSummarySchema>
 type ConversationPosition = Pick<ConversationSummary, 'id' | 'updatedAt'>
 const newest = (a: ConversationPosition, b: ConversationPosition) => b.updatedAt - a.updatedAt || a.id - b.id
 
-export function readProjectSummaries(ctx: HelmxPluginContext, projectIds: readonly string[], store: Pick<ProjectStore, 'memberIds' | 'membership'>) {
+export function readProjectSummaries(ctx: HelmxPluginContext, projectIds: readonly string[], store: Pick<ProjectStore, 'memberIds' | 'membership'>, caller?: number) {
   const summaries = new Map<string, ProjectSummary>(projectIds.map(projectId => [projectId, { projectId, count: 0, running: 0 }]))
   if (!summaries.size) return []
   const waiting = new Map<string, ConversationPosition>()
-  const { trees, ids } = collectTrees(ctx, store.memberIds())
+  const owners = new Map<number, string>()
+  for (const id of store.memberIds()) {
+    const owner = store.membership(id)?.projectId
+    if (owner && summaries.has(owner)) owners.set(id, owner)
+  }
+  const { trees, ids } = visibleTrees(ctx, [...owners.keys()], id => owners.get(id), caller)
   const activity = activitySnapshot(ctx, ids)
   for (const members of trees) {
     const id = members[0]
-    const projectId = store.membership(id)?.projectId
+    const projectId = owners.get(id)
     const group = projectId && summaries.get(projectId)
     if (!group) continue
     const root = ctx.host.getConversation(id)
@@ -64,7 +70,10 @@ export function registerProjectMoveCandidates(ctx: HelmxPluginContext, store: Pi
     id: 'move_candidates', visibility: 'public', idempotent: true, readOnly: true, exposeToPrompt: false,
     description: 'Find conversations to move into this project, 50 at a time, newest first. Pass next as after with the same project and search.',
     inputSchema: candidatesInput, outputSchema: candidatesOutput,
-    handler({ projectId, q, after }) {
+    resource: { ...projectReadBinding, tick: 'manage' },
+    handler({ projectId, q, after }, { conversationId }) {
+      const destination = projectRef(projectId)
+      ctx.host.assertResourceAccess([destination], 'manage', conversationId)
       store.joinable(projectId)
       const term = q?.trim().toLowerCase() ?? ''
       const items: ProjectMoveCandidates['items'] = []
@@ -74,10 +83,13 @@ export function registerProjectMoveCandidates(ctx: HelmxPluginContext, store: Pi
         if (more && c.updatedAt !== timestamp) return false
         if ((after && newest(c, after) <= 0) || isConsultation(c)) return
         const { id, updatedAt } = c
-        const title = ctx.host.redact(c.title), profileId = ctx.host.redact(c.profileId), cwd = ctx.host.redact(c.cwd)
-        if (term && !`#${id} ${title} ${profileId} ${cwd}`.toLowerCase().includes(term)) return
         const current = store.rootMembership(id).projectId
         if (current === projectId) return
+        const source = projectRef(current), target = conversationResource(id)
+        if (!canAccess(ctx, [source], 'manage', conversationId) || !canAccess(ctx, [target, source], 'manage', conversationId) ||
+            !canAccess(ctx, [target, destination], 'manage', conversationId)) return
+        const title = ctx.host.redact(c.title), profileId = ctx.host.redact(c.profileId), cwd = ctx.host.redact(c.cwd)
+        if (term && !`#${id} ${title} ${profileId} ${cwd}`.toLowerCase().includes(term)) return
         if (timestamp !== updatedAt) {
           if (items.length === pageSize) { more = true; return false }
           timestamp = updatedAt

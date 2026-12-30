@@ -1,6 +1,7 @@
 /**
  * builtin:plan cross-profile handoff, standalone `/handoff` orchestration, and goal-driven draft distillation.
  */
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { truncateUtf8 } from '@helmx/env-io'
 import {
   HelmxError, MODEL_THINKING_LEVELS, escapeXml, isJsonObject, isPluginSummaryActive, isProfileOwnerActive,
@@ -306,9 +307,20 @@ export function serializeUpstreamContext(params: {
 const buildHandoffTitle = (raw: string, fallback: string, redact: (text: string) => string): string =>
   truncateChars(redact(raw).split(/\r?\n/, 1)[0]?.trim() || fallback, PLAN_TITLE_MAX_CHARS)
 
+// A confirmed cross-profile handoff admits one core call at a time, never an unrelated concurrent or nested action.
+const approvedHandoff = new AsyncLocalStorage<{ ctx: HelmxPluginContext; sourceId: number; action: string; consumed: boolean }>()
+
+export function consumeApprovedHandoff(ctx: HelmxPluginContext, call: { surface: string; conversationId: number; pluginId: string; actionId: string }) {
+  const scope = approvedHandoff.getStore()
+  if (!scope || scope.consumed || scope.ctx !== ctx || scope.sourceId !== call.conversationId ||
+      call.surface !== 'plugin' || call.pluginId !== 'core:conversations' || call.actionId !== scope.action) return false
+  scope.consumed = true
+  return true
+}
+
 async function createAndSubmitHandoffConversation<T extends { prompt: string }>(
   { ctx, resolved, model, thinkingLevel }: Pick<ResolvedHandoffRequest, 'ctx' | 'resolved' | 'model' | 'thinkingLevel'>,
-  title: string, prepare: () => Promise<T>,
+  title: string, prepare: () => Promise<T>, approvedSourceId?: number,
 ) {
   resolved.assertCurrent()
   const targetConv = await ctx.host.createConversation({
@@ -316,17 +328,20 @@ async function createAndSubmitHandoffConversation<T extends { prompt: string }>(
     ...(model ? { model } : {}),
   })
   let target = targetConv
+  const invoke = (action: 'send' | 'delete', input?: object) => {
+    const dispatch = () => ctx.host.invokeAction('core:conversations', action, {
+      ...input, conversationId: target.id, expectedStateSeq: target.stateChangeSeq,
+    })
+    return approvedSourceId === undefined ? dispatch() : approvedHandoff.run({ ctx, sourceId: approvedSourceId, action, consumed: false }, dispatch)
+  }
   try {
     if (thinkingLevel !== undefined) target = await ctx.host.updateConversation(targetConv.id, { thinkingLevel })
     const prepared = await prepare()
     resolved.assertCurrent()
-    // Only the newly created conversation can receive this handoff. Keep the source in Plan Mode until delivery succeeds.
-    await ctx.host.submitInputGuarded(target.id, prepared.prompt, {
-      meta: { [resolved.scope.pluginId]: { scopeId: resolved.scope.id } },
-    }, { expectedStateSeq: target.stateChangeSeq })
+    await invoke('send', { text: prepared.prompt, meta: { [resolved.scope.pluginId]: { scopeId: resolved.scope.id } } })
     return { conversation: targetConv, ...prepared }
   } catch (err) {
-    try { await ctx.host.deleteConversationGuarded(target.id, { expectedStateSeq: target.stateChangeSeq }) } catch { /* Preserve a target that has already advanced. */ }
+    try { await invoke('delete') } catch { /* Preserve a target that has already advanced. */ }
     throw err
   }
 }
@@ -349,7 +364,7 @@ export async function handoffApprovedPlan(
   return createAndSubmitHandoffConversation({ ctx, resolved, model: plan.executionModel, thinkingLevel }, title, async () => {
     const archive = await archivePlan(ctx, sourceConversation.id, plan.draft)
     return { archive, prompt: buildPlanHandoffText({ ...plan, ...archive, sourceConversation }) }
-  })
+  }, sourceConversation.id)
 }
 
 async function resolveSourcePlan({ ctx, state, sourceConv }: ResolvedHandoffRequest): Promise<HandoffSourcePlan | undefined> {

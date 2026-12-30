@@ -70,7 +70,7 @@ async function openPlanHarness(t: TestContext, options: PlanHarnessOptions = {})
     ...hostOptions,
     seedConversations: hostOptions.seedConversations ?? [makeConversationSummary({ id: 1, stateChangeSeq: 5 })],
     redact: (text) => text.replaceAll('SECRET_TOKEN', '[REDACTED]'),
-    registerGuardedDelivery: true,
+    registerCoreSendDelete: true,
     backend: {
       ...(complete && {
         completeText(input: CompleteTextCall) {

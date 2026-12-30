@@ -27,7 +27,7 @@ import {
   type PlanHandoffDraft, type PlanHandoffResult,
   type PlanPluginConfig, type PlanPluginOptions, type PlanSessionView,
 } from './plan/contracts.js'
-import { buildHandoffDraft, conversationIdProp, executeStandaloneHandoff, handoffDraftSchema, handoffSchema, resolveHandoffRequest } from './plan/handoff.js'
+import { buildHandoffDraft, consumeApprovedHandoff, conversationIdProp, executeStandaloneHandoff, handoffDraftSchema, handoffSchema, resolveHandoffRequest } from './plan/handoff.js'
 import { EXTERNAL_PLAN_MODE_SECTION, registerPlanHooks } from './plan/hooks.js'
 import { createPlanStateManager } from './plan/state.js'
 import { registerPlanTools } from './plan/tools.js'
@@ -90,7 +90,7 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
       ctx.provide<ToolNamesCapability>(INTERACTION_TOOLS_CAPABILITY_ID, { toolNames: [PLAN_TOOL_SAVE, PLAN_TOOL_PROPOSE] })
       registerPlanTools(ctx, state, getExecutionModel)
 
-      registerReadOnlyGuard(ctx, id => state.getRecord(id)?.mode === 'planning'
+      registerReadOnlyGuard(ctx, (id, call) => state.getRecord(id)?.mode === 'planning' && !consumeApprovedHandoff(ctx, call)
         ? `conversation #${id} is in planning mode` : undefined)
       ctx.provide<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, {
         buildContext({ conversation }) {

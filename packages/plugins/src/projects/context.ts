@@ -7,8 +7,8 @@ import {
 import { DEFAULT_PROJECT_ID, PROJECTS_PLUGIN_ID, projectConversationIdSchema, projectIdSchema, type Project } from './contracts.js'
 import { getConversationOrUndefined, remainingTurnContext } from '../shared-helpers.js'
 import {
-  assertReferenceReadable, canRead, canReadMember, findNotesScopeReader, projectReadBinding, projectRef, referenceResolver,
-  requireNotesScopeReader, scopeChain, scopeVaults, visibleProjectResources, workspaceReadChain,
+  assertReferenceReadable, canRead, canReadMember, projectReadBinding, projectRef, projectView, referenceResolver,
+  guardScopeRead, workspaceReadChain,
 } from './store-fields.js'
 import { registerProjectDiscovery } from './references.js'
 import type { ProjectStore } from './store.js'
@@ -56,18 +56,10 @@ async function readResource(
     throw new HelmxError('validation_error', '请提供非空搜索词，搜索和读取单篇笔记不能同时进行', 400)
   }
   if (resource.kind === 'noteScope') {
-    const reader = requireNotesScopeReader(ctx)
-    const checkScope = async () => {
-      const vaults = await scopeVaults(ctx, conversationId, caller.signal)
-      assertCurrent()
-      if (reader !== requireNotesScopeReader(ctx)) throw new HelmxError('reference_provider_unavailable', '笔记插件已更改', 409)
-      const chain = scopeChain(resource, vaults, path)
-      ctx.host.assertResourceAccess(chain, 'read', conversationId)
-      return chain
-    }
-    const before = await checkScope()
+    const { reader, recheck } = guardScopeRead(ctx, resource, conversationId, path)
     const result = await reader.read(resource, { query, path, signal: caller.signal })
-    if (!sameJsonValue(before, await checkScope())) throw new HelmxError('resource_changed', '笔记库绑定已更改', 409)
+    assertCurrent()
+    recheck()
     return paginateResource(result, input, text => ctx.host.redact(text))
   }
   if (query !== undefined || path !== undefined) throw new HelmxError('validation_error', '只有笔记库和笔记目录支持 query 或 path', 400)
@@ -159,19 +151,12 @@ export function registerProjectContext(ctx: HelmxPluginContext, store: Pick<Proj
     resource: projectReadBinding,
     handler: (input, caller) => readResource(ctx, store, input, caller),
   })
-  async function contextProject(id: number, signal?: AbortSignal) {
+  function contextProject(id: number) {
     const project = store.resolve(id)
-    if (!project || !canRead(ctx, [projectRef(project.id)], id)) return
-    const reader = project.resources.some(r => r.kind === 'noteScope') && findNotesScopeReader(ctx)
-    const vaults = reader ? await scopeVaults(ctx, id, signal) : undefined
-    if (reader) {
-      const current = store.resolve(id)
-      if (reader !== findNotesScopeReader(ctx) || current?.id !== project.id || current.updatedAt !== project.updatedAt || !canRead(ctx, [projectRef(project.id)], id)) return
-    }
-    return { ...project, resources: visibleProjectResources(ctx, project, id, vaults) }
+    if (project && canRead(ctx, [projectRef(project.id)], id)) return projectView(ctx, project, id)
   }
-  ctx.hook.onBeforeTurn(async (turn) => {
-    const project = await contextProject(turn.conversation.id)
+  ctx.hook.onBeforeTurn((turn) => {
+    const project = contextProject(turn.conversation.id)
     if (!project) return { action: 'continue' }
     const dynamic = turn.dynamicContext ?? []
     const directory = project.id === DEFAULT_PROJECT_ID && discover(turn.conversation, { tools: turn.tools }, remainingTurnContext(dynamic))
@@ -183,8 +168,9 @@ export function registerProjectContext(ctx: HelmxPluginContext, store: Pick<Proj
     } }
   }, { priority: -60 })
   ctx.provide<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, {
-    async buildContext({ conversation, mcp, readOnly, isTopLevel, signal }) {
-      const project = await contextProject(conversation.id, signal)
+    buildContext({ conversation, mcp, readOnly, isTopLevel, signal }) {
+      signal?.throwIfAborted()
+      const project = contextProject(conversation.id)
       if (!project) return []
       const directory = isTopLevel && project.id === DEFAULT_PROJECT_ID && discover(conversation, { mcp, readOnly })
       const text = ctx.host.redact(projectBlock(ctx, project, conversation, { actions: mcp.connected, mcp }))

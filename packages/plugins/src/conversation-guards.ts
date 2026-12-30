@@ -15,11 +15,12 @@ export async function switchChildModel(
   return omitUndefined({ model: updated.model, thinkingLevel: normalizeThinkingLevel(updated.thinkingLevel) })
 }
 
-export function registerReadOnlyGuard(ctx: HelmxPluginContext, reason: (id: number) => string | undefined) {
+export function registerReadOnlyGuard(ctx: HelmxPluginContext, reason: (id: number, call: Parameters<ConversationActionGuardCapability['assertActionAllowed']>[0]) => string | undefined) {
   ctx.provide<ConversationActionGuardCapability>(CONVERSATION_ACTION_GUARD_CAPABILITY_ID, {
-    assertActionAllowed({ conversationId, pluginId, actionId, idempotent, surface }) {
+    assertActionAllowed(call) {
+      const { conversationId, pluginId, actionId, idempotent, surface } = call
       if ((surface !== 'run_action' && surface !== 'plugin') || idempotent === true) return
-      const constraint = reason(conversationId)
+      const constraint = reason(conversationId, call)
       if (constraint) throw new HelmxError(
         'action_read_only_violation',
         `Cannot execute non-idempotent action '${pluginId}.${actionId}' via ${surface} while ${constraint}`,

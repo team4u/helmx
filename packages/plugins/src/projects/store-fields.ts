@@ -1,13 +1,10 @@
 import {
   HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, HelmxError, assertProfileId, contextResource, conversationResource, isAbsoluteTargetPath, normalizeResources,
-  boundWorkspaceFileRef, pathRulesForShape, resourceNameKey, targetPathShape, workspaceBinding, workspaceRootRef,
-  type HelmxPluginContext, type PluginContextResolver, type ResourceRef,
+  boundWorkspaceFileRef, pathRulesForShape, resourceNameKey, sameJsonValue, targetPathShape, workspaceBinding, workspaceRootRef,
+  type HelmxPluginContext, type PluginContextResolver, type ResourceRef, type ResourceTick,
 } from '@helmx/protocol'
-import { NOTES_PLUGIN_ID, type NotesVaultInfo } from '../notes/contracts.js'
-import { noteResourceChain } from '../notes/resources.js'
 import { NOTES_SCOPE_CAPABILITY_ID, type NotesScopeReader } from '../notes/scope-contract.js'
 import { assertProfileActive, hasControlChar } from '../shared-helpers.js'
-import { WORKFLOW_PLUGIN_ID } from '../workflow/reference-model.js'
 import { PROJECTS_PLUGIN_ID, type Project, type ProjectResource } from './contracts.js'
 
 function invalid(message: string): never {
@@ -22,9 +19,9 @@ export const projectReadBinding = {
   kind: 'project', tick: 'read', resolve: ({ projectId }: { projectId: string }) => [projectRef(projectId)],
 } as const
 
-export function canRead(ctx: HelmxPluginContext, chain: readonly ResourceRef[], conversationId?: number): boolean {
+export function canAccess(ctx: HelmxPluginContext, chain: readonly ResourceRef[], tick: ResourceTick, conversationId?: number): boolean {
   try {
-    ctx.host.assertResourceAccess(chain, 'read', conversationId)
+    ctx.host.assertResourceAccess(chain, tick, conversationId)
     return true
   } catch (error) {
     if (error instanceof HelmxError && error.code === 'resource_forbidden') return false
@@ -32,15 +29,19 @@ export function canRead(ctx: HelmxPluginContext, chain: readonly ResourceRef[], 
   }
 }
 
+export function canRead(ctx: HelmxPluginContext, chain: readonly ResourceRef[], conversationId?: number) {
+  return canAccess(ctx, chain, 'read', conversationId)
+}
+
 export function canReadMember(ctx: HelmxPluginContext, projectId: string, id: number, conversationId?: number) {
   return canRead(ctx, [conversationResource(id), projectRef(projectId)], conversationId)
 }
 
-type Scope = Extract<ProjectResource, { kind: 'noteScope' }>
 type WorkspaceLocation = Extract<ProjectResource, { kind: 'workspace' | 'file' }>
 
 export function referenceResolver(ctx: HelmxPluginContext, provider: string) {
-  return ctx.consume<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID).find(p => p.pluginId === provider)?.impl
+  const matches = ctx.consume<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID).filter(p => p.pluginId === provider)
+  if (matches.length === 1) return matches[0]!.impl
 }
 
 // The association is not an ancestor of the file or the referenced object.
@@ -52,52 +53,29 @@ export function workspaceReadChain(resource: WorkspaceLocation): ResourceRef[] {
   return [boundWorkspaceFileRef(binding, rules.basename(resource.path)), workspaceRootRef(binding)]
 }
 
-export function assertReferenceReadable(ctx: HelmxPluginContext, { reference }: Extract<ProjectResource, { kind: 'reference' }>, conversationId: number) {
+export function assertReferenceReadable(ctx: HelmxPluginContext, { reference }: Extract<ProjectResource, { kind: 'reference' }>, conversationId?: number) {
   const ref = contextResource(reference)
   if (!ref) invalid('Project resources require a live reference')
   const resolver = referenceResolver(ctx, ref.provider)
-  if (!resolver || (ref.provider === NOTES_PLUGIN_ID && !resolver.assertBeforeCommit)) {
-    throw new HelmxError('reference_provider_unavailable', '资料提供方不可用', 409)
+  if (!resolver) throw new HelmxError('reference_provider_unavailable', '资料提供方不可用', 409)
+  // Only the provider knows the owning chain of a conversation-bound reference.
+  if (conversationId !== undefined && resolver.assertBeforeCommit) {
+    resolver.assertBeforeCommit({ reference, conversationId })
+  } else {
+    ctx.host.assertResourceAccess([ref], 'read', conversationId)
   }
-  // Do not invent a one-element chain for a Core reference or a note with an inherited vault policy.
-  if (ref.provider !== NOTES_PLUGIN_ID) ctx.host.assertResourceAccess([ref], 'read', conversationId)
-  resolver.assertBeforeCommit?.({ reference, conversationId })
 }
 
-// Scope pointers have coordinates only. Use a single current catalog per projection and never cache it across turns.
-export async function scopeVaults(ctx: HelmxPluginContext, conversationId?: number, signal?: AbortSignal) {
-  signal?.throwIfAborted()
-  const { vaults } = await ctx.host.invokeAction(NOTES_PLUGIN_ID, 'vaults', {}, { conversationId, signal }) as { vaults: NotesVaultInfo[] }
-  signal?.throwIfAborted()
-  return new Map(vaults.map(v => [v.id, v]))
+export function assertResourceReadable(ctx: HelmxPluginContext, resource: ProjectResource, conversationId?: number) {
+  if (resource.kind === 'reference') return assertReferenceReadable(ctx, resource, conversationId)
+  const chain = resource.kind === 'noteScope' ? requireNotesScopeReader(ctx).resolveAccess(resource) : workspaceReadChain(resource)
+  ctx.host.assertResourceAccess(chain, 'read', conversationId)
 }
 
-export function scopeChain(scope: Scope, vaults: ReadonlyMap<string, NotesVaultInfo>, path?: string): readonly ResourceRef[] {
-  const vault = vaults.get(scope.vault)
-  if (!vault) throw new HelmxError('not_found', '未找到笔记库', 404)
-  if (vault.nodeId !== scope.nodeId || vault.path !== scope.vaultPath) throw new HelmxError('vault_changed', '笔记库已更改，请重新选择', 409)
-  if (path !== undefined) {
-    try {
-      return noteResourceChain({ ...vault, vaultDir: vault.path }, path)
-    } catch (error) {
-      if (error instanceof HelmxError && error.code === 'validation_error') throw new HelmxError('notes_path_escape', '请选择范围内的 Markdown 文件', 403)
-      throw error
-    }
-  }
-  return [{ provider: NOTES_PLUGIN_ID, kind: 'vault', id: JSON.stringify([vault.nodeId, vault.id, vault.path, vault.bindingId]) }]
-}
-
-export function visibleProjectResources(ctx: HelmxPluginContext, project: Project, conversationId?: number, vaults?: ReadonlyMap<string, NotesVaultInfo>) {
+export function visibleProjectResources(ctx: HelmxPluginContext, project: Project, conversationId?: number) {
   return project.resources.filter(resource => {
     try {
-      if (resource.kind === 'noteScope') return !!vaults && canRead(ctx, scopeChain(resource, vaults), conversationId)
-      if (resource.kind !== 'reference') return canRead(ctx, workspaceReadChain(resource), conversationId)
-      if (conversationId === undefined) {
-        const ref = contextResource(resource.reference)
-        return !!ref && ((ref.provider === PROJECTS_PLUGIN_ID && ref.kind === 'project') || (ref.provider === WORKFLOW_PLUGIN_ID && ref.kind === 'definition')) &&
-          !!referenceResolver(ctx, ref.provider) && canRead(ctx, [ref])
-      }
-      assertReferenceReadable(ctx, resource, conversationId)
+      assertResourceReadable(ctx, resource, conversationId)
       return true
     } catch (error) {
       if (error instanceof HelmxError && ['resource_forbidden', 'reference_provider_unavailable', 'resource_changed', 'vault_changed',
@@ -107,19 +85,36 @@ export function visibleProjectResources(ctx: HelmxPluginContext, project: Projec
   })
 }
 
-export function findNotesScopeReader(ctx: HelmxPluginContext) {
-  return ctx.consume<NotesScopeReader>(NOTES_SCOPE_CAPABILITY_ID).find(p => p.pluginId === NOTES_PLUGIN_ID)?.impl
+export function projectView(ctx: HelmxPluginContext, project: Project, conversationId?: number): Project {
+  ctx.host.assertResourceAccess([projectRef(project.id)], 'read', conversationId)
+  const resources = visibleProjectResources(ctx, project, conversationId)
+  const result = { ...project, resources }
+  if (!resources.some(r => r.id === result.defaultWorkspaceId)) delete result.defaultWorkspaceId
+  return result
 }
 
 export function requireNotesScopeReader(ctx: HelmxPluginContext): NotesScopeReader {
-  const reader = findNotesScopeReader(ctx)
-  if (!reader) throw new HelmxError('reference_provider_unavailable', '笔记插件不可用', 409)
-  return reader
+  const [reader, other] = ctx.consume<NotesScopeReader>(NOTES_SCOPE_CAPABILITY_ID)
+  if (other) throw new HelmxError('reference_provider_unavailable', '笔记范围提供方不唯一', 409)
+  if (!reader || typeof reader.impl.resolveAccess !== 'function') throw new HelmxError('reference_provider_unavailable', '笔记范围授权不可用', 409)
+  return reader.impl
 }
 
-async function validateNoteScopes(ctx: HelmxPluginContext, resources: ProjectResource[], previous?: Project): Promise<void> {
+export function guardScopeRead(ctx: HelmxPluginContext, scope: Extract<ProjectResource, { kind: 'noteScope' }>, caller?: number, path?: string) {
+  const reader = requireNotesScopeReader(ctx)
+  const chain = reader.resolveAccess(scope, path)
+  ctx.host.assertResourceAccess(chain, 'read', caller)
+  return { reader, recheck() {
+    if (reader !== requireNotesScopeReader(ctx) || !sameJsonValue(chain, reader.resolveAccess(scope, path))) {
+      throw new HelmxError('resource_changed', '笔记库绑定已更改', 409)
+    }
+    ctx.host.assertResourceAccess(chain, 'read', caller)
+  } }
+}
+
+async function validateNoteScopes(ctx: HelmxPluginContext, resources: ProjectResource[], previous?: Project, caller?: number) {
   const scopes = new Set<string>()
-  let vaults: Map<string, NotesVaultInfo> | undefined
+  const checks: Array<() => void> = []
   for (const resource of resources) {
     if (resource.kind !== 'noteScope') continue
     const { vault, nodeId, vaultPath, folder } = resource
@@ -127,29 +122,27 @@ async function validateNoteScopes(ctx: HelmxPluginContext, resources: ProjectRes
     const scopeKey = JSON.stringify([vault, nodeId, vaultPath, folder])
     if (scopes.has(scopeKey)) invalid('Duplicate Notes scope')
     scopes.add(scopeKey)
-    // A disconnected source must not prevent editing other resources or removing a stale link.
+    // A disconnected source must not prevent unrelated edits to project metadata.
     const old = previous?.resources.find(r => r.id === resource.id)
     if (old?.kind !== 'noteScope' || old.vault !== vault || old.nodeId !== nodeId || old.vaultPath !== vaultPath || old.folder !== folder) {
-      const reader = requireNotesScopeReader(ctx)
-      vaults ??= await scopeVaults(ctx)
-      const chain = scopeChain(resource, vaults)
-      ctx.host.assertResourceAccess(chain, 'read')
+      const { reader, recheck } = guardScopeRead(ctx, resource, caller)
       await reader.check(resource)
-      ctx.host.assertResourceAccess(chain, 'read')
-      if (reader !== requireNotesScopeReader(ctx)) throw new HelmxError('reference_provider_unavailable', '笔记插件已更改', 409)
+      checks.push(recheck)
     }
   }
+  return checks
 }
 
-export async function validateProject(ctx: HelmxPluginContext, project: Project, projects: Project[], previous?: Project): Promise<void> {
+export async function validateProject(ctx: HelmxPluginContext, project: Project, projects: Project[], previous?: Project, caller?: number) {
   project.name = project.name.trim()
   if (!project.name) invalid('Project name cannot be blank')
   if (projects.some(other => other.id !== project.id && resourceNameKey(other.name) === resourceNameKey(project.name))) {
     throw new HelmxError('project_name_conflict', `Project name '${project.name}' is already in use`, 409)
   }
   project.resources = normalizeResources(project.resources)
-  await validateNoteScopes(ctx, project.resources, previous)
-  if (project.defaultWorkspaceId !== undefined && !project.resources.some(r => r.kind === 'workspace' && r.id === project.defaultWorkspaceId)) {
+  const checks = await validateNoteScopes(ctx, project.resources, previous, caller)
+  const workspace = project.resources.find(r => r.id === project.defaultWorkspaceId)
+  if (project.defaultWorkspaceId !== undefined && workspace?.kind !== 'workspace') {
     invalid('defaultWorkspaceId must identify a workspace in the project resource list')
   }
   if (project.defaultProfileId !== undefined && project.defaultProfileId !== previous?.defaultProfileId) {
@@ -159,5 +152,11 @@ export async function validateProject(ctx: HelmxPluginContext, project: Project,
       throw new HelmxError('profile_not_found', `Profile '${project.defaultProfileId}' does not exist`, 404)
     }
     assertProfileActive(ctx.host, profile)
+  }
+  return () => {
+    for (const check of checks) check()
+    if (workspace && !sameJsonValue(workspace, previous?.resources.find(r => r.id === previous.defaultWorkspaceId))) {
+      assertResourceReadable(ctx, workspace, caller)
+    }
   }
 }

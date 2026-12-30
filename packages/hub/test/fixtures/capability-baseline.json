@@ -487,6 +487,7 @@
         "attachments",
         "conversationId",
         "entryId",
+        "expectedMembershipGeneration",
         "expectedStateSeq",
         "meta",
         "model",
@@ -564,6 +565,7 @@
       "inputFields": [
         "attachments",
         "conversationId",
+        "expectedMembershipGeneration",
         "expectedStateSeq",
         "meta",
         "model",
@@ -2090,6 +2092,7 @@
         "before",
         "edits",
         "end",
+        "expectedBindingId",
         "expectedSha256",
         "newText",
         "oldText",
@@ -2176,6 +2179,8 @@
       "visibility": "public",
       "inputFields": [
         "editable",
+        "expectedBindingId",
+        "expectedSha256",
         "limit",
         "live",
         "offset",
@@ -2188,6 +2193,8 @@
       "visibility": "public",
       "inputFields": [
         "editable",
+        "expectedBindingId",
+        "expectedSha256",
         "limit",
         "offset",
         "path",
@@ -2234,6 +2241,7 @@
       "visibility": "public",
       "inputFields": [
         "content",
+        "expectedBindingId",
         "expectedSha256",
         "path",
         "vault"
@@ -2509,6 +2517,7 @@
       "visibility": "public",
       "inputFields": [
         "conversationId",
+        "expectedMembershipGeneration",
         "fromProjectId",
         "projectId"
       ]
@@ -3775,6 +3784,7 @@
         "attachments",
         "conversationId",
         "entryId",
+        "expectedMembershipGeneration",
         "expectedStateSeq",
         "meta",
         "model",
@@ -3821,6 +3831,7 @@
       "inputFields": [
         "attachments",
         "conversationId",
+        "expectedMembershipGeneration",
         "expectedStateSeq",
         "meta",
         "model",
