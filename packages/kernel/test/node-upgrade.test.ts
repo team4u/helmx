@@ -1,3 +1,4 @@
+import { NODE_RPC_OFFER } from '@helmx/protocol'
 import { describe, test } from 'vitest'
 import assert from 'node:assert/strict'
 import http from 'node:http'
@@ -17,7 +18,9 @@ import type {
   NodeUpgradeRpcInput,
   RpcResult,
 } from '@helmx/protocol'
-import { attachNodeWsGateway, NodeRegistry, HelmxUpgradeBusyError, HelmxUpgradeTimeoutError } from '@helmx/envfabric'
+import { testRegistryOf } from '@helmx/envfabric/testing'
+import { upgradeNode } from '../src/runtime/node-manager/upgrade-machine.js'
+import { attachNodeWsGateway, createEnvFabric, NodeRegistry, HelmxUpgradeBusyError, HelmxUpgradeTimeoutError } from '@helmx/envfabric'
 import { startHub } from '@helmx/hub-http'
 import { hubVersion, normalizeExplicitVersion } from '../src/runtime/semver.js'
 import type { CleanupRegistrar } from './helpers.js'
@@ -42,13 +45,13 @@ async function registerRaw(
   const outcome = await registry.register(
     socket.connection,
     {
-      nodeId, token: `${nodeId}:secret`, hostname: 'upgrade-probe', platform: 'test',
+      ...NODE_RPC_OFFER, nodeId, token: `${nodeId}:secret`, hostname: 'upgrade-probe', platform: 'test',
       ...(extra.version !== undefined ? { version: extra.version } : {}),
       ...(extra.installMode !== undefined ? { installMode: extra.installMode } : {}),
       ...(extra.upgradeAttemptId !== undefined ? { upgradeAttemptId: extra.upgradeAttemptId } : {}),
       ...(extra.capabilities !== undefined ? { capabilities: extra.capabilities as never } : {}),
     },
-    () => ({ $close() {} }) as never,
+    () => ({ $close() {}, nodeProbeUpgrade: async (probe: unknown) => probe }) as never,
   )
   return { socket, outcome }
 }
@@ -67,6 +70,28 @@ test('semver helpers: normalizeExplicitVersion and hubVersion', () => {
 })
 
 describe('node-upgrade (concurrent)', { concurrent: true }, () => {
+  test('a completed check cannot authorize an upgrade on a replacement connection', async t => {
+    const fabric = createEnvFabric({ authenticate: () => true })
+    t.onTestFinished(() => fabric.dispose())
+    const registry = testRegistryOf(fabric)
+    const input = fixtureNodeRegisterInput(NODE_RPC_OFFER, { nodeId: 'swap', nodeToken: 'swap:secret', version: '1.0.0', installMode: 'release' })
+    let upgrades = 0
+    const attach = () => ({
+      $close() {}, nodeProbeUpgrade: async (probe: unknown) => probe,
+      async nodeCheckUpgrade() {
+        assert.ok((await registry.register(new RegistrySocket().connection, input, attach)).accepted)
+        return { ok: true, value: { currentVersion: '1.0.0', latestVersion: '1.1.0', updateAvailable: true } }
+      },
+      async nodeUpgrade() { upgrades++; return OK_UPGRADE_RPC },
+    }) as never
+    assert.ok((await registry.register(new RegistrySocket().connection, input, attach)).accepted)
+    await assert.rejects(upgradeNode({
+      nodeControl: fabric.control, nodeCredentials: { has: () => true }, nodeUpgradeTimeoutMs: 500,
+    }, input.nodeId), { code: 'node_connection_changed' })
+    assert.equal(registry.hasUpgradeWaiter(input.nodeId), false)
+    assert.equal(upgrades, 0)
+  })
+
   test('registry.register validation and beginUpgrade/commit matching, rejection, busy, disconnect, and timeout', async (t) => {
     const registry = useRegistry(t)
     for (const [id, extra, reason] of [
@@ -77,7 +102,7 @@ describe('node-upgrade (concurrent)', { concurrent: true }, () => {
     ] as const) {
       const r = await registerRaw(registry, id, extra)
       assert.equal(r.outcome.accepted, false)
-      assert.equal(r.outcome.reason, reason)
+      assert.ok(r.outcome.reason?.startsWith(reason))
     }
     assert.equal((await registerRaw(registry, 'n-src', { version: '0.2.0', installMode: 'source' })).outcome.accepted, true)
     assert.equal(registry.get('n-src')?.installMode, 'source')
@@ -166,7 +191,7 @@ describe('node-upgrade (concurrent)', { concurrent: true }, () => {
     if (!conn) return
     candidateClosers.push(conn.close)
     const outcome = await conn.rpc
-      .register(fixtureNodeRegisterInput({ nodeId, nodeToken, version, installMode: plan.reconnect?.installMode, upgradeAttemptId: attemptId }))
+      .register(fixtureNodeRegisterInput(NODE_RPC_OFFER, { nodeId, nodeToken, version, installMode: plan.reconnect?.installMode, upgradeAttemptId: attemptId }))
       .catch(() => undefined)
     const commit = plan.commit
     if (!outcome?.ok || commit === false) return
@@ -206,7 +231,7 @@ describe('node-upgrade (concurrent)', { concurrent: true }, () => {
         return plan.rpcResult
       },
     })
-    const reg = await connection.rpc.register(fixtureNodeRegisterInput({ nodeId, nodeToken, version, installMode: options.installMode }))
+    const reg = await connection.rpc.register(fixtureNodeRegisterInput(NODE_RPC_OFFER, { nodeId, nodeToken, version, installMode: options.installMode }))
     if (!reg.ok) { connection.close(); throw new Error(`fixture register failed: ${reg.reason ?? 'unknown'}`) }
     return {
       nodeId, upgradeCalls,
@@ -451,7 +476,7 @@ test('registry.openTunnel rejects malformed RPC results (502) and ws-gateway cat
 
   const reg = await registry.register(
     new RegistrySocket().connection,
-    { nodeId: 't-malformed', token: 't-malformed:secret', hostname: 'h', platform: 'test' },
+    { ...NODE_RPC_OFFER, nodeId: 't-malformed', token: 't-malformed:secret', hostname: 'h', platform: 'test' },
     () => ({ $close() {}, nodeTunnelOpen: async () => undefined as never }) as never,
   )
   assert.equal(reg.accepted, true)
@@ -472,7 +497,7 @@ test('registry.openTunnel rejects malformed RPC results (502) and ws-gateway cat
     post: (d) => wsClient!.send(JSON.stringify(d)),
     on: (cb) => wsClient!.on('message', (raw) => void cb(JSON.parse(String(raw)))),
   })
-  await rpc.register({ nodeId: 'bad-node', token: 'tok', hostname: 'h', platform: 'test' }).catch(() => undefined)
+  await rpc.register({ ...NODE_RPC_OFFER, nodeId: 'bad-node', token: 'tok', hostname: 'h', platform: 'test' }).catch(() => undefined)
   wsClient.send(JSON.stringify({ t: 'q', id: 'bad-1', m: 'nonexistent', a: [] }))
   await delay(50)
   assert.deepEqual(unhandled, [])

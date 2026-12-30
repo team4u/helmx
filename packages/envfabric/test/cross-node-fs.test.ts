@@ -6,7 +6,7 @@ import path from 'node:path'
 import { test } from 'vitest'
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import { WebSocket } from 'ws'
-import { HelmxError } from '@helmx/protocol'
+import { NODE_RPC_OFFER, HelmxError } from '@helmx/protocol'
 import { deferred } from '@helmx/test-kit'
 import { useTempDir } from '@helmx/test-kit/node'
 import { attachNodeWsGateway, createScopedNodeFs, createTargetLock, scanNodeTree, type EnvFabric, type NodeRegistry } from '../src/index.js'
@@ -33,7 +33,7 @@ function enterClosingWindow(peer: { ws: WebSocket }, conn: { socket: WebSocket; 
 
 const liveScanDeps = (fabric: EnvFabric, registry: NodeRegistry, remoteTimeoutMs: number) => ({
   isOnline: (id: string) => { const c = registry.get(id); return c !== undefined && c.socket.readyState === WebSocket.OPEN },
-  supportsEnvScanTree: (id: string) => registry.get(id)?.capabilities?.envScanTree === true,
+  supportsEnvScanTree: (id: string) => registry.get(id)?.protocol.capabilities.envScanTree === true,
   nodePlatformOf: (id: string) => fabric.execution.nodePlatformOf(id),
   envFor: (id: string, cwd: string) => fabric.execution.envFor(id, cwd),
   getNodeEnvRpc: (id: string) => registry.getNodeEnvRpc(id),
@@ -327,14 +327,14 @@ test('scanTree over real WS: capability gating, send/throw/envelope errors, 504 
   const unhandled = trackUnhandled(t)
   const hub = await startTestHub(t, 'node-ws', 'secret-ws')
   const { registry } = hub
-  const connectScan = (envScanTree?: (input: unknown) => Promise<unknown>, capabilities: Record<string, unknown> = { upgrades: true, envScanTree: true }) =>
+  const connectScan = (envScanTree?: (input: unknown) => Promise<unknown>, capabilities: Record<string, unknown> = { envScanTree: true }) =>
     connectRawBirpcNode(t, hub.wsUrl, { nodeId: 'node-ws', secret: 'secret-ws', capabilities: capabilities as never, ...(envScanTree ? { handlers: { envScanTree } } : {}) })
 
-  const badCap = await connectScan(undefined, { upgrades: true, envScanTree: 'yes' })
-  assert.equal(badCap.reg.ok, false); assert.equal(badCap.reg.reason, 'invalid capabilities'); badCap.close()
+  const badCap = await connectScan(undefined, { envScanTree: 'yes' })
+  assert.equal(badCap.reg.ok, false); assert.match(badCap.reg.reason!, /invalid capabilities/); badCap.close()
 
   let handlerCalled = 0
-  const falseCap = await connectScan(async () => { handlerCalled += 1; return emptySnap }, { upgrades: true, envScanTree: false })
+  const falseCap = await connectScan(async () => { handlerCalled += 1; return emptySnap }, { envScanTree: false })
   assert.equal(falseCap.reg.ok, true)
   const framesBeforeFalse = falseCap.receivedFrames.length
   await rejectsHelmx(() => hub.fabric.execution.scanTree('node-ws', '/repo'), 'node_capability_unsupported', 501, (e) => detailsOf(e)['capability'] === 'envScanTree' && detailsOf(e)['cause'] === undefined)
@@ -449,7 +449,7 @@ test('ws-gateway: internal NodeTransportClosedError, closed inbound reply absorp
   const sendReg = async (queryId: string, bodyId: string, reqId: string, onSent?: (ws: WebSocket) => Promise<void>) => {
     const ws = await openWs(`ws://127.0.0.1:${srv.port}/ws/node?nodeId=${queryId}`)
     const closed = new Promise<void>((r) => ws.once('close', () => r()))
-    ws.send(JSON.stringify({ t: 'q', i: reqId, m: 'register', a: [{ nodeId: bodyId, token: `${bodyId}:secret`, hostname: 'box', platform: 'linux', capabilities: { upgrades: true, pipeProcess: true, envScanTree: true } }] }))
+    ws.send(JSON.stringify({ t: 'q', i: reqId, m: 'register', a: [{ ...NODE_RPC_OFFER, nodeId: bodyId, token: `${bodyId}:secret`, hostname: 'box', platform: 'linux' }] }))
     if (onSent) await onSent(ws)
     await closed
   }
@@ -465,7 +465,7 @@ test('ws-gateway: internal NodeTransportClosedError, closed inbound reply absorp
   const hub = await startTestHub(t, 'node-async-io', 'secret-async-io')
   const { registry } = hub
   const connectAsync = (envScanTree: (input: unknown) => Promise<unknown>) =>
-    connectRawBirpcNode(t, hub.wsUrl, { nodeId: 'node-async-io', secret: 'secret-async-io', capabilities: { upgrades: true, envScanTree: true }, handlers: { envScanTree } })
+    connectRawBirpcNode(t, hub.wsUrl, { nodeId: 'node-async-io', secret: 'secret-async-io', capabilities: { envScanTree: true }, handlers: { envScanTree } })
 
   let nextHandler: (input: unknown) => Promise<unknown> = async () => ({ ok: true, value: { entries: [{ relPath: 'alive.md', size: 5, mtimeMs: 1 }], truncated: false } })
   const peer = await connectAsync((i) => nextHandler(i))

@@ -23,7 +23,7 @@ type PipeOpenFn = (input: NodePipeOpenInput) => Promise<{ ok: true; value: null 
 const registerPipeNode = (registry: NodeRegistry, nodeId: string, opts: { pipeProcess?: boolean; nodePipeOpen?: PipeOpenFn; nodePipeAbort?: (pipeId: string) => Promise<void> } = {}) =>
   registerSharedFakeNode(registry, nodeId, {
     rpc: { ...(opts.nodePipeOpen ? { nodePipeOpen: opts.nodePipeOpen } : {}), ...(opts.nodePipeAbort ? { nodePipeAbort: opts.nodePipeAbort } : {}) },
-    capabilities: opts.pipeProcess !== undefined ? { upgrades: true, pipeProcess: opts.pipeProcess } : { upgrades: true },
+    capabilities: { pipeProcess: opts.pipeProcess === true },
   })
 
 test('openPipeProcess: validation (400), offline (409), unsupported capability (501), draining (503), unsetEnv wire normalization', async (t) => {

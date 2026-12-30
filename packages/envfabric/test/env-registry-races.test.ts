@@ -1,3 +1,4 @@
+import { NODE_RPC_OFFER } from '@helmx/protocol'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { WebSocket } from 'ws'
@@ -78,7 +79,7 @@ test('newer connection supersedes old connection without routing stale callbacks
   for (const socket of sockets) {
     const res = await registry.register(
       socket as unknown as WebSocket,
-      { nodeId: 'box', token: 'box:test', hostname: 'test', platform: 'linux' },
+      { ...NODE_RPC_OFFER, nodeId: 'box', token: 'box:test', hostname: 'test', platform: 'linux' },
       (bound) => { bindings.push(bound); return { $close() {} } as never },
     )
     assert.equal(res.accepted, true)
@@ -94,6 +95,52 @@ test('newer connection supersedes old connection without routing stale callbacks
   assert.equal(await closedReg.waitForNodeOnline('offline', withAbortSignal(cancel.signal, BACKGROUND_CONTEXT)), undefined)
   await closedReg.close()
   assert.equal(await closedReg.waitForNodeOnline('offline', BACKGROUND_CONTEXT), undefined)
+})
+
+test('registration validates offers and discards a stale probe before publishing the socket', async t => {
+  const registry = createTestRegistry(t)
+  const input = { ...NODE_RPC_OFFER, nodeId: 'probe', token: 'probe:secret', hostname: 'h', platform: 'linux' }
+  for (const patch of [{ rpcRange: undefined }, { upgradeRange: { min: 3, max: 2 } }, { capabilities: undefined }]) {
+    const result = await registry.register(new FakeSocket() as unknown as WebSocket, { ...input, ...patch } as never, () => assert.fail('invalid offer reached attach'))
+    assert.ok(!result.accepted && /manually/.test(result.reason))
+  }
+  const entered = deferred<void>()
+  const release = deferred<void>()
+  const stale = registry.register(new FakeSocket() as unknown as WebSocket, input, () => ({
+    async nodeProbeUpgrade(probe: unknown) { entered.resolve(); await release.promise; return probe },
+  }) as never)
+  await entered.promise
+  assert.equal(registry.get('probe'), undefined)
+  const live = await registerFakeNode(registry, 'probe')
+  release.resolve()
+  assert.equal((await stale).accepted, false)
+  const failed = await registry.register(new FakeSocket() as unknown as WebSocket, {
+    ...input, upgradeAttemptId: 'candidate', pendingActivation: true,
+  }, () => ({ nodeProbeUpgrade: async () => { throw new Error('unavailable') } }) as never)
+  assert.ok(!failed.accepted && /manually/.test(failed.reason))
+  assert.equal(registry.noteHeartbeat('probe', live as unknown as WebSocket), true)
+  assert.ok(registry.getNodeEnvRpc('probe'))
+})
+
+test('an incompatible registration wakes offline waiters without exporting a business transport or callbacks', async t => {
+  const registry = createTestRegistry(t)
+  const input = { ...NODE_RPC_OFFER, nodeId: 'peer', token: 'peer:secret', hostname: 'h', platform: 'linux', rpcRange: { min: 2, max: 2 } }
+  const pending = registry.waitForNodeOnline(input.nodeId, BACKGROUND_CONTEXT)
+  const events: string[] = []
+  registry.addOutputSink(input.nodeId, event => events.push(event.text))
+  let callbacks!: HubConnectionLocal
+  const result = await registry.register(new FakeSocket() as unknown as WebSocket, input, local => {
+    callbacks = local
+    return { $close() {}, nodeProbeUpgrade: async (probe: unknown) => probe } as never
+  })
+  assert.ok(result.accepted && result.protocol.upgradeVersion === 1)
+  assert.equal(await pending, undefined)
+  assert.equal(registry.getNodeEnvRpc(input.nodeId), undefined)
+  callbacks.onEnvExecOutput({ execId: 'stale', text: 'ignored', stream: 'stdout' })
+  assert.deepEqual(events, [])
+  const env = new RemoteExecutionEnv(registry, { nodeId: input.nodeId, cwd: '/' })
+  assert.equal((await env.exec('echo denied', {}, BACKGROUND_CONTEXT)).ok, false)
+  await assert.rejects(env.readTextFile('/file', BACKGROUND_CONTEXT), { code: 'node_offline' })
 })
 
 test('abort between RPC resolution and dispatch never starts a remote command', async t => {

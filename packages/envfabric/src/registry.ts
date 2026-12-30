@@ -2,6 +2,7 @@
  * Compute node WS+birpc connection registry: fail-closed auth, atomic publication,
  * epoch-guarded revocation/eviction, health projection, upgrade waiters, tunnels, and pipe processes.
  */
+import { withinRpcDeadline } from '@helmx/env-io'
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import type { Duplex } from 'node:stream'
 import type { WebSocket as WsSocket } from 'ws'
@@ -18,7 +19,8 @@ import {
   type EnvWatchEvent,
   isEnvWatchEvent, isWatchId,
   type HubEnvStreamFunctions,
-  type NodeCapabilities,
+  isNodeCapabilities, isNodeRpcRange, negotiateNodeProtocol, nodeProtocolDiagnostic, MANUAL_NODE_UPGRADE,
+  type NodeProtocol,
   type NodeEnvRpcFunctions,
   type NodeHealthSnapshot,
   type NodeHeartbeatInput,
@@ -40,17 +42,12 @@ export { HelmxUpgradeBusyError, HelmxUpgradeTimeoutError, HelmxUpgradeCancelledE
 export type { NodeRegisterInput }
 export type { NodeHealthSnapshot, NodeHeartbeatInput } from '@helmx/protocol'
 
-export type NodeSideFunctions = NodeEnvRpcFunctions & {
-  register(input: NodeRegisterInput): Promise<{ ok: boolean; heartbeatMs: number; reason?: string }>
-  heartbeat(nodeId: string, input?: NodeHeartbeatInput): Promise<boolean>
-}
+export type NodeSideFunctions = NodeEnvRpcFunctions
 
 export interface NodeMetadata extends Readonly<Pick<NodeConnection,
   | 'nodeId' | 'hostname' | 'platform' | 'version' | 'installMode' | 'upgradeAttemptId' | 'hubUrl'
-  | 'connectedAt' | 'lastSeenAt' | 'health' | 'healthReceivedAt'
->> {
-  readonly upgradeSupport: { readonly check: boolean; readonly upgrade: boolean }
-}
+  | 'connectedAt' | 'lastSeenAt' | 'health' | 'healthReceivedAt' | 'protocol' | 'connectionEpoch'
+>> {}
 
 export interface NodeConnection {
   nodeId: string
@@ -66,16 +63,15 @@ export interface NodeConnection {
   hubUrl?: string
   health?: NodeHealthSnapshot
   healthReceivedAt?: number
-  capabilities?: NodeCapabilities
+  readonly connectionEpoch: number
+  readonly protocol: NodeProtocol
 }
 
 export interface HubConnectionLocal extends Required<HubEnvStreamFunctions> {}
 
-export interface RegisterOutcome {
-  accepted: boolean
-  reason?: string
-  heartbeatMs?: number
-}
+export type RegisterOutcome =
+  | { accepted: false; reason: string }
+  | { accepted: true; heartbeatMs: number; protocol: NodeProtocol; reason?: never }
 
 export interface NodeRegistryOptions {
   heartbeatTimeoutMs?: number
@@ -110,9 +106,13 @@ function nodeHealthEquals(a: NodeHealthSnapshot | undefined, b: NodeHealthSnapsh
     .every(key => a[key] === b[key]) && a.loadAvg.every((load, i) => load === b.loadAvg[i])
 }
 
-function isValidCapabilities(value: unknown): value is NodeCapabilities {
-  return isJsonObject(value) && typeof value.upgrades === 'boolean' &&
-    ['pipeProcess', 'envWatch', 'envScanTree'].every(key => value[key] === undefined || typeof value[key] === 'boolean')
+async function verifyUpgradeChannel(rpc: NodeEnvRpcFunctions, version: number): Promise<boolean> {
+  if (!rpc.nodeProbeUpgrade) return false
+  const nonce = randomUUID()
+  try {
+    const reply = await withinRpcDeadline(rpc.nodeProbeUpgrade({ version, nonce }), 3_000, () => { throw new Error('upgrade probe timed out') })
+    return reply?.version === version && reply.nonce === nonce
+  } catch { return false }
 }
 
 function deepFreeze<T>(value: T): T {
@@ -133,7 +133,8 @@ export function projectNodeMetadata(conn: NodeConnection): NodeMetadata {
     lastSeenAt: conn.lastSeenAt,
     ...(conn.health !== undefined ? { health: structuredClone(conn.health) } : {}),
     ...(conn.healthReceivedAt !== undefined ? { healthReceivedAt: conn.healthReceivedAt } : {}),
-    upgradeSupport: { check: conn.capabilities?.upgrades === true, upgrade: conn.capabilities?.upgrades === true },
+    connectionEpoch: conn.connectionEpoch,
+    protocol: conn.protocol,
   })
 }
 
@@ -251,15 +252,22 @@ export class NodeRegistry {
     attach: (local: HubConnectionLocal) => BirpcReturn<NodeSideFunctions, HubConnectionLocal>,
   ): Promise<RegisterOutcome> {
     if (this.#closed) return { accepted: false, reason: 'registry closed' }
-    const { nodeId, token, hostname, platform, hubUrl, version, installMode, upgradeAttemptId, capabilities } = input ?? ({} as NodeRegisterInput)
+    const { nodeId, token, hostname, platform, hubUrl, version, installMode, upgradeAttemptId, pendingActivation, capabilities } = input ?? ({} as NodeRegisterInput)
     if (!isValidNodeId(nodeId) || nodeId === DEFAULT_NODE_ID) {
       return { accepted: false, reason: 'invalid nodeId' }
     }
     if (typeof token !== 'string' || token.length === 0) return { accepted: false, reason: 'missing token' }
+    if (typeof hostname !== 'string' || typeof platform !== 'string') return { accepted: false, reason: 'invalid hostname or platform' }
+    if (hubUrl !== undefined && typeof hubUrl !== 'string') return { accepted: false, reason: 'invalid hubUrl' }
     if (version !== undefined && (typeof version !== 'string' || version === '')) return { accepted: false, reason: 'invalid version' }
     if (installMode !== undefined && installMode !== 'source' && installMode !== 'release') return { accepted: false, reason: 'invalid installMode' }
     if (upgradeAttemptId !== undefined && (typeof upgradeAttemptId !== 'string' || upgradeAttemptId === '')) return { accepted: false, reason: 'invalid upgradeAttemptId' }
-    if (capabilities !== undefined && !isValidCapabilities(capabilities)) return { accepted: false, reason: 'invalid capabilities' }
+    if (pendingActivation !== undefined && (pendingActivation !== true || upgradeAttemptId === undefined)) return { accepted: false, reason: 'invalid pendingActivation' }
+    if (!isNodeRpcRange(input.rpcRange) || (input.upgradeRange !== null && !isNodeRpcRange(input.upgradeRange))) {
+      return { accepted: false, reason: `invalid RPC version ranges. ${MANUAL_NODE_UPGRADE}` }
+    }
+    if (!isNodeCapabilities(capabilities)) return { accepted: false, reason: `invalid capabilities. ${MANUAL_NODE_UPGRADE}` }
+    let protocol = negotiateNodeProtocol(input)
 
     const epochAtStart = this.#epochOf(nodeId)
     let valid = false
@@ -269,13 +277,13 @@ export class NodeRegistry {
     if (this.#closed) return { accepted: false, reason: 'registry closed' }
     if (this.#epochOf(nodeId) !== epochAtStart) return { accepted: false, reason: 'register superseded by revoke/replace' }
 
-    let publishEpoch = epochAtStart
+    const publishEpoch = epochAtStart + 1
     let published = false
     let rpc!: BirpcReturn<NodeSideFunctions, HubConnectionLocal>
     const current = () => published && this.#epochOf(nodeId) === publishEpoch && this.#connections.get(nodeId)?.rpc === rpc
     rpc = attach({
       onEnvWatchEvent: (event) => {
-        if (!current()) return
+        if (!current() || !protocol.capabilities.envWatch) return
         const sinks = this.#watchSinks.get(rpc)
         if (!sinks) return
         if (isEnvWatchEvent(event)) sinks.get(event.watchId)?.(event)
@@ -288,7 +296,7 @@ export class NodeRegistry {
         }
       },
       onEnvExecOutput: (event) => {
-        if (!current()) return
+        if (!current() || protocol.rpcVersion === null) return
         const sinks = this.#outputSinks.get(nodeId)
         if (!sinks) return
         for (const sink of sinks) {
@@ -297,25 +305,31 @@ export class NodeRegistry {
       },
     })
 
+    if (protocol.upgradeVersion !== null) {
+      const verified = await verifyUpgradeChannel(rpc, protocol.upgradeVersion)
+      if (this.#closed || socket.readyState !== socket.OPEN || this.#epochOf(nodeId) !== epochAtStart) {
+        return { accepted: false, reason: 'connection closed or superseded during upgrade probe' }
+      }
+      if (!verified) protocol = Object.freeze({ ...protocol, upgradeVersion: null, capabilities: Object.freeze({ ...protocol.capabilities, upgrades: false }) })
+    }
+    // A replacement must be able to serve work and confirm its commit before displacing the old daemon.
+    const candidate = pendingActivation || (upgradeAttemptId !== undefined && this.#upgrades.has(nodeId))
+    if (candidate && (protocol.rpcVersion === null || protocol.upgradeVersion === null)) {
+      return { accepted: false, reason: `upgrade candidate rejected. ${nodeProtocolDiagnostic(protocol)}` }
+    }
     const prev = this.#connections.get(nodeId)
     if (prev !== undefined) this.#evict(nodeId, prev, 'replaced')
-    publishEpoch = this.#epochOf(nodeId)
+    this.#nodeEpoch.set(nodeId, publishEpoch)
 
     const health = sanitizeNodeHealth(input?.health)
     const now = Date.now()
     const conn: NodeConnection = {
-      nodeId, rpc, socket, connectedAt: now, lastSeenAt: now,
-      hostname: typeof hostname === 'string' ? hostname : '',
-      platform: typeof platform === 'string' ? platform : '',
+      nodeId, rpc, socket, connectionEpoch: publishEpoch, connectedAt: now, lastSeenAt: now,
+      hostname, platform,
       ...omitUndefined({ version, installMode, upgradeAttemptId }),
       ...(typeof hubUrl === 'string' && hubUrl !== '' ? { hubUrl } : {}),
       ...(health !== undefined ? { health, healthReceivedAt: now } : {}),
-      ...(capabilities !== undefined ? {
-        capabilities: {
-          upgrades: capabilities.upgrades,
-          ...pickDefinedFields(capabilities, 'pipeProcess', 'envWatch', 'envScanTree'),
-        },
-      } : {}),
+      protocol,
     }
     this.#connections.set(nodeId, conn)
     published = true
@@ -326,7 +340,7 @@ export class NodeRegistry {
     this.#wakeWaiters(nodeId)
     this.#notifyNodeChanged(nodeId, true)
     this.#ensureSweeper()
-    return { accepted: true, heartbeatMs: this.#heartbeatIntervalMs }
+    return { accepted: true, heartbeatMs: this.#heartbeatIntervalMs, protocol }
   }
 
   beginUpgrade(nodeId: string, params: { attemptId: string; targetVersion: string; previousVersion: string; timeoutMs: number }): UpgradeWaiterHandle {
@@ -461,7 +475,8 @@ export class NodeRegistry {
     const normalized = normalizeTunnelTarget(target)
     const conn = this.#closed ? undefined : this.#connections.get(nodeId)
     if (!conn) throw new HelmxError('node_offline', `node ${nodeId} is offline; cannot establish tunnel`, 409, { nodeId })
-    const open = conn.rpc.nodeTunnelOpen
+    this.#requireBusiness(conn)
+    const open = conn.protocol.capabilities.tunnel && conn.rpc.nodeTunnelOpen
     if (!open) throw new HelmxError('node_tunnel_not_supported', `node ${nodeId} daemon does not support passthrough tunnels`, 501, { nodeId })
     const tunnelId = randomUUID()
     const openInput: NodeTunnelOpenInput = { tunnelId, ...(normalized.host === undefined ? {} : { host: normalized.host }), port: normalized.port }
@@ -484,7 +499,8 @@ export class NodeRegistry {
     const { command, cwd, timeoutMs, args, env, unsetEnv, detached, detachable } = normalizeOpenPipeProcessInput(input)
     const conn = this.#closed ? undefined : this.#connections.get(nodeId)
     if (!conn) throw new HelmxError('node_offline', `node ${nodeId} is offline; cannot open pipe process`, 409, { nodeId })
-    if (conn.capabilities?.pipeProcess !== true || conn.rpc.nodePipeOpen === undefined) {
+    this.#requireBusiness(conn)
+    if (!conn.protocol.capabilities.pipeProcess || conn.rpc.nodePipeOpen === undefined) {
       throw new HelmxError('node_capability_unsupported', `node ${nodeId} daemon does not support pipe processes (missing pipeProcess capability)`, 501, { nodeId, capability: 'pipeProcess' })
     }
     const pipeId = randomUUID()
@@ -523,7 +539,7 @@ export class NodeRegistry {
         conn.healthReceivedAt = now
         if (changed) this.#notifyNodeHealthUpdated(nodeId)
       }
-      if (input.upgradeCommit != null) return this.#upgrades.applyCommit(nodeId, conn, input.upgradeCommit)
+      if (input.upgradeCommit != null) return conn.protocol.rpcVersion !== null && conn.protocol.upgradeVersion !== null && this.#upgrades.applyCommit(nodeId, conn, input.upgradeCommit)
     }
     return true
   }
@@ -583,17 +599,16 @@ export class NodeRegistry {
   }
 
   #wakeWaiters(nodeId: string): void {
-    const conn = this.#connections.get(nodeId)
+    const rpc = this.getNodeEnvRpc(nodeId)
     for (const waiter of [...this.#waiters]) {
       if (waiter.nodeId !== nodeId) continue
-      waiter.resolve(conn?.rpc)
+      waiter.resolve(rpc)
     }
   }
 
   async waitForNodeOnline(nodeId: string, context: Context): Promise<NodeEnvRpcFunctions | undefined> {
     if (this.#closed || context.abortSignal?.aborted) return undefined
-    const existing = this.#connections.get(nodeId)
-    if (existing !== undefined) return existing.rpc
+    if (this.#connections.has(nodeId)) return this.getNodeEnvRpc(nodeId)
     return new Promise(resolve => {
       const signal = context.abortSignal
       const abort = () => waiter.resolve(undefined)
@@ -609,7 +624,7 @@ export class NodeRegistry {
 
   subscribeWatch(nodeId: string, rpc: NodeEnvRpcFunctions, watchId: string, sink: (event?: EnvWatchEvent) => void) {
     const conn = this.#connections.get(nodeId)
-    if (conn?.rpc !== rpc || conn.socket.readyState !== conn.socket.OPEN || !conn.capabilities?.envWatch) return undefined
+    if (conn?.rpc !== rpc || conn.socket.readyState !== conn.socket.OPEN || !conn.protocol.capabilities.envWatch) return undefined
     const sinks = this.#watchSinks.get(rpc) ?? new Map<string, (event?: EnvWatchEvent) => void>()
     if (sinks.has(watchId)) throw new Error('Duplicate watch id')
     this.#watchSinks.set(rpc, sinks)
@@ -620,7 +635,14 @@ export class NodeRegistry {
     }
   }
 
-  getNodeEnvRpc(nodeId: string): NodeEnvRpcFunctions | undefined { return this.#connections.get(nodeId)?.rpc }
+  #requireBusiness(conn: NodeConnection): void {
+    if (conn.protocol.rpcVersion === null) throw new HelmxError('node_protocol_incompatible', `node ${conn.nodeId}: ${nodeProtocolDiagnostic(conn.protocol)}`, 409, { nodeId: conn.nodeId })
+  }
+
+  getNodeEnvRpc(nodeId: string): NodeEnvRpcFunctions | undefined {
+    const conn = this.#connections.get(nodeId)
+    return conn && conn.protocol.rpcVersion !== null ? conn.rpc : undefined
+  }
 
   #ensureSweeper(): void {
     if (this.#sweeper !== undefined || this.#closed) return

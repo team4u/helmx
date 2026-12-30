@@ -1,3 +1,4 @@
+import { NODE_RPC_OFFER } from '@helmx/protocol';
 import { controlRequest } from '@helmx/env-io';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -31,13 +32,14 @@ const waitFor = (cond: () => boolean | Promise<boolean>, timeoutMs: number, what
   baseWaitFor(cond, timeoutMs, what, 100);
 
 const CANDIDATE_SCRIPT = [
+  `const offer=${JSON.stringify(NODE_RPC_OFFER)};`,
   "const net=require('node:net'),WS=require(process.env.HELMX_FIXTURE_WS_PATH);",
   "const mode=process.env.HELMX_FIXTURE_MODE??'candidate',id=process.env.HELMX_NODE_INSTANCE_ID,hub=process.env.HELMX_HUB_URL_FIXTURE,att=process.env.HELMX_NODE_UPGRADE_ATTEMPT;",
   "const send=(m)=>{try{process.send(m)}catch{}};",
   "const ctlReady=new Promise(r=>{if(process.platform==='win32'||process.env.HELMX_FIXTURE_BIND_CONTROL!=='1'||!process.env.HELMX_NODE_CONTROL_ENDPOINT)return r();const c=net.createServer();c.listen(process.env.HELMX_NODE_CONTROL_ENDPOINT,()=>{c.unref();r();});c.on('error',()=>r());});",
   "const ws=new WS(hub.replace(/^http/,'ws')+'/ws/node');",
-  "ws.on('open',()=>ws.send(JSON.stringify({t:'q',m:'register',a:[{nodeId:process.env.HELMX_FIXTURE_NODE_ID??'fixture-node',token:process.env.HELMX_FIXTURE_TOKEN??'fix:s',hostname:'fix',platform:process.platform,...(att?{upgradeAttemptId:att}:{})}],i:'r1'})));",
-  "ws.on('message',raw=>{let m;try{m=JSON.parse(typeof raw==='string'?raw:Buffer.from(raw).toString('utf8'))}catch{return}if(m?.t==='s'&&m.i==='r1'){const ok=m.r?.ok===true;ctlReady.then(()=>{send({type:'helmx-node.ready',pid:process.pid,instanceId:id,state:ok?'registered':'starting'});if(mode==='exit'){try{process.disconnect();process.exit(0)}catch{}}if(ok&&mode==='vanish')setTimeout(()=>{try{process.disconnect()}catch{}},30);});}});",
+  "ws.on('open',()=>ws.send(JSON.stringify({t:'q',m:'register',a:[{...offer,nodeId:process.env.HELMX_FIXTURE_NODE_ID??'fixture-node',token:process.env.HELMX_FIXTURE_TOKEN??'fix:s',hostname:'fix',platform:process.platform,...(att?{upgradeAttemptId:att,pendingActivation:true}:{})}],i:'r1'})));",
+  "ws.on('message',raw=>{let m;try{m=JSON.parse(typeof raw==='string'?raw:Buffer.from(raw).toString('utf8'))}catch{return}if(m?.m==='nodeProbeUpgrade')return ws.send(JSON.stringify({t:'s',i:m.i,r:m.a[0]}));if(m?.t==='s'&&m.i==='r1'){const ok=m.r?.ok===true;ctlReady.then(()=>{send({type:'helmx-node.ready',pid:process.pid,instanceId:id,state:ok?'registered':'starting'});if(mode==='exit'){try{process.disconnect();process.exit(0)}catch{}}if(ok&&mode==='vanish')setTimeout(()=>{try{process.disconnect()}catch{}},30);});}});",
   "ws.on('error',()=>{if(mode==='exit'){try{process.exit(0)}catch{}}else ctlReady.then(()=>send({type:'helmx-node.ready',pid:process.pid,instanceId:id,state:'starting'}));});",
   "if(mode==='starting'||mode==='exit')setTimeout(()=>ctlReady.then(()=>{send({type:'helmx-node.ready',pid:process.pid,instanceId:id,state:'starting'});if(mode==='exit')process.exit(0);}),30);",
   "let act=false;process.on('message',m=>{if(!m||m.type!=='helmx-node.activate')return;if(m.pid!==process.pid||m.attemptId!==att)return send({type:'helmx-node.activate-rejected',attemptId:m.attemptId,reason:'context mismatch'});if(mode==='no-ack'||mode==='vanish')return;act=true;send({type:'helmx-node.activated',attemptId:m.attemptId});try{if(process.connected)process.disconnect()}catch{}});",

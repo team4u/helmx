@@ -5,6 +5,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import type { CleanupRegistrar } from '@helmx/test-kit/node';
 import { createSocketBirpcEvents } from '@helmx/env-io/internal/ws';
 import { createBirpc, type BirpcReturn } from 'birpc';
+import { negotiateNodeProtocol } from '@helmx/protocol';
 import type {
   EnvExecOutputEvent,
   NodeEnvRpcFunctions,
@@ -36,7 +37,7 @@ export async function openTokenHub(t: CleanupRegistrar, options: HubOptions = {}
   const register: FakeHubLocal['register'] = options.register ?? ((input) =>
     options.reject || (expectedToken !== '' && input.token !== expectedToken)
       ? { ok: false, heartbeatMs: 0, reason: 'invalid token' }
-      : { ok: true, heartbeatMs: options.heartbeatMs ?? 60_000 });
+      : { ok: true, heartbeatMs: options.heartbeatMs ?? 60_000, protocol: negotiateNodeProtocol(input) });
   const execOutputs: EnvExecOutputEvent[] = [];
   const registrations: NodeRegisterInput[] = [];
   const heartbeats: { nodeId: string; input?: NodeHeartbeatInput }[] = [];
@@ -56,9 +57,13 @@ export async function openTokenHub(t: CleanupRegistrar, options: HubOptions = {}
     wss.handleUpgrade(req, socket, head, (ws) => {
       const rpc = createBirpc<NodeEnvRpcFunctions, FakeHubLocal>(
         {
-          async register(input) {
+          async register(input): Promise<NodeRegisterResult> {
             registrations.push(input);
             const res = await register(input);
+            if (res.ok && res.protocol?.upgradeVersion != null) {
+              const probe = { version: res.protocol.upgradeVersion, nonce: 'fixture-upgrade' };
+              assert.deepEqual(await rpc.nodeProbeUpgrade!(probe), probe);
+            }
             if (res.ok !== true) setTimeout(() => { if (ws.readyState === WebSocket.OPEN) ws.close(4003, 'register rejected'); }, 10).unref();
             return res;
           },

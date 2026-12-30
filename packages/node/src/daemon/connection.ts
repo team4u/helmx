@@ -7,10 +7,11 @@ import process from 'node:process';
 import { WebSocket } from 'ws';
 import { createBirpc } from 'birpc';
 import { withinRpcDeadline } from '@helmx/env-io';
-import { errorMessageOf, omitUndefined } from '@helmx/protocol';
+import { errorMessageOf, isNodeProtocol, MANUAL_NODE_UPGRADE, NODE_RPC_OFFER, nodeProtocolDiagnostic, nodeRpcAllowed, omitUndefined } from '@helmx/protocol';
 import type {
-  DaemonNodeCapabilities,
-  DaemonNodeRegisterInput,
+  NodeProtocol,
+  NodeRegisterInput,
+  NodeUpgradeProbe,
   EnvExecOutputEvent,
   EnvWatchEvent,
   NodeEnvRpcFunctions,
@@ -32,13 +33,12 @@ import { openNodeWsStream } from './ws-stream-client.js';
 import { getNodeVersion } from './upgrader.js';
 
 export interface HubSideFunctions {
-  register(input: DaemonNodeRegisterInput): Promise<NodeRegisterResult>;
+  register(input: NodeRegisterInput): Promise<NodeRegisterResult>;
   heartbeat(nodeId: string, input?: NodeHeartbeatInput): Promise<boolean>;
   onEnvWatchEvent(event: EnvWatchEvent): Promise<void> | void;
   onEnvExecOutput(event: EnvExecOutputEvent): Promise<void> | void;
 }
 
-const DAEMON_CAPABILITIES: DaemonNodeCapabilities = Object.freeze({ upgrades: true, pipeProcess: true, envScanTree: true, envWatch: true });
 const CONNECT_TIMEOUT_MS = 10_000;
 const REGISTER_TIMEOUT_MS = 15_000;
 const CLOSE_SETTLE_TIMEOUT_MS = 10_000;
@@ -46,6 +46,7 @@ const CLOSE_SETTLE_TIMEOUT_MS = 10_000;
 interface ConnectionGeneration {
   server: NodeEnvRpcServer;
   isConnected(): boolean;
+  currentProtocol(): NodeProtocol | undefined;
   sendHeartbeat(): void;
   retire(reason?: string): void;
 }
@@ -93,6 +94,7 @@ export interface DaemonConnectionManager {
   connect(): void;
   isClosed(): boolean;
   isConnected(): boolean;
+  currentProtocol(): NodeProtocol | undefined;
   lastRejectReason(): string | undefined;
   waitUntilRegistered(timeoutMs?: number): Promise<boolean>;
   applyDraining(value: boolean): void;
@@ -122,7 +124,10 @@ export function createDaemonConnectionManager(deps: DaemonConnectionManagerDeps)
   };
 
   const startConnect = (): void => {
-    const socket = new WebSocket(nodeWsUrl);
+    // Process the registration reply before dispatching a request in the same TCP read.
+    const socket = new WebSocket(nodeWsUrl, { allowSynchronousEvents: false });
+    let protocol: NodeProtocol | undefined;
+    let probedVersion: number | null = null;
     let heartbeatTimer: NodeJS.Timeout | undefined;
     const current = () => generation === gen && !closed;
     const registered = () => current() && heartbeatTimer !== undefined;
@@ -159,8 +164,21 @@ export function createDaemonConnectionManager(deps: DaemonConnectionManagerDeps)
 
     const hubRpc = createBirpc<HubSideFunctions, NodeEnvRpcFunctions>(
       // Mount upgrade RPCs outside env server's `pendingOperations` guard to prevent self-deadlock on dispose.
-      Object.assign(Object.create(null), server, { nodeCheckUpgrade: deps.onCheckUpgrade, nodeUpgrade: deps.onUpgrade }),
+      Object.assign(Object.create(null), server, {
+        nodeProbeUpgrade({ version, nonce }: NodeUpgradeProbe) {
+          const range = NODE_RPC_OFFER.upgradeRange;
+          if (!Number.isSafeInteger(version) || version < range.min || version > range.max || typeof nonce !== 'string' || !nonce) throw new Error('invalid upgrade probe');
+          probedVersion = version;
+          return { version, nonce };
+        },
+        nodeCheckUpgrade: deps.onCheckUpgrade, nodeUpgrade: deps.onUpgrade,
+      }),
       {
+        resolver(method, fn) {
+          if (!current()) return undefined;
+          if (method === 'nodeProbeUpgrade') return !registered() && probedVersion === null ? fn : undefined;
+          return registered() && protocol && nodeRpcAllowed(protocol, method) ? fn : undefined;
+        },
         post: (data) => {
           if (socket.readyState !== WebSocket.OPEN) throw new Error(`[birpc] cannot send on non-OPEN WS (readyState=${socket.readyState})`);
           socket.send(JSON.stringify(data));
@@ -206,7 +224,7 @@ export function createDaemonConnectionManager(deps: DaemonConnectionManagerDeps)
     let inFlight = false;
     let queued = false;
     async function beat() {
-      const upgradeCommit = commitAcked ? undefined : deps.getUpgradeCommit();
+      const upgradeCommit = commitAcked || protocol?.upgradeVersion === null || protocol?.rpcVersion === null ? undefined : deps.getUpgradeCommit();
       const request = async () => {
         const health = await collectNodeHealth(dataDir).catch(() => undefined);
         if (!registered()) return false;
@@ -241,7 +259,7 @@ export function createDaemonConnectionManager(deps: DaemonConnectionManagerDeps)
       });
     }
 
-    const gen: ConnectionGeneration = { server, isConnected, sendHeartbeat, retire: onGone };
+    const gen: ConnectionGeneration = { server, isConnected, currentProtocol: () => isConnected() ? protocol : undefined, sendHeartbeat, retire: onGone };
     generation = gen;
     const connectTimeout = setTimeout(() => onGone('connect timeout'), CONNECT_TIMEOUT_MS);
     async function register() {
@@ -249,10 +267,12 @@ export function createDaemonConnectionManager(deps: DaemonConnectionManagerDeps)
       clearTimeout(connectTimeout);
       const health = await collectNodeHealth(dataDir).catch(() => undefined);
       if (!current()) return;
+      const pendingActivation = deps.initialDraining && !deps.getUpgradeCommit();
       const registration = hubRpc.register({
         nodeId: identity.nodeId, token: identity.token, hostname: os.hostname(), platform: process.platform,
-        hubUrl, version: getNodeVersion(), installMode: deps.installMode, capabilities: DAEMON_CAPABILITIES,
+        hubUrl, version: getNodeVersion(), installMode: deps.installMode, ...NODE_RPC_OFFER,
         ...omitUndefined({ upgradeAttemptId: deps.upgradeAttemptId, health }),
+        ...(pendingActivation ? { pendingActivation: true } : {}),
       });
       const failed = Symbol('registration failed');
       const result = await deadline(registration, REGISTER_TIMEOUT_MS).catch(() => failed);
@@ -268,6 +288,14 @@ export function createDaemonConnectionManager(deps: DaemonConnectionManagerDeps)
         log(`registration rejected: ${lastRejectReason}`);
         return onGone(`register rejected (${lastRejectReason})`);
       }
+      if (!isNodeProtocol(result.protocol, NODE_RPC_OFFER, probedVersion) ||
+          (pendingActivation && (result.protocol.rpcVersion === null || result.protocol.upgradeVersion === null))) {
+        lastRejectReason = `invalid negotiated node protocol. ${MANUAL_NODE_UPGRADE}`;
+        return onGone(lastRejectReason);
+      }
+      protocol = Object.freeze({ ...result.protocol, capabilities: Object.freeze(result.protocol.capabilities) });
+      const diagnostic = nodeProtocolDiagnostic(protocol);
+      if (diagnostic) log(diagnostic);
       lastRejectReason = undefined;
       reconnectDelay = reconnectBaseDelayMs;
       budget = Math.min(Math.max(Math.floor(result.heartbeatMs * 3 / 4), 1_000), 30_000);
@@ -303,6 +331,7 @@ export function createDaemonConnectionManager(deps: DaemonConnectionManagerDeps)
     connect,
     isClosed: () => closed,
     isConnected: () => generation?.isConnected() === true,
+    currentProtocol: () => generation?.currentProtocol(),
     lastRejectReason: () => lastRejectReason,
     waitUntilRegistered(timeoutMs = 10_000): Promise<boolean> {
       if (closed) return Promise.resolve(false);
