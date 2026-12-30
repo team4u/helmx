@@ -139,6 +139,7 @@ export async function dirExistsOnNode(ports: WorktreeNodePorts, nodeId: string, 
     if (result.ok) return result.value
     failure = `${result.error.code}: ${result.error.message}`
   } catch (error) {
+    if (error instanceof HelmxError && error.code === 'resource_forbidden') throw error
     failure = errorMessageOf(error)
   }
   throw checkFailed(
