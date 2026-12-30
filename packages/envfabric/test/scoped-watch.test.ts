@@ -62,16 +62,20 @@ test('watch guards reject path escapes and stop after symlink retargeting', asyn
   await watcher.stop()
 })
 
-test('environment cleanup releases one lease without interrupting other consumers', async t => {
+test.for(['unscoped', 'same cwd', 'changed cwd'])('environment cleanup releases only its own watch leases (%s)', async (mode, t) => {
   const cwd = useTempDir(t, 'helmx-watch-lease-')
   const fabric = createTestFabric(t)
-  const a = fabric.execution.envFor('local', cwd)
-  const b = fabric.execution.envFor('local', cwd)
+  const env = (cwd: string) => mode === 'unscoped'
+    ? fabric.execution.envFor('local', cwd)
+    : fabric.execution.envForTarget({ nodeId: 'local', cwd, conversationId: 42 })
+  const a = env(mode === 'changed cwd' ? useTempDir(t, 'helmx-watch-other-') : cwd)
+  const b = env(cwd)
   const hit: number[] = []
   const targets = [{ path: 'missing.txt' }]
   const left = await a.watch(targets, () => hit.push(1), BACKGROUND_CONTEXT)
   const right = await b.watch(targets, () => hit.push(2), BACKGROUND_CONTEXT)
   assert.ok(left.ok && right.ok)
+  if (mode === 'changed cwd') a.cwd = cwd
   await a.cleanup(BACKGROUND_CONTEXT)
   await writeFile(path.join(cwd, 'missing.txt'), 'added')
   await waitFor(() => hit.includes(2), { timeoutMs: 8000 })

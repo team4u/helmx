@@ -45,18 +45,19 @@ export function composeExecutionEnv(
 }
 
 export function createScopedExecutionEnv(
-  base: ExecutionEnv,
+  owner: ExecutionEnv,
   input: EnvTarget,
   composer: EnvOptionsComposer | undefined,
-  options: { cliBinDir?: () => string | undefined; baseForCwd?: (cwd: string, previous: ExecutionEnv) => ExecutionEnv } = {},
+  options: { cliBinDir?: () => string | undefined; filesForCwd?: (cwd: string, previous?: ExecutionEnv) => ExecutionEnv } = {},
 ): ScopedExecutionEnv {
-  // A descriptor can be reused across fabrics and a cached base is shared by every scope at that cwd.
+  // A cached directory can serve file operations, but leases and commands belong to the creating scope.
+  let files = options.filesForCwd?.(owner.cwd) ?? owner
   const target = {
     ...input,
-    get cwd() { return base.cwd },
+    get cwd() { return owner.cwd },
     set cwd(cwd: string) {
-      if (options.baseForCwd) base = options.baseForCwd(cwd, base)
-      else base.cwd = cwd
+      if (options.filesForCwd) files = options.filesForCwd(cwd, files)
+      owner.cwd = cwd
     },
   }
   const exec = async (
@@ -64,28 +65,29 @@ export function createScopedExecutionEnv(
     execOpts: ShellExecOptions | undefined,
     context: Context,
   ): Promise<Result<ShellExecResult, ExecutionError>> => {
-    const current = base
+    const cwd = owner.cwd
     const composed = composer === undefined ? {} : await composer({
       nodeId: target.nodeId,
-      cwd: target.cwd,
+      cwd,
       ...(target.conversationId === undefined ? {} : { conversationId: target.conversationId }),
     })
     const env = composeExecutionEnv(target.nodeId, composed, execOpts?.env, {
       inheritEnv: execOpts?.inheritEnv,
       cliBinDir: options.cliBinDir?.(),
     })
-    return current.exec(command, { ...(execOpts ?? {}), ...(target.nodeId === 'local' ? { inheritEnv: false } : {}), env }, context)
+    return owner.exec(command, { ...execOpts, cwd: execOpts?.cwd ?? cwd, ...(target.nodeId === 'local' ? { inheritEnv: false } : {}), env }, context)
   }
 
-  return new Proxy(base, {
+  return new Proxy(owner, {
     get(_, prop) {
       if (prop === 'target') return target
       if (prop === 'exec') return exec
-      const value = Reflect.get(base, prop)
-      return typeof value === 'function' ? value.bind(base) : value
+      const source = prop === 'watch' || prop === 'cleanup' || prop === 'outputHub' || prop === 'onEnvExecOutput' ? owner : files
+      const value = Reflect.get(source, prop)
+      return typeof value === 'function' ? value.bind(source) : value
     },
     set(_, prop, value) {
-      return Reflect.set(prop === 'cwd' ? target : base, prop, value)
+      return Reflect.set(prop === 'cwd' ? target : owner, prop, value)
     },
   }) as ScopedExecutionEnv
 }

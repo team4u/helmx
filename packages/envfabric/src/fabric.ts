@@ -3,7 +3,7 @@
  * `control` (node control plane + HTTP WS gateways) cleanly without exposing `NodeRegistry`.
  */
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
-import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
+import { BACKGROUND_CONTEXT, withAbortSignal, type Context } from '@earendil-works/chord/context'
 import { createNodePathUsageIo, scanPathUsage, validatePosixScanPath } from '@helmx/env-io'
 import {
   HelmxError,
@@ -194,11 +194,26 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
     onError: (ctx, err) => logReleaseError(`${ctx}: ${errorMessageOf(err)}`),
   })
   const hubPlatform = (): string => options.hubPlatform?.() || process.platform
-  const watches = createWatchPool(logReleaseError)
-  const freshBase = (nodeId: string, cwd: string) =>
-    watches.bind(nodeId, nodeId === 'local'
-      ? createLocalExecutionEnv({ cwd })
-      : new RemoteExecutionEnv(registry, { nodeId, cwd, rpcWaitTimeoutMs: options.remoteRpcWaitTimeoutMs }))
+  const createBackend = (nodeId: string, cwd: string) => nodeId === 'local'
+    ? createLocalExecutionEnv({ cwd })
+    : new RemoteExecutionEnv(registry, { nodeId, cwd, rpcWaitTimeoutMs: options.remoteRpcWaitTimeoutMs })
+  const watches = createWatchPool(logReleaseError, createBackend)
+  // Eviction can drop a directory while commands are still running. Retain only active owners for shutdown.
+  const running = new Set<ExecutionEnv>()
+  const freshBase = (nodeId: string, cwd: string) => {
+    const owner = watches.bind(nodeId, createBackend(nodeId, cwd))
+    const exec = owner.exec.bind(owner)
+    let active = 0
+    owner.exec = async (command, opts, ctx) => {
+      const signal = ctx.abortSignal ? AbortSignal.any([ctx.abortSignal, closing.signal]) : closing.signal
+      active++
+      running.add(owner)
+      try { return await exec(command, opts, withAbortSignal(signal, ctx)) } finally {
+        if (--active === 0) running.delete(owner)
+      }
+    }
+    return owner
+  }
 
   const isNodeTransportOpen = (nodeId: string): boolean => {
     const conn = registry.get(nodeId)
@@ -209,17 +224,18 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
     envFor: freshBase,
     envForTarget(target) {
       const { nodeId, conversationId } = target
-      if (conversationId === undefined) return createScopedExecutionEnv(freshBase(nodeId, target.cwd), target, envOptions, { cliBinDir })
+      const owner = freshBase(nodeId, target.cwd)
+      if (conversationId === undefined) return createScopedExecutionEnv(owner, target, envOptions, { cliBinDir })
       const keyFor = (cwd: string) => `${nodeId}\u0000${cwd}\u0000${conversationId}`
-      const baseForCwd = (cwd: string, previous?: ExecutionEnv) => {
+      const filesForCwd = (cwd: string, previous?: ExecutionEnv) => {
         // A retained scope must not repopulate the cache after eviction or disposal.
-        if (previous && bases.get(keyFor(previous.cwd)) !== previous) return freshBase(nodeId, cwd)
+        if (closing.signal.aborted || (previous && bases.get(keyFor(previous.cwd)) !== previous)) return createBackend(nodeId, cwd)
         const key = keyFor(cwd)
-        const base = bases.get(key) ?? freshBase(nodeId, cwd)
+        const base = bases.get(key) ?? createBackend(nodeId, cwd)
         bases.set(key, base)
         return base
       }
-      return createScopedExecutionEnv(baseForCwd(target.cwd), target, envOptions, { cliBinDir, baseForCwd })
+      return createScopedExecutionEnv(owner, target, envOptions, { cliBinDir, filesForCwd })
     },
     isOnline: (nodeId) => nodeId === 'local' || registry.getNodeEnvRpc(nodeId) !== undefined,
     waitForOnline: async (nodeId, ctx) => nodeId === 'local' || (await registry.waitForNodeOnline(nodeId, ctx)) !== undefined,
@@ -423,14 +439,12 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
       localPipes.clear()
       await watches.dispose()
       await registry.close()
-      const entries = [...bases]
       bases.clear()
-      for (const [key, entry] of entries) {
-        const [nodeId, cwd] = key.split('\u0000')
-        entry.cleanup(BACKGROUND_CONTEXT).catch((err: unknown) =>
-          logReleaseError(`backend cleanup failed (node=${nodeId} cwd=${cwd}): ${errorMessageOf(err)}`),
-        )
-      }
+      const owners = [...running]
+      running.clear()
+      await Promise.all(owners.map(owner => owner.cleanup(BACKGROUND_CONTEXT).catch((err: unknown) =>
+        logReleaseError(`backend cleanup failed (env=${owner.id} cwd=${owner.cwd}): ${errorMessageOf(err)}`),
+      )))
     },
   }
   internalRegistries.set(fabric, registry)

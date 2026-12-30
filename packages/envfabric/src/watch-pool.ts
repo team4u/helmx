@@ -5,12 +5,13 @@ type Listener = (event: FileChange) => void
 interface Entry {
   listeners: Set<Listener>
   controller: AbortController
+  backend: ExecutionEnv
   opening: Promise<Result<FileWatcher, FileError>>
 }
 
 /** A watch belongs to the fabric, not to the first document or RPC caller.
  * Keep each subscriber's cancellation independent, including during startup. */
-export function createWatchPool(report: (msg: string) => void) {
+export function createWatchPool(report: (msg: string) => void, createBackend: (nodeId: string, cwd: string) => ExecutionEnv) {
   const entries = new Map<string, Entry>()
   const closing = new Set<Promise<void>>()
   let disposed = false
@@ -22,14 +23,14 @@ export function createWatchPool(report: (msg: string) => void) {
     entry.controller.abort()
     const task = entry.opening.then(async result => {
       if (result.ok) await result.value.stop(BACKGROUND_CONTEXT)
-    }).catch((e: unknown) => report(`file watch cleanup failed: ${String(e)}`))
+    }).finally(() => entry.backend.cleanup(BACKGROUND_CONTEXT))
+      .catch((e: unknown) => report(`file watch cleanup failed: ${String(e)}`))
     closing.add(task)
     void task.finally(() => closing.delete(task))
     return task
   }
 
   function bind(nodeId: string, env: ExecutionEnv): ExecutionEnv {
-    const open = env.watch.bind(env)
     const cleanup = env.cleanup.bind(env)
     const leases = new Set<() => Promise<void>>()
     env.watch = async (targets, listener, context) => {
@@ -39,7 +40,8 @@ export function createWatchPool(report: (msg: string) => void) {
       const copy = targets.map(({ path, recursive, exclude }) => ({ path, recursive: recursive === true,
         exclude: { hidden: exclude?.hidden === true, names: [...new Set(exclude?.names ?? [])].sort() },
       }))
-      const key = JSON.stringify([nodeId, env.cwd, copy])
+      const cwd = env.cwd
+      const key = JSON.stringify([nodeId, cwd, copy])
       let entry = entries.get(key)
       if (!entry) {
         if (entries.size >= 256) return err(new FileError('invalid', 'Hub file watch capacity reached'))
@@ -52,8 +54,10 @@ export function createWatchPool(report: (msg: string) => void) {
             try { notify(change) } catch (e) { report(`file watch listener failed: ${String(e)}`) }
           }
         }
-        const opening = Promise.resolve().then(() => open(copy, publish, withAbortSignal(controller.signal, BACKGROUND_CONTEXT)))
-        entry = { controller, listeners, opening }
+        // Remote cleanup stops every watch opened by its backend. Only the pool owns this one.
+        const backend = createBackend(nodeId, cwd)
+        const opening = Promise.resolve().then(() => backend.watch(copy, publish, withAbortSignal(controller.signal, BACKGROUND_CONTEXT)))
+        entry = { controller, listeners, backend, opening }
         entries.set(key, entry)
       }
       const shared = entry
