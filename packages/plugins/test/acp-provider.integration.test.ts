@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, test } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
-import { createHubHandler, MCP_META_TOOL_NAME } from '@helmx/hub-http'
+import { MCP_META_TOOL_NAME } from '@helmx/hub-http'
 import { HelmxError, type AgentSpawnRequest, type PluginDefinition } from '@helmx/protocol'
 import {
   ACP_PLUGIN_ID,
@@ -404,12 +404,11 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
   test('T16 E2E Plan Mode parity: warm ACP slot survives /plan ON->OFF, session/set_mode switches in-place, write permission escalates to AskDoc, and /api/mcp filters live', () =>
     withStack('helmx-acp-t16-', async ({ kernel, rootDir, save }) => {
       const stateFile = join(rootDir, 't16-state.json')
-      const hubHandler = createHubHandler({ kernel: kernel as never })
       const postMcp = async (token: string, id: number, args: Record<string, unknown>) => {
-        const res = await hubHandler(new Request('http://127.0.0.1:3202/api/mcp', {
+        const res = await fetch(sNew.mcpServers[0]!.url, {
           method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
           body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: MCP_META_TOOL_NAME, arguments: args } }),
-        }))
+        })
         assert.equal(res.status, 200)
         return (await res.json()) as { result?: { isError?: boolean; content?: Array<{ text: string }> } }
       }
@@ -419,7 +418,8 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
 
       await playTurn(kernel, conv.id, 'turn 1 normal', 1)
 
-      const sNew = readStateEvents(stateFile).find((e) => e['event'] === 'session/new') as { mcpServers: Array<{ headers?: Array<{ name: string; value: string }> }> }
+      const sNew = readStateEvents(stateFile).find((e) => e['event'] === 'session/new') as { mcpServers: Array<{ url: string; headers?: Array<{ name: string; value: string }> }> }
+      assert.equal(sNew.mcpServers[0]?.url, `${kernel.hubUrl}/api/mcp`)
       const authVal = sNew.mcpServers[0]?.headers?.find((h) => h.name === 'Authorization')?.value ?? ''
       assert.ok(authVal.startsWith('Bearer hxr~'))
       const token = authVal.slice('Bearer '.length)

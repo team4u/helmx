@@ -91,8 +91,7 @@ export class KernelRuntime {
   private processTokenHandle:
     | { tokenOf(): string | undefined; tokenForScope(scope: ProcessTokenScope): string | undefined; dispose(): void }
     | undefined
-  private hubUrlValue: string
-  private hubListenInfoValue: HubListenInfo | undefined
+  private endpoint?: { url: string; listen?: HubListenInfo }
   private pluginHost: PluginHost | undefined
   private pluginManagementPort: PluginManagementPort | undefined
   #started = false
@@ -167,7 +166,7 @@ export class KernelRuntime {
     this.registry = init.registry
     this.store = init.store
     this.stashService = init.stash
-    this.hubUrlValue = init.hubUrl ?? `http://127.0.0.1:${process.env['HELMX_PORT'] ?? '3202'}`
+    if (init.hubUrl !== undefined) this.setHubUrl(init.hubUrl)
     this.documentStore = createGlobalDocumentStore(this.store)
     this.kvStore = createPluginKvStore(this.store)
     this.sessionDocStore = createPluginSessionDocStore(this.store)
@@ -523,13 +522,13 @@ export class KernelRuntime {
     try { await attempt } finally { if (this.startPromise === attempt) this.startPromise = undefined }
   }
 
-  setHubUrl(url: string): void {
+  setHubUrl(url: string, listen?: HubListenInfo): () => void {
     if (typeof url !== 'string' || !url) throw new HelmxError('validation_error', `Hub URL must be a non-empty string: ${String(url)}`, 400)
-    this.hubUrlValue = url
-    this.hubListenInfoValue = undefined
+    const endpoint = { url, listen }
+    this.endpoint = endpoint
+    // A closing listener must never withdraw a newer publication, even on the same port.
+    return () => { if (this.endpoint === endpoint) this.endpoint = undefined }
   }
-
-  setHubListenInfo(info: HubListenInfo): void { this.hubListenInfoValue = info }
 
   describeNodeBusy(nodeId: string): string | undefined {
     let busyConvs = 0
@@ -594,8 +593,8 @@ export class KernelRuntime {
   activitySnapshot(): HubActivityCounts { return this.conversations.activitySnapshot() }
   onActivityBusyEntered(listener: () => void): () => void { return this.conversations.onActivityBusyEntered(listener) }
 
-  get hubUrl(): string { return this.hubUrlValue }
-  get hubListenInfo(): HubListenInfo | undefined { return this.hubListenInfoValue }
+  get hubUrl(): string | undefined { return this.endpoint?.url }
+  get hubListenInfo(): HubListenInfo | undefined { return this.endpoint?.listen }
   get processToken(): string | undefined { return this.processTokenHandle?.tokenOf() }
   processTokenForScope(scope: ProcessTokenScope): string | undefined { return this.processTokenHandle?.tokenForScope(scope) }
   get pluginConfigStore(): HelmxPluginConfigStore { return this.svc.pluginConfig }

@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { NotificationEvent, PluginDefinition } from '@helmx/protocol'
+import { startHub } from '@helmx/hub-http'
 import { createAcpPlugin, ACP_PLUGIN_ID, ACP_RUNTIME_DOC, ACP_TURNS_DOC, type AcpSessionRuntimeDoc, type AcpTurnsSessionDoc } from '../../src/acp.js'
 import { saveFakeAcpAgent, type SaveFakeAcpAgentInput } from './acp-test-harness.js'
 import { makeFauxProvider, openMinimalRuntime } from './plugin-test-env.js'
@@ -19,8 +20,16 @@ async function openAcpRuntime(dataDir: string, cwd: string, mode: AcpStackOption
   // Restart exercises several unresponsive processes. Keep the real Hub lifecycle and bound each cancel drain.
   if (mode === 'restart') return openHelmxApp({ ...options, builtinFactories: [() => createAcpPlugin({ cancelDrainMs: 250 })] })
   const hub = await openHelmxApp(options)
-  await hub.kernel.plugins.disable('builtin:title')
-  return hub
+  try {
+    await hub.kernel.plugins.disable('builtin:title')
+    const listener = await startHub({ kernel: hub.kernel, port: 0 })
+    return { ...hub, async close() {
+      try { await listener.close() } finally { await hub.close() }
+    } }
+  } catch (error) {
+    await hub.close()
+    throw error
+  }
 }
 
 export async function openHubStack(prefix: string, opts?: AcpStackOptions & { dataDir?: string; repoDir?: string }) {

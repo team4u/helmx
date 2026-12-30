@@ -1,7 +1,7 @@
 /**
  * `@helmx/hub-http` node adapter tests: `writeWebResponse` (null-body finish, multi-value set-cookie,
  * error rejection & stream cancel) and `startHub(port: 0)` listener lifecycle (loopback bind,
- * setHubUrl/setHubListenInfo, bearer/CORS passthrough, disconnect abort & close() SSE release).
+ * setHubUrl, bearer/CORS passthrough, disconnect abort & close() SSE release).
  */
 import { test, onTestFinished } from 'vitest'
 import assert from 'node:assert/strict'
@@ -69,7 +69,11 @@ test('startHub(port:0): listen-info hooks, bearer/CORS passthrough, client disco
   const urls: string[] = []
   const infos: HubListenInfo[] = []
   const hub = await startHub({
-    kernel: createHttpTestKernel({ setHubUrl: (u) => urls.push(u), setHubListenInfo: (i) => infos.push(i) }),
+    kernel: createHttpTestKernel({ setHubUrl(u, info) {
+      urls.push(u)
+      infos.push(info)
+      return () => { urls.pop() }
+    } }),
     port: 0,
   })
   try {
@@ -78,6 +82,7 @@ test('startHub(port:0): listen-info hooks, bearer/CORS passthrough, client disco
     assert.deepEqual(urls, [hub.url])
     assert.deepEqual([infos.length, infos[0]!.host, infos[0]!.port, infos[0]!.resolvedAddress], [1, '127.0.0.1', port, undefined])
   } finally { await hub.close() }
+  assert.deepEqual(urls, [])
   await (await startHub({ kernel: createHttpTestKernel({}), port: 0 })).close()
 
   // Bearer gate & CORS preflight
@@ -147,7 +152,7 @@ test('closing a file watch releases its subscription and leaves the same Hub ser
   }
 })
 
-test.each(['listen', 'setHubUrl', 'setHubListenInfo'] as const)('startup failure at %s releases attached gateways and socket', async (step) => {
+test.each(['listen', 'setHubUrl'] as const)('startup failure at %s releases attached gateways and socket', async (step) => {
   const calls: string[] = []
   let listener: http.Server | undefined
   const fail = () => { throw new Error(`failed ${step}`) }

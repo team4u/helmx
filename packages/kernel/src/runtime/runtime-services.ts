@@ -227,7 +227,7 @@ export function assembleRuntimeServices(
   const toolDeps = late.toolDeps.bind({
     dataDir,
     defaultCwd: init.cwd,
-    get hubUrl(): string { return runtime.hubUrl },
+    get hubUrl() { return runtime.hubUrl },
     redact,
     contentProtection,
     createStreamingRedactor: () => stashService.createStreamingRedactor(),

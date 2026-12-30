@@ -17,8 +17,7 @@ import { attachPluginChannelGateway } from './ws-plugin-gateway.js'
 
 export type NodeServerKernelTarget = KernelHttpTarget & {
   readonly nodeControl?: NodeControlPort
-  setHubUrl?(url: string): void
-  setHubListenInfo?(info: HubListenInfo): void
+  setHubUrl?(url: string, listen: HubListenInfo): () => void
 }
 
 export interface StartHubOptions {
@@ -185,7 +184,9 @@ export async function startHub(options: StartHubOptions): Promise<NodeHubHandle>
   const closeGateway = async (gateway: { close(): Promise<void> } | undefined, name: string) => {
     try { await gateway?.close() } catch (err) { logError(`node adapter error: closing ${name} failed`, err) }
   }
+  let withdrawEndpoint: (() => void) | undefined
   const closeIngress = () => ingressClosedPromise ??= (async () => {
+    withdrawEndpoint?.()
     await closeGateway(pluginChannelGateway, 'plugin channel gateway')
     for (const controller of inflight) controller.abort()
     inflight.clear()
@@ -222,8 +223,7 @@ export async function startHub(options: StartHubOptions): Promise<NodeHubHandle>
     const address = server.address() as AddressInfo
     const actualPort = address.port
     const url = `http://${formatUrlHost(hostname)}:${actualPort}`
-    kernel.setHubUrl?.(url)
-    kernel.setHubListenInfo?.({
+    withdrawEndpoint = kernel.setHubUrl?.(url, {
       host: hostname,
       ...(address.address && address.address !== hostname ? { resolvedAddress: address.address } : {}),
       port: actualPort,

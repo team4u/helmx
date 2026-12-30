@@ -131,6 +131,22 @@ test('parseHostsFileForFqdn & resolveHostFqdn: discovers canonical FQDN while re
   assert.equal(await resolveHostFqdn({ platform: 'linux', osHostname: () => 'slowbox', readHostsFile: async () => '', lookup: () => new Promise(() => undefined), timeoutMs: 25 }), undefined)
 })
 
+test('only a published listener or an explicit instance URL can supply a local Hub endpoint', async t => {
+  const kernel = await openTestRuntime(t, { autoResume: false, externalSkillRoots: [] })
+  const local = () => kernel.nodes.localNodeInfo().hubAccess
+  assert.equal(local(), undefined)
+  assert.equal(kernel.hubUrl, undefined)
+  const listener = await startHub({ kernel, port: 0 })
+  t.onTestFinished(() => listener.close())
+  assert.equal(local()?.listenPort, listener.port)
+  assert.equal(kernel.hubUrl, listener.url)
+  await listener.close()
+  assert.equal(local(), undefined)
+  assert.equal(kernel.hubUrl, undefined)
+  kernel.setHubUrl('http://localhost:46702')
+  assert.equal(local()?.listenPort, 46702)
+})
+
 test('startHub integration: GET /api/nodes, /api/nodes/endpoints, POST /api/nodes/issue, 503 unavailable, and publicUrl', async (t) => {
   type NodeRow = { id: string; hubAccess?: { listenHost: string; listenPort: number; loopbackOnly: boolean; wildcard: boolean; endpoints: Array<{ url: string; host?: string; kind: string }> } }
 

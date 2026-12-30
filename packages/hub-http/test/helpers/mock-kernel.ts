@@ -43,7 +43,7 @@ export function makeSummary(id: number, title = `conversation ${id}`, overrides:
 // Test doubles implement only the ports exercised by the scenario. Validate supplied
 // methods at the call site and confine the partial-host assertion to this boundary.
 export type HttpTestPorts = {
-  [K in keyof NodeServerKernelTarget]?: K extends 'setHubUrl' | 'setHubListenInfo'
+  [K in keyof NodeServerKernelTarget]?: K extends 'setHubUrl'
     ? NodeServerKernelTarget[K] : Partial<NodeServerKernelTarget[K]>
 }
 

@@ -12,7 +12,7 @@ export type { EnvFabricFactory, EnvFabricFactoryPorts } from './runtime-bootstra
 // product policy) and only takes the narrow `CliBinDirectoryPort` through `KernelRuntimeOptions.cliBin`.
 export type { CliBinDirectoryPort, CliBinDirectoryHost } from './runtime-bootstrap.js'
 // Hub listen endpoint discovery: the transport layer reports the real socket binding back through `HubListenInfo`
-// (`KernelRuntime.setHubListenInfo`) and formats listener URLs with the same host rule as `buildHubAccessInfo`.
+// (`KernelRuntime.setHubUrl`) and formats listener URLs with the same host rule as `buildHubAccessInfo`.
 export { formatUrlHost, type HubListenInfo } from './hub-access.js'
 export { hubVersion } from './semver.js'
 export {

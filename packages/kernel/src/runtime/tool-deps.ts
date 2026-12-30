@@ -13,8 +13,8 @@ export interface HelmxToolDeps {
   contentProtection?: () => import('@helmx/protocol').ContentProtection | undefined
   dataDir: string
   defaultCwd: string
-  /** Hub URL derived from `HELMX_PORT` (e.g. `http://127.0.0.1:3202`; injectable for tests). */
-  hubUrl: string
+  /** Only available after this runtime publishes an endpoint. */
+  hubUrl: string | undefined
   /** Text redaction (global registered secret -> `[REDACTED]`; one-way only). */
   redact(text: string): string
   /** Streaming redactor preserving partial secrets split across arrival chunks. */

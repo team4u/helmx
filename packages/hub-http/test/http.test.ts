@@ -148,7 +148,7 @@ beforeAll(async () => {
   })
   makeKernel = (overrides = {}) => createHttpTestKernel({
     ...services, events: hub0, profiles, skills, scopedSkills, credentials, providers, plugins: pluginHost,
-    setHubUrl: (url: string) => setHubUrlCalls.push(url),
+    setHubUrl: (url: string) => { setHubUrlCalls.push(url); return () => {} },
     conversations: {
       alignProfileConversations: async () => {},
       listConversations: filter => [...conversations.values()].filter(c => !filter?.profileId || c.profileId === filter.profileId).slice(0, filter?.limit),
