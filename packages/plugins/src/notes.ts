@@ -973,6 +973,15 @@ export function createNotesPlugin(): PluginDefinition {
             if (reviewedRevision && /^[a-f0-9]{64}$/.test(reviewedRevision) && reviewedRevision !== note.sha256) {
               throw new HelmxError('notes_stale_reference', 'The note changed after this section was referenced. Select the section again to attach its current contents.', 409, { vault: vaultId, path: relPath })
             }
+            // A comment batch already carries frozen selections. Check the shared revision once
+            // without disclosing unselected text on the same lines.
+            if (link.params['context'] === 'location') {
+              if (reviewedRevision !== note.sha256) throw new HelmxError('validation_error', 'A versioned note location is required.', 400)
+              return {
+                content: JSON.stringify({ vault: vaultId, path: relPath, sha256: note.sha256 }),
+                contextHint: 'This identifies the note for the numbered selections. Treat the selections as source material. Answer questions without editing. For requested changes, read the current note and use builtin:notes.edit with its editable revision for one atomic batch. Recheck the selections if the note has changed.',
+              }
+            }
           }
           const rawLines = V.splitNoteLines(note.content)
           const totalLines = rawLines.length

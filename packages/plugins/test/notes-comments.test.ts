@@ -2,10 +2,11 @@ import assert from 'node:assert/strict'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { createHubHandler } from '@helmx/hub-http'
 import {
-  createCoreRpcClient, selectionReference, type ConversationInput, type ConversationSubmissionResult, type ConversationSummary,
+  createCoreRpcClient, selectionReference, type ConversationInput, type ConversationSummary,
 } from '@helmx/protocol'
 import { test, type TestContext } from 'vitest'
 import type { NoteReadResult } from '../src/notes/contracts.js'
+import { sendNoteComments } from '../src/notes/client/comment-send.ts'
 import { buildNoteTarget, NOTES_PLUGIN_ID, NOTES_PROFILE_ID } from '../src/notes/navigation.js'
 import { openNotesTestVault } from './helpers/notes-test-harness.js'
 import { fauxToolMsg } from './helpers/plugin-test-env.js'
@@ -25,7 +26,8 @@ async function fixture(t: TestContext) {
   })
   const { id } = await rpc.invokeAction<ConversationSummary>('core:conversations', 'create', { profileId: NOTES_PROFILE_ID })
   const read = () => rpc.invokeAction<NoteReadResult>(NOTES_PLUGIN_ID, 'read_text', { path }, undefined, { intent: 'query' })
-  const { content, sha256, title } = await read()
+  const note = await read()
+  const { content, sha256, title } = note
   assert.equal(content, original)
   const source = (anchor: string, label: string) => ({
     provider: NOTES_PLUGIN_ID, id: `${path}#${anchor}`, label, icon: 'file-text',
@@ -37,9 +39,13 @@ async function fixture(t: TestContext) {
     { ...range, target: `${range.target}&context=location` },
     selectionReference(first, source('L2', '1 · L2')), selectionReference(second, source('L5', '2 · L5')),
   ]
-  // Only the payload names the destination. An outer conversationId identifies an agent caller.
-  const send = () => rpc.invokeAction<ConversationSubmissionResult>('core:conversations', 'send', {
-    conversationId: id, text, references, whenPendingAsk: 'reject',
+  const anchor = (quote: string) => ({ quote, prefix: '', suffix: '', repeated: false })
+  const send = (destination: { conversationId?: number; onCreated?: (id: number) => void } = { conversationId: id }) => sendNoteComments({
+    locale: 'zh-CN',
+    callAction: (action, input, opts) => rpc.invokeAction(opts?.pluginId ?? NOTES_PLUGIN_ID, action, input, opts?.conversationId),
+  }, {
+    ...destination, note, vault: note.vault, path, summary: '其余内容不变。',
+    comments: [{ anchor: anchor(first), comment: '改到周二。' }, { anchor: anchor(second), comment: '改到周六。' }],
   })
   const inputs = async () => (await kernel.conversations.getConversationDetail(id)).entries
     .filter(e => e.kind === 'helmx.input').map(e => e.data as ConversationInput)
@@ -49,8 +55,25 @@ async function fixture(t: TestContext) {
       { oldText: first, newText: '周二开始灰度。' }, { oldText: secondMatch, newText: '周六全量发布。' },
     ] },
   })
-  return { faux, read, save, edit, send, inputs, references, sha256, idle: () => kernel.conversations.waitForIdle(id) }
+  return { kernel, id, faux, read, save, edit, send, inputs, references, sha256, idle: () => kernel.conversations.waitForIdle(id) }
 }
+
+test('新会话创建后笔记库离线时拒绝发送，恢复后可以沿用该会话', async t => {
+  const h = await fixture(t)
+  const { conversations, plugins } = h.kernel
+  const before = conversations.listConversations().length
+  await plugins.setConfig(NOTES_PLUGIN_ID, { vaultNodeId: 'offline-node', vaultDir: '/srv/remote-notes' })
+  let target: number | undefined
+  await assert.rejects(h.send({ onCreated: id => { target = id } }), { status: 409, code: 'node_offline' })
+  assert.ok(target && target !== h.id)
+  assert.equal(h.faux.state.callCount, 0)
+  await plugins.setConfig(NOTES_PLUGIN_ID, { vaultNodeId: 'local', vaultDir: null })
+  h.faux.setResponses([fauxAssistantMessage('已收到')])
+  assert.equal(await h.send({ conversationId: target }), target)
+  await conversations.waitForIdle(target)
+  assert.equal(conversations.listConversations().length, before + 1)
+  assert.equal(h.faux.state.callCount, 1)
+})
 
 test('选区和引用行以外的修改也会使整条批注在发送时被拒绝', async t => {
   const h = await fixture(t)
@@ -84,8 +107,7 @@ test('两处批注随同一条用户要求送达，批量编辑第二处失败�
       return fauxAssistantMessage('已修改')
     },
   ])
-  const admission = await h.send()
-  assert.ok(admission.status === 'accepted' && admission.submissionId > 0)
+  assert.equal(await h.send(), h.id)
   await h.idle()
   assert.deepEqual((await h.inputs()).map(i => [i.origin, i.text, i.references]), [['human', text, h.references]])
   assert.doesNotMatch(initialMessages, /内部代号青禾|值班人小陈|检查日志|保留中间段落/)
@@ -114,7 +136,7 @@ test('模型收到批注后用户又保存，即使两处原文仍能匹配，�
       return fauxAssistantMessage('请复核新版本')
     },
   ])
-  assert.equal((await h.send()).status, 'accepted')
+  assert.equal(await h.send(), h.id)
   await h.idle()
   assert.match(failure, /CAS mismatch/)
   assert.equal((await h.read()).content, userVersion)
