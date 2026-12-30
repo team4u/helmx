@@ -8,7 +8,10 @@
   justify-content: space-between; border-bottom: 1px solid var(--border); background: var(--bg); gap: 12px;
 }
 .pane-title-group { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; overflow: hidden; }
-.pane-title-group > .screen-subtitle { white-space: nowrap; overflow-x: clip; text-overflow: ellipsis; min-width: 0; }
+.pane-title-group > .pane-title:has(~ .screen-subtitle) {
+  align-self: baseline; line-height: 1.4; min-width: 0; flex-shrink: 0; max-width: 65%;
+}
+.pane-title-group > .screen-subtitle { align-self: baseline; white-space: nowrap; overflow-x: clip; text-overflow: ellipsis; min-width: 0; }
 .pane-title {
   font-size: 13.5px; font-weight: 500; color: var(--fg); line-height: 46px;
   overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; cursor: default;
