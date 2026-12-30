@@ -2,6 +2,7 @@
  * Shared backend contracts, constants, and JSON Schemas for `builtin:port-forward`.
  * All JSON Schema `description` fields stay plain English (`plugin-display-metadata.test.ts`).
  */
+import type { ResourceDelegation } from '@helmx/protocol'
 import { s, type Infer, type ScreenActivityItem, type SidebarBadgeTone } from '@helmx/protocol/browser'
 
 export {
@@ -46,6 +47,7 @@ export type PortForwardRule = Infer<typeof PORT_FORWARD_RULE_SCHEMA>
 export type PortForwardRuntimeEntry = Infer<typeof PORT_FORWARD_RUNTIME_ENTRY_SCHEMA>
 export type PortForwardViewItem = Infer<typeof MAPPING_VIEW_SCHEMA>
 
+export interface StoredRule extends PortForwardRule { delegation: ResourceDelegation }
 export interface PortForwardRulesDoc { items: PortForwardRule[] }
 export interface PortForwardRuntimeDoc { byId: Record<string, PortForwardRuntimeEntry> }
 export interface PortForwardActivityDoc {

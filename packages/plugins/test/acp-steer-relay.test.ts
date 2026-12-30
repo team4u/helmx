@@ -149,7 +149,7 @@ describe('AcpProcessPool.runSessionPrompt steerCancelSignal', () => {
     onTestFinished(async () => { await pool.stop(); await pipes.cleanupAll() })
     await pool.start()
     const openSlot = (convId: number) => pool.openSlot({
-      agent, conversationId: convId,
+      agent, conversationId: convId, assertRun: () => {},
       nodeId: 'local', cwd: tmp, modelOption: agent.selectedModels[0]!,
     })
     return { stateFile, pool, agent, openSlot }

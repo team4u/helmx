@@ -11,14 +11,14 @@ import {
 import { resolvePluginClientAssets } from './asset-paths.js'
 import { ensureCompanionSkill } from './companion-skill.js'
 import { compactOneLine, descendingSuggestScore, normalizeSearchLimit, rankSearchCandidates } from './search-utils.js'
-import { managementActions } from './tiers/actions.js'
+import { actionResource, canAccess, fixedResource } from './resource-access.js'
 import { createSerialQueue } from './shared-helpers.js'
 import {
   DELETE_OUTPUT_SCHEMA, LIST_OUTPUT_SCHEMA, MAX_PORT_FORWARD_RULES, MUTATION_OUTPUT_SCHEMA,
   PAUSE_RUNTIME_OUTPUT_SCHEMA, PORT_FORWARD_ACTIVITY_DOC, PORT_FORWARD_PLUGIN_ID, PORT_FORWARD_RULES_DOC,
   PORT_FORWARD_RUNTIME_DOC, PORT_FORWARD_SCREEN_ID, PORT_FORWARD_SKILL_ID, RESERVED_HUB_PORTS, STOP_ALL_OUTPUT_SCHEMA,
   type PortForwardActivityDoc, type PortForwardListenerState, type PortForwardPluginConfig, type PortForwardRule,
-  type PortForwardRulesDoc, type PortForwardRuntimeDoc, type PortForwardRuntimeEntry, type PortForwardViewItem,
+  type PortForwardRulesDoc, type PortForwardRuntimeDoc, type PortForwardRuntimeEntry, type PortForwardViewItem, type StoredRule,
 } from './port-forward/contracts.js'
 import { PortForwardManager } from './port-forward/forward-manager.js'
 import {
@@ -32,6 +32,9 @@ export {
   type PortForwardActivityDoc, type PortForwardListenerState, type PortForwardPluginConfig, type PortForwardRule,
   type PortForwardRulesDoc, type PortForwardRuntimeDoc, type PortForwardRuntimeEntry, type PortForwardViewItem,
 }
+
+const collection = fixedResource(PORT_FORWARD_PLUGIN_ID, 'rules', 'manage')
+const ruleResource = actionResource(PORT_FORWARD_PLUGIN_ID, 'rule', 'manage', ({ id }: { id: string }) => id.trim(), collection.resolve())
 
 const portField = (description: string) => s.integer({ minimum: 1, maximum: 65535, description })
 const idSchema = (description: string) => s.object({ id: s.string({ minLength: 1, description }) })
@@ -109,21 +112,50 @@ export function createPortForwardPlugin(): PluginDefinition {
         })),
       }))
 
-      const rulesDoc = ctx.doc<PortForwardRulesDoc>(PORT_FORWARD_RULES_DOC, { items: [] }, { public: true })
-      const runtimeDoc = ctx.doc<PortForwardRuntimeDoc>(PORT_FORWARD_RUNTIME_DOC, { byId: {} }, { public: true, durable: false })
-      const activityDoc = ctx.doc<PortForwardActivityDoc>(
-        PORT_FORWARD_ACTIVITY_DOC, { errorCount: 0, tone: 'neutral', items: [] }, { public: true, durable: false },
-      )
+      const rulesDoc = ctx.doc<{ items: StoredRule[] }>('bindings', { items: [] }, { public: false })
       const writeQueue = createSerialQueue()
-      const readRules = (): PortForwardRule[] => sanitizeRulesDoc(rulesDoc.get()).items
-      const persistRules = async (items: PortForwardRule[]): Promise<void> => {
+      const readRules = (): StoredRule[] => sanitizeRulesDoc(rulesDoc.get()).items
+      const persistRules = async (items: StoredRule[]): Promise<void> => {
         rulesDoc.set({ items })
+        publishRules(items)
+        manager.syncActivity()
         await rulesDoc.flush()
       }
       const getAllowPublicBind = (): boolean => (ctx.getConfig() as PortForwardPluginConfig).allowPublicBind === true
-      const manager = new PortForwardManager({ host: ctx.host, runtimeDoc, activityDoc, getRules: readRules, getAllowPublicBind })
+      const assertRule = (rule: PortForwardRule, tick: 'read' | 'manage') => {
+        ctx.host.assertResourceAccess(ruleResource.resolve(rule, {}), tick)
+        ctx.host.assertResourceAccess([{ provider: 'core:nodes', kind: 'node', id: rule.nodeId }], tick)
+      }
+      const assertManage = (rule: PortForwardRule) => assertRule(rule, 'manage')
+      const captureDelegation = () => {
+        const delegation = ctx.host.captureDelegation()
+        if (delegation.conversationId !== undefined) ctx.host.guardConversationAccess(delegation.conversationId, 'run')
+        return delegation
+      }
+      const visible = (rule: PortForwardRule) => canAccess(() => assertRule(rule, 'read'))
+      const visibleRules = () => readRules().filter(visible)
+      const visibleIds = () => new Set(visibleRules().map(rule => rule.id))
+      const publicRules = ctx.doc<PortForwardRulesDoc>(PORT_FORWARD_RULES_DOC, { items: [] }, {
+        public: true, durable: false, project: ({ items }) => ({ items: items.filter(visible) }),
+      })
+      const publishRules = (items: StoredRule[]) => publicRules.set({ items: items.map(({ delegation: _, ...rule }) => rule) })
+      const runtimeDoc = ctx.doc<PortForwardRuntimeDoc>(PORT_FORWARD_RUNTIME_DOC, { byId: {} }, {
+        public: true, durable: false, project: ({ byId }) => {
+          const ids = visibleIds()
+          return { byId: Object.fromEntries(Object.entries(byId).filter(([id]) => ids.has(id))) }
+        },
+      })
+      const activityDoc = ctx.doc<PortForwardActivityDoc>(PORT_FORWARD_ACTIVITY_DOC, { errorCount: 0, tone: 'neutral', items: [] }, {
+        public: true, durable: false, project: value => {
+          const ids = visibleIds()
+          const items = value.items.filter(item => ids.has(item.id))
+          return { items, errorCount: items.length, tone: items.length ? 'error' : 'neutral' }
+        },
+      })
+      const manager = new PortForwardManager({ host: ctx.host, runtimeDoc, activityDoc, getRules: readRules, getAllowPublicBind, assertManage })
 
-      const toViewItem = (rule: PortForwardRule): PortForwardViewItem => {
+      const toViewItem = ({ delegation: _delegation, ...rule }: StoredRule): PortForwardViewItem => {
+        assertRule(rule, 'read')
         let nodeOnline: boolean | undefined
         try { nodeOnline = ctx.host.nodeIpc.isOnline(rule.nodeId) } catch (err) {
           if (!(err instanceof HelmxError && err.code === 'node_ipc_unavailable')) throw err
@@ -131,22 +163,23 @@ export function createPortForwardPlugin(): PluginDefinition {
         return { ...rule, ...manager.getRuntimeEntry(rule.id), ...(nodeOnline !== undefined ? { nodeOnline } : {}) }
       }
 
-      const withRule = <T>(rawId: string, fn: (rule: PortForwardRule, items: PortForwardRule[]) => Promise<T>) =>
+      const withRule = <T>(rawId: string, fn: (rule: StoredRule, items: StoredRule[]) => Promise<T>) =>
         writeQueue.enqueue(() => {
           const items = readRules()
           const id = rawId.trim()
           const rule = items.find(r => r.id === id)
           if (!rule) throw new HelmxError('not_found', `Port-forward rule '${id}' not found`, 404, { id })
+          assertManage(rule)
           return fn(rule, items)
         })
-      const replaceRule = (items: PortForwardRule[], next: PortForwardRule) =>
+      const replaceRule = (items: StoredRule[], next: StoredRule) =>
         persistRules(items.map(rule => rule.id === next.id ? next : rule))
 
       ctx.service({
         id: 'port-forward-runtime',
-        prepare: () => manager.resetForStart(),
+        prepare() { manager.resetForStart(); publishRules(readRules()) },
         start: () => ensureCompanionSkill(ctx, PORT_FORWARD_SKILL_ID),
-        reconcile: () => manager.reconcile(),
+        reconcile: () => writeQueue.enqueue(() => manager.reconcile()),
         async stop() {
           await manager.stop()
           await writeQueue.drain()
@@ -154,30 +187,30 @@ export function createPortForwardPlugin(): PluginDefinition {
         inUse: () => manager.inUseItems(),
       })
 
-      const action = managementActions(ctx)
-      action({
-        id: 'list',
-        description: 'List all configured port-forward rules merged with live Hub listener runtime state',
+      ctx.action({
+        id: 'list', readOnly: true, exposeToPrompt: false,
+        description: 'List accessible port-forward rules merged with live Hub listener runtime state',
         idempotent: true,
         inputSchema: SCHEMA_PRIMITIVES.emptyObject, outputSchema: LIST_OUTPUT_SCHEMA,
-        handler: () => ({ items: readRules().map(toViewItem), allowPublicBind: getAllowPublicBind() }),
+        handler: () => ({ items: visibleRules().map(toViewItem), allowPublicBind: getAllowPublicBind() }),
       })
 
-      action({
-        id: 'create',
+      ctx.action<Infer<typeof CREATE_INPUT_SCHEMA>, Infer<typeof MUTATION_OUTPUT_SCHEMA>>({
+        id: 'create', resource: collection, exposeToPrompt: false,
         description: 'Create a persistent Hub-to-node TCP port-forward rule and optionally start listening immediately',
         inputSchema: CREATE_INPUT_SCHEMA, outputSchema: MUTATION_OUTPUT_SCHEMA,
         handler: (input) =>
           writeQueue.enqueue(async () => {
             const fields = normalizeRuleFields(input)
             assertListenHostAllowed(fields.listenHost, getAllowPublicBind())
+            const now = Date.now()
+            const rule: StoredRule = { id: randomUUID(), ...fields, createdAt: now, updatedAt: now, delegation: captureDelegation() }
+            assertManage(rule)
             const prevItems = readRules()
             if (prevItems.length >= MAX_PORT_FORWARD_RULES) {
               throw new HelmxError('validation_error', `At most ${MAX_PORT_FORWARD_RULES} port-forward rules are allowed`, 400, { maxRules: MAX_PORT_FORWARD_RULES })
             }
-            assertNoListenConflict(fields, prevItems)
-            const now = Date.now()
-            const rule: PortForwardRule = { id: randomUUID(), ...fields, createdAt: now, updatedAt: now }
+            assertNoListenConflict(fields, prevItems, undefined, visible)
             await persistRules([...prevItems, rule])
             if (rule.enabled) {
               try { await manager.startRule(rule) } catch (err) {
@@ -190,37 +223,43 @@ export function createPortForwardPlugin(): PluginDefinition {
           }),
       })
 
-      action({
-        id: 'update',
+      ctx.action<Infer<typeof UPDATE_INPUT_SCHEMA>, Infer<typeof MUTATION_OUTPUT_SCHEMA>>({
+        id: 'update', resource: ruleResource, exposeToPrompt: false,
         description: 'Update an existing port-forward rule configuration and reconcile its live Hub listener',
         inputSchema: UPDATE_INPUT_SCHEMA, outputSchema: MUTATION_OUTPUT_SCHEMA,
         handler: (input) =>
           withRule(input.id, async (prev, items) => {
             const fields = normalizeRuleFields(input, prev)
             if (fields.enabled || input.listenHost !== undefined) assertListenHostAllowed(fields.listenHost, getAllowPublicBind())
-            assertNoListenConflict(fields, items, prev.id)
-            const nextRule: PortForwardRule = { ...prev, ...fields, updatedAt: Date.now() }
+            const nextRule: StoredRule = { ...prev, ...fields, updatedAt: Date.now(), delegation: captureDelegation() }
+            assertManage(nextRule)
+            assertNoListenConflict(fields, items, prev.id, visible)
             const changed = !sameForwardingEndpoints(prev, nextRule)
             if (!nextRule.enabled || changed) await manager.stopRule(prev.id)
-            if (nextRule.enabled) {
-              try { await manager.startRule(nextRule) } catch (err) {
-                if (prev.enabled && changed) await manager.startRule(prev, { suppressErrorThrow: true })
-                throw err
+            try {
+              if (nextRule.enabled) await manager.startRule(nextRule)
+              assertManage(prev)
+              assertManage(nextRule)
+            } catch (err) {
+              if (changed) {
+                await manager.stopRule(prev.id)
+                if (prev.enabled) await manager.startRule(prev, { suppressErrorThrow: true })
               }
+              throw err
             }
             await replaceRule(items, nextRule)
-            manager.syncActivity()
             return { item: toViewItem(nextRule) }
           }),
       })
 
-      action({
-        id: 'delete',
+      ctx.action({
+        id: 'delete', resource: ruleResource, exposeToPrompt: false,
         description: 'Stop any active listener/tunnels for a port-forward rule and delete it permanently',
         inputSchema: DELETE_INPUT_SCHEMA, outputSchema: DELETE_OUTPUT_SCHEMA,
         handler: (input) =>
           withRule(input.id, async (rule, items) => {
             await manager.stopRule(rule.id, { removeEntry: true })
+            assertManage(rule)
             await persistRules(items.filter((r) => r.id !== rule.id))
             return { deleted: rule.id }
           }),
@@ -230,36 +269,38 @@ export function createPortForwardPlugin(): PluginDefinition {
         ['start', 'Start listening on a port-forward rule and persist enabled=true', true],
         ['stop', 'Stop listening on a port-forward rule, close active tunnels, and persist enabled=false', false],
       ] as const) {
-        action({
-          id, description,
+        ctx.action({
+          id, description, resource: ruleResource, exposeToPrompt: false,
           inputSchema: idSchema(`Rule ID to ${id}`), outputSchema: MUTATION_OUTPUT_SCHEMA,
           handler: (input) => withRule(input.id, async (rule, items) => {
             const changed = rule.enabled !== enabled
             const withDesiredState = () => changed ? { ...rule, enabled, updatedAt: Date.now() } : rule
-            let nextRule: PortForwardRule
+            let nextRule: StoredRule
             if (enabled) {
               assertListenHostAllowed(rule.listenHost, getAllowPublicBind())
-              assertNoListenConflict(rule, items, rule.id)
-              nextRule = withDesiredState()
+              assertNoListenConflict(rule, items, rule.id, visible)
+              nextRule = { ...withDesiredState(), delegation: captureDelegation() }
               await manager.startRule(nextRule)
             } else {
               await manager.stopRule(rule.id)
               nextRule = withDesiredState()
             }
-            if (changed) await replaceRule(items, nextRule)
+            assertManage(nextRule)
+            if (changed || enabled) await replaceRule(items, nextRule)
             return { item: toViewItem(nextRule) }
           }),
         })
       }
 
-      action({
-        id: 'stop_all',
+      ctx.action({
+        id: 'stop_all', resource: collection, exposeToPrompt: false,
         description: 'Persistently disable all port-forward rules and close all listeners and active tunnels',
         cli: { command: ['port-forward', 'stop-all'] },
         inputSchema: SCHEMA_PRIMITIVES.emptyObject, outputSchema: STOP_ALL_OUTPUT_SCHEMA,
         handler: () =>
           writeQueue.enqueue(async () => {
             const items = readRules()
+            items.forEach(assertManage)
             const now = Date.now()
             let stopped = 0
             const nextItems = items.map((r) => {
@@ -267,17 +308,23 @@ export function createPortForwardPlugin(): PluginDefinition {
               return r.enabled ? { ...r, enabled: false, updatedAt: now } : r
             })
             await Promise.all(items.map((r) => manager.stopRule(r.id)))
-            if (nextItems.some((r, idx) => r !== items[idx])) await persistRules(nextItems)
+            if (nextItems.some((r, idx) => r !== items[idx])) {
+              items.forEach(assertManage)
+              await persistRules(nextItems)
+            }
             return { stopped }
           }),
       })
 
-      action({
-        id: 'pause_runtime',
+      ctx.action({
+        id: 'pause_runtime', resource: collection, exposeToPrompt: false,
         description: 'Close all active Hub listeners and forwarded tunnels in memory without modifying persisted enabled flags',
         cli: { command: ['port-forward', 'pause-runtime'] },
         inputSchema: SCHEMA_PRIMITIVES.emptyObject, outputSchema: PAUSE_RUNTIME_OUTPUT_SCHEMA,
-        handler: () => manager.pauseAllRuntime(),
+        handler: () => writeQueue.enqueue(async () => {
+          readRules().forEach(assertManage)
+          return manager.pauseAllRuntime()
+        }),
       })
 
       const toSearchItem = (rule: PortForwardRule, score: number): PluginSearchItem => {
@@ -298,7 +345,7 @@ export function createPortForwardPlugin(): PluginDefinition {
           if (signal.aborted) return []
           const activeNodeId = input.surface?.kind === 'nodes' ? input.surface.entityId : undefined
           return rankSearchCandidates<PortForwardRule, PluginSearchItem>({
-            query: input.query, limit: input.limit, signal, items: readRules(),
+            query: input.query, limit: input.limit, signal, items: visibleRules(),
             fields: (rule) => ({
               // Keep random UUID in secondary so direct lookup works without fuzzy-subsequence false positives.
               primary: [compactOneLine(ctx.host.redact(rule.name))],
@@ -318,7 +365,7 @@ export function createPortForwardPlugin(): PluginDefinition {
           const maxResults = normalizeSearchLimit(input.limit)
           if (maxResults === 0) return []
           const activeNodeId = input.surface.kind === 'nodes' ? input.surface.entityId : undefined
-          const ordered = readRules()
+          const ordered = visibleRules()
             .map((rule) => ({ rule, state: manager.getRuntimeEntry(rule.id).listenerState }))
             .sort((a, b) => {
               if (activeNodeId !== undefined) {

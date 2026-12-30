@@ -10,6 +10,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 import type { AssistantMessage, Message, Provider, SimpleStreamOptions, TranscriptContext } from '@earendil-works/pi-ai'
 import { PluginHost } from '@helmx/kernel'
+import { ResourceAccessService } from '@helmx/platform'
 import { createPluginHostBackendFixture } from '@helmx/kernel/testing'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import {
@@ -202,6 +203,7 @@ export async function createAcpHostHarness(opts: AcpHostHarnessOptions = {}) {
   const baseFixture = createPluginHostBackendFixture()
   const hostBackend = {
     ...baseFixture,
+    resourceAccess: new ResourceAccessService(tmp),
     listModels: async (): Promise<ModelCatalog> => ({
       models: [],
       thinkingLevels: {},

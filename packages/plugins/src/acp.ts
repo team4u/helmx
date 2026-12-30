@@ -17,6 +17,8 @@ import {
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import { asConversationEntryEvent, asDeletedConversationId, createSerialQueue, getConversationOrUndefined } from './shared-helpers.js'
 import * as C from './acp/contracts.js'
+import { canAccess } from './resource-access.js'
+import { agentResource, assertAgent, assertNode, canReadAgent, canReadBinding, guardExecution, parkResource, probeResource } from './acp/access.js'
 import { isAgentConfigDirtyForPool } from './acp/dialects.js'
 import { resolveOptionalHubUrlForNode } from './acp/mcp-config.js'
 import { AcpProcessPool } from './acp/pool.js'
@@ -103,11 +105,34 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
     version: '0.1.0',
     ...resolvePluginClientAssets(C.ACP_PLUGIN_ID, 'acp', 'acp_plugin_client_missing'),
     definePlugin(ctx) {
-      const agentsDoc = ctx.doc<C.AcpAgentsDoc>(C.ACP_AGENTS_DOC, { version: 1, agents: [] }, { public: true, durable: true })
-      const statusDoc = ctx.doc<C.AcpStatusDoc>(C.ACP_STATUS_DOC, { byAgent: {} }, { public: true, durable: false })
+      const projectConfig = (agent: C.AcpAgentConfig): C.AcpAgentConfig => {
+        const { lastProbe, ...config } = agent
+        return lastProbe && !canAccess(() => assertNode(ctx.host, lastProbe.nodeId, 'read')) ? config : agent
+      }
+      const readable = (agent: C.AcpAgentConfig) => canReadAgent(ctx.host, agent)
+      const visibleBinding = (binding: { agentId: string; nodeId: string }) => canReadBinding(ctx.host, binding)
+      const readableSession = (id?: number) => id !== undefined && canAccess(() => ctx.host.guardConversationAccess(id, 'read'))
+      const agentsDoc = ctx.doc<C.AcpAgentsDoc>(C.ACP_AGENTS_DOC, { version: 1, agents: [] }, {
+        public: true, durable: true,
+        project: value => ({ version: 1, agents: value.agents.filter(readable).map(projectConfig) }),
+      })
+      const statusDoc = ctx.doc<C.AcpStatusDoc>(C.ACP_STATUS_DOC, { byAgent: {} }, {
+        public: true, durable: false,
+        project: ({ byAgent }): C.AcpStatusDoc => ({ byAgent: Object.fromEntries(readAgents()
+          .filter(agent => Object.hasOwn(byAgent, agent.id) && readable(agent))
+          .map(agent => [agent.id, pool.visibleCounts(agent.id)])) }),
+      })
       const sessionDoc = ctx.sessionDoc<AcpConversationBinding | null>(ACP_SESSION_DOC, null, { public: false, durable: true })
-      const turnsDoc = ctx.sessionDoc<AcpTurnsSessionDoc | null>(ACP_TURNS_DOC, null, { public: true, durable: true })
-      const runtimeDoc = ctx.sessionDoc<AcpSessionRuntimeDoc | null>(ACP_RUNTIME_DOC, null, { public: true, durable: false })
+      const turnsDoc = ctx.sessionDoc<AcpTurnsSessionDoc | null>(ACP_TURNS_DOC, null, {
+        public: true, durable: true, project: (value, id) => value && readableSession(id) ? {
+          turns: value.turns.filter(visibleBinding),
+          ...(value.lastBinding && visibleBinding(value.lastBinding) ? { lastBinding: value.lastBinding } : {}),
+        } : null,
+      })
+      const runtimeDoc = ctx.sessionDoc<AcpSessionRuntimeDoc | null>(ACP_RUNTIME_DOC, null, {
+        public: true, durable: false, project: (value, id) => value && readableSession(id) && visibleBinding(value)
+          ? { ...value, activeTurn: value.activeTurn && visibleBinding(value.activeTurn) ? value.activeTurn : null } : null,
+      })
 
       const writeQueue = createSerialQueue()
       let cachedAgents: C.AcpAgentConfig[] | undefined
@@ -119,7 +144,9 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
       const persistAgents = async (agents: C.AcpAgentConfig[]): Promise<C.AcpAgentConfig[]> => {
         const sanitized = C.sanitizeAgentsDoc({ version: 1, agents })
         agentsDoc.set(sanitized)
-        cachedAgents = sanitized.agents
+        // Keep the identity pinned by concurrent probes/launches of untouched agents.
+        const unchanged = new Map(cachedAgents?.filter(agent => agents.includes(agent)).map(agent => [agent.id, agent]))
+        cachedAgents = sanitized.agents.map(agent => unchanged.get(agent.id) ?? agent)
         try {
           await agentsDoc.flush()
         } catch (err) {
@@ -169,8 +196,10 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
       }
 
       const toSummary = (agent: C.AcpAgentConfig): C.AcpAgentSummary => {
-        const counts = pool.counts(agent.id)
-        return { ...agent, activeExecutions: counts.active, warmIdleProcesses: counts.idle }
+        assertAgent(ctx.host, agent.id, 'read')
+        assertNode(ctx.host, agent.defaultNodeId, 'read')
+        const counts = pool.visibleCounts(agent.id)
+        return { ...projectConfig(agent), activeExecutions: counts.active, warmIdleProcesses: counts.idle }
       }
 
       const loadCatalogSafe = async (): Promise<ModelCatalog | undefined> => {
@@ -309,6 +338,9 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
           if (!agent) return { action: 'continue' }
 
           const parentConv = getConversationOrUndefined(ctx.host, request.parentConversationId)
+          const target = C.resolveAcpRequestedTarget(agent, { nodeId: request.nodeId, cwd: request.cwd })
+          const check = guardExecution(ctx.host, request.parentConversationId, agent.id, target.nodeId)
+          check()
           const workflowMeta = isJsonObject(request.meta?.[WORKFLOW_PLUGIN_ID]) ? request.meta![WORKFLOW_PLUGIN_ID] : undefined
           const hasBackgroundRunId = typeof workflowMeta?.['runId'] === 'string' && workflowMeta['runId'].trim() !== ''
           if (!(parentConv?.ownedBy === 'human' && hasBackgroundRunId)) {
@@ -316,7 +348,6 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
           }
           if (request.resume !== undefined || request.reattach !== undefined) return { action: 'continue' }
 
-          const target = C.resolveAcpRequestedTarget(agent, { nodeId: request.nodeId, cwd: request.cwd })
           if ((request.nodeId !== undefined || target.nodeId === undefined) && (request.cwd !== undefined || target.cwd === undefined)) {
             return { action: 'continue' }
           }
@@ -328,6 +359,7 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
             ...(target.cwd !== undefined ? { requestCwd: target.cwd } : {}),
             ...(request.fork === true ? { fork: true } : {}),
           })
+          check()
           return {
             action: 'transform',
             value: { ...request, nodeId: target.nodeId, ...(target.cwd !== undefined ? { cwd: target.cwd } : {}) },
@@ -360,6 +392,8 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
           const concrete = await resolveConcreteModelRef(modelRef)
           const parsed = concrete ? C.parseAcpCanonicalModelRef(concrete) : undefined
           if (!parsed) return
+          assertAgent(ctx.host, parsed.agentId, 'run')
+          assertNode(ctx.host, nodeId, 'run')
           const agent = getAgent(parsed.agentId)
           if (!agent) throw new HelmxError('acp_agent_not_found', `ACP agent '${parsed.agentId}' is not configured`, 404, { agentId: parsed.agentId })
           if (!agent.enabled) throw new HelmxError('acp_agent_disabled', `ACP agent '${parsed.agentId}' is disabled`, 409, { agentId: parsed.agentId })
@@ -392,10 +426,12 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
         id: string, idempotent: boolean, description: string,
         inputSchema: Schema<I>, outputSchema: Schema<O>,
         handler: PluginActionSpec<NoInfer<I>, NoInfer<O>>['handler'],
-      ) => ctx.action<I, O>({ id, description, exposeToPrompt: false, idempotent, inputSchema, outputSchema, handler })
+        resource?: PluginActionSpec<NoInfer<I>, NoInfer<O>>['resource'],
+      ) => ctx.action<I, O>({ id, description, exposeToPrompt: false, idempotent, readOnly: idempotent, inputSchema, outputSchema, handler, resource })
 
-      const deleteAgentSecrets = async (id: string, keys: readonly string[]) => {
+      const deleteAgentSecrets = async (id: string, keys: readonly string[], checkAccess: () => void) => {
         for (const key of keys) {
+          checkAccess()
           const storeKey = C.secretEnvKey(id, key)
           await ctx.host.secrets.delete(storeKey)
           pool.releaseSecretRedaction(storeKey)
@@ -406,27 +442,42 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
         'list', true, 'List configured ACP agents and pool counts',
         SCHEMA_PRIMITIVES.emptyObject, C.ACP_LIST_OUTPUT_SCHEMA,
         () => {
-          const { active, idle } = pool.counts()
-          return { agents: readAgents().map(toSummary), activeExecutions: active, warmIdleProcesses: idle }
+          const agents = readAgents().filter(readable).map(toSummary)
+          return {
+            agents,
+            activeExecutions: agents.reduce((sum, agent) => sum + agent.activeExecutions, 0),
+            warmIdleProcesses: agents.reduce((sum, agent) => sum + agent.warmIdleProcesses, 0),
+          }
         },
       )
 
       register(
-        'probe', true, 'Probe an ACP CLI on a node for version, capabilities, and models',
+        'probe', false, 'Probe an ACP CLI on a node for version, capabilities, and models',
         C.ACP_PROBE_INPUT_SCHEMA, C.ACP_PROBE_OUTPUT_SCHEMA,
         async (input, actionCtx) => {
           if (input.env) C.assertValidEnvRecord(input.env, 'env')
           if (input.secretEnv) C.assertValidEnvRecord(input.secretEnv, 'secretEnv')
-          const rawResult = await pool.probe(input, actionCtx.signal)
+          const id = input.id === undefined ? undefined : C.assertValidAgentId(input.id)
+          const source = id ? getAgent(id) : undefined
+          const caller = ctx.host.captureDelegation().conversationId
+          const checkCaller = caller === undefined ? undefined : ctx.host.guardConversationAccess(caller, 'run')
+          const nodeId = C.assertValidNodeIdOrDefault(input.nodeId ?? source?.defaultNodeId)
+          const checkAccess = () => {
+            checkCaller?.()
+            ctx.host.assertResourceAccess(probeResource.resolve(input, actionCtx), 'manage')
+            if (source) assertNode(ctx.host, source.defaultNodeId, 'run')
+            assertNode(ctx.host, nodeId, 'run')
+            if (id && getAgent(id) !== source) throw new HelmxError('resource_changed', 'ACP configuration changed during probe', 409)
+          }
+          const rawResult = await pool.probe({ ...input, id, nodeId }, checkAccess, actionCtx.signal)
+          checkAccess()
           const result: C.AcpProbeOutput = { ...rawResult, availableModels: C.sanitizeModelOptions(rawResult.availableModels) }
 
-          if (input.id) {
-            const targetId = input.id.trim()
+          if (source) {
             await writeQueue.enqueue(async () => {
+              checkAccess()
               const current = readAgents()
-              const idx = current.findIndex((a) => a.id === targetId)
-              if (idx === -1) return
-              const existingAgent = current[idx]!
+              const existingAgent = source
               const probedById = new Map(result.availableModels.map((m) => [m.id, m]))
               const refreshedSelected = C.sanitizeModelOptions(existingAgent.selectedModels.map((s) => probedById.get(s.id) ?? s))
               const activeDefault = existingAgent.defaultModelId
@@ -443,12 +494,15 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
                 lastProbe: { at: Date.now(), ...snapshot },
               }
               if (!keepDefaultThinking) delete updatedAgent.defaultThinkingLevel
-              await persistAgents(current.map((a, i) => (i === idx ? updatedAgent : a)))
+              await persistAgents(current.map(a => a === source ? updatedAgent : a))
+              pool.publishStatus()
               await refreshAcpModelCatalog()
             })
           }
+          checkCaller?.()
+          assertNode(ctx.host, nodeId, 'read')
           return result
-        },
+        }, probeResource,
       )
 
       register(
@@ -482,6 +536,12 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
             const prevAgents = readAgents()
             const existingIdx = prevAgents.findIndex((a) => a.id === id)
             const existing = existingIdx === -1 ? undefined : prevAgents[existingIdx]
+            const checkAccess = () => {
+              assertAgent(ctx.host, id, 'manage')
+              assertNode(ctx.host, defaultNodeId, 'run')
+              if (existing) assertNode(ctx.host, existing.defaultNodeId, 'run')
+            }
+            checkAccess()
             if (!existing && prevAgents.length >= C.ACP_MAX_AGENTS) {
               throw new HelmxError('validation_error', `At most ${C.ACP_MAX_AGENTS} ACP agents are allowed`, 400, { maxAgents: C.ACP_MAX_AGENTS })
             }
@@ -527,13 +587,16 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
 
             const secretChanged = secretsToDelete.length + secretsToSet.length > 0
             const dirtyForPool = existing ? isAgentConfigDirtyForPool(existing, nextAgent, secretChanged) : false
+            if (dirtyForPool) pool.assertParkAccess({ agentId: id })
             for (const { varName, value } of secretsToSet) {
+              checkAccess()
               const storeKey = C.secretEnvKey(id, varName)
               await ctx.host.secrets.set(storeKey, value)
               pool.registerSecretRedaction(storeKey, value)
             }
-            await deleteAgentSecrets(id, secretsToDelete)
+            await deleteAgentSecrets(id, secretsToDelete, checkAccess)
 
+            checkAccess()
             const persistedList = await persistAgents(
               existingIdx === -1 ? [...prevAgents, nextAgent] : prevAgents.map((a, idx) => (idx === existingIdx ? nextAgent : a)),
             )
@@ -541,7 +604,7 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
             const parkedProcesses = dirtyForPool ? pool.park({ agentId: id }).parkedProcesses : (pool.publishStatus(), 0)
             await refreshAcpModelCatalog()
             return { agent: toSummary(saved), parkedProcesses }
-          }),
+          }), agentResource,
       )
 
       register(
@@ -549,26 +612,36 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
         C.ACP_REMOVE_INPUT_SCHEMA, C.ACP_REMOVE_OUTPUT_SCHEMA,
         (input) =>
           writeQueue.enqueue(async () => {
-            const id = input.id.trim()
+            const id = C.assertValidAgentId(input.id)
+            assertAgent(ctx.host, id, 'manage')
             const prevAgents = readAgents()
             const existing = prevAgents.find((a) => a.id === id)
             if (!existing) throw new HelmxError('not_found', `ACP agent '${id}' not found`, 404, { id })
+            const checkAccess = () => {
+              assertAgent(ctx.host, id, 'manage')
+              assertNode(ctx.host, existing.defaultNodeId, 'run')
+            }
+            checkAccess()
             if (pool.hasActiveExecutionsForAgent(id)) {
               throw new HelmxError('acp_agent_busy', `ACP agent '${id}' has active executions in flight; wait or abort before removing`, 409, { id })
             }
             const { parkedProcesses } = pool.park({ agentId: id })
-            await deleteAgentSecrets(id, existing.secretEnvKeys)
+            await deleteAgentSecrets(id, existing.secretEnvKeys, checkAccess)
+            checkAccess()
             await persistAgents(prevAgents.filter((a) => a.id !== id))
             pool.publishStatus()
             await refreshAcpModelCatalog()
             return { removed: true as const, id, parkedProcesses }
-          }),
+          }), agentResource,
       )
 
       register(
         'park', false, 'Close warm idle ACP processes (optional agentId/nodeId filter)',
         C.ACP_PARK_INPUT_SCHEMA, C.ACP_PARK_OUTPUT_SCHEMA,
-        (input) => pool.park(input),
+        (input) => pool.park({
+          agentId: input.agentId === undefined ? undefined : C.assertValidAgentId(input.agentId),
+          nodeId: input.nodeId === undefined ? undefined : C.assertValidNodeIdOrDefault(input.nodeId),
+        }), parkResource,
       )
 
       const label = { en: 'ACP Agents', 'zh-CN': 'ACP 代理' }
