@@ -83,7 +83,8 @@ async function fixture(t: TestContext) {
   }
   const inspect = (id: string) => inspectRun(runtime.kernel, id)
   const settled = async (id: string) => {
-    await waitFor(async () => (await inspect(id)).status !== 'running')
+    // inspect can see the live outcome before checkpointRun writes the detail and commits its header.
+    await waitFor(() => readPersistedHeader(runtime.kernel, id).status !== 'running')
     return inspect(id)
   }
   const run = async (script?: string, resumeFromRunId?: string) => {
