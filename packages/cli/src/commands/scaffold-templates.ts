@@ -1,9 +1,13 @@
 /** Scaffold templates for `plugins init` (pure data module): minimal / full / app. */
+import { PLUGIN_SDK_VERSION, type PluginSdkRange } from '@helmx/protocol'
+
+const sdk = { min: PLUGIN_SDK_VERSION, max: PLUGIN_SDK_VERSION } satisfies PluginSdkRange
+
 export type ScaffoldTemplate = 'minimal' | 'full' | 'app'
 export const SCAFFOLD_TEMPLATES: readonly ScaffoldTemplate[] = ['minimal', 'full', 'app']
 
 export const SCAFFOLD_PLUGIN_JSON = (id: string, template: ScaffoldTemplate) =>
-  `${JSON.stringify({ id, name: template === 'app' ? `${id} App` : `${id} Plugin`, version: '0.1.0', main: 'index.ts', ...(template !== 'minimal' ? { clientRoot: './client' } : {}) }, null, 2)}\n`
+  `${JSON.stringify({ id, name: template === 'app' ? `${id} App` : `${id} Plugin`, version: '0.1.0', sdk, main: 'index.ts', ...(template !== 'minimal' ? { clientRoot: './client' } : {}) }, null, 2)}\n`
 
 export const HELMX_SDK_TSCONFIG_PATHS: Readonly<Record<string, readonly string[]>> = {
   '@helmx/protocol': ['./.helmx/types/protocol/index.d.ts'],

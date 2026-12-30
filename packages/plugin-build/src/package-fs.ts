@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path';
 import { compareCodeUnit, HelmxError, isJsonObject, isReservedPluginNamespace, type PluginPackageSource } from '@helmx/protocol';
 import { isOutsideBase, normalizeContainmentPath } from './client-paths.js';
 import { verifyDeclaredPrebuiltDir } from './external-loader.js';
-import { inspectPluginDirManifest, readLoaderManifestLists, readManifestMeta } from './plugin-manifest.js';
+import { inspectPluginDirManifest, readLoaderManifestLists, readManifestMeta, requirePluginSdk } from './plugin-manifest.js';
 import { commandError, tailLines, type RunResult } from './package-runner.js';
 
 const COPY_IGNORE = new Set(['node_modules', '.git', '.staging']);
@@ -177,6 +177,8 @@ export async function fetchIntoStaging(
 
 export async function installRuntimeDeps(dir: string, run: StageRunner, stage: PackageStage): Promise<void> {
   const inspected = inspectPluginDirManifest(dir);
+  if (!inspected.pluginJson && !inspected.helmxField) return; // doctor reports the missing manifest without running npm.
+  requirePluginSdk(inspected);
   const declaredClientSpecs = readLoaderManifestLists(inspected).clientDependencies;
   const clientSpecs = verifyDeclaredPrebuiltDir(dir, inspected) !== undefined ? [] : declaredClientSpecs;
   if (inspected.packageJsonNonObject) {

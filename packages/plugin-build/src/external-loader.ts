@@ -26,6 +26,7 @@ import { assertContainedInPluginDir, describeError } from './client-paths.js';
 import { externalPluginsDir, installedPluginDirectories } from './installed-plugins-dir.js';
 import {
   MANIFEST_PLUGIN_ID_PATTERN,
+  PluginSdkError,
   dedupePreserveOrder,
   inspectPluginDirManifest,
   readLoaderManifestLists,
@@ -56,14 +57,19 @@ export async function requirePluginSummary(
 }
 
 export async function resolvePluginEntry(dirPath: string): Promise<string> {
-  return resolvePluginEntryFromManifest(inspectPluginDirManifest(dirPath, { readPackageJson: 'when-no-plugin-json' }));
+  return resolvePluginEntryFromManifest(inspectPluginDirManifest(dirPath));
 }
 
 export async function importPluginDefinition(
   dirPath: string,
-  entryPath: string,
+  expectedEntryPath?: string,
   options: { generation?: number } = {},
 ): Promise<PluginDefinition> {
+  // A doctor result or an earlier resolution cannot authorize an import after a directory swap.
+  const entryPath = resolvePluginEntryFromManifest(inspectPluginDirManifest(dirPath));
+  if (expectedEntryPath !== undefined && entryPath !== expectedEntryPath) {
+    throw new HelmxError('plugin_manifest_invalid', `External plugin entry no longer matches the manifest: ${dirPath}`, 409, { dirPath, entryPath, expectedEntryPath });
+  }
   const href = pathToFileURL(entryPath).href;
   const entryUrl = options.generation === undefined ? href : `${href}?helmxgen=${options.generation}`;
   let mod: { default?: unknown; plugin?: unknown };
@@ -183,23 +189,41 @@ export function normalizeDefinition(definition: PluginDefinition, dirPath: strin
   return normalized;
 }
 
+export function failedPluginMeta(dirPath: string, dirName: string) {
+  let meta: Record<string, unknown> = {};
+  try {
+    const inspected = inspectPluginDirManifest(dirPath);
+    meta = inspected.pluginJson ?? inspected.helmxField ?? {};
+  } catch {
+    // The scan error carries the original manifest diagnostic even when no identity is readable.
+  }
+  const safeName = dirName.replace(/[^A-Za-z0-9_-]/g, '_') || 'external';
+  const id = typeof meta['id'] === 'string' && /^[A-Za-z0-9_-]+$/.test(meta['id']) ? meta['id'] : safeName;
+  return { id, safeName, meta };
+}
+
+type PluginSource = { dir: string; definition: PluginDefinition } | { dir: string; error: PluginSdkError };
+
 async function findPluginSource(
   dataDir: string,
   pluginId: string,
   options: { transform?: BackendTsTransformFn } = {},
-): Promise<{ dir: string; definition: PluginDefinition } | undefined> {
-  const hits: Array<{ dir: string; definition: PluginDefinition }> = [];
-  for (const { dir: dirPath } of installedPluginDirectories(dataDir)) {
+): Promise<PluginSource | undefined> {
+  const matches: PluginSource[] = [];
+  const failures: PluginSource[] = [];
+  for (const { name, dir: dirPath } of installedPluginDirectories(dataDir)) {
     const releaseTsRoot = registerPluginTsRoot(dirPath, { transform: options.transform });
     try {
-      const definition = await importPluginDefinition(dirPath, await resolvePluginEntry(dirPath));
-      if (definition.id === pluginId) hits.push({ dir: dirPath, definition });
-    } catch {
-      continue;
+      const definition = await importPluginDefinition(dirPath);
+      if (definition.id === pluginId) matches.push({ dir: dirPath, definition });
+    } catch (error) {
+      if (error instanceof PluginSdkError && failedPluginMeta(dirPath, name).id === pluginId) failures.push({ dir: dirPath, error });
     } finally {
       releaseTsRoot();
     }
   }
+  // Keep rejected sources addressable by doctor and reload without shadowing a healthy plugin.
+  const hits = matches.length ? matches : failures;
   if (hits.length > 1) {
     throw new HelmxError(
       'plugin_reload_ambiguous',
@@ -237,13 +261,16 @@ export async function reloadExternalPlugin(
     const codeRoot = externalPluginsDir(dataDir);
     throw new HelmxError('plugin_source_missing', `no external plugin source directory with id ${pluginId} found under ${codeRoot}`, 404, { pluginId, pluginsDir: codeRoot });
   }
-  const { dir: sourceDir, definition: rollbackDefinition } = source;
+  const sourceDir = source.dir;
   await options.doctor?.(sourceDir);
+  if ('error' in source) throw source.error;
+  const rollbackDefinition = source.definition;
 
   let entryPath: string;
   try {
     entryPath = await resolvePluginEntry(sourceDir);
   } catch (err) {
+    if (err instanceof PluginSdkError) throw err;
     throw new HelmxError(
       'plugin_reload_failed',
       `plugin entrypoint became unavailable during reload (source changed between preflight and swap): ${sourceDir} (${describeError(err)})`,

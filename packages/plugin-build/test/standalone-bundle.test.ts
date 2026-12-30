@@ -37,7 +37,7 @@ test('buildPluginStandaloneBundle: bundles TS backend + ESM/CJS/UI deps + plaint
   writeFakePkg(nm, 'tiny-ui-dep', { 'index.js': 'export const uiBadgeLabel = "bundled-ui-dep-ok";\n' }, { main: 'index.js' })
   writeJson(join(pluginDir, 'plugin.json'), {
     id: 'rich-plugin', name: { en: 'Rich Plugin', 'zh-CN': '富插件' }, description: 'Demo standalone bundle',
-    version: '1.2.3', main: 'index.ts', clientRoot: './client', clientDependencies: ['tiny-ui-dep'], dependencies: ['builtin:notes'],
+    version: '1.2.3', sdk: { min: 1, max: 3 }, main: 'index.ts', clientRoot: './client', clientDependencies: ['tiny-ui-dep'], dependencies: ['builtin:notes'],
   })
   writeJson(join(pluginDir, 'package.json'), {
     name: 'rich-plugin', version: '1.2.3',
@@ -74,7 +74,7 @@ export default {
   assert.equal(existsSync(join(outDir, 'node_modules')), false)
   assert.deepEqual(readJson(join(outDir, 'plugin.json')), {
     id: 'rich-plugin', name: { en: 'Rich Plugin', 'zh-CN': '富插件' }, description: 'Demo standalone bundle',
-    version: '1.2.3', main: 'index.mjs', clientDist: './dist-client', dependencies: ['builtin:notes'],
+    version: '1.2.3', sdk: { min: 1, max: 3 }, main: 'index.mjs', clientDist: './dist-client', dependencies: ['builtin:notes'],
   })
 
   const backendCode = readFileSync(join(outDir, 'index.mjs'), 'utf8')
@@ -119,7 +119,7 @@ test('buildPluginStandaloneBundle: backend-only, already-prebuilt (strips .gz), 
   const beDir = writeMinimalTsPlugin(workDir, 'backend-only', {
     'index.ts': 'export default { id: "backend-only", definePlugin(ctx: any) { ctx.action({ id: "ping", description: "p", inputSchema: { type: "object" }, outputSchema: { type: "object" }, handler: () => ({}) }) } }\n',
   })
-  writeJson(join(beDir, 'plugin.json'), { id: 'backend-only', version: '0.2.0', main: 'index.ts' })
+  writeJson(join(beDir, 'plugin.json'), { sdk: { min: 1, max: 1 }, id: 'backend-only', version: '0.2.0', main: 'index.ts' })
   const beOut = join(workDir, 'backend-only-out')
   const beRes = await buildPluginStandaloneBundle({ pluginDir: beDir, outDir: beOut })
   assert.equal(beRes.hasClient, false)
@@ -132,7 +132,7 @@ test('buildPluginStandaloneBundle: backend-only, already-prebuilt (strips .gz), 
   writeFiles(preSrc, { 'index.tsx': 'export function PrebuiltPanel() { return "prebuilt-ok" }\n' })
   await buildPluginClientBundleDir({ pluginId: 'prebuilt-plugin', clientRoot: preSrc, outDir: join(preDir, PREBUILT_CLIENT_DIR_NAME), emitGzip: true })
   assert.ok(readdirSync(join(preDir, PREBUILT_CLIENT_DIR_NAME)).some((f) => f.endsWith('.gz')))
-  writeJson(join(preDir, 'plugin.json'), { id: 'prebuilt-plugin', main: 'index.mjs', clientDist: './dist-client' })
+  writeJson(join(preDir, 'plugin.json'), { sdk: { min: 1, max: 1 }, id: 'prebuilt-plugin', main: 'index.mjs', clientDist: './dist-client' })
   writeFileSync(join(preDir, 'index.mjs'), 'export default { id: "prebuilt-plugin", definePlugin() {} }\n')
   const copiedRes = await buildPluginStandaloneBundle({ pluginDir: preDir, outDir: preOut })
   assert.equal(copiedRes.hasClient, true)
@@ -142,7 +142,7 @@ test('buildPluginStandaloneBundle: backend-only, already-prebuilt (strips .gz), 
 
   const helmxDir = join(workDir, 'helmx-field-plugin')
   const helmxOut = join(workDir, 'helmx-field-out')
-  writeJson(join(helmxDir, 'package.json'), { name: 'helmx-field-plugin', version: '0.4.0', description: 'From package.json#helmx', helmx: { main: 'index.js', clientRoot: '.' } })
+  writeJson(join(helmxDir, 'package.json'), { name: 'helmx-field-plugin', version: '0.4.0', description: 'From package.json#helmx', helmx: { sdk: { min: 1, max: 1 }, main: 'index.js', clientRoot: '.' } })
   writeFiles(helmxDir, {
     'index.ts': 'import { readFileSync } from "node:fs"\nexport const plugin = { id: "helmx-field-plugin", definePlugin() { void readFileSync } }\n',
     'client.tsx': 'export function RootPanel() { return "root-client-ok" }\n',
@@ -181,14 +181,14 @@ test('buildPluginStandaloneBundle: rejects native/private deps (422), emits >512
   assert.ok(bigRes.totalBytes > STANDALONE_BUNDLE_SIZE_WARNING_BYTES && bigRes.sizeWarning?.includes('512 KiB'))
 
   const verifyDir = writeMinimalTsPlugin(workDir, 'verify-pl', { 'index.ts': 'export default { id: "verify-pl", version: "1.0.0", definePlugin() {} }\n' })
-  writeJson(join(verifyDir, 'plugin.json'), { id: 'verify-pl', version: '1.0.0', main: 'index.ts' })
+  writeJson(join(verifyDir, 'plugin.json'), { sdk: { min: 1, max: 1 }, id: 'verify-pl', version: '1.0.0', main: 'index.ts' })
   const verifyOut = join(workDir, 'verify-out')
   await assertRejectsHelmx(() => buildPluginStandaloneBundle({ pluginDir: verifyDir, outDir: verifyOut, verifyDir: async () => { throw new Error('simulated doctor failure') } }), 'plugin_bundle_doctor_failed', 422)
   assert.equal(existsSync(verifyOut), false)
 
   await buildPluginStandaloneBundle({ pluginDir: verifyDir, outDir: verifyOut })
   const v1Manifest = readFileSync(join(verifyOut, 'plugin.json'), 'utf8')
-  writeJson(join(verifyDir, 'plugin.json'), { id: 'verify-pl', version: '2.0.0', main: 'index.ts' })
+  writeJson(join(verifyDir, 'plugin.json'), { sdk: { min: 1, max: 1 }, id: 'verify-pl', version: '2.0.0', main: 'index.ts' })
   await assertRejectsHelmx(() => buildPluginStandaloneBundle({
     pluginDir: verifyDir,
     outDir: verifyOut,
@@ -206,7 +206,7 @@ test('buildPluginStandaloneBundle: guards manifest/import escapes, invalid plugi
   writeFiles(workDir, { 'outside.ts': 'export default { id: "esc", definePlugin() {} }\n', 'index.ts': 'export default { id: "parent-escape", definePlugin() {} }\n' })
 
   const escPlugin = join(workDir, 'esc-plugin')
-  writeJson(join(escPlugin, 'plugin.json'), { id: 'esc-plugin', main: '../outside.ts' })
+  writeJson(join(escPlugin, 'plugin.json'), { sdk: { min: 1, max: 1 }, id: 'esc-plugin', main: '../outside.ts' })
   await assertRejectsHelmx(() => buildPluginStandaloneBundle({ pluginDir: escPlugin, outDir: join(workDir, 'esc-out') }), 'plugin_manifest_invalid')
 
   for (const [name, source] of [
@@ -221,13 +221,13 @@ test('buildPluginStandaloneBundle: guards manifest/import escapes, invalid plugi
 
   const idCheckDir = writeMinimalTsPlugin(workDir, 'valid-dir-name')
   for (const badId of ['../../evil', 'a/b', '@scope/pkg', 'a.b', '-leading-dash', 'builtin:foo', 'core:bar', 'has space', '']) {
-    writeJson(join(idCheckDir, 'plugin.json'), { id: badId, main: 'index.ts' })
+    writeJson(join(idCheckDir, 'plugin.json'), { sdk: { min: 1, max: 1 }, id: badId, main: 'index.ts' })
     await assertRejectsHelmx(() => buildPluginStandaloneBundle({ pluginDir: idCheckDir, outDir: join(workDir, 'bad-id-out') }), 'invalid_plugin_definition', 400, undefined, `manifest id=${badId}`)
-    writeJson(join(idCheckDir, 'plugin.json'), { id: 'valid-dir-name', main: 'index.ts' })
+    writeJson(join(idCheckDir, 'plugin.json'), { sdk: { min: 1, max: 1 }, id: 'valid-dir-name', main: 'index.ts' })
     await assertRejectsHelmx(() => buildPluginStandaloneBundle({ pluginDir: idCheckDir, outDir: join(workDir, 'bad-opt-id-out'), pluginId: badId }), 'invalid_plugin_definition', 400, undefined, `option id=${badId}`)
   }
 
-  writeJson(join(idCheckDir, 'plugin.json'), { main: 'index.ts' })
+  writeJson(join(idCheckDir, 'plugin.json'), { sdk: { min: 1, max: 1 }, main: 'index.ts' })
   writeJson(join(idCheckDir, 'package.json'), { name: '@scope/pkg', version: '1.0.0' })
   assert.equal((await buildPluginStandaloneBundle({ pluginDir: idCheckDir, outDir: join(workDir, 'scoped-fallback-out') })).pluginId, 'valid-dir-name')
 

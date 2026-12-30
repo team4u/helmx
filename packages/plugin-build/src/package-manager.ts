@@ -20,7 +20,7 @@ import {
 } from '@helmx/protocol';
 import { registerPluginTsRoot } from '@helmx/env-io';
 import { externalPluginsDir } from './installed-plugins-dir.js';
-import { importPluginDefinition, normalizeDefinition, requirePluginSummary, resolvePluginEntry } from './external-loader.js';
+import { importPluginDefinition, normalizeDefinition, requirePluginSummary } from './external-loader.js';
 import { doctorPluginDir, doctorOptionsOf, firstDoctorFailure } from './plugin-doctor.js';
 import { commandError, defaultPackageRunner, type PackageRunner, type RunResult } from './package-runner.js';
 import {
@@ -170,7 +170,7 @@ export class PluginPackageManager {
   private async registerDirectoryDisabled(target: string): Promise<{ summary: PluginSummary; pluginId: string }> {
     const releaseTsRoot = registerPluginTsRoot(target, { transform: this.options.buildProvider?.transformBackendTs });
     try {
-      const definition = normalizeDefinition(await importPluginDefinition(target, await resolvePluginEntry(target)), target);
+      const definition = normalizeDefinition(await importPluginDefinition(target), target);
       await this.options.host.register(definition, { enabled: false, tsRoot: target });
       const summary = await requirePluginSummary(this.options.host, definition.id, {
         code: 'plugin_package_install_failed',

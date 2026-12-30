@@ -20,6 +20,7 @@ import {
   type BuildPluginStandaloneBundleResult,
   type LocalizedText,
   type PluginClientNpmRoot,
+  type PluginSdkRange,
   type PrebuiltClientManifest,
 } from '@helmx/protocol';
 import { verifyPrebuiltClientDir } from '@helmx/env-io';
@@ -45,7 +46,7 @@ import {
   readManifestDependencies,
   readManifestStringField,
   resolveDeclaredPrebuiltClientPath,
-  resolvePluginEntryFromManifest,
+  resolvePluginManifest,
   type InspectedPluginDirManifest,
 } from './plugin-manifest.js';
 import {
@@ -72,6 +73,7 @@ interface ResolvedSourcePlugin {
   dirReal: string;
   entryReal: string;
   manifest: InspectedPluginDirManifest;
+  sdk: PluginSdkRange;
   pluginId: string;
   name?: LocalizedText;
   description?: LocalizedText;
@@ -124,7 +126,7 @@ function resolveSourcePlugin(options: BuildPluginStandaloneBundleOptions): Resol
     manifestErrorStatus: 400,
     allowNonObjectPackageJson: false,
   });
-  const entryReal = resolvePluginEntryFromManifest(manifest, {
+  const { entryPath: entryReal, sdk } = resolvePluginManifest(manifest, {
     missingStatus: 400,
     readFailureCode: 'plugin_manifest_invalid',
     readFailureStatus: 400,
@@ -158,6 +160,7 @@ function resolveSourcePlugin(options: BuildPluginStandaloneBundleOptions): Resol
     dirAbs,
     dirReal,
     entryReal,
+    sdk,
     manifest,
     pluginId,
     ...omitUndefined({ name, description, version }),
@@ -460,6 +463,7 @@ export async function buildPluginStandaloneBundle(options: BuildPluginStandalone
     const slimManifest: Record<string, unknown> = {
       id: source.pluginId,
       ...pickDefinedFields(source, 'name', 'description', 'version'),
+      sdk: source.sdk,
       main: BACKEND_ENTRY_FILE,
       ...(hasClient ? { clientDist: `./${PREBUILT_CLIENT_DIR_NAME}` } : {}),
       ...(source.dependencies.length ? { dependencies: [...source.dependencies] } : {}),

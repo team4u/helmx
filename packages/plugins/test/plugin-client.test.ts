@@ -422,7 +422,7 @@ test('双轨 prebuiltClientDir、严格损坏/符号链接拒绝与外部插件 
   await mkdir(extSrc, { recursive: true })
   await mkdir(pluginDir, { recursive: true })
   await writeFile(join(extSrc, 'index.tsx'), 'export function ExtScreen() { return "ext-prebuilt" }\n')
-  await writeFile(join(pluginDir, 'plugin.json'), JSON.stringify({ id: 'my-prebuilt-ext', main: 'index.mjs', clientDist: 'custom-dist' }))
+  await writeFile(join(pluginDir, 'plugin.json'), JSON.stringify({ sdk: { min: 1, max: 1 }, id: 'my-prebuilt-ext', main: 'index.mjs', clientDist: 'custom-dist' }))
   await writeFile(join(pluginDir, 'index.mjs'), `export default { id: 'my-prebuilt-ext', name: 'Ext', version: '0.1.0', definePlugin(ctx) { ctx.ui.screen({ id: 'home', label: 'Home', client: { module: 'index.tsx', export: 'ExtScreen' } }) } }\n`)
   await buildPluginClientBundleDir({ pluginId: 'my-prebuilt-ext', clientRoot: extSrc, outDir: join(pluginDir, 'custom-dist'), modules: ['index.tsx'] })
 
@@ -441,7 +441,7 @@ test('双轨 prebuiltClientDir、严格损坏/符号链接拒绝与外部插件 
   await mkdir(outsideDist, { recursive: true })
   await mkdir(escapeDir, { recursive: true })
   await writeFile(join(outsideDist, PREBUILT_CLIENT_MANIFEST_FILE), JSON.stringify({ version: 1, modules: {} }))
-  await writeFile(join(escapeDir, 'plugin.json'), JSON.stringify({ id: 'escape-ext', main: 'index.mjs' }))
+  await writeFile(join(escapeDir, 'plugin.json'), JSON.stringify({ sdk: { min: 1, max: 1 }, id: 'escape-ext', main: 'index.mjs' }))
   await writeFile(join(escapeDir, 'index.mjs'), 'export default { id: "escape-ext", name: "E", version: "0.1.0", definePlugin() {} }\n')
   await symlink(outsideDist, join(escapeDir, PREBUILT_CLIENT_DIR_NAME))
   const escReport = await doctorPluginDir(escapeDir, { createDoctorHost: (d) => createPluginDoctorHost(d) })

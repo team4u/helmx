@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   HelmxError,
+  PLUGIN_SDK_VERSION,
   UI_CLIENT_REF_FIELDS,
   clientNpmRootsOf,
   type PluginBuildProvider,
@@ -112,7 +113,7 @@ export async function doctorPluginDir(dir: string, options: PluginDoctorOptions)
       }
     };
 
-    const entryPath = await check('manifest', 'manifest and entry resolution', () => resolvePluginEntry(dir));
+    const entryPath = await check('manifest', `manifest, SDK v${PLUGIN_SDK_VERSION} compatibility and entry resolution`, () => resolvePluginEntry(dir));
     if (!entryPath) return buildReport();
     const resolvedDef = await check('backend', 'backend module isolated import', async () =>
       normalizeDefinition(await importPluginDefinition(dir, entryPath, { generation: nextPluginGeneration(dir) }), dir),

@@ -4,7 +4,7 @@
 
 读完本文，你将能独立完成从 `helmx plugins init` 脚手架起步，编写后端 `definePlugin(ctx)` 与前端 `client.tsx`，接入宿主插槽、快捷键或人类交互渠道，并通过 `doctor`、`types`、`build`、`install` / `reload` 交付与排障。架构总览与契约边界见[插件系统设计与契约](overview.md)，Hook 与 10 个 UI 扩展点的逐项规范见[生命周期 Hook 与全界面扩展点](../architecture/extension-points.md)。
 
-**安全前提**：外部插件由 `PluginHost` 在 Hub 进程内直接加载，**不设权限沙箱**——启用即拥有宿主进程完整权限，只安装与开发可信源码。同时，CLI 中的 `doctor`、`install <本地路径>` 等路径参数均在 **Hub 所在主机文件系统**解析，不读取远端计算节点磁盘。
+**只安装和检查可信源码。** 外部插件通过静态清单检查后，Hub 会在进程内导入入口。扫描停用插件或运行 `doctor` 时也会执行模块顶层代码，SDK 检查不提供权限沙箱。同时，CLI 中的 `doctor`、`install <本地路径>` 等路径参数均在 **Hub 所在主机文件系统**解析，不读取远端计算节点磁盘。
 
 ## 快速起步：技能自包含与 `helmx plugins init`
 
@@ -65,6 +65,7 @@ my-plugin/
   "id": "my-plugin",
   "name": { "en": "My Plugin", "zh-CN": "我的插件" },
   "version": "0.1.0",
+  "sdk": { "min": 1, "max": 1 },
   "main": "index.ts",
   "clientRoot": "./client",
   "clientDependencies": ["dayjs"],
@@ -72,9 +73,26 @@ my-plugin/
 }
 ```
 
-清单解析与边界规则（`packages/plugin-build/src/plugin-manifest.ts`、`external-loader.ts`——外部插件的扫描 / 加载 / doctor / 热重载 / 受管包全部归属 `@helmx/plugin-build`，内核通用宿主仅经 `PluginHost.managementHost()` 端口被驱动）：
+### SDK 版本与加载条件
 
-1. **显式清单强制（无盲猜探测）**：目录内**必须**存在 `plugin.json`（且声明非空字符串 `main`），或在 `package.json` 内显式声明 `"helmx": { "main": "..." }`。缺少两者会直接报 `plugin_manifest_missing`；仅放一个普通 `package.json` 不会被识别为插件。
+宿主当前提供 **SDK v1**。`@helmx/protocol` 导出 `PLUGIN_SDK_VERSION` 和 `PluginSdkRange`。SDK 版本独立于 Helmx 发行版本、插件自身 `version` 和预编译清单版本。
+
+在声明 `main` 的静态清单里填写 `sdk`。`min` 和 `max` 必须是正安全整数，且 `min <= max`，两端都包含在兼容范围内。`sdk` 只允许这两个字段。缺少声明、声明非法或范围不包含宿主版本时，宿主拒绝导入入口。它不会从插件代码、包版本或依赖中推断兼容范围。
+
+也可以只使用 `package.json` 的 `helmx` 字段。
+
+```json
+{
+  "name": "my-plugin",
+  "helmx": { "id": "my-plugin", "main": "index.js", "sdk": { "min": 1, "max": 1 } }
+}
+```
+
+启动扫描拒绝插件时，插件列表保留 `failed` 状态和诊断，插件无法启用。安装和更新在暂存目录里先检查 SDK，再安装运行时依赖。新包未通过检查时，旧实例、安装目录、安装记录和持久数据保留。热重载跳过 `doctor` 也会检查 SDK。只有 Hub 组合根可以把内置插件标记为必需，必需插件初始化失败会阻止 Hub 就绪。外部清单不能授予必需身份。
+
+### 清单解析与边界规则
+
+1. **显式清单**。提供 `plugin.json` 或 `package.json#helmx`，其中 `main` 是非空字符串。若两份文件共存，`plugin.json` 必须同时提供 `main` 和 `sdk`，`package.json#helmx` 可以补充依赖等字段，不能再次声明 `sdk`。
 2. **TS 入口映射**：`package.json` 的 `helmx.main` 若声明编译产物后缀（`.js` / `.mjs` / `.cjs`），加载器会优先探测同目录同名 `.ts` / `.mts` / `.cts` 源码。`main` 路径越出插件目录（含符号链接逃逸）立即拒绝（`plugin_manifest_invalid`）。
 3. **ID 字符集**：外部插件 `id` 仅允许 `[A-Za-z0-9_-]`，**禁止冒号 `:`** 及 `builtin:` / `core:` 前缀。
 4. **`clientRoot` 与 `clientDist`**：`plugin.json` 优先级高于 `package.json#helmx`。若代码或清单均未声明 `clientRoot` 且不存在预编译目录，`clientRoot` 默认为插件根目录本身；若前端文件放在 `./client/` 下，务必同时在 `plugin.json` 和 `index.ts` 声明 `clientRoot: './client'`。预编译产物目录按代码 `prebuiltClientDir` > 清单 `clientDist` > 默认 `dist-client/` 解析，存在时直接校验并读取，不再触发运行期编译。
@@ -778,7 +796,7 @@ helmx plugins doctor my-plugin                 # 按已注册插件 ID
 
 `doctor` 按顺序真实执行四阶段校验（非近似语法扫描）：
 
-1. **`manifest`**：校验 `plugin.json` 或 `package.json#helmx`，确认 `main` 存在且未越根或符号链接逃逸。
+1. **`manifest`** 检查 `plugin.json` 或 `package.json#helmx` 的 SDK 范围，确认 `main` 存在且未越根或符号链接逃逸。失败后立即返回，后续阶段不执行。
 2. **`backend`**：注册临时 TS 钩子并用递增代数 `?helmxgen=N` 隔离导入入口，校验 `PluginDefinition` 结构。
 3. **`register`**：通过内核提供的干跑宿主工厂（`createPluginDoctorHost`：临时目录上的沙盒 `PluginHost`，配备内存临时 `DoctorDocStore` / `DoctorSessionDocStore` / `DoctorKvStore` 与 `doctorBackend`）真实执行 `definePlugin` 并捕获 `screens` 与 `manifest`（`PluginManifestProjection`）；`doctorBackend` 仅放行结构性接口（`isClosing`、`redact`、`onEvent`、`emitEvent`、`withFileLock`、`listActiveSpawnExecutions`），顶层误调运行时 `ctx.host.*` 端口会如实失败（`501 unsupported`）。
 4. **`client`**：逐一编译所有声明的 `clientRoot` 模块（或验证 `prebuiltClientDir`）、核对具名 `export` 真实存在（杜绝运行期空白组件），并对 `clientRoot` 执行 5 条 UI/CSS 静态卫生扫描（`plugin_client_ui_hygiene_failed`）。
@@ -809,7 +827,7 @@ helmx plugins doc my-plugin session-state --current --watch
 
 ### 3. Helmx 升级后的契约对齐检查
 
-每次升级 Helmx 后，建议按以下顺序验证外部插件与宿主契约无漂移：
+`plugins init` 的三个模板均声明当前 SDK 版本。`plugins types --json` 报告离线快照的 `sdkVersion`（当前为 `"1"`），只刷新类型文件，保留作者声明的范围。升级后请用目标宿主对应的 CLI 刷新类型，核对插件实际调用的接口，运行类型检查和 `doctor`。
 
 ```bash
 helmx plugins types ~/code/my-plugin
@@ -837,7 +855,7 @@ helmx plugins build ~/code/my-plugin --bundle ~/dist/my-plugin-bundle
   - **非产物目录保护（Non-artifact Guard）**：当目标输出目录已存在且非空时，原子替换前会校验目录内每一项都是合法预编译产物文件（`manifest.json` 或匹配哈希规则的 `.mjs(.gz)` / `.chunk.*.js(.gz)`）。一旦发现任意子目录或非产物文件，构建立即中止并报错（`invalid_plugin_definition`），绝不误删用户资产。
   - **生产加载不静默回退**：Hub 检测到 `clientDist` 或 `dist-client/` 后直接按预编译模式校验与服务；若预编译产物损坏或过期会显式拒绝，不会静默退回 `clientRoot` 编译。因此修改前端源码后请及时重新运行 `helmx plugins build`。
 - **独立单产物模式（`--bundle <outDir>`，与 `--out` / `--module` 互斥）**：
-  - 将插件后端入口及纯 JS 第三方 ESM/CJS 依赖内联打包为单文件 `index.mjs`（仅保留 `node:*`、Node 内置模块及宿主共享契约 `@helmx/protocol` 为外部依赖），前端编译为无 `.gz` 二进制副产物、体积更小的纯文本 `dist-client/`，并生成精简 `plugin.json`（自动剥离 `clientRoot`、`npmDependencies`、`package.json` 与 `node_modules`），接收方执行 `helmx plugins install <outDir>` 时零 `npm` 子进程瞬时完成安装。
+  - 将插件后端入口及纯 JS 第三方 ESM/CJS 依赖内联打包为单文件 `index.mjs`（仅保留 `node:*`、Node 内置模块及宿主共享契约 `@helmx/protocol` 为外部依赖），前端编译为无 `.gz` 二进制副产物、体积更小的纯文本 `dist-client/`，并生成保留原始 `sdk` 范围的精简 `plugin.json`（自动剥离 `clientRoot`、`npmDependencies`、`package.json` 与 `node_modules`），接收方执行 `helmx plugins install <outDir>` 时零 `npm` 子进程瞬时完成安装。
   - 若后端依赖包含 `.node` 原生二进制模块、动态 native 加载器或私有 `@helmx/*` 内部包，构建立即显式拒绝（`422 plugin_bundle_unsupported`）。
   - 产物在临时 staging 目录生成后强制执行完整 4 阶段 `doctor` 自检；任一阶段失败报 `422 plugin_bundle_doctor_failed` 并保持原 `<outDir>` 不动。若目标目录已存在非独立产物文件则拒绝覆盖；单插件总产物超过 512 KiB 时会附带体积提示。
 
@@ -845,7 +863,9 @@ helmx plugins build ~/code/my-plugin --bundle ~/dist/my-plugin-bundle
 
 | 错误码 / 现象 | 常见原因 | 排查与修复 |
 | :--- | :--- | :--- |
-| `plugin_manifest_missing` | 目录缺少 `plugin.json` 且 `package.json` 无 `helmx.main` | 补全 `plugin.json`（含 `id`、`main`）或 `package.json` `"helmx": { "main": "..." }` |
+| `plugin_manifest_missing` | 缺少显式清单 | 在 `plugin.json` 或 `package.json#helmx` 中声明 `main` 和 `sdk` |
+| `plugin_manifest_invalid`，字段为 `sdk` | SDK 范围缺失、重复或格式错误 | 核对入口清单中的 `min`、`max` 和声明位置 |
+| `plugin_sdk_incompatible` | 插件支持范围未覆盖宿主 SDK | 查看 `doctor --json` 中首项错误的 `details.hostSdkVersion` 与 `details.sdk`。安装匹配的插件或宿主版本，核验后再重载 |
 | `doctor` 在 `register` 阶段报 `501 unsupported` | 在 `definePlugin(ctx)` 顶层直接调用了 `ctx.host.*` 运行时端口 | 将 `ctx.host.*` 调用移入 `action.handler`、`tool.execute`、`service.start` 或 `hook` 回调中 |
 | `invalid_client_export` / `client_compile_failed` | `clientRoot` 未设为 `./client`、`client/index.tsx` 缺少具名导出，或未在 `clientDependencies` 声明第三方包 | 检查 `plugin.json` 与 `index.ts` 的 `clientRoot`、导出名及 `clientDependencies` 列表 |
 | `plugin_client_ui_hygiene_failed` | 使用了 `<select>`、`<input type="search">`、Emoji、废弃类名（如 `.btn` / `.modal-*` / `.card`）或未包裹在 `@media (hover: hover)` 内的 `:hover` | 改用 `@helmx/ui` 原语、`HelmxIcon`，并将 `:hover` 放入 `@media (hover: hover)` |

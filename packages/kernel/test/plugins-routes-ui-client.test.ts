@@ -203,7 +203,7 @@ test('clientHashes: precompile/enable/disable/unregister, failure rollback, deac
   // 4. Hot reload recompiles and emits updated clientHashes immediately.
   const management = createPluginManagementFor(host, dataDir)
   const pluginDir = writeFiles(join(dataDir, 'installed-plugins', 'ext-hash-reload'), {
-    'plugin.json': JSON.stringify({ id: 'ext-hash-reload', main: 'index.mjs', clientRoot: './client' }),
+    'plugin.json': JSON.stringify({ sdk: { min: 1, max: 1 }, id: 'ext-hash-reload', main: 'index.mjs', clientRoot: './client' }),
     'index.mjs': `export default { id: 'ext-hash-reload', name: 'Ext Hash Reload', definePlugin(ctx) { ctx.ui.screen({ id: 'main', label: 'Main', client: { module: 'index.tsx', export: 'MainScreen' } }) } }\n`,
     'client/index.tsx': 'export function MainScreen() { return "rel-v1"; }\n',
   })

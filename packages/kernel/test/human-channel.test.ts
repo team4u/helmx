@@ -62,7 +62,7 @@ test('ctx.humanChannel declaration validation, duplicate/late guard, disabled pr
   const writeDocPlugin = (sub: string, id: string, body: string) => {
     const p = join(docDir, sub)
     mkdirSync(p, { recursive: true })
-    writeFileSync(join(p, 'plugin.json'), JSON.stringify({ id, main: 'index.mjs' }))
+    writeFileSync(join(p, 'plugin.json'), JSON.stringify({ sdk: { min: 1, max: 1 }, id, main: 'index.mjs' }))
     writeFileSync(join(p, 'index.mjs'), body)
     return p
   }

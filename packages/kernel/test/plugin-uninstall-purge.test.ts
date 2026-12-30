@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { HelmxError, type ConversationSummary, type PluginDefinition } from '@helmx/protocol'
-import { PluginPackageManager, PluginPackageManagerStore } from '@helmx/plugin-build'
+import { createPluginManagement, PluginPackageManager, PluginPackageManagerStore } from '@helmx/plugin-build'
 import { JsonConfigFile } from '@helmx/env-io'
 import { failSqlRuns, openStoreAt } from './helpers/store-fixture.js'
 import {
@@ -44,7 +44,7 @@ const demoDef = (pub = false): PluginDefinition => ({
 async function seedManagedInstall(base: string, pluginId: string): Promise<{ managed: string; pkgStore: PluginPackageManagerStore }> {
   const managed = join(base, 'installed-plugins', pluginId)
   mkdirSync(managed, { recursive: true })
-  writeFileSync(join(managed, 'plugin.json'), JSON.stringify({ id: pluginId, version: '0.1.0', main: 'index.mjs' }))
+  writeFileSync(join(managed, 'plugin.json'), JSON.stringify({ sdk: { min: 1, max: 1 }, id: pluginId, version: '0.1.0', main: 'index.mjs' }))
   writeFileSync(join(managed, 'index.mjs'), `export default { id: '${pluginId}', version: '0.1.0', definePlugin() {} }\n`)
   const pkgStore = new PluginPackageManagerStore(new JsonConfigFile(join(base, 'config.json')))
   await pkgStore.load()
@@ -144,6 +144,40 @@ for (const injectFailure of [false, true]) {
     assert.equal(verified.store.getPluginSessionDoc('demo', 'runs', 1), undefined)
   })
 }
+
+test('SDK rejection keeps managed records, files and SQLite doc/sessionDoc/KV while blocking scan, doctor, reload and enable', async t => {
+  const base = useTempDir(t, 'helmx-sdk-data-')
+  const handle = await openStoreAt(base)
+  t.onTestFinished(() => handle.database.close())
+  const seed = makeHost(handle, base)
+  await seed.register(demoDef())
+  await handle.store.flushPublic()
+  await seed.dispose()
+  const { managed, pkgStore } = await seedManagedInstall(base, 'demo')
+  const marker = join(base, 'entry-executed')
+  const sdk = { min: 2, max: 3 }
+  writeFileSync(join(managed, 'plugin.json'), JSON.stringify({ id: 'demo', main: 'index.mjs', sdk }))
+  writeFileSync(join(managed, 'index.mjs'), `import { writeFileSync } from 'node:fs'\nwriteFileSync(${JSON.stringify(marker)}, 'ran')\nexport default { id: 'demo', definePlugin() {} }`)
+  const host = makeHost(handle, base)
+  t.onTestFinished(() => host.dispose())
+  const management = createPluginManagement({ dataDir: base, cwd: base, config: new JsonConfigFile(join(base, 'config.json')), host: host.managementHost() })
+  await management.load()
+  assert.deepEqual(await management.scan(), [])
+  assert.partialDeepStrictEqual(host.get('demo'), { enabled: false, status: 'failed', hooks: [], actions: [], tools: [],
+    error: { code: 'plugin_sdk_incompatible', stage: 'scan', details: { hostSdkVersion: 1, sdk } } })
+  await rejectsCode(host.enable('demo'), 'plugin_load_failed', 409)
+  const report = await management.doctor({ id: 'demo' })
+  assert.equal(report.ok, false)
+  assert.deepEqual(report.checks.map(c => [c.id, c.error?.code]), [['manifest', 'plugin_sdk_incompatible']])
+  await rejectsCode(management.reload('demo'), 'plugin_reload_preflight_failed', 422)
+  await rejectsCode(management.reload('demo', { doctor: false }), 'plugin_sdk_incompatible', 422)
+  assert.equal(existsSync(marker), false)
+  assert.equal(existsSync(join(managed, 'index.mjs')), true)
+  assert.deepEqual(management.getRecord('demo'), pkgStore.getRecord('demo'))
+  assert.equal(handle.store.getPluginDoc('__global', 'demo:records'), '{"n":1}')
+  assert.equal(handle.store.getPluginSessionDoc('demo', 'runs', 1), '{"ids":["r1"]}')
+  assert.equal(handle.store.getPluginKv('demo', 'cache', 'k1')?.valueJson, '{"count":7}')
+})
 
 test('disable leaves durable data intact and re-enable reads back original values', async (t) => {
   const base = useTempDir(t, 'helmx-purge-disable-')

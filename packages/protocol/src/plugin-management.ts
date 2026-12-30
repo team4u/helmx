@@ -15,6 +15,15 @@ import type {
 import type { PluginManifestProjection } from './plugin-manifest.js'
 import type { PluginDefinition } from './plugin.js'
 
+/** Host contract generation, independent of the Helmx and plugin release versions. */
+export const PLUGIN_SDK_VERSION = 1 as const
+
+/** Inclusive SDK generations supported by an external plugin's static entry manifest. */
+export interface PluginSdkRange {
+  readonly min: number
+  readonly max: number
+}
+
 export interface PluginPackagesConfigPort {
   get(): Promise<Record<string, unknown>>
   updateBy(mutate: (current: Record<string, unknown>) => Record<string, unknown>): Promise<Record<string, unknown>>
