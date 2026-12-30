@@ -85,6 +85,7 @@ export class WorktreeIsolation {
         options?.signal !== undefined ? { signal: options.signal } : undefined,
       )
     } catch (error) {
+      if (error instanceof HelmxError && error.code === 'resource_forbidden') throw error
       return { ok: false, exitCode: null, output: `execEnv 调用失败：${errorMessageOf(error)}`, timedOut: false }
     }
   }
@@ -96,6 +97,7 @@ export class WorktreeIsolation {
       const env = this.deps.host.executionEnv(nodeId, path)
       return op === 'exists' ? await env.exists(path, BACKGROUND_CONTEXT) : await env.canonicalPath(path, BACKGROUND_CONTEXT)
     } catch (error) {
+      if (error instanceof HelmxError && error.code === 'resource_forbidden') throw error
       return { ok: false, error: new FileError('unknown', errorMessageOf(error), path) }
     }
   }

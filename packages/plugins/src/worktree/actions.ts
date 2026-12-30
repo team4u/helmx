@@ -259,7 +259,18 @@ export function registerWorktreeActions(ctx: HelmxPluginContext, { isolation }: 
     inputSchema: INSPECT_WORKTREE_INPUT_SCHEMA,
     outputSchema: INSPECT_WORKTREE_OUTPUT_SCHEMA,
     cli: { command: ['worktrees', 'inspect'], description: 'Read-only structured inspection of a managed Git worktree (metadata + changed file stats + commits)', positional: [{ field: 'worktreeId', required: true }] },
-    handler: (input, context) => isolation.allocator.inspect(input, context.signal),
+    handler(input, context) {
+      // A scoped child delegates snapshot collection to its hold owner. A relay can
+      // change context.conversationId, so bind to the authenticated origin instead.
+      const origin = context.callerPrincipal ? ctx.host.captureDelegation().conversationId : undefined
+      if (origin !== undefined && ctx.host.getConversation(origin).parentConversationId !== undefined) {
+        const bound = input.worktreeId && isolation.allocator.findActive({ worktreeId: input.worktreeId })
+        if (!bound || bound.conversationId !== origin || !bound.hold || bound.hold.pluginId !== context.callerPluginId) {
+          throw new HelmxError('conversation_scope_violation', '受限子会话只能由持有锁的插件检视本会话绑定的工作树', 403)
+        }
+      }
+      return isolation.allocator.inspect(input, context.signal)
+    },
   })
 
   ctx.action<Infer<typeof INSPECT_WORKTREE_FILE_INPUT_SCHEMA>, Awaited<ReturnType<WorktreeIsolation['allocator']['inspectFile']>>>({

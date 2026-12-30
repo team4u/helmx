@@ -22,7 +22,7 @@ import {
 } from '@helmx/test-kit/node'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { beforeAll, describe, it } from 'vitest'
 import {
@@ -202,9 +202,28 @@ describe('worktree-runtime integration', { sequential: true }, () => {
       const rej = await postCleanup({ worktreeId: wt.id })
       assert.deepEqual([rej.status, rej.body.error.code, rej.body.error.details?.platform, existsSync(wt.path)], [501, 'worktree_usage_unverifiable', process.platform, true])
     }
+    const restricted = env.kernel.processTokens.createScopedProcessToken({
+      nodeId: 'local', principal: 'test:cleanup', allowActions: ['builtin:worktree.cleanup_worktree'],
+    })
+    t.onTestFinished(() => restricted.dispose())
+    const policyDir = join(env.dataDir, 'resource-access')
+    mkdirSync(policyDir, { recursive: true })
+    const scoped = hubTestClient(createHubHandler(env.kernel), 'http://127.0.0.1:3202', restricted.token)
+    for (const role of ['None', 'Viewer']) {
+      writeFileSync(join(policyDir, 'policy.json'), JSON.stringify({
+        version: 1, groups: [], subjects: [{ id: 'service:test:cleanup', groups: [], grants: [
+          { scope: { provider: 'core:hub', kind: 'hub', id: 'local' }, role: 'Admin' },
+          { scope: { provider: 'core:nodes', kind: 'node', id: 'local' }, role },
+        ] }],
+      }))
+      const denied = await scoped.call<Failure>('POST', '/api/actions/builtin%3Aworktree/cleanup_worktree', { input: { worktreeId: wt.id, force: true } })
+      assert.deepEqual([denied.status, denied.body.error.code, existsSync(wt.path)], [403, 'resource_forbidden', true])
+    }
+
     const ok = await postCleanup<CleanupResult>(cleanupAllowingUnverifiedUsage({ worktreeId: wt.id }))
-    assert.deepEqual([ok.status, ok.body.removed, ok.body.branchDeleted, ok.body.path, ok.body.processUsage, existsSync(wt.path)], [
-      200, true, false, wt.path, PROCESS_SCAN_SUPPORTED ? 'verified' : 'unverified', false,
+    assert.equal(ok.status, 200, JSON.stringify(ok.body))
+    assert.deepEqual([ok.body.removed, ok.body.branchDeleted, ok.body.path, ok.body.processUsage, existsSync(wt.path)], [
+      true, false, wt.path, PROCESS_SCAN_SUPPORTED ? 'verified' : 'unverified', false,
     ])
     const missing = await postCleanup({ conversationId: 999_999 })
     assert.ok(missing.status === 404 && missing.body.error.code === 'not_found' && String(missing.body.error.message).includes('未找到'))

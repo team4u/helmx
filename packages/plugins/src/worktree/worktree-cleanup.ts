@@ -106,7 +106,7 @@ async function assertPathUnusedByProcesses(
       usage = await probe(record.nodeId, record.path, opts.signal)
     }
   } catch (error) {
-    if (error instanceof HelmxError && (error.code === 'aborted' || error.code === 'validation_error')) throw error
+    if (error instanceof HelmxError && (error.code === 'aborted' || error.code === 'validation_error' || error.code === 'resource_forbidden')) throw error
     if (error instanceof HelmxError && error.code === 'path_usage_not_supported') {
       const rawPlatform = (error.details as { platform?: unknown } | undefined)?.platform
       const platform = typeof rawPlatform === 'string' && rawPlatform.trim() !== '' ? rawPlatform : undefined

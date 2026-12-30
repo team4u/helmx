@@ -124,7 +124,7 @@ test('Phase 1 E2E: real Hub probe/save + subagent(model: acp/...) + real worktre
 })
 
 test('Phase 2 E2E: real Hub /api/mcp + hxr~ scoped token + Swarm external ACP member -> board_post -> coordinator wakeup + archive revocation', async (t) => {
-  const { rootDir, kernel, hub, userToken, faux, rootConvId, saveAgent, swarm } = await openRealHubStack(t, 'helmx-acp-p2-e2e-')
+  const { rootDir, dataDir, kernel, hub, userToken, faux, rootConvId, saveAgent, swarm } = await openRealHubStack(t, 'helmx-acp-p2-e2e-')
   const stateFile = join(rootDir, 'p2-state.json')
 
   assert.equal((await fetch(`${hub.url}/api/mcp`, { method: 'GET', headers: { authorization: `Bearer ${userToken}` } })).status, 405)
@@ -158,6 +158,8 @@ test('Phase 2 E2E: real Hub /api/mcp + hxr~ scoped token + Swarm external ACP me
   const mcpFlow = readStateEvents(stateFile).find((e) => e['event'] === 'mcp_swarm_flow')!
   assert.ok(mcpFlow !== undefined)
   assert.deepEqual([mcpFlow['url'], mcpFlow['initStatus'], mcpFlow['listStatus'], mcpFlow['callStatus']], [`${hub.url}/api/mcp`, 200, 200, 200])
+  const postResult = (mcpFlow.callResult as { result?: { isError?: boolean; content: Array<{ text: string }> } }).result
+  assert.ok(postResult && !postResult.isError, postResult?.content[0]?.text)
   const authHeader = String(mcpFlow['authHeader'] ?? '')
   assert.ok(authHeader.startsWith('Bearer hxr~'))
 
@@ -174,8 +176,42 @@ test('Phase 2 E2E: real Hub /api/mcp + hxr~ scoped token + Swarm external ACP me
   assert.equal(typeof coder.conversationId, 'number')
   assert.deepEqual([coder.driver, coder.agentType, coder.executionId], [undefined, undefined, undefined])
   assert.ok(coder.worktreeId !== undefined)
-  const read = await swarm('board_read', { groupId: status.group.id }) as { posts: Array<{ from: string; kind: string; body: string }> }
-  assert.ok(read.posts.some((p) => p.from === 'acp-coder' && p.kind === 'done' && p.body.includes('ACP MCP turn 1 complete')))
+  const read = await swarm('board_read', { groupId: status.group.id }) as {
+    posts: Array<{ from: string; kind: string; body: string; worktreeSnapshot?: { worktreeId: string } }>
+  }
+  const done = read.posts.find(p => p.from === 'acp-coder' && p.kind === 'done')
+  assert.ok(done?.body.includes('ACP MCP turn 1 complete'))
+  assert.equal(done.worktreeSnapshot?.worktreeId, coder.worktreeId)
+
+  const denied = async (action: string, input: object, authorization = authHeader) => {
+    const res = await fetch(`${hub.url}/api/actions/builtin%3A${action}`, {
+      method: 'POST', headers: { authorization, 'content-type': 'application/json' }, body: JSON.stringify({ input }),
+    })
+    assert.equal(res.status, 403)
+    return (await res.json() as { error: { code: string } }).error.code
+  }
+  const own = { worktreeId: coder.worktreeId }
+  assert.equal(await denied('worktree/inspect_worktree', own), 'conversation_scope_violation')
+  assert.equal(await denied('worktree/inspect_worktree', { worktreeId: 'local:other' }), 'conversation_scope_violation')
+  assert.equal(await denied('worktree/cleanup_worktree', own), 'process_token_action_forbidden')
+
+  const handoff = { kind: 'handoff', to: ['coordinator'], body: 'must not be posted' }
+  const boardOnly = kernel.processTokens.createScopedProcessToken({
+    nodeId: 'local', conversationId: coder.conversationId, principal: 'plugin:test:board-only', allowActions: ['builtin:swarm.board_post'],
+  })
+  t.onTestFinished(() => boardOnly.dispose())
+  assert.equal(await denied('swarm/board_post', handoff, `Bearer ${boardOnly.token}`), 'process_token_action_forbidden')
+  const policyDir = join(dataDir, 'resource-access')
+  mkdirSync(policyDir, { recursive: true })
+  writeFileSync(join(policyDir, 'policy.json'), JSON.stringify({
+    version: 1, groups: [], subjects: [{ id: `plugin:builtin:acp:conv:${coder.conversationId}`, groups: [], grants: [
+      { scope: { provider: 'core:hub', kind: 'hub', id: 'local' }, role: 'Admin' },
+      { scope: { provider: 'core:nodes', kind: 'node', id: 'local' }, role: 'Viewer' },
+    ] }],
+  }))
+  assert.equal(await denied('swarm/board_post', handoff), 'resource_forbidden')
+  const after = await swarm('board_read', { groupId: status.group.id }) as typeof read
+  assert.deepEqual(after.posts, read.posts)
 
   const inspected = (await swarm('inspect_worker', { groupId: status.group.id, name: 'acp-coder' })) as { conversationId?: number; driver?: string; agentType?: string; executionId?: string }
   assert.deepEqual([inspected.conversationId, inspected.driver, inspected.agentType, inspected.executionId], [coder.conversationId, undefined, undefined, undefined])
