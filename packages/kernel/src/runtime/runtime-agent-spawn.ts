@@ -22,7 +22,7 @@ import {
 } from '@helmx/protocol'
 import { assertSchemaCompilable } from '../plugins/schema.js'
 import type { SecretStash } from '../services/index.js'
-import { spawnCallerOf } from '../shared/node-resource.js'
+import { spawnCallerOf } from '../shared/spawn-caller.js'
 import type { ConversationService } from './conversation-service.js'
 import type { ResolvedAttachmentItem } from './conversation-service/attachments-submissions.js'
 import type { ConversationTracker } from './conversations.js'

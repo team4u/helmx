@@ -1,6 +1,6 @@
-import type { HelmxHostApi, ResourceTick } from '@helmx/protocol'
+import { nodeResource, type HelmxHostApi, type ResourceTick } from '@helmx/protocol'
 import { canAccess } from '../resource-access.js'
-import { node, worktreeChain } from '../worktree/access.js'
+import { worktreeChain } from '../worktree/access.js'
 import { SWARM_PLUGIN_ID, isExternalSender, type BoardPost, type CollabGroupRecord, type CollabGroupRuntime, type GroupMemberState } from './contracts.js'
 
 type Host = Pick<HelmxHostApi, 'guardConversationAccess' | 'assertResourceAccess'>
@@ -22,7 +22,7 @@ export function guardGroup(host: Host, group: Group, tick: ResourceTick, convers
 export function guardMember(host: Host, groupId: string, member: Member, tick: ResourceTick, conversationTick: ResourceTick = tick) {
   const check = () => {
     host.assertResourceAccess(memberChain(groupId, member.name), tick)
-    host.assertResourceAccess([node(member.nodeId)], tick === 'run' ? 'run' : 'read')
+    host.assertResourceAccess([nodeResource(member.nodeId)], tick === 'run' ? 'run' : 'read')
     if (member.worktreeId) host.assertResourceAccess(worktreeChain(member.worktreeId), tick === 'run' ? 'run' : 'read')
   }
   check()
@@ -54,7 +54,7 @@ export function readableWorktree(host: Host, group: CollabGroupRecord, findMembe
   return canAccess(() => {
     host.assertResourceAccess(memberChain(group.id, tree.memberName), 'read')
     host.assertResourceAccess(worktreeChain(tree.worktreeId), 'read')
-    host.assertResourceAccess([node(tree.nodeId)], 'read')
+    host.assertResourceAccess([nodeResource(tree.nodeId)], 'read')
   })
 }
 

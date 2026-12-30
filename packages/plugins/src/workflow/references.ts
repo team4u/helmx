@@ -1,3 +1,4 @@
+import { canAccess } from '../resource-access.js'
 import { deferredTask, watchTask } from '../task-lifetime.js'
 import { randomUUID } from 'node:crypto'
 import {
@@ -46,13 +47,7 @@ const APPROVAL_TIMEOUT_MS = 10 * 60_000
 export function canAccessWorkflow(
   host: Pick<HelmxHostApi, 'assertResourceAccess'>, ref: ResourceRef, conversationId?: number, tick: 'read' | 'run' = 'read',
 ): boolean {
-  try {
-    host.assertResourceAccess([ref], tick, conversationId)
-    return true
-  } catch (error) {
-    if (error instanceof HelmxError && error.code === 'resource_forbidden') return false
-    throw error
-  }
+  return canAccess(() => host.assertResourceAccess([ref], tick, conversationId))
 }
 
 export function registerWorkflowReferences(ctx: HelmxPluginContext, workflows: WorkflowService): void {

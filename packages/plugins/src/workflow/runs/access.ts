@@ -1,5 +1,6 @@
 import { assertPin, delegationOrigins, HelmxError, pinAction, type ActionManifest, type HelmxHostApi, type ResourceDelegation, type ResourceTick } from '@helmx/protocol'
 import { createHash } from 'node:crypto'
+import { canAccess } from '../../resource-access.js'
 import type { WorkflowRunSummary } from '../../contracts.js'
 import { canonicalJsonStringify, omitUndefined } from '../dsl/boundary.js'
 import type { ActionBinding, JournalWriteInput, WorkflowJournalEntry } from '../dsl/types.js'
@@ -48,11 +49,7 @@ export function assertRunAccess(host: AccessHost, runId: string, tick: ResourceT
 }
 
 export function canReadRun(host: AccessHost, runId: string, conversationId?: number): boolean {
-  try { assertRunAccess(host, runId, 'read', conversationId); return true }
-  catch (error) {
-    if (error instanceof HelmxError && error.code === 'resource_forbidden') return false
-    throw error
-  }
+  return canAccess(() => assertRunAccess(host, runId, 'read', conversationId))
 }
 
 // A script can copy any received value into a label, log, later node or its final return.

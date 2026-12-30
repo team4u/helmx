@@ -1,4 +1,4 @@
-import { HelmxError, type HelmxHostApi, type ResourceTick } from '@helmx/protocol'
+import { nodeResource, HelmxError, type HelmxHostApi, type ResourceTick } from '@helmx/protocol'
 import { actionResource, canAccess, fixedResource } from '../resource-access.js'
 import { ACP_PLUGIN_ID, assertValidAgentId, type AcpAgentConfig, type AcpParkInput, type AcpProbeInput } from './contracts.js'
 
@@ -11,7 +11,7 @@ export const parkResource = actionResource(ACP_PLUGIN_ID, 'agent', 'control', (i
   input.agentId === undefined ? '@pool' : assertValidAgentId(input.agentId), parents)
 
 export function assertNode(host: HelmxHostApi, id: string, tick: ResourceTick, conversationId?: number) {
-  host.assertResourceAccess([{ provider: 'core:nodes', kind: 'node', id }], tick, conversationId)
+  host.assertResourceAccess([nodeResource(id)], tick, conversationId)
 }
 
 export function assertAgent(host: HelmxHostApi, id: string, tick: ResourceTick, conversationId?: number) {

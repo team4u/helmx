@@ -1,8 +1,4 @@
-import type { AgentSpawnRequest, ResourceRef } from '@helmx/protocol'
-
-export function nodeResource(nodeId: string): ResourceRef {
-  return { provider: 'core:nodes', kind: 'node', id: nodeId }
-}
+import type { AgentSpawnRequest } from '@helmx/protocol'
 
 // Only the runtime can resolve resume aliases. Keep the calling plugin outside
 // public request fields and consume its identity before hooks can rewrite them.

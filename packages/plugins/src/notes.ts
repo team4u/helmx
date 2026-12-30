@@ -5,7 +5,7 @@
  * and `Mod+K` Omnibox note search.
  */
 import {
-  conversationResource, RECEIPT_GUARD_CAPABILITY_ID, type ReceiptGuard,
+  nodeResource, conversationResource, RECEIPT_GUARD_CAPABILITY_ID, type ReceiptGuard,
   pickDefinedFields,
   NODE_ID_PATTERN,
   s,
@@ -28,6 +28,7 @@ import {
   type PluginSearchProvider,
   type TargetPathRef,
 } from '@helmx/protocol'
+import { canAccess } from './resource-access.js'
 import { createKeyedMutex } from '@helmx/env-io'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import { compactOneLine, descendingSuggestScore, normalizeSearchLimit } from './search-utils.js'
@@ -52,8 +53,8 @@ import { NOTES_SCOPE_CAPABILITY_ID, type NotesScopeReader } from './notes/scope-
 import { registerVaultWatches } from './notes/vault-watch.js'
 import { bootstrapNotes, createVaultRegistry, newBindingId, type DefaultVaultBinding, type ResolvedVaultTarget } from './notes/vault-registry.js'
 import {
-  assetResourceChain, assertCurrentBinding, assertNoteReceipt, canAccess, canReadNote, checkImportPath,
-  nodeResource, noteAccessGuard, noteResourceChain, requireAccess, vaultAccess, vaultResource, type VaultAccess,
+  assetResourceChain, assertCurrentBinding, assertNoteReceipt, canReadNote, checkImportPath,
+  noteAccessGuard, noteResourceChain, requireAccess, vaultAccess, vaultResource, type VaultAccess,
 } from './notes/resources.js'
 
 const NOTES_SCREEN_TARGET = `screen:${C.NOTES_PLUGIN_ID}/${C.NOTES_SCREEN_ID}`

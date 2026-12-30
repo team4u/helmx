@@ -2,12 +2,12 @@
  * worktree 隔离生命周期编排门面（`builtin:worktree` 自有资产）。
  */
 import { createKeyedMutex } from '@helmx/env-io'
-import { pickDefinedFields, HelmxError, isValidNodeId, NODE_ID_PATTERN, type AgentSpawnRequest } from '@helmx/protocol'
+import { nodeResource, pickDefinedFields, HelmxError, isValidNodeId, NODE_ID_PATTERN, type AgentSpawnRequest } from '@helmx/protocol'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { FileError, type Result } from '@earendil-works/pi-durable/env'
 import { errorMessageOf } from '../shared-helpers.js'
 import { matchesConversationEnvironment } from '../conversation-state.js'
-import { guardWorktree, node, worktrees } from './access.js'
+import { guardWorktree, worktrees } from './access.js'
 import { WorktreeAllocator, type ManagedWorktreeRecord } from './worktree.js'
 import { WorktreeStore, type WorktreeLeaseRecord } from './worktree-store.js'
 import { normalizePathValue, probeLinkedWorktree, type WorktreeExecOptions, type WorktreeExecResult } from './worktree-git.js'
@@ -186,7 +186,7 @@ export class WorktreeIsolation {
       ...pickDefinedFields(input, 'profileId', 'requestNodeId', 'requestCwd', 'fork'),
     })
 
-    this.deps.host.assertResourceAccess([node(target.nodeId)], 'write')
+    this.deps.host.assertResourceAccess([nodeResource(target.nodeId)], 'write')
     const record = await this.allocateBound(
       { nodeId: target.nodeId, sourceCwd: target.sourceCwd, parentConversationId: input.parentConversationId, signal,
         assertBeforeAdd: id => {
@@ -241,7 +241,7 @@ export class WorktreeIsolation {
   async resolveWorktree(conversationId: number, signal?: AbortSignal) {
     const { nodeId = 'local', cwd } = this.deps.host.getConversation(conversationId)
     const conversation = this.deps.host.guardConversationAccess(conversationId, 'read')
-    this.deps.host.assertResourceAccess([node(nodeId)], 'read')
+    this.deps.host.assertResourceAccess([nodeResource(nodeId)], 'read')
     const location = { conversationId, nodeId, cwd }
     // A binding can outlive a cwd change. A retained path can also be reused by another repository.
     const record = this.activeAt(nodeId, cwd)
@@ -250,7 +250,7 @@ export class WorktreeIsolation {
     if (!this.deps.host.isNodeOnline(nodeId)) throw new HelmxError('node_offline', `节点 ${nodeId} 离线，无法识别 Git 工作树`, 409)
     const probe = await probeLinkedWorktree(this.execGit.bind(this), nodeId, cwd, signal)
     conversation(); check?.()
-    this.deps.host.assertResourceAccess([node(nodeId)], 'read')
+    this.deps.host.assertResourceAccess([nodeResource(nodeId)], 'read')
     if (probe.kind !== 'linked') return { ...location, kind: probe.kind }
     const managed = record && normalizePathValue(record.path) === probe.root && normalizePathValue(record.repoRoot) === probe.mainPath
     return { ...location, kind: managed ? 'managed' as const : 'linked' as const }
@@ -262,7 +262,7 @@ export class WorktreeIsolation {
       const conv = this.deps.host.getConversation(conversationId)
       const previous = { nodeId: conv.nodeId ?? 'local', cwd: conv.cwd }
       const conversation = this.deps.host.guardConversationAccess(conversationId, 'write')
-      this.deps.host.assertResourceAccess([node(previous.nodeId)], 'write')
+      this.deps.host.assertResourceAccess([nodeResource(previous.nodeId)], 'write')
       if (conv.profileId !== undefined && (await this.deps.host.getProfile(conv.profileId))?.restrictToCwd === true) {
         throw new HelmxError(
           'path_outside_workspace',

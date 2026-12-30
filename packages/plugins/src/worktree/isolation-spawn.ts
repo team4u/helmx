@@ -2,7 +2,7 @@
  * `agent_spawn` 隔离生命周期流程：新建 / resume / reattach 共享统一元数据注入与租约收尾。
  */
 import {
-  DEFAULT_PROFILE_ID,
+  nodeResource, DEFAULT_PROFILE_ID,
   HelmxError,
   isValidNodeId,
   NODE_ID_PATTERN,
@@ -13,7 +13,7 @@ import {
 import { worktreeExecutionMeta, type WorktreeExecutionDescriptor } from '../contracts.js'
 import { errorMessageOf } from '../shared-helpers.js'
 import type { ManagedWorktreeRecord, WorktreeAllocator } from './worktree.js'
-import { guardWorktree, node, worktrees } from './access.js'
+import { guardWorktree, worktrees } from './access.js'
 import type { WorktreeStore } from './worktree-store.js'
 import type { WorktreeIsolationDeps } from './isolation-types.js'
 
@@ -114,7 +114,7 @@ export async function spawnWithWorktree(
     ...(request.cwd !== undefined ? { requestCwd: request.cwd } : {}),
   })
 
-  host.assertResourceAccess([node(target.nodeId)], 'write')
+  host.assertResourceAccess([nodeResource(target.nodeId)], 'write')
   const { record, leaseToken } = await ctx.allocator.allocatePending({
     assertBeforeAdd: id => {
       parent()

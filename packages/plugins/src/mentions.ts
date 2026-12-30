@@ -1,6 +1,6 @@
 /** builtin:mentions: unified `@` completion (roles, workspace files, conversations & artifacts) and context-reference resolution plugin. */
 import {
-  CORE_CONVERSATION_REF_PROVIDER, boundWorkspaceFileRef, workspaceBinding, workspaceRootRef,
+  nodeResource, CORE_CONVERSATION_REF_PROVIDER, boundWorkspaceFileRef, workspaceBinding, workspaceRootRef,
   CONVERSATION_TOOL_POLICY_CAPABILITY_ID, resolveConversationToolPolicy, type ConversationToolPolicyCapability,
   HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
   HelmxError,
@@ -223,7 +223,7 @@ export function createMentionsPlugin(): PluginDefinition {
         const binding = workspaceBinding(target)
         const root = workspaceRootRef(binding)
         const assertWorkspace = () => {
-          ctx.host.assertResourceAccess([{ provider: 'core:nodes', kind: 'node', id: targetNodeId }], 'read', convId)
+          ctx.host.assertResourceAccess([nodeResource(targetNodeId)], 'read', convId)
           ctx.host.assertResourceAccess([root], 'read', convId)
         }
         assertWorkspace()

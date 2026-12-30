@@ -1,4 +1,4 @@
-import { HelmxError, parseModelTierRef, type HelmxHostApi, type SkillScopeTarget } from '@helmx/protocol'
+import { nodeResource, HelmxError, parseModelTierRef, type HelmxHostApi, type SkillScopeTarget } from '@helmx/protocol'
 import { actionResource, fixedResource } from '../resource-access.js'
 import { checkTier } from '../tiers/access.js'
 import { SKILL_KITS_PLUGIN_ID } from './contract.js'
@@ -26,7 +26,7 @@ export function guardScope(host: KitAccess, scope: SkillScopeTarget, caller?: nu
   const node = scope.conversationId === undefined ? scope.nodeId : host.getConversation(scope.conversationId).nodeId ?? 'local'
   const check = () => {
     for (const guard of guards) guard()
-    if (node !== undefined) host.assertResourceAccess([{ provider: 'core:nodes', kind: 'node', id: node }], 'read')
+    if (node !== undefined) host.assertResourceAccess([nodeResource(node)], 'read')
   }
   check()
   return check

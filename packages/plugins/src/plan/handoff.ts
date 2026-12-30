@@ -4,7 +4,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { truncateUtf8 } from '@helmx/env-io'
 import {
-  HelmxError, MODEL_THINKING_LEVELS, escapeXml, isJsonObject, isPluginSummaryActive, isProfileOwnerActive, workspaceBinding, workspaceRootRef,
+  nodeResource, HelmxError, MODEL_THINKING_LEVELS, escapeXml, isJsonObject, isPluginSummaryActive, isProfileOwnerActive, workspaceBinding, workspaceRootRef,
   s, type Infer, type PluginActionContext, type ConversationEntry, type ConversationSummary, type HelmxPluginContext, type Profile,
 } from '@helmx/protocol'
 import { rootBinding, sameScope, scopeSchema } from '../collaboration/contracts.js'
@@ -114,7 +114,7 @@ export async function resolveAndCheckHandoffTarget(
   const assertCurrent = () => {
     options.assertSource()
     assertProfileRead(ctx, profile.id)
-    ctx.host.assertResourceAccess([{ provider: 'core:nodes', kind: 'node', id: target.nodeId }], 'read')
+    ctx.host.assertResourceAccess([nodeResource(target.nodeId)], 'read')
     ctx.host.assertResourceAccess([workspaceRootRef(workspaceBinding({ nodeId: target.nodeId, cwd: target.sourceCwd }))], 'read')
     const current = rootBinding(ctx, sourceConversationId)
     const conversation = ctx.host.getConversation(sourceConversationId)

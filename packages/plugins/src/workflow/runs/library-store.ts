@@ -3,6 +3,7 @@
  * and server-side persisted workflow launch presets (`ctx.kv('presets')`).
  */
 import { randomBytes, randomUUID } from 'node:crypto'
+import { canAccess } from '../../resource-access.js'
 import {
   closeSync,
   fsyncSync,
@@ -138,14 +139,10 @@ export class WorkflowLibrary {
   }
 
   visible(name: string, presetId?: string) {
-    try {
+    return canAccess(() => {
       if (presetId) this.assertPreset(presetId, 'read')
       this.assertDefinition(name, 'read')
-      return true
-    } catch (error) {
-      if (error instanceof HelmxError && error.code === 'resource_forbidden') return false
-      throw error
-    }
+    })
   }
 
   workflowsDir(): string {

@@ -5,7 +5,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import {
-  HELMX_SEARCH_CAPABILITY_ID, HelmxError, NODE_DETAIL_SECTION_SLOT, SCHEMA_PRIMITIVES, s,
+  nodeResource, HELMX_SEARCH_CAPABILITY_ID, HelmxError, NODE_DETAIL_SECTION_SLOT, SCHEMA_PRIMITIVES, s,
   type Infer, type LocalizedText, type PluginDefinition, type PluginSearchItem, type PluginSearchProvider,
 } from '@helmx/protocol'
 import { resolvePluginClientAssets } from './asset-paths.js'
@@ -125,7 +125,7 @@ export function createPortForwardPlugin(): PluginDefinition {
       const getAllowPublicBind = (): boolean => (ctx.getConfig() as PortForwardPluginConfig).allowPublicBind === true
       const assertRule = (rule: PortForwardRule, tick: 'read' | 'manage') => {
         ctx.host.assertResourceAccess(ruleResource.resolve(rule, {}), tick)
-        ctx.host.assertResourceAccess([{ provider: 'core:nodes', kind: 'node', id: rule.nodeId }], tick)
+        ctx.host.assertResourceAccess([nodeResource(rule.nodeId)], tick)
       }
       const assertManage = (rule: PortForwardRule) => assertRule(rule, 'manage')
       const captureDelegation = () => {

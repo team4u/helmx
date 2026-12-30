@@ -4,7 +4,7 @@
  * `callerPluginId` stamping, and `redactJsonValue`.
  */
 import {
-  HelmxError,
+  nodeResource, HelmxError,
   SCHEMA_PRIMITIVES,
   REQUEST_SCHEMAS,
   pickDefinedFields,
@@ -34,7 +34,7 @@ import {
 import { withAbortSignal } from '@earendil-works/chord/context';
 import { FileError, type ExecutionEnv } from '@earendil-works/pi-durable/env';
 import type { BoundedFileReaderEnv } from '@helmx/env-io';
-import { nodeResource, pluginSpawnRequest } from '../shared/node-resource.js';
+import { pluginSpawnRequest } from '../shared/spawn-caller.js';
 import {
   MAX_SCOPED_ALLOW_ACTIONS,
   SCOPED_PRINCIPAL_RE,

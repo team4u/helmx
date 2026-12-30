@@ -3,6 +3,7 @@ import {
   boundWorkspaceFileRef, pathRulesForShape, resourceNameKey, sameJsonValue, targetPathShape, workspaceBinding, workspaceRootRef,
   type HelmxPluginContext, type PluginContextResolver, type ResourceRef, type ResourceTick,
 } from '@helmx/protocol'
+import { canAccess as permitted } from '../resource-access.js'
 import { NOTES_SCOPE_CAPABILITY_ID, type NotesScopeReader } from '../notes/scope-contract.js'
 import { assertProfileActive, hasControlChar } from '../shared-helpers.js'
 import { PROJECTS_PLUGIN_ID, type Project, type ProjectResource } from './contracts.js'
@@ -20,13 +21,7 @@ export const projectReadBinding = {
 } as const
 
 export function canAccess(ctx: HelmxPluginContext, chain: readonly ResourceRef[], tick: ResourceTick, conversationId?: number): boolean {
-  try {
-    ctx.host.assertResourceAccess(chain, tick, conversationId)
-    return true
-  } catch (error) {
-    if (error instanceof HelmxError && error.code === 'resource_forbidden') return false
-    throw error
-  }
+  return permitted(() => ctx.host.assertResourceAccess(chain, tick, conversationId))
 }
 
 export function canRead(ctx: HelmxPluginContext, chain: readonly ResourceRef[], conversationId?: number) {

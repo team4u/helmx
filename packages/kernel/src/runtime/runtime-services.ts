@@ -5,7 +5,7 @@ import { replySourceValidator } from './quiet-reading.js'
 import { JsonConfigFile } from '@helmx/env-io'
 import { tokenAuthenticator } from '@helmx/envfabric'
 import {
-  conversationActivityBucket, hasUnreadConversationResult, summarizeConversationActivity,
+  nodeResource, conversationActivityBucket, hasUnreadConversationResult, summarizeConversationActivity,
   conversationWorkingSetTargets,
   errorMessageOf,
   FORK_CWD_RESOLVER_CAPABILITY_ID,
@@ -28,7 +28,6 @@ import {
 import { join } from 'node:path'
 import type { ConfigStorePort } from '../platform-ports.js'
 import { ArtifactService as SvcArtifactService, SecretStash } from '../services/index.js'
-import { nodeResource } from '../shared/node-resource.js'
 import { ProcessTokenAuthority } from '../shared/process-token-authority.js'
 import { AskService } from './asks.js'
 import { AssetReloader } from './asset-reloader.js'

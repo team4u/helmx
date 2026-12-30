@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import {
-  ContentProtectionRejection, HelmxError, conversationResource,
+  nodeResource, ContentProtectionRejection, HelmxError, conversationResource,
   type ContentRequestScope, type ContentUse, type HelmxHostApi, type ResourceRef,
 } from '@helmx/protocol'
 import { PRIVACY_PLUGIN_ID } from './contracts.js'
@@ -42,7 +42,7 @@ export function privacyAccess(host: HelmxHostApi) {
       }).check
     },
     use({ conversationId, nodeId, target }: ContentUse) {
-      const node = { provider: 'core:nodes', kind: 'node', id: nodeId }
+      const node = nodeResource(nodeId)
       const tick = target.kind === 'file' ? 'write' : 'run'
       // Never put a path or shell source in a policy key or rejection.
       const coordinates = target.kind === 'file' ? [nodeId, target.path] : [nodeId, target.cwd, target.command]

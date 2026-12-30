@@ -4,8 +4,13 @@ import type { RequestBody } from './request-schemas.js'
 import type { EnvWatchOpen, EnvWatchHandle, EnvWatchEvent } from './env-watch.js'
 import type { NodeConnectGuide } from './node-connect.js'
 import type { TargetPlatform } from './target-path.js'
+import type { ResourceRef } from './resource-contract.js'
 
 export * from './env-watch.js'
+
+export function nodeResource(id: string): ResourceRef {
+  return { provider: 'core:nodes', kind: 'node', id }
+}
 
 export const DEFAULT_NODE_ID = 'local'
 export const ENV_EXEC_MAX_TIMEOUT_MS = 1_800_000

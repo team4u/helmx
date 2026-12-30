@@ -2,7 +2,7 @@ import { assertBoardBodySize, postAdmissionBytes } from './admission.js'
 import { optionalModelCatalog, switchChildModel } from '../conversation-guards.js'
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import {
-  omitUndefined,
+  nodeResource, omitUndefined,
   DEFAULT_PROFILE_ID, HelmxError, assertDirectoryOnEnv, assertProfileId, parseModelTierRef,
   type ConversationSummary, type HelmxPluginContext,
 } from '@helmx/protocol'
@@ -19,7 +19,7 @@ import {
   createSwarmDispatchGuard, isWorkerBusy, resolveCoordinatorGroup,
   type DispatchWorkerResult, type SwarmDispatchGuard,
 } from './actions-group.js'
-import { node, worktrees } from '../worktree/access.js'
+import { worktrees } from '../worktree/access.js'
 import { guardGroup, guardMember, memberChain } from './access.js'
 import { computeActiveStallWatermark } from './board-stall.js'
 import { findMemberBrief } from './board-router.js'
@@ -256,10 +256,10 @@ export function createWorkerHandlers(
         let finalNodeId = resolvedTarget.nodeId, finalCwd = resolvedTarget.sourceCwd
         const checkTarget = () => {
           check()
-          ctx.host.assertResourceAccess([node(finalNodeId)], 'run')
+          ctx.host.assertResourceAccess([nodeResource(finalNodeId)], 'run')
           if (isolation === 'worktree') {
             ctx.host.assertResourceAccess([worktrees], 'manage')
-            ctx.host.assertResourceAccess([node(finalNodeId)], 'write')
+            ctx.host.assertResourceAccess([nodeResource(finalNodeId)], 'write')
           }
         }
         checkTarget()

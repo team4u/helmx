@@ -1,5 +1,5 @@
 import {
-  HelmxError, boundWorkspaceFileRef, workspaceBinding, workspaceRootRef,
+  nodeResource as coreNode, HelmxError, boundWorkspaceFileRef, workspaceBinding, workspaceRootRef,
   type ContextReference, type HelmxHostApi, type ResourceRef, type ResourceTick,
 } from '@helmx/protocol'
 import { actionResource, canAccess, fixedResource } from '../resource-access.js'
@@ -8,12 +8,11 @@ import { TERMINAL_PLUGIN_ID as provider, type TerminalSession } from './contract
 export const terminalResource = (tick: ResourceTick) => actionResource(provider, 'terminal', tick, ({ id }: { id: string }) => id.trim())
 export const presetResource = actionResource(provider, 'preset', 'manage', ({ id }: { id: string }) => id.trim())
 export const modelResource = actionResource(provider, 'preset', 'read', ({ presetId }: { presetId: string }) => presetId.trim())
-const nodeRef = (id: string) => ({ provider: 'core:nodes', kind: 'node', id })
 export const nodeResource = {
   kind: 'node', tick: 'run',
   resolve({ nodeId }: { nodeId: string }) {
     const id = nodeId.trim()
-    return [{ provider, kind: 'node', id }, nodeRef(id)]
+    return [{ provider, kind: 'node', id }, coreNode(id)]
   },
 } as const
 export const preferencesResource = (tick: 'read' | 'manage') => fixedResource(provider, 'preferences', tick)
@@ -53,7 +52,7 @@ export class TerminalAccess {
   }
 
   node(id: string, tick: 'run' | 'read' | 'write') {
-    this.assert([nodeRef(id)], tick)
+    this.assert([coreNode(id)], tick)
   }
 
   terminal({ id, nodeId }: Target, tick: ResourceTick) {

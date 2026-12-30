@@ -1,6 +1,6 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import {
-  HelmxError, boundWorkspaceFileRef, computeCrossOsPosixRelative, pathRulesForShape, targetPathShape,
+  nodeResource, HelmxError, boundWorkspaceFileRef, computeCrossOsPosixRelative, pathRulesForShape, targetPathShape,
   workspaceBinding, workspaceRootRef, type HelmxPluginContext,
 } from '@helmx/protocol'
 import { TERMINAL_WORKSPACE_RESOLVER_CAPABILITY_ID, type TerminalWorkspaceResolverCapability } from '../contracts.js'
@@ -47,7 +47,7 @@ export function guardWorkspace(ctx: HelmxPluginContext, terminalId: string | und
   const root = workspaceRootRef(binding)
   const check = () => {
     if (workspaceBinding(source.current()) !== binding) throw changed()
-    ctx.host.assertResourceAccess([{ provider: 'core:nodes', kind: 'node', id: nodeId }], 'read')
+    ctx.host.assertResourceAccess([nodeResource(nodeId)], 'read')
     ctx.host.assertResourceAccess([root], 'read')
   }
   check()

@@ -6,7 +6,7 @@
 import { normalizeThinkingLevel } from '../../shared-helpers.js'
 import { watchTask } from '../../task-lifetime.js'
 import {
-  ENV_EXEC_MAX_TIMEOUT_MS,
+  nodeResource, ENV_EXEC_MAX_TIMEOUT_MS,
   HelmxError,
   agentGateResultMissingError,
   assertPin,
@@ -268,7 +268,7 @@ export async function invokeEngineAction(
     const parsed = validateEnvExecInput(host, input)
     const wfHeader = run.header.kind === 'workflow' ? run.header : undefined
     const location = resolveWorkflowLocation(parsed, run.conversationId === undefined ? wfHeader : host.getConversation(run.conversationId))
-    const chain = [{ provider: 'core:nodes', kind: 'node', id: location.nodeId ?? 'local' }]
+    const chain = [nodeResource(location.nodeId ?? 'local')]
     host.assertResourceAccess(chain, 'run', conversationId, delegation)
     const subjects = new Set(delegation?.subjects ?? host.captureDelegation().subjects)
     if (run.conversationId !== undefined) subjects.add(`agent:${run.conversationId}`)

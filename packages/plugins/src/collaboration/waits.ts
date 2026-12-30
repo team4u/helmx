@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import {
-  assertJsonSafe, HelmxError, SCHEMA_PRIMITIVES, isConversationArchived, isJsonObject, sameJsonValue, s,
+  nodeResource, assertJsonSafe, HelmxError, SCHEMA_PRIMITIVES, isConversationArchived, isJsonObject, sameJsonValue, s,
   type ConversationEntry, type ConversationSubmissionInfo, type HelmxPluginContext, type Infer, type PluginActionContext, type ResourceDelegation,
 } from '@helmx/protocol'
 import { armChunkedTimer, defaultSchedulerClock, type TimerHandle } from '../durable-scheduler.js'
@@ -93,7 +93,7 @@ export function registerWaits(ctx: HelmxPluginContext, deps: {
   function evidence(id: number, wait: Wait, matchedId?: number) {
     const source = matchedId ?? ('conversationId' in wait ? wait.conversationId : undefined)
     if (source) host.guardConversationAccess(source, 'read')
-    if (wait.kind === 'online') host.assertResourceAccess([{ provider: 'core:nodes', kind: 'node', id: wait.nodeId }], 'read')
+    if (wait.kind === 'online') host.assertResourceAccess([nodeResource(wait.nodeId)], 'read')
     if (wait.kind === 'replies') for (const messageId of wait.messageIds) {
       assertInstance(ctx, 'message', messageId, 'read')
       deps.replyStatus(id, messageId)

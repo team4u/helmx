@@ -1,11 +1,11 @@
-import { computeCrossOsPosixRelative, HelmxError, type HelmxHostApi, type PluginActionContext, type ResourceRef, type ResourceTick } from '@helmx/protocol'
+import { nodeResource, computeCrossOsPosixRelative, HelmxError, type HelmxHostApi, type PluginActionContext, type ResourceRef, type ResourceTick } from '@helmx/protocol'
+import { canAccess } from '../resource-access.js'
 import { NOTES_PLUGIN_ID } from './contracts.js'
 import { noteResource } from './reference.js'
 import { normalizeAssetRelPath, normalizeNoteRelPath } from './vault-path.js'
 import { bindingChanged, type VaultBinding, type VaultRegistry } from './vault-registry.js'
 import { resolveVaultPathShape } from './sources.js'
 
-export const nodeResource = (id: string): ResourceRef => ({ provider: 'core:nodes', kind: 'node', id })
 type VaultCoordinates = Pick<VaultBinding, 'nodeId' | 'id' | 'vaultDir' | 'bindingId'>
 const coordinates = (binding: VaultCoordinates) => [binding.nodeId, binding.id, binding.vaultDir, binding.bindingId]
 export const vaultResource = (binding: VaultCoordinates): ResourceRef => ({
@@ -25,13 +25,6 @@ export type AssertAccess = NonNullable<PluginActionContext['assertResourceAccess
 export function requireAccess(context: PluginActionContext): AssertAccess {
   if (!context.assertResourceAccess) throw new HelmxError('resource_access_unavailable', 'Notes requires the host resource access guard', 503)
   return context.assertResourceAccess
-}
-
-export function canAccess(check: () => void): boolean {
-  try { check(); return true } catch (error) {
-    if (error instanceof HelmxError && error.code === 'resource_forbidden') return false
-    throw error
-  }
 }
 
 // A path import can also address an existing note or attachment. Check its source independently of the destination.

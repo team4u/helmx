@@ -1,5 +1,5 @@
 import {
-  CONVERSATION_ACTION_GUARD_CAPABILITY_ID, HelmxError, isConversationArchived, isJsonObject, s,
+  nodeResource, CONVERSATION_ACTION_GUARD_CAPABILITY_ID, HelmxError, isConversationArchived, isJsonObject, s,
   type ConversationActionGuardCapability, type ConversationSummary, type ConversationDetail, type ConversationEntry, type DraftScope, type HelmxPluginContext, type Infer,
 } from '@helmx/protocol'
 import { isConsultation } from '../projects/visibility.js'
@@ -100,7 +100,7 @@ export function materialBinding(ctx: HelmxPluginContext, scope: DraftScope, mate
     if (!resource) throw new HelmxError('resource_forbidden', 'Consultation material is no longer readable', 403)
     if (resource.kind === 'noteScope') guardScopeRead(ctx, resource, undefined, spec.path)
     if (resource.kind === 'file' || resource.kind === 'workspace') {
-      ctx.host.assertResourceAccess([{ provider: 'core:nodes', kind: 'node', id: resource.nodeId }], 'read')
+      ctx.host.assertResourceAccess([nodeResource(resource.nodeId)], 'read')
     }
     return resource
   }))
