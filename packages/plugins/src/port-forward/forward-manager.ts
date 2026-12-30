@@ -14,7 +14,7 @@ import {
 import { compactOneLine } from '../search-utils.js'
 import { errorMessageOf } from '../shared-helpers.js'
 import type {
-  PortForwardActivityDoc, PortForwardListenerState, PortForwardRule,
+  PortForwardActivityDoc, PortForwardListenerState, StoredRule,
   PortForwardRuntimeDoc, PortForwardRuntimeEntry,
 } from './contracts.js'
 import { assertListenHostAllowed, formatEndpoint, sameForwardingEndpoints } from './validation.js'
@@ -25,7 +25,7 @@ const LISTEN_FAILED_LABEL: LocalizedText = { en: 'Listen failed', 'zh-CN': 'ç›‘å
 const SOCKET_EVENTS = ['close', 'error'] as const
 
 interface ActiveRuleRuntime {
-  ruleSnapshot: PortForwardRule
+  ruleSnapshot: StoredRule
   server: net.Server
   openings: Map<AbortController, Promise<void>>
   liveTunnels: Map<Duplex, Promise<void>>
@@ -38,8 +38,9 @@ export interface PortForwardManagerOptions {
   host: HelmxHostApi
   runtimeDoc: PluginDocHandle<PortForwardRuntimeDoc>
   activityDoc: PluginDocHandle<PortForwardActivityDoc>
-  getRules: () => ReadonlyArray<PortForwardRule>
+  getRules: () => ReadonlyArray<StoredRule>
   getAllowPublicBind: () => boolean
+  assertManage: (rule: StoredRule) => void
   throttleMs?: number
 }
 
@@ -90,16 +91,10 @@ export class PortForwardManager {
   }
 
   inUseItems(): PluginInUseItem[] {
-    const out: PluginInUseItem[] = []
-    for (const rt of this.#runtimes.values()) {
-      if (rt.stopped) continue
-      const r = rt.ruleSnapshot
-      out.push({ kind: 'port_forward', id: r.id, label: `${r.name} (${r.listenHost}:${r.listenPort} -> ${r.nodeId}:${r.targetHost}:${r.targetPort})` })
-    }
-    return out
+    return [...this.#runtimes.values()].some(rt => !rt.stopped) ? [{ kind: 'port_forward', id: 'listeners', label: 'Active TCP listeners' }] : []
   }
 
-  startRule(rule: PortForwardRule, opts: { suppressErrorThrow?: boolean } = {}): Promise<void> {
+  startRule(rule: StoredRule, opts: { suppressErrorThrow?: boolean } = {}): Promise<void> {
     return this.#ruleLocks.run(rule.id, () => this.#startRuleUnlocked(rule, opts))
   }
   stopRule(ruleId: string, opts: { removeEntry?: boolean } = {}): Promise<void> {
@@ -107,6 +102,22 @@ export class PortForwardManager {
   }
   clearEntry(ruleId: string): void { if (!this.#disposed && this.#entries.delete(ruleId)) this.#publishRuntime(true) }
   syncActivity(): void { this.#publishActivity() }
+
+  #authorized<T>(rule: StoredRule, run: (recheck: () => void) => T): T {
+    const { host, assertManage } = this.#ports
+    return host.withDelegation(rule.delegation, () => {
+      if (rule.delegation.query) throw new HelmxError('action_not_read_only', 'A query cannot open a listener', 403)
+      const id = rule.delegation.conversationId
+      const checkCaller = id === undefined ? undefined : host.guardConversationAccess(id, 'run')
+      const checkRule = () => {
+        assertManage(rule)
+        if (id !== undefined) host.getConversation(id)
+        assertListenHostAllowed(rule.listenHost, this.#ports.getAllowPublicBind())
+      }
+      checkRule()
+      return run(() => { checkCaller?.(); checkRule() })
+    })
+  }
 
   async reconcile(): Promise<void> {
     if (this.#disposed) return
@@ -141,7 +152,7 @@ export class PortForwardManager {
     this.#ports.activityDoc.set(cleared)
   }
 
-  #handleSocket(rule: PortForwardRule, rt: ActiveRuleRuntime, socket: net.Socket): void {
+  #handleSocket(rule: StoredRule, rt: ActiveRuleRuntime, socket: net.Socket): void {
     socket.on('error', () => undefined)
     this.#ensureEntry(rule.id).totalConnections += 1
     const controller = new AbortController()
@@ -151,7 +162,13 @@ export class PortForwardManager {
     const openTask = (async () => {
       let tunnel: Duplex
       try {
-        tunnel = await this.#ports.host.openTunnel(rule.nodeId, { host: rule.targetHost, port: rule.targetPort }, controller.signal)
+        tunnel = await this.#authorized(rule, async recheck => {
+          const opened = await this.#ports.host.openTunnel(
+            rule.nodeId, { host: rule.targetHost, port: rule.targetPort }, controller.signal,
+          )
+          try { recheck(); return opened }
+          catch (error) { opened.destroy(); throw error }
+        })
       } catch (err) {
         if (!controller.signal.aborted && !rt.stopped && !this.#disposed) {
           const cur = this.#ensureEntry(rule.id)
@@ -198,33 +215,27 @@ export class PortForwardManager {
     void openTask.finally(() => rt.openings.delete(controller))
   }
 
-  async #startRuleUnlocked(rule: PortForwardRule, opts: { suppressErrorThrow?: boolean }): Promise<void> {
+  async #startRuleUnlocked(rule: StoredRule, opts: { suppressErrorThrow?: boolean }): Promise<void> {
     if (this.#disposed) return
     this.#paused = false
     const existing = this.#runtimes.get(rule.id)
     if (existing && !existing.stopped) {
-      if (sameForwardingEndpoints(existing.ruleSnapshot, rule)) { existing.ruleSnapshot = { ...rule }; return }
+      if (sameForwardingEndpoints(existing.ruleSnapshot, rule) && isDeepStrictEqual(existing.ruleSnapshot.delegation, rule.delegation)) {
+        this.#authorized(rule, () => { existing.ruleSnapshot = { ...rule } })
+        return
+      }
       await this.#closeActiveRuntime(existing)
       this.#runtimes.delete(rule.id)
-    }
-
-    try {
-      assertListenHostAllowed(rule.listenHost, this.#ports.getAllowPublicBind())
-    } catch (err) {
-      this.#setStateEntry(rule.id, 'error', { lastError: this.#redactError(err) })
-      this.#publishRuntime(true)
-      if (opts.suppressErrorThrow) return
-      throw err
     }
 
     let runtimeRef: ActiveRuleRuntime | undefined
     const server = net.createServer((socket) => {
       if (!runtimeRef || runtimeRef.stopped || this.#disposed) { socket.destroy(); return }
-      this.#handleSocket(rule, runtimeRef, socket)
+      this.#handleSocket(runtimeRef.ruleSnapshot, runtimeRef, socket)
     })
 
     try {
-      await new Promise<void>((resolve, reject) => {
+      await this.#authorized(rule, recheck => new Promise<void>((resolve, reject) => {
         const onListenError = (err: NodeJS.ErrnoException): void => reject(
           new HelmxError('port_forward_listen_failed', `Failed to listen on ${rule.listenHost}:${rule.listenPort}: ${err.message}`, 409, {
             ruleId: rule.id, listenHost: rule.listenHost, listenPort: rule.listenPort,
@@ -241,7 +252,7 @@ export class PortForwardManager {
           })
           resolve()
         })
-      })
+      }).then(() => { if (!this.#disposed) recheck() }))
     } catch (err) {
       await closeNetServer(server)
       if (!this.#disposed) { this.#setStateEntry(rule.id, 'error', { lastError: this.#redactError(err) }); this.#publishRuntime(true) }

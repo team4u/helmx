@@ -59,6 +59,20 @@ helmx acp remove --id agy
 
 ## 核心机制与安全边界
 
+### 资源授权
+
+在[资源授权策略](../guides/resource-access.md)中，代理范围为 `builtin:acp / agent / <代理 ID>`，上级为 `builtin:acp / agents / all`。节点 `core:nodes / node / <节点 ID>` 及会话单独授权。
+
+| 入口 | 权限与范围 |
+| --- | --- |
+| `list`、公开配置、供应商模型投影 | 代理和默认节点均需 `read`。清单和公开配置会隐藏无权读取的其他节点上的探测记录。进程计数只汇总可读代理中实际节点、所属会话也可读的进程。 |
+| `save`、`remove` | 代理 `manage` 和默认节点 `run`。修改默认节点时检查新旧节点。如果操作需要回收进程，还会检查相应进程的控制权限。 |
+| `probe` | 指定 ID 时需要该代理 `manage`，未指定 ID 时需要 `agent / @probe` 的 `manage`。使用已有配置时检查默认节点 `run`，并在读取密钥和启动 CLI 前检查实际节点 `run`。CLI 可被参数覆盖，且探测能更新配置，因此只读调用不能执行。 |
+| `park` | 指定代理时检查该代理 `control`，未指定时检查 `agent / @pool` 的 `control`。指定节点也需要节点 `control`。先检查所有匹配进程的代理、节点、会话 `control`，再关闭空闲进程。 |
+| 子代理启动与模型执行 | 派发时检查父会话、代理和目标节点 `run`。执行时复核实际会话、代理和实际节点的 `run`，包括排队后、创建进程、冷恢复、热复用、每次发送 `session/prompt` 和处理权限请求。MCP 动作清单受原始委托上限约束。 |
+
+公开的 `acp_runtime` 和 `acp_turns` 遵循会话可见性，并按绑定的代理和执行节点逐条检查 `read`。跨模型交接的工具摘要也按当前权限筛选。撤权作用于下一次检查，无法撤回已经发给外部 CLI 的内容。空闲进程在复用或定期清理时重新校验，失去权限的进程会被关闭并释放令牌。
+
 ### 1. 运行时 Provider 与无状态补全门禁
 
 - `builtin:acp` 通过 `ctx.provider(acpProvider, { executionMode: 'agent_turn', disableAutoCompaction: true, statelessCompletionErrorCode: 'acp_stateless_completion_unsupported', turnTrace: { liveDoc: 'acp_runtime', archiveDoc: 'acp_turns' } })` 注册单一供应商 `acp`。
@@ -110,8 +124,8 @@ helmx acp remove --id agy
 
 | 动作 | CLI 命令 | 幂等 | 说明 |
 | :--- | :--- | :---: | :--- |
-| `list` | `helmx acp list` | 是 | 列出全部已配置 ACP 代理摘要（不含明文密钥）及在途/热保活进程计数 |
-| `probe` | `helmx acp probe [--id <id>] [--node-id <id>] [--cwd <path>] [--command <cmd>] [--args <json>]` | 是 | 探测目标节点 ACP CLI 版本、恢复/图片/HTTP MCP 能力与可用模型，支持与界面相同的 `secretEnv` 参数 |
+| `list` | `helmx acp list` | 是 | 列出可读的 ACP 代理摘要（不含明文密钥）及可见在途/热保活进程计数 |
+| `probe` | `helmx acp probe [--id <id>] [--node-id <id>] [--cwd <path>] [--command <cmd>] [--args <json>]` | 否 | 探测目标节点 ACP CLI 版本、恢复/图片/HTTP MCP 能力与可用模型，支持与界面相同的 `secretEnv` 参数 |
 | `save` | `helmx acp save --id <id> --name <name> [--default-node-id <id>] [--default-cwd <path>] --command <cmd> [--args <json>] --selected-models <json>` | 否 | 新增或更新代理配置、默认节点/目录与模型白名单，立即刷新 `acp` 目录（在途时报 `409 acp_agent_busy`） |
 | `remove` | `helmx acp remove --id <id>` | 否 | 删除代理配置、关闭空闲进程、清理关联密钥并刷新 `acp` 目录（在途时报 `409 acp_agent_busy`） |
 | `park` | `helmx acp park [--agent-id <id>] [--node-id <id>]` | 否 | 优雅关闭空闲热保活进程（可选按代理或节点过滤，跳过在途执行） |
