@@ -692,6 +692,7 @@ test('总览在手机弹层内选中指定子会话审批并保留原页', async
 test('纯用量与流式更新不重绘侧栏或无关卡片，不重查总览，版本变化仍复核', async () => {
   const { ConversationOverview } = await import('../src/overview/ConversationOverview.js')
   const running = conv({ id: 1, status: 'working' })
+  const { ConversationActivityLine } = await import('../src/conversation/ConversationActivityLine.js')
   const rendered: number[] = []
   seedPluginClientModule('demo:counts', 'counter.tsx', {
     Counter: ({ rootConversation }: { rootConversation: typeof running }) => {
@@ -701,14 +702,14 @@ test('纯用量与流式更新不重绘侧栏或无关卡片，不重查总览�
   })
   const idle = conv({ id: 2 })
   const fixture = groupDirectoryFixture()
-  const store = overviewStore({ ...fixture, conversations: [idle, running],
+  const store = overviewStore({ ...fixture, conversations: [idle, running], conversationDetails: { 1: makeConversationDetail(running) },
     primaryTarget: { kind: 'overview' }, rightTarget: { kind: 'conversation', conversationId: 1 },
     plugins: [...fixture.plugins, makePlugin({ id: 'demo:counts', clientHashes: { 'counter.tsx': 'seeded' } })],
     uiContributions: [...fixture.uiContributions, { pluginId: 'demo:counts', surface: 'plugin.slot',
       spec: { id: 'counter', target: OVERVIEW_CARD_META_SLOT, client: { module: 'counter.tsx', export: 'Counter' } } }],
   })
   store.updateLive(live => ({ ...live, seq: 0 }))
-  let queries = 0, sidebar = 0
+  let queries = 0, sidebar = 0, activity = 0
   const upsert = (conversation: typeof running) => runAct(() => store.updateLive(live => applyEventFrame(live, {
     seq: live.seq + 1, event: { type: 'conversation.upsert', conversation },
   })))
@@ -716,18 +717,24 @@ test('纯用量与流式更新不重绘侧栏或无关卡片，不重查总览�
     queries++
     return archiveQueryFixture(store, call.json as ConversationTreeQuery)
   } }, () => withMountedRoot(e(HostStoreProviders, { value: store },
-    e(React.Profiler, { id: 'sidebar', onRender: () => { sidebar++ } }, e(Sidebar)), e(ConversationOverview)), async ({ container }) => {
+    e(React.Profiler, { id: 'sidebar', onRender: () => { sidebar++ } }, e(Sidebar)),
+    e(React.Profiler, { id: 'activity', onRender: () => { activity++ } }, e(ConversationActivityLine, { conversationId: 1, status: 'working' })),
+    e(ConversationOverview)), async ({ container }) => {
     assert.deepEqual(new Set(rendered), new Set([1, 2]))
     const initial = queries
     assert.ok(initial > 0)
     sidebar = 0
     rendered.length = 0
     for (let i = 1; i <= 5; i++) {
+      activity = 0
       await upsert({ ...running, tags: [], contextUsage: { tokens: i, contextWindow: 1000 } })
+      assert.equal(activity, 0)
       await runAct(() => store.updateLive(s => applyTransientLiveFrame(s, { live: {
         conversationId: 1, text: `output ${i}`, tools: [], updatedAt: i,
       } })))
     }
+    assert.ok(activity > 0)
+    assert.equal(store.getConversationDetail(1)?.contextUsage?.tokens, 5)
     assert.equal(store.getConversationSummary(1)?.contextUsage?.tokens, 5)
     assert.equal(cardById(container, 1)!.querySelector('.usage-count')?.textContent, '5')
     assert.match(cardById(container, 1)!.textContent!, /output 5/)

@@ -1,7 +1,10 @@
 import { useMemo, type ReactNode } from 'react'
+import type { ConversationDetail } from '@helmx/protocol/browser'
 import type { ConversationActivityLineProps } from '@helmx/plugin-client'
 import { HelmxIcon, resolveLocalizedText } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { sameListSummary } from '../lib/conversation-index.js'
+import type { HelmxZustandState } from '../lib/helmx-store.js'
 import { useConversationListSummary, useHelmxSelector, useLoadError } from '../lib/store-context.js'
 import { TimedTurnIndicator, TurnLiveIndicator } from './TurnLiveIndicator.js'
 import { useConversationPaneTimeline } from './conversation-pane/pane-hooks.js'
@@ -27,8 +30,18 @@ export function ConversationActivityLine({ conversationId, status, className, ma
 }
 
 function WorkingConversationActivityLine({ conversationId, className, maxLines = 1, compact }: Omit<ActivityLineProps, 'status'>) {
-  // The line projects live activity and can reuse entries cached by the full conversation view.
-  const detail = useHelmxSelector((state) => state.live.conversationDetails[conversationId])
+  const selectDetail = useMemo(() => {
+    let last: ConversationDetail | undefined, projected: ConversationDetail | undefined
+    return (state: HelmxZustandState) => {
+      const current = state.live.conversationDetails[conversationId]
+      if (last === current) return projected
+      // Usage refreshes copy the detail but share entries. Never walk the timeline to compare snapshots.
+      if (!last || !current || last.entries !== current.entries || !sameListSummary(last, current)) projected = current
+      last = current
+      return projected
+    }
+  }, [conversationId])
+  const detail = useHelmxSelector(selectDetail)
   const loadError = useLoadError(`conversation:${conversationId}`)
   const { timelineItems, live } = useConversationPaneTimeline(conversationId, isConversationTailTrimmed(detail) ? undefined : detail, true, true, false)
   const turn = timelineItems.findLast((item) => item.kind === 'assistant' && item.live)

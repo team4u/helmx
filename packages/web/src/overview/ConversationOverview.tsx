@@ -255,7 +255,7 @@ function OverviewContent({ isSplit, active, title, fixedScope, params: overviewP
     pendingToolbarFocusRef.current = 'filters'
     clearAllFilters()
   }, [clearAllFilters])
-  const renderedRoots = useMemo(() => sections.flatMap(section => section.collapsed ? [] : section.rows.map(row => row.root)), [sections])
+  const menuCards = useMemo(() => sections.flatMap(section => section.collapsed ? [] : section.rows), [sections])
   const batch = useOverviewBatch(page.selection, isArchivedView, overviewParams?.scope)
 
   const openTargetRequest = useCallback(
@@ -307,7 +307,7 @@ function OverviewContent({ isSplit, active, title, fixedScope, params: overviewP
   const showFilterEntry = (!fixedScope && directories.length > 0) || showProjectFilter || showProfileFilter || showNodeFilter || showSourceFilter
 
   return (
-    <ConversationRowMenuHost roots={renderedRoots} isSplit={isSplit}>
+    <ConversationRowMenuHost cards={menuCards} isSplit={isSplit}>
     <Screen
       topbar
       layout="contained"

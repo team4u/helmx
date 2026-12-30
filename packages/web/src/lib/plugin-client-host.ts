@@ -251,8 +251,9 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
     getServerNow: serverNow,
     slots: {
       collectItems: (qualifiedName, conversationId, scopeTarget) => {
-        const conv = conversationId !== undefined ? (store.getConversationSummary(conversationId) ?? store.getConversationDetail(conversationId)) : undefined
-        const target = conv ?? scopeTarget
+        // A query may already reflect a scope change that the live catalog hasn't received yet.
+        const target = conversationId === undefined || scopeTarget?.id === conversationId ? scopeTarget
+          : store.getConversationSummary(conversationId) ?? store.getConversationDetail(conversationId) ?? scopeTarget
         return collectSlotItems(store.getGroupedUi().pluginSlots, qualifiedName, (scope) => matchesUiScope(target, scope))
           .map((item): PluginSlotPortItem => ({ pluginId: item.pluginId, contributionId: item.spec.id, spec: item.spec }))
       },

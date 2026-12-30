@@ -689,20 +689,20 @@ export function SidebarConversationList({ store, viewedConversationIds, onNaviga
     cards: searchCards, query, profileId, t, retainedIds,
   }), [searchCards, query, profileId, t, retainedIds])
   const { groups: cardGroups, singleMatchId } = workingSet
-  const { entries, renderedRoots, workingIds } = useMemo(() => {
+  const { entries, menuCards, workingIds } = useMemo(() => {
     const entries: ConversationRow[] = []
-    const renderedRoots: ConversationSummary[] = []
+    const menuCards: OverviewCard[] = []
     const workingIds: number[] = []
     for (const group of cardGroups) {
       entries.push({ key: group.key, group })
       if (activeCollapsedKeys.has(group.key)) continue
       for (const card of group.cards) {
-        renderedRoots.push(card.root)
+        menuCards.push(card)
         workingIds.push(card.root.id)
         entries.push({ key: card.root.id, group, card })
       }
     }
-    return { entries, renderedRoots, workingIds }
+    return { entries, menuCards, workingIds }
   }, [cardGroups, activeCollapsedKeys])
   useEffect(() => { setSidebarWorkingSet(workingIds) }, [workingIds, setSidebarWorkingSet])
   useEffect(() => () => setSidebarWorkingSet([]), [setSidebarWorkingSet])
@@ -876,7 +876,7 @@ export function SidebarConversationList({ store, viewedConversationIds, onNaviga
   useSidebarPosition(scopeKey, rovingContainerRef, dataReady && !scopeIssue && !remoteSearch.loading)
   const filtersActive = !!activeScope || workingSet.searchActive
   const canFilterProject = hasChoice || !!activeScope
-  const complete = !filtersActive && renderedRoots.length === workingSet.totalRootCount &&
+  const complete = !filtersActive && menuCards.length === workingSet.totalRootCount &&
     (cardGroups.find(group => group.key === 'bucket:idle')?.cards.length ?? 0) < SIDEBAR_RECENT_LIMIT
   const standbyPresence = resolveSidebarTargetPresence(store, (target) => target.kind === 'agent' && target.draftScope?.id === topicDraftScope?.id && target.draftScope?.pluginId === topicDraftScope?.pluginId)
   const newTopicButtonClass = `sidebar-new-topic-btn${standbyPresence.active ? ' is-active' : standbyPresence.splitSecondary ? ' is-split' : ''}${standbyPresence.focused ? ' nav-item-focused' : ''}`
@@ -1051,7 +1051,7 @@ export function SidebarConversationList({ store, viewedConversationIds, onNaviga
       </div>
     </>
   )
-  return <ConversationRowMenuHost roots={renderedRoots} sidebar>
+  return <ConversationRowMenuHost cards={menuCards} sidebar>
     <div className="sidebar-group sidebar-overview-group">
       {topicActions}
       {list}

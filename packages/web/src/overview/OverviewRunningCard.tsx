@@ -5,31 +5,32 @@ import { List, ListRow } from '@helmx/ui'
 import { ConversationActivityLine } from '../conversation/ConversationActivityLine.js'
 import { publicLine } from '../conversation/tool-line.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { conversationIndex } from '../lib/conversation-index.js'
-import { useGroupedUi, useHelmxSelector } from '../lib/store-context.js'
+import type { SseCursor } from '../lib/live-state.js'
+import { matchesUiScope } from '../lib/types.js'
+import { useConversationPluginSummary, useGroupedUi, useHelmxSelector } from '../lib/store-context.js'
 import { conversationStatusLabel } from '../shell/conversation-status-model.js'
 import { ElapsedTimer } from '../shell/ElapsedTimer.js'
 import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
 import { buildConversationDescendantModel, conversationItemTitle } from './conversation-item-model.js'
 import { isRunningOverviewDescendant, type OverviewDescendant } from './overview-model.js'
 
-export function OverviewCardSlot({ summary, members }: { summary: ConversationSummary; members?: readonly ConversationSummary[] }) {
+export function OverviewCardSlot({ summary, members, cursor }: {
+  summary: ConversationSummary; members?: readonly ConversationSummary[]; cursor?: SseCursor
+}) {
   const { pluginSlots } = useGroupedUi()
   const name = members ? OVERVIEW_CARD_META_SLOT : OVERVIEW_CARD_PROGRESS_SLOT
-  const enabled = pluginSlots.some(item => item.spec.target === name)
-  // Only live-backed slots may read fresh usage. A newer page or a scoped projection keeps its own summary.
-  const conversation = useHelmxSelector(s => enabled && conversationIndex(s.conversationList).get(summary.id) === summary
-    ? s.summaryById.get(summary.id)! : summary)
+  const enabled = pluginSlots.some(item => item.spec.target === name && matchesUiScope(summary, item.spec.scope))
+  const conversation = useConversationPluginSummary(summary, cursor, enabled)
   if (!enabled) return null
   return members
     ? <PluginSlot ownerPluginId="builtin:overview" name={name} conversationId={conversation.id} scopeTarget={conversation}
         slotProps={{ rootConversation: conversation, memberIds: members.map(member => member.id) }} className="overview-card-meta-slot" />
-    : <PluginSlot ownerPluginId="builtin:overview" name={name} conversationId={conversation.id}
+    : <PluginSlot ownerPluginId="builtin:overview" name={name} conversationId={conversation.id} scopeTarget={conversation}
         slotProps={{ conversation }} mode="single" className="overview-card-progress-slot" />
 }
 
-export function OverviewRunningActivity({ rootId, conversation, showProgress, overview }: {
-  rootId: number; conversation: ConversationSummary; showProgress: boolean; overview: boolean
+export function OverviewRunningActivity({ rootId, conversation, cursor, showProgress, overview }: {
+  rootId: number; conversation: ConversationSummary; cursor?: SseCursor; showProgress: boolean; overview: boolean
 }) {
   const { t } = useWebLocale()
   const background = useHelmxSelector(state => state.conversationBackground.snapshot.byConversation.get(conversation.id))
@@ -40,7 +41,7 @@ export function OverviewRunningActivity({ rootId, conversation, showProgress, ov
   const label = publicLine(background?.summary) || (!running && t('shell.overview.runningInBackground'))
   return <>
     {source && <div className="overview-running-source truncate" title={source}>{source}</div>}
-    {running && showProgress && <OverviewCardSlot summary={conversation} />}
+    {running && showProgress && <OverviewCardSlot summary={conversation} cursor={cursor} />}
     {showActivity
       ? <ConversationActivityLine conversationId={conversation.id} status="working" className="overview-running-activity" compact />
       : label && <span className="overview-running-activity truncate" title={label}>{label}</span>}

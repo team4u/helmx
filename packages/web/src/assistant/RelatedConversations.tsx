@@ -88,7 +88,7 @@ export function RelatedConversations({ items, relations, actions, include, sourc
     host.openTarget(`conversation:${id}${entry ? `?entry=${entry}` : ''}`)
   }
   if (showEmpty && !sections.length) return <EmptyState compact title={copy.quiet} />
-  return <ConversationRowMenuHost roots={model.cards.filter(card => details.get(card.root.id)?.visible).map(card => card.root)}>
+  return <ConversationRowMenuHost cards={model.cards.filter(card => details.get(card.root.id)?.visible)}>
     <ConversationList key={scopeKey} sections={sections} toggleGroup={toggle} anchorKey={scopeKey ?? String(currentId)}
       viewed={sources.viewed} scopeKey={scopeKey} onTarget={req => open(req.conversationId, req.highlightEntryId)}
       onSplit={id => { actions.onLeave(); host.openConversationInSplit(id) }}
