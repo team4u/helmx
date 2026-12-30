@@ -40,7 +40,8 @@ CREATE TABLE IF NOT EXISTS helmx_conversations (
   thinking_level_override TEXT, unread INTEGER NOT NULL DEFAULT 0, pinned INTEGER NOT NULL DEFAULT 0,
   state_change_seq INTEGER NOT NULL DEFAULT 1, completion_seq INTEGER NOT NULL DEFAULT 0,
   run_duration_ms INTEGER NOT NULL DEFAULT 0, run_started_at INTEGER, failure_ack_task_id INTEGER,
-  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  touched_at INTEGER NOT NULL, touch_through INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS helmx_conversation_requests (
   request_key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, input_id TEXT NOT NULL,

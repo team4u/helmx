@@ -293,6 +293,7 @@ describe('TurnRequestContext mid-turn steer relay', () => {
 
     await kernel.conversations.submitInput(conv.id, 'base turn')
     await turnStarted.promise
+    const beforeSteer = kernel.conversations.getConversation(conv.id).touchedAt
     const s1 = await kernel.conversations.submitInput(conv.id, 'steer one with image', { whenBusy: 'steer', attachments: [img.id] })
     assert.equal(s1.status, 'accepted')
     const s2 = await kernel.conversations.submitInput(conv.id, 'steer two text', { whenBusy: 'steer' })
@@ -300,12 +301,16 @@ describe('TurnRequestContext mid-turn steer relay', () => {
     const f1 = await kernel.conversations.submitInput(conv.id, 'followup untouched', { whenBusy: 'followUp' })
     assert.equal(f1.status, 'accepted')
 
+    assert.equal(kernel.conversations.getConversation(conv.id).touchedAt, beforeSteer)
     targetIds = [Number(s1.submissionId)]
     readyToConsume.resolve()
     await readyForWithdraw.promise
+    const consumedAt = kernel.conversations.getConversation(conv.id).touchedAt
+    assert.equal(consumedAt, selSecond[0]!.timestamp)
     const sWithdrawn = await kernel.conversations.submitInput(conv.id, 'to be withdrawn', { whenBusy: 'steer' })
     assert.equal(sWithdrawn.status, 'accepted')
     assert.equal((await kernel.conversations.withdrawQueuedInput(conv.id, { submissionId: Number(sWithdrawn.submissionId) })).status, 'withdrawn')
+    assert.equal(kernel.conversations.getConversation(conv.id).touchedAt, consumedAt)
     withdrawDone.resolve()
 
     const followUpRes = await kernel.conversations.waitForInput(conv.id, f1.submissionId)

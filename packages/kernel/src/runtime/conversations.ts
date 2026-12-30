@@ -14,9 +14,10 @@ import {
 import { compactingOf } from './context-usage.js'
 import { ContextUsageRefresh } from './context-usage-refresh.js'
 import {
-  ConversationMirror, emptyActivity, isBackgroundInput, isQuietTurn, type InboxItemShape, type LiveStateShape,
+  ConversationMirror, emptyActivity, isBackgroundInput, isInternalTurn, isQuietTurn, type InboxItemShape, type LiveStateShape,
 } from './conversation-mirror.js'
 import { historyPages } from './conversation-pagination.js'
+import { projectTouch, recoverTouch } from './conversation-touch.js'
 import {
   endsAssistantHistory, inputsOf, windowWatermarks,
   isReportableRunFailure, lastErrorOf, loadRunInputEntriesFromSdk,
@@ -80,8 +81,8 @@ export function isContinuedRun(prev: RunIdentityShape, next: RunIdentityShape | 
   return prev.inputs.length > 0 && prev.inputs.every((id) => next.inputs.includes(id))
 }
 
-async function scanLatestVisibleEntryId(tx: Tx, id: number): Promise<number> {
-  const query = { conversationId: asConversationId(id), order: 'descending' as const }
+async function scanLatestVisibleEntryId(tx: Tx, id: number, maxEntryId?: EntryRecord['id']): Promise<number> {
+  const query = { conversationId: asConversationId(id), order: 'descending' as const, maxEntryId }
   for await (const entries of historyPages(cursor => tx.scanEntries(query, cursor === undefined ? 1 : 100, cursor))) {
     const { latestVisible } = windowWatermarks(entries, 0, true)
     if (latestVisible) return latestVisible
@@ -211,7 +212,27 @@ export class ConversationTracker {
     this.noteActivityMutation()
   }
 
-  // Recovery runs before the scheduler resumes. Cold history only needs its public entry anchor.
+  private async reconcileTouch(id: number, through: number, mirror?: ConversationMirror, complete?: readonly EntryRecord[]): Promise<void> {
+    const meta = this.o.store.getConversationTouch(id)
+    if (!meta || through === meta.touchThrough) return
+    const inherited = this.o.forkSourceOf?.(id)?.entryId ?? 0
+    let at = meta.createdAt
+    if (through > inherited) {
+      at = complete && through > meta.touchThrough ? projectTouch(meta, complete, through)
+        : await this.o.harness.commit(tx => recoverTouch(tx, meta, through, inherited), BACKGROUND_CONTEXT)
+    }
+    if (this.mirrors.get(id) !== mirror || this.o.store.getConversationTouch(id)?.touchThrough !== meta.touchThrough) return
+    this.o.store.setConversationTouch(id, at, through)
+  }
+
+  private applyTouch(id: number, through: number, entries: readonly EntryRecord[]): boolean {
+    if (!through) return false
+    const meta = this.o.store.getConversationTouch(id)
+    if (!meta || through <= meta.touchThrough) return false
+    return this.o.store.setConversationTouch(id, projectTouch(meta, entries, through), through)
+  }
+
+  // Recovery runs before the scheduler resumes. Cold conversations do not need an observation.
   async recoverObservation(id: number, hasQuietInbox: boolean): Promise<void> {
     const mirror = this.mirrors.get(id)
     if (hasQuietInbox || mirror?.pendingAskCount || mirror?.attaching || mirror?.detach) return this.observe(id)
@@ -223,6 +244,7 @@ export class ConversationTracker {
     const inbox = await this.o.harness.snapshot(InboxDoc, cid, BACKGROUND_CONTEXT)
     if (inbox?.items.length) return this.observe(id)
     const latestVisible = await this.o.harness.commit(tx => scanLatestVisibleEntryId(tx, id), BACKGROUND_CONTEXT)
+    await this.reconcileTouch(id, latestVisible, mirror)
     const current = this.mirrors.get(id)
     if (current?.pendingAskCount || current?.attaching || current?.detach) return this.observe(id)
     const meta = this.o.store.getConv(id)
@@ -389,10 +411,12 @@ export class ConversationTracker {
     this.syncAndNotifyActivity(mirror)
     if (live?.run !== undefined || compactingOf(live?.compactions) === true) this.usage.schedule(id)
     if (latestVisible === 0 && view.before !== undefined) {
-      const initialLastEntryId = await this.o.harness.commit(tx => scanLatestVisibleEntryId(tx, id), BACKGROUND_CONTEXT)
+      const initialLastEntryId = await this.o.harness.commit(tx => scanLatestVisibleEntryId(tx, id, view.before), BACKGROUND_CONTEXT)
       if (this.mirrors.get(id)?.observeGeneration !== generation) return
       this.advanceLastEntryId(id, mirror, initialLastEntryId)
     }
+    await this.reconcileTouch(id, mirror.lastEntryId ?? 0, mirror, view.before === undefined ? view.entries : undefined)
+    if (this.mirrors.get(id)?.observeGeneration !== generation) return
     // The last durable failure may have settled just before the previous process stopped.
     await this.recordTurnFailure(id, live?.runFailure, view.entries)
     if (this.mirrors.get(id)?.observeGeneration !== generation || !live?.run) return
@@ -483,6 +507,14 @@ export class ConversationTracker {
 
     const prevLast = mirror.lastEntryId ?? this.o.store.getConv(id)?.lastEntryId ?? 0
     const lastEntryAdvanced = this.advanceLastEntryId(id, mirror, latestVisible, prevLast)
+    const prevRun = prev?.run
+    const runContinued = prevRun !== undefined && isContinuedRun(prevRun, live?.run)
+    // One commit can answer a turn and place the next turn's queued inputs. Do not let
+    // a later human delivery change the exchange time sent to the previous turn's hooks.
+    const nextFirst = prevRun && !runContinued ? live?.run?.first : undefined
+    const split = nextFirst !== undefined && nextFirst <= latestVisible
+    const through = split ? appended.findLast(e => e.id < nextFirst && e.kind !== 'pi.system')?.id ?? 0 : latestVisible
+    let touched = this.applyTouch(id, through, appended)
 
     if (live?.runFailure?.taskId !== prev?.runFailure?.taskId) {
       const persisted = this.recordTurnFailure(id, live?.runFailure, appended)
@@ -491,14 +523,13 @@ export class ConversationTracker {
         this.o.onSettleInflight?.(persisted)
       }
     }
-    const prevRun = prev?.run
-    const runContinued = prevRun !== undefined && isContinuedRun(prevRun, live?.run)
     const settledInAdopt = this.settleEndedRun(id, mirror, view, prevRun, live, runContinued, assistant)
+    if (split) touched = this.applyTouch(id, latestVisible, appended)
     if (live?.run) this.advanceLiveRun(id, mirror, live.run, runContinued)
     else if (!settledInAdopt && previousInbox !== inboxItems) this.clearQueuedTracking(id)
 
     emitLiveThrottled(this.liveHost, id)
-    this.emitRunSummary(id)
+    this.emitRunSummary(id, touched)
     if (!settledInAdopt && !live?.run && lastEntryAdvanced && this.o.store.getConv(id) !== undefined) {
       this.publishSummary(id, this.summaryOf(id))
     }
@@ -751,8 +782,7 @@ export class ConversationTracker {
     let completion: Promise<void> | void
     try {
       // Only consumed inputs decide the audience. A published reply always belongs to the user.
-      const internal = !m.replyRequested && inputs.length > 0 && inputs.every(input =>
-        input.origin === 'agent' && (input.quiet || input.quietCompletion))
+      const internal = !m.replyRequested && isInternalTurn(inputs)
       const quietCompletion = outcome === 'completed' && internal
       m.replyGuard = undefined
       m.replyRequested = false
@@ -936,12 +966,15 @@ export class ConversationTracker {
     return this.buildSummary(conversationId, meta, status, pendingAsks, doing)
   }
 
-  private emitRunSummary(id: number): void {
+  private emitRunSummary(id: number, touched: boolean): void {
     const mirror = this.mirrors.get(id)
     const meta = mirror?.live?.run ? this.o.store.getConv(id) : undefined
     if (!mirror || !meta) return
     const candidate = this.summaryOf(id)
-    if (mirror.lastSummaryKey === summaryKeyOf(candidate)) return
+    if (mirror.lastSummaryKey === summaryKeyOf(candidate)) {
+      if (touched) this.publishSummary(id, candidate)
+      return
+    }
     if (candidate.status !== 'blocked') {
       this.o.store.upsertConv({ ...meta, stateChangeSeq: meta.stateChangeSeq + 1, updatedAt: Date.now() })
     }

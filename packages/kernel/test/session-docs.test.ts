@@ -48,7 +48,7 @@ function makeSessionHost(opts: {
 const convMeta = (id: number, now = Date.now()) => ({
   id, title: `c${id}`, profileId: 'default', tags: [], nodeId: 'local', cwd: '/tmp',
   model: '', thinkingLevel: '', unread: false, pinned: false,
-  stateChangeSeq: 1, completionSeq: 0, runDurationMs: 0, createdAt: now, updatedAt: now,
+  stateChangeSeq: 1, completionSeq: 0, runDurationMs: 0, createdAt: now, touchedAt: now, touchThrough: 0, updatedAt: now,
 })
 
 function openDedicated(hub: SessionDocEventHub, target: SessionDocSubscription, value: unknown = {}) {

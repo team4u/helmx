@@ -20,7 +20,7 @@ import { failNextWrite, openTestStore, withRawDb } from './helpers/store-fixture
 const conv = (id: number, over: Partial<ConvMeta> = {}): ConvMeta => ({
   id, title: `conv-${id}`, profileId: 'default', tags: ['a'], parentConversationId: undefined,
   nodeId: 'local', cwd: '/tmp', model: 'm', thinkingLevel: '', unread: false, pinned: false,
-  stateChangeSeq: 1, completionSeq: 0, runDurationMs: 0, createdAt: 1_000, updatedAt: 1_000, ...over,
+  stateChangeSeq: 1, completionSeq: 0, runDurationMs: 0, createdAt: 1_000, touchedAt: over.createdAt ?? 1_000, touchThrough: 0, updatedAt: 1_000, ...over,
 })
 
 const askJson = (id: string, conversationId: number, over: Record<string, unknown> = {}) =>
@@ -194,12 +194,30 @@ describe('HelmxStore durability layer (real SQLite)', () => {
     assert.ok(restored.getConv(8)?.pinned && restored.isDeleted(12))
   })
 
+  it('checkpoints exchanges separately from CAS and stale administrative snapshots', async t => {
+    const { store, close, reopen } = await openTestStore(t, 'helmx-store-touch-')
+    const original = conv(1, { unread: true, stateChangeSeq: 8, completionSeq: 2 })
+    store.upsertConv(original)
+    const revision = store.conversationQueryRevision
+    assert.equal(store.setConversationTouch(1, 3_000, 7), true)
+    assert.equal(store.setConversationTouch(1, 3_000, 9), false)
+    assert.equal(store.conversationQueryRevision, revision + 1)
+    store.upsertConv({ ...original, pinned: true })
+    assert.partialDeepStrictEqual(store.getConv(1), { ...original, pinned: true, touchedAt: 3_000, touchThrough: 9 })
+    await close()
+    const { store: restored } = await reopen()
+    assert.deepEqual(restored.getConv(1), store.getConv(1))
+    const summary = summaryOf({ meta: restored.getConv(1)!, status: 'done', pendingAskCount: 0 })
+    assert.equal(summary.touchedAt, 3_000)
+    assert.ok(!('touchThrough' in summary))
+  })
+
   it('indexes loaded rows across capacity growth and shared-field cache evictions', async (t) => {
     const { database, close, reopen } = await openTestStore(t, 'helmx-store-conversation-cold-')
     await database.db.run(`
       WITH RECURSIVE rows(id) AS (SELECT 2 UNION ALL SELECT id + 2 FROM rows WHERE id < 1200)
-      INSERT INTO helmx_conversations (id, title, tags, cwd, created_at, updated_at)
-      SELECT id, 'conversation-' || id, json_array('helmx:archived', 'tag-' || id), '/project/' || id, id, 1000 FROM rows
+      INSERT INTO helmx_conversations (id, title, tags, cwd, created_at, touched_at, updated_at)
+      SELECT id, 'conversation-' || id, json_array('helmx:archived', 'tag-' || id), '/project/' || id, id, id, 1000 FROM rows
     `)
     await close()
 
@@ -249,7 +267,7 @@ describe('HelmxStore durability layer (real SQLite)', () => {
     await store.flushPublic()
 
     // A stray mirror row cannot revive a durable tombstone on load.
-    await database.db.run("INSERT INTO helmx_conversations (id, parent_conversation_id, cwd, created_at, updated_at) VALUES (9, 3, '/stray', 500, 500)")
+    await database.db.run("INSERT INTO helmx_conversations (id, parent_conversation_id, cwd, created_at, touched_at, updated_at) VALUES (9, 3, '/stray', 500, 500, 500)")
     await close()
     const { store: restored } = await reopen()
     assert.ok(restored.isDeleted(9))
@@ -451,10 +469,10 @@ describe('HelmxStore durability layer (real SQLite)', () => {
     const askRow = (spec: string, status = 'pending', extraCols = '', extraVals = '') =>
       `INSERT INTO helmx_asks (id, conversation_id, spec, status${extraCols}, created_at) VALUES ('a1', 1, '${spec}', '${status}'${extraVals}, 1)`
     const corruptSqls = [
-      "INSERT INTO helmx_conversations (id, title, profile_id, tags, cwd, created_at, updated_at) VALUES (1, 't', 'assistant', 'null', '/tmp', 1, 1)",
-      "INSERT INTO helmx_conversations (id, title, profile_id, tags, cwd, created_at, updated_at) VALUES (1, 't', 'assistant', '[123]', '/tmp', 1, 1)",
-      "INSERT INTO helmx_conversations (id, title, profile_id, tags, owned_by, cwd, created_at, updated_at) VALUES (1, 't', 'assistant', '[]', 'rogue', '/tmp', 1, 1)",
-      "INSERT INTO helmx_conversations (id, cwd, created_at, updated_at) VALUES (1, '/project', 1, 'invalid-time')",
+      "INSERT INTO helmx_conversations (id, title, profile_id, tags, cwd, created_at, touched_at, updated_at) VALUES (1, 't', 'assistant', 'null', '/tmp', 1, 1, 1)",
+      "INSERT INTO helmx_conversations (id, title, profile_id, tags, cwd, created_at, touched_at, updated_at) VALUES (1, 't', 'assistant', '[123]', '/tmp', 1, 1, 1)",
+      "INSERT INTO helmx_conversations (id, title, profile_id, tags, owned_by, cwd, created_at, touched_at, updated_at) VALUES (1, 't', 'assistant', '[]', 'rogue', '/tmp', 1, 1, 1)",
+      "INSERT INTO helmx_conversations (id, cwd, created_at, touched_at, updated_at) VALUES (1, '/project', 1, 1, 'invalid-time')",
       askRow(askJson('a1', 1), 'bogus'), askRow('null'), askRow('{}'), askRow(askJson('other', 1)),
       askRow(askJson('a1', 1, { inputSchema: 'bad' })),
       askRow(askJson('a1', 1, { inputSchema: { type: 'bogus' } })),
