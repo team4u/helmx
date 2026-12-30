@@ -97,7 +97,7 @@ const row = s.object({
 const option = s.object({ id: field.nonEmpty, label: field.str })
 const group = s.object({
   key: field.nonEmpty,
-  kind: s.enum(['flat', 'source', 'bucket', 'profile', 'node', 'project', 'date', 'linked'] as const),
+  kind: s.enum(['flat', 'source', 'pinned', 'bucket', 'profile', 'node', 'project', 'date', 'linked'] as const),
   label: field.optStr, count: COUNT, unreadRootCount: field.optNonNegInt, projectionRevision: field.optStr,
 })
 export const conversationTreeQueryResultSchema = s.object({

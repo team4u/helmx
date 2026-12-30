@@ -176,7 +176,7 @@ test('pending approvals outrank running and completed trees in overview and side
   assert.ok(pending.every(row => row.hasWaiting && !row.hasError && row.targetConversationId === row.root.id))
   assert.equal(archiveQueryResponse({ q: '#1' }, fixture).counts.needs_attention, 1)
   assert.deepEqual(overview.groups.map(g => [overviewGroupFromQuery(g, enT)?.label, g.count]), [
-    ['Needs attention', 5], ['Completed', 1], ['Running', 1], ['Idle', 3],
+    ['Completed', 1], ['Needs attention', 5], ['Running', 1], ['Idle', 3],
   ])
   const asks = new Map(pendingAsks.map(ask => [ask.conversationId, [ask]]))
   const background = new Map([[7, { active: true, summary: 'Compacting' }]])

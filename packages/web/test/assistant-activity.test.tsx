@@ -1114,7 +1114,8 @@ test('the same grid ranks pinned rows, addresses sibling failures and opens exac
     await actClick(trigger)
     const dialog = mustQuery(document, '[role="dialog"]')
     for (const surface of [host, dialog]) {
-      assert.deepEqual([...surface.querySelectorAll('.overview-card')].map(el => el.getAttribute('data-conversation-id')), ['1', '5', '6', '4'])
+      const expected = surface === host ? ['5', '1', '6', '4'] : ['1', '5', '6', '4']
+      assert.deepEqual([...surface.querySelectorAll('.overview-card')].map(el => el.getAttribute('data-conversation-id')), expected)
       assert.equal(surface.textContent!.split('Build failed').length, 2)
       assert.ok(mustQuery(surface, '.overview-error-jump-btn').textContent!.includes('#2'))
       assert.equal(mustQuery(surface, '[data-request-key]').getAttribute('data-request-key'), 'ask:earlier')

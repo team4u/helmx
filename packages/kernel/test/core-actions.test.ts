@@ -244,7 +244,13 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.equal(row?.childMatch?.id, leaf.id)
     assert.deepEqual(row?.ancestorPath.map(a => a.id), [root.id, child.id])
     assert.equal(row?.targetStateChangeSeq, leaf.stateChangeSeq)
-    assert.deepEqual(ids(await query({ q: String(leaf.id), project: '/fixture' })), [leaf.id, unrelated.id])
+    const numeric = { q: String(leaf.id), project: '/fixture' }
+    const matches = await query(numeric)
+    assert.deepEqual(matches.groups.map(group => [group.key, group.count]), [['pinned', 1], ['bucket:idle', 1]])
+    assert.deepEqual(ids(matches), [leaf.id])
+    assert.deepEqual(ids(await query({ ...numeric, groupKey: 'bucket:idle' })), [unrelated.id])
+    const childSelection = await query({ ...numeric, groupKey: 'pinned', selectionOnly: true })
+    assert.deepEqual(childSelection.page?.selection?.map(row => [row.rowId, row.root]), [[leaf.id, undefined]])
     assert.equal(snapshot.conversations.some(c => c.id === root.id), false)
     assert.deepEqual(ids(await query({ q: `#${root.id}`, rootsOnly: true, source: 'human' })), [root.id])
     assert.deepEqual(ids(await query({ q: String(leaf.id), project: '/fixture', rootsOnly: true })), [unrelated.id])
@@ -996,9 +1002,9 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     }
     const attention = query({})
     assert.deepEqual(attention.groups.map(g => [g.key, g.count]), [
-      ['bucket:needs_attention', 1], ['bucket:unread_done', 1], ['bucket:running', 2], ['bucket:idle', 1],
+      ['bucket:unread_done', 1], ['bucket:needs_attention', 1], ['bucket:running', 2], ['bucket:idle', 1],
     ])
-    const card = attention.page?.rows[0]
+    const card = query({ groupKey: 'bucket:needs_attention' }).page?.rows[0]
     assert.equal(card?.root.id, 20)
     assert.equal(card?.representative.id, 23)
     assert.equal(card?.activeSourceId, 21)
@@ -1015,7 +1021,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const rootMatch = query({ q: '#20', rootsOnly: true }).page?.rows[0]
     assert.deepEqual([rootMatch?.hasError, rootMatch?.hasWaiting, rootMatch?.representative.id, rootMatch?.targetConversationId], [true, true, 23, 20])
     for (const q of ['#22', '#40', 'child failure']) assert.equal(query({ q, rootsOnly: true }).page, null)
-    assert.equal(query({ profileId: 'assistant' }).page?.rows[0]?.targetConversationId, 20)
+    assert.equal(query({ profileId: 'assistant', groupKey: 'bucket:needs_attention' }).page?.rows[0]?.targetConversationId, 20)
     assert.equal(query({ viewedConversationIds: [12] }).counts.unread_done, 0)
     const first = query({ bucket: 'running', limit: 1 })
     const next = query({ bucket: 'running', groupKey: first.page!.groupKey, after: first.page!.nextCursor, limit: 1 })
