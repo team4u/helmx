@@ -904,7 +904,7 @@ export const UI_SHARED_EXPORTS = [
   'ConfirmDialog', 'KeepAliveBoundary', 'useKeepAliveBoundary', 'useKeepAliveCleanup', 'useVisibleSubscription',
   'ViewBoundary', 'Callout', 'StatusLight', 'TimelineRow', 'TimelineRowAction', 'TimelineDetail', 'TimelineDetailRow', 'ToolDetailSection', 'ToolDetailText', 'ModelBadge', 'useModelDisplay', 'ExecutionCard',
   'STATUS_LIGHT_TONES', 'STATUS_LIGHT_PRIORITY', 'normalizeStatusLightTone', 'isKnownStatusLightStatus',
-  'Button', 'IconButton', 'SplitButton', 'EditorActions', 'Badge', 'ToggleChip', 'ToggleChipGroup', 'Kbd', 'Stack', 'Input', 'Textarea',
+  'Button', 'IconButton', 'PickerTrigger', 'SplitButton', 'EditorActions', 'Badge', 'ToggleChip', 'ToggleChipGroup', 'Kbd', 'Stack', 'Input', 'Textarea',
   'MarkdownEditor', 'MarkdownFrontmatterCard', 'extractMarkdownFrontmatter', 'composeMarkdownWithFrontmatter',
   'TemplateSlotBuilderPopover', 'preloadMarkdownEditorRuntime', 'createMarkdownEditorLoader',
   'Field', 'HelperText', 'ErrorText', 'Card', 'CardSurface', 'ActionCard', 'SelectCard', 'CardGrid',

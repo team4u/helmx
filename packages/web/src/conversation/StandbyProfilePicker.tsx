@@ -1,6 +1,6 @@
 /** Central standby-stage profile selector. */
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { isElementVisibleInDocument, Button, HelmxIcon, useScreenTabHost } from '@helmx/ui'
+import { isElementVisibleInDocument, HelmxIcon, PickerTrigger, useScreenTabHost } from '@helmx/ui'
 import { usePanelShortcut } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { PROFILE_PICKER_SHORTCUT, type HelmxShortcutDetail } from '../shell/shortcuts-model.js'
@@ -59,17 +59,14 @@ export function StandbyProfilePicker({
           open={open}
           onOpenChange={setOpen}
           trigger={
-            <Button
-              variant="ghost"
-              size="sm"
+            <PickerTrigger
               className="agent-standby-profile-trigger"
               aria-label={t('composer.standby.switchProfileAria', { name: label })}
               title={t('composer.standby.switchProfileTitleWithShortcut', { shortcut: PROFILE_PICKER_SHORTCUT })}
               icon="bot"
             >
-              <span className="agent-standby-profile-trigger-label">{label}</span>
-              <HelmxIcon name="chevron-down" size={13} />
-            </Button>
+              {label}
+            </PickerTrigger>
           }
           className="agent-standby-profile-popover"
           label={t('composer.standby.switchProfileHeader')}

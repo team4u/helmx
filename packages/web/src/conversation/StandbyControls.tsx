@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type * as React from 'react'
 import { type ConversationSummary, type DraftScope, type Profile } from '@helmx/protocol/browser'
 import {
-  Button, Dialog, DialogTitle, DialogTrigger, ErrorText, HelmxIcon, MobileSheet,
+  Button, Dialog, DialogTitle, DialogTrigger, ErrorText, MobileSheet, PickerTrigger,
   Popover, PopoverContent, PopoverHeader, PopoverTrigger, useModelDisplay,
   isCoarseTouchViewport,
 } from '@helmx/ui'
@@ -202,8 +202,8 @@ export function StandbyEnvBar({ draftKey, draft, compact, defaultEnv, disabled, 
   useEffect(focusCwd, [focusCwd])
 
   const trigger = (
-    <Button
-      variant="ghost" size="sm" icon={warning ? 'alert-triangle' : 'monitor'} disabled={disabled}
+    <PickerTrigger
+      icon={warning ? 'alert-triangle' : 'monitor'} disabled={disabled}
       className="agent-standby-env-bar" data-invalid={invalid ? true : undefined} data-offline={offline || undefined}
       aria-label={`${label} · ${summary}`} title={disabled ? t('composer.standby.envLockedTitle') : warning ? `${summary} · ${warning}` : summary}
     >
@@ -211,9 +211,8 @@ export function StandbyEnvBar({ draftKey, draft, compact, defaultEnv, disabled, 
         <span className="agent-standby-node truncate">{node}</span>
         <span aria-hidden="true">·</span>
         <span className="agent-standby-directory truncate">{path}</span>
-        <HelmxIcon name="chevron-down" size={13} />
       </>}
-    </Button>
+    </PickerTrigger>
   )
   const fields = (
     <div className="agent-standby-env-fields" ref={fieldsRef}>
