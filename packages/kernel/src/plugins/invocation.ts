@@ -36,6 +36,13 @@ export class InvocationScope {
     return this.calls.getStore()?.subjects ?? ['service:host']
   }
 
+  /** Batch queries authorize through a policy snapshot and record only the rows they disclose. */
+  readRecorder() {
+    const scope = this.calls.getStore()
+    const record = scope?.record
+    if (scope && record) return (chain: readonly ResourceRef[]) => record(chain, scope.subjects)
+  }
+
   permits(pluginId: string, actionId: string): boolean {
     const allowed = this.calls.getStore()?.allowActions
     return !allowed || allowed.has(`${pluginId}.${actionId}`)

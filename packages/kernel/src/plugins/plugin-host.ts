@@ -792,6 +792,10 @@ export class PluginHost {
     return this.invocation.readSubjects();
   }
 
+  conversationQueryRecorder() {
+    return this.invocation.readRecorder();
+  }
+
   resolveConversationMembership(id: number) {
     const owner = this.conversationInitializer();
     if (!owner) return;

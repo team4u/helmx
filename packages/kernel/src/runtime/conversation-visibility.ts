@@ -31,16 +31,26 @@ export function conversationVisibility(host: PluginHost, policy: PlatformService
       throw new HelmxError('project_membership_conflict', 'Conversation membership changed during the query', 409)
     }
   }
-  const canRead = (id: number) => {
-    if (view.unrestricted) return true
+  const chainFor = (id: number) => {
     const chain: ResourceRef[] = [conversationResource(id)]
     const current = host.resolveConversationMembership(id)
     if (current) chain.push(current.owner)
-    if (view.canRead(chain)) return true
+    return chain
+  }
+  const canRead = (id: number) => {
+    if (view.unrestricted || view.canRead(chainFor(id))) return true
     if (complete) throw new HelmxError('resource_forbidden', 'Operation requires a complete conversation inventory', 403)
     return false
   }
-  return { key, canRead, assertCurrent, unrestricted: view.unrestricted }
+  // Unrestricted is a property of this snapshot only. A later delivery may have a narrower policy.
+  const record = host.conversationQueryRecorder()
+  const disclosed = new Set<number>()
+  const disclose = record && ((id: number | undefined) => {
+    if (id === undefined || disclosed.has(id)) return
+    record(chainFor(id))
+    disclosed.add(id)
+  })
+  return { key, canRead, assertCurrent, disclose, unrestricted: view.unrestricted }
 }
 
 export type ConversationVisibility = ReturnType<typeof conversationVisibility>

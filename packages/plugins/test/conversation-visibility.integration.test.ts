@@ -4,20 +4,23 @@ import { join } from 'node:path'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { createHubHandler } from '@helmx/hub-http'
 import {
-  conversationResource, type ConversationGrepResponse, type ConversationListPage, type ConversationSearchResponse,
-  type ConversationTreeQueryResult, type HelmxHostApi, type ResourceRef,
+  conversationResource, s, type ConversationGrepResponse, type ConversationListPage, type ConversationSearchResponse,
+  type ConversationTreeQueryResult, type HelmxHostApi, type PluginDefinition, type ReceiptRead, type ResourceRef,
 } from '@helmx/protocol'
 import { test, vi } from 'vitest'
 import { createProjectsPlugin, PROJECTS_PLUGIN_ID } from '../src/projects.js'
+import { createWorkflowPlugin } from '../src/workflow.js'
 import { pruneIsolatedRuns } from '../src/triggers/delivery.js'
 import { TRIGGER_ISOLATED_TAG, triggerSourceTag } from '../src/triggers/contracts.js'
 import { openMinimalRuntime, type CleanupRegistrar } from './helpers/plugin-test-env.js'
+import { META } from './helpers/workflow-dsl-harness.js'
+import { inspectRun } from './helpers/workflow-recovery-harness.js'
 
-async function setup(t: CleanupRegistrar) {
+async function setup(t: CleanupRegistrar, ...plugins: PluginDefinition[]) {
   let host!: HelmxHostApi
   const pluginId = 'test:inventory'
   const { kernel, dataDir, faux } = await openMinimalRuntime([
-    createProjectsPlugin(), { id: pluginId, definePlugin(ctx) {
+    createProjectsPlugin(), ...plugins, { id: pluginId, definePlugin(ctx) {
       host = ctx.host
       ctx.service({ id: 'inventory', start() {}, stop() {}, inUse() {
         const items: { kind: string; id: string; label: string }[] = []
@@ -62,6 +65,128 @@ async function setup(t: CleanupRegistrar) {
   const asAgent = <T>(run: () => T) => kernel.plugins.withInvocation({ surface: 'run_action' }, first.id, run)
   return { host, pluginId, kernel, first, last, hidden, child, restrict, projectRef, request, action, asAgent, faux, allowed, denied }
 }
+
+test('工作流默认可读的列表仅绑定返回页，随后撤权、恢复和移项均复核历史交付', async t => {
+  const { kernel, first, last, restrict, projectRef, allowed, denied } = await setup(t, createWorkflowPlugin())
+  const input = { conversationIds: [first.id, last.id], sort: 'id', limit: 1 }
+  const script = `${META('inventory')}return (await action('core:conversations.list', ${JSON.stringify(input)})).conversations[0].title`
+  const { run } = await kernel.plugins.invokeAction('builtin:workflow', 'run', { conversationId: first.id, script, wait: true }) as { run: { id: string } }
+  const inspect = () => inspectRun(kernel, run.id)
+  const blocked = async () => {
+    const summary = await inspect()
+    assert.equal(summary.errorCode, 'workflow_delivery_failed')
+    assert.equal(summary.result, undefined)
+    assert.equal(summary.nodes?.[0]?.output, undefined)
+    assert.ok(!JSON.stringify(summary).includes(last.title))
+  }
+  assert.equal((await inspect()).result, last.title)
+  const runRef = { provider: 'builtin:workflow', kind: 'run', id: run.id }
+  restrict([runRef, conversationResource(last.id)])
+  assert.equal((await inspect()).result, last.title)
+  restrict([runRef, conversationResource(first.id)])
+  await blocked()
+  restrict([runRef, projectRef])
+  assert.equal((await inspect()).result, last.title)
+  const move = (fromProjectId: string, projectId: string) => kernel.plugins.invokeAction(PROJECTS_PLUGIN_ID, 'move', {
+    conversationId: last.id, fromProjectId, projectId,
+  })
+  await move(allowed, denied)
+  await move(denied, allowed)
+  await blocked()
+})
+
+async function setupJournal(t: CleanupRegistrar, ...plugins: PluginDefinition[]) {
+  let journal!: HelmxHostApi
+  const env = await setup(t, ...plugins, {
+    id: 'builtin:journal', definePlugin(ctx) { journal = ctx.host },
+  })
+  const { first } = env
+  const recorded = async (action: string, input: object, plugin = 'core:conversations') => {
+    let reads!: readonly ReceiptRead[]
+    const result = await journal.invokeAction(plugin, action, input, {
+      conversationId: first.id, async onCommitted(_, sources) { reads = sources },
+    })
+    const sources = reads.filter(read => read.chain[0]?.kind === 'conversation')
+    for (const source of sources) {
+      assert.ok(source.subjects.includes(`agent:${first.id}`))
+      assert.ok(source.subjects.includes('plugin:builtin:journal'))
+    }
+    return { result, sources, ids: sources.map(source => Number(source.chain[0]!.id)).sort((a, b) => a - b) }
+  }
+  return { ...env, recorded }
+}
+
+test('Host 列表和提前停止的遍历只记录交付给插件的行和父子边', async t => {
+  const { first, child, hidden, recorded } = await setupJournal(t, {
+    id: 'test:reader', definePlugin(ctx) {
+      ctx.action({ id: 'scan', description: 'Read the first matching conversation',
+        inputSchema: s.object({ mode: s.string() }), outputSchema: s.object({}),
+        handler: ({ mode }: { mode: string }) => {
+          if (mode === 'list') ctx.host.listConversations({ level: 'top', limit: 1 })
+          else if (mode === 'visit') ctx.host.visitConversations({ level: 'top', visit: () => false })
+          else ctx.host.visitConversations({ parent: () => false })
+          return {}
+        },
+      })
+    },
+  })
+  for (const mode of ['list', 'visit', 'parent']) {
+    const { ids, sources } = await recorded('scan', { mode }, 'test:reader')
+    assert.deepEqual(ids, mode === 'parent' ? [first.id, child.id] : [hidden.id])
+    assert.ok(sources.every(source => source.subjects.includes('plugin:test:reader')))
+  }
+})
+
+test('树缓存命中后按卡片、祖先和选择行记录来源，过滤掉的会话不进回执', async t => {
+  const { first, child, kernel, recorded, restrict, projectRef } = await setupJournal(t)
+  const filter = { q: `#${child.id}`, source: 'all' as const }
+  const tree = await kernel.queryConversationTrees(filter)
+  const page = await recorded('query', filter)
+  assert.deepEqual(page.ids, [first.id, child.id])
+  for (const read of page.sources) {
+    assert.deepEqual(read.chain[1], projectRef)
+    assert.deepEqual(read.membership, { root: first.id, generation: 1 })
+  }
+  const selection = await recorded('query', { ...filter, groupKey: tree.page!.groupKey, selectionOnly: true })
+  assert.deepEqual(selection.ids, [child.id])
+  restrict([projectRef])
+  assert.deepEqual((await recorded('query', filter)).ids, [])
+})
+
+test('列表、FTS 和 grep 只记录当前页，默认授权和显式点授权均可追溯', async t => {
+  const { first, last, hidden, kernel, faux, recorded, restrict } = await setupJournal(t)
+  for (const conv of [first, last]) {
+    faux.setResponses([fauxAssistantMessage('done')])
+    await kernel.conversations.submitInput(conv.id, `receiptword ${conv.id}`)
+    await kernel.conversations.waitForIdle(conv.id)
+  }
+  const conversationIds = [last.id, first.id, hidden.id]
+  const hits = async () => {
+    const page = await recorded('search', { q: 'receiptword', limit: 1, maxPerConversation: 1 })
+    const result = page.result as ConversationSearchResponse
+    assert.ok(result.hasMore)
+    assert.deepEqual(page.ids, [result.hits[0]!.conversationId])
+    assert.deepEqual((await recorded('grep', { pattern: 'receiptword', conversationIds, limit: 1 })).ids, [last.id])
+    assert.deepEqual((await recorded('list', { conversationIds, sort: 'id', limit: 1 })).ids, [hidden.id])
+  }
+  await hits()
+  restrict(conversationIds.map(conversationResource))
+  await hits()
+})
+
+test('回执绑定列表中的分叉来源，来源删除后不再投影失效引用', async t => {
+  const { last, kernel, faux, recorded } = await setupJournal(t)
+  faux.setResponses([fauxAssistantMessage('done')])
+  await kernel.conversations.submitInput(last.id, 'fork seed')
+  await kernel.conversations.waitForIdle(last.id)
+  const fork = await kernel.conversations.forkConversation(last.id)
+  const list = () => recorded('list', { conversationIds: [fork.id] })
+  assert.deepEqual((await list()).ids, [last.id, fork.id])
+  await kernel.conversations.deleteConversation(last.id)
+  const { ids, result } = await list()
+  assert.deepEqual(ids, [fork.id])
+  assert.equal((result as ConversationListPage).conversations[0]?.forkedFrom, undefined)
+})
 
 test('HTTP、Action 和 Host 在分页前过滤会话，树缓存隔离主体、撤权与移项', async t => {
   const { host, kernel, first, last, hidden, child, restrict, projectRef, request, action, asAgent, allowed, denied } = await setup(t)
