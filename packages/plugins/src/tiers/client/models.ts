@@ -21,17 +21,18 @@ const nonEmpty = (v: unknown): string | undefined => (typeof v === 'string' && v
 export function parseTiersStateDoc(raw: unknown): ParsedTiersDoc {
   if (!isRecord(raw)) return { tiers: {}, templates: [] }
   const tiers: Record<string, ModelTierSpec> = {}
-  if (isRecord(raw.tiers)) {
-    for (const [id, spec] of Object.entries(raw.tiers)) {
-      if (!isRecord(spec) || typeof spec.model !== 'string') continue
+  if (Array.isArray(raw.tiers)) {
+    for (const spec of raw.tiers) {
+      if (!isRecord(spec) || typeof spec.id !== 'string' || typeof spec.model !== 'string') continue
+      const id = spec.id
       const thinkingLevel = nonEmpty(spec.thinkingLevel)
       const description = nonEmpty(spec.description)
       tiers[id] = { model: spec.model, ...(thinkingLevel ? { thinkingLevel } : {}), ...(description ? { description } : {}) }
     }
   }
   const templates: TierTemplateView[] = []
-  if (isRecord(raw.templates)) {
-    for (const tpl of Object.values(raw.templates)) {
+  if (Array.isArray(raw.templates)) {
+    for (const tpl of raw.templates) {
       if (!isRecord(tpl) || typeof tpl.id !== 'string' || typeof tpl.name !== 'string') continue
       const description = nonEmpty(tpl.description)
       templates.push({

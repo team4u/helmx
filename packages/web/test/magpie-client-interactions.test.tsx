@@ -32,11 +32,15 @@ const makeSpyCtx = (locale: 'en' | 'zh-CN' = 'en', callAction?: PluginClientCont
 const makeConv = (model: string): ConversationSummary =>
   makeBaseConv(1, { title: 'Conv 1', cwd: '/tmp', model, thinkingLevel: '', completionSeq: 0, createdAt: 0, updatedAt: 0 })
 
+const withStatus = (ctx: PluginClientContextType, status: unknown): PluginClientContextType => ({
+  ...ctx, callAction: async (id, input, options) => id === 'status' ? status : ctx.callAction(id, input, options),
+})
+
 const withSettings = <T,>(data: BuiltinData, ctx: PluginClientContextType, fn: (host: HTMLElement) => Promise<T> | T) =>
-  withBuiltinContext(data, ctx, e(MagpieSettingsPanel), fn)
+  withBuiltinContext({ ...data, docs: {} }, withStatus(ctx, data.docs?.['status']), e(MagpieSettingsPanel), fn)
 
 const withComposerQuota = <T,>(data: BuiltinData, ctx: PluginClientContextType, props: ComposerStatusSlotProps, fn: (host: HTMLElement) => Promise<T> | T) =>
-  withBuiltinContext(data, ctx, e(MagpieComposerQuotaStatus, props), fn)
+  withBuiltinContext({ ...data, docs: {} }, withStatus(ctx, data.docs?.['status']), e(MagpieComposerQuotaStatus, props), fn)
 
 /** Ordinary quota: the trigger always shows its window readings as text and carries no attention tone. */
 const assertTextQuotaTrigger = (host: HTMLElement): HTMLButtonElement => {
@@ -93,11 +97,11 @@ describe('magpie-client-interactions', () => {
   const settings = { docs: { status: STATUS_DOC } }
 
   test('前台自动刷新：默认 5s 生效、分屏双实例单飞去重不重复发请求', async () => {
-    const { store, port } = createBuiltinHostHarness({ pluginId: 'builtin:magpie', docs: { status: MULTI_ACCOUNT_DOC }, config: { refreshIntervalSec: 5 } })
+    const { store, port } = createBuiltinHostHarness({ pluginId: 'builtin:magpie', config: { refreshIntervalSec: 5 } })
     const firstGate = deferred<void>()
     const spy = makeSpyCtx('en', async () => { await firstGate.promise; return { refreshed: true, modelCount: 6, reachable: true } })
-    const pane1 = await mountDomRoot(pluginTree(store, port, spy, e(MagpieComposerQuotaStatus, { conversation: makeConv('magpie/auto/gemini-4-carbon') })))
-    const pane2 = await mountDomRoot(pluginTree(store, port, spy, e(MagpieComposerQuotaStatus, { conversation: makeConv('magpie/auto/glm-5.3') })))
+    const pane1 = await mountDomRoot(pluginTree(store, port, withStatus(spy, MULTI_ACCOUNT_DOC), e(MagpieComposerQuotaStatus, { conversation: makeConv('magpie/auto/gemini-4-carbon') })))
+    const pane2 = await mountDomRoot(pluginTree(store, port, withStatus(spy, MULTI_ACCOUNT_DOC), e(MagpieComposerQuotaStatus, { conversation: makeConv('magpie/auto/glm-5.3') })))
     try {
       await act(async () => {})
       assert.deepEqual(spy.actionCalls, [{ actionId: 'refresh', input: { onlyIfChanged: true } }])

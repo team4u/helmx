@@ -1,5 +1,5 @@
 /**
- * builtin:magpie shared contracts: constants, gateway snapshot, and public status doc.
+ * builtin:magpie shared contracts: constants, gateway snapshot, and private status snapshot.
  */
 
 export const MAGPIE_PLUGIN_ID = 'builtin:magpie'

@@ -149,11 +149,13 @@ export function assertRemovedTiersNotInUse(
   removedTierIds: ReadonlySet<string>,
   catalog: Pick<ModelCatalog, 'defaultModel' | 'defaultCompactionModel'>,
   profiles: ReadonlyArray<Pick<Profile, 'id' | 'name' | 'model'>>,
+  checkProfile: (id: string) => void,
   force?: boolean,
 ): void {
   if (force === true || removedTierIds.size === 0) return
   const refs = findTierReferences(catalog, profiles, removedTierIds)
   if (refs.length > 0) {
+    for (const ref of refs) if (ref.kind === 'profile') checkProfile(ref.id)
     throw new HelmxError('model_tier_in_use', `Cannot remove model tier(s) still referenced by active settings: ${refs.map((r) => r.label).join('; ')}`, 409, { references: refs })
   }
 }

@@ -39,12 +39,15 @@ const catalog = { models: TEST_MODELS, modelDefaults: { modelTiers: TEST_TIERS }
 const withHost = (node: React.ReactElement, fn: (host: HTMLElement) => Promise<void>) =>
   withTestStore(node, catalog, ({ container }) => fn(container))
 
+const withList = (ctx: ReturnType<typeof makeSpyCtx>, result: unknown) => ({
+  ...ctx, callAction: async (id: string, input?: unknown) => id === 'list' ? result : ctx.callAction(id, input),
+})
+
 function withManager(
   ctx: ReturnType<typeof makeSpyCtx>, state: unknown, fn: (host: HTMLElement) => void | Promise<void>,
   overrides: Pick<TestStoreOverrides, 'modelDefaults'> = {},
 ) {
-  const docs = state === undefined ? {} : { state }
-  return withBuiltinContext({ ...catalog, ...overrides, docs }, ctx, e(TiersManagerScreen, { screenId: 'main' }), fn)
+  return withBuiltinContext({ ...catalog, ...overrides }, withList(ctx, state), e(TiersManagerScreen, { screenId: 'main' }), fn)
 }
 
 const modelRowInPopover = (modelId: string) => {
@@ -65,7 +68,7 @@ describe('tiers-client-interactions', () => {
       assert.match(host.textContent ?? '', /Loading model tiers/i),
     )
 
-    await withManager(ctx, { tiers: {}, templates: {} }, async (host) => {
+    await withManager(ctx, { tiers: [], templates: [] }, async (host) => {
       assert.ok(/No model tiers yet/i.test(host.textContent ?? '') && /Starter tiers/i.test(host.textContent ?? ''))
       assert.deepEqual([...host.querySelectorAll<HTMLElement>('.helmx-list-row[data-starter-tier]')].map((r) => r.getAttribute('data-starter-tier')), ['scout', 'coder', 'senior', 'architect', 'reviewer'])
       await actClick(mustQuery(host, '.helmx-list-row[data-starter-tier="coder"] .helmx-list-row-trigger'))
@@ -78,12 +81,12 @@ describe('tiers-client-interactions', () => {
     })
 
     const populated = {
-      tiers: { coder: { model: 'faux/workhorse', thinkingLevel: 'high', description: 'Mainline' }, stale: { model: 'faux/removed', description: 'Missing model' } },
+      tiers: [{ id: 'coder', model: 'faux/workhorse', thinkingLevel: 'high', description: 'Mainline' }, { id: 'stale', model: 'faux/removed', description: 'Missing model' }],
       activeTemplate: 'daily',
-      templates: {
-        daily: { id: 'daily', name: 'Daily Dev', tiers: { coder: { model: 'faux/workhorse', thinkingLevel: 'high' } }, updatedAt: 1_700_000_000_000 },
-        budget: { id: 'budget', name: 'Budget Mode', tiers: { coder: { model: 'faux/fast', thinkingLevel: 'low' } }, updatedAt: 1_700_000_000_100 },
-      },
+      templates: [
+        { id: 'daily', name: 'Daily Dev', tiers: { coder: { model: 'faux/workhorse', thinkingLevel: 'high' } }, updatedAt: 1_700_000_000_000 },
+        { id: 'budget', name: 'Budget Mode', tiers: { coder: { model: 'faux/fast', thinkingLevel: 'low' } }, updatedAt: 1_700_000_000_100 },
+      ],
     }
     await withManager(ctx, populated, async (host) => {
       const text = host.textContent ?? ''
@@ -174,9 +177,9 @@ describe('tiers-client-interactions', () => {
     for (const [k, entry] of Object.entries(TIERS_COPY)) assert.equal(EMOJI_RE.test(entry.en) || EMOJI_RE.test(entry['zh-CN']), false, k)
 
     const parsed = parseTiersStateDoc({
-      tiers: { coder: { model: 'faux/workhorse', thinkingLevel: 'high', description: 'Daily' }, invalid: { model: 42 } },
+      tiers: [{ id: 'coder', model: 'faux/workhorse', thinkingLevel: 'high', description: 'Daily' }, { id: 'invalid', model: 42 }],
       activeTemplate: 'daily',
-      templates: { daily: { id: 'daily', name: 'Daily', tiers: { coder: { model: 'faux/workhorse' } }, updatedAt: 10 } },
+      templates: [{ id: 'daily', name: 'Daily', tiers: { coder: { model: 'faux/workhorse' } }, updatedAt: 10 }],
     })
     assert.deepEqual(parsed.tiers, { coder: { model: 'faux/workhorse', thinkingLevel: 'high', description: 'Daily' } })
     assert.deepEqual([parsed.activeTemplate, parsed.templates.length], ['daily', 1])
@@ -244,7 +247,7 @@ describe('tiers-client-interactions', () => {
 
   test('TiersManagerScreen: per-model thinking default inheritance & useScreenDialog push/replace history', async () => {
     const ctx = makeSpyCtx()
-    await withManager(ctx, { tiers: {}, templates: {} }, async (host) => {
+    await withManager(ctx, { tiers: [], templates: [] }, async (host) => {
       const openCreate = async (id: string) => {
         await actClick(buttonByText(host, 'Add tier'))
         const drawer = mustQuery(document.body, '.tiers-dialog')
@@ -283,11 +286,11 @@ describe('tiers-client-interactions', () => {
       assert.deepEqual(ctx.actionCalls[3], { actionId: 'set', input: { id: 'coder', model: 'faux/fast' } })
     }, { modelDefaults: { modelTiers: TEST_TIERS, modelThinkingLevels: { 'faux/workhorse': 'medium', 'faux/flagship': 'high' } } })
 
-    const docs = { state: { tiers: {
-      coder: { model: 'faux/workhorse', description: 'Daily coding workhorse' },
-      architect: { model: 'faux/flagship', description: 'Architecture and reviews' },
-    }, templates: {} } }
-    await withBuiltinScreen({ ...catalog, docs }, ctx, scope => e(TiersManagerScreen, {
+    const listed = { tiers: [
+      { id: 'coder', model: 'faux/workhorse', description: 'Daily coding workhorse' },
+      { id: 'architect', model: 'faux/flagship', description: 'Architecture and reviews' },
+    ], templates: [] }
+    await withBuiltinScreen(catalog, withList(ctx, listed), scope => e(TiersManagerScreen, {
       pluginId: 'builtin:tiers', screenId: 'main', inlineDialog: true, ...scope,
     }), async ({ host, patches: paramCalls }) => {
       await actClick(mustQuery(host, '[data-tier-id="coder"] .helmx-list-row-trigger'))
