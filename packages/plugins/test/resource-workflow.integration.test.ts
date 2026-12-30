@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { test, type TestContext } from 'vitest'
+import { test, vi, type TestContext } from 'vitest'
 import { HelmxError, type ActionPin, type PluginDefinition, type ResourceRef } from '@helmx/protocol'
 import type { WorkflowRunSummary } from '../src/contracts.js'
 import { readJournal } from '../src/workflow/dsl/index.js'
+import { WorkflowService } from '../src/workflow/runs/index.js'
 import { assertRejectsCode, createTempDir, waitFor } from './helpers/plugin-test-env.js'
 import { META } from './helpers/workflow-dsl-harness.js'
-import { openWorkflowRuntime } from './helpers/workflow-plugin-host-harness.js'
+import { openWorkflowRuntime, writeRunDetail } from './helpers/workflow-plugin-host-harness.js'
 import { inspectRun, readPersistedDetail, readPersistedHeader } from './helpers/workflow-recovery-harness.js'
 
 const provider = 'test:counter'
@@ -47,12 +48,17 @@ async function fixture(t: TestContext) {
             type: 'object', properties: { count: { type: 'integer', minimum: mode === 'drift' ? 0 : 1 }, value: { type: 'string' } },
             required: ['count', 'value'], additionalProperties: false,
           },
-          resource: { kind: 'counter', tick: 'write', resolve({ id }, context) {
-            if (state.denySecondRead && context.readResult && id === 'beta') policy('None', counter('beta'))
-            state.resolved++
-            if (state.denyBeforeInvoke && state.resolved === 2) policy('Viewer')
-            return [{ ...counter(state.remap ? 'beta' : id), provider: plugin.id }]
-          } },
+          resource: { kind: 'counter', tick: 'write',
+            assertCurrent(resources) {
+              if (state.remap && resources[0]?.id !== 'beta') throw new HelmxError('resource_changed', 'Counter remapped', 409)
+            },
+            resolve({ id }, context) {
+              if (state.denySecondRead && context.readResult && id === 'beta') policy('None', counter('beta'))
+              state.resolved++
+              if (state.denyBeforeInvoke && state.resolved === 2) policy('Viewer')
+              return [{ ...counter(state.remap ? 'beta' : id), provider: plugin.id }]
+            },
+          },
           handler: ({ id }) => {
             state.calls++
             if (state.fail) throw new Error('temporarily unavailable')
@@ -101,8 +107,123 @@ async function fixture(t: TestContext) {
     },
     action: (name: string, input: object) => runtime.kernel.plugins.invokeAction(workflow, name, input),
     increment: () => runtime.kernel.plugins.invokeAction(provider, 'increment', { id: 'alpha' }),
+    shard: () => runtime.kernel.plugins.getPublicSessionDoc(workflow, 'runs', 1).value,
+    get kernel() { return runtime.kernel },
   }
 }
+
+test('成功后撤读立即阻断 inspect、getRun、wait 和投影，恢复读取后不重跑', async t => {
+  const wf = await fixture(t)
+  // Observe the actual plugin-owned service, including its normal wait and persistence path.
+  const wait = vi.spyOn(WorkflowService.prototype, 'wait')
+  t.onTestFinished(() => wait.mockRestore())
+  const first = await wf.run(source(`log(receipt.value); await sleep(1, { label: receipt.value }); return { copied: receipt.value }`))
+  const service = wait.mock.contexts.at(-1)
+  assert.ok(service instanceof WorkflowService)
+  assert.deepEqual(first.result, { copied: 'private-alpha' })
+  assert.deepEqual(await service.wait(first.id), first.result)
+  const path = wf.path(first.id)
+  const before = readFileSync(path, 'utf8')
+  const page = () => wf.action('task_page', { conversationId: 1 })
+  await page()
+  wf.policy('None')
+  for (const summary of [await wf.inspect(first.id), service.getRun(first.id)]) {
+    assert.equal(summary.status, 'completed')
+    assert.equal(summary.errorCode, 'workflow_delivery_failed')
+    assert.match(summary.error ?? '', /读取/)
+    assert.equal(summary.nodes?.[0]?.status, 'done')
+    assert.equal(summary.nodes?.[0]?.output, undefined)
+    assert.equal(summary.result, undefined)
+    assert.equal(summary.resultPreview, undefined)
+    assert.ok(!JSON.stringify(summary).includes('private-alpha'))
+  }
+  await assertRejectsCode(() => service.wait(first.id), 'workflow_delivery_failed', 403)
+  for (const view of [wf.shard(), await page(), await wf.action('runs', { conversationId: 1 }), service.listRuns()]) {
+    assert.ok(JSON.stringify(view).includes(first.id))
+    assert.ok(!JSON.stringify(view).includes('private-alpha'))
+  }
+  wf.policy('Viewer')
+  assert.deepEqual(await service.wait(first.id), first.result)
+  assert.deepEqual((await wf.inspect(first.id)).nodes?.[0]?.output, wf.receipt())
+  assert.equal(readFileSync(path, 'utf8'), before)
+  assert.equal(wf.state.calls, 1)
+})
+
+test('结算监听器撤读后，独立通知和等待者须各自重新核验', async t => {
+  const wf = await fixture(t)
+  const notices: unknown[] = []
+  const events: unknown[] = []
+  wf.kernel.onEvent('notification', event => { notices.push(event) })
+  wf.kernel.onEvent('workflow.updated', event => { events.push(event) })
+  wf.kernel.onEvent('workflow.settled', () => { wf.policy('None') })
+  await assertRejectsCode(() => wf.action('run', { script: source(), standalone: true, wait: true, notify: 'always' }), 'workflow_delivery_failed', 403)
+  assert.ok(JSON.stringify(notices).includes('Workflow completed'))
+  assert.ok(JSON.stringify(events).includes('completed'))
+  assert.ok(!JSON.stringify([events, notices]).includes('private-alpha'))
+  assert.equal(wf.state.calls, 1)
+})
+
+test('重开后按原委托和祖先账本检查继承的成功结果，定位器缺失时保留状态', async t => {
+  const wf = await fixture(t)
+  const first = await wf.run(failAfterWrite)
+  const inherited = await wf.run(source(), first.id)
+  assert.equal(inherited.status, 'completed')
+  const row = readJournal(wf.path(first.id)).entries[1]
+  assert.ok(row?.type === 'action' && typeof row.binding === 'object')
+  assert.deepEqual(row.binding.resources, [counter('alpha')])
+  await wf.reopen(row.binding.pin)
+  assert.deepEqual((await wf.inspect(inherited.id)).result, wf.receipt())
+  wf.policy('None', counter('alpha'), 'agent:1')
+  const denied = await wf.inspect(inherited.id)
+  assert.equal(denied.errorCode, 'workflow_delivery_failed')
+  assert.ok(!JSON.stringify(denied).includes('private-alpha'))
+  wf.policy('Viewer', counter('alpha'), 'agent:1')
+  assert.deepEqual((await wf.inspect(inherited.id)).result, wf.receipt())
+  await wf.reopen('absent')
+  const absent = await wf.inspect(inherited.id)
+  assert.equal(absent.status, 'completed')
+  assert.equal(absent.errorCode, 'workflow_delivery_failed')
+  assert.ok(!JSON.stringify(absent).includes('private-alpha'))
+  assert.equal(wf.state.calls, 1)
+})
+
+test('持久委托或回执索引损坏后仍可检查终态，但不能交付内容', async t => {
+  const wf = await fixture(t)
+  const first = await wf.run(source())
+  const detail = readPersistedDetail(wf.dataDir, first.id)
+  assert.equal(detail.receiptKeys?.length, 1)
+  const dir = join(wf.dataDir, 'plugins', 'builtin%3Aworkflow')
+  for (const patch of [{ receiptKeys: undefined }, { delegation: { subjects: ['user:owner'], query: false } }]) {
+    writeRunDetail(dir, first.id, { ...detail, ...patch })
+    await wf.reopen()
+    const denied = await wf.inspect(first.id)
+    assert.equal(denied.status, 'completed')
+    assert.equal(denied.errorCode, 'workflow_delivery_failed')
+    assert.ok(!JSON.stringify(denied).includes('private-alpha'))
+  }
+  assert.equal(wf.state.calls, 1)
+})
+
+test('成功后资源改绑、回执缺失或定位证据损坏时拒绝交付', async t => {
+  const wf = await fixture(t)
+  const first = await wf.run(source())
+  wf.state.remap = true
+  assert.equal((await wf.inspect(first.id)).errorCode, 'workflow_delivery_failed')
+  wf.state.remap = false
+  const path = wf.path(first.id)
+  const before = readFileSync(path, 'utf8')
+  for (const content of ['', before.replaceAll('"id":"alpha"', '"id":"beta"'),
+    before.split('\n').filter(Boolean).map(line => JSON.stringify(JSON.parse(line), (k, v) => k === 'resources' ? undefined : v)).join('\n')]) {
+    writeFileSync(path, content)
+    const denied = await wf.inspect(first.id)
+    assert.equal(denied.status, 'completed')
+    assert.equal(denied.errorCode, 'workflow_delivery_failed')
+    assert.ok(!JSON.stringify(denied).includes('private-alpha'))
+  }
+  writeFileSync(path, before)
+  assert.deepEqual((await wf.inspect(first.id)).result, wf.receipt())
+  assert.equal(wf.state.calls, 1)
+})
 
 test('提交后热撤读只记一次成功回执，首次节点与脚本不披露，重开后撤写保读只交付旧结果', async t => {
   const wf = await fixture(t)
@@ -149,7 +270,7 @@ test('热撤写发生在意图之后，实际调用复核拒绝，非幂等动�
 
 test('原位恢复使用保存脚本快照和原委托，已加载的第二条结果仍受当前读权限制', async t => {
   const wf = await fixture(t)
-  const script = source(`await action('increment', { id: 'beta' }); await sleep(60000); return receipt`)
+  const script = source(`const second = await action('increment', { id: 'beta' }); log(second.value); await sleep(60000); return receipt`)
   await wf.action('save', { script })
   const id = await wf.start({ name: 'counter' })
   await waitFor(() => readJournal(wf.path(id)).entries.some(e => e.type === 'sleep_started'))
@@ -163,6 +284,8 @@ test('原位恢复使用保存脚本快照和原委托，已加载的第二条�
   const detail = readPersistedDetail(wf.dataDir, id)
   assert.ok(detail.delegation?.subjects.includes('user:owner'))
   assert.equal(detail.script, script)
+  assert.equal(detail.receiptKeys?.length, 2)
+  assert.ok(JSON.stringify(detail.progress).includes('private-beta'))
   assert.equal(wf.state.calls, 2)
 })
 

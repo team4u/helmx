@@ -58,11 +58,11 @@ import { WORKFLOW_PLUGIN_ID } from '../reference-model.js'
 import type { WorkflowLaunchConfirmation } from '../references.js'
 import { createSafeParentLookup, isAncestorOrSelf } from '../lineage.js'
 import { safeRedactDiagnostic, writeRedactedStderr } from './diagnostics.js'
-import { assertRunAccess, canReadRun, DSL_VERSION, resumeDelegation } from './access.js'
+import { assertRunAccess, canReadRun, DSL_VERSION, receiptBindings, receiptDigest, resumeDelegation, statusOnly } from './access.js'
 import { DslRunDriver } from './dsl-driver.js'
 import { hasLaunchTarget, prepareLaunchArgs, resolveLaunchOrigin, resolveLaunchTarget, resolveReplay, resolveWorkflowLocation } from './launch.js'
 import { PresetStore, WorkflowLibrary } from './library-store.js'
-import { applyTerminalResumability, inspectRunResumability, pendingSettlement, recoveredNode, StartupRecoveryCoordinator, type ResumabilityContext } from './recovery.js'
+import { applyTerminalResumability, inspectRunResumability, pendingSettlement, recoveredNode, StartupRecoveryCoordinator, workflowResumableVerdict, type ResumabilityContext } from './recovery.js'
 import {
   assertValidAbsoluteCwd,
   assertValidNodeIdOption,
@@ -351,6 +351,7 @@ export class RunCoordinatorCore {
       kv: options.kv ?? createMemoryKvStore<RunHeader>(),
       redact: this.redact,
       onTakeoverUpdated: options.onTakeoverUpdated,
+      checkReceipts: (header, detail) => this.checkReceipts(header, detail),
     })
     this.library = new WorkflowLibrary(options.dataDir)
     this.cancellation = new CancellationTracker({
@@ -610,6 +611,27 @@ export class RunCoordinatorCore {
 
   *activeRuns() {
     for (const run of this.live.values()) if (run.phase === 'active') yield run
+  }
+
+  private checkReceipts(header: DslWorkflowRunHeader, detail: RunDetail): void {
+    const { delegation, receiptKeys } = detail
+    if (!delegation || !Array.isArray(receiptKeys) || !receiptKeys.length || receiptDigest(detail) !== header.receiptDigest) {
+      throw new HelmxError('workflow_record_corrupt', '运行缺少完整的回执索引或委托', 409)
+    }
+    const caller = header.callerConversationId ?? header.conversationId
+    assertRunAccess(this.host, header.id, 'read', caller, delegation)
+    let bindings = this.live.get(header.id)?.receipts
+    if (!bindings) {
+      const verdict = workflowResumableVerdict(header, {}, this.resumabilityContext(detail))
+      if (!verdict.resumable || verdict.kind !== 'workflow') throw new HelmxError('journal_read_failed', '无法核实运行回执', 409)
+      bindings = receiptBindings(verdict.journal.entries)
+    }
+    for (const key of receiptKeys) {
+      const binding = bindings.get(key)
+      if (!binding?.target || !binding.resources?.length) throw new HelmxError('journal_read_failed', '缺少原动作回执', 409)
+      if (binding.runId !== header.id) assertRunAccess(this.host, binding.runId, 'read', caller, delegation)
+      this.host.assertReceiptAccess(binding.pin, binding.resources, binding.target, caller, delegation)
+    }
   }
 
   liveSummaryOf(run: ActiveRun, includeArgs = false): WorkflowRunSummary {
@@ -1177,13 +1199,19 @@ export class WorkflowService {
     return out.filter(item => canReadRun(this.core.host, item.id)).sort((a, b) => b.createdAt - a.createdAt)
   }
 
+  // Session documents and task indexes can outlive a grant and have no reader-specific guard.
+  projectionOf(run: WorkflowRunSummary): WorkflowRunSummary {
+    const header = this.core.live.get(run.id)?.header ?? this.core.repo.tryGetHeader(run.id)
+    return header?.kind === 'workflow' && header.receiptDigest !== undefined ? statusOnly(run) : run
+  }
+
   taskNodes(run: WorkflowRunSummary): WorkflowRunSummary['nodes'] {
     const header = this.core.repo.tryGetHeader(run.id)
     if (header?.kind !== 'workflow') return run.nodes
     const linked = new Set(run.nodes?.map(node => node.conversationId))
     const hasMissingNodes = (header.settledNodeCount ?? 0) > (run.nodes?.length ?? 0) ||
       header.childConversationIds?.some(id => !linked.has(id)) === true
-    return hasMissingNodes ? this.getRun(run.id).nodes : run.nodes
+    return hasMissingNodes ? this.projectionOf(this.getRun(run.id)).nodes : run.nodes
   }
 
   getRun(runId: string): WorkflowRunSummary {
@@ -1220,7 +1248,11 @@ export class WorkflowService {
       await run.done
       if (run.settleError !== undefined) throw run.settleError
     }
-    return this.getRun(runId).result
+    const summary = this.getRun(runId)
+    if (summary.status === 'completed' && summary.errorCode === 'workflow_delivery_failed') {
+      throw new HelmxError(summary.errorCode, summary.error!, 403, { runId, status: summary.status })
+    }
+    return summary.result
   }
 
   // ---- Cancellation & runtime mutations ----

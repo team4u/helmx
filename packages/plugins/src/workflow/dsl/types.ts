@@ -1,7 +1,7 @@
 /**
  * dsl/types.ts — Pure deterministic DSL engine contracts (zero kernel/storage dependencies).
  */
-import type { ActionManifest, ActionPin, AgentExecutionInfo, AgentGateResult, AgentSpawnRequest } from '@helmx/protocol'
+import type { ActionManifest, ActionPin, AgentExecutionInfo, AgentGateResult, AgentSpawnRequest, ResourceRef } from '@helmx/protocol'
 import type {
   WorkflowNodeState,
   WorkflowProgressEntry,
@@ -67,6 +67,7 @@ export interface ActionBinding {
   manifest: ActionManifest
   request: string
   target?: string
+  resources?: readonly ResourceRef[]
 }
 
 export interface PreparedAction {

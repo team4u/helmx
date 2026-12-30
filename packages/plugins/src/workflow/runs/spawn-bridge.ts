@@ -42,7 +42,7 @@ import { actionJournalKey } from '../dsl/journal.js'
 import type { ActionBinding, PreparedAction } from '../dsl/types.js'
 import type { RunsProjection } from '../projection.js'
 import { buildStandaloneLaunchNotification, buildStandaloneSettlementNotification } from '../standalone-notify.js'
-import { assertRunAccess } from './access.js'
+import { assertRunAccess, rememberReceipt } from './access.js'
 import { resolveWorkflowLocation } from './launch.js'
 import { runTargetNodeScript } from './node-script-runner.js'
 import { compactObj } from './run-repository.js'
@@ -245,10 +245,11 @@ export function prepareEngineAction(
   const prepared = host.prepareAction(pluginId, id, structuredClone(input), compactObj({
     conversationId, delegation, expectedContract: binding.pin, expectedTarget: expected?.target, readResult,
   }))
-  if ((binding.manifest.resource && !prepared.target) || (expected && expected.target !== prepared.target)) {
+  if ((binding.manifest.resource && (!prepared.target || !prepared.resources?.length)) || (expected && expected.target !== prepared.target)) {
     throw new HelmxError('resource_changed', '无法核实原动作目标', 409)
   }
-  return { binding: compactObj({ ...binding, target: prepared.target }), idempotent: prepared.idempotent === true }
+  if (readResult && expected?.manifest.resource) rememberReceipt(run, expected)
+  return { binding: compactObj({ ...binding, target: prepared.target, resources: prepared.resources }), idempotent: prepared.idempotent }
 }
 
 export async function invokeEngineAction(
@@ -309,6 +310,7 @@ type EngineHostPorts = Pick<
   | 'spawnAgent'
   | 'invokeAction'
   | 'assertResourceAccess'
+  | 'assertReceiptAccess'
   | 'captureDelegation'
   | 'prepareAction'
   | 'execEnv'
@@ -387,6 +389,7 @@ export function createWorkflowEngineHost(deps: {
     spawnAgent: (request) => host.spawnAgent(request),
     captureDelegation: () => host.captureDelegation(),
     assertResourceAccess: (...args) => host.assertResourceAccess(...args),
+    assertReceiptAccess: (...args) => host.assertReceiptAccess(...args),
     invokeAction: (pluginId, actionId, input, invokeContext) => host.invokeAction(pluginId, actionId, input, invokeContext),
     prepareAction: (pluginId, actionId, input, prepareContext) => host.prepareAction(pluginId, actionId, input, prepareContext),
     execEnv: (req, signal) => host.execEnv(req, { signal }),

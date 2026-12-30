@@ -123,6 +123,7 @@ sequenceDiagram
 
 - **非幂等步骤在恢复时不重跑**：
   - `action()` 预检后固定全限定 ID、契约、请求和目标，再写入 `action_started`。脚本只可收紧服务端的幂等声明，内建 `env.exec` 恒定非幂等。宿主通过 `onCommitted` 把脱敏回执写入 `action`，交付失败保留成功终态。
+  - 运行完成后撤销目标读权，`inspect` 仍返回原状态，并以 `workflow_delivery_failed` 说明内容已隐藏。`wait` 对已完成运行返回同码的 403。恢复读权后可再次查看原结果。涉及资源回执的共享任务投影和历史摘要省略结果预览、步骤内容和日志。
   - `resumeFromRunId` 与重启恢复沿 `replayedFrom` 合并前缀。首次交付与重放在节点和脚本接收结果前复核原委托、运行读取权、资源目标与输出契约。撤写保读时可读取已完成步骤。交付受阻报 `workflow_delivery_failed`，任何缺少终态的调用都以 `workflow_action_uncertain` 阻断重发。详见[账本与恢复](../workflows/journaling-recovery.md)。
 - **恢复期间 `cleanup_worktree` 会等待**：
   - 启动三阶段恢复中，`builtin:worktree` 声明 `reconcileAfter: ['builtin:workflow']`，等工作流引擎放行 `runtimeReadyGate` 并确认待清理遗留子会话收敛至空闲后，才执行 `reconcileStoppedNativeLeases()`（同时跳过内存 `liveLeaseTokens` 保护的在途挂起与重挂租约）；

@@ -39,6 +39,7 @@ import { previewLine } from '../preview.js'
 import { omitUndefined as compactObj } from '../dsl/boundary.js'
 import { MAX_WORKFLOW_NESTING_DEPTH } from '../dsl/worker-source.js'
 import type { RunProgressSnapshot } from '../dsl/progress.js'
+import { statusOnly } from './access.js'
 import { writeRedactedStderr } from './diagnostics.js'
 import { RunDetailStore, validSnapshotCoordinates } from './run-detail-store.js'
 import type { ActiveRun, DslWorkflowRunHeader, PersistedSubagentSpec, RunDetail, RunHeader, RunPhase, SubagentRunHeader } from './types.js'
@@ -320,8 +321,8 @@ export function presetLastRunOfHeader(header: DslWorkflowRunHeader, includePrevi
     createdAt: header.createdAt,
     updatedAt: header.updatedAt,
     settledAt: header.settledAt,
-    resultPreview: includePreview ? header.resultPreview : undefined,
-    error: header.error,
+    resultPreview: includePreview && header.receiptDigest === undefined ? header.resultPreview : undefined,
+    error: header.receiptDigest === undefined ? header.error : undefined,
   })
 }
 
@@ -505,11 +506,13 @@ export interface RunRepositoryOptions {
   redact: (text: string) => string
   /** Fires when a newly saved `replayedFrom` run takes over a prior run, carrying the updated prior summary. */
   onTakeoverUpdated?: (priorSummary: WorkflowRunSummary) => void
+  checkReceipts?: (header: DslWorkflowRunHeader, detail: RunDetail) => void
 }
 
 export class RunRepository {
   private readonly kv: AnyWorkflowKvStore
   private readonly redact: (text: string) => string
+  private readonly checkReceipts: RunRepositoryOptions['checkReceipts']
   private readonly onTakeoverUpdated?: (priorSummary: WorkflowRunSummary) => void
 
   private hydrated = false
@@ -523,6 +526,7 @@ export class RunRepository {
     this.kv = options.kv
     this.redact = options.redact
     this.onTakeoverUpdated = options.onTakeoverUpdated
+    this.checkReceipts = options.checkReceipts
   }
 
   runsDir(): string {
@@ -702,6 +706,7 @@ export class RunRepository {
       script: detail.script !== undefined ? this.redact(detail.script) : undefined,
       dslVersion: detail.dslVersion,
       delegation: detail.delegation,
+      receiptKeys: detail.receiptKeys,
       ...args,
       ...this.redactProgress(detail),
       subagentSpec:
@@ -827,6 +832,11 @@ export class RunRepository {
   }
 
   summaryOfHeader(header: RunHeader): WorkflowRunSummary {
+    const summary = this.rawSummary(header)
+    return header.kind === 'workflow' && header.receiptDigest !== undefined ? statusOnly(summary) : summary
+  }
+
+  private rawSummary(header: RunHeader): WorkflowRunSummary {
     const resumedByRunId = this.takenOverBy.get(header.id)
     const isInterrupted = header.status === 'failed' || header.status === 'aborted'
     const resumable = isInterrupted ? header.resumable === true && resumedByRunId === undefined : undefined
@@ -861,8 +871,16 @@ export class RunRepository {
   }
 
   fullSummaryOf(header: RunHeader, detail = this.loadDetail(header), includeArgs = true): WorkflowRunSummary {
-    const base = this.summaryOfHeader(header)
+    const base = this.rawSummary(header)
     const { nodes, progress } = progressOf(header, detail)
+    if (header.kind === 'workflow' && (header.receiptDigest !== undefined || detail.receiptKeys !== undefined)) {
+      try {
+        if (!this.checkReceipts) throw new HelmxError('platform_unavailable', '缺少回执读取端口', 503)
+        this.checkReceipts(header, detail)
+      } catch {
+        return statusOnly({ ...base, nodes }, true)
+      }
+    }
     const argsRedacted = includeArgs && hasRedactedArgs(detail)
     return compactObj({
       ...base,

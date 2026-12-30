@@ -140,6 +140,7 @@ export class WorkflowPluginBackendStub extends PluginHostBackendFixtureBase {
 export const withTestContract = (manifest: ActionManifest) => ({ ...manifest, contract: pinAction(manifest) })
 
 export const testRunContext = {
+  assertReceiptAccess() { throw new Error('Unexpected resource receipt in test host') },
   assertResourceAccess() {},
   captureDelegation: () => ({ subjects: ['plugin:builtin:workflow'], query: false }),
 }

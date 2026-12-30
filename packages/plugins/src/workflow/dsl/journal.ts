@@ -97,7 +97,9 @@ function validBinding(value: unknown, idempotent: unknown): value is ActionBindi
   if (typeof pin.pluginId !== 'string' || !pin.pluginId || typeof pin.actionId !== 'string' || !pin.actionId ||
       (manifest.visibility ?? 'public') !== 'public' || (idempotent && manifest.idempotent !== true)) return false
   if (typeof value.runId !== 'string' || !value.runId || !/^[0-9a-f]{32}$/.test(value.request)) return false
-  if (manifest.resource ? typeof value.target !== 'string' || !value.target : value.target !== undefined) return false
+  if (manifest.resource) {
+    if (typeof value.target !== 'string' || !value.target || !Array.isArray(value.resources) || !value.resources.length) return false
+  } else if (value.target !== undefined || value.resources !== undefined) return false
   try {
     assertPin(pin, pinAction(manifest, pin.version))
     return true
