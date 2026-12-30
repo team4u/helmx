@@ -1,4 +1,5 @@
 import './helpers/register-happy-dom.js'
+import { workspaceFileRef } from '@helmx/protocol/browser'
 import assert from 'node:assert/strict'
 import { act, type ComponentProps, type ComponentType } from 'react'
 import { afterEach, beforeAll, beforeEach, test } from 'vitest'
@@ -42,7 +43,7 @@ beforeAll(async () => {
 beforeEach(() => resetHappyDom())
 afterEach(() => resetStandbyHarness())
 const conversation = makeConversation(1, { profileId: 'author' })
-const reference = { provider: collaboration, id: 'source', label: 'Plan' }
+const reference = { provider: collaboration, kind: 'discussion', id: 'source', label: 'Plan' }
 const dialog = () => mustQuery<HTMLElement>(document.body, '[role="dialog"]')
 const textarea = () => mustQuery<HTMLTextAreaElement>(dialog(), 'textarea')
 const close = () => actClick(mustQuery(dialog(), '[aria-label="关闭"],[aria-label="Close"]'))
@@ -668,7 +669,7 @@ test('a removed selection stays removed across destination changes and is absent
 
 test('draft actions keep the question and file excerpt separate, with independent removals', async () => {
   const h = fixture()
-  const ref = selectionReference('  /clear @reader  ', { provider: 'core:workspace', id: 'src/a.ts#L1', label: 'a.ts:1' }, 1)
+  const ref = selectionReference('  /clear @reader  ', { ...workspaceFileRef({ cwd: '/repo' }, 'src/a.ts'), range: { startLine: 1 }, expectedRevision: 'a'.repeat(64), label: 'a.ts:1' }, 1)
   await h.withMount(<DraftMenu conversationId={1} isSplit={false} text="My question" references={[ref]} />, async ({ container }) => {
     await openMenuAndClick(mustQuery(container, '.composer-plus-trigger'), '单独讨论')
     assert.equal(textarea().value, 'My question')

@@ -77,6 +77,8 @@ function printTurnWaitOrSubmissionResult(ctx: CommandContext, result: unknown, i
   printResult(ctx, result)
 }
 
+const WORKSPACE_GUARD = { name: 'expected-workspace', type: 'string', help: 'require the original workspace binding from the file reference' } as const
+
 function fileTarget(ctx: CommandContext) {
   const { conversationId: id, arg: filePath } = parseOptionalConvAndRequiredArg(
     ctx,
@@ -84,19 +86,21 @@ function fileTarget(ctx: CommandContext) {
     'missing <path> positional argument ([id] <path>, or pass --current for the conversation target)',
   )
   if (filePath.trim() === '') throw new CliError('workspace file path cannot be empty', 'invalid_path')
-  return { id, filePath }
+  const binding = flagValue<string>(ctx.flags, 'expected-workspace')
+  const query = `path=${encodeURIComponent(filePath)}` + (binding === undefined ? '' : `&expectedWorkspace=${encodeURIComponent(binding)}`)
+  return { id, filePath, query }
 }
 
 const CONVERSATIONS_FILE_WATCH_COMMAND: CommandSpec = {
   path: ['conversations', 'file-watch'],
   description: 'Watch a workspace file until interrupted (GET /api/conversations/:id/files/watch)',
-  flags: [CURRENT_CONVERSATION_FLAG],
+  flags: [CURRENT_CONVERSATION_FLAG, WORKSPACE_GUARD],
   positional: '[id] <path>',
   async run(ctx: CommandContext) {
-    const { id, filePath } = fileTarget(ctx)
+    const { id, query } = fileTarget(ctx)
     const hub = await ctx.hub()
     await runWithSignalAbort(async ({ signal }) => {
-      await hub.streamNdjson('GET', `/api/conversations/${id}/files/watch?path=${encodeURIComponent(filePath)}`, {
+      await hub.streamNdjson('GET', `/api/conversations/${id}/files/watch?${query}`, {
         signal,
         onLine(value) {
           if (!isConversationFileWatchFrame(value)) throw new CliError('Invalid file watch frame', 'invalid_response')
@@ -113,16 +117,16 @@ const CONVERSATIONS_FILE_WATCH_COMMAND: CommandSpec = {
 const CONVERSATIONS_FILE_COMMAND: CommandSpec = {
   path: ['conversations', 'file'],
   description: 'Read a file in a conversation workspace (GET /api/conversations/:id/files/content)',
-  flags: [CURRENT_CONVERSATION_FLAG,
+  flags: [CURRENT_CONVERSATION_FLAG, WORKSPACE_GUARD,
     { name: 'output', type: 'string', help: 'output file path (resolved against CLI caller cwd)' },
     { name: 'expected-resolved-path', type: 'string', help: 'require this exact canonical path on the target node before opening' },
   ],
   positional: '[id] <path>',
   async run(ctx: CommandContext) {
-    const { id, filePath } = fileTarget(ctx)
+    const { id, filePath, query } = fileTarget(ctx)
     const expected = flagValue<string>(ctx.flags, 'expected-resolved-path')
     const guard = expected === undefined ? '' : `&expectedResolvedPath=${encodeURIComponent(expected)}`
-    await downloadOrReadText(ctx, `/api/conversations/${id}/files/content?path=${encodeURIComponent(filePath)}${guard}`, {
+    await downloadOrReadText(ctx, `/api/conversations/${id}/files/content?${query}${guard}`, {
       what: 'workspace file',
       isText: (ct) => {
         const base = ct.split(';', 1)[0]!.trim().toLowerCase()

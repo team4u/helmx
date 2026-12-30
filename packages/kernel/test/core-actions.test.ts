@@ -1555,7 +1555,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       { id: 'manual', kind: 'file', nodeId: 'local', path, name: 'Manual' },
       { id: 'outside', kind: 'file', nodeId: 'local', path: outside, name: 'Outside' },
       { id: 'disconnected', kind: 'file', nodeId: 'offline', path, name: 'Other <repo>' },
-      { id: 'note', kind: 'reference', name: 'Note', reference: { provider: 'absent', id: 'doc', label: 'Doc' } },
+      { id: 'note', kind: 'reference', name: 'Note', reference: { provider: 'absent', kind: 'document', id: 'doc', label: 'Doc' } },
     ]
     const url = `/api/profiles/${id}`
     const invalid = [{ cwd }, { nodeId: 'local' }, { resources: [{ id: 'repo', kind: 'workspace', nodeId: 'local', cwd, name: 'Repo' }] }]
@@ -2305,7 +2305,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     k.__faux.setResponses([fauxAssistantMessage('Received pointer')])
     await submitAndWait(k.conversations, other.id, 'Inspect referenced thread', {
       origin: 'human',
-      references: [{ provider: 'core:conversation', id: String(conv.id), label: `#${conv.id} Grep Target Thread`, target: `conversation:${conv.id}` }],
+      references: [{ provider: 'core:conversation', kind: 'conversation', id: String(conv.id), label: `#${conv.id} Grep Target Thread`, target: `conversation:${conv.id}` }],
     })
     const userEntry = (await k.conversations.getConversationDetail(other.id, { limit: 20 })).entries.find((e) => e.kind === 'helmx.input' || e.kind === 'pi.user')
     const modelJson = JSON.stringify(userEntry?.model ?? '')

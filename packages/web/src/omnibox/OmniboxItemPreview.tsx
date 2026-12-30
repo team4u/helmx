@@ -62,15 +62,15 @@ export function OmniboxItemPreview({
     : `${previewConvId}:${item.conv?.lastEntryId ?? ''}:${item.conv?.completionSeq ?? ''}:${item.conv?.stateChangeSeq ?? ''}`
 
   const load = useCallback(async (signal: AbortSignal) => {
-    if (fileIntent) return fetchWorkspaceFilePreviewHead(fileIntent.conversationId, fileIntent.path, signal)
+    if (fileIntent) return fetchWorkspaceFilePreviewHead(fileIntent.conversationId, fileIntent.path, signal, undefined, fileIntent.binding)
     const detail = await conversationsApi.getDetail(previewConvId!, { view: 'dialogue', turns: 4, signal })
     return {
       status: 'conversation' as const,
       turns: signal.aborted ? [] : extractOmniboxPreviewTurns(Array.isArray(detail?.entries) ? detail.entries : []),
     }
-  }, [fileIntent?.conversationId, fileIntent?.path, previewConvId, revision])
+  }, [fileIntent?.conversationId, fileIntent?.path, fileIntent?.binding, previewConvId, revision])
   // Keep the previous turns visible while refreshing the same conversation.
-  const key = fileIntent ? JSON.stringify([item.id, fileIntent.conversationId, fileIntent.path])
+  const key = fileIntent ? JSON.stringify([item.id, fileIntent.conversationId, fileIntent.path, fileIntent.binding])
     : previewConvId === undefined ? null : JSON.stringify([item.id, previewConvId])
   const { data: result, loading, error } = useResourceRead(key, load, { ignoreAbort: true, initialLoading: false })
   const pending = loading && !result ? <LoadingState label={t('common.loadingPreview')} iconSize={13} />

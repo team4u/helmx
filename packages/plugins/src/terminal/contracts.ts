@@ -456,6 +456,7 @@ const COMPLETION_ITEM_SCHEMA = s.object({
   icon: str('HelmxIcon name for the completion entry'),
   reference: s.object({
     provider: s.literal(TERMINAL_PLUGIN_ID, { description: 'Origin plugin ID' }),
+    kind: s.literal('terminal'),
     id: str('Referenced terminal ID'),
     label: str('Reference display label'),
     hint: str('Reference detail hint'),

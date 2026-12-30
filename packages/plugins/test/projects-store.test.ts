@@ -19,7 +19,7 @@ import {
 
 const workspace = { kind: 'workspace', id: 'ws', name: 'Repo', cwd: '/repo', nodeId: 'local' }
 const file = { kind: 'file', id: 'doc', name: 'Readme', path: 'D:\\repo\\README.md', nodeId: 'windows' }
-const reference = { kind: 'reference', id: 'note', name: 'Plan', reference: { provider: 'builtin:notes', id: '1', label: 'Note' } }
+const reference = { kind: 'reference', id: 'note', name: 'Plan', reference: { provider: 'builtin:notes', kind: 'note', id: '1', label: 'Note' } }
 
 const fromDefault = { fromProjectId: DEFAULT_PROJECT_ID }
 const personal = { id: DEFAULT_PROJECT_ID, label: '个人空间' }

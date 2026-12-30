@@ -49,7 +49,7 @@ test('isProfileFormDirty & mergeHydratedDetailPreservingEdits: new/edit dirty de
 test('profile resources hydrate, preserve edits and clear explicitly while retaining guardrails', () => {
   const resources: NonNullable<Profile['resources']> = [
     { kind: 'file', id: 'plan', name: 'Plan', nodeId: 'local', path: '/work/plan.md' },
-    { kind: 'reference', id: 'doc', name: 'Doc', reference: { provider: 'builtin:notes', id: 'doc.md', label: 'Document', hint: 'doc.md' } },
+    { kind: 'reference', id: 'doc', name: 'Doc', reference: { provider: 'builtin:notes', kind: 'note', id: 'doc.md', label: 'Document', hint: 'doc.md' } },
   ]
   const empty = createInitialForm(null, true)
   const base = createInitialForm(makeProfile(), false)

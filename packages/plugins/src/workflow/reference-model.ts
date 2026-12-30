@@ -6,7 +6,7 @@ export const WORKFLOW_LIBRARY_TARGET = `screen:${WORKFLOW_PLUGIN_ID}/library` as
 export function workflowReference(name: string, description?: string): ContextReference {
   const hint = description?.replace(/[\s\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 512)
   return {
-    provider: WORKFLOW_PLUGIN_ID,
+    provider: WORKFLOW_PLUGIN_ID, kind: 'definition',
     id: name,
     label: name,
     icon: 'workflow',

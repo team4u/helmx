@@ -1,7 +1,6 @@
 /** Pure selection, line-location, authorization, formatting, and drag-data helpers for previews. */
-import { CORE_WORKSPACE_REF_PROVIDER, type ContextReference } from '@helmx/protocol/browser'
+import { isWorkspaceRelativePath, workspaceFileRef, workspaceFileAddress, type WorkspaceLocation, type ContextReference } from '@helmx/protocol/browser'
 import { HELMX_ARTIFACT_DRAG_MIME, HELMX_CONTEXT_REF_MIME, isArtifactLineageAuthorized, type DroppedArtifactDescriptor } from './composer-drag-drop.js'
-import { isOutsideCwdPath } from './workspace-file-url.js'
 
 export { HELMX_ARTIFACT_DRAG_MIME, HELMX_CONTEXT_REF_MIME, isArtifactLineageAuthorized }
 export interface PreviewSelectionSnapshot { readonly text: string; readonly startLine?: number; readonly endLine?: number }
@@ -50,21 +49,21 @@ function formatLineRange(start: number | undefined, end: number | undefined, pre
   return `${prefix}${start}${tail}`
 }
 
-export const formatPreviewLineSuffix = (start?: number, end?: number): string => formatLineRange(start, end, '#L', '-L')
 export const formatPreviewDisplayRange = (start?: number, end?: number): string => formatLineRange(start, end, ':', '-')
 
 export function buildAuthorizedWorkspaceReference(input: {
-  path: string; insideCwd: boolean; startLine?: number; endLine?: number
+  path: string; insideCwd: boolean; workspace?: WorkspaceLocation; revision?: string; startLine?: number; endLine?: number
 }): ContextReference | null {
-  const cleanPath = input.path.trim()
-  if (!input.insideCwd || cleanPath === '' || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(cleanPath) || isOutsideCwdPath(cleanPath)) return null
+  const cleanPath = input.path
+  if (!input.workspace || !input.insideCwd || !isWorkspaceRelativePath(cleanPath)) return null
   const sep = Math.max(cleanPath.lastIndexOf('/'), cleanPath.lastIndexOf('\\'))
   const basename = sep === -1 ? cleanPath : cleanPath.slice(sep + 1)
   return {
-    provider: CORE_WORKSPACE_REF_PROVIDER,
-    id: `${cleanPath}${formatPreviewLineSuffix(input.startLine, input.endLine)}`,
+    ...workspaceFileRef(input.workspace, cleanPath),
+    ...(input.startLine !== undefined && { range: { startLine: input.startLine, ...(input.endLine !== undefined && { endLine: input.endLine }) },
+      ...(input.revision && { expectedRevision: input.revision }) }),
     label: `${basename}${formatPreviewDisplayRange(input.startLine, input.endLine)}`,
-    hint: cleanPath,
+    hint: cleanPath.length > 512 ? `...${cleanPath.slice(-509)}` : cleanPath,
     icon: 'file-text',
   }
 }
@@ -83,7 +82,7 @@ function writeDrag(dt: DataTransfer | null | undefined, mime: string, payload: u
 }
 
 export const writeContextRefDragData = (dt: DataTransfer | null | undefined, ref: ContextReference, fallbackText?: string): void =>
-  writeDrag(dt, HELMX_CONTEXT_REF_MIME, ref, fallbackText ?? ref.id)
+  writeDrag(dt, HELMX_CONTEXT_REF_MIME, ref, fallbackText ?? workspaceFileAddress(ref)?.path ?? ref.id)
 
 export const writeArtifactDragData = (dt: DataTransfer | null | undefined, artifact: ArtifactDragPayload): void =>
   writeDrag(dt, HELMX_ARTIFACT_DRAG_MIME, artifact, buildArtifactTextReference(artifact.artifactId, artifact.name).trim())

@@ -274,7 +274,7 @@ test('动作注册（workflow / worktree / changes）与工作流库 save/list/g
   await assertRejectsCode(() => host.invokeAction(WORKFLOW_PLUGIN_ID, 'save', { script, bogus: 1 }), 'validation_error')
 
   const completions = (await host.invokeAction(WORKFLOW_PLUGIN_ID, 'complete_workflows', { query: '发布' })) as { items: Array<{ label: string; insertText: string; hint?: string }> }
-  assert.deepEqual(completions.items, [{ id: 'release', label: 'release', insertText: '', hint: '发布流程', icon: 'workflow', reference: { provider: WORKFLOW_PLUGIN_ID, id: 'release', label: 'release', hint: '发布流程', icon: 'workflow', target: 'screen:builtin:workflow/library?wf=release' } }])
+  assert.deepEqual(completions.items, [{ id: 'release', label: 'release', insertText: '', hint: '发布流程', icon: 'workflow', reference: { provider: WORKFLOW_PLUGIN_ID, kind: 'definition', id: 'release', label: 'release', hint: '发布流程', icon: 'workflow', target: 'screen:builtin:workflow/library?wf=release' } }])
   const listed = (await host.invokeAction(WORKFLOW_PLUGIN_ID, 'list', {})) as { workflows: Array<{ name: string; updatedAt: number; size: number }> }
   assert.ok(listed.workflows.length === 1 && listed.workflows[0]!.name === 'release' && listed.workflows[0]!.updatedAt > 0)
   const detail = (await host.invokeAction(WORKFLOW_PLUGIN_ID, 'get', { name: 'release' })) as { workflow: { name: string; script: string } }

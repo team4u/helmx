@@ -89,7 +89,7 @@ test('host slot constants, frozen HOST_SLOT_CATALOG, and PluginSlotContributionS
   const preview = HOST_SLOT_CATALOG.find(entry => entry.target === REFERENCE_PREVIEW_SLOT)
   assert.deepEqual([preview?.conversationContext, preview?.propsType], ['optional', 'ReferencePreviewSlotProps'])
   const props: ReferencePreviewSlotProps = {
-    reference: { provider: 'example', id: '1', label: 'Example' },
+    reference: { provider: 'example', kind: 'document', id: '1', label: 'Example' },
     onClose: () => {},
   }
   const browserProps: BrowserReferencePreviewSlotProps = props

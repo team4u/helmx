@@ -66,7 +66,7 @@ test('autoSend: persists true for slotless prompts, normalizes false to omitted,
 test('Profile resources share pointer shapes and enforce unique IDs, names and absolute paths', () => {
   const workspace = { kind: 'workspace', name: 'Repo', id: 'repo', nodeId: 'remote-1', cwd: 'C:\\src' } as const
   const file = { kind: 'file', name: 'Résumé', id: 'spec', nodeId: 'local', path: '/docs/guide.md' } as const
-  const ref = { kind: 'reference', name: 'Note', id: 'note', reference: { provider: 'custom:notes', id: 'guide', label: 'Guide', target: 'note:guide' } } as const
+  const ref = { kind: 'reference', name: 'Note', id: 'note', reference: { provider: 'custom:notes', kind: 'note', id: 'guide', label: 'Guide', target: 'note:guide' } } as const
   const resources: browserEntry.ProfileResource[] = [file, ref]
   const pointers: browserEntry.ResourcePointer[] = [workspace, ...resources]
   assert.deepEqual(browserEntry.normalizeResources(pointers), pointers)

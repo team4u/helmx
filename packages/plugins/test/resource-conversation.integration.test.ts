@@ -125,7 +125,7 @@ test('跨项目关联不授予发送权，发送方和目标执行主体分别�
   const { kernel, conversations, a, b, id, projects, restrict, snapshot, faux, move } = await openTree(t)
   const source = await conversations.createConversation({ scope: scope(b.id) })
   const target = conversationResource(id)
-  await projects('update', { projectId: b.id, resources: [{ kind: 'reference', id: 'link', name: 'Review', reference: { provider: target.provider, id: target.id, label: 'Review' } }] })
+  await projects('update', { projectId: b.id, resources: [{ kind: 'reference', id: 'link', name: 'Review', reference: { ...target, label: 'Review' } }] })
   const send = () => kernel.plugins.invokeAction('core:conversations', 'send', { conversationId: id, text: 'review' }, { conversationId: source.id }, { surface: 'run_action' })
   const before = snapshot()
   restrict(`agent:${source.id}`, [[projectRef(b.id), 'Admin']])

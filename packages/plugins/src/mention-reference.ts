@@ -26,6 +26,7 @@ export function buildMentionCompletion<Icon extends string>(input: {
   hint: string
   icon: Icon
   provider: string
+  kind: string
   prefix: string
   target: string
   redact?: (text: string) => string
@@ -34,7 +35,7 @@ export function buildMentionCompletion<Icon extends string>(input: {
   const id = input.id.trim()
   const label = sanitizeSingleLine(redact(input.label), `@${id}`, 256)
   const hint = sanitizeSingleLine(redact(input.hint), id, 512)
-  return { id, label, hint, icon, insertText: '', reference: { provider, id: `${prefix}${id}`, label, hint, icon, target } }
+  return { id, label, hint, icon, insertText: '', reference: { provider, kind: input.kind, id: `${prefix}${id}`, label, hint, icon, target } }
 }
 
 export function boundMentionContent(content: string, maxBytes: number, readMoreHint: string): ResolvedContextReferenceContent {

@@ -20,7 +20,7 @@ async function fixture(t: TestContext) {
     resources: [
       { id: 'w', kind: 'workspace', name: 'Sources', nodeId: 'local', cwd: '/work' },
       { id: 'f', kind: 'file', name: 'Read me', nodeId: 'local', path: '/work/README.md' },
-      { id: 'n', kind: 'reference', name: 'Design', reference: { provider: 'test:docs', id: 'read', label: 'Design' } },
+      { id: 'n', kind: 'reference', name: 'Design', reference: { provider: 'test:docs', kind: 'document', id: 'read', label: 'Design' } },
       { id: 'manual', kind: 'noteScope', name: 'Guides', vault: 'remote', folder: 'specs/A & B', vaultPath: '/private/root', nodeId: 'remote' },
       { id: 'us', kind: 'file', name: 'Other', nodeId: 'local', path: '/work-other/README.md' },
       { id: 'remote', kind: 'file', name: 'Elsewhere', nodeId: 'offline', path: '/work/README.md' },

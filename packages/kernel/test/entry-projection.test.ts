@@ -155,7 +155,7 @@ test('projectCompactDetailEntry strips thinking/details/long bodies while keepin
 
 test('public input keeps attachment and context references within the timeline budget', () => {
   const attachments = [{ id: 'art-1', name: 'shot.jpg', mimeType: 'image/jpeg', size: 415_890 }]
-  const references = [{ provider: 'builtin:mentions', id: 'path:a.ts', target: 'path:a.ts', label: 'a.ts' }]
+  const references = [{ provider: 'builtin:mentions', kind: 'profile', id: 'path:a.ts', target: 'path:a.ts', label: 'a.ts' }]
   const data = { id: 'in-1', text: '', origin: 'human', attachments, references }
   const entry: ConversationEntry = {
     id: 11, kind: 'helmx.input', data,

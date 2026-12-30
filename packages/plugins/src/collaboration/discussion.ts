@@ -72,7 +72,7 @@ function checkPeer(ctx: HelmxPluginContext, source: number, id: number, scope: D
 export function discussionSource(ctx: HelmxPluginContext, receiver: number, ref: ContextReference, meta?: Record<string, unknown>) {
   const id = Number(ref.id.split('/', 1)[0])
   const invalid = () => new HelmxError('discussion_source_changed', '讨论来源已失效或归属已变更。请移除原会话引用，核对草稿后重新发送。', 409)
-  if (!Number.isSafeInteger(id) || id <= 0 || id === receiver) throw invalid()
+  if (ref.kind !== 'discussion' || ref.range || ref.expectedRevision || !Number.isSafeInteger(id) || id <= 0 || id === receiver) throw invalid()
   available(ctx, id)
   available(ctx, receiver)
   const { provider, group, scope } = sourceScope(ctx, id)
@@ -113,7 +113,7 @@ async function resolveSource(ctx: HelmxPluginContext, { conversationId: id, expe
     profileId: peer?.profileId ?? selected.defaultProfileId ?? DEFAULT_PROFILE_ID,
     ...(location && { nodeId: location.nodeId ?? 'local', cwd: location.cwd }),
     reference: {
-      provider: COLLABORATION_PLUGIN_ID, id: referenceId(discussionBase(id, scope), { ...verified, ...route }), icon: 'message-square', target: discussionTarget(id, verified),
+      provider: COLLABORATION_PLUGIN_ID, kind: 'discussion', id: referenceId(discussionBase(id, scope), { ...verified, ...route }), icon: 'message-square', target: discussionTarget(id, verified),
       label: targetScope ? `#${id}` : source.title.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 180).trimEnd() || `#${id}`,
     },
   }

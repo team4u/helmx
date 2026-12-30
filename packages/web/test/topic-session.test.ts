@@ -1,4 +1,5 @@
 import './helpers/register-happy-dom.js'
+import { workspaceFileRef } from '@helmx/protocol/browser'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
 import { act } from 'react'
@@ -102,7 +103,7 @@ test('主标签来回切换和移到工作台保留选区、滚动位置与附�
   typeText(input, text)
   const file = new File(['x'], 'spec.md')
   await act(async () => updateStandbyDraft(a.draftId, {
-    references: [{ provider: 'core:workspace', id: 'src/file.ts', label: 'file.ts' }],
+    references: [{ ...workspaceFileRef({ cwd: '/repo' }, 'src/file.ts'), label: 'file.ts' }],
     localFiles: [{ key: 'one', file, name: file.name, size: file.size, mimeType: 'text/plain' }],
   }))
   input.setSelectionRange(6, 10, 'backward')

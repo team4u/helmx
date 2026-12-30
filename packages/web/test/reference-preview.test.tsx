@@ -19,7 +19,7 @@ const { seedPluginClientModule } = await import('../src/lib/plugin-client.js')
 
 const provider = 'demo:reference'
 const source = makeConversation(1, { profileId: 'coder' })
-const reference: ContextReference = { provider, id: 'example', label: 'Example reference', target: `screen:${provider}/reader?doc=example` }
+const reference: ContextReference = { provider, kind: 'document', id: 'example', label: 'Example reference', target: `screen:${provider}/reader?doc=example` }
 const client = { module: 'reference.tsx', export: 'Preview' }
 const ownSlot = { pluginId: provider, surface: 'plugin.slot', spec: { id: 'preview', target: REFERENCE_PREVIEW_SLOT, client } } satisfies PluginUiContribution
 const screen = { pluginId: provider, surface: 'screen', spec: { id: 'reader', label: 'Reader', client } } satisfies PluginUiContribution
@@ -115,7 +115,7 @@ test('queued and settled references only mount the active provider, with explici
   seedPluginClientModule(competitor.id, client.module, { Preview: () => e('p', null, 'Wrong provider') })
   const foreignSlot: PluginUiContribution = { pluginId: competitor.id, surface: 'plugin.slot', spec: { ...ownSlot.spec, priority: 1000 } }
   const store = makeTestStore({ ...primary, plugins: [plugin, competitor], uiContributions: [foreignSlot, ownSlot, screen] })
-  const targetless = { provider, id: 'queued', label: 'Queued reference' }
+  const targetless = { provider, kind: 'document', id: 'queued', label: 'Queued reference' }
   await withStoreRoot(store, message([targetless], true), async ({ host, rerender }) => {
     const queuedChip = getByRole(host, 'button', { name: targetless.label })
     queuedChip.focus()
@@ -201,8 +201,8 @@ test('standby references open in the mobile sheet while the first-message draft 
 
 test('ordinary conversation references open the full conversation composer and preserve entry anchors', async () => {
   const peer = makeConversation(2, { title: 'Peer', profileId: 'coder' })
-  const self = { provider: CORE_CONVERSATION_REF_PROVIDER, id: '2:entry', label: 'Another peer entry', target: 'conversation:2?entry=9' }
-  const peerReference = { provider: CORE_CONVERSATION_REF_PROVIDER, id: '2', label: 'Quoted conversation', target: 'conversation:2?entry=8' }
+  const self = { provider: CORE_CONVERSATION_REF_PROVIDER, kind: 'conversation', id: '2', label: 'Another peer entry', target: 'conversation:2?entry=9' }
+  const peerReference = { provider: CORE_CONVERSATION_REF_PROVIDER, kind: 'conversation', id: '2', label: 'Quoted conversation', target: 'conversation:2?entry=8' }
   const store = makeTestStore({ ...primary, conversations: [source, peer], conversationDetails: {
     2: { ...peer, entries: [makeUserEntry('Quoted source', { id: 8 }), makeUserEntry('Another message', { id: 9, data: { text: 'Another message', origin: 'human', references: [self] } })] },
   } })
@@ -230,7 +230,7 @@ test('ordinary conversation references open the full conversation composer and p
 
 test('opening a referenced conversation from the composer keeps a historical edit available on transfer', async () => {
   const peer = makeConversation(2, { title: 'Peer', profileId: 'coder' })
-  const ref = { provider: CORE_CONVERSATION_REF_PROVIDER, id: '2', label: 'Conversation to inspect' }
+  const ref = { provider: CORE_CONVERSATION_REF_PROVIDER, kind: 'conversation', id: '2', label: 'Conversation to inspect' }
   const store = makeTestStore({ ...primary, conversations: [source, peer], conversationDetails: {
     2: { ...peer, entries: [makeUserEntry('Original question', { id: 8 })] },
   } })

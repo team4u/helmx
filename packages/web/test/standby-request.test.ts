@@ -14,7 +14,7 @@ import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { makeConversation } from './helpers/fixtures.js'
 
 const t = createWebTranslator('en')
-const ref = { provider: 'docs', id: 'a', label: 'A' }
+const ref = { provider: 'docs', kind: 'document', id: 'a', label: 'A' }
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
 
 function scenario(coord: StandbyCoordinate = { panel: 'primary', profileId: 'assistant' }) {

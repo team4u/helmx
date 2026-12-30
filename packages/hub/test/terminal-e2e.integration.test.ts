@@ -402,9 +402,9 @@ test('builtin:terminal full-stack E2E (POSIX tmux): local+remote node, WS ticket
   await assert.rejects(upload({ conversationId: openConv.id, artifactId: artifact.id }), isErr('artifact_forbidden', 403))
 
   const scopedSum = kernel.conversations.getConversation(scopedConv.id)
-  await assert.rejects(termResolver.resolve({ purpose: 'input', reference: { provider: TERMINAL_PLUGIN_ID, id: termLocal.id, label: 'out' }, conversation: scopedSum, maxBytes: 4_096 }), scopeRefused)
-  assert.ok((await termResolver.resolve({ purpose: 'input', reference: { provider: TERMINAL_PLUGIN_ID, id: scopedTerm.id, label: 'in' }, conversation: scopedSum, maxBytes: 4_096 })).content.startsWith(`[Terminal ${scopedTerm.id}`))
-  await assert.rejects(termResolver.resolve({ purpose: 'input', reference: { provider: TERMINAL_PLUGIN_ID, id: scopedTerm.id, label: 'mp' }, conversation: { ...scopedSum, profileId: 'missing-profile' }, maxBytes: 4_096 }), scopeRefused)
+  await assert.rejects(termResolver.resolve({ purpose: 'input', reference: { provider: TERMINAL_PLUGIN_ID, kind: 'terminal', id: termLocal.id, label: 'out' }, conversation: scopedSum, maxBytes: 4_096 }), scopeRefused)
+  assert.ok((await termResolver.resolve({ purpose: 'input', reference: { provider: TERMINAL_PLUGIN_ID, kind: 'terminal', id: scopedTerm.id, label: 'in' }, conversation: scopedSum, maxBytes: 4_096 })).content.startsWith(`[Terminal ${scopedTerm.id}`))
+  await assert.rejects(termResolver.resolve({ purpose: 'input', reference: { provider: TERMINAL_PLUGIN_ID, kind: 'terminal', id: scopedTerm.id, label: 'mp' }, conversation: { ...scopedSum, profileId: 'missing-profile' }, maxBytes: 4_096 }), scopeRefused)
 
   const sig = new AbortController().signal
   assert.deepEqual((await termSearch.suggest!({ surface: { kind: 'conversation', conversationId: scopedConv.id }, limit: 10 }, sig)).map((i) => i.id), [`terminal:${scopedTerm.id}`])

@@ -3,6 +3,7 @@
  * useConversationWorkingSet / useConversation / openConversationInSplit / openTarget / openAgentStandby。
  */
 import './helpers/register-happy-dom.js'
+import { workspaceFileRef } from '@helmx/protocol/browser'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
 import * as React from 'react'
@@ -189,7 +190,7 @@ test('openAgentStandby scopes plugin prefill, resolves duplicate split to primar
   const store = makeTestStore({ ...projectCatalog('a', 'b'), primaryTarget: target, rightTarget: null })
   const ctx = createPluginClientContext(createPluginClientHostPort(store), 'team', undefined)
   const primaryKey = standbyDraftKey({ panel: 'primary', ...target })
-  const reference = { provider: 'docs', id: 'guide', label: 'Guide' }
+  const reference = { provider: 'docs', kind: 'document', id: 'guide', label: 'Guide' }
   store.uiState.set({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey: standbyDraftScopeKey(primaryKey) },
     { text: 'saved', references: [reference], updatedAt: 1 }, { tier: 'session' })
   withMatchMedia(false, () => {
@@ -223,7 +224,7 @@ test('a reload restores multiple project drafts without mounting their editors',
   const key = (target: typeof old) => standbyDraftKey({ panel: 'primary', ...target })
   const before = createStore()
   const saved = { text: 'work in progress', references: [], updatedAt: 1 }
-  const refs = { text: '', references: [{ provider: 'docs', id: '1', label: 'Guide' }], updatedAt: 2 }
+  const refs = { text: '', references: [{ provider: 'docs', kind: 'document', id: '1', label: 'Guide' }], updatedAt: 2 }
   before.actions.openTarget(old)
   const first = key(old)
   updateStandbyDraft(first, saved)
@@ -320,12 +321,12 @@ test('openAgentStandby：分屏/窄屏退化、幂等草稿与引用、replaceTa
   resetStandbyDrafts()
   withMatchMedia(false, () => {
     const port = createPluginClientHostPort(makeTestStore({ rightTarget: null }))
-    port.openAgentStandby('notes', { split: true, references: [{ provider: 'core:workspace', id: 'topics/overview.md', label: 'Vault Overview' }] })
-    port.openAgentStandby('notes', { split: true, references: [{ provider: 'core:workspace', id: 'topics/overview.md', label: 'Duplicate Title Ignored' }, { provider: 'core:workspace', id: 'topics/linked.md', label: 'Linked Note' }] })
+    port.openAgentStandby('notes', { split: true, references: [{ ...workspaceFileRef({ cwd: '/repo' }, 'topics/overview.md'), label: 'Vault Overview' }] })
+    port.openAgentStandby('notes', { split: true, references: [{ ...workspaceFileRef({ cwd: '/repo' }, 'topics/overview.md'), label: 'Duplicate Title Ignored' }, { ...workspaceFileRef({ cwd: '/repo' }, 'topics/linked.md'), label: 'Linked Note' }] })
   })
   const stagedRefs = getStandbyDraft(standbyDraftKey({ panel: 'split', profileId: 'notes' }))
   assert.equal(stagedRefs.text, '')
-  assert.deepEqual(stagedRefs.references, [{ provider: 'core:workspace', id: 'topics/overview.md', label: 'Vault Overview' }, { provider: 'core:workspace', id: 'topics/linked.md', label: 'Linked Note' }])
+  assert.deepEqual(stagedRefs.references, [{ ...workspaceFileRef({ cwd: '/repo' }, 'topics/overview.md'), label: 'Vault Overview' }, { ...workspaceFileRef({ cwd: '/repo' }, 'topics/linked.md'), label: 'Linked Note' }])
 
   // 3) replaceTarget 原位替换右舞台待命页
   const splitNav = makeTestStore({ conversations: [summary(99, 'idle')], rightTarget: null })
@@ -398,7 +399,7 @@ test('opt-in standby prefill keeps saved, attached, in-flight and anchored draft
   const store = makeTestStore(projectCatalog('saved', 'empty', ...Array.from({ length: 6 }, (_, index) => `case-${index}`)))
   const calls = spyOpenTarget(store)
   const ctx = createPluginClientContext(createPluginClientHostPort(store), 'team', 1)
-  const options = { onlyIfEmpty: true, appendText: 'Which constraints matter?', references: [{ provider: 'core:conversation', id: '1', label: 'Source' }] }
+  const options = { onlyIfEmpty: true, appendText: 'Which constraints matter?', references: [{ provider: 'core:conversation', kind: 'conversation', id: '1', label: 'Source' }] }
   const open = (id: string) => ctx.openAgentStandby('coder', { draftScope: { pluginId: 'team', id }, ...options })
   const key = (id: string) => standbyDraftKey({ panel: 'primary', profileId: 'coder', draftScope: { pluginId: 'team', id } })
   const saved = { text: 'saved text', references: [], updatedAt: 1 }

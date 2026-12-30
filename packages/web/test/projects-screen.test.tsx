@@ -69,7 +69,7 @@ const select = async (index: number, option: string, root: ParentNode = dialog()
   assert.ok(match, `Missing ${option} in ${options.map(el => el.textContent).join(', ')}`)
   await actClick(match)
 }
-const note = { provider: 'builtin:notes', id: 'work:plan.md', label: 'Roadmap', hint: 'Work / plan.md', target: 'screen:builtin:notes/library?vault=work&path=plan.md' }
+const note = { provider: 'builtin:notes', kind: 'note', id: 'work:plan.md', label: 'Roadmap', hint: 'Work / plan.md', target: 'screen:builtin:notes/library?vault=work&path=plan.md' }
 const vaults = [
   { id: 'default', label: 'Personal', path: '/notes', nodeId: 'local', isDefault: true, online: true, exists: true },
   { id: 'work', label: 'Work', path: '/work', nodeId: 'build', isDefault: false, online: true, exists: true },
@@ -755,7 +755,7 @@ test('resource links use the right node, preserve note targets, expose memory, a
 
 test('references without navigation targets use an explicit member and explain an unavailable provider or project context', async () => {
   const h = setup('en', { ...project, resources: [{ id: 'ref', kind: 'reference', name: 'Spec', reference: {
-    provider: note.provider, id: note.id, label: note.label,
+    provider: note.provider, kind: note.kind, id: note.id, label: note.label,
   } }] })
   const { container } = await mountPage(detail, h)
   await click(/Spec/)
@@ -773,7 +773,7 @@ test('references without navigation targets use an explicit member and explain a
 
 test('reference discovery pages into automated project members and verifies a cold selection before reading', async () => {
   const h = setup('en', { ...project, resources: [{ id: 'ref', kind: 'reference', name: 'Spec', reference: {
-    provider: note.provider, id: note.id, label: note.label,
+    provider: note.provider, kind: note.kind, id: note.id, label: note.label,
   } }] })
   const cold = makeConversation(42, { title: 'Automated review', ownedBy: 'helmx' })
   const consult = makeConversation(43, { title: 'Private consultation', ownedBy: 'helmx', tags: ['consult'] })
@@ -1575,7 +1575,7 @@ test('project activity ranks pending requests across roots before newer errors a
 })
 
 const projectReference: ContextReference = {
-  provider: pluginId, id: project.id, label: 'Earlier Alpha label',
+  provider: pluginId, kind: 'project', id: project.id, label: 'Earlier Alpha label',
   target: 'screen:builtin:projects/projects?projectId=alpha',
 }
 

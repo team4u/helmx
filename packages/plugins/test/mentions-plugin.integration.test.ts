@@ -152,7 +152,7 @@ test('协作4 & 9: subagent delegation chain + profile:<id> ContextReference inj
   const parentCat = env.requests.at(-1)!.systemSections.find((s) => s.includes('<available_profiles>'))!
   assert.ok(parentCat.includes('@reviewer') && parentCat.includes(REVIEWER_SIGN) && !parentCat.includes(ORPHAN_SIGN) && !parentCat.includes('@assistant'))
 
-  const linked = { provider: 'builtin:mentions', id: 'profile:reviewer', label: '@reviewer', icon: 'bot', target: 'agent:reviewer' }
+  const linked = { provider: 'builtin:mentions', kind: 'profile', id: 'profile:reviewer', label: '@reviewer', icon: 'bot', target: 'agent:reviewer' }
   await kernel.plugins.invokeAction('core:profiles', 'create', { id: 'resource-reader', resources: [
     { id: 'review', name: 'Review', kind: 'reference', reference: linked },
   ] })
@@ -170,7 +170,7 @@ test('协作4 & 9: subagent delegation chain + profile:<id> ContextReference inj
   await kernel.conversations.waitForIdle(env.rootId)
   const prompt = env.requests.at(-1)!.userTexts.at(-1) ?? ''
   assert.ok(prompt.includes('provider="builtin:mentions" id="profile:reviewer"') && prompt.includes('Explicitly Mentioned Role: @reviewer') && prompt.includes('agentType="reviewer"'))
-  await assert.rejects(() => kernel.conversations.submitInput(env.rootId, '缺失', { references: [{ provider: 'builtin:mentions', id: 'profile:nonexistent', label: '@x' }] }), (e: unknown) => e instanceof HelmxError && e.code === 'not_found' && e.status === 404)
+  await assert.rejects(() => kernel.conversations.submitInput(env.rootId, '缺失', { references: [{ provider: 'builtin:mentions', kind: 'profile', id: 'profile:nonexistent', label: '@x' }] }), (e: unknown) => e instanceof HelmxError && e.code === 'not_found' && e.status === 404)
 })
 
 test('协作5-7: list_workspace_files, list_conversations, list_artifacts, 1 MiB ContextResolver hard cap, and disable cleanup', async (t) => {
@@ -230,7 +230,7 @@ test('协作5-7: list_workspace_files, list_conversations, list_artifacts, 1 MiB
   try {
     env.faux.setResponses([env.scriptedStep(() => fauxAssistantMessage('ok'))])
     await kernel.conversations.submitInput(env.rootId, '核对产物', {
-      references: [txtArt, pngArt, exactArt, staleTxt, staleBin].map((a) => ({ provider: 'builtin:mentions', id: `artifact:${a.id}`, label: a.name, target: `artifact:${a.id}` })),
+      references: [txtArt, pngArt, exactArt, staleTxt, staleBin].map((a) => ({ provider: 'builtin:mentions', kind: 'artifact', id: `${a.conversationId}/${a.id}`, label: a.name, target: `artifact:${a.id}` })),
     })
     await kernel.conversations.waitForIdle(env.rootId)
     const up = env.requests.at(-1)!.userTexts.at(-1) ?? ''
@@ -238,9 +238,9 @@ test('协作5-7: list_workspace_files, list_conversations, list_artifacts, 1 MiB
     assert.equal(observed.find((o) => o.id === exactArt.id)?.returned, ARTIFACT_MAX_RESOLVE_READ_BYTES)
     assert.equal(observed.find((o) => o.id === staleTxt.id)?.returned, undefined)
 
-    await assert.rejects(() => kernel.conversations.submitInput(env.rootId, '缺失', { references: [{ provider: 'builtin:mentions', id: `artifact:${vanished.id}`, label: vanished.name }] }), (e: unknown) => e instanceof HelmxError && e.code === 'artifact_file_missing' && e.status === 404)
+    await assert.rejects(() => kernel.conversations.submitInput(env.rootId, '缺失', { references: [{ provider: 'builtin:mentions', kind: 'artifact', id: `${vanished.conversationId}/${vanished.id}`, label: vanished.name }] }), (e: unknown) => e instanceof HelmxError && e.code === 'artifact_file_missing' && e.status === 404)
     const beforeCross = observed.length
-    await assert.rejects(() => kernel.conversations.submitInput(env.rootId, '越界', { references: [{ provider: 'builtin:mentions', id: `artifact:${otherArt.id}`, label: otherArt.name }] }), (e: unknown) => e instanceof HelmxError && e.code === 'not_found' && e.status === 404)
+    await assert.rejects(() => kernel.conversations.submitInput(env.rootId, '越界', { references: [{ provider: 'builtin:mentions', kind: 'artifact', id: `${otherArt.conversationId}/${otherArt.id}`, label: otherArt.name }] }), (e: unknown) => e instanceof HelmxError && e.code === 'not_found' && e.status === 404)
     assert.equal(observed.length, beforeCross)
   } finally {
     kernel.artifacts.readBufferForMetadata = origRead
@@ -250,6 +250,6 @@ test('协作5-7: list_workspace_files, list_conversations, list_artifacts, 1 MiB
   await kernel.plugins!.disable('builtin:mentions')
   assert.deepEqual(kernel.plugins!.listUi().filter((u) => u.pluginId === 'builtin:mentions'), [])
   assert.deepEqual(kernel.plugins!.listActions().filter((a) => a.pluginId === 'builtin:mentions'), [])
-  await assert.rejects(() => kernel.conversations.submitInput(env.rootId, '停用后', { references: [{ provider: 'builtin:mentions', id: 'profile:reviewer', label: '@reviewer' }] }), (e: unknown) => e instanceof HelmxError && e.code === 'reference_provider_unavailable' && e.status === 404)
+  await assert.rejects(() => kernel.conversations.submitInput(env.rootId, '停用后', { references: [{ provider: 'builtin:mentions', kind: 'profile', id: 'profile:reviewer', label: '@reviewer' }] }), (e: unknown) => e instanceof HelmxError && e.code === 'reference_provider_unavailable' && e.status === 404)
   await kernel.plugins!.enable('builtin:mentions')
 })

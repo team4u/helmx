@@ -184,8 +184,10 @@ test('conversations file: plain/json/--current text reads, binary rejection with
   const callerDir = cli.dir
 
   assert.equal((await cli.ok(['conversations', 'file', '7', 'src/app.ts'], { cwd: callerDir })).out, 'export const ok = true\n')
-  await cli.fail(['conversations', 'file-watch', '--current', 'docs/a b.md'], 'file_not_found', { cwd: callerDir, fetch: async (input) => {
+  const binding = `local:${'a'.repeat(64)}`
+  await cli.fail(['conversations', 'file-watch', '--current', 'docs/a b.md', '--expected-workspace', binding], 'file_not_found', { cwd: callerDir, fetch: async (input) => {
     assert.equal(new URL(String(input)).pathname, '/api/conversations/9/files/watch')
+    assert.equal(new URL(String(input)).searchParams.get('expectedWorkspace'), binding)
     assert.equal(new URL(String(input)).searchParams.get('path'), 'docs/a b.md')
     return new Response('{"type":"ready","mode":"native"}\n{"type":"error","error":{"code":"file_not_found","message":"removed"}}\n', {
       headers: { 'content-type': 'application/x-ndjson' },
@@ -199,6 +201,8 @@ test('conversations file: plain/json/--current text reads, binary rejection with
   await cli.ok(['conversations', 'file', '--current', 'docs/a b.md', '--expected-resolved-path', '/repo/docs/a b.md'])
   assert.equal(requestedUrls.at(-1), '/api/conversations/9/files/content?path=docs%2Fa%20b.md&expectedResolvedPath=%2Frepo%2Fdocs%2Fa%20b.md')
 
+  await cli.ok(['conversations', 'file', '--current', 'docs/a b.md', '--expected-workspace', binding])
+  assert.equal(requestedUrls.at(-1), `/api/conversations/9/files/content?path=docs%2Fa%20b.md&expectedWorkspace=${encodeURIComponent(binding)}`)
   await cli.fail(['conversations', 'file', '7', 'img/logo.png'], 'binary_content_requires_output', { cwd: callerDir })
 
   await fsp.mkdir(path.join(callerDir, 'downloads'))

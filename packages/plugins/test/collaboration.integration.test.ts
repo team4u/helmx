@@ -135,7 +135,7 @@ test('run_action 复用动作工具的展示投影，保留原始动作结果并
 
 test('委托首轮使用临时模型、目标会话附件和引用，轮次结束后恢复建会话配置', async t => {
   const turns: string[][] = []
-  const reference = { provider: 'test:brief', id: 'spec', label: 'Specification' }
+  const reference = { provider: 'test:brief', kind: 'document', id: 'spec', label: 'Specification' }
   const { kernel: { conversations, plugins }, faux } = await openMinimalRuntime([messages, createProjectsPlugin(), {
     id: reference.provider, definePlugin(ctx) {
       ctx.provide<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
@@ -741,7 +741,7 @@ test.for(['move', 'disable', 'reload', 'disabled before send'])('discussion sour
     return
   }
   // The last resolver holds the submission open until the source or its provider has changed.
-  const last = { provider: 'ext:slow', id: 'last', label: 'Last' }
+  const last = { provider: 'ext:slow', kind: 'document', id: 'last', label: 'Last' }
   await plugins.register({ id: last.provider, definePlugin(ctx) {
     ctx.provide<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
       async resolve() {

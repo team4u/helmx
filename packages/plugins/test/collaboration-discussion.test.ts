@@ -50,7 +50,7 @@ test('native, process and run_action calls agree on the source, without creating
   const result = await h.host.executeTool(DISCUSSION_TOOL, input, { conversationId: 1, callId: 'offer' }) as DiscussionDestination
   const proposal = { ...suggestion, suggestions: [peer, { title: 'Testing', description: 'Choose browser coverage.', draft: 'Which browsers?' }], scope }
   assert.deepEqual(tool.projectPresentationMeta?.(input, result), proposal)
-  assert.deepEqual(result, { ...proposal, profileId: 'design', nodeId: 'local', cwd: '/web', reference: { provider: pluginId, id: `1/${providerId}/alpha`, label: 'Planning', target: 'conversation:1', icon: 'message-square' } })
+  assert.deepEqual(result, { ...proposal, profileId: 'design', nodeId: 'local', cwd: '/web', reference: { provider: pluginId, kind: 'discussion', id: `1/${providerId}/alpha`, label: 'Planning', target: 'conversation:1', icon: 'message-square' } })
   for (const caller of [{ surface: 'run_action' }, { surface: 'http', authKind: 'process', callerPrincipal: 'acp' }] as const) {
     const invoke = (conversationId?: number) => h.host.invokeAction(pluginId, DISCUSSION_ACTION, input, { conversationId }, caller)
     assert.deepEqual(await invoke(1), result)

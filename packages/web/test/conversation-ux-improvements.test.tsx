@@ -6,6 +6,7 @@
  * zoom plane, and leading /skill + structured references.
  */
 import './helpers/register-happy-dom.js'
+import { workspaceBinding, workspaceFileRef } from '@helmx/protocol/browser'
 import { createComposerCommandRegistry } from '@helmx/plugin-client'
 import assert from 'node:assert/strict'
 import { afterEach, describe, it } from 'vitest'
@@ -404,9 +405,9 @@ describe('WebUI conversation UX improvements', () => {
         openTarget: ((target: unknown, opts?: unknown) => { openReqs.push({ target, opts }) }) as typeof store.actions.openTarget,
       })
 
-      const wsRef = { provider: 'core:workspace', id: 'src/app.ts#L10-L20', label: 'App Entry', hint: 'src/app.ts', icon: 'file-code' }
-      const docRef = { provider: 'plugin:docs', id: 'topics/overview.md', label: 'Vault Overview', hint: 'Docs · topics/overview.md', icon: 'book-open', target: 'screen:plugin:docs/library?path=topics%2Foverview.md' }
-      const staticRef = { provider: 'plugin:misc', id: 'item-1', label: 'Static Ref' }
+      const wsRef = { ...workspaceFileRef({ cwd: '/repo' }, 'src/app.ts'), range: { startLine: 10, endLine: 20 }, expectedRevision: 'a'.repeat(64), label: 'App Entry', hint: 'src/app.ts', icon: 'file-code' }
+      const docRef = { provider: 'plugin:docs', kind: 'document', id: 'topics/overview.md', label: 'Vault Overview', hint: 'Docs · topics/overview.md', icon: 'book-open', target: 'screen:plugin:docs/library?path=topics%2Foverview.md' }
+      const staticRef = { provider: 'plugin:misc', kind: 'document', id: 'item-1', label: 'Static Ref' }
       const combinedText = '/skill:git-commit\n请检查改动'
       const mkItem = (key: string, entryId: number, text: string, extra: Partial<HumanInputItem> = {}): HumanInputItem => ({
         kind: 'human', key, entryId, text, origin: 'human', fallback: false, ...extra,
@@ -454,11 +455,11 @@ describe('WebUI conversation UX improvements', () => {
       assert.ok(rows[5]!.querySelector('.msg-ai-body .msg-human-skill-chip') === null && rows[5]!.querySelector('.msg-ai-body')?.textContent?.trim() === '请检查改动')
 
       await withFetchStub(async () => new Response(new Blob(['export {}\n'], { type: 'text/plain; charset=utf-8' }), {
-        status: 200, headers: { 'x-helmx-resolved-path': encodeURIComponent('/repo/src/app.ts'), 'x-helmx-inside-cwd': '1', 'x-helmx-workspace-path': encodeURIComponent('src/app.ts') },
+        status: 200, headers: { 'x-helmx-file-revision': 'a'.repeat(64), 'x-helmx-resolved-path': encodeURIComponent('/repo/src/app.ts'), 'x-helmx-inside-cwd': '1', 'x-helmx-workspace-path': encodeURIComponent('src/app.ts') },
       }), async () => { await actClick(refChips[0]); await flushMicrotasks() })
       const { source, ...filePreview } = previewReqs[0] as { source?: HTMLElement }
       assert.ok(source === refChips[0])
-      assert.deepEqual(filePreview, { conversationId: 77, path: 'src/app.ts', startLine: 10, endLine: 20 })
+      assert.deepEqual(filePreview, { conversationId: 77, path: 'src/app.ts', startLine: 10, endLine: 20, binding: workspaceBinding(conv), expectedRevision: 'a'.repeat(64) })
       await actClick(refChips[1])
       assert.deepEqual(openReqs[0], { target: 'screen:plugin:docs/library?path=topics%2Foverview.md', opts: { split: true } })
       await actClick(getByLabel(rows[5]!, '复制', { exact: true }))

@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import {
-  MAX_CONVERSATION_LIST_FUZZY_QUERY_LENGTH,
+  MAX_CONVERSATION_LIST_FUZZY_QUERY_LENGTH, isContextReference, workspaceFileAddress,
   type ConversationListPage, type HelmxLocale, type OmniboxPluginHit, type OmniboxSurfaceContext,
 } from '@helmx/protocol/browser'
 import type { OmniboxMessageHit } from '../conversation/omnibox-contributor.js'
@@ -32,7 +32,7 @@ const EMPTY_STRINGS: string[] = []
 const EMPTY_WORKSPACE_PROVIDERS: ReadonlyArray<ResolvedWorkspaceFileProvider> = []
 
 interface RawWorkspaceFileResponse {
-  items?: ReadonlyArray<{ id?: unknown; label?: unknown; hint?: unknown; icon?: unknown }>
+  items?: ReadonlyArray<{ reference?: unknown; id?: unknown; label?: unknown; hint?: unknown; icon?: unknown }>
 }
 interface Suggestions { items: OmniboxPluginHit[]; failedPlugins: string[] }
 
@@ -86,7 +86,9 @@ function normalizeWorkspaceFileItems(
     const label = typeof e.label === 'string' && e.label.trim() ? e.label.trim() : id
     const hint = typeof e.hint === 'string' && e.hint.trim() ? e.hint.trim() : undefined
     const icon = typeof e.icon === 'string' && e.icon.trim() ? e.icon.trim() : undefined
-    out.push({ id, label, ...(hint ? { hint } : {}), ...(icon ? { icon } : {}), conversationId, serverQuery })
+    const address = isContextReference(e.reference) && workspaceFileAddress(e.reference)
+    if (e.reference !== undefined && (!address || address.path !== id)) continue
+    out.push({ id, label, ...(address && { binding: address.binding }), ...(hint ? { hint } : {}), ...(icon ? { icon } : {}), conversationId, serverQuery })
   }
   return out
 }

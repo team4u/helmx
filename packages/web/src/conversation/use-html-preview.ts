@@ -7,14 +7,14 @@ import { useStableCallback } from '../lib/use-stable-callback.js'
 import type { HtmlPage, HtmlPrototype, ReadPrototypeFile } from './html-prototype.js'
 import type { PreviewControllerState } from './preview-blob-hooks.js'
 
-function workspaceReader(conversationId: number, entryPath: string, resolvedPath: string): ReadPrototypeFile {
+function workspaceReader(conversationId: number, entryPath: string, resolvedPath: string, binding?: string): ReadPrototypeFile {
   const root = entryPath.slice(0, entryPath.lastIndexOf('/') + 1)
   const rules = pathRulesForShape(targetPathShape(resolvedPath))
   const directory = rules.dirname(resolvedPath)
   return async (path, signal) => {
     const target = root + path
     const expectedResolvedPath = rules.join(directory, path)
-    const file = await conversationsApi.fetchWorkspaceFile(conversationId, target, { scope: 'workspace', signal, expectedResolvedPath })
+    const file = await conversationsApi.fetchWorkspaceFile(conversationId, target, { scope: 'workspace', signal, expectedResolvedPath, binding })
     if (!file.insideCwd || file.workspacePath !== target || file.resolvedPath !== expectedResolvedPath) throw new Error(path)
     return new Uint8Array(await file.blob.arrayBuffer())
   }
@@ -36,10 +36,11 @@ export function useHtmlPreview(preview: PreviewControllerState, active: boolean,
   const conversationId = doc.conversationId
   const blob = type && state.phase === 'loaded' ? state.blob : undefined
   const line = doc.kind === 'file' && doc.startLine !== undefined ? `${doc.startLine}:${doc.endLine ?? ''}` : undefined
+  const binding = doc.kind === 'file' ? doc.binding : undefined
   const input = useMemo(() => {
     if (!type || !blob || (type === 'html' && text === null)) return
-    return { type, blob, name, text, workspacePath, resolvedPath, conversationId, line }
-  }, [type, blob, name, text, workspacePath, resolvedPath, conversationId, line])
+    return { type, blob, name, text, workspacePath, resolvedPath, conversationId, line, binding }
+  }, [type, blob, name, text, workspacePath, resolvedPath, conversationId, line, binding])
   const [bundle, setBundle] = useState<HtmlPrototype>()
   const [path, setPath] = useState('')
   const [result, setResult] = useState<PageState>()
@@ -66,7 +67,7 @@ export function useHtmlPreview(preview: PreviewControllerState, active: boolean,
       signal.throwIfAborted()
       if (!bundle) {
         const read = value.conversationId && value.workspacePath && value.resolvedPath
-          ? workspaceReader(value.conversationId, value.workspacePath, value.resolvedPath) : undefined
+          ? workspaceReader(value.conversationId, value.workspacePath, value.resolvedPath, value.binding) : undefined
         const next = value.type === 'zip' ? await openHtmlArchive(value.blob)
           : { entry: value.name, source: value.text!, pages: [value.name], read }
         if (!signal.aborted) { setBundle(next); setPath(next.entry) }

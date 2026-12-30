@@ -160,10 +160,13 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
         if (link?.kind !== 'conversation' || id !== undefined || (!draft.text.trim() && !draft.references?.length) || !getConversationSummaryState(link.conversationId)?.summary) {
           throw new Error('A draft requires an existing conversation target and text or references')
         }
+        const merged = mergeContextReferences([], draft.references ?? [])
+        const issue = quoteMergeIssue(merged, store.getLocale())
+        if (issue) throw new Error(issue)
         const membership = readComposerGroups(store, link.conversationId)
         const groups = draft.expectedScope ? [draft.expectedScope] : membership.ready ? membership.groups : undefined
         setRecoverableDraft({ conversationId: link.conversationId, kind: 'prefill', text: draft.text,
-          groups, attachments: [], references: draft.references?.map(r => ({ ...r })) })
+          groups, attachments: [], references: merged.references })
       }
       openWithAsk(store, open, link?.kind === 'conversation' ? link.conversationId : undefined, id)
     },

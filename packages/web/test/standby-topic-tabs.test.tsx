@@ -106,7 +106,7 @@ test('compact workbench switcher refreshes the visible draft and hides sensitive
     await typeDraft(splitKey, 'workbench')
     assert.equal(label(), 'Draft · workbench')
     await act(async () => {
-      updateStandbyDraft(splitKey, { references: [{ provider: 'core:selection', id: 'quote', label: 'Quote', quote: { text: credential } }] })
+      updateStandbyDraft(splitKey, { references: [{ provider: 'core:selection', kind: 'text', id: 'quote', label: 'Quote', quote: { text: credential } }] })
     })
     assert.equal(label(), 'Draft')
     assert.doesNotMatch(document.querySelector('.helmx-tab-switcher')!.innerHTML, /samplevalue|Draft · workbench/)

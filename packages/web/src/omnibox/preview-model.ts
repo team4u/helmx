@@ -2,7 +2,7 @@ import { isQuiet } from '../lib/quiet-turn.js'
 import { agentInputSummary, isJsonObject, parseInputOrigin, type ConversationEntry, type ConversationInputChannel, type InputOrigin } from '@helmx/protocol/browser'
 import { shouldDecodeText } from '../conversation/artifact-preview-text.js'
 import { extractUserMessageText, parseInputChannel, triggerInputContent } from '../conversation/timeline-input.js'
-import { coreRpc } from '../lib/api.js'
+import { coreRpc, workspaceFileQuery } from '../lib/api.js'
 
 export interface OmniboxPreviewTurn {
   readonly id: number
@@ -29,11 +29,12 @@ export async function fetchWorkspaceFilePreviewHead(
   path: string,
   signal?: AbortSignal,
   maxBytes: number = OMNIBOX_PREVIEW_MAX_FILE_BYTES,
+  binding?: string,
 ): Promise<WorkspaceFileHeadPreviewResult> {
   const res = await coreRpc.requestRaw(
     'GET',
-    `/api/conversations/${conversationId}/files/content?path=${encodeURIComponent(path)}&inline=1`,
-    { headers: { 'X-Helmx-File-Scope': 'node' }, ...(signal !== undefined ? { signal } : {}) },
+    `/api/conversations/${conversationId}/files/content?${workspaceFileQuery(path, binding)}&inline=1`,
+    { headers: { 'X-Helmx-File-Scope': binding ? 'workspace' : 'node' }, ...(signal !== undefined ? { signal } : {}) },
   )
   const resolvedPath = decodeHeaderPath(res.headers.get('x-helmx-resolved-path'))
   const contentType = (res.headers.get('content-type') ?? '').trim()

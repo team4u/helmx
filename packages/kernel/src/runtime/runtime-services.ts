@@ -487,6 +487,8 @@ export function assembleRuntimeServices(
         }
         return undefined
       },
+      assertWorkspaceRead: (chain, id) => runtime.plugins.assertResourceAccess(chain, 'read', id),
+      assertConversationRead: (targetId, id) => runtime.plugins.assertConversationAccess(targetId, 'read', id),
       resolvePluginContextResolver: (provider) =>
         runtime.plugins?.consumeCapability<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID).find((e) => e.pluginId === provider)?.impl,
     }),

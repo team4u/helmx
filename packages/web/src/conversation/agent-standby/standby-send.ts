@@ -8,6 +8,7 @@ import type { ConversationDraftAction } from '@helmx/plugin-client'
 import { errorText } from '../../lib/error-text.js'
 import { isSameResolvedTarget } from '../../lib/types.js'
 import { isDraftScope } from '../../lib/target-path-model.js'
+import { workspaceReferencesChanged } from '../context-references.js'
 import { composerInput, textRevision, uploadedAttachment } from '../composer-model.js'
 import { normalizeDroppedArtifact } from '../composer-drag-drop.js'
 import {
@@ -80,7 +81,7 @@ function confirmedRejection(error: unknown): boolean {
   if (!(error instanceof CoreRpcError) || error.status < 400 || error.status >= 500) return false
   // A proxy status or invalid response body cannot prove that the original write was rejected.
   return ['validation_error', 'invalid_request', 'invalid_input', 'input_blocked', 'node_offline', 'node_draining',
-    'conversation_scope_changed', 'project_membership_conflict', 'project_conflict', 'project_not_found', 'project_archived',
+    'workspace_changed', 'file_changed', 'conversation_scope_changed', 'project_membership_conflict', 'project_conflict', 'project_not_found', 'project_archived',
     'project_deleting', 'conversation_busy', 'pending_ask', 'not_found'].includes(error.code)
 }
 
@@ -127,7 +128,7 @@ export async function executeStandbySend(
   if (!replay && !text && (action || (!record.localFiles.length && !record.uploaded.length && !record.references.length))) return 'invalid'
   const init = buildStandbyCreateInit(profileId, record, scope, draft.envCustomized ? undefined : coordinate.workspaceId)
   const environment = resolveStandbyDefaultEnv(record, project)
-  const workspaceChanged = !replay && record.referenceEnvironment && record.referenceEnvironment !== JSON.stringify([environment.nodeId, environment.cwd])
+  const workspaceChanged = !replay && !action?.inheritedEnvironment && !record.conversationId && workspaceReferencesChanged(record.references, environment)
   const envErr = workspaceChanged ? t('composer.standby.workspaceChanged') : standbyEnvError(record, t) ?? (!action?.inheritedEnvironment && !validStandbyInit(init) ? t('shell.nav.invalidTarget') : null)
   if (envErr !== null) {
     deps.notifyError(t('composer.standby.fixEnvFirst'), envErr)
@@ -228,6 +229,10 @@ export async function executeStandbySend(
       updateStandbyDraft(key, { conversationId, pendingRequest: undefined, submitRequestId: request.submitRequestId })
       if (stale()) return 'stale'
       deps.onCreated?.(created.profileId)
+      // Project defaults may have changed while the server was creating the conversation.
+      if (workspaceReferencesChanged(references, { nodeId: created.nodeId ?? 'local', cwd: created.cwd })) {
+        throw new Error(t('composer.standby.workspaceChanged'))
+      }
     }
     const id = conversationId
     // Recheck mutable ownership and providers immediately before each write, including retries.

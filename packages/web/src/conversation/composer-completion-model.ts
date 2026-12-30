@@ -9,7 +9,7 @@
  * - boundary validation: top-level doc fields and action results are checked
  *   item by item; invalid items are dropped and counted in diagnostics (never
  *   silently);
- * - candidate merging: deduped per "plugin + source" namespace, merged with a
+ * - candidate merging: deduped by reference or source item, merged with a
  *   cap, space-tokenized AND filtering (Chinese friendly).
  * Pure functions with no React dependency, consumed by Composer, the
  * subscription hook and unit tests alike.
@@ -27,7 +27,7 @@ import {
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import type { QualifiedUiSpec } from '../lib/types.js'
 import { matchesUiScope } from '../lib/types.js'
-import { normalizeContextReference } from './context-references.js'
+import { contextReferenceKey, normalizeContextReference } from './context-references.js'
 
 export type CompletionTrigger = '/' | '@' | '#' | ':'
 
@@ -376,7 +376,7 @@ export interface CompletionSourceGroupInput {
 }
 
 export interface MergedCompletionItem {
-  /** Stable key deduped within the plugin + source namespace. */
+  /** Shared reference identity or source-local item key. */
   key: string
   item: ComposerCompletionItem
   groupKey?: string
@@ -394,9 +394,7 @@ export interface CompletionGroup {
   totalCount?: number
 }
 
-/** Merge candidates in source order: identical ids across plugins or distinct
- * completer specs are not deduped (namespace isolation); truncation past the
- * limit is reported faithfully while preserving group identity. */
+/** Ordinary references share a key across sources. Text completions remain source-local. */
 export function mergeCompletionItems(
   groups: ReadonlyArray<CompletionSourceGroupInput>,
   limit: number = COMPLETION_MERGE_LIMIT,
@@ -412,7 +410,7 @@ export function mergeCompletionItems(
     const groupLabel = group.groupLabel ?? ''
     const groupItems: MergedCompletionItem[] = []
     for (const item of group.items) {
-      const key = `${namespace}\u0000${item.id}`
+      const key = item.reference ? contextReferenceKey(item.reference) : `${namespace}\u0000${item.id}`
       if (seen.has(key)) continue
       seen.add(key)
       if (out.length < limit) {
