@@ -17,14 +17,14 @@ import {
 } from '../dsl/index.js'
 import { executionResumeRef } from '../dsl/boundary.js'
 import { MAX_JOURNAL_ANCESTORS, MAX_JOURNAL_BYTES, MAX_JOURNAL_ROWS } from '../budgets.js'
-import { assertRunAccess, DSL_VERSION, receiptBindings, receiptDigest } from './access.js'
+import { assertRunAccess, DSL_VERSION, indexJournalReceipt, receiptBindings, receiptDigest } from './access.js'
 import type { DslRunDriver } from './dsl-driver.js'
 import { writeRedactedStderr } from './diagnostics.js'
 import type { RunCoordinatorCore } from './run-coordinator.js'
 import { childIdsOfHeader, compactObj, hasRedactedArgs, progressOf, subagentExecutionOf } from './run-repository.js'
 import type { ResolvedWorkflowScriptSource } from './script-source.js'
 import type { SubagentRunDriver } from './subagent-driver.js'
-import type { DslWorkflowRunHeader, PersistedSubagentSpec, RunDetail, RunHeader, SubagentRunHeader } from './types.js'
+import type { ActiveRun, DslWorkflowRunHeader, PersistedSubagentSpec, RunDetail, RunHeader, SubagentRunHeader } from './types.js'
 
 export const MAX_CRASH_RECOVERIES = 3
 
@@ -79,6 +79,7 @@ export interface RecoveryJournal extends JournalReadResult {
   historyRows: number
   historyFiles: number
   nextLocalSeq: number
+  receiptOrdinals: Map<string, number>
 }
 
 export type RunResumabilityVerdict =
@@ -181,17 +182,44 @@ export function workflowResumableVerdict(
   // readJournal sorts by sequence. Ancestor rows must never advance the leaf writer.
   const leaf = chain[0]!
   const nextLocalSeq = (leaf.entries.at(-1)?.seq ?? -1) + 1
-  let entries = chain.pop()!.entries
+  const receiptOrdinals = new Map<string, number>()
+  let entries: WorkflowJournalEntry[] = []
   while (chain.length > 0) {
     const currentEntries = chain.pop()!.entries
+    for (const entry of currentEntries) indexJournalReceipt(receiptOrdinals, entry)
     entries = entries.length ? mergeInheritedJournalEntries(currentEntries, entries) : currentEntries
   }
   return compactObj({
     resumable: true as const,
     kind: 'workflow' as const,
     ...source,
-    journal: { ...leaf, entries, ioErrors, historyBytes, historyRows, historyFiles: visited.size, nextLocalSeq },
+    journal: { ...leaf, entries, ioErrors, historyBytes, historyRows, historyFiles: visited.size, nextLocalSeq, receiptOrdinals },
   })
+}
+
+function restoreReceipts(header: DslWorkflowRunHeader, detail: RunDetail, journal: RecoveryJournal): Pick<ActiveRun, 'detail' | 'receipts'> {
+  const { receiptIndexes, receiptDigest: expected } = header
+  if (expected === undefined && receiptIndexes === undefined && detail.receiptKeys === undefined) return { detail }
+  const corrupt = () => new HelmxError('workflow_record_corrupt', '无法核实恢复前的回执索引与委托', 409)
+  if (!Array.isArray(receiptIndexes) || !receiptIndexes.length) throw corrupt()
+  const keys = [...journal.receiptOrdinals.keys()]
+  const bindings = receiptBindings(journal.entries)
+  const receipts: NonNullable<ActiveRun['receipts']> = new Map()
+  for (const index of receiptIndexes) {
+    if (!Number.isSafeInteger(index)) throw corrupt()
+    const key = keys[index]
+    if (key === undefined) throw corrupt()
+    const binding = bindings.get(key)
+    if (!binding || receipts.has(key)) throw corrupt()
+    receipts.set(key, binding)
+  }
+  const receiptKeys = [...receipts.keys()]
+  // A stale detail may only lack a suffix. Never rewrite the cached file snapshot.
+  if (detail.receiptKeys !== undefined && (!Array.isArray(detail.receiptKeys) || detail.receiptKeys.some((key, i) => key !== receiptKeys[i]))) throw corrupt()
+  if ((header.snapshotSeq ?? 0) <= (detail.snapshotSeq ?? 0) && detail.receiptKeys?.length !== receiptKeys.length) throw corrupt()
+  const restored = { ...detail, receiptKeys }
+  if (receiptDigest(restored) !== expected) throw corrupt()
+  return { detail: restored, receipts }
 }
 
 export function isExternalSubagentWithoutConversation(header: SubagentRunHeader, detail: RunDetail): boolean {
@@ -310,7 +338,7 @@ type RecoveryPlanItem =
 
 type RecoverySource =
   | { kind: 'subagent'; header: SubagentRunHeader; detail: RunDetail }
-  | { kind: 'workflow'; header: DslWorkflowRunHeader; detail: RunDetail; script: string; journal: RecoveryJournal }
+  | { kind: 'workflow'; header: DslWorkflowRunHeader; detail: RunDetail; receipts?: ActiveRun['receipts']; script: string; journal: RecoveryJournal }
 
 const isUnreadableDetail = (error: HelmxError): boolean =>
   error.code === 'workflow_detail_too_large' || error.code === 'workflow_record_corrupt'
@@ -364,18 +392,8 @@ export class StartupRecoveryCoordinator {
     if (!verdict.resumable) throw new HelmxError(verdict.code, verdict.reason, 409)
     if (header.kind === 'subagent') return { kind: 'subagent', header, detail }
     if (verdict.kind === 'workflow' && verdict.script !== undefined) {
-      if (header.receiptDigest !== undefined || detail.receiptKeys !== undefined) {
-        // A crash can leave the progress header ahead of the last full checkpoint.
-        const bindings = receiptBindings(verdict.journal.entries)
-        if ((header.snapshotSeq ?? 0) > (detail.snapshotSeq ?? 0) &&
-            (!Array.isArray(detail.receiptKeys) || receiptDigest(detail) !== header.receiptDigest)) {
-          detail.receiptKeys = [...bindings.keys()]
-        }
-        if (!Array.isArray(detail.receiptKeys) || receiptDigest(detail) !== header.receiptDigest || detail.receiptKeys.some(key => !bindings.has(key))) {
-          throw new HelmxError('workflow_record_corrupt', '无法核实恢复前的回执索引与委托', 409)
-        }
-      }
-      return { kind: 'workflow', header, detail, script: verdict.script, journal: verdict.journal }
+      const restored = restoreReceipts(header, detail, verdict.journal)
+      return { kind: 'workflow', header, ...restored, script: verdict.script, journal: verdict.journal }
     }
     throw new HelmxError('missing_script_source', 'run interrupted by process restart（未持久化脚本源，无法原位续跑）', 409)
   }
@@ -507,7 +525,7 @@ export class StartupRecoveryCoordinator {
     this.core.repo.saveHeader(header)
     return source.kind === 'subagent'
       ? this.subagentDriver.reattachSubagentRun(source.header, source.detail)
-      : this.dslDriver.reattachWorkflowRun(source.header, source.detail, source.script, source.journal)
+      : this.dslDriver.reattachWorkflowRun(source.header, source.detail, source.script, source.journal, source.receipts)
   }
 
   private async settleFailure({ header, code, reason, unreadableDetail }: RecoveryFailure): Promise<RunHeader> {

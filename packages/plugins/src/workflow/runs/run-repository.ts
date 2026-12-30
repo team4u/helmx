@@ -220,6 +220,7 @@ function compactHeader(header: RunHeader, redact?: (text: string) => string): Ru
     ...compactRunPresentation(header, MAX_HEADER_TEXT_CHARS, redact),
     progressIndexes: header.progressIndexes?.slice(-MAX_HEADER_PROGRESS),
     childConversationIds: childIds.length > 0 ? childIds : undefined,
+    ...(header.kind === 'workflow' && header.status !== 'running' ? { receiptIndexes: undefined } : {}),
     ...(header.kind === 'subagent' ? {
       execution: slimExecution(header.execution),
       modelSpec: header.modelSpec !== undefined && redact !== undefined

@@ -131,6 +131,8 @@ export interface DslWorkflowRunHeader extends RunHeaderBase, Pick<WorkflowRunSum
   automationSourceHash?: string
   dispatchKey?: string
   receiptDigest?: string
+  /** Delivered keys in disclosure order, indexed into the append-only journal history. */
+  receiptIndexes?: number[]
   settledNodeCount?: number
   journalPath: string
   scriptPath?: string
@@ -184,6 +186,7 @@ export interface ActiveRun<H extends RunHeader = RunHeader> {
   carrierCreatePromise?: Promise<number>
   readonly progress: RunProgress
   receipts?: Map<string, ActionBinding>
+  receiptOrdinals?: Map<string, number>
   pendingAborts: PendingTasks
   pendingExecs: PendingTasks
   childConversations: Set<number>

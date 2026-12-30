@@ -5,7 +5,7 @@ import { test, vi, type TestContext } from 'vitest'
 import { HelmxError, type ActionPin, type PluginDefinition, type ResourceRef } from '@helmx/protocol'
 import type { WorkflowRunSummary } from '../src/contracts.js'
 import { readJournal } from '../src/workflow/dsl/index.js'
-import { WorkflowService } from '../src/workflow/runs/index.js'
+import { WorkflowService, type RunDetail, type RunHeader } from '../src/workflow/runs/index.js'
 import { assertRejectsCode, createTempDir, waitFor } from './helpers/plugin-test-env.js'
 import { META } from './helpers/workflow-dsl-harness.js'
 import { openWorkflowRuntime, writeRunDetail } from './helpers/workflow-plugin-host-harness.js'
@@ -266,6 +266,64 @@ test('热撤写发生在意图之后，实际调用复核拒绝，非幂等动�
   assert.ok(journal.entries[0]?.type === 'action_started' && !journal.entries[0].idempotent)
   assert.equal(journal.actionUncertain, true)
   await assertRejectsCode(() => wf.run(undefined, failed.id), 'workflow_action_uncertain', 409)
+})
+
+test('进度头领先详情时，原位恢复仅核验续跑实际交付的祖先回执', async t => {
+  const wf = await fixture(t)
+  // The root call is the second receipt, so even taking a prefix of the right length is wrong.
+  const first = await wf.run(`${META('counter')}
+    await parallel([() => action('increment', { id: 'beta' })])
+    await action('increment', { id: 'alpha' }, { idempotent: true })
+    throw new Error('pause')`)
+  const keys = readPersistedDetail(wf.dataDir, first.id).receiptKeys
+  assert.ok(keys && keys.length === 2)
+
+  // Capture the actual crash window, before settlement replaces the initial detail.
+  let checkpoint: { header: RunHeader; detail: RunDetail } | undefined
+  const store = wf.kernel.kvStore
+  const put = store.put.bind(store)
+  const spy = vi.spyOn(store, 'put').mockImplementation((plugin, namespace, key, json) => {
+    if (plugin === workflow && namespace === 'runs') {
+      const header = JSON.parse(json) as RunHeader
+      if (header.status === 'running' && header.kind === 'workflow' && header.receiptDigest) {
+        checkpoint = { header, detail: readPersistedDetail(wf.dataDir, key) }
+      }
+    }
+    return put(plugin, namespace, key, json)
+  })
+  const { id } = await wf.run(source(), first.id)
+  spy.mockRestore()
+  assert.ok(checkpoint)
+  const { header, detail } = checkpoint
+  assert.ok(header.kind === 'workflow' && header.receiptDigest)
+  assert.ok((header.snapshotSeq ?? 0) > (detail.snapshotSeq ?? 0))
+  assert.equal(detail.receiptKeys, undefined)
+  assert.equal(readFileSync(wf.path(id), 'utf8'), '')
+  const restart = async (savedHeader: RunHeader = header, savedDetail = detail) => {
+    wf.kernel.kvStore.put(workflow, 'runs', id, JSON.stringify(savedHeader))
+    writeRunDetail(join(wf.dataDir, 'plugins', 'builtin%3Aworkflow'), id, savedDetail)
+    await wf.reopen()
+    return wf.settled(id)
+  }
+  wf.policy('None', counter('beta'))
+  const recovered = await restart()
+  assert.equal(recovered.status, 'completed', readPersistedHeader(wf.kernel, id).error)
+  assert.deepEqual(recovered.result, { count: 2, value: 'private-alpha' })
+  assert.deepEqual(readPersistedDetail(wf.dataDir, id).receiptKeys, keys.slice(1))
+
+  for (const [savedHeader, savedDetail] of [
+    [{ ...header, receiptIndexes: [0] }, detail],
+    [{ ...header, receiptIndexes: undefined }, detail],
+    [header, { ...detail, snapshotSeq: header.snapshotSeq }],
+    [header, { ...detail, receiptKeys: keys.slice(0, 1) }],
+    [header, { ...detail, delegation: { ...detail.delegation!, query: true } }],
+  ] satisfies [RunHeader, RunDetail][]) {
+    const denied = await restart(savedHeader, savedDetail)
+    assert.equal(readPersistedHeader(wf.kernel, id).errorCode, 'workflow_record_corrupt')
+    assert.equal(denied.result, undefined)
+    assert.deepEqual(readPersistedDetail(wf.dataDir, id), savedDetail)
+  }
+  assert.equal(wf.state.calls, 2)
 })
 
 test('原位恢复使用保存脚本快照和原委托，已加载的第二条结果仍受当前读权限制', async t => {
