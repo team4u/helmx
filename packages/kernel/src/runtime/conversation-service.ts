@@ -297,7 +297,7 @@ export class ConversationService {
     targets: ReturnType<typeof conversationWorkingSetTargets>): ConversationSummary[] {
     const { store, tracker, runtimeModelOverrides, inDefaultGroup } = this.ctx
     const ids = selectConversationWorkingSet({
-      ordered: store.scanConvs('updatedAt'), read: id => store.getConv(id), required, targets,
+      scan: () => store.scanConvs('updatedAt'), read: id => store.getConv(id), required, targets,
       isActive: meta => {
         if (tracker.hasSnapshotActivity(meta)) return true
         const override = runtimeModelOverrides.get(meta.id)

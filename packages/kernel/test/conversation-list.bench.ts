@@ -33,7 +33,7 @@ for (const [roots, children, active] of [[1000, 1000, 10], [10_000, 20_000, 100]
     for (let i = 0; i < 100; i++) readConversationTreeQuery({}, query, cache.get(query, '1')!, context)
     const hot100Ms = elapsed(hot)
     const working = performance.now()
-    const ids = selectConversationWorkingSet({ ordered: conversations.ordered, read: conversations.meta, required: [],
+    const ids = selectConversationWorkingSet({ scan: () => conversations.ordered, read: conversations.meta, required: [],
       targets: conversationWorkingSetTargets([]), isActive: conversations.hasActivity, inDefaultGroup: () => true })
     return { firstMs, hot100Ms, workingSetMs: elapsed(working), retained: ids.size, indexBytesEstimate: index.estimatedRowBytes }
   }

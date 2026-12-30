@@ -290,7 +290,8 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     for (const [index, conv] of [...roots, independent].entries()) {
       const meta = k['store'].getConv(conv.id)!
       k['store'].upsertConv({ ...meta, createdAt: baseTime + [1, 3, 2, 4, 5, 6, 7, 8, 9][index]!,
-        updatedAt: baseTime + index, touchedAt: baseTime + [200, 100, 100, 300, 300, 300, 300, 50, 400][index]! })
+        updatedAt: baseTime + (conv === child ? 0 : index + 1) })
+      k['store'].setConversationTouch(conv.id, baseTime + [200, 100, 100, 300, 300, 300, 300, 50, 400][index]!, 0)
     }
     const pluginId = 'ext:quiet-recent'
     await k.plugins.register(makeTestPlugin(pluginId, ctx => {

@@ -84,8 +84,8 @@ describe('CONVERSATION_DTO_SCHEMAS & CONVERSATION_STATUSES', () => {
       id: i + 1, status: 'idle', pendingAskCount: 0, pinned: false, updatedAt: 3000 - i, touchedAt: 1100 + i,
     }))
     const select = (ordered: ConversationSummary[]) => selectConversationWorkingSet({
-      ordered, read: id => rows[id - 1], required: [], targets: conversationWorkingSetTargets([]),
-      isActive: () => false, inDefaultGroup: () => true,
+      scan: () => ordered, read: id => rows[id - 1], required: [], targets: conversationWorkingSetTargets([]),
+      isActive: row => row.status === 'working', inDefaultGroup: () => true,
     })
     const expected = new Set([1, ...rows.slice(3).map(row => row.id)])
     assert.deepEqual(select(rows), expected)
@@ -96,6 +96,12 @@ describe('CONVERSATION_DTO_SCHEMAS & CONVERSATION_STATUSES', () => {
     expected.delete(4)
     expected.add(2)
     assert.deepEqual(select(rows), expected)
+    const children = rows.slice(-2).map((root, i) => makeSummary({ id: rows.length + i + 1, parentConversationId: root.id }))
+    for (const child of children) expected.add(child.id)
+    expected.add(3)
+    expected.add(4)
+    assert.deepEqual(select([...rows, ...children]), expected)
+    assert.deepEqual(select([...children, ...rows]), expected)
   })
 
   it('requires explicit human origin without channel or quiet metadata for direct input', () => {
