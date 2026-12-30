@@ -43,6 +43,7 @@ import type { ActionBinding, PreparedAction } from '../dsl/types.js'
 import type { RunsProjection } from '../projection.js'
 import { buildStandaloneLaunchNotification, buildStandaloneSettlementNotification } from '../standalone-notify.js'
 import { assertRunAccess } from './access.js'
+import { workflowDefinitionRef } from '../reference-model.js'
 import { resolveWorkflowLocation } from './launch.js'
 import { runTargetNodeScript } from './node-script-runner.js'
 import { compactObj } from './run-repository.js'
@@ -498,7 +499,9 @@ export function buildEngineHost(
         }
       }
       const target = run.conversationId === undefined ? header : effectiveParent ?? {}
+      if (ref.name) host.assertResourceAccess([workflowDefinitionRef(ref.name)], 'run', actionCaller(run), run.detail.delegation)
       const loaded = await core.resolveSource(ref, run.conversationId, target, { signal: run.abort.signal, nested: true })
+      if (loaded.savedName) host.assertResourceAccess([workflowDefinitionRef(loaded.savedName)], 'run', actionCaller(run), run.detail.delegation)
       return compactObj({ ok: true as const, script: loaded.script, path: loaded.scriptPath })
     } catch (error) {
       return { ok: false, message: errorMessageOf(error) }

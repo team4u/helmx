@@ -193,7 +193,7 @@ describe('WorkflowService.save：scriptPath（本地与远端节点）、skill �
   })
 
   it('readNodeScriptFile：restrictToCwd 在任何 IO 之前拦截越界路径并放行 cwd 内脚本；profile 读错 fail-closed', async (t) => {
-    const library = new WorkflowLibrary(join(root, 'save-restrict-unit'))
+    const library = new WorkflowLibrary(join(root, 'save-restrict-unit'), { assertResourceAccess() {} })
     let onlineChecked = 0
     let envCalled = 0
     const noIoHost: Pick<WorkflowServiceHost, 'executionEnv' | 'isNodeOnline'> = {

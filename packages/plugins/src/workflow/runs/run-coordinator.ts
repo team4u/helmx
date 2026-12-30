@@ -352,7 +352,7 @@ export class RunCoordinatorCore {
       redact: this.redact,
       onTakeoverUpdated: options.onTakeoverUpdated,
     })
-    this.library = new WorkflowLibrary(options.dataDir)
+    this.library = new WorkflowLibrary(options.dataDir, this.host)
     this.cancellation = new CancellationTracker({
       active: this.live,
       repo: this.repo,
@@ -1555,6 +1555,9 @@ export class WorkflowService {
     const runId = newRunId()
     const captured = this.core.host.captureDelegation()
     const delegation = origin.kind === 'resume' ? resumeDelegation(origin.detail.delegation!, captured) : captured
+    const definitionName = savedName ?? replayHeader?.savedName
+    if (definitionName) this.core.host.assertResourceAccess([{ provider: WORKFLOW_PLUGIN_ID, kind: 'definition', id: definitionName }], 'run', callerConversationId ?? conversationId, delegation)
+    if (origin.kind === 'preset') this.core.host.assertResourceAccess([{ provider: WORKFLOW_PLUGIN_ID, kind: 'preset', id: origin.preset.id }], 'run', callerConversationId ?? conversationId, delegation)
     assertRunAccess(this.core.host, runId, 'run', callerConversationId ?? conversationId, delegation)
     const journalPath = this.core.repo.journalPathFor(runId)
     const scriptBase = scriptPath !== undefined ? deriveScriptPathLabel(scriptPath) : undefined

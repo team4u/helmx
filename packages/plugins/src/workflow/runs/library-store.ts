@@ -36,6 +36,8 @@ import type {
 } from '../../contracts.js'
 import { listAllKvEntries } from '../../shared-helpers.js'
 import { readSavedScript } from './script-source.js'
+import type { HelmxHostApi, ResourceTick } from '@helmx/protocol'
+import { WORKFLOW_PLUGIN_ID, workflowDefinitionRef } from '../reference-model.js'
 import { materializeWorkflowDateRules } from '../date-rules.js'
 import {
   assertBoundarySafe,
@@ -125,7 +127,26 @@ function assertSymlinkInsideDir(dir: string, target: string, name: string): void
 }
 
 export class WorkflowLibrary {
-  constructor(private readonly dataDir: string) {}
+  constructor(private readonly dataDir: string, private readonly host: Pick<HelmxHostApi, 'assertResourceAccess'>) {}
+
+  assertDefinition(name: string, tick: ResourceTick) {
+    this.host.assertResourceAccess([workflowDefinitionRef(name)], tick)
+  }
+
+  assertPreset(id: string, tick: ResourceTick) {
+    this.host.assertResourceAccess([{ provider: WORKFLOW_PLUGIN_ID, kind: 'preset', id }], tick)
+  }
+
+  visible(name: string, presetId?: string) {
+    try {
+      if (presetId) this.assertPreset(presetId, 'read')
+      this.assertDefinition(name, 'read')
+      return true
+    } catch (error) {
+      if (error instanceof HelmxError && error.code === 'resource_forbidden') return false
+      throw error
+    }
+  }
 
   workflowsDir(): string {
     return join(this.dataDir, 'workflows')
@@ -144,7 +165,7 @@ export class WorkflowLibrary {
     for (const entry of entries.sort()) {
       if (!entry.endsWith('.js')) continue
       const name = entry.slice(0, -3)
-      if (!SAFE_NAME.test(name)) continue
+      if (!SAFE_NAME.test(name) || !this.visible(name)) continue
       const path = join(dir, entry)
       let source: string
       try {
@@ -181,6 +202,7 @@ export class WorkflowLibrary {
 
     const name = request.name ?? meta.name
     assertSafeWorkflowName(name)
+    this.assertDefinition(name, 'write')
     if (request.name !== undefined && request.name !== meta.name) {
       throw new HelmxError(
         'validation_error',
@@ -210,6 +232,7 @@ export class WorkflowLibrary {
       } finally {
         closeSync(fd)
       }
+      this.assertDefinition(name, 'write')
       if (existing === undefined) {
         try {
           linkSync(tmp, target)
@@ -237,6 +260,7 @@ export class WorkflowLibrary {
 
   delete(name: string): WorkflowDeleteResult {
     assertSafeWorkflowName(name)
+    this.assertDefinition(name, 'write')
     const dir = this.workflowsDir()
     const target = join(dir, `${name}.js`)
     let entry: ReturnType<typeof lstatSync>
@@ -274,6 +298,7 @@ export class WorkflowLibrary {
 
   resolveSavedName(name: string): string {
     assertSafeWorkflowName(name)
+    this.assertDefinition(name, 'read')
     const dir = this.workflowsDir()
     const target = join(dir, `${name}.js`)
     try {
@@ -442,14 +467,17 @@ export class PresetStore {
     const now = Date.now()
     const activityAt = (p: WorkflowPreset): number => Math.max(latestByPresetId?.get(p.id)?.createdAt ?? 0, p.updatedAt)
     return [...this.presets.values()]
+      .filter(preset => this.library.visible(preset.workflowName, preset.id))
       .sort((a, b) => (b.pinned === true ? 1 : 0) - (a.pinned === true ? 1 : 0) || activityAt(b) - activityAt(a) || a.id.localeCompare(b.id))
       .map((preset) => this.toView(preset, evaluatePresetHealth(preset, workflowsByName, now), latestByPresetId))
   }
 
   getRaw(id: string): WorkflowPreset {
+    this.library.assertPreset(id, 'read')
     this.ensureHydrated()
     const preset = this.presets.get(id)
     if (preset === undefined) throw new HelmxError('not_found', `快捷预设不存在：${id}`, 404, { presetId: id })
+    this.library.assertDefinition(preset.workflowName, 'read')
     return preset
   }
 
@@ -476,6 +504,7 @@ export class PresetStore {
       id = this.generatePresetId()
     }
 
+    this.library.assertPreset(id, 'write')
     const existing = this.presets.get(id)
     if (existing !== undefined && payload.overwrite !== true) {
       throw new HelmxError('preset_already_exists', `预设 "${id}" 已存在；如需覆盖更新请传入 overwrite: true`, 409, { presetId: id })
@@ -560,9 +589,13 @@ export class PresetStore {
       updatedAt: now,
     })
 
+    this.library.assertPreset(id, 'write')
+    this.library.assertDefinition(workflowName, 'read')
     this.presets.set(id, record)
     this.kv.set(id, record)
     await this.kv.flush()
+    this.library.assertPreset(id, 'read')
+    this.library.assertDefinition(workflowName, 'read')
     return {
       created: existing === undefined,
       preset: this.toView(record, { status: 'ok' }, latestByPresetId),
@@ -570,6 +603,7 @@ export class PresetStore {
   }
 
   async delete(id: string): Promise<WorkflowPresetDeleteResult> {
+    this.library.assertPreset(id, 'write')
     this.ensureHydrated()
     if (!this.presets.has(id)) throw new HelmxError('not_found', `快捷预设不存在：${id}`, 404, { presetId: id })
     this.presets.delete(id)
