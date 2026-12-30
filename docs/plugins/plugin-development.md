@@ -283,7 +283,7 @@ ctx.provide<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID, {
 
 `usePluginSessionDocState` 在订阅中断时返回 `status: 'error'`，正常切换订阅流时返回 `status: 'loading'`。两种情况下都保留上次确认的 `data`，收到当前流的有效文档后恢复 `ready`。`usePluginSessionDoc` 直接返回快照数据。需要依据当前文档执行操作时，检查 `status === 'ready'`。服务端删除文档时返回初始值。插件停用、会话删除或文档访问被明确拒绝时，宿主清除对应快照。
 
-`ctx.openArtifact(artifactId)` 与 `ctx.openWorkspaceFile({ path })` 共享宿主的预览策略。会话里默认弹窗，工作台里默认使用可替换的预览标签。需要明确指定时传 `mode`，可选 `'modal'`、`'preview'` 和 `'pinned'`。使用 `ctx.openConversationInSplit(id)` 可直接打开分屏会话。
+`ctx.openArtifact(artifactId)` 与 `ctx.openWorkspaceFile({ path })` 共享宿主的预览策略。会话里默认弹窗，工作台里默认使用可替换的预览标签。需要明确指定时传 `mode`，可选 `'modal'`、`'preview'` 和 `'pinned'`。普通会话链接用 `useConversationLink()`，临时查看用 `useConversationPreview()`。两者在会话预览中沿同一弹窗逐级打开，支持返回。需要在预览外默认分屏时，用 `useConversationPreview(ctx.openConversationInSplit)`。操作会删除来源并创建替代会话时，调用 `useConversationReplacement(预览外的打开回调)` 返回的函数，直接传入解析为新会话编号的 Promise。宿主在请求期间保留当前预览，成功后原位替换该层。明确离开预览时调用 `ctx.openScreen`、`ctx.openSplitScreen`、`ctx.openConversationInSplit`、`ctx.openWorkbench` 或 `ctx.openAgentStandby`，宿主统一处理预览的关闭。插件只需管理自己创建的局部弹窗。
 
 ### UI HIG 核心守则
 

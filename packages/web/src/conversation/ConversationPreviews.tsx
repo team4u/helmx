@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState, type ContextType, type ReactNode } from 'react'
 import { ConversationPreview, ConversationPreviewContext, usePluginClientHost, type ConversationPreviewTarget, type ReusePreviewTarget } from '@helmx/plugin-client'
+import { canOpenAsk } from './ask-dock-model.js'
 import { returnPreviewFocus } from '../lib/preview-model.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { persistedModal } from '../lib/url-hash-model.js'
@@ -30,11 +31,7 @@ export function ConversationPreviews({ children }: { children: ReactNode }) {
       for (const reopen of registered) if (reopen(target, beforeReuse)) return true
       return false
     }
-    const validate = ({ conversationId, askId }: ConversationPreviewTarget) => {
-      if (askId === undefined || store.getConversationPendingAsks(conversationId).some(ask => ask.id === askId && ask.status === 'pending')) return true
-      store.actions.pushNotice({ type: 'notification', level: 'warning', title: store.ttInternal('composer.ask.unavailable') })
-      return false
-    }
+    const validate = ({ conversationId, askId }: ConversationPreviewTarget) => askId === undefined || canOpenAsk(store, conversationId, askId)
     const reuseWorkspace = ({ conversationId, entryId, askId }: ConversationPreviewTarget, beforeReuse?: () => void) => {
       const nav = store.getNavSlice()
       const panel = visiblePanel(nav, conversationId)

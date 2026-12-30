@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { act } from 'react'
 import { afterEach, test, vi } from 'vitest'
 import {
-  createPluginClientContext, PluginClientContext, ScreenParamsContext, useConversationComparison, useConversationLink,
+  ConversationPreview, createPluginClientContext, PluginClientContext, PluginClientHostContext, ScreenParamsContext,
+  useConversationComparison, useConversationLink, usePluginClientHost, usePluginContext,
   useWorkbenchNavigation, type WorkbenchNavigation,
 } from '@helmx/plugin-client'
 import type { PluginUiContribution } from '@helmx/protocol/browser'
@@ -13,7 +14,7 @@ import { applyTransientLiveFrame } from '../src/lib/live-state.js'
 import { formatLocationHash, parseLocationHash } from '../src/lib/url-hash-model.js'
 import { openConversationLink } from '../src/lib/workbench-navigation.js'
 import { ensureHappyDom, mockMatchMedia, resetHappyDom } from './helpers/dom-harness.js'
-import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
+import { deferred, makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
 import { withStoreRoot } from './helpers/host-store.js'
 
 ensureHappyDom()
@@ -300,6 +301,111 @@ test('锁定的覆盖层和最大化右栏无损收起，主区的原文能立�
     assert.ok(store.getNavSlice().rightLocked && !store.getNavSlice().rightOpen)
     assert.deepEqual(store.getRightStage().tabs, [panel])
   }
+})
+
+test('预览内插件沿当前路径打开会话，明确进入工作区时才退出预览', async () => {
+  const store = makeTestStore(fixture)
+  const host = createPluginClientHostPort(store)
+  const closed: boolean[] = []
+  let link!: ReturnType<typeof useConversationLink>
+  let ctx!: ReturnType<typeof usePluginContext>
+  function Probe() {
+    link = useConversationLink()
+    ctx = usePluginContext()
+    return null
+  }
+  host.conversationPane = function Page({ conversationId, entryId, askId, staged }) {
+    const port = usePluginClientHost()
+    return staged && <PluginClientContext.Provider value={createPluginClientContext(port, pluginId, conversationId)}>
+      <div data-page={conversationId} data-entry={entryId} data-ask={askId}><Probe /></div>
+    </PluginClientContext.Provider>
+  }
+  const page = () => document.querySelector<HTMLElement>('[data-page]')?.dataset
+  const initial = store.getLocationState()
+  await withStoreRoot(store, <PluginClientHostContext.Provider value={host}>
+    <ConversationPreview conversationId={2} view="chat" title="Source" onClose={leaving => closed.push(!!leaving)} />
+  </PluginClientHostContext.Provider>, async () => {
+    const fromSource = link
+    const original = ctx
+    act(() => link('conversation:3?entry=17'))
+    assert.equal(page()?.page, '3')
+    assert.equal(page()?.entry, '17')
+    assert.deepEqual(store.getLocationState(), initial)
+    act(() => { fromSource('conversation:4'); original.openWorkbench('board') })
+    assert.equal(page()?.page, '3', 'a late result from a hidden page cannot replace the active page')
+    act(() => link('conversation:2'))
+    assert.equal(page()?.page, '2')
+    act(() => { fromSource('conversation:4'); original.openWorkbench('board') })
+    assert.equal(page()?.page, '2')
+    assert.deepEqual(store.getLocationState(), initial)
+    assert.deepEqual(closed, [])
+    act(() => link('conversation:3', { tabMode: 'pinned', askId: 'no-longer-pending' }))
+    assert.throws(() => link('conversation:3', { draft: { text: '' } }), /draft requires/)
+    assert.deepEqual(closed, [])
+    act(() => ctx.openWorkbench('board', { item: '7' }))
+    assert.deepEqual(store.getLocationState().rightFrame, { ...panel, conversationId: 2, params: { item: '7' } })
+    assert.deepEqual(closed, [true])
+  })
+})
+
+test('预览中的工作区导航保留显式目标，拒绝预填、挂起和已关闭的来源不能带走预览', async () => {
+  const store = makeTestStore(fixture)
+  const host = createPluginClientHostPort(store)
+  const closed: boolean[] = []
+  const targets: unknown[] = []
+  host.openTarget = (target, options, onNavigate) => { targets.push([target, options]); onNavigate?.() }
+  host.openAgentStandby = profile => profile === 'accepted'
+  let ctx!: ReturnType<typeof usePluginContext>
+  host.conversationPane = function Page({ conversationId }) {
+    ctx = createPluginClientContext(usePluginClientHost(), pluginId, conversationId)
+    return null
+  }
+  const render = (key: string, suspended = false) => <PluginClientHostContext.Provider value={host}>
+    <ConversationPreview key={key} conversationId={2} title="Source" view="chat" suspended={suspended} onClose={leaving => closed.push(!!leaving)} />
+  </PluginClientHostContext.Provider>
+  await withStoreRoot(store, render('first'), async ({ rerender }) => {
+    const saved = ctx
+    assert.equal(ctx.openAgentStandby('refused'), false)
+    await rerender(render('first', true))
+    act(() => saved.openScreen('models'))
+    assert.deepEqual(targets, [])
+    assert.deepEqual(closed, [])
+    await rerender(render('first'))
+    act(() => ctx.openSplitScreen('screen:demo:teams/docs', { tabMode: 'pinned' }))
+    assert.deepEqual(targets, [['screen:demo:teams/docs', { split: true, tabMode: 'pinned' }]])
+    assert.deepEqual(closed, [true])
+    await rerender(render('second'))
+    assert.equal(saved.openAgentStandby('accepted'), false)
+    assert.equal(ctx.openAgentStandby('accepted'), true)
+    assert.deepEqual(closed, [true, true])
+  })
+})
+
+test('插件替换标签等待关闭守卫，拒绝后预览保持打开', async () => {
+  const store = makeTestStore(fixture)
+  const host = createPluginClientHostPort(store)
+  const source = `screen:${pluginId}/docs`
+  store.actions.openTarget(source)
+  const key = store.getWorkspaceTabs().strip.activeKey
+  let ctx!: ReturnType<typeof usePluginContext>
+  host.conversationPane = function Page() {
+    ctx = createPluginClientContext(usePluginClientHost(), pluginId, 2)
+    return null
+  }
+  const closed: boolean[] = []
+  await withStoreRoot(store, <PluginClientHostContext.Provider value={host}>
+    <ConversationPreview conversationId={2} title="Source" view="chat" onClose={leaving => closed.push(!!leaving)} />
+  </PluginClientHostContext.Provider>, async () => {
+    act(() => ctx.openScreen('conversation:tag:missing'))
+    for (const accept of [false, true]) {
+      const gate = deferred<boolean>()
+      store.registerWorkspaceTabCloseGuard(key, () => gate.promise, 'primary')
+      act(() => ctx.openScreen('conversation:3', { replaceTarget: source }))
+      assert.deepEqual(closed, [])
+      await act(async () => gate.resolve(accept))
+      assert.deepEqual(closed, accept ? [true] : [])
+    }
+  })
 })
 
 test('通用会话链接按调用来源和点击时的布局对照，面板无须提供标识', async t => {

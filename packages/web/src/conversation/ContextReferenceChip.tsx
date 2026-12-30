@@ -73,12 +73,7 @@ export function ContextReferenceChip({ reference, surface, conversationId, scope
     navigate?.()
   }
   const restoreFocus = (event: Event) => returnPreviewFocus(event, origin.current, handoff.current ? store?.getFocusedPanel() : undefined)
-  const openInWorkbench = (route: string) => {
-    close(() => {
-      conversation.dismiss?.()
-      openTarget(route, { split: true })
-    })
-  }
+  const openInWorkbench = (route: string) => close(() => openTarget(route, { split: true }))
   const isCurrentContribution = () => {
     if (!store || !preview || opened.current !== preview || liveBinding.current !== binding || !contribution) return false
     const currentScope = conversationId === undefined ? scope
@@ -112,7 +107,6 @@ export function ContextReferenceChip({ reference, surface, conversationId, scope
       return
     }
     if (action.kind === 'workbench' && action.availability === 'available' && conversationId !== undefined) {
-      conversation.dismiss?.()
       openRightWorkbench({ tab: action.target, conversationId })
     } else if (action.kind === 'target' && action.availability === 'available') {
       conversation.open(conversationScreenRoute(action.target, conversationId, ui), origin.current, direct, surface)
