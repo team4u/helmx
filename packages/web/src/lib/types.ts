@@ -1,5 +1,5 @@
 import type {
-  ActionManifest, PublicArtifactMetadata, ConversationScope, ConversationScopeTarget, ConversationSummary,
+  ActionManifest, ContextReference, PublicArtifactMetadata, ConversationScope, ConversationScopeTarget, ConversationSummary,
   CredentialSummary, DraftScope, HelmxLocale, NotificationEvent, PluginConfigCatalogEntry,
   PluginUiContribution, Profile, PromptTemplate, ProviderConfig, SkillSummary, UiNoticeLevel, UiPreferences, UiSurfaceSpecs,
 } from '@helmx/protocol/browser'
@@ -57,6 +57,7 @@ export function isDocumentTarget(target: ActiveModal | RightStageFrame): target 
 }
 
 export type ActiveModal =
+  | { kind: 'draft'; title: string; target: Extract<ResolvedTarget, { kind: 'agent' }>; references: ContextReference[]; text: string }
   | { kind: 'command-palette'; splitMode?: boolean; initialScope?: OmniboxScope }
   | { kind: 'shortcuts' }
   | { kind: 'hub-changelog'; from?: string }

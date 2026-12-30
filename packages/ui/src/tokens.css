@@ -155,6 +155,7 @@
   --bg-hover: #e9e9ee;
   --bg-active: rgba(28, 28, 33, 0.08);
   --bg-backdrop: rgba(0, 0, 0, 0.28);
+  --bg-modal-backdrop: rgba(0, 0, 0, 0.45);
 
   /* 代码高亮：借鉴 pi 的 OKHSL 语义色相映射（蓝=关键字、黄=函数、紫=类型、
      blue=variables, orange=strings, green=numbers, gray=comments/punctuation); light theme desaturates one notch (S×0.85)
@@ -316,6 +317,7 @@
   --bg-hover: #36363d;
   --bg-active: rgba(255, 255, 255, 0.09);
   --bg-backdrop: rgba(0, 0, 0, 0.55);
+  --bg-modal-backdrop: rgba(0, 0, 0, 0.65);
 
   /* 代码高亮：与浅色主题同一套 pi 语义色相，OKHSL L≈67% 保证深底高对比；底槽收敛回中性深炭避免 GitHub 蓝偏色 */
   --code-bg: #151519;

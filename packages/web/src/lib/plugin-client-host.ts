@@ -184,6 +184,17 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
         store.actions.pushNotice({ type: 'notification', level: 'warning', title: t('composer.standby.prefillNotReady') })
         return false
       }
+      if (options?.dialogTitle) {
+        const merged = mergeContextReferences([], options.references ?? [])
+        const issue = quoteMergeIssue(merged, store.getLocale())
+        if (issue || store.getActiveModal()) {
+          store.actions.pushNotice({ type: 'notification', level: 'error', title: issue || t('composer.standby.prefillNotReady') })
+          return false
+        }
+        store.actions.setActiveModal({ kind: 'draft', title: options.dialogTitle, target,
+          references: merged.references, text: options.appendText ?? '' })
+        return true
+      }
       const active = split ? store.getRightTarget() : store.getPrimaryTarget()
       if (options?.onlyIfEmpty && active?.kind === 'agent' && active.draftId && getStandbyDraft(active.draftId).envCustomized &&
           isSameResolvedTarget({ ...active, draftId: undefined }, target)) {

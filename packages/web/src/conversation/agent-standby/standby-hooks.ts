@@ -467,7 +467,8 @@ export function useStandbyProfileNavigation(input: {
       return
     }
     const next = store && newTopicPreset(store, { draftScope: scope, ...environment })
-    if (!next) {
+    if (next?.kind === 'agent' && purpose?.changeProject) return purpose.changeProject(next)
+    if (!next || purpose) {
       pushNotice({ type: 'notification', level: 'error', title: t('shell.scope.loadFailed') })
       return
     }

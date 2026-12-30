@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject 
 import type { ComposerScopePickerSlotProps } from '@helmx/protocol/browser'
 import { PluginQueryState, formatErrorMessage, usePanelShortcut, usePluginClientHost, usePluginContext, usePluginDocState, type PluginDocState } from '@helmx/plugin-client'
 import {
-  Button, Callout, CompletionPopoverShell, ConfirmDialog, Dialog, DialogTitle, EmptyState, HelmxIcon, KvGrid, MobileSheet, PopoverHeader,
+  Button, Callout, CompletionPopoverShell, ConfirmDialog, Dialog, DialogTitle, EmptyState, KvGrid, MobileSheet, PickerTrigger, PopoverHeader,
   PopoverItem, SearchBox, formatShortcutDisplay, isElementVisibleInDocument, useListKeyboardNav, useScreenTabHost,
 } from '@helmx/ui'
 import { projectsTarget, useText } from './project-model.ts'
@@ -50,11 +50,11 @@ function DraftProjectPicker({ draftScope, setDraftScope, carryDraft, disabled, e
   const missing = directory.status === 'loading' ? t('Loading project…', '正在加载项目…') : t('Project unavailable', '项目不可用')
   const label = group?.archived ? `${t('Archived', '已归档')} · ${group.label}` : group?.label ?? (scopeId ? missing : title)
   return <>
-    <Button ref={triggerRef} variant="ghost" size="sm" icon="folder" className="project-composer-trigger" aria-label={label}
+    <PickerTrigger ref={triggerRef} icon="folder" className="project-composer-trigger" aria-label={label}
       title={`${label} · ${title} (${formatShortcutDisplay('Mod+Shift+O')})`} disabled={disabled}
       aria-haspopup="dialog" aria-expanded={open} data-state={open ? 'open' : 'closed'} onClick={() => setOpen(!open)}>
-      <span className="truncate">{label}</span><HelmxIcon name="chevron-down" size={13}/>
-    </Button>
+      {label}
+    </PickerTrigger>
     {open && !disabled && <DraftOptions key={scopeId} triggerRef={triggerRef} title={title} mobile={mobile} directory={directory}
       scopeId={scopeId} group={group?.archived ? undefined : group} source={group ? label : scopeId ?? missing}
       close={() => setOpen(false)} onReturnFocus={onReturnFocus} setDraftScope={setDraftScope} carryDraft={draftScope && !scopeId ? undefined : carryDraft}/>}

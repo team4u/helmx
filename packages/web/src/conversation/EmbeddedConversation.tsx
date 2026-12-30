@@ -1,10 +1,13 @@
 import { useId, useLayoutEffect, useRef, useState, type ComponentProps } from 'react'
-import { PaneShortcutContext, PluginClientContext, type ConversationDraftInput, type ConversationDraftProps } from '@helmx/plugin-client'
-import { Callout, LoadingState, ScreenTopbarNavigationContext, ScreenTopbarTrailingContext, UiScopeContext, UiStateScopeContext, useKeepAliveCleanup, useUiStateStore } from '@helmx/ui'
+import { PaneShortcutContext, PluginClientContext, useConversationPreview, type ConversationDraftInput, type ConversationDraftProps } from '@helmx/plugin-client'
+import { Callout, LoadingState, ModalDialog, ScreenTopbarNavigationContext, ScreenTopbarTrailingContext, UiScopeContext, UiStateScopeContext, useKeepAliveCleanup, useUiStateStore } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { defaultTopicProfile } from '../shell/contextual-new-topic.js'
 import { contextReferenceKey } from './context-references.js'
+import { DiscardChangesDialog } from '../ui/ResourceEditorDialogs.js'
 import { useHelmxExternalStore, useProfilesSlice } from '../lib/store-context.js'
+import type { ActiveModal } from '../lib/types.js'
+import type { AgentTarget } from '../lib/target-path-model.js'
 import { AgentStandbyPane } from './AgentStandbyPane.js'
 import {
   clearStandbyDraft, getStandbyDraft, standbyDraftKey, updateStandbyDraft, useStandbyDraft,
@@ -45,13 +48,15 @@ export function EmbeddedConversation({ conversationId, entryId, askId, onAskSele
 }
 
 /** Keep the draft outside the responsive dialog so switching shells never replaces the user's edits. */
-export function ConversationDraft({ initial, action, onAccepted, children }: ConversationDraftProps) {
+export function ConversationDraft({ initial, action, onAccepted, children, changeProject }: ConversationDraftProps & {
+  changeProject?: (target: AgentTarget) => void
+}) {
   const purpose = useId()
   const store = useUiStateStore()
   const host = useHelmxExternalStore()
   const { profilesLoaded } = useProfilesSlice()
   const { t, locale } = useWebLocale()
-  const [address, select] = useState<ConversationDraftInput & { profileId: string }>()
+  const [address, select] = useState<ConversationDraftInput & { profileId: string; workspaceId?: string }>()
   const key = address && standbyDraftKey({ panel: 'primary', ...address, purpose })
   const draft = useStandbyDraft(key ?? '')
   const initialized = useRef(false)
@@ -91,11 +96,35 @@ export function ConversationDraft({ initial, action, onAccepted, children }: Con
   })
   const editor = changing ? (profilesLoaded ? <Callout tone="warn">{locale === 'zh-CN' ? '没有可用于新建会话的角色。' : 'No agent is available for a new conversation.'}</Callout>
     : <LoadingState label={t('composer.standby.loadingProfile')} />) : address && <AgentStandbyPane embedded profileId={address.profileId} nodeId={address.nodeId} cwd={address.cwd}
-    draftScope={address.draftScope} purpose={{ key: purpose, action, isDialogOpen: () => initialized.current, onAccepted,
-      select: ({ profileId, nodeId, cwd }) => select({ ...address, profileId, nodeId, cwd }),
+    draftScope={address.draftScope} workspaceId={address.workspaceId} purpose={{ key: purpose, action, changeProject, isDialogOpen: () => initialized.current, onAccepted,
+      select: ({ profileId, nodeId, cwd, workspaceId }) => select({ ...address, profileId, nodeId, cwd, workspaceId }),
     }} />
   return children(editor, draft.sending, {
     anchored: draft.conversationId !== undefined, text: draft.text, references: draft.references,
     hasFiles: draft.localFiles.length + draft.uploaded.length > 0, hasTemplate: !!draft.templateSession, hasInputMeta: !!draft.inputMeta,
   })
+}
+
+export function ConversationDraftDialog({ request, onClose }: {
+  request: Extract<ActiveModal, { kind: 'draft' }>; onClose: () => void
+}) {
+  const preview = useConversationPreview()
+  const [target, changeProject] = useState(request.target)
+  const [discard, setDiscard] = useState(false)
+  const { title, references, text } = request
+  return <ConversationDraft initial={{ ...target, text, references, destinationKey: JSON.stringify(target.draftScope) }}
+    changeProject={changeProject} onAccepted={conversationId => {
+      onClose()
+      preview(conversationId)
+    }}>
+    {(editor, sending, draft) => {
+      const dirty = target !== request.target || draft.text !== text || draft.hasFiles || draft.hasTemplate || draft.hasInputMeta || draft.anchored ||
+        draft.references.length !== references.length || draft.references.some((ref, i) => contextReferenceKey(ref) !== contextReferenceKey(references[i]!))
+      return <ModalDialog open allowFullscreen mobilePreview title={title} dirty={dirty} closeDisabled={sending}
+        onClose={() => dirty ? setDiscard(true) : onClose()}>
+        <div className="conversation-preview-draft">{editor}</div>
+        <DiscardChangesDialog open={discard} inline={false} onCancel={() => setDiscard(false)} onDiscard={onClose} />
+      </ModalDialog>
+    }}
+  </ConversationDraft>
 }
