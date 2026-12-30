@@ -1,4 +1,4 @@
-import { delegationOrigins, HelmxError, type HelmxHostApi, type ResourceDelegation, type ResourceTick } from '@helmx/protocol'
+import { assertPin, delegationOrigins, HelmxError, pinAction, type ActionManifest, type HelmxHostApi, type ResourceDelegation, type ResourceTick } from '@helmx/protocol'
 import { createHash } from 'node:crypto'
 import type { WorkflowRunSummary } from '../../contracts.js'
 import { canonicalJsonStringify, omitUndefined } from '../dsl/boundary.js'
@@ -7,6 +7,33 @@ import type { ActiveRun, RunDetail } from './types.js'
 import { WORKFLOW_PLUGIN_ID } from '../reference-model.js'
 
 export const DSL_VERSION = 1
+
+// env.exec is the DSL's own command. Its receipt has no plugin action in the host registry.
+export const envExecManifest: ActionManifest = {
+  pluginId: 'env', id: 'exec', description: 'env.exec',
+  inputSchema: { type: 'object', required: ['command'] },
+  outputSchema: {
+    type: 'object', additionalProperties: false, required: ['ok', 'exitCode', 'output', 'timedOut'],
+    properties: { ok: { type: 'boolean' }, exitCode: { type: ['integer', 'null'] }, output: { type: 'string' }, timedOut: { type: 'boolean' } },
+  },
+}
+
+export function assertWorkflowReceipt(host: Pick<HelmxHostApi, 'assertReceiptAccess' | 'assertResourceAccess'>,
+  binding: ActionBinding, caller?: number, delegation?: ResourceDelegation) {
+  const { pin, disclosure } = binding
+  if (pin.pluginId === envExecManifest.pluginId && pin.actionId === envExecManifest.id) {
+    assertPin(pin, pinAction(envExecManifest))
+    const read = disclosure?.reads[0]
+    const node = read?.chain[0]
+    if (!read || read.chain.length !== 1 || disclosure?.reads.length !== 1 || node?.provider !== 'core:nodes' || node.kind !== 'node' ||
+        (delegation?.allowActions && !delegation.allowActions.includes('env.exec'))) {
+      throw new HelmxError('resource_forbidden', '无法核实命令回执的节点与委托', 403)
+    }
+    host.assertResourceAccess(read.chain, 'read', caller, { ...delegation, subjects: [...new Set([...delegation?.subjects ?? [], ...read.subjects])], query: true })
+    return
+  }
+  host.assertReceiptAccess(pin, binding.resources ?? [], binding.target, caller, delegation, disclosure?.reads)
+}
 
 type AccessHost = Pick<HelmxHostApi, 'assertResourceAccess'>
 

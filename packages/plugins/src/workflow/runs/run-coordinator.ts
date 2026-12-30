@@ -58,7 +58,7 @@ import { WORKFLOW_PLUGIN_ID } from '../reference-model.js'
 import type { WorkflowLaunchConfirmation } from '../references.js'
 import { createSafeParentLookup, isAncestorOrSelf } from '../lineage.js'
 import { safeRedactDiagnostic, writeRedactedStderr } from './diagnostics.js'
-import { assertRunAccess, canReadRun, DSL_VERSION, receiptBindings, receiptDigest, resumeDelegation, statusOnly } from './access.js'
+import { assertRunAccess, assertWorkflowReceipt, canReadRun, DSL_VERSION, receiptBindings, receiptDigest, resumeDelegation, statusOnly } from './access.js'
 import { DslRunDriver } from './dsl-driver.js'
 import { hasLaunchTarget, prepareLaunchArgs, resolveLaunchOrigin, resolveLaunchTarget, resolveReplay, resolveWorkflowLocation } from './launch.js'
 import { PresetStore, WorkflowLibrary } from './library-store.js'
@@ -630,7 +630,7 @@ export class RunCoordinatorCore {
       const binding = bindings.get(key)
       if (!binding?.disclosure) throw new HelmxError('journal_read_failed', '缺少原动作回执', 409)
       if (binding.runId !== header.id) assertRunAccess(this.host, binding.runId, 'read', caller, delegation)
-      this.host.assertReceiptAccess(binding.pin, binding.resources ?? [], binding.target, caller, delegation, binding.disclosure.reads)
+      assertWorkflowReceipt(this.host, binding, caller, delegation)
     }
   }
 
