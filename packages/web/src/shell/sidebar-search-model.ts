@@ -1,7 +1,7 @@
 import { compareConversationRecency, isConversationArchived, type ConversationSummary } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import type { querySummaries, QueryRow } from '../lib/store/conversation-query.js'
-import { SIDEBAR_RECENT_LIMIT, cardFromTree, compareSidebarCards, projectQueryCard, projectViewedOverviewCards, type OverviewCard } from '../overview/overview-model.js'
+import { SIDEBAR_RECENT_LIMIT, cardFromTree, compareOverviewCards, projectQueryCard, projectViewedOverviewCards, type OverviewCard } from '../overview/overview-model.js'
 import { composeHonestTreeSummary, resolveViewedAttentionBucket, type AttentionTreeAggregate } from './attention-model.js'
 import type { ConversationBackgroundIndex } from './conversation-status-model.js'
 
@@ -42,7 +42,7 @@ export function buildSidebarLiveCards(input: {
     }
   }
   for (const tree of recent) emit(tree)
-  return projectViewedOverviewCards(cards.sort(compareSidebarCards), viewed, compareSidebarCards)
+  return projectViewedOverviewCards(cards.sort(compareOverviewCards), viewed)
 }
 
 export interface SidebarSearchResult { bootId: string; latest: ReturnType<typeof querySummaries>; rows: readonly QueryRow[]; total: number; stale?: boolean }
@@ -97,5 +97,5 @@ export function mergeSidebarSearchCards(input: {
       cards.set(root.id, { ...combined, summaryText: composeHonestTreeSummary({ ...combined, t }) })
     } else cards.set(root.id, card)
   }
-  return [...cards.values()].sort(compareSidebarCards)
+  return [...cards.values()].sort(compareOverviewCards)
 }
