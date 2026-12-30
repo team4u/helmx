@@ -58,7 +58,7 @@ helmx port-forward start --id <ruleId>
 - 创建、更新和显式启动保存当前调用方委托。启动监听、重启恢复、每次新连接拨号前均在该委托下复核规则和节点，若关联会话还需会话 `run`。实际开隧道时宿主再次检查节点 `run`。缺失或无效委托无法恢复监听。撤权后，已有隧道可持续到断开或由有权限者停止，后续连接会被拒绝，可在 `lastError` 查看原因。
 
 - **数量与字段上限**：最多 `MAX_PORT_FORWARD_RULES = 200` 条规则（超限报 `400 validation_error`）；规则名称上限 `120` 字符，节点 ID 上限 `128` 字符，主机名上限 `255` 字符。
-- **禁止占用 Hub 保留端口**：`listenPort` 禁止使用 `RESERVED_HUB_PORTS`（`3000`、`3001`、`3002`、`3101`、`3102`、`3201`、`3202`）及当前进程 `HELMX_PORT`（违反报 `400 validation_error`；这些端口仍可作为远端节点的 `targetPort`）。
+- **禁止占用 Hub 保留端口**：`listenPort` 禁止使用 `RESERVED_HUB_PORTS`（`3000`、`3001`、`3002`、`3101`、`3102`、`3201`、`3202`）及当前 Hub 实例发布的监听端口（违反报 `400 validation_error`；这些端口仍可作为远端节点的 `targetPort`）。
 - **监听端点冲突检测**：支持 IPv6（如 `::1` / `::`）与 `localhost` 归一到 `127.0.0.1` 的冲突比对；与已有规则重叠报 `409 port_forward_conflict`，操作系统端口被外部占用（如 `EADDRINUSE`）显式报 `409 port_forward_listen_failed`。
 - **默认禁止公网绑定**：`listenHost` 为非回环地址（如 `0.0.0.0`、`::` 或局域网 IP）时默认拒绝 `403 public_bind_disabled`，必须先在插件配置开启 `allowPublicBind: true`。
 - **节点离线诚实语义**：目标节点离线时，已启用的 Hub 监听保持绑定（避免重连期间端口被抢占），绝不静默回退到 `local`；新连接到来时隧道失败并如实记录到 `lastError`，并在 `list` 视图通过 `nodeOnline` 如实反映节点状态。

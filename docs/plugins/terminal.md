@@ -193,6 +193,8 @@ helmx terminal workspaces --limit 20 --json
 
 ## 存储与停用语义
 
+工作区和远端缓存可能由多个 Hub 共用。终端附件在这些位置使用 `<终端 ID>.<ownerId>` 子目录，关闭终端时只清理本实例记录的位置。本地非受限缓存位于独立数据目录内，按终端 ID 分目录。
+
 - **分层存储**：`identity`（私有持久化 `ownerId`）、`sessions`（公开持久化终端目录，上限 `100`，不含启动配置）、`presets`（公开持久化预设元数据，上限 `50`，不含启动配置）、`launch`（**私有**持久化：每个终端 / 预设的 `command`/`args`/`env` 启动配置，可能携带凭据，永不进入公开文档、SSE 或动作 DTO；`restart` 据此原样重启）、`preferences`（公开持久化快捷宏与移动端工具栏偏好，跨设备同步）、`summary`（瞬态轻量公开文档，仅含角标 3 标量与每终端离散标题/状态灯字段，零高频时间戳）。
 - **作用域 fail-closed**：绑定对话的动作与 `@` 上下文解析按角色的 `restrictToCwd` 和会话实际节点、目录校验；Profile 读取失败或对话不存在时拒绝（`403 path_outside_workspace`），`Mod+K` 搜索 / 建议在无法核实作用域时不返回任何终端。
 - **设备本地视图态**：字号、终端配色模式（跟随界面 / 浅色 / 深色）、侧栏折叠、划词自动复制、桌面快捷浮层固定态、底部按键栏显隐/展开态与移动端当前展开的底部面板均经 `@helmx/ui` `usePersistedState` 按 `local`/`session` 分层管理，严禁直读写裸 `localStorage`。
