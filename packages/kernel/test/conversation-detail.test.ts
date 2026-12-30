@@ -475,6 +475,76 @@ test('dialogue uses active declarations, retains action routing and file stats, 
   assert.deepEqual((await visible()).map(entry => entry.id), [1, 2, 3, 12])
 })
 
+test('dialogue keeps routable document receipts and loads original edits by result entry even when call IDs repeat', async () => {
+  const pluginId = 'example:docs'
+  const reference = { provider: pluginId, kind: 'doc', id: 'd1', label: 'One', target: 'screen:example:docs/library' }
+  const document = { reference, path: 'one.md' }
+  const create = { ...document, openInWorkbench: true }
+  const stats = { addedLines: 1, removedLines: 0, firstChangedLine: 3, lineNumbersKnown: true }
+  const edit = { ...document, replaced: true, hints: ['private hint'], diff: {
+    ...stats, truncated: false, rows: [{ kind: 'add', newLine: 3, text: 'private row' }],
+  } }
+  const ui = ['create', 'edit'].map(change => ({ pluginId, surface: 'tool.view', spec: {
+    id: change, actionId: change, toolNames: [`doc_${change}`], change,
+  } }))
+  const input = { path: 'private argument', text: 'private body'.repeat(1000) }
+  const rounds = [
+    { id: 2, name: 'run_action', actionId: `${pluginId}.create`, meta: create },
+    { id: 4, name: 'mcp__helmx__helmx_action', actionId: `${pluginId}.edit`, meta: edit },
+    { id: 6, name: 'doc_create', meta: create },
+    { id: 8, name: 'mcp__helmx__doc_edit', meta: edit },
+    { id: 10, name: 'helmx_action', actionId: `${pluginId}.edit`, meta: edit },
+  ]
+  const history = [inputE(1, 'update'), ...rounds.flatMap(({ id, name, actionId, meta }) =>
+    toolRound(id, name, actionId ? { actionId, input } : input, meta)), asstE(12, 'done')]
+  history[4]!.data = { diagnostics: [{ severity: 'warning', message: 'private diagnostic' }] }
+  const { service } = makeTurnService(history, 15, ui)
+  const { entries } = await service.getConversationDetail(15, { view: 'dialogue' })
+  assert.deepEqual(entries.map(e => e.id), history.map(e => e.id))
+  assert.equal(entries[1]!.process?.toolCount, 5)
+  assert.equal(entries[1]!.process?.throughEntryId, 11)
+  assert.doesNotMatch(JSON.stringify(entries), /private|narration|deep thought/)
+  for (const { id, name, actionId, meta } of rounds) {
+    const call = entries[id - 1]!, result = entries[id]!
+    assert.deepEqual(call.data, { truncated: true })
+    assert.deepEqual((call.model![0] as { content: unknown[] }).content, [{
+      type: 'toolCall', name, id: 'call', arguments: { _truncated: true, ...(actionId && { actionId }) },
+    }])
+    assert.deepEqual(result.model, [{ role: 'toolResult', toolName: name, toolCallId: 'call', timestamp: id * 10 + 5,
+      truncated: true, content: '', details: meta === create ? { ...document, openInWorkbench: false }
+        : { ...document, replaced: true, diff: { ...stats, truncated: true, rows: [] } },
+    }])
+    assert.deepEqual(await service.getConversationEntry(15, result.id), history[id])
+  }
+  const process = await service.getConversationDetail(15, { view: 'process', fromEntryId: 2, throughEntryId: 11 })
+  assert.deepEqual(process.entries.filter(e => e.kind === 'pi.tool-result'), history.filter(e => e.kind === 'pi.tool-result'))
+  assert.match(JSON.stringify(process.entries[0]), /private body/)
+})
+
+test('dialogue attributes changes only to successful calls with a matching active view and provider', async () => {
+  const pluginId = 'example:docs'
+  const spec = { id: 'new', actionId: 'new', toolNames: ['add_doc'], placement: 'step', change: 'create' }
+  const ui = [{ surface: 'tool.view', pluginId, spec }]
+  const reference = { provider: pluginId, kind: 'doc', id: 'one', label: 'One' }
+  const create = { reference, path: 'one.md', openInWorkbench: false }
+  const args = { actionId: `${pluginId}.new` }
+  const failure = toolRound(2, 'add_doc', {}, create)
+  Object.assign(failure[1]!.model![0]!, { isError: true })
+  const history = [inputE(1, 'create'), ...failure,
+    ...toolRound(4, 'add_doc', {}, { ...create, reference: { ...reference, provider: 'another' } }),
+    ...toolRound(6, 'run_action', { ...args, describe: true }, create),
+    ...toolRound(8, 'run_action', { ...args, discover: true }, create),
+    ...toolRound(10, 'run_action', args, { ...create, openInWorkbench: 'yes' }),
+    ...toolRound(12, 'run_action', args, create), asstE(14, 'done')]
+  const { service, reads } = makeTurnService(history, 15, ui)
+  const ids = async () => (await service.getConversationDetail(15, { view: 'dialogue' })).entries.map(e => e.id)
+  assert.deepEqual(await ids(), [1, 2, 12, 13, 14])
+  ui.length = 0
+  const before = reads.loaded
+  assert.deepEqual(await ids(), [1, 2, 14])
+  assert.equal(reads.loaded - before, 2)
+})
+
 test('byte limits keep the requested process anchor and stop dialogue at complete turn boundaries', async () => {
   const large = 'x'.repeat(60_000)
   const history = [inputE(1, 'one'), asstE(2, large.repeat(18)), inputE(3, 'two'), toolRound(4)[0]!,

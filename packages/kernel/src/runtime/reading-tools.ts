@@ -1,5 +1,5 @@
 import {
-  isPlainObject, MCP_META_TOOL_NAME, parseNonEmptyLocalizedText, pickDefinedFields,
+  isPlainObject, MCP_META_TOOL_NAME, parseNonEmptyLocalizedText, pickDefinedFields, readToolChange,
   type ConversationEntry, type PluginUiContribution, type ToolViewSpec,
 } from '@helmx/protocol'
 import { projectPublicEntry } from './entry-projection.js'
@@ -25,23 +25,43 @@ export class ReadingTools {
     if (name === 'write' || name === 'edit') return 'file'
     if (name === 'ask_user') return 'decision'
     const args = block.arguments ?? block.input
-    const actionId = actionTools.has(name) && isPlainObject(args) && !args.describe && !args.discover ? args.actionId : undefined
-    const spec = this.views.find(({ pluginId, spec }) => spec.toolNames.includes(name) || (spec.actionId && (
+    const actionId = actionTools.has(name) && isPlainObject(args) && !args.describe && !args.discover && typeof args.actionId === 'string'
+      ? args.actionId : undefined
+    const view = this.views.find(({ pluginId, spec }) => spec.toolNames.includes(name) || (spec.actionId && (
       actionId === `${pluginId}.${spec.actionId}` || spec.toolNames.some(alias => `mcp__helmx__${alias}` === name)
-    )))?.spec
-    if (spec && (spec.placement === 'record' || spec.placement === 'answer' || spec.placement === 'after-answer' || spec.line?.some(line => line.outcome))) return spec
+    )))
+    if (!view) return
+    const { change, placement, line } = view.spec
+    if (change || placement === 'record' || placement === 'answer' || placement === 'after-answer' || line?.some(item => item.outcome)) {
+      return { ...view, actionId }
+    }
   }
 }
 
-function fileReceipt(msg: Obj) {
-  const details = isPlainObject(msg.details) ? msg.details : {}
-  const stats = pickDefinedFields(details, 'path', 'nodeId', 'bytesWritten', 'artifactId', 'replaced')
-  const diff = isPlainObject(details.diff) ? {
-    ...pickDefinedFields(details.diff, 'addedLines', 'removedLines', 'firstChangedLine', 'lineNumbersKnown'), rows: [], truncated: true,
-  } : undefined
+function diffStats(diff: Obj) {
+  return { ...pickDefinedFields(diff, 'addedLines', 'removedLines', 'firstChangedLine', 'lineNumbersKnown'), rows: [], truncated: true }
+}
+
+function compactChange(view: 'file' | { pluginId: string; spec: ToolViewSpec; actionId?: string }, input: unknown, meta: unknown) {
+  if (view === 'file') {
+    const route = isPlainObject(input) ? pickDefinedFields(input, 'path') : {}
+    const details = isPlainObject(meta) ? meta : {}
+    const stats = pickDefinedFields(details, 'path', 'nodeId', 'bytesWritten', 'artifactId', 'replaced')
+    return { route, details: isPlainObject(details.diff) ? { ...stats, diff: diffStats(details.diff) } : stats }
+  }
+  const change = readToolChange(meta, view)
+  if (!change) return
+  const { reference, path } = change
+  const details = 'diff' in change
+    ? { reference, path, replaced: change.replaced, diff: diffStats(change.diff) }
+    : { reference, path, openInWorkbench: false }
+  return { route: pickDefinedFields(view, 'actionId'), details }
+}
+
+function changeReceipt(msg: Obj, details: Obj) {
   return { ...pickDefinedFields(msg, 'role', 'toolCallId', 'toolName', 'timestamp', 'durationMs', 'isError'),
-    details: diff ? { ...stats, diff } : stats, truncated: true,
-    content: typeof stats.artifactId === 'string' ? `[Artifact] id=${stats.artifactId}` : '',
+    details, truncated: true,
+    content: typeof details.artifactId === 'string' ? `[Artifact] id=${details.artifactId}` : '',
   }
 }
 
@@ -60,16 +80,18 @@ export function retainTools(tools: ReadingTools, call: ConversationEntry, result
       if (!view) continue
       const success = receipt && !receipt.msg.isError
       const meta = receipt?.msg.details
-      if (view === 'file') {
+      let details: Obj | undefined
+      if (view === 'file' || (view !== 'decision' && view.spec.change)) {
         if (!success) continue
+        const change = compactChange(view, block.arguments ?? block.input, meta)
+        if (!change) continue
+        details = change.details
         truncated = true
-        const input = block.arguments ?? block.input
-        content.push({ type: 'toolCall', name: block.name, id: block.id ?? block.callId,
-          arguments: { ...(isPlainObject(input) ? pickDefinedFields(input, 'path') : {}), _truncated: true } })
+        content.push({ type: 'toolCall', name: block.name, id: block.id ?? block.callId, arguments: { ...change.route, _truncated: true } })
       } else {
-        if (view !== 'decision' && view.placement !== 'record' && !(success && (
-          view.placement === 'answer' || view.placement === 'after-answer' ||
-          view.line?.some(line => line.outcome && isPlainObject(meta) && parseNonEmptyLocalizedText(meta[line.outcome]))
+        if (view !== 'decision' && view.spec.placement !== 'record' && !(success && (
+          view.spec.placement === 'answer' || view.spec.placement === 'after-answer' ||
+          view.spec.line?.some(line => line.outcome && isPlainObject(meta) && parseNonEmptyLocalizedText(meta[line.outcome]))
         ))) continue
         visibleTools++
         content.push(block)
@@ -77,7 +99,9 @@ export function retainTools(tools: ReadingTools, call: ConversationEntry, result
       if (receipt) {
         const { entry, msg } = receipt
         const item = kept.get(entry.id) ?? { ...entry, model: [] }
-        item.model!.push(view === 'file' ? fileReceipt(msg) : msg)
+        // SDK diagnostics can repeat the result text. Keep them in the process and entry reads.
+        if (details) delete item.data
+        item.model!.push(details ? changeReceipt(msg, details) : msg)
         kept.set(entry.id, item)
       }
     }
