@@ -2,7 +2,7 @@
  * ConversationService: unified facade backed by a single private `ConversationCtx` and cohesive function modules
  * under `runtime/conversation-service/` (profile-lifecycle, attachments-submissions, input-rewind, guarded-mutations).
  */
-import { createHash } from 'node:crypto'
+import { hash } from 'node:crypto'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import {
   ARCHIVED_TAG,
@@ -366,12 +366,12 @@ export class ConversationService {
     const view = this.ctx.conversationVisibility()
     const appliedFilter = { ...filter, sort: filter.sort ?? 'updatedAt', level: filter.level ?? 'all', ownedBy: filter.ownedBy ?? 'all' } as const
     const orderedFilters = Object.entries(appliedFilter).sort(([a], [b]) => a.localeCompare(b))
-    const scope = createHash('sha256').update(JSON.stringify([orderedFilters, view.key])).digest('base64url')
+    const cursorScope = hash('sha256', JSON.stringify([orderedFilters, view.key]), 'base64url')
     let after: ConversationListPosition | undefined
     if (cursor !== undefined) {
       const match = /^([\w-]{43})\.(\d{1,16})\.(\d{1,16})$/.exec(cursor)
       const value = Number(match?.[2]), id = Number(match?.[3])
-      if (match?.[1] !== scope || !Number.isSafeInteger(value) || !Number.isSafeInteger(id) || id < 1) {
+      if (match?.[1] !== cursorScope || !Number.isSafeInteger(value) || !Number.isSafeInteger(id) || id < 1) {
         throw new HelmxError('validation_error', 'cursor is invalid or does not match the conversation list filters', 400)
       }
       after = { value, id }
@@ -388,13 +388,13 @@ export class ConversationService {
     }
     view.assertCurrent()
     const last = conversations.at(-1)
-    // Sample the metadata revision and watermark in the same turn as the synchronous scan.
+    // Pinned and unpinned pages share a visible catalog revision, but their cursors are not interchangeable.
     const { events, store } = this.ctx
     return {
       conversations,
-      ...(hasMore && last !== undefined ? { nextCursor: `${scope}.${last[appliedFilter.sort]}.${last.id}` } : {}),
+      ...(hasMore && last !== undefined ? { nextCursor: `${cursorScope}.${last[appliedFilter.sort]}.${last.id}` } : {}),
       ...(withWatermark ? { watermark: { bootId: events.bootId, seq: events.seq } } : {}),
-      ...(withRevision ? { revision: `${events.bootId}:${store.conversationQueryRevision}:${scope}` } : {}),
+      ...(withRevision ? { revision: `${events.bootId}:${store.conversationQueryRevision}:${hash('sha256', view.key, 'base64url')}` } : {}),
     }
   }
 
