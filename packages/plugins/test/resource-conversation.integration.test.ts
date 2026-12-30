@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
-import type { Harness } from '@earendil-works/pi-durable'
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
+import { AgentDoc, type ConversationId, type Harness } from '@earendil-works/pi-durable'
 import type { HelmxStore } from '@helmx/kernel/testing'
 import { HelmxError, conversationResource, type PluginDefinition, type ResourceRef } from '@helmx/protocol'
 import { test, vi } from 'vitest'
@@ -16,7 +17,9 @@ const scope = (id: string) => ({ pluginId: PROJECTS_PLUGIN_ID, id })
 
 async function openTree(t: CleanupRegistrar, ...plugins: PluginDefinition[]) {
   const dataDir = createTempDir(t, 'helmx-conversation-membership-')
-  const boot = () => openMinimalRuntime([createProjectsPlugin(), ...plugins], { t, dataDir })
+  const boot = () => openMinimalRuntime([createProjectsPlugin(), ...plugins], {
+    t, dataDir, fauxOptions: { models: [{ id: 'faux-1', reasoning: true }, { id: 'faux-2', reasoning: true }] },
+  })
   const { kernel, faux, close } = await boot()
   const { conversations } = kernel
   const projects = (action: string, input: object) => kernel.plugins.invokeAction(PROJECTS_PLUGIN_ID, action, input)
@@ -144,6 +147,82 @@ test('跨项目关联不授予发送权，发送方和目标执行主体分别�
   assert.ok(checks.some(([, tick, agent]) => tick === 'run' && agent === id))
   for (const [chain] of checks) assert.deepEqual(chain, [target, projectRef(b.id)])
 })
+
+test('Participant 可正常发送和选择单轮模型，不能在发送时持久修改会话模型或思考级别', async t => {
+  let hooks = 0
+  const { kernel, conversations, faux, a, id, snapshot, restrict } = await openTree(t, {
+    id: 'test:input-count', definePlugin(ctx) { ctx.hook.onInput(() => { hooks++ }) },
+  })
+  const send = (options: object) => kernel.plugins.invokeAction('core:conversations', 'send', {
+    conversationId: id, text: 'review', ...options,
+  })
+  const model = 'faux/faux-2'
+  const config = () => {
+    const { model, modelOverride, thinkingLevel } = conversations.getConversation(id)
+    return { model, modelOverride, thinkingLevel }
+  }
+  const original = config(), before = snapshot()
+  restrict('user:owner', [[projectRef(a.id), 'Participant']])
+  faux.setResponses([fauxAssistantMessage('normal'), fauxAssistantMessage('one turn'), fauxAssistantMessage('session')])
+  await assertRejectsCode(() => send({ model, modelScope: 'session', requestId: 'persistent' }), 'resource_forbidden', 403)
+  await assertRejectsCode(() => send({ thinkingLevel: 'high', modelScope: 'session' }), 'resource_forbidden', 403)
+  assert.equal(hooks, 0)
+  assert.deepEqual(snapshot(), before)
+  assert.deepEqual(config(), original)
+  await send({})
+  await conversations.waitForIdle(id)
+  await send({ model, modelScope: 'nextTurn' })
+  await conversations.waitForIdle(id)
+  assert.deepEqual(config(), original)
+  restrict('user:owner', [[projectRef(a.id), 'Editor']])
+  await send({ model, modelScope: 'session', requestId: 'persistent' })
+  await conversations.waitForIdle(id)
+  assert.equal(config().modelOverride, model)
+  assert.equal(faux.state.callCount, 3)
+})
+
+for (const phase of ['configure', 'admit'] as const) {
+  test(`持久模型变更在 ${phase} 期间失去 control，拒绝输入并恢复 SDK 与会话配置`, async t => {
+    const { kernel, conversations, faux, id, a, restrict } = await openTree(t)
+    const harness: Harness = kernel['harness']
+    const config = () => harness.snapshot(AgentDoc, id as ConversationId, BACKGROUND_CONTEXT)
+    const original = await config()
+    const previous = conversations.getConversation(id)
+    const model = 'faux/faux-2'
+    restrict('service:host', [[projectRef(a.id), 'Editor']])
+    let revoked = false
+    const revoke = () => {
+      revoked = true
+      restrict('service:host', [[projectRef(a.id), 'Participant']])
+    }
+    const lookup = harness.conversation.bind(harness)
+    const spy = vi.spyOn(harness, 'conversation').mockImplementation(async (...args) => {
+      const sdk = await lookup(...args)
+      if (!sdk || sdk.id !== id) return sdk
+      const configure = sdk.configure.bind(sdk)
+      sdk.configure = async (...args) => {
+        await configure(...args)
+        if (phase === 'configure' && !revoked) revoke()
+      }
+      const commit = sdk.commit.bind(sdk)
+      sdk.commit = (change, context, options) => commit(tx => {
+        if (phase === 'admit' && !revoked && conversations.getConversation(id).modelOverride === model) revoke()
+        return change(tx)
+      }, context, options)
+      return sdk
+    })
+    try {
+      await assertRejectsCode(() => conversations.submitInput(id, 'persist', { modelScope: 'session', model, requestId: phase }), 'resource_forbidden', 403)
+    } finally { spy.mockRestore() }
+    assert.ok(revoked)
+    assert.deepEqual(await config(), original)
+    const current = conversations.getConversation(id)
+    assert.equal(current.modelOverride, previous.modelOverride)
+    assert.equal(current.lastEntryId, previous.lastEntryId)
+    assert.equal(await conversations.getConversationSubmission(id, phase), undefined)
+    assert.equal(faux.state.callCount, 0)
+  })
+}
 
 test('孙会话并发输入等待期间阻止移项和删除，撤销执行权后两个提交都不产生输入', async t => {
   const entered = deferred(), release = deferred()

@@ -578,8 +578,8 @@ async function openInputTarget(ctx: ConversationCtx, id: number) {
 }
 
 export function guardInputAccess(ctx: ConversationCtx, id: number, opts: SubmitInputOptions) {
-  const rewrite = opts.replaceFromEntryId !== undefined
-  return ctx.guardConversationAccess(id, rewrite ? ['control', 'send', 'run'] : ['send', 'run'], opts.expectedMembershipGeneration)
+  const needsControl = opts.replaceFromEntryId !== undefined || opts.modelScope === 'session'
+  return ctx.guardConversationAccess(id, needsControl ? ['control', 'send', 'run'] : ['send', 'run'], opts.expectedMembershipGeneration)
 }
 
 async function preflight(ctx: ConversationCtx, id: number, text: string, opts: SubmitInputOptions, reportPluginId?: string) {
