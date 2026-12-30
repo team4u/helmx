@@ -30,6 +30,8 @@ helmx title generate --conversation-id 42 --json
 
 ## 核心能力与工作机制
 
+自动命名和手动整理都按目标会话及其所属项目检查 `read`、`run`、`write` 和会话配置所需的 `control`。自动命名保留来源会话 Agent 和上游委托限制。手动请求在中止自动任务或复用在途任务之前先检查权限，每位调用者在接收结果前再次检查。模型执行期间撤权或会话移出再移回，插件会放弃旧结果。自动任务静默结束，手动请求返回权限或归属冲突错误。
+
 ### 1. 首轮静默自动命名与严格写回守卫
 
 插件监听 `turn_settled` Hook，仅当同时满足全部条件时才在后台非阻塞触发一次 `ctx.host.completeText` 旁路补全：
@@ -68,7 +70,7 @@ helmx title generate --conversation-id 42 --json
 | :--- | :--- | :--- |
 | 会话右上角「···」 | 整理会话标题 | 通过 `CONVERSATION_HEADER_SLOT` 注册，调用当前会话的 `generate` 动作 |
 | 斜杠命令 / 命令面板 | `/title`（ID：`generate-title`） | 仅在真实已持久化会话中可用（`scope: {}`），在后台调用 `generate` 动作 |
-| 动作 `generate` | `POST /api/actions/builtin:title/generate` | 入参 `{ conversationId?: number }`（与上下文会话冲突报 `400 validation_error`）；返回 `{ conversationId, previousTitle, title, changed }` |
+| 动作 `generate` | `POST /api/actions/builtin:title/generate` | 入参 `{ conversationId?: number }`（省略时使用当前会话，显式指定目标仍保留原调用者身份）；返回 `{ conversationId, previousTitle, title, changed }` |
 | CLI | `helmx title generate --current` 或 `--conversation-id <id>` | 对空会话报 `400 title_empty_conversation`，模型失败报 `502 title_generation_failed`，中止报 `409 title_aborted` |
 
 ## 配置、数据边界与停用语义

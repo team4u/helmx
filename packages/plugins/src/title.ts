@@ -4,7 +4,7 @@ import {
   asDeletedConversationId, errorMessageOf, getConversationOrUndefined, resolveCatalogExecutionMode,
 } from './shared-helpers.js'
 import { resolvePluginClientAssets } from './asset-paths.js'
-import { sessionAction } from './context-receipt/session.js'
+import { guardSession, sessionAction, withSessionSource } from './context-receipt/session.js'
 import {
   TITLE_ACTION_GENERATE, TITLE_COMMAND_ID, TITLE_COMMAND_LABEL, TITLE_COMMAND_SLASH, TITLE_GENERATE_INPUT_SCHEMA, TITLE_GENERATE_OUTPUT_SCHEMA,
   TITLE_PLUGIN_ID, type TitleGenerateResult, type TitlePluginConfig, type TitlePluginOptions,
@@ -19,6 +19,8 @@ export {
   type TitleGenerateResult, type TitlePluginConfig, type TitlePluginOptions,
 } from './title/contracts.js'
 export * from './title/generator.js'
+
+const generationTicks = ['run', 'write', 'control'] as const
 
 interface AutoWriteGuard {
   expectedTitle: string; firstTurnHumanCount: number; settledCompletionSeq: number; settledLastEntryId: number | undefined
@@ -149,7 +151,7 @@ export function createTitlePlugin(options: TitlePluginOptions = {}): PluginDefin
       }
 
       const runGenerate = async (
-        conversationId: number, controller: AbortController, autoGuard?: AutoWriteGuard, caller?: AbortSignal,
+        conversationId: number, controller: AbortController, check: () => void, autoGuard?: AutoWriteGuard, caller?: AbortSignal,
       ): Promise<TitleGenerateResult | undefined> => {
         const signal = caller ? AbortSignal.any([controller.signal, caller]) : controller.signal
         const isStopped = (): boolean => {
@@ -161,6 +163,7 @@ export function createTitlePlugin(options: TitlePluginOptions = {}): PluginDefin
 
         const detail = await ctx.host.getConversationDetail(conversationId, { limit: 100 })
         if (isStopped()) return undefined
+        check()
         const transcript = extractTitleTranscript(detail.entries, (text) => ctx.host.redact(text))
         if (transcript.turns.length === 0) {
           if (autoGuard) return undefined
@@ -170,6 +173,7 @@ export function createTitlePlugin(options: TitlePluginOptions = {}): PluginDefin
 
         const resolvedModel = await resolveCompleteModel(conversationId, !!autoGuard, isStopped)
         if (!resolvedModel.ok) return undefined
+        check()
 
         const deadline = setTimeout(() => controller.abort(), modelTimeoutMs)
         deadline.unref?.()
@@ -186,6 +190,7 @@ export function createTitlePlugin(options: TitlePluginOptions = {}): PluginDefin
         } finally { clearTimeout(deadline) }
         if (isStopped()) return undefined
 
+        check()
         const nextTitle = parseGeneratedTitle(ctx.host.redact(raw))
         if (isStopped()) return undefined
 
@@ -200,7 +205,10 @@ export function createTitlePlugin(options: TitlePluginOptions = {}): PluginDefin
           return undefined
         }
         const changed = nextTitle !== latest.title
-        if (changed) await ctx.host.updateConversation(conversationId, { title: nextTitle })
+        if (changed) {
+          check()
+          await ctx.host.updateConversation(conversationId, { title: nextTitle })
+        }
         return { conversationId, previousTitle: latest.title, title: nextTitle, changed }
       }
 
@@ -227,26 +235,30 @@ export function createTitlePlugin(options: TitlePluginOptions = {}): PluginDefin
       ctx.hook.onTurnSettled((payload) => {
         const conversationId = payload.conversation.id
         if (stopping || autoTasks.has(conversationId) || manualTasks.has(conversationId)) return
-        const decision = isAutoTitleCandidate(payload, cfg().autoTitle !== false)
-        if (!decision.eligible) return
-        const guard: AutoWriteGuard = {
-          expectedTitle: decision.expectedTitle, firstTurnHumanCount: decision.firstTurnHumanCount,
-          settledCompletionSeq: payload.conversation.completionSeq, settledLastEntryId: payload.conversation.lastEntryId,
-        }
-        void track(autoTasks, conversationId, controller =>
-          runGenerate(conversationId, controller, guard).then(() => undefined, () => undefined))
+        void track(autoTasks, conversationId, async controller => {
+          await withSessionSource(ctx.host, conversationId, () => {
+            const read = ctx.host.guardConversationAccess(conversationId, 'read')
+            const decision = isAutoTitleCandidate(payload, cfg().autoTitle !== false)
+            if (!decision.eligible) return
+            const generate = guardSession(ctx.host, conversationId, ...generationTicks)
+            return runGenerate(conversationId, controller, () => { read(); generate() }, {
+              expectedTitle: decision.expectedTitle, firstTurnHumanCount: decision.firstTurnHumanCount,
+              settledCompletionSeq: payload.conversation.completionSeq, settledLastEntryId: payload.conversation.lastEntryId,
+            })
+          })
+        }).catch(() => undefined)
       })
 
       sessionAction(ctx, {
-        id: TITLE_ACTION_GENERATE,
+        id: TITLE_ACTION_GENERATE, ticks: generationTicks,
         description: 'Generate and apply a concise title for a conversation from its current content (--conversation-id or --current)',
         inputSchema: TITLE_GENERATE_INPUT_SCHEMA, outputSchema: TITLE_GENERATE_OUTPUT_SCHEMA,
-      }, (conversationId, _input, { signal }) => {
+      }, (conversationId, _input, { signal }, check) => {
         if (stopping) throw new HelmxError('plugin_stopping', 'builtin:title is stopping', 409, { conversationId })
         autoTasks.get(conversationId)?.controller.abort()
         return manualTasks.get(conversationId)?.promise ?? track(manualTasks, conversationId, async controller => {
           try {
-            const result = await runGenerate(conversationId, controller, undefined, signal)
+            const result = await runGenerate(conversationId, controller, check, undefined, signal)
             if (!result) throw titleAbortedError(conversationId)
             return result
           } catch (err) {

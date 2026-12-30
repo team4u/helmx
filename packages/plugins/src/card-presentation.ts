@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url'
 import { HelmxError, s, type HelmxPluginContext, type Infer, type LocalizedText, type PluginDefinition, type Schema } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 
+type ListActions = HelmxPluginContext['host']['listActions']
+
 const readOnly = { visibility: 'public', idempotent: true, readOnly: true, exposeToPrompt: false } as const
 const client = (name: string) => ({ module: 'index.tsx', export: name })
 
@@ -78,11 +80,11 @@ export function cardPlugin<L extends string, Input, Output extends { ok: boolean
   presentation: {
     tool: string
     description: string
-    validate: (input: { code: string; language: L }, ctx: HelmxPluginContext) => { ok: boolean; issues: readonly Diagnostic[] }
+    validate: (input: { code: string; language: L }, listActions: ListActions) => { ok: boolean; issues: readonly Diagnostic[] }
   }
   skill: { id: string; files?: string[]; references: () => Record<string, string> }
   validator: { id: string; description: string; cli: string; inputSchema: Schema<Input>; outputSchema: Schema<Output> }
-  validate: (input: Input, ctx: HelmxPluginContext) => Output
+  validate: (input: Input, listActions: ListActions) => Output
 }): PluginDefinition {
   const { dir, name, icon, description, languages, block, panel, skill, validator } = spec
   const id = `builtin:${dir}`
@@ -92,12 +94,14 @@ export function cardPlugin<L extends string, Input, Output extends { ok: boolean
     id, name, icon, description, version: '0.1.0', ...assets,
     ...(!assets.prebuiltClientDir && { npmDependencies: Object.fromEntries(spec.dependencies.map(dep => [dep, pkg])) }),
     definePlugin(ctx) {
-      registerCardPresentation(ctx, { ...spec.presentation, languages, validate: input => spec.presentation.validate(input, ctx) })
+      // Validators may inspect the current catalog. Dispatch belongs to a later user gesture.
+      const listActions = () => ctx.host.listActions()
+      registerCardPresentation(ctx, { ...spec.presentation, languages, validate: input => spec.presentation.validate(input, listActions) })
       ctx.ui.markdownCodeBlock({ id: block.id, languages: [...languages], client: client(block.component) })
       ctx.ui.workbenchPanel({ id: panel.id, label: name, icon, order: panel.order, client: client(panel.component) })
       const { cli, ...action } = validator
       ctx.action<Input, Output>({
-        ...action, ...readOnly, handler: input => spec.validate(input, ctx),
+        ...action, ...readOnly, handler: input => spec.validate(input, listActions),
         cli: { command: [dir, 'validate'], description: cli, positional: [{ field: 'code', required: true }] },
       })
       ctx.service({

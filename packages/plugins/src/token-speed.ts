@@ -18,6 +18,7 @@ export { TOKEN_SPEED_PLUGIN_ID }
 
 interface ConvState {
   tracker: ConversationTokenSpeedTracker
+  check: () => void
   lastWriteAt?: number
   lastPublished?: TokenSpeedStatus | null
   timer?: ReturnType<typeof setTimeout>
@@ -67,12 +68,12 @@ export function createTokenSpeedPlugin(options?: { now?: () => number }): Plugin
           ? Math.min(MAX_SLIDING_WINDOW_MS, Math.max(MIN_SLIDING_WINDOW_MS, Math.round(raw)))
           : DEFAULT_SLIDING_WINDOW_MS
       }
-      const stateOf = (id: number): ConvState => {
+      const stateOf = (id: number, check: () => void): ConvState => {
         const w = windowMsOf()
         let s = states.get(id)
         if (!s) {
           const previous = speed.read(id)
-          s = { tracker: new ConversationTokenSpeedTracker({
+          s = { check, tracker: new ConversationTokenSpeedTracker({
             windowMs: w, minSpanMs: MIN_SLIDING_WINDOW_MS, priorRate: previous?.rate ?? previous?.previousRate,
           }) }
           states.set(id, s)
@@ -88,7 +89,14 @@ export function createTokenSpeedPlugin(options?: { now?: () => number }): Plugin
           state.pending = status
           if (state.timer === undefined) {
             state.timer = setTimeout(() => {
-              if (state.pending && states.get(id) === state) publish(id, state, state.pending, nowOf(clock()), true)
+              const pending = state.pending
+              if (!pending || states.get(id) !== state) return
+              try {
+                speed.observe(id, () => publish(id, state, pending, nowOf(clock()), true), state.check)
+              } catch (error) {
+                forget(id)
+                console.warn('Token speed publication failed', ctx.host.redact(String(error)))
+              }
             }, Math.max(1, DOC_WRITE_INTERVAL_MS - elapsed))
             state.timer.unref?.()
           }
@@ -104,38 +112,42 @@ export function createTokenSpeedPlugin(options?: { now?: () => number }): Plugin
       speed.on('plugin.changed', () => {
         const w = windowMsOf()
         for (const [id, s] of states) {
-          if (!s.tracker.setWindowMs(w)) continue
-          const ref = s.pending ?? s.lastPublished
-          const status = ref ? s.tracker.liveStatus(ref.updatedAt) : undefined
-          if (ref && status) publish(id, s, status, ref.updatedAt, true)
+          speed.observe(id, () => {
+            if (!s.tracker.setWindowMs(w)) return
+            const ref = s.pending ?? s.lastPublished
+            const status = ref ? s.tracker.liveStatus(ref.updatedAt) : undefined
+            if (ref && status) publish(id, s, status, ref.updatedAt, true)
+          }, s.check)
         }
       })
 
       speed.on('conversation.stream', (raw) => {
         const ev = asConversationStreamEvent(raw)
         if (!ev) return
-        const now = nowOf(ev.at)
-        const s = stateOf(ev.conversationId)
-        s.tracker.observeStream(ev)
-        const status = s.tracker.liveStatus(now)
-        if (status) publish(ev.conversationId, s, status, now)
-        else if (ev.kind === 'response_end' && s.lastPublished != null) {
-          publish(ev.conversationId, s, null, now)
-        }
+        const id = ev.conversationId
+        speed.observe(id, check => {
+          const now = nowOf(ev.at)
+          const s = stateOf(id, check)
+          s.tracker.observeStream(ev)
+          const status = s.tracker.liveStatus(now)
+          if (status) publish(id, s, status, now)
+          else if (ev.kind === 'response_end' && s.lastPublished != null) publish(id, s, null, now)
+        }, states.get(id)?.check)
       })
 
       ctx.hook.onTurnSettled((payload) => {
-        if (!speed.active) return
         const id = payload.conversation.id
         const interrupted = payload.outcome === 'failed' || payload.outcome === 'aborted'
         if (!interrupted && payload.conversation.status === 'working') return
         const s = states.get(id)
         if (!s) return
-        s.tracker.setWindowMs(windowMsOf())
-        forget(id)
-        const status = s.tracker.settle(nowOf(payload.settledAt), interrupted)
-        if (status) speed.write(id, status)
-        else speed.remove(id)
+        speed.observe(id, () => {
+          s.tracker.setWindowMs(windowMsOf())
+          forget(id)
+          const status = s.tracker.settle(nowOf(payload.settledAt), interrupted)
+          if (status) speed.write(id, status)
+          else speed.remove(id)
+        }, s.check)
       })
 
       ctx.ui.slot({ id: 'token-speed-status', target: COMPOSER_STATUS_SLOT, order: 10, client: { module: 'index.tsx', export: 'TokenSpeedStatusBadge' } })
