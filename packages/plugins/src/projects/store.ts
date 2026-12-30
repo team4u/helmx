@@ -48,7 +48,15 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
   const deletions = ctx.kv<true>('deletions')
   const directory = ctx.doc<ProjectDirectory>(PROJECT_DIRECTORY_DOC, {
     revision: 0, defaultGroupId: DEFAULT_PROJECT_ID, groups: [], membership: 'session',
-  }, { public: true, durable: false })
+  }, {
+    public: true, durable: false,
+    project: value => ({ ...value, groups: value.groups.flatMap(group => {
+      if (!canRead(ctx, [projectRef(group.id)])) return []
+      const { nodeId, cwd, ...summary } = group
+      if (!nodeId || !cwd) return [group]
+      return [canRead(ctx, workspaceReadChain({ kind: 'workspace', nodeId, cwd })) ? group : summary]
+    }) }),
+  })
   const writes = createScopeWriter('project_write_reentrant', 'Cannot change a project from a hook invoked by its own write. Retry after the hook returns.')
   // Capability calls are tracked by the caller's plugin. Protect this provider while queued and through admission.
   let pendingWrites = 0

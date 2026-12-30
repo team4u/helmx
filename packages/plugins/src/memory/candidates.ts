@@ -1,3 +1,4 @@
+import type { Guard } from './access.js'
 import { mkdir, readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { HelmxError, isJsonObject } from '@helmx/protocol'
@@ -61,26 +62,27 @@ export class DreamCandidates {
     return { candidates, discardThrough }
   }
 
-  private async write(key: string, batch: Batch) {
+  private async write(key: string, batch: Batch, check?: Guard) {
     const dir = await this.directory(key)
     const path = join(dir, 'candidates.json')
     await assertNotSymlink(path)
     await mkdir(dir, { recursive: true })
+    check?.()
     await this.atomicWriteFile(path, JSON.stringify({ version: 1, ...batch }))
   }
 
-  async updateLocked(key: string, change: (batch: Batch) => DreamCandidate[] | undefined) {
+  async updateLocked(key: string, change: (batch: Batch) => DreamCandidate[] | undefined, check?: Guard) {
     const batch = await this.read(key)
     const candidates = change(batch)
-    if (candidates) await this.write(key, { ...batch, candidates })
+    if (candidates) await this.write(key, { ...batch, candidates }, check)
     return candidates
   }
 
   // An excerpt has no reliable mapping to a rule. Erase it before removing the rule,
   // and fence inputs already submitted, including the turn that asked us to forget.
-  async discardForEditLocked(key: string, edit: () => Promise<void>) {
+  async discardForEditLocked(key: string, edit: () => Promise<void>, check?: Guard) {
     const before = await this.read(key)
-    await this.write(key, { candidates: [], discardThrough: Math.max(before.discardThrough ?? 0, this.clock.now()) })
+    await this.write(key, { candidates: [], discardThrough: Math.max(before.discardThrough ?? 0, this.clock.now()) }, check)
     try { await edit() } catch (error) {
       await this.write(key, before)
       throw error

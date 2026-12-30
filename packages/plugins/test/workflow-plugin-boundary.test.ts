@@ -132,7 +132,9 @@ test('emitEvent 可等待且错误上抛；广播失败适配器保留引擎语�
   t.onTestFinished(fixture.backend.onEvent('workflow.updated', async () => { throw new Error('simulated broadcast failure') }))
   await assertNoUnhandledRejection(async () => { await fixture.open() })
   assert.equal((JSON.parse(fixture.kv.get('builtin:workflow', 'runs', 'wf_a')!.valueJson) as { status?: string }).status, 'failed')
-  assert.ok(fixture.backend.emitted.some((e) => e.type === 'notification' && String((e.payload as { title?: string }).title).includes('工作流事件投影未同步')))
+  const warnings = fixture.backend.emitted.filter(e => e.type === 'notification')
+  assert.match(JSON.stringify(warnings), /工作流事件投影未同步/)
+  assert.doesNotMatch(JSON.stringify(warnings), /simulated broadcast failure/)
 })
 
 test('pluginToolResult 信封边界：业务对象通道、结构化与 UI details 分离、非法字段拒绝与值级脱敏', () => {

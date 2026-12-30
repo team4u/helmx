@@ -452,7 +452,7 @@ describe('helmx-store-shortcuts', () => {
 
     await withShortcutListener(async (fired) => {
       assert.equal(dispatchWindowKey({ ...modInit('O'), shiftKey: true }).defaultPrevented, true)
-      assert.deepEqual(fired, [{ action: 'toggle-profile-picker', panel: 'primary' }])
+      assert.deepEqual(fired, [{ action: 'toggle-scope-picker', panel: 'primary' }, { action: 'toggle-profile-picker', panel: 'primary' }])
       await withDom('<div role="dialog" class="helmx-popover-content composer-popover agent-standby-profile-popover"></div>', () => {
         const n = fired.length
         assert.deepEqual([dispatchWindowKey({ ...modInit('O'), shiftKey: true }).defaultPrevented, dispatchWindowKey({ key: 'l', ctrlKey: true }).defaultPrevented, dispatchWindowKey({ key: 'o', ctrlKey: true }).defaultPrevented, dispatchWindowKey({ key: '.', ctrlKey: true }).defaultPrevented], [true, false, false, false])

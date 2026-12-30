@@ -41,7 +41,7 @@ function makeProtection(values: ReadonlyMap<string, string> = new Map([[REFERENC
     request: () => ({ project: (text) => text, finish() {} }),
     async authorize(use, references) {
       calls.push({ use, references: [...references] })
-      return new Map(references.flatMap((reference) => values.has(reference) ? [[reference, values.get(reference)!]] : []))
+      return { values: new Map(references.flatMap((reference) => values.has(reference) ? [[reference, values.get(reference)!]] : [])), assertCurrent() {} }
     },
   }
   return { protection, calls, captures }
@@ -58,7 +58,7 @@ async function setup(name: string, stash?: SecretStash) {
   return { cwd, deps, api }
 }
 
-const withEnv = (cwd: string, env: Pick<ExecutionEnv, 'cwd' | 'exec'>, output?: (text: string) => void) => ({
+const withEnv = (cwd: string, env: Pick<ExecutionEnv, 'cwd' | 'exec'> & Partial<Pick<ExecutionEnv, 'canonicalPath'>>, output?: (text: string) => void) => ({
   ...(makeMockToolApi(cwd, 29) as Record<string, unknown>), env, ...(output ? { output } : {}),
 }) as never
 
@@ -156,7 +156,7 @@ describe('protected file tool boundaries', () => {
     assert.match(textOf(managed), /content_reference_unavailable/)
     assertPrivate(managed, MANAGED_HEAD, MANAGED_TAIL)
     const entered = deferred(), grant = deferred<ReadonlyMap<string, string>>()
-    protection.authorize = async () => { entered.resolve(); return grant.promise }
+    protection.authorize = async () => { entered.resolve(); return { values: await grant.promise, assertCurrent() {} } }
     const pending = write.execute({ path, content: REFERENCE }, api, BACKGROUND_CONTEXT)
     await entered.promise
     active = makeProtection().protection
@@ -180,7 +180,7 @@ describe('protected file tool boundaries', () => {
       assert.deepEqual(target, { kind: 'file', path })
       await rm(alias)
       await symlink(other, alias)
-      return new Map([[REFERENCE, FIELD]])
+      return { values: new Map([[REFERENCE, FIELD]]), assertCurrent() {} }
     }
     assert.match(textOf(await write.execute({ path: alias, content: REFERENCE }, api, BACKGROUND_CONTEXT)), /content_target_changed/)
     assert.equal(await readFile(path, 'utf8'), 'before')
@@ -197,7 +197,7 @@ describe('protected file tool boundaries', () => {
     await writeFile(path, before)
     protection.authorize = async () => {
       await writeFile(path, latest)
-      return new Map([[REFERENCE, FIELD]])
+      return { values: new Map([[REFERENCE, FIELD]]), assertCurrent() {} }
     }
     const result = await createEditTool(deps).execute({ path, revision: fileRevision('local', path, before), start: 1, end: 1, newText: REFERENCE }, api, BACKGROUND_CONTEXT)
     assert.match(textOf(result), /revision_conflict/)
@@ -276,6 +276,30 @@ describe('protected shell boundaries', () => {
     }
   })
 
+  it('rechecks the approved use at file and shell dispatch after resolving references', async () => {
+    const { cwd, deps, api } = await setup('approval-revoked')
+    const { protection } = makeProtection()
+    deps.contentProtection = () => protection
+    protection.authorize = async () => ({ values: new Map([[REFERENCE, FIELD]]), assertCurrent() { throw new Error(FIELD) } })
+    const path = join(cwd, 'target.txt')
+    await writeFile(path, 'before')
+    let started = false
+    const env = withEnv(cwd, {
+      cwd, canonicalPath: async () => ({ ok: true as const, value: cwd }),
+      async exec() { started = true; return { ok: true as const, value: { exitCode: 0 } } },
+    })
+    for (const result of [
+      await createWriteTool(deps).execute({ path, content: REFERENCE }, api, BACKGROUND_CONTEXT),
+      await createEditTool(deps).execute({ path, oldText: 'before', newText: REFERENCE }, api, BACKGROUND_CONTEXT),
+      await createBashTool(deps).execute({ command: `echo ${REFERENCE}` }, env, BACKGROUND_CONTEXT),
+    ]) {
+      assert.match(textOf(result), /content_reference_denied/)
+      assertPrivate(result, FIELD_HEAD, FIELD_TAIL)
+    }
+    assert.equal(started, false)
+    assert.equal(await readFile(path, 'utf8'), 'before')
+  })
+
   it('does not start a shell when the approval is cancelled or the provider is replaced', async () => {
     const { cwd, deps } = await setup('shell-approval')
     const { protection } = makeProtection()
@@ -295,7 +319,7 @@ describe('protected shell boundaries', () => {
       protection.authorize = ({ signal }) => {
         assert.equal(signal, controller.signal)
         entered.resolve()
-        return approved.promise
+        return approved.promise.then(values => ({ values, assertCurrent() {} }))
       }
       const pending = bash.execute({ command }, withEnv(cwd, env), withAbortSignal(controller.signal, BACKGROUND_CONTEXT))
       await entered.promise

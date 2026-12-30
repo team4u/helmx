@@ -1,11 +1,13 @@
 /**
  * cron scheduler: chunked timers, single-flight tick table, and `ctx.service` lifecycle.
  */
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import { HelmxError, type HelmxPluginContext } from '@helmx/protocol'
 import { reportPluginError } from '../../shared-helpers.js'
 import { armChunkedTimer, defaultSchedulerClock, type TimerHandle } from '../../durable-scheduler.js'
 import { buildTriggerDeliveryTarget, runOnce, type TriggerDeliveryTarget } from '../delivery.js'
+import { withTriggerAccess } from '../access.js'
 import { launchWorkflow, workflowProvider } from '../workflow.js'
 import { registerCronActions } from './actions.js'
 import type { CronClock, CronDeps, CronJob, CronRuntime } from './contracts.js'
@@ -16,6 +18,8 @@ export const registerCron = (ctx: HelmxPluginContext, deps: CronDeps): CronRunti
   createCronScheduler(ctx, deps, defaultSchedulerClock())
 
 export function createCronScheduler(ctx: HelmxPluginContext, deps: CronDeps, clock: CronClock): CronRuntime {
+  // A timer armed by an editor must not inherit that action's invocation scope.
+  const inScheduler = AsyncLocalStorage.snapshot()
   let stopping = false
   const inflight = new Map<string, Promise<void>>()
   const workflowStarts = new Set<string>()
@@ -23,7 +27,10 @@ export function createCronScheduler(ctx: HelmxPluginContext, deps: CronDeps, clo
 
   const log = (message: string): void => console.error(`[cron] ${ctx.host.redact(message)}`)
   const emitError = (title: string, detail: unknown, notify = true): void => {
-    reportPluginError(ctx.host, { logTag: 'cron', title, detail, bodyPrefix: '[cron]', notify })
+    reportPluginError(ctx.host, { logTag: 'cron', title, detail, notify: false })
+    if (notify) reportPluginError(ctx.host, {
+      logTag: 'cron', title: 'Cron scheduling or delivery failed', detail: 'Check Trigger Manager for details.', log: false,
+    })
   }
   const clearJobTimer = (id: string): void => {
     timers.get(id)?.clear()
@@ -61,28 +68,29 @@ export function createCronScheduler(ctx: HelmxPluginContext, deps: CronDeps, clo
       id,
       armChunkedTimer(clock, targetAt, () => {
         timers.delete(id)
-        void tickJob(id).catch((err) => emitError(`cron job ${id} tick exception`, err))
+        void inScheduler(tickJob, id).catch((err) => emitError(`cron job ${id} tick exception`, err))
       }),
     )
   }
 
   const store = createCronStore(ctx, clock, { clearJobTimer, scheduleJob })
   const activeWorkflow = (id: string) => workflowProvider(ctx)?.activeCron(id) ?? (workflowStarts.has(id) ? 'starting' : undefined)
-  const dispatch = async (job: CronJob, at: number, manual = false) => {
+  const dispatch = async (job: CronJob, at: number, manual = false) => withTriggerAccess(ctx.host, 'cron', job, async recheck => {
     const deliveryId = manual ? `cron:${job.id}:manual:${randomUUID()}` : `cron:${job.id}:${at}`
     if (job.workflowPresetId === undefined) {
-      return deps.dispatchTrigger({ ...buildCronEnvelope(job, at), id: deliveryId }, targetForJob(job))
+      return deps.dispatchTrigger({ ...buildCronEnvelope(job, at), id: deliveryId }, targetForJob(job), recheck)
     }
     const active = activeWorkflow(job.id)
     if (active !== undefined) throw new HelmxError('cron_workflow_active', `Cron job ${job.id} already has an active workflow (${active})`, 409)
     workflowStarts.add(job.id)
     try {
+      recheck()
       const run = await launchWorkflow(ctx, 'cron', job, deliveryId)
       return { runId: run.id }
     } finally {
       workflowStarts.delete(job.id)
     }
-  }
+  })
   const runJobTick = createJobTick({ ctx, store, deps, clock, isStopping: () => stopping, dispatch, activeWorkflow, scheduleJob, emitError, log })
 
   const tickJob = (id: string) => runOnce(inflight, id, () => runJobTick(id))
@@ -91,7 +99,7 @@ export function createCronScheduler(ctx: HelmxPluginContext, deps: CronDeps, clo
 
   ctx.service({
     id: 'cron-scheduler',
-    liveTasks: () => [...inflight.keys()].map((id) => `cron-dispatch:${id}`),
+    liveTasks: () => inflight.size ? [`cron-dispatch:inflight:${inflight.size}`] : [],
     inUse: () => store.inUseItems(),
     async start() {
       stopping = false
@@ -124,6 +132,6 @@ export function createCronScheduler(ctx: HelmxPluginContext, deps: CronDeps, clo
       await store.drainWrites()
     },
     getJob: (id) => store.findJob(id),
-    listJobs: () => store.readDoc().jobs,
+    listJobs: store.listJobs,
   }
 }

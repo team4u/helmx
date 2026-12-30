@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, test } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError, type ConversationTurnContextEvent } from '@helmx/protocol'
@@ -141,6 +143,26 @@ describe('client pure helpers, zero-Emoji copy & minimal runtime lifecycle', () 
     const shares = computeBucketShares({ ...pend, baseSystemEstimatedTokens: 1, sectionsEstimatedTokens: 33, toolsEstimatedTokens: 33, historyEstimatedTokens: 33 })
     assert.equal(shares.baseSystem + shares.sections + shares.tools + shares.history, 100)
     assert.deepEqual(computeBucketShares({ ...pend, baseSystemEstimatedTokens: 0, sectionsEstimatedTokens: 0, toolsEstimatedTokens: 0, historyEstimatedTokens: 0 }), { baseSystem: 0, sections: 0, tools: 0, history: 0 })
+  })
+
+  test('回执结算离开请求调用栈后仍复核原委托，拒绝后不发布后到的使用量', async t => {
+    const { kernel, dataDir } = await openMinimalRuntime([createContextReceiptPlugin()], { t })
+    const { id } = await kernel.conversations.createConversation({ title: 'Receipt' })
+    const event = makeEvent({ conversationId: id })
+    await kernel.plugins.withInvocation({ surface: 'run_action' }, 42, () => kernel.events.dispatchTransientTurnContext(event))
+    const read = () => kernel.plugins.getPublicSessionDoc(CONTEXT_RECEIPT_PLUGIN_ID, CONTEXT_RECEIPT_DOC, id).value
+    const initial = read()
+    assert.equal((initial as ContextReceiptGetResult).latest?.outcome, 'pending')
+    const dir = join(dataDir, 'resource-access')
+    mkdirSync(dir)
+    writeFileSync(join(dir, 'policy.json'), JSON.stringify({ version: 1, groups: [], subjects: [{ id: 'agent:42', groups: [], grants: [] }] }))
+    await kernel.events.dispatchInternalOnly('conversation.entry', {
+      conversationId: id, entry: { id: 10, taskId: event.taskId, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', usage: { input: 42, output: 1 } }] },
+    })
+    assert.deepEqual(read(), initial)
+    await kernel.events.dispatchTransientTurnContext(makeEvent({ conversationId: id, taskId: 11 }))
+    const history = await kernel.plugins.invokeAction(CONTEXT_RECEIPT_PLUGIN_ID, 'history', { conversationId: id }) as ContextReceiptHistoryResult
+    assert.deepEqual(history.receipts.map(record => record.taskId), [11])
   })
 
   test('supports minimal runtime get/history actions, validation, rewind/reset transitions, and deletion cleanup', async () => {

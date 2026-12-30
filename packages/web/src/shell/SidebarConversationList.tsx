@@ -273,7 +273,7 @@ function SidebarHoverPreviewContent({
 
 const SidebarWorkingSetRootRow = memo(function SidebarWorkingSetRootRow({
   card, viewedConversationIds, active, split, navClassSuffix,
-  ctx, project, profileAmbiguous = false,
+  ctx, project, recent, profileAmbiguous = false,
   renamingId, renamePending, locatedConversationId,
 }: {
   card: OverviewCard
@@ -283,7 +283,7 @@ const SidebarWorkingSetRootRow = memo(function SidebarWorkingSetRootRow({
   navClassSuffix: string
   ctx: SidebarRowContext
   project?: RowProject
-  /** 当前列表里是否同时存在多个角色；只有一个角色时角色名可由上下文推导，行内不再重复。 */
+  recent: boolean
   profileAmbiguous?: boolean
   renamingId: number | null
   renamePending: boolean
@@ -383,11 +383,10 @@ const SidebarWorkingSetRootRow = memo(function SidebarWorkingSetRootRow({
     else if (action === 'toggle-pin') void ctx.onSwipeTogglePin(card.root)
   }, [handleTouchCancel, ctx, card.root])
 
-  // 角色名仅在分组或上下文无法推导时显示；本机节点从不显示，远程节点与异常/等待在任何状态下都保留
   const leadingParts: ReactNode[] = []
-  const profile = profileAmbiguous && card.profileLabel && card.profileLabel.trim() !== titleText.trim()
+  const profile = recent || (profileAmbiguous && card.profileLabel && card.profileLabel.trim() !== titleText.trim())
     ? <span key="profile" className="sidebar-overview-meta-profile" title={card.profileLabel}>{card.profileLabel}</span> : null
-  const inlineProfile = card.bucket === 'idle' && remoteNodeId === null && profile
+  const inlineProfile = !recent && card.bucket === 'idle' && remoteNodeId === null && profile
   if (profile && !inlineProfile) leadingParts.push(profile)
   if (remoteNodeId !== null) {
     leadingParts.push(<span key="node" className="sidebar-overview-meta-node mono" title={t('shell.node.title', { id: remoteNodeId })}>@{remoteNodeId}</span>)
@@ -887,7 +886,7 @@ export function SidebarConversationList({ store, viewedConversationIds, onNaviga
     </WorkingSetActionBar>
   )
 
-  const renderCard = (card: OverviewCard) => {
+  const renderCard = (card: OverviewCard, group: SidebarWorkingSetGroup) => {
     const rootPresence = getConversationPresence(store, card.root.id)
     return (
       <SidebarWorkingSetRootRow
@@ -899,6 +898,7 @@ export function SidebarConversationList({ store, viewedConversationIds, onNaviga
         navClassSuffix={presenceNavClassSuffix(rootPresence)}
         ctx={rowCtx}
         project={rowProject(card.root.id)}
+        recent={group.bucket === 'idle'}
         profileAmbiguous={profileAmbiguous}
         renamingId={renamingId}
         renamePending={renamePendingId === card.root.id}
@@ -934,14 +934,15 @@ export function SidebarConversationList({ store, viewedConversationIds, onNaviga
   }
 
   const estimateRow = (index: number) => {
-    const { card } = entries[index]!
+    const { card, group } = entries[index]!
     if (!card) return index ? 34 : 26
+    if (group.bucket === 'idle') return 48
     return card.bucket === 'needs_attention' || card.bucket === 'running' || (card.bucket !== 'idle' && profileAmbiguous) ||
       (card.root.nodeId && card.root.nodeId !== 'local') ? 48 : 32
   }
   const renderEntry = (index: number) => {
     const { group, card } = entries[index]!
-    return card ? renderCard(card) : renderSection(group)
+    return card ? renderCard(card, group) : renderSection(group)
   }
 
   const list = (
@@ -1036,7 +1037,7 @@ export function SidebarConversationList({ store, viewedConversationIds, onNaviga
                 getKey={listWindow.getKey} pinnedIndices={retained} anchorKey={`${scopeKey}:${filterKey}`}
                 gap={2} estimateSize={estimateRow} renderRow={renderEntry} />
             ) : cardGroups.map(group => renderSection(group, <WorkingSetList className="sidebar-overview-list" keyboardNav={false}>
-              {!activeCollapsedKeys.has(group.key) && group.cards.map(renderCard)}
+              {!activeCollapsedKeys.has(group.key) && group.cards.map(card => renderCard(card, group))}
             </WorkingSetList>))}
             {remoteSearch.error ? <EmptyState compact className="sidebar-search-empty" title={remoteSearch.error}
               action={<Button size="sm" variant="inline" onClick={remoteSearch.retry}>{t('common.retry')}</Button>} />

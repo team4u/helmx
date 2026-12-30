@@ -21,6 +21,7 @@ import {
   type ConversationTreeQuery,
   type ForkCwdResolverCapability,
   type ModelsChangedEvent,
+  type PublicPluginDoc,
   type PluginContextResolver,
   type TurnSettledPayload,
 } from '@helmx/protocol'
@@ -121,7 +122,8 @@ export function assembleRuntimeServices(
     { assertWritable, capture },
   )
   store.ftsRedact = redact
-  const sessionDocStreams = new SessionDocEventHub()
+  const captureDocument = (doc: PublicPluginDoc) => runtime.plugins.capturePublicDoc(doc)
+  const sessionDocStreams = new SessionDocEventHub(captureDocument)
   sessionDocStreams.redact = redact
 
   const late = {
@@ -135,7 +137,7 @@ export function assembleRuntimeServices(
   }
 
   const events = new EventHub({
-    initialSeq: store.eventSeqNow,
+    initialSeq: store.eventSeqNow, captureDocument,
     snapshot: () => {
       const ui = runtime.plugins.listUi()
       const pendingAsks = late.asks.get().listAsks('pending')
@@ -609,6 +611,21 @@ export function assembleRuntimeServices(
     }
     const result = readConversationTreeQuery(input, prepared, index, { bootId: events.bootId, seq: events.seq, read, redact })
     visibility.assertCurrent()
+    const { disclose } = visibility
+    if (disclose && result.page) {
+      // The index is shared across invocations. Record this page's cards and ancestors, plus IDs
+      // projected without loading a summary (including selection-only pages).
+      for (const summary of visited.values()) if (summary) disclose(summary.id)
+      for (const row of result.page.rows) {
+        disclose(row.root.parentConversationId)
+        disclose(row.childMatch?.parentConversationId)
+        disclose(row.representative.parentConversationId)
+        disclose(row.activeSource?.parentConversationId)
+        disclose(row.waitingConversationId)
+        row.attentionIds?.forEach(disclose)
+      }
+      for (const selection of result.page.selection ?? []) disclose(selection.rowId)
+    }
     return result
   }
 

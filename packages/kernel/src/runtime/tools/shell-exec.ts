@@ -307,6 +307,7 @@ async function executeProtectedShell(
     const generation = conversationId === undefined ? undefined : protection.useGeneration?.(conversationId)
     let command = original
     let env = options.env
+    let approval: Awaited<ReturnType<typeof authorizeReferences>> | undefined
     const references = [...new Set((typeof original === 'string' ? [original] : original).flatMap(contentReferences))]
     if (references.length) {
       if (typeof original !== 'string' || conversationId === undefined) {
@@ -315,9 +316,10 @@ async function executeProtectedShell(
       const prepared = prepareReferenceCommand(original, references)
       const canonical = await shell.canonicalPath(cwd, ctx)
       if (!canonical.ok) throw new ContentBoundaryError('content_target_unavailable: cannot resolve the protected shell working directory')
-      const values = await authorizeReferences(deps, protection, {
+      approval = await authorizeReferences(deps, protection, {
         conversationId, nodeId, signal: abort, target: { kind: 'shell', cwd: canonical.value, command: original },
       }, references)
+      const { values } = approval
       const mask = redactAuthorizedValues(values, redact)
       capture = (text) => captureToolText(deps, protection, conversationId, mask, redact(text))
       const current = await shell.canonicalPath(cwd, ctx)
@@ -340,6 +342,7 @@ async function executeProtectedShell(
     throwIfToolAborted(abort)
     // Reference authorization can suspend execution for approval.
     if (references.length) deps.assertNodeAccess(nodeId, 'run', conversationId)
+    approval?.assertCurrent()
     const output = new ProtectedShellOutput()
     let result: Awaited<ReturnType<ExecutionEnv['exec']>>
     try {

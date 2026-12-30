@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
 import net from 'node:net'
+import { join } from 'node:path'
+import { atomicWriteFileSync } from '@helmx/env-io'
+import { ResourceAccessService, type ResourceAccessPolicy } from '@helmx/platform'
 import { PassThrough } from 'node:stream'
 import { test } from 'vitest'
-import { HelmxError, parseSkillFrontmatter, type PluginSkillAsset } from '@helmx/protocol'
+import { HELMX_SEARCH_CAPABILITY_ID, HelmxError, conversationResource, parseSkillFrontmatter, type PluginSearchProvider, type PluginSkillAsset } from '@helmx/protocol'
 import { PluginHost } from '@helmx/kernel'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { createPluginHostBackendFixture } from '@helmx/kernel/testing'
@@ -12,7 +15,7 @@ import {
 } from '../src/port-forward.js'
 import { assertListenHostAllowed, assertNoListenConflict, listenEndpointsConflict, normalizeHost, normalizePort } from '../src/port-forward/validation.js'
 import { parseRulesDoc } from '../src/port-forward/client/models.ts'
-import { MemoryConfigStore, MemoryDocStore, assertNoUnhandledRejection, assertRejectsCode, cleanupDir, deferred, makeTempDir, waitFor } from './helpers/plugin-test-env.js'
+import { MemoryConfigStore, MemoryDocStore, assertNoUnhandledRejection, assertRejectsCode, cleanupDir, deferred, makeConversationSummary, makeTempDir, waitFor } from './helpers/plugin-test-env.js'
 
 // 同时持有再一起关闭：内核会在监听套接字关闭后立刻复用同一临时端口，逐个预约可能拿到相同端口
 const reserveFreePorts = async (count: number): Promise<number[]> => {
@@ -67,7 +70,8 @@ async function openPortForwardHost(opts: {
   const host = new PluginHost({
     buildProvider: createPluginBuildProvider(), dataDir, docs, config,
     host: {
-      ...base,
+      ...base, resourceAccess: new ResourceAccessService(dataDir),
+      getConversation: id => makeConversationSummary({ id }),
       skills: { ...base.skills, ensureSkill: async (a) => { ensuredSkills.push(structuredClone(a)) } },
       emitEvent: (type: string, payload: unknown) => { emittedEvents.push({ type, payload }) },
       onEvent: () => () => {},
@@ -88,7 +92,8 @@ async function openPortForwardHost(opts: {
     },
   })
   const invoke = <T = unknown>(action: string, input: Record<string, unknown> = {}) => host.invokeAction(PORT_FORWARD_PLUGIN_ID, action, input) as Promise<T>
-  const runtimeById = () => (host.getPublicDoc(PORT_FORWARD_PLUGIN_ID, PORT_FORWARD_RUNTIME_DOC).value as PortForwardRuntimeDoc).byId
+  const runtimeById = () => host.withInvocation({ surface: 'http' }, undefined, () =>
+    (host.getPublicDoc(PORT_FORWARD_PLUGIN_ID, PORT_FORWARD_RUNTIME_DOC).value as PortForwardRuntimeDoc).byId)
   const create = (input: Record<string, unknown>) => invoke<{ item: PortForwardViewItem }>('create', input)
   const list = () => invoke<{ items: PortForwardViewItem[]; allowPublicBind: boolean }>('list')
   const roundTrip = async (port: number, id: string, payload: string) => {
@@ -99,7 +104,7 @@ async function openPortForwardHost(opts: {
     }, { timeoutMs: 5_000 })
   }
   return {
-    host, docs, ensuredSkills, emittedEvents, invoke, runtimeById, create, list, roundTrip,
+    host, docs, ensuredSkills, emittedEvents, invoke, runtimeById, dataDir, create, list, roundTrip,
     async start() { await host.register(createPortForwardPlugin(), { enabled: true }); await host.start(); await host.reconcile() },
     async close() { await host.dispose().catch(() => {}); await cleanupDir(dataDir) },
   }
@@ -148,7 +153,7 @@ test('forwarding, durable vs transient docs, allowPublicBind policy, and managed
     const created = await env.create({ name: 'echo-svc', nodeId: 'local', listenPort, targetPort: echo.port })
     assert.deepEqual([created.item.enabled, created.item.listenerState], [true, 'listening'])
     assert.ok(env.docs.flushCount >= 1)
-    assert.deepEqual([env.docs.has(`${PORT_FORWARD_PLUGIN_ID}:${PORT_FORWARD_RULES_DOC}`), env.docs.has(`${PORT_FORWARD_PLUGIN_ID}:${PORT_FORWARD_RUNTIME_DOC}`)], [true, false])
+    assert.deepEqual([env.docs.has(`${PORT_FORWARD_PLUGIN_ID}:bindings`), env.docs.has(`${PORT_FORWARD_PLUGIN_ID}:${PORT_FORWARD_RUNTIME_DOC}`)], [true, false])
     assert.equal(env.runtimeById()[created.item.id]?.listenerState, 'listening')
 
     await env.roundTrip(listenPort, created.item.id, 'hello-helmx-tunnel')
@@ -204,7 +209,7 @@ test('governance & lifecycle: inUse/liveTasks guards, pause_runtime preserves en
       const paused = await env.invoke<{ stoppedListeners: number; closedConnections: number }>('pause_runtime')
       assert.deepEqual(paused, { stoppedListeners: 1, closedConnections: 1 })
       await held.waitClosed
-      assert.equal(env.docs.peek<{ items: Array<{ enabled: boolean }> }>(`${PORT_FORWARD_PLUGIN_ID}:${PORT_FORWARD_RULES_DOC}`)?.items[0]?.enabled, true)
+      assert.equal(env.docs.peek<{ items: Array<{ enabled: boolean }> }>(`${PORT_FORWARD_PLUGIN_ID}:bindings`)?.items[0]?.enabled, true)
 
       await env.host.disable(PORT_FORWARD_PLUGIN_ID)
       assert.equal(env.host.get(PORT_FORWARD_PLUGIN_ID)?.enabled, false)
@@ -221,8 +226,8 @@ test('activity doc: projects listenerState=error only, zero broadcasts on health
   const occupied = await startEchoServer(), echo = await startEchoServer(), healthyPort = await reserveFreePort()
   const env = await openPortForwardHost()
   try {
-    env.docs.set(`${PORT_FORWARD_PLUGIN_ID}:${PORT_FORWARD_RULES_DOC}`, {
-      items: [{ id: 'err-rule-1', name: 'api with secret_token_123', nodeId: 'local', listenHost: '127.0.0.1', listenPort: occupied.port, targetHost: '127.0.0.1', targetPort: echo.port, enabled: true, createdAt: 1, updatedAt: 1 }],
+    env.docs.set(`${PORT_FORWARD_PLUGIN_ID}:bindings`, {
+      items: [{ id: 'err-rule-1', delegation: { subjects: ['user:owner'], query: false }, name: 'api with secret_token_123', nodeId: 'local', listenHost: '127.0.0.1', listenPort: occupied.port, targetHost: '127.0.0.1', targetPort: echo.port, enabled: true, createdAt: 1, updatedAt: 1 }],
     })
     await env.start()
 
@@ -271,4 +276,96 @@ test('pause aborts an opening tunnel, drains its late result and retains the ena
     const { items } = await env.list()
     assert.deepEqual(items.map(r => [r.enabled, r.listenerState]), [[true, 'stopped']])
   } finally { late.resolve(tunnel); await env.close() }
+})
+
+test('restored listener retains the agent delegation and rejects a tunnel revoked during opening', async () => {
+  const opened = deferred<void>(), gate = deferred<PassThrough>()
+  const env = await openPortForwardHost({ onOpenTunnel: async () => { opened.resolve(); return gate.promise } })
+  const listenPort = await reserveFreePort()
+  const tunnel = new PassThrough()
+  try {
+    await env.start()
+    const result = await env.host.invokeAction(PORT_FORWARD_PLUGIN_ID, 'create', {
+      nodeId: 'local', listenPort, targetPort: 8080,
+    }, { conversationId: 1 }, { surface: 'run_action' }) as { item: PortForwardViewItem }
+    await env.invoke('pause_runtime')
+    await env.host.disable(PORT_FORWARD_PLUGIN_ID)
+    await env.host.enable(PORT_FORWARD_PLUGIN_ID)
+    await env.host.reconcile()
+    const socket = await openTcpHold(listenPort)
+    await opened.promise
+    atomicWriteFileSync(join(env.dataDir, 'resource-access', 'policy.json'), JSON.stringify({
+      version: 1, groups: [], subjects: [{ id: 'agent:1', groups: [], grants: [
+        { scope: { provider: 'core:hub', kind: 'hub', id: 'local' }, role: 'Admin' },
+        { scope: conversationResource(1), role: 'Viewer' },
+      ] }],
+    } satisfies ResourceAccessPolicy))
+    gate.resolve(tunnel)
+    await socket.waitClosed
+    assert.ok(tunnel.destroyed)
+    assert.match(env.runtimeById()[result.item.id]!.lastError!, /Resource operation denied/)
+  } finally { gate.resolve(tunnel); await env.close() }
+})
+
+test('rule and node policy filters reads, rejects partial batch changes and rechecks the saved caller on restart and dial', async () => {
+  let dials = 0
+  const env = await openPortForwardHost({ onOpenTunnel: async () => { dials++; return new PassThrough() } })
+  const [listenPort, second] = await reserveFreePorts(2)
+  const rules = { provider: PORT_FORWARD_PLUGIN_ID, kind: 'rules', id: 'all' }
+  const node = { provider: 'core:nodes', kind: 'node', id: 'local' }
+  type Grant = ResourceAccessPolicy['subjects'][number]['grants'][number]
+  const set = (...grants: Grant[]) => atomicWriteFileSync(join(env.dataDir, 'resource-access', 'policy.json'), JSON.stringify({
+    version: 1, groups: [], subjects: [{ id: 'user:owner', groups: [], grants }],
+  } satisfies ResourceAccessPolicy))
+  const admin = (scope: Grant['scope']): Grant => ({ scope, role: 'Admin' })
+  const denied = { code: 'resource_forbidden', status: 403 }
+  const fields = { nodeId: 'local', listenPort, targetPort: 8080, name: 'hidden-endpoint' }
+  try {
+    await env.start()
+    set(admin(rules))
+    await assert.rejects(env.create(fields), denied)
+    set(admin(rules), admin(node))
+    const { item } = await env.create(fields)
+    assert.ok(!('delegation' in item))
+    const rule = { provider: PORT_FORWARD_PLUGIN_ID, kind: 'rule', id: item.id }
+    const other = await env.create({ ...fields, listenPort: second, enabled: false, name: 'other' })
+    await assert.rejects(env.invoke('update', { id: item.id, nodeId: 'remote' }), denied)
+    set(admin(rules), admin(node), { scope: rule, role: 'None' })
+    assert.deepEqual((await env.list()).items.map(r => r.id), [other.item.id])
+    for (const op of ['stop', 'start', 'update', 'delete', 'pause_runtime', 'stop_all']) {
+      await assert.rejects(env.invoke(op, ['stop_all', 'pause_runtime'].includes(op) ? {} : { id: item.id }), denied)
+    }
+    assert.doesNotMatch(JSON.stringify([env.host.listPublicDocs(), env.emittedEvents]), /delegation|user:owner/)
+    await env.host.withInvocation({ surface: 'http' }, undefined, async () => {
+      for (const doc of [PORT_FORWARD_RULES_DOC, PORT_FORWARD_RUNTIME_DOC, PORT_FORWARD_ACTIVITY_DOC]) {
+        const value = JSON.stringify(env.host.getPublicDoc(PORT_FORWARD_PLUGIN_ID, doc).value)
+        assert.ok(!value.includes(item.id) && !value.includes(item.name))
+      }
+      const search = env.host.consumeCapability<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID)[0]!.impl
+      const signal = new AbortController().signal
+      assert.deepEqual(await search.search({ query: item.name, limit: 5 }, signal), [])
+      const suggestions = await search.suggest!({ limit: 5, surface: { kind: 'nodes' } }, signal)
+      assert.deepEqual(suggestions.map(hit => hit.id), [`rule:${other.item.id}`])
+    })
+    await (await openTcpHold(listenPort!)).waitClosed
+    assert.equal(dials, 0)
+    set(admin(rule), admin(node))
+    await env.roundTrip(listenPort!, item.id, 'allowed')
+    assert.equal(dials, 1)
+    set(admin(rules), admin(node))
+    await env.invoke('pause_runtime')
+    await env.host.disable(PORT_FORWARD_PLUGIN_ID)
+    set(admin(rules), { scope: node, role: 'Viewer' })
+    await env.host.enable(PORT_FORWARD_PLUGIN_ID)
+    await env.host.reconcile()
+    assert.equal(env.runtimeById()[item.id]?.listenerState, 'error')
+    await assert.rejects(env.invoke('start', { id: item.id }), denied)
+    set(admin(rules), admin(node))
+    await env.invoke('start', { id: item.id })
+    await env.roundTrip(listenPort!, item.id, 'recovered')
+    set(admin(rules))
+    assert.deepEqual((await env.list()).items, [])
+    await (await openTcpHold(listenPort!)).waitClosed
+    assert.equal(dials, 2)
+  } finally { await env.close() }
 })

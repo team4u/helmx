@@ -7,6 +7,7 @@ import { HelmxError } from '@helmx/protocol'
 import type { WorkflowRunSummary } from '../src/contracts.js'
 import { createMemoryKvStore, WorkflowService } from '../src/workflow/runs/index.js'
 import { assertRejectsCode, openMinimalRuntime, waitFor } from './helpers/plugin-test-env.js'
+import { readPersistedHeader } from './helpers/workflow-recovery-harness.js'
 import { openWorkflowRuntime, testRunContext } from './helpers/workflow-plugin-host-harness.js'
 
 const META = (name: string) => `export const meta = { name: "${name}", description: "test" }\n`
@@ -62,14 +63,19 @@ describe('workflow real-SDK integration (faux provider)', () => {
       const sentinel = join(dataDir, `sentinel-${index}`)
       const slowCmd = [process.execPath, '-e', `const fs=require("node:fs");fs.writeFileSync(${JSON.stringify(ready)},String(process.pid));setTimeout(()=>fs.writeFileSync(${JSON.stringify(sentinel)},"leaked"),1500);`]
       const readyCmd = [process.execPath, '-e', `const fs=require("node:fs");const d=setTimeout(()=>process.exit(2),5000);const p=setInterval(()=>{if(fs.existsSync(${JSON.stringify(ready)})){clearTimeout(d);clearInterval(p);}},5);`]
-      await assertRejectsCode(() => kernel.plugins.invokeAction('builtin:workflow', 'run', {
+      const failure = await assertRejectsCode(() => kernel.plugins.invokeAction('builtin:workflow', 'run', {
         script: `${META(`real-exec-cleanup-${index}`)}action("env.exec",{command:${JSON.stringify(slowCmd)},timeoutMs:10000});\nconst r=await action("env.exec",{command:${JSON.stringify(readyCmd)},timeoutMs:10000});\nif(!r?.ok)throw new Error("child readiness check failed");\n${ending}`,
         wait: true,
       }, { conversationId: convId }), 'workflow_failed')
       const { runs } = (await kernel.plugins.invokeAction('builtin:workflow', 'runs', {})) as { runs: WorkflowRunSummary[] }
       const failedRun = runs.find((r) => r.name === `real-exec-cleanup-${index}`)
       assert.ok(failedRun && failedRun.status === 'failed')
-      assert.match(failedRun.error ?? '', index === 0 ? /unawaited launch/ : /early failure/)
+      assert.equal(failedRun.error, undefined)
+      const { run: detail } = await kernel.plugins.invokeAction('builtin:workflow', 'inspect', { runId: failedRun.id }) as { run: WorkflowRunSummary }
+      assert.match(readPersistedHeader(kernel, failedRun.id).error ?? '', index === 0 ? /unawaited launch/ : /early failure/)
+      assert.match(failure.message, /workflow_delivery_failed/)
+      // The cancelled sibling left an unsettled intent. Historical reads must fail closed.
+      assert.equal(detail.errorCode, 'workflow_delivery_failed')
       assert.ok(existsSync(ready))
       const pid = Number(readFileSync(ready, 'utf8').trim())
       assert.ok(Number.isSafeInteger(pid) && pid > 0)

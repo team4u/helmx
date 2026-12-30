@@ -8,10 +8,11 @@ import { join } from 'node:path'
 import { HelmxError, splitSearchTerms, type ConversationSummary, type HelmxHostApi } from '@helmx/protocol'
 import { assertNotSymlink, disabledError, memoryTarget, projectIdOf, projectKey, type MemoryWritePurpose, type ProjectMemory } from './project.js'
 import type { DreamCandidates } from './candidates.js'
+import type { Guard } from './access.js'
 
 type MemoryFileHost = Pick<HelmxHostApi, 'profiles' | 'withFileLock' | 'atomicWriteFile' | 'redact'>
 
-export const MEMORY_PLUGIN_ID = 'builtin:memory' as const
+export { MEMORY_PLUGIN_ID } from './access.js'
 export const MAX_MEMORY_CHARS = 4_000
 export const MAX_TOPIC_CHARS = 8_000
 export const MAX_TOPIC_DESCRIPTION_CHARS = 120
@@ -158,7 +159,7 @@ export class MemoryStore {
       await this.writeCore(key, text, 'append', 'edit', () => {
         check()
         if (projects.read(id).enabled === false) throw disabledError(key, 'writing memory')
-      })
+      }, true)
     })
   }
 
@@ -171,8 +172,9 @@ export class MemoryStore {
     return this.write(key, (await this.paths(key)).memory, 'dream', fn)
   }
 
-  private editLocked(key: string, removesContent: boolean, edit: () => Promise<void>) {
-    return removesContent && this.candidates ? this.candidates.discardForEditLocked(key, edit) : edit()
+  private editLocked(key: string, removesContent: boolean, edit: () => Promise<void>, check?: Guard) {
+    const commit = () => { check?.(); return edit() }
+    return removesContent && this.candidates ? this.candidates.discardForEditLocked(key, commit, check) : commit()
   }
 
   private async paths(key: string): Promise<{ memory: string; dir: string }> {
@@ -211,11 +213,12 @@ export class MemoryStore {
     return items.sort((a, b) => a.detail.topic.localeCompare(b.detail.topic))
   }
 
-  async ensureMemory(key: string, purpose: 'edit' | 'enable' = 'edit'): Promise<string> {
+  async ensureMemory(key: string, purpose: 'edit' | 'enable' = 'edit', check?: Guard): Promise<string> {
     const { memory } = await this.paths(key)
     return this.write(key, memory, purpose, async () => {
       const current = await readMemoryFileOrUndefined(memory)
       if (current !== undefined) return current
+      check?.()
       await this.host.atomicWriteFile(memory, MEMORY_DEFAULT)
       return MEMORY_DEFAULT
     })
@@ -251,27 +254,27 @@ export class MemoryStore {
     return { memory, topics: entries.map((e) => e.detail), hash: snapshotHashOf(memory, entries) }
   }
 
-  async updateMemory(key: string, text: string, mode: 'append' | 'replace', purpose: 'edit' | 'enable' = 'edit'): Promise<string> {
-    return this.writeCore(key, text, mode, purpose)
+  async updateMemory(key: string, text: string, mode: 'append' | 'replace', purpose: 'edit' | 'enable' = 'edit', check?: Guard): Promise<string> {
+    return this.writeCore(key, text, mode, purpose, check)
   }
 
-  private async writeCore(key: string, text: string, mode: 'append' | 'replace', purpose: MemoryWritePurpose, conventionGuard?: () => void): Promise<string> {
+  private async writeCore(key: string, text: string, mode: 'append' | 'replace', purpose: MemoryWritePurpose, check?: Guard, convention = false): Promise<string> {
     if (typeof text !== 'string') throw new Error('memory text must be a string')
     const { memory } = await this.paths(key)
     return this.write(key, memory, purpose, async () => {
       const current = (await readMemoryFileOrUndefined(memory)) ?? ''
       // The process may have stopped after the atomic rename but before the discussion receipt was saved.
-      conventionGuard?.()
-      if (conventionGuard && `\n${current}\n`.includes(`\n${text}\n`)) return current
+      check?.()
+      if (convention && `\n${current}\n`.includes(`\n${text}\n`)) return current
       const next = this.redactBounded(key, combineText(current, text, mode), mode, text)
       this.projects?.assertContentScope(key, { text: next })
       const removes = mode === 'replace' && (!next.trim() || (current !== MEMORY_DEFAULT && removesText(current, next)))
-      await this.editLocked(key, removes, () => this.host.atomicWriteFile(memory, next))
+      await this.editLocked(key, removes, () => this.host.atomicWriteFile(memory, next), check)
       return next
     })
   }
 
-  async updateTopic(key: string, topic: string, input: { text: string; mode: 'append' | 'replace'; description?: string }): Promise<MemoryTopicDetail> {
+  async updateTopic(key: string, topic: string, input: { text: string; mode: 'append' | 'replace'; description?: string }, check?: Guard): Promise<MemoryTopicDetail> {
     const slug = assertTopicId(topic)
     if (typeof input.text !== 'string') throw new Error('topic memory text must be a string')
     const { memory, dir } = await this.paths(key)
@@ -303,15 +306,16 @@ export class MemoryStore {
 
       // The injected summary may be derived from the body or normalized from the existing file.
       this.projects?.assertContentScope(key, { topic: slug, description, text: body })
+      check?.()
       await mkdir(dir, { recursive: true })
       const removes = !!parsedExisting && (description !== parsedExisting.description ||
         (input.mode === 'replace' && removesText(parsedExisting.body, body)))
-      await this.editLocked(key, removes, () => this.host.atomicWriteFile(path, serializeTopicMarkdown(description, body)))
+      await this.editLocked(key, removes, () => this.host.atomicWriteFile(path, serializeTopicMarkdown(description, body)), check)
       return { topic: slug, description, chars: body.length, updatedAt: Math.trunc((await stat(path)).mtimeMs), content: body }
     })
   }
 
-  async deleteTopic(key: string, topic: string): Promise<{ deleted: true; topic: string }> {
+  async deleteTopic(key: string, topic: string, check?: Guard): Promise<{ deleted: true; topic: string }> {
     const slug = assertTopicId(topic)
     const { memory, dir } = await this.paths(key)
     const path = join(dir, `${slug}.md`)
@@ -320,7 +324,7 @@ export class MemoryStore {
       await assertNotSymlink(path)
       try {
         await stat(path)
-        await this.editLocked(key, true, () => unlink(path))
+        await this.editLocked(key, true, () => unlink(path), check)
       } catch (err) {
         if (isEnoent(err) && (err as NodeJS.ErrnoException).path === path) {
           throw new HelmxError('not_found', `memory topic '${slug}' does not exist`, 404, { ...memoryTarget(key), topic: slug })
@@ -389,6 +393,7 @@ export class MemoryStore {
 
   async commitDreamSnapshot(key: string, expectedHash: string, patch: DreamMemoryCommitPatch, opts?: {
     guard?: () => boolean
+    checkAccess?: Guard
     candidatesCurrent?: () => Promise<boolean>
   }): Promise<DreamCommitResult> {
     if (typeof patch.memory !== 'string') throw new Error('memory text must be a string')
@@ -440,10 +445,17 @@ export class MemoryStore {
       if (resultingTopics.size > MAX_TOPICS_PER_PROFILE) throw topicLimitError(key, resultingTopics.size)
 
       if (opts?.guard !== undefined && !opts.guard()) return { applied: false, guarded: true }
+      opts?.checkAccess?.()
       await this.host.atomicWriteFile(memory, redactedCore)
       if (preparedUpserts.length > 0) await mkdir(dir, { recursive: true })
-      for (const item of preparedUpserts) await this.host.atomicWriteFile(item.path, item.content)
-      for (const delPath of preparedDeletes) await unlink(delPath).catch((err: unknown) => { if (!isEnoent(err)) throw err })
+      for (const item of preparedUpserts) {
+        opts?.checkAccess?.()
+        await this.host.atomicWriteFile(item.path, item.content)
+      }
+      for (const delPath of preparedDeletes) {
+        opts?.checkAccess?.()
+        await unlink(delPath).catch((err: unknown) => { if (!isEnoent(err)) throw err })
+      }
 
       return {
         applied: true, writtenChars: redactedCore.length, topicCount: resultingTopics.size,

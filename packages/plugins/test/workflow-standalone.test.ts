@@ -463,7 +463,9 @@ test('runs-signal activityItems 与 mark_read：仅投影独立运行、未读�
       const failedRun = (await wf<{ runs: WorkflowRunSummary[] }>(host1, 'runs', { standalone: true, status: 'failed' })).runs[0]!
       const withFailed = readSignal(host1).activityItems
       assert.deepEqual([withFailed.length, withFailed[0]?.id, withFailed[0]?.statusTone], [2, failedRun.id, 'failed'])
-      assert.ok(withFailed[0]?.subtitle !== undefined && !String(withFailed[0].subtitle).includes('\n'))
+      assert.equal(withFailed[0]?.subtitle, undefined)
+      const { run: failedDetail } = await wf<{ run: WorkflowRunSummary }>(host1, 'inspect', { runId: failedRun.id })
+      assert.match(failedDetail.error ?? '', /boom first line/)
 
       // aborted 不进入 activityItems
       backend.execHandler = abortableExec(deferred<EnvExecResponse>().promise)

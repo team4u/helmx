@@ -1,4 +1,6 @@
-import { QUIET_REPLY_CAPABILITY_ID, s, type HelmxPluginContext, type Infer, type QuietReplyCapability, type QuietReplyInputs } from '@helmx/protocol'
+import { QUIET_REPLY_CAPABILITY_ID, s, type HelmxPluginContext, type Infer, type QuietReplyCapability, type QuietReplyInputs, type ResourceDelegation } from '@helmx/protocol'
+import { canAccess } from '../resource-access.js'
+import { guardMessage, readable } from './access.js'
 import { isAwaitingAnswer } from '../conversation-state.js'
 import { messageId } from './message-contracts.js'
 import { sample } from './coordination.js'
@@ -7,7 +9,7 @@ import { conflict, isReply, type Envelope, type MessageStore } from './message-s
 
 const publication = s.object({ messageIds: s.array(messageId, { minItems: 1, maxItems: 16, uniqueItems: true }),
   text: s.optional(s.string({ pattern: /\S/, maxLength: 8000 })), needsUser: s.optional(s.boolean()) })
-type Publication = Infer<typeof publication> & { inputs: string[] }
+type Publication = Infer<typeof publication> & { inputs: string[]; delegation: ResourceDelegation }
 export function registerReview(ctx: HelmxPluginContext, store: MessageStore, directory: MessageDirectory, running: () => boolean) {
   const requests = ctx.sessionDoc<Publication | null>('message-publication', null, { public: false, durable: true })
   const sameInputs = (request: Publication, inputs: QuietReplyInputs) =>
@@ -16,6 +18,7 @@ export function registerReview(ctx: HelmxPluginContext, store: MessageStore, dir
   // outstanding approval or a handoff can invalidate an earlier publication request.
   function eligible(actor: number, inputs: QuietReplyInputs, request = requests.get(actor)) {
     if (!request || !running() || !sameInputs(request, inputs)) return
+    if (!canAccess(() => ctx.host.guardConversationAccess(actor, 'send', request.delegation))) return
     const owners: Envelope[] = []
     for (const id of request.messageIds) {
       const reply = store.records.get(id)
@@ -24,6 +27,8 @@ export function registerReview(ctx: HelmxPluginContext, store: MessageStore, dir
         owner.replyConversationId !== actor || reply.targetConversationId !== actor || reply.replyVersion !== owner.handoffVersion || !directory.allowed(actor, owner.replyScope) || !directory.visible(reply) ||
         store.answer(owner) !== reply || reply.delivery !== 'delivered' || !inputs.some(i => i.id === reply.inputId) ||
         (reply.intent === 'blocked' && !request.needsUser)) return
+      if (!ctx.host.withDelegation(request.delegation, () => ctx.host.withDelegation(reply.delegation,
+        () => readable(ctx, reply) && readable(ctx, owner)))) return
       // Wait for the current requirement of each independent request from this user input.
       const root = store.records.get(owner.rootMessageId)
       if (!request.needsUser && root?.source?.requestId && store.related(actor).some(other => {
@@ -56,7 +61,7 @@ export function registerReview(ctx: HelmxPluginContext, store: MessageStore, dir
         messageIds.push(row.messageId)
       }
     }
-    if (messageIds.length) return { messageIds, inputs: inputs.map(i => i.id) }
+    if (messageIds.length) return { delegation: ctx.host.captureDelegation(), messageIds, inputs: inputs.map(i => i.id) }
   }
   function publicationFor(actor: number, inputs: QuietReplyInputs) {
     // A failed explicit decision must also veto implicit publication after a restart.
@@ -78,7 +83,7 @@ export function registerReview(ctx: HelmxPluginContext, store: MessageStore, dir
       const ids = publication.messageIds
       const single = ids.length === 1 ? store.records.get(ids[0]!) : undefined
       const root = single && store.records.get(single.rootMessageId)
-      const title = root && directory.visible(root) && directory.participates(root, row.targetConversationId) && root.title?.trim()
+      const title = root && readable(ctx, root) && directory.visible(root) && directory.participates(root, row.targetConversationId) && root.title?.trim()
       const blocked = ids.some(id => store.records.get(id)?.intent === 'blocked')
       const label = blocked ? '协作受阻' : '协作回复'
       return {
@@ -95,7 +100,9 @@ export function registerReview(ctx: HelmxPluginContext, store: MessageStore, dir
     description: 'Optional in a quiet review. Ordinary verified results use your final answer directly. For a concrete user decision set needsUser with the relevant messageIds. Optional text is used if the turn ends without a final answer. Keep rework and pending approvals private.',
     async handler(input: Infer<typeof publication>, context) {
       const { conversationId: id, turnInputs = [], publishTurnReply } = context
-      const request = { ...input, inputs: turnInputs.map(i => i.id), ...(input.text && { text: ctx.host.redact(input.text) }) }
+      if (id) ctx.host.guardConversationAccess(id, 'send')
+      for (const key of input.messageIds) guardMessage(ctx, store.resolve(key))
+      const request = { ...input, delegation: ctx.host.captureDelegation(), inputs: turnInputs.map(i => i.id), ...(input.text && { text: ctx.host.redact(input.text) }) }
       if (!id || !publishTurnReply || !eligible(id, turnInputs, request)) throw conflict('Only the current quiet reviewer can publish a verified reply')
       publishTurnReply(inputs => !!eligible(id, inputs))
       requests.set(id, request)

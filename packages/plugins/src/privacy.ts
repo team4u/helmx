@@ -4,7 +4,8 @@ import {
 } from '@helmx/protocol'
 import { resolvePluginClientAssets } from './asset-paths.js'
 import { CONTEXT_RECEIPT_DETAIL_SLOT } from './context-receipt/detail-slot.js'
-import { managementActions } from './tiers/actions.js'
+import { fixedResource } from './resource-access.js'
+import { historyChain, privacyAccess, rules } from './privacy/access.js'
 import { asConversationEntryEvent, asDeletedConversationId, createSerialQueue, resolveConversationTarget } from './shared-helpers.js'
 import { confirmUse } from './privacy/approval.js'
 import {
@@ -29,7 +30,7 @@ export function createPrivacyPlugin(): PluginDefinition {
       const values = ctx.sessionDoc<StoredPrivacyValues | null>('values', null, { encrypted: true })
       const redact = (text: string) => ctx.host.redact(text)
       const protection = new PrivacyProtection({
-        redact,
+        access: privacyAccess(ctx.host), redact,
         load: values.get,
         save: values.set,
         contextId: values.contextId,
@@ -79,17 +80,22 @@ export function createPrivacyPlugin(): PluginDefinition {
           text: 'Protected values appear as {{HX_KIND_id}}. Keep them intact. For authorized file writes or shell commands the host asks for permission and supplies the value at execution. Use references only in file content or literal arguments of one simple shell command. Use double quotes for shell arguments. Edit protected lines by original line number and revision. Do not look up or guess original values. If a reference expired, ask the user to supply the value again.',
         }] },
       }))
-      const action = managementActions(ctx)
-      const query = { idempotent: true, readOnly: true } as const
-      action({
-        ...query, id: 'get', description: 'Read privacy rules',
+      const query = { idempotent: true, readOnly: true, exposeToPrompt: false } as const
+      const readRules = fixedResource(PRIVACY_PLUGIN_ID, 'rules', 'read')
+      ctx.action({
+        ...query, id: 'get', description: 'Read privacy rules', resource: readRules,
         inputSchema: s.object({}), outputSchema: settingsSchema,
-        handler: () => ({ config: protection.current.config, revision: protection.revision }),
+        handler: () => {
+          ctx.host.assertResourceAccess(rules, 'read')
+          return { config: protection.current.config, revision: protection.revision }
+        },
       })
-      action({
-        id: 'save', description: 'Validate and save privacy rules',
+      ctx.action({
+        id: 'save', description: 'Validate and save privacy rules', exposeToPrompt: false,
+        resource: fixedResource(PRIVACY_PLUGIN_ID, 'rules', 'manage'),
         inputSchema: settingsSchema, outputSchema: settingsSchema,
         handler: ({ config, revision }) => writes.enqueue(async () => {
+          ctx.host.assertResourceAccess(rules, 'manage')
           if (revision !== protection.revision) throw new HelmxError('privacy_policy_changed', 'Privacy rules changed. Reload before saving.', 409)
           if ([...config.words, ...config.allow, ...config.prefixes, ...config.patterns].some(item => redact(item) !== item)) {
             throw new HelmxError('privacy_config_invalid', 'Managed credentials cannot be used in privacy rules.', 400)
@@ -106,20 +112,37 @@ export function createPrivacyPlugin(): PluginDefinition {
               pins[id] = previous ?? endpointPin(url!)
             }
           }
+          ctx.host.assertResourceAccess(rules, 'manage')
           await ctx.host.secrets.set(configKey, JSON.stringify({ config, pins }))
           protection.configure(policy)
           return { config, revision: protection.revision }
         }),
       })
-      action({
-        ...query, id: 'preview', description: 'Test masking on text without saving it or issuing reusable references',
+      ctx.action({
+        ...query, id: 'preview', resource: readRules, description: 'Test masking on text without saving it or issuing reusable references',
         inputSchema: s.object({ text: s.string({ maxLength: 65536 }), config: s.optional(configSchema) }), outputSchema: previewSchema,
-        handler: ({ text, config }) => preview(config ? compilePolicy(config) : protection.current, text, redact),
+        handler: ({ text, config }) => {
+          ctx.host.assertResourceAccess(rules, 'read')
+          return preview(config ? compilePolicy(config) : protection.current, text, redact)
+        },
       })
-      action({
+      ctx.action({
         ...query, id: 'history', description: 'List recent privacy hit counts for a conversation',
         inputSchema: s.object({ conversationId: s.optional(s.integer({ minimum: 1 })) }), outputSchema: historySchema,
-        handler: ({ conversationId }, context) => ({ records: history.get(resolveConversationTarget(conversationId, context)) }),
+        resource: {
+          kind: 'history', tick: 'read',
+          resolve: ({ conversationId }, context) => {
+            const id = resolveConversationTarget(conversationId, context)
+            ctx.host.guardConversationAccess(id, 'read')
+            return historyChain(id)
+          },
+          assertCurrent: resources => { ctx.host.guardConversationAccess(Number(resources[0]!.id), 'read') },
+        },
+        handler: ({ conversationId }, context) => {
+          const id = resolveConversationTarget(conversationId, context)
+          ctx.host.assertResourceAccess(historyChain(id), 'read')
+          return { records: history.get(id) }
+        },
       })
       ctx.ui.settingsPanel({
         id: 'privacy-settings', label, order: 30, keywords: ['privacy', 'masking', '隐私', '脱敏'],

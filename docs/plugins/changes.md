@@ -61,7 +61,8 @@ flowchart LR
 
 - **绝不跑全量 `git diff`**：第一阶段仅拉取 `-z` 元数据（单次最多返回 `500` 个文件，`MAX_SUMMARY_FILES = 500`，统计数字仍覆盖全部文件；工作区最多返回 `30` 条提交、工作树最多 `50` 条提交），非 Git 目录或裸仓库如实返回 `isGitRepo: false`（`not_a_git_repo` / `bare_repository`）。
 - **单文件预算与路径安全**：第二阶段先通过 `--numstat` 检查，超过 `4,000` 行或 `256 KiB` 显式返回 `too_large`（并附可直接复制在节点终端运行的 `git diff` / `git show` 命令），二进制返回 `binary`，已移除或无差异返回 `absent` / `unchanged`，符号链接指向仓库外或非常规文件返回 `special_file`（`symlink_outside_repo`）。前端维护最多 `64` 项 LRU 单文件缓存（`MAX_FILE_CACHE_ENTRIES = 64`）。
-- **权威坐标锁定**：`inspect_workspace` 与 `inspect_workspace_file` 从不接受客户端传入任意系统路径，始终以 `conversationId`（或 `--current`）在后端从 `ctx.host.getConversation` 读取权威 `(nodeId, cwd)`，文件参数严格校检为仓内相对 POSIX 路径。
+- **工作区来源与授权**。`inspect_workspace` 和 `inspect_workspace_file` 用 `conversationId` 或 `--current` 选择会话。指定 `terminalId` 时以注册终端为准，按解析提供方、`terminal` 和实际终端 ID 检查 `read`。会话路径沿用会话读取权和项目归属。探测期间重复核验来源与位置，终端消失时会停止读取。
+- **实际文件范围**。两项动作均核验节点和工作区根的读取权，执行 Git 还需节点 `run`。若 Git 仓库根与工作目录不同，两处都要可读。目录内文件同时按仓库相对路径和工作目录相对路径核验，重命名检查新旧路径。汇总统计覆盖完整集合，任一参与统计的文件不可读时拒绝整份汇总。单文件参数按字面路径匹配，未跟踪文件还会核验仓内软链接目标。详见[资源授权](../guides/resource-access.md)。
 
 检视受管工作树的摘要和单文件差异前，服务端核对主仓的工作树登记、目标目录的树根和 Git 公共目录。若原路径已被其他仓库占用，返回 `409 worktree_mismatch`。
 
@@ -79,8 +80,8 @@ flowchart LR
 
 | 动作 ID | CLI 命令 | 核心参数 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `inspect_workspace` | `helmx changes inspect` | `conversationId?`（默认 `--current`）, `scope?` (`working \| unpushed \| commit \| since`), `commit?`, `baseCommit?`（`since` 时必填） | 解析会话权威 `(nodeId, cwd)` 返回 Git 状态、提交列表与变更文件统计 |
-| `inspect_workspace_file` | `helmx changes file` | `conversationId?`, `filePath`（必填，仓内相对路径）, `oldPath?`, `scope?`, `commit?`, `baseCommit?`, `contextLines?`（`0..20`，默认 `3`） | 返回单文件 `diff` / `untracked` / `binary` / `too_large` / `special_file` / `unchanged` / `absent` |
+| `inspect_workspace` | `helmx changes inspect` | `conversationId?`（默认 `--current`）, `terminalId?`, `scope?` (`working \| unpushed \| commit \| since`), `commit?`, `baseCommit?`（`since` 时必填） | 解析会话或终端的 `(nodeId, cwd)`，返回 Git 状态、提交列表与变更文件统计 |
+| `inspect_workspace_file` | `helmx changes file` | `conversationId?`, `terminalId?`, `filePath`（必填，仓内相对路径）, `oldPath?`, `scope?`, `commit?`, `baseCommit?`, `contextLines?`（`0..20`，默认 `3`） | 返回单文件 `diff` / `untracked` / `binary` / `too_large` / `special_file` / `unchanged` / `absent` |
 
 注：受管工作树的只读摘要与单文件检视由 [`builtin:worktree`](worktree.md) 的 `inspect_worktree` / `inspect_worktree_file` 提供，前端面板统一调度两套只读动作。
 
@@ -94,7 +95,7 @@ flowchart LR
 | 内容 | 位置 |
 | :--- | :--- |
 | 插件入口与 UI 注册 | [`packages/plugins/src/changes.ts`](../../packages/plugins/src/changes.ts) |
-| 工作区只读动作 | [`packages/plugins/src/changes/actions.ts`](../../packages/plugins/src/changes/actions.ts) |
+| 工作区只读动作与授权 | [`actions.ts`](../../packages/plugins/src/changes/actions.ts)、[`access.ts`](../../packages/plugins/src/changes/access.ts) |
 | 共享只读 Git 探测引擎 | `packages/plugins/src/git-diff/`（`git-diff-probe.ts`、`git-diff-parser.ts`、`git-diff-schemas.ts`、`git-diff-types.ts`） |
 | 前端共享舞台、工作台、独立屏与插槽 | `packages/plugins/src/changes/client/`（`ChangesInspectorStage.tsx`、`workbench.tsx`、`screen.tsx`、`slots.tsx`、`DiffViewer.tsx`、`useChangesInspectorModel.ts`、`diff-model.ts`、`inspector-helpers.ts`、`copy.ts`、`styles.css`） |
 | 单测、集成与前端测试 | [`packages/plugins/test/git-diff.test.ts`](../../packages/plugins/test/git-diff.test.ts)、[`packages/hub/test/changes-inspect.integration.test.ts`](../../packages/hub/test/changes-inspect.integration.test.ts)、[`packages/web/test/changes-client-interactions.test.tsx`](../../packages/web/test/changes-client-interactions.test.tsx)、[`packages/web/test/changes-inspector-model.test.tsx`](../../packages/web/test/changes-inspector-model.test.tsx) |

@@ -5,6 +5,7 @@
 import type {
   PluginDoctorReport,
   PluginManagementPort,
+  PluginMutationOptions,
   PluginPackagesConfigPort,
   PluginReloadResult,
 } from '@helmx/protocol';
@@ -56,7 +57,7 @@ export async function doctorExternalPlugin(
 export async function reloadExternalPluginFlow(
   deps: ManagementDeps,
   pluginId: string,
-  options: { doctor?: boolean } = {},
+  options: PluginMutationOptions & { doctor?: boolean } = {},
 ): Promise<PluginReloadResult> {
   deps.host.assertPluginUpdateIdle(pluginId);
   const preflight = async (dir: string) => {
@@ -70,6 +71,7 @@ export async function reloadExternalPluginFlow(
   };
   const result = await reloadExternalPlugin(deps.dataDir, pluginId, deps.host, {
     buildProvider: deps.buildProvider, doctor: options.doctor === false ? undefined : preflight,
+    assertBeforeCommit: options.assertBeforeCommit,
   });
   const summary = await requirePluginSummary(deps.host, pluginId, {
     code: 'plugin_reload_failed',
@@ -82,7 +84,7 @@ export async function reloadExternalPluginFlow(
 export function createPluginManagement(options: CreatePluginManagementOptions): PluginManagementPort {
   const { dataDir, host, buildProvider, config, cwd, runner, commandTimeoutMs, rename } = options;
   const deps = { dataDir, host, buildProvider };
-  const reload = (pluginId: string, opts?: { doctor?: boolean }) => reloadExternalPluginFlow(deps, pluginId, opts);
+  const reload: PluginManagementPort['reload'] = (pluginId, opts) => reloadExternalPluginFlow(deps, pluginId, opts);
   const packages = new PluginPackageManager({
     ...deps, cwd, runner, commandTimeoutMs, rename,
     store: new PluginPackageManagerStore(config),
@@ -92,15 +94,15 @@ export function createPluginManagement(options: CreatePluginManagementOptions): 
   return {
     load: packages.load,
     scan: () => scanExternalPlugins(deps),
-    rescan: async () => {
-      const { registered, skipped } = await rescanExternalPlugins(deps);
+    rescan: async (opts) => {
+      const { registered, skipped } = await rescanExternalPlugins({ ...deps, assertBeforeCommit: opts?.assertBeforeCommit });
       return { registered, skipped, plugins: deps.host.list() };
     },
     reload,
     doctor: (target) => doctorExternalPlugin({ dataDir: deps.dataDir, ...doctorOptionsOf(deps) }, target),
     install: (source, opts) => packages.install(source, opts),
     update: (pluginId, opts) => packages.update(pluginId, opts),
-    remove: (pluginId) => packages.remove(pluginId),
+    remove: (pluginId, opts) => packages.remove(pluginId, opts),
     getRecord: packages.getRecord,
     listRecords: packages.listRecords,
     findSourceDir: (pluginId) =>

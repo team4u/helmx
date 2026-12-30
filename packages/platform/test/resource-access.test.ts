@@ -33,6 +33,22 @@ function usePolicyFixture(t: CleanupRegistrar) {
   return { access, open, save, dir, file }
 }
 
+test('a read batch fences policy changes, refreshes writes and releases its view after errors', t => {
+  const { access, save } = usePolicyFixture(t)
+  save([subject(agent, [grant(project, 'Admin')])])
+  const check = () => access.assertAccess(agent, [target, project], 'read')
+  assert.throws(() => access.withReadSnapshot(() => {
+    check()
+    save([subject(agent)])
+    access.withReadSnapshot(check)
+    assert.throws(() => access.assertAccess(agent, [target, project], 'write'), denied)
+  }), denied)
+  assert.throws(check, denied)
+  assert.throws(() => access.withReadSnapshot(check), denied)
+  save([subject(agent, [grant(project, 'Viewer')])])
+  access.withReadSnapshot(check)
+})
+
 test('personal defaults cover only the exact host subjects and require a valid target and tick', t => {
   const { access } = usePolicyFixture(t)
   for (const id of ['user:owner', agent, 'agent:1', 'plugin:builtin:notes', 'plugin:my-plugin_1', 'service:host']) {

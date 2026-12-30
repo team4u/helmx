@@ -7,7 +7,7 @@ import {
   collectVisibleFocusRegions, findActivePanelSearchTarget, findFocusRegionIndex, findPluginShortcut, focusElementInRegion,
   hasAnyOpenOverlay, hasBlockingAlertDialog, hasDialogOpen,
   hasNonModelPickerDialogOpen, hasNonOutlinePopoverDialogOpen,
-  hasNonPlusMenuOverlayOpen, hasNonProfilePickerDialogOpen, hasNonWorkbenchDialogOpen,
+  hasNonPlusMenuOverlayOpen, hasNonProfilePickerDialogOpen, hasNonScopePickerDialogOpen, hasNonWorkbenchDialogOpen,
   isAltArrowConversationKey, isAltCloseTabKey, isAltShiftActivityKey,
   isAltShiftReopenTabKey, isAltTabStepKey, isBareSlashSearchKey, isConversationAbortable,
   isEditableShortcutTarget, isFocusRegionCycleKey, isInlineInputEscapeTarget,
@@ -160,9 +160,11 @@ function togglePlusMenu(ctx: ShortcutContext): void {
 
 function handleNewTopic(ctx: ShortcutContext): void {
   const { store, overlayRightOpen } = ctx
+  const { frame, panel, target } = resolveCommandFocus(store)
+  if ((frame.kind === 'agent' || frame.kind === 'screen' || frame.kind === 'overview') && !hasNonScopePickerDialogOpen(overlayRightOpen)
+    && dispatchShortcut({ action: 'toggle-scope-picker', panel }, true)) return ctx.consume()
   if (hasNonProfilePickerDialogOpen(overlayRightOpen)) return
   if (claimScreenShortcut(ctx, 'toggle-profile-picker')) return ctx.consume()
-  const { frame, panel, target } = resolveCommandFocus(store)
   if (overlayRightOpen ? frame.kind === 'screen' : frame.kind !== 'agent' && hasDialogOpen()) return
   ctx.consume()
   if (frame.kind === 'agent') {
@@ -321,7 +323,14 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
         if (!claimed) store.navActions.setActiveModal({ kind: 'command-palette', initialScope: 'activity' })
         return
       }
-      if (ctrlOnly && isSemicolonShortcutKey(event)) return togglePlusMenu(ctx)
+      if (ctrl && isSemicolonShortcutKey(event)) {
+        if (!shiftKey) return togglePlusMenu(ctx)
+        if (event.repeat || hasNonProfilePickerDialogOpen(overlayRightOpen)) return
+        const { frame, panel } = resolveCommandFocus(store)
+        if ((frame.kind === 'agent' || frame.kind === 'screen' || frame.kind === 'overview') &&
+          dispatchShortcut({ action: 'toggle-profile-picker', panel, source: 'shortcut' }, true)) consume()
+        return
+      }
       if (ctrl && shiftKey && key === 'l') {
         if (event.repeat || hasNonModelPickerDialogOpen(overlayRightOpen)) return
         const composerPanel = resolveComposerShortcutPanel(ctx)

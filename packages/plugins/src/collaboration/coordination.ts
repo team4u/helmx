@@ -1,4 +1,5 @@
 import { HelmxError, pickDefinedFields, redactJsonValue, type HelmxPluginContext } from '@helmx/protocol'
+import { guardMessage, readable, readableExecution } from './access.js'
 import { CONVERSATION_ACTIVITY_CAPABILITY_ID, type ConversationActivityCapability, type ConversationExecution } from '../contracts.js'
 import { compactOneLine } from '../search-utils.js'
 import { sameScope, scopeProvider, type ConversationReport, type Collaboration } from './contracts.js'
@@ -45,7 +46,7 @@ export function sample(ctx: HelmxPluginContext, rows: Envelope[], unavailable: s
     for (const { impl, pluginId } of providers) {
       try {
         for (const { conversationId, execution } of impl.active(ids)) {
-          if (!ids.has(conversationId)) continue
+          if (!ids.has(conversationId) || !readableExecution(ctx, execution)) continue
           runs.push(execution)
           for (const child of execution.childConversationIds ?? []) if (!seen.has(child)) {
             children.add(child)
@@ -79,6 +80,7 @@ export function createCoordination(ctx: HelmxPluginContext, store: MessageStore,
     }
     const candidates = range === 'related' && id ? store.related(id) : store.records.values()
     for (const row of candidates) {
+      if (!readable(ctx, row)) continue
       const ids = [row.sourceConversationId, row.targetConversationId, ...(row.replyConversationId ? [row.replyConversationId] : [])]
       if (scope && !sameScope(scope, row.sourceScope) && !sameScope(scope, row.targetScope) && !sameScope(scope, row.replyScope)) continue
       if ((input.messageId && row.messageId !== input.messageId) || (input.replyTo && row.replyTo !== input.replyTo) ||
@@ -100,7 +102,7 @@ export function createCoordination(ctx: HelmxPluginContext, store: MessageStore,
       const executions = runs(row)
       const reply = store.answer(row)
       return { ...receipt(row), text: row.text, ...pickDefinedFields(row, 'title', 'references', 'attachments', 'evidence', 'automatic', 'targetEntryId', 'worktreeBoundAt'),
-        waiting: store.waiting(row), ...(reply && directory.visible(reply) && { replyMessageId: reply.messageId }),
+        waiting: store.waiting(row), ...(reply && readable(ctx, reply) && directory.visible(reply) && { replyMessageId: reply.messageId }),
         ...(executions.length && { executions: redactJsonValue(executions, text => ctx.host.redact(text), { stripUndefined: 'plain' }) as ConversationExecution[] }) }
     })
     return { items, total: rows.length, unavailable }
@@ -119,16 +121,17 @@ export function createCoordination(ctx: HelmxPluginContext, store: MessageStore,
   const coordination: Collaboration = {
     pending(id) {
       assertRunning()
+      // Project moves must still be blocked by work the operator cannot inspect.
       return store.related(id).some(r => (r.targetConversationId === id || r.replyConversationId === id) && (store.waiting(r) || r.delivery === 'pending'))
     },
     latest(id, scope) {
       assertRunning()
       let last: ConversationReport | undefined
       for (const row of store.related(id)) {
-        if (row.sourceConversationId !== id || (row.intent !== 'result' && row.intent !== 'blocked') || !row.replyTo ||
+        if (!readable(ctx, row) || row.sourceConversationId !== id || (row.intent !== 'result' && row.intent !== 'blocked') || !row.replyTo ||
           (scope && !sameScope(scope, row.sourceScope)) || !directory.visible(row) || (last && last.createdAt >= row.createdAt)) continue
         const owner = store.records.get(row.replyTo)
-        if (!owner || store.answer(owner) !== row || store.superseded(owner)) continue
+        if (!owner || !readable(ctx, owner) || store.answer(owner) !== row || store.superseded(owner)) continue
         last = { kind: row.intent, summary: compactOneLine(row.text, 500) ?? row.text.slice(0, 500), createdAt: row.createdAt, ...(row.sourceEntryId && { entryId: row.sourceEntryId }) }
       }
       return last
@@ -137,8 +140,9 @@ export function createCoordination(ctx: HelmxPluginContext, store: MessageStore,
       assertRunning()
       const runs = executions && indexExecutions(executions)
       for (const row of store.incoming(id)) {
-        if (isReply(row) || scope && !sameScope(row.targetScope, scope) || !directory.visible(row) || row.stoppedWaiting) continue
-        if (row.delivery === 'failed' || store.answer(row)?.automatic && !store.superseded(row)) return true
+        if (!readable(ctx, row) || isReply(row) || scope && !sameScope(row.targetScope, scope) || !directory.visible(row) || row.stoppedWaiting) continue
+        const answer = store.answer(row)
+        if (row.delivery === 'failed' || answer?.automatic && readable(ctx, answer) && !store.superseded(row)) return true
         if (runs && runs(row).some(e => e.childConversationIds?.some(child => directory.get(child)?.pendingAskCount))) return true
       }
       return false
@@ -147,8 +151,11 @@ export function createCoordination(ctx: HelmxPluginContext, store: MessageStore,
   function replyStatus(id: number, messageId: string): 'completed' | 'pending' | 'unavailable' {
     assertRunning()
     const row = store.records.get(messageId)
+    if (row) guardMessage(ctx, row)
     if (!row || row.replyConversationId !== id || !row.requireReply || row.stoppedWaiting || !directory.visible(row) || !directory.allowed(id, row.replyScope)) return 'unavailable'
-    if (store.answer(row)?.delivery === 'delivered') return 'completed'
+    const answer = store.answer(row)
+    if (answer) guardMessage(ctx, answer)
+    if (answer?.delivery === 'delivered') return 'completed'
     return store.waiting(row) ? 'pending' : 'unavailable'
   }
   return { ...coordination, query, replyStatus }

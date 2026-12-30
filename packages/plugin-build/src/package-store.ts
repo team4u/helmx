@@ -88,7 +88,7 @@ export class PluginPackageManagerStore {
     return [...this.mirror.values()];
   }
 
-  async save(record: Omit<PluginPackageRecord, 'id'> & { id?: string }): Promise<PluginPackageRecord> {
+  async save(record: Omit<PluginPackageRecord, 'id'> & { id?: string }, assertBeforeCommit?: () => void): Promise<PluginPackageRecord> {
     let stored!: PluginPackageRecord;
     await this.config.updateBy((current) => {
       const map = readPackageMap(current);
@@ -97,7 +97,7 @@ export class PluginPackageManagerStore {
       const id = record.id ?? (typeof prevId === 'string' && prevId ? prevId : `plugpkg-${record.pluginId}`);
       stored = { ...record, id } as PluginPackageRecord;
       return { ...current, pluginPackages: { ...map, [record.pluginId]: stored } };
-    });
+    }, { beforeRename: assertBeforeCommit });
     this.mirror.set(stored.pluginId, stored);
     return stored;
   }

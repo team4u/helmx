@@ -198,6 +198,9 @@ describe('BtwRunner lifecycle & guards', () => {
       },
       host: {
         get isClosing() { return isClosing },
+        captureDelegation: () => ({ subjects: ['user:owner'], query: false }),
+        withDelegation: (_: unknown, fn: () => unknown) => fn(),
+        guardConversationAccess: () => () => {},
         readArtifact: async (conversationId: number, id: string) => ({ metadata: { conversationId, id, kind: 'upload', name: 'input.txt', mimeType: 'text/plain' }, bytes: Buffer.from('input') }),
         createArtifact: async (id: number) => { opts.onCopy?.(id); return { id: 'copied' } },
         redact: opts.redact ?? ((s: string) => s),
@@ -456,7 +459,7 @@ describe('BtwRunner lifecycle & guards', () => {
     // hydrateFromKv matrix: dedup (901 vs 902), keepOpen:false (903), blank q (904), missing parent (905), human (906), expired (907), in-flight working (950) & blocked (951)
     const seedKv = (id: number, over: Partial<BtwKvRecord> = {}, convOver: Partial<ConversationSummary> = {}) => {
       if (id !== 902_999) h.convs.set(id, makeConv(id, { ownedBy: 'helmx', status: 'idle', tags: [BTW_TAG], ...convOver }))
-      h.kvMap.set(String(id), { runId: `r-${id}`, parentConversationId: 20, btwConversationId: id, question: `q-${id}`, readOnly: false, keepOpen: true, startedAt: 1_000, lastActivityAt: 4_500, initialTempTitle: `btw: q-${id}`, ...over })
+      h.kvMap.set(String(id), { delegation: { subjects: ['user:owner'], query: false }, runId: `r-${id}`, parentConversationId: 20, btwConversationId: id, question: `q-${id}`, readOnly: false, keepOpen: true, startedAt: 1_000, lastActivityAt: 4_500, initialTempTitle: `btw: q-${id}`, ...over })
     }
     seedKv(901, { parentConversationId: 10, lastActivityAt: 2_000 })
     seedKv(902, { parentConversationId: 10, lastActivityAt: 12_000, readOnly: true, profileId: 'reviewer', parentProfileId: 'assistant', initialBaselineEntryId: 10 }, { profileId: 'reviewer' })

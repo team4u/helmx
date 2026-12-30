@@ -5,7 +5,8 @@ import { errorMessageOf } from '../shared-helpers.js'
 import { claimDelivery, taskWait } from '../task-lifetime.js'
 import { setImmediate as retryAfterIo } from 'node:timers/promises'
 import type { ScanPosts } from './board-storage.js'
-import { HelmxError, type HelmxPluginContext } from '@helmx/protocol'
+import { delegationOrigins, HelmxError, type HelmxPluginContext, type ResourceDelegation } from '@helmx/protocol'
+import { groupChain, guardGroup, guardMember, memberChain } from './access.js'
 import {
   BOARD_REPORT_RENDERER, BOARD_WAKEUP_RENDERER, MAX_STATE_SEQ_CONFLICT_RETRIES,
   findActiveMember, hasPendingDeliverableWakeup, isIdleCatchupExhausted, isLifecycleTeardownError, isMemberStandby,
@@ -22,6 +23,7 @@ import { advanceWakeCursor, clearMemberTaskFields, clearWakeLatch, completeCoord
 export interface WakeDispatcherPorts {
   readonly ctx: HelmxPluginContext; readonly getCoordinator: () => SwarmCoordinator; readonly isAlive: () => boolean
   readonly getGroup: (groupId: string) => CollabGroupRecord | undefined; readonly scanPosts: ScanPosts
+  readonly delegation: (groupId: string, seq: number) => ResourceDelegation
   readonly updateGroupMeta: SwarmCoordinator['groups']['updateGroupMeta']
   readonly updateMember: SwarmCoordinator['groups']['updateMember']
   readonly reportLockPath: (groupId: string) => string; readonly wakeupLockPath: (groupId: string, memberName: string) => string
@@ -81,10 +83,29 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
   const canFlushCoordinator = (group: CollabGroupRecord, excludeMemberKey?: MemberRuntimeKey): boolean =>
     canFlushPendingReport(group, excludeMemberKey) || idleCatchupAnchor(group, excludeMemberKey) !== undefined
 
+  // A coalesced delivery keeps the triggering post's origin and every contributor's restrictions.
+  function batchDelegation(groupId: string, trigger: number, posts: readonly { seq: number }[]): ResourceDelegation {
+    const primary = ports.delegation(groupId, trigger)
+    const subjects = new Set(primary.subjects)
+    let allowActions = primary.allowActions, query = primary.query
+    const origins = [primary]
+    for (const { seq } of posts) {
+      if (seq === trigger) continue
+      const limit = ports.delegation(groupId, seq)
+      origins.push(limit)
+      for (const subject of limit.subjects) subjects.add(subject)
+      const allowed = limit.allowActions
+      if (allowed) allowActions = allowActions?.filter(id => allowed.includes(id)) ?? allowed
+      query ||= limit.query
+    }
+    if (query) throw new HelmxError('resource_forbidden', '只读委托不能投递协作消息', 403)
+    return { ...primary, ...delegationOrigins(...origins), subjects: [...subjects], allowActions }
+  }
+
   // The caller has persisted the intent and owns its live delivery through the final write.
   async function submitWorkerIntent(
     groupId: string, member: GroupMemberState, intent: InflightWakeupIntent | InflightNudgeIntent,
-    input: { text: string; meta: Record<string, unknown>; expectedStateSeq?: number; conflicts: number; actionableSeq?: number },
+    input: { text: string; meta: Record<string, unknown>; expectedStateSeq?: number; conflicts: number; actionableSeq?: number; posts?: readonly { seq: number }[] },
   ): Promise<'cas_retry' | 'recovery_failed' | void> {
     const { requestId, baseCompletionSeq, attempt = 0 } = intent
     const { text, meta, expectedStateSeq, conflicts, actionableSeq } = input
@@ -92,8 +113,14 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
     const nudge = 'taskSeq' in intent
     const field = nudge ? 'inflightNudge' : 'inflightWakeup'
     try {
-      await host.submitInputGuarded(member.conversationId, text, { whenBusy: 'followUp', requestId, meta }, {
-        expectedOwnership: 'helmx', ...(expectedStateSeq !== undefined && { expectedStateSeq }),
+      const limit = batchDelegation(groupId, nudge ? intent.taskSeq : intent.toSeq, input.posts ?? [])
+      await host.withDelegation(limit, () => {
+        guardMember(host, groupId, member, 'run')
+        host.assertResourceAccess(memberChain(groupId, member.name), 'read', member.conversationId)
+        host.guardConversationAccess(member.conversationId, 'send')
+        return host.submitInputGuarded(member.conversationId, text, { whenBusy: 'followUp', requestId, meta }, {
+          expectedOwnership: 'helmx', ...(expectedStateSeq !== undefined && { expectedStateSeq }),
+        })
       })
     } catch (err) {
       const teardown = isLifecycleTeardownError(err), conflict = isStateSeqConflictError(err)
@@ -169,7 +196,7 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
     using delivery = claim(requestId)
     if (!delivery || !await ports.updateMember(groupId, member, (t) => { t.inflightWakeup = intent })) return
     return await submitWorkerIntent(groupId, member, intent, {
-      text: envelope, meta: { renderer: BOARD_WAKEUP_RENDERER, workerName: memberName, ...receipt },
+      text: envelope, posts: selected.posts, meta: { renderer: BOARD_WAKEUP_RENDERER, workerName: memberName, ...receipt },
       expectedStateSeq: summary.stateChangeSeq, conflicts: casConflictCount, actionableSeq: selected.actionableSeq,
     })
   }
@@ -275,9 +302,18 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
     lastCoordReportCompletionSeq.set(groupId, baseCompletionSeq)
 
     try {
-      await ports.ctx.host.deliverAgentReport(group.coordinatorConversationId, envelope, {
+      const { host } = ports.ctx
+      const limit = batchDelegation(groupId, anchor?.seq ?? firstReady, selected.posts)
+      const check = host.withDelegation(limit, () => {
+        const groupAccess = guardGroup(host, group, 'send', 'send')
+        const recipient = () => host.assertResourceAccess(groupChain(group.id), 'read', group.coordinatorConversationId)
+        recipient()
+        return () => { groupAccess(); recipient() }
+      })
+      await host.withDelegation(limit, () => host.deliverAgentReport(group.coordinatorConversationId, envelope, {
         requestId, whenPendingAsk: 'reject',
         assertBeforeCommit() {
+          check()
           const live = ports.getGroup(groupId)
           if (live?.status !== 'active' || live.coordinatorDetached || live.inflightReport?.requestId !== requestId) {
             throw new HelmxError('swarm_report_superseded', '协作组汇报已失效', 409)
@@ -288,7 +324,7 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
           ...(activeWorkingMembers.length > 0 && { activeWorkingMembers }),
           ...(isIdleCatchup && { idleCatchup: true }),
         },
-      })
+      }))
     } catch (err) {
       const waiting = err instanceof HelmxError && err.code === 'ask_pending'
       const teardown = isLifecycleTeardownError(err) || (err instanceof HelmxError && err.code === 'swarm_report_superseded')

@@ -54,6 +54,7 @@ import {
   type AcpContextOccupancy,
   type AcpUsage,
 } from './contracts.js'
+import { canReadAgent, canReadBinding, guardExecution } from './access.js'
 import { ignoreConversationNotFound, isConversationNotFoundError } from '../shared-helpers.js'
 import {
   ACP_HANDOFF_BUDGET_BYTES,
@@ -653,7 +654,8 @@ class AcpSessionDocHelper {
   }
 
   buildBeforeTurnHandoffSection(conversationId: number, conversation: ConversationSummary): string | undefined {
-    const turns = ignoreConversationNotFound(() => this.turnsDoc.get(conversationId))?.turns ?? []
+    const turns = ignoreConversationNotFound(() => this.turnsDoc.get(conversationId))?.turns
+      .filter(turn => canReadBinding(this.ctx.host, turn, conversationId)) ?? []
     const volatile = this.volatileHandover.get(conversationId)
     if (volatile) {
       const archived = new Set(turns.map((t) => t.turnId))
@@ -720,7 +722,9 @@ export function createAcpProvider(deps: AcpProviderDeps) {
       )
     }
     const stream = createAssistantMessageEventStream()
-    void runConversationTurn(stream, model, context, turnCtx, options)
+    const ceiling = ctx.host.captureDelegation()
+    const subjects = [...ceiling.subjects, `agent:${turnCtx.conversationId}`]
+    void ctx.host.withDelegation({ ...ceiling, subjects }, () => runConversationTurn(stream, model, context, turnCtx, options))
     return stream
   }
 
@@ -814,6 +818,8 @@ export function createAcpProvider(deps: AcpProviderDeps) {
       if (!parsedModel) {
         throw new HelmxError('acp_model_not_allowed', `Invalid ACP model reference '${canonicalModelRef}'`, 400, { model: canonicalModelRef })
       }
+      const assertRun = guardExecution(ctx.host, conversationId, parsedModel.agentId, nodeId)
+      assertRun()
       const agent = getAgent(parsedModel.agentId)
       if (!agent) throw new HelmxError('acp_agent_not_found', `ACP agent '${parsedModel.agentId}' is not configured`, 404, { agentId: parsedModel.agentId })
       if (!agent.enabled) throw new HelmxError('acp_agent_disabled', `ACP agent '${parsedModel.agentId}' is disabled`, 409, { agentId: parsedModel.agentId })
@@ -849,13 +855,14 @@ export function createAcpProvider(deps: AcpProviderDeps) {
       const systemSections = extractSystemSections(context.messages)
       const readOnlyActive = isConversationReadOnly(ctx, conversationId)
       const bindingBeforePrompt = sessionDoc.get(conversationId)
-      const archivedTurnsForHandoff = ignoreConversationNotFound(() => turnsDoc.get(conversationId))?.turns
-
-      const buildHandoff = (prior: readonly NonSystemMessage[], trace?: AcpTurnTrace) =>
-        buildConversationHistoryHandoff(prior, ACP_HANDOFF_BUDGET_BYTES, {
-          archivedTurns: trace ? [...(archivedTurnsForHandoff ?? []), trace] : archivedTurnsForHandoff,
+      const buildHandoff = (prior: readonly NonSystemMessage[], trace?: AcpTurnTrace) => {
+        const archived = ignoreConversationNotFound(() => turnsDoc.get(conversationId))?.turns
+          .filter(turn => canReadBinding(ctx.host, turn, conversationId)) ?? []
+        return buildConversationHistoryHandoff(prior, ACP_HANDOFF_BUDGET_BYTES, {
+          archivedTurns: trace ? [...archived, trace] : archived,
           redact,
         })
+      }
 
       const mcpPlan = await pool.resolveConversationMcpPlan({ conversationId, profileId: turnCtx.profileId, nodeId, isTopLevel })
       const mcpAllowKey = mcpPlan.allowActionsKey
@@ -921,7 +928,12 @@ export function createAcpProvider(deps: AcpProviderDeps) {
         docs.observeOccupancy(conversationId, identity, slot, fallbackMcpStatus, occupancy)
       }
 
+      const checkLaunch = () => {
+        assertRun()
+        if (agent !== getAgent(agent.id)) throw new HelmxError('resource_changed', 'ACP configuration changed before launch', 409)
+      }
       const openConversationSlot = async (resumeBinding?: AcpConversationBinding): Promise<AcpSessionSlot> => {
+        checkLaunch()
         if (!resumeBinding) {
           openedFreshSession = true
           latestObservedOccupancy = undefined
@@ -930,7 +942,7 @@ export function createAcpProvider(deps: AcpProviderDeps) {
         const currentSlot = pool.getConversationSlot(conversationId)
         if (currentSlot) pool.destroySlot(currentSlot)
         return pool.openSlot({
-          agent,
+          agent, assertRun,
           conversationId,
           nodeId,
           cwd,
@@ -947,7 +959,9 @@ export function createAcpProvider(deps: AcpProviderDeps) {
 
       const crash = route.kind === 'crash_recovery'
       if (route.kind === 'incremental_warm') {
+        checkLaunch()
         slot = existingSlot!
+        slot.assertRun()
         pool.claimWarmSlot(slot)
         slot.onContextOccupancyUpdate = observeSlotOccupancy
         await pool.applyModelAndThinking(slot, modelOption, currentThinkingLevel, options?.signal, isSyntheticDefault)
@@ -955,6 +969,7 @@ export function createAcpProvider(deps: AcpProviderDeps) {
         try {
           slot = await openConversationSlot(route.resume)
         } catch (err) {
+          if (err instanceof HelmxError && ['resource_forbidden', 'config_corrupt', 'resource_changed', 'project_membership_conflict'].includes(err.code)) throw err
           if (crash) {
             if (isTurnAborted(options?.signal, err)) throw err
           } else if (!(err instanceof HelmxError && err.code === 'acp_session_unresumable')) throw err
@@ -1092,6 +1107,7 @@ export function createAcpProvider(deps: AcpProviderDeps) {
         activeSteerCancelController = segmentSteerCancel
         let segmentText: string | undefined
 
+        assertRun()
         const result = await pool.runSessionPrompt({
           slot: segSlot,
           agent,
@@ -1189,6 +1205,7 @@ export function createAcpProvider(deps: AcpProviderDeps) {
         let handoffPrefix: string | undefined
         const reuse = nextContext?.sessionContextHash === external.sessionContextHash && !segSlot.transport.isClosed
         if (reuse) {
+          assertRun()
           external = nextContext
           if (previousThinking !== currentThinkingLevel) {
             await pool.applyModelAndThinking(segSlot, modelOption, currentThinkingLevel, options?.signal, isSyntheticDefault)
@@ -1242,7 +1259,10 @@ export function createAcpProvider(deps: AcpProviderDeps) {
       const preserveInFlightForRestart = isAbort && promptDispatched && ctx.host.isClosing === true
       const sessionInvalidated = !isAbort && isAcpSessionInvalidatedError(err)
 
-      if (slot && sessionInvalidated) pool.destroySlot(slot)
+      if (err instanceof HelmxError && ['resource_forbidden', 'config_corrupt', 'project_membership_conflict'].includes(err.code)) {
+        pool.parkConversationIfIdle(conversationId)
+        if (slot && !slot.transport.isClosed) pool.destroySlot(slot)
+      } else if (slot && sessionInvalidated) pool.destroySlot(slot)
       else if (slot && !slot.transport.isClosed && slot.status === 'running') pool.markSlotIdle(slot)
 
       if (sessionInvalidated) {
@@ -1275,6 +1295,11 @@ export function createAcpProvider(deps: AcpProviderDeps) {
     }
   }
 
+  const visibleModels = () => {
+    const visible = new Set(getAgents().filter(agent => canReadAgent(ctx.host, agent)).map(agent => agent.id))
+    return cachedModels.filter(model => visible.has(model.id.split('/', 1)[0]!))
+  }
+
   const provider: Provider = {
     id: ACP_PROVIDER_ID,
     name: 'ACP Agents',
@@ -1288,8 +1313,8 @@ export function createAcpProvider(deps: AcpProviderDeps) {
         },
       },
     },
-    getModels: () => cachedModels,
-    getAllModels: () => cachedModels,
+    getModels: visibleModels,
+    getAllModels: visibleModels,
     async refreshModels(context: RefreshModelsContext): Promise<void> {
       const next = projectAcpModels(getAgents())
       await context.publish({

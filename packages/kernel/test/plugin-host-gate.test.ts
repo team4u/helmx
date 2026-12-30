@@ -195,7 +195,7 @@ test('内容保护开启后提供方缺失或冲突即拒绝操作，关闭时�
   const guard: ContentProtection = {
     capture: (_, text) => text,
     request: () => ({ project: text => text, finish() {} }),
-    authorize: async () => new Map(),
+    authorize: async () => ({ values: new Map(), assertCurrent() {} }),
   }
   await host.register({ id: 'test:missing', protectsContent: true, enabledByDefault: false, definePlugin() {} })
   assert.equal(host.contentProtection(), undefined)

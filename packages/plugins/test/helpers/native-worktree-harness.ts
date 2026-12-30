@@ -121,6 +121,7 @@ export function makeLocalIsolationHost(
 ): WorktreeIsolationDeps['host'] {
   const inspect = fastInspectPathUsage()
   return {
+    guardConversationAccess: () => () => {}, assertResourceAccess: () => {},
     resolveSpawnTarget: async (input) => ({ nodeId: input.requestNodeId ?? 'local', sourceCwd: input.requestCwd ?? repoDir, parentCwd: repoDir }),
     execEnv: (req) => localExecCommand(req.command as string | readonly string[], { cwd: req.cwd ?? repoDir, timeoutMs: req.timeoutMs }),
     executionEnv: (_nodeId, cwd) => new NodeExecutionEnv({ cwd }),
@@ -390,6 +391,7 @@ export function makeFakeIsolation(options: { gatedExistsPath?: string; existsVal
     kvStore, probeEntered, releaseProbe: () => releaseProbe(), execCalls,
     isolation: new WorktreeIsolation({
       host: {
+        guardConversationAccess: () => () => {}, assertResourceAccess: () => {},
         resolveSpawnTarget: async (input) => ({ nodeId: 'local', sourceCwd: input.requestCwd ?? '/repo', parentCwd: '/repo' }),
         execEnv: async (req) => { execCalls.push({ command: req.command, cwd: req.cwd }); return { ok: true, exitCode: 0, output: 'true\n', timedOut: false } },
         executionEnv: ((_n: string, _c: string) => ({

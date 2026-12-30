@@ -5,6 +5,7 @@
 import { randomUUID } from 'node:crypto'
 import { HelmxError, type HelmxPluginContext } from '@helmx/protocol'
 import { errorMessageOf } from '../../shared-helpers.js'
+import { withTriggerAccess } from '../access.js'
 import { shouldNotifyLaunchFailure } from '../workflow.js'
 import { triggerRequestPrefix } from '../contracts.js'
 import type { TriggerPayload } from '../delivery.js'
@@ -64,8 +65,24 @@ export interface CronTickRuntime {
   log: (message: string) => void
 }
 
+function inspectTick(rt: CronTickRuntime, job: CronJob) {
+  try {
+    return withTriggerAccess(rt.ctx.host, 'cron', job, recheck => {
+      const previous = job.workflowPresetId === undefined && job.targetConversationId === undefined ? rt.deps.findActiveRun?.(job.id) : undefined
+      const running = job.workflowPresetId !== undefined ? rt.activeWorkflow(job.id) : undefined
+      const overlap = running !== undefined ? `previous workflow ${running} is still active`
+        : previous !== undefined ? `previous run #${previous.id} is still ${previous.status}` : undefined
+      return { overlap, recheck }
+    })
+  } catch (error) {
+    if (!(error instanceof HelmxError && error.code === 'resource_forbidden')) throw error
+    // Consume this occurrence and persist its denial just like a delivery failure.
+    return { overlap: undefined, recheck: () => { throw error } }
+  }
+}
+
 export function createJobTick(rt: CronTickRuntime) {
-  const { store, clock, deps, scheduleJob, emitError } = rt
+  const { store, clock, scheduleJob, emitError } = rt
   return async function runJobTick(id: string): Promise<void> {
     if (rt.isStopping()) return
     let rev: string | undefined
@@ -84,10 +101,7 @@ export function createJobTick(rt: CronTickRuntime) {
       }
 
       failure = 'active-run check failed'
-      const previous = job.workflowPresetId === undefined && job.targetConversationId === undefined ? deps.findActiveRun?.(id) : undefined
-      const running = job.workflowPresetId !== undefined ? rt.activeWorkflow(id) : undefined
-      const overlap = running !== undefined ? `previous workflow ${running} is still active`
-        : previous !== undefined ? `previous run #${previous.id} is still ${previous.status}` : undefined
+      const { overlap, recheck } = inspectTick(rt, job)
       const fireAt = decision.at
       failure = overlap ? 'overlap skip persistence failed' : 'claim persistence failed; not delivering this time'
       const written = await store.tryUpdateJob(id, rev, current => {
@@ -102,7 +116,7 @@ export function createJobTick(rt: CronTickRuntime) {
       // A writer queued during flush may have disabled, deleted or replaced this generation.
       failure = undefined
       const current = store.findJob(id)
-      if (current?.enabled && current.rev === rev) await dispatchClaimed(rt, current, fireAt, job.lastRunAt)
+      if (current?.enabled && current.rev === rev) await dispatchClaimed(rt, current, fireAt, job.lastRunAt, recheck)
     } catch (error) {
       if (!failure) throw error
       emitError(`cron job ${id} ${failure}`, error)
@@ -122,9 +136,10 @@ export function createJobTick(rt: CronTickRuntime) {
   }
 }
 
-async function dispatchClaimed(rt: CronTickRuntime, job: CronJob, fireAt: number, previousRunAt: number | undefined): Promise<void> {
+async function dispatchClaimed(rt: CronTickRuntime, job: CronJob, fireAt: number, previousRunAt: number | undefined, recheck: () => void): Promise<void> {
   const { ctx, dispatch, store, emitError, log } = rt
   try {
+    recheck()
     await dispatch(job, fireAt)
   } catch (err) {
     const overlap = err instanceof HelmxError && err.code === 'cron_workflow_active'

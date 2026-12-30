@@ -5,7 +5,7 @@
  * and `Mod+K` Omnibox note search.
  */
 import {
-  conversationResource,
+  conversationResource, RECEIPT_GUARD_CAPABILITY_ID, type ReceiptGuard,
   pickDefinedFields,
   NODE_ID_PATTERN,
   s,
@@ -188,6 +188,9 @@ export function createNotesPlugin(): PluginDefinition {
 
       const defaultBinding = ctx.doc<DefaultVaultBinding | null>('default-binding', null, { durable: true })
       const registry = createVaultRegistry({ dataDir: ctx.dataDir, host: ctx.host, sourcesDoc, defaultBinding, getConfig })
+      ctx.provide<ReceiptGuard>(RECEIPT_GUARD_CAPABILITY_ID, {
+        assertCurrent(chain, verified) { assertNoteReceipt(registry, ctx.host, chain, verified) },
+      })
       const indexSync = Idx.createNotesIndexSync({
         dataDir: ctx.dataDir,
         host: ctx.host,

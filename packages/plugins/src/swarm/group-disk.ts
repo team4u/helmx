@@ -1,3 +1,4 @@
+import type { ResourceDelegation } from '@helmx/protocol'
 import { randomUUID } from 'node:crypto'
 import { lstatSync, mkdirSync, opendirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -40,6 +41,7 @@ const schema = `
   CREATE TABLE posts (
     group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE, seq INTEGER NOT NULL CHECK(seq > 0),
     json TEXT NOT NULL CHECK(json_extract(json, '$.groupId') IS group_id AND json_extract(json, '$.seq') IS seq),
+    delegation TEXT NOT NULL CHECK(json_type(delegation) IS 'object'),
     sender TEXT AS (json_extract(json, '$.from')) STORED NOT NULL,
     kind TEXT AS (json_extract(json, '$.kind')) STORED NOT NULL,
     request_key TEXT AS (json_extract(json, '$.idempotencyKey')) STORED,
@@ -147,7 +149,7 @@ export function openSwarmStore(dataDir: string) {
     const remove = db.prepare('DELETE FROM groups WHERE id = ?')
     return {
       catalog, board,
-      commit(record: CollabGroupRecord, posts: readonly BoardPost[] = []) {
+      commit(record: CollabGroupRecord, posts: readonly BoardPost[] = [], delegation: ResourceDelegation) {
         const saved = { ...record, members: record.members.filter((m) => m.lifecycle === 'active') }
         const archived = record.members.length - saved.members.length
         if (archived) saved.archivedMemberCount = (record.archivedMemberCount ?? 0) + archived
@@ -156,7 +158,7 @@ export function openSwarmStore(dataDir: string) {
           if (catalog.put(saved, record.members, head, record.archivedMemberCount ?? 0)) count.run(1)
           for (const post of posts) {
             if (post.groupId !== saved.id || post.seq !== ++head) throw new Error(`Invalid post sequence for ${saved.id}`)
-            board.insert(post)
+            board.insert(post, delegation)
           }
         })
         return saved

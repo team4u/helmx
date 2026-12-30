@@ -10,8 +10,11 @@ import {
   isCoreNamespace,
   isReservedPluginNamespace,
   parseNonEmptyLocalizedText,
+  pickDefinedFields,
   type PluginBuildProvider,
   type PluginDefinition,
+  type PluginManagementHost,
+  type PluginMutationOptions,
   type PluginRegisterFailedSpec,
   type PluginSummary,
 } from '@helmx/protocol';
@@ -36,15 +39,12 @@ import {
   type InspectedPluginDirManifest,
 } from './plugin-manifest.js';
 
-export interface ExternalPluginHost {
-  register(definition: PluginDefinition, options?: { enabled?: boolean; isolateFailure?: boolean; tsRoot?: string }): Promise<void>;
+export interface ExternalPluginHost extends Pick<PluginManagementHost, 'register'> {
   list(): PluginSummary[] | Promise<PluginSummary[]>;
   registerFailed?(spec: PluginRegisterFailedSpec): void;
 }
 
-export interface ReloadablePluginHost extends ExternalPluginHost {
-  unregister(pluginId: string, options?: { force?: boolean; skipInUse?: boolean }): Promise<void>;
-}
+export type ReloadablePluginHost = ExternalPluginHost & Pick<PluginManagementHost, 'unregister'>;
 
 export async function requirePluginSummary(
   host: Pick<ReloadablePluginHost, 'list'>,
@@ -247,7 +247,7 @@ export async function reloadExternalPlugin(
   dataDir: string,
   pluginId: string,
   plugins: ReloadablePluginHost,
-  options: { doctor?: (dir: string) => Promise<void>; buildProvider?: PluginBuildProvider } = {},
+  options: PluginMutationOptions & { doctor?: (dir: string) => Promise<void>; buildProvider?: PluginBuildProvider } = {},
 ): Promise<{ pluginId: string; wasEnabled: boolean; generation: number }> {
   const transform = options.buildProvider?.transformBackendTs;
   if (isBuiltinNamespace(pluginId)) {
@@ -263,6 +263,7 @@ export async function reloadExternalPlugin(
   }
   const sourceDir = source.dir;
   await options.doctor?.(sourceDir);
+  options.assertBeforeCommit?.();
   if ('error' in source) throw source.error;
   const rollbackDefinition = source.definition;
 
@@ -300,7 +301,7 @@ export async function reloadExternalPlugin(
       });
     }
     try {
-      await plugins.unregister(pluginId, { skipInUse: true });
+      await plugins.unregister(pluginId, { skipInUse: true, ...pickDefinedFields(options, 'assertBeforeCommit') });
     } catch (err) {
       if (!(await plugins.list()).some((s) => s.id === pluginId)) await rollback();
       throw err;

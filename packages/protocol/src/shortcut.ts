@@ -95,7 +95,7 @@ export function parsePluginCommandShortcut(raw: string, options?: ParsePluginCom
 
 /** Canonical host-reserved chords that plugin commands cannot claim. */
 export const RESERVED_PLUGIN_COMMAND_SHORTCUTS = Object.freeze([
-  'Mod+K', 'Mod+/', 'Mod+J', 'Mod+I', 'Mod+B', 'Mod+G', 'Mod+Shift+O', 'Ctrl+;', 'Ctrl+L', 'Ctrl+O',
+  'Mod+K', 'Mod+/', 'Mod+J', 'Mod+I', 'Mod+B', 'Mod+G', 'Mod+Shift+O', 'Ctrl+;', 'Ctrl+Shift+;', 'Ctrl+L', 'Ctrl+O',
 ] as const)
 
 export function pluginShortcutConflictKey(shortcut: string | ParsedPluginShortcut, options?: ParsePluginCommandShortcutOptions): string | null {

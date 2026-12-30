@@ -27,7 +27,7 @@ describe('standalone workflow notifications', () => {
       buildStandaloneLaunchNotification(baseRun({ id: 'wf_launch_1', presetId: 'preset_sync', presetName: '每日对账' })),
       {
         type: 'notification', level: 'info',
-        title: { en: 'Workflow started: 每日对账', 'zh-CN': '工作流已启动：每日对账' },
+        title: { en: 'Workflow started', 'zh-CN': '工作流已启动' },
         body: { en: 'Run wf_launch_1', 'zh-CN': '运行 ID：wf_launch_1' },
         view: standaloneRunViewTarget('wf_launch_1'), tag: standaloneRunNoticeTag('wf_launch_1'),
         browser: false, suppressWhenViewing: true,
@@ -44,8 +44,8 @@ describe('standalone workflow notifications', () => {
       })),
       {
         type: 'notification', level: 'info',
-        title: { en: 'Workflow completed: 每日对账', 'zh-CN': '工作流已完成：每日对账' },
-        body: '已同步 12 条账单 · 1.4s',
+        title: { en: 'Workflow completed', 'zh-CN': '工作流已完成' },
+        body: { en: 'Run wf_1 · 1.4s', 'zh-CN': '运行 ID：wf_1 · 1.4s' },
         view: standaloneRunViewTarget('wf_1'), tag: standaloneRunNoticeTag('wf_1'),
         browser: true, suppressWhenViewing: true,
       },
@@ -54,10 +54,10 @@ describe('standalone workflow notifications', () => {
     const failed = buildStandaloneSettlementNotification(baseRun({
       id: 'wf_2', name: 'deploy', status: 'failed', updatedAt: 3_000, settledAt: 3_000, error: 'SSH connection refused\nstack trace line 2',
     }))
-    assert.deepEqual([failed?.level, failed?.title, failed?.body], ['error', { en: 'Workflow failed: deploy', 'zh-CN': '工作流执行失败：deploy' }, 'SSH connection refused'])
+    assert.deepEqual([failed?.level, failed?.title, failed?.body], ['error', { en: 'Workflow failed', 'zh-CN': '工作流执行失败' }, { en: 'Run wf_2 · 2.0s', 'zh-CN': '运行 ID：wf_2 · 2.0s' }])
 
-    const aborted = buildStandaloneSettlementNotification(baseRun({ id: 'wf_3', name: 'cleanup', status: 'aborted', updatedAt: 6_000, settledAt: 6_000 }))
-    assert.deepEqual([aborted?.level, aborted?.body], ['warning', { en: 'Aborted after 5.0s', 'zh-CN': '运行已中止 · 耗时 5.0s' }])
+    const aborted = buildStandaloneSettlementNotification(baseRun({ id: 'wf_3', name: 'cleanup', error: 'private reason', status: 'aborted', updatedAt: 6_000, settledAt: 6_000 }))
+    assert.deepEqual([aborted?.level, aborted?.body], ['warning', { en: 'Run wf_3 · 5.0s', 'zh-CN': '运行 ID：wf_3 · 5.0s' }])
 
     const trigger = { kind: 'cron', id: 'nightly', rev: 'rev-1', deliveryId: 'manual-tick' } as const
     assert.equal(buildStandaloneLaunchNotification(baseRun({ trigger })), null)
@@ -68,7 +68,8 @@ describe('standalone workflow notifications', () => {
         assert.equal(!!buildStandaloneSettlementNotification(baseRun({ notify, status })), notify === 'auto')
       }
       const result = { notify: true, message: 'Check the latest report' }
-      assert.equal(buildStandaloneSettlementNotification(baseRun({ notify, status: 'completed', result }))?.body, notify === 'auto' ? result.message : undefined)
+      assert.deepEqual(buildStandaloneSettlementNotification(baseRun({ notify, status: 'completed', result }))?.body,
+        notify === 'auto' ? { en: 'Run wf_1', 'zh-CN': '运行 ID：wf_1' } : undefined)
     }
 
     const settledBase = baseRun({ status: 'completed', updatedAt: 2_000, settledAt: 2_000 })
@@ -87,11 +88,11 @@ describe('standalone workflow notifications', () => {
     assert.equal(findActiveStandaloneRunForConversation(runs, 21)?.id, 'wf_standalone')
 
     assert.deepEqual(
-      buildStandalonePendingAskNotification(runs[1]!, { id: 'ask_1', title: { en: 'Confirm production rollout?', 'zh-CN': '确认发布到生产环境？' } }),
+      buildStandalonePendingAskNotification(runs[1]!.id),
       {
         type: 'notification', level: 'warning',
-        title: { en: 'Workflow awaiting approval: 发版预检', 'zh-CN': '工作流等待审批：发版预检' },
-        body: { en: 'Confirm production rollout?', 'zh-CN': '确认发布到生产环境？' },
+        title: { en: 'Workflow awaiting approval', 'zh-CN': '工作流等待审批' },
+        body: { en: 'Run wf_standalone', 'zh-CN': '运行 ID：wf_standalone' },
         view: standaloneRunViewTarget('wf_standalone'), tag: standaloneRunNoticeTag('wf_standalone'),
         browser: true, suppressWhenViewing: true,
       },

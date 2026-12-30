@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { errorMessageOf, HelmxError, pickDefinedFields, type ConversationInit, type HelmxPluginContext, type PluginKvHandle } from '@helmx/protocol'
+import { errorMessageOf, HelmxError, pickDefinedFields, type ConversationInit, type HelmxPluginContext, type PluginKvHandle, type ResourceDelegation } from '@helmx/protocol'
 import type { ExecutionSource, WorktreeOrigin } from '../contracts.js'
 import { getConversationOrUndefined } from '../shared-helpers.js'
 import type { Message, MessageReceipt, SendInput } from './message-contracts.js'
@@ -22,6 +22,7 @@ export function diagnostic(ctx: HelmxPluginContext, error: unknown) {
 }
 
 export type Envelope = Omit<Message, 'waiting' | 'replyMessageId' | 'executions'> & {
+  delegation: ResourceDelegation
   // A correction placed before admission makes this reply historical only.
   supersededAtAdmission?: true
   report?: { model: string; thinkingLevel: string; durationMs?: number }
@@ -110,10 +111,16 @@ export function createMessageStore(ctx: HelmxPluginContext, changed: () => void)
     changed()
   }
   // There is no createConversation request key. Recover its exact peer via a unique tag.
-  function restore({ draft, init, tag }: Reservation) {
-    const peers = ctx.host.listConversations({ tag, level: 'top', ownedBy: 'human', limit: 2 }).filter(c => c.tags.includes(tag))
+  function restore(reservation: Reservation) {
+    ctx.host.withDelegation(reservation.draft.delegation, () => restorePeer(reservation))
+  }
+  function restorePeer({ draft, init, tag }: Reservation) {
+    const peers: number[] = []
+    ctx.host.visitConversations({ tag, level: 'top', ownedBy: 'human', requireComplete: true, visit(c) {
+      if (c.tags.includes(tag)) peers.push(c.id)
+    } })
     if (peers.length > 1) throw conflict(`Multiple peers reserved for ${draft.messageId}`)
-    const peer = peers[0]
+    const peer = peers[0] && ctx.host.getConversation(peers[0])
     if (!peer) { kv.delete(draft.messageId); return }
     const row = { ...draft, targetConversationId: peer.id, environment: { profileId: init.profileId ?? peer.profileId, nodeId: init.nodeId ?? peer.nodeId ?? 'local', cwd: init.cwd ?? peer.cwd, ...(init.model && { model: peer.model }) } }
     kv.set(row.messageId, row)

@@ -91,6 +91,9 @@ export function TiersManagerScreen(props: TiersManagerScreenProps): ReactNode {
   const t = usePluginTranslator()
   const { actions, locale, pendingDeleteTier, pendingDeleteTemplate } = model
 
+  if (model.loadError) {
+    return <Screen layout="contained" title={t(C.screenTitle)}><Callout tone="err"><span role="alert">{model.loadError}</span></Callout></Screen>
+  }
   if (model.loading) {
     return <Screen layout="contained" title={t(C.screenTitle)}><LoadingState label={t(C.loading)} /></Screen>
   }

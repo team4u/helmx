@@ -2,9 +2,11 @@
  * cron action declarations (`cron_list`, `cron_create`, `cron_update`, `cron_delete`, `cron_trigger`).
  */
 import { SCHEMA_PRIMITIVES, type HelmxPluginContext } from '@helmx/protocol'
+import { assertRunAccess } from '../../workflow/runs/access.js'
+import { assertReadable } from '../access.js'
 import { triggerActions } from '../contracts.js'
 import { assertTriggerProfileExists, type TriggerDispatchResult } from '../delivery.js'
-import type { CronClock, CronDeps, CronJob } from './contracts.js'
+import { publicCronJob, type CronClock, type CronDeps, type CronJob } from './contracts.js'
 import {
   CRON_CREATE_INPUT_SCHEMA, CRON_DELETE_OUTPUT_SCHEMA, CRON_ID_INPUT_SCHEMA,
   CRON_JOB_OUTPUT_SCHEMA, CRON_LIST_OUTPUT_SCHEMA, CRON_TRIGGER_OUTPUT_SCHEMA,
@@ -26,9 +28,9 @@ export function registerCronActions(ctx: HelmxPluginContext, runtime: CronAction
 
   const action = triggerActions(ctx, 'cron')
   action<Record<string, never>, { jobs: object[] }>('list', SCHEMA_PRIMITIVES.emptyObject, CRON_LIST_OUTPUT_SCHEMA, {
-    description: 'List all cron jobs (incl. mode/lastRunAt/nextRunAt/lastError/lastSkippedAt scheduling state)',
+    description: 'List visible cron jobs (incl. mode/lastRunAt/nextRunAt/lastError/lastSkippedAt scheduling state)',
     idempotent: true,
-    handler: () => ({ jobs: store.readDoc().jobs.map((job) => structuredClone(job)) }),
+    handler: () => ({ jobs: store.listJobs().map(publicCronJob) }),
   })
 
   action<CronCreateInput, { job: object }>('create', CRON_CREATE_INPUT_SCHEMA, CRON_JOB_OUTPUT_SCHEMA, {
@@ -38,7 +40,8 @@ export function registerCronActions(ctx: HelmxPluginContext, runtime: CronAction
       await assertTriggerProfileExists(deps.profiles, job.profileId, 'refusing to schedule against the wrong role')
       const created = await store.createJob(job)
       if (created.enabled) scheduleJob(created.id)
-      return { job: structuredClone(created) }
+      assertReadable(ctx.host, 'cron', created)
+      return { job: publicCronJob(created) }
     },
   })
 
@@ -50,7 +53,8 @@ export function registerCronActions(ctx: HelmxPluginContext, runtime: CronAction
       await assertTriggerProfileExists(deps.profiles, input.profileId, 'refusing to schedule against the wrong role')
       const updated = await store.updateJob(input)
       if (updated.enabled) scheduleJob(updated.id)
-      return { job: structuredClone(updated) }
+      assertReadable(ctx.host, 'cron', updated)
+      return { job: publicCronJob(updated) }
     },
   })
 
@@ -67,6 +71,8 @@ export function registerCronActions(ctx: HelmxPluginContext, runtime: CronAction
     handler: async (input) => {
       const job = store.requireJob(input.id)
       const result = await dispatch(job, clock.now(), true)
+      if ('conversationId' in result) ctx.host.guardConversationAccess(result.conversationId, 'read', job.delegation)
+      else assertRunAccess(ctx.host, result.runId, 'read', undefined, job.delegation)
       return { triggered: true, ...result }
     },
   })

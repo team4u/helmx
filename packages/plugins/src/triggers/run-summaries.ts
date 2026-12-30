@@ -1,4 +1,5 @@
 import { CONVERSATION_STATUSES, SCHEMA_PRIMITIVES, pickDefinedFields, s, type ConversationSummary, type HelmxPluginContext, type Infer } from '@helmx/protocol'
+import { canAccess } from '../resource-access.js'
 import { DEFAULT_TRIGGER_PROFILE_ID, triggerSourceTag, type NormalizedTriggerTarget, type TriggerKind } from './contracts.js'
 
 const RUN_SUMMARY = s.object({
@@ -42,6 +43,7 @@ export function registerTriggerRunSummaries(ctx: HelmxPluginContext, sources: Re
         for (const tag of tags) {
           let summary = byTag.get(tag)
           if (summary?.alerting === 'error' || !byTag.has(tag)) continue
+          if (!run && !canAccess(() => { ctx.host.guardConversationAccess(id, 'read') })) break
           run ??= ctx.host.getConversation(id)
           const { status, pendingAskCount } = run
           if (!summary) {

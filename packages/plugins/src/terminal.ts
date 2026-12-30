@@ -4,6 +4,7 @@
  * and transport-neutral `ctx.channel`.
  */
 import { truncateUtf8 } from '@helmx/env-io'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { finished } from 'node:stream/promises'
 import type { Readable } from 'node:stream'
 import { existsSync } from 'node:fs'
@@ -11,6 +12,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   errorMessageOf,
+  isWorkspaceRelativePath,
   pickDefinedFields,
   HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
   HELMX_SEARCH_CAPABILITY_ID,
@@ -19,6 +21,8 @@ import {
   type ConversationSummary,
   type HelmxPluginContext,
   type PluginActionContext,
+  type PluginActionSpec,
+  type ResourceDelegation,
   type PluginContextResolver,
   type PluginDefinition,
   type PluginSearchItem,
@@ -29,13 +33,17 @@ import {
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import { createWorkspaceFileCache, posixBasename, rankWorkspaceFiles, scanWorkspaceFiles, workspaceFileIcon } from './mentions/workspace-files.js'
 import { compactOneLine, descendingSuggestScore, normalizeSearchLimit, rankSearchCandidates } from './search-utils.js'
-import { PROJECT_CONTEXT_CAPABILITY_ID, type ProjectContextCapability, TERMINAL_WORKSPACE_RESOLVER_CAPABILITY_ID, type TerminalWorkspaceResolverCapability } from './contracts.js'
+import { PROJECT_CONTEXT_CAPABILITY_ID, PROJECTS_PLUGIN_ID, type ProjectContextCapability, TERMINAL_WORKSPACE_RESOLVER_CAPABILITY_ID, type TerminalWorkspaceResolverCapability } from './contracts.js'
 import { createSerialQueue, getConversationOrUndefined } from './shared-helpers.js'
+import { canAccess } from './resource-access.js'
+import { TerminalAccess, modelResource, nodeResource, preferencesResource, presetResource, terminalResource, validateTerminalReference } from './terminal/access.js'
 import { MAX_TERMINAL_ATTACHMENT_BYTES, TERMINAL_ATTACHMENT_ROUTE_PATH, TerminalAttachmentStore, readAttachmentSource, readAttachmentUploadStreamWithLimit, type TerminalAttachmentSource } from './terminal/attachments.js'
 import { TerminalManager, type TerminalExecResult, type TerminalNodeDescriptor, type TerminalPipeProvider } from './terminal/actor.js'
 import * as C from './terminal/contracts.js'
 import { applyPreferencesSave, assertCreateAllowedByScope, extractTerminalFolderName, filterTerminalsByScope, normalizePreferencesDoc, normalizeWorkspaceCwd, type TerminalScopeGuardContext } from './terminal/presets.js'
+import { BUILTIN_DEFAULT_PRESETS } from './terminal/public-presets.js'
 import { TERMINAL_SHORTCUTS } from './terminal/shortcuts.js'
+import { summarizeTerminals } from './terminal/state-machine.js'
 import { clampCols, clampRows } from './terminal/tmux-commands.js'
 
 export * from './terminal/contracts.js'
@@ -46,7 +54,7 @@ const MAX_DIAGNOSTIC_LOG_READ_BYTES = 256 * 1024
 const DEFAULT_DIAGNOSTIC_LOG_TAIL_BYTES = 4096
 
 const PROPAGATED_EXEC_ERROR_CODES = new Set([
-  'node_offline', 'node_draining', 'node_capability_unsupported', 'not_found', 'validation_error',
+  'node_offline', 'node_draining', 'node_capability_unsupported', 'not_found', 'validation_error', 'resource_forbidden', 'config_corrupt',
   'not_supported', 'node_pipe_timeout', 'node_pipe_open_failed', 'node_pipe_closed', 'node_pipe_protocol_error', 'aborted',
 ])
 
@@ -228,11 +236,36 @@ export function createTerminalPlugin(): PluginDefinition {
     ...(assets.prebuiltClientDir === undefined ? { npmDependencies: buildSourceModeNpmDependencies() } : {}),
     definePlugin(ctx) {
       const identityDoc = ctx.doc<C.TerminalIdentityDoc>(C.TERMINAL_IDENTITY_DOC, { ownerId: '', createdAt: 0 }, { public: false, durable: true })
-      const sessionsDoc = ctx.doc<C.TerminalSessionsDoc>(C.TERMINAL_SESSIONS_DOC, { items: [] }, { public: true, durable: true })
-      const presetsDoc = ctx.doc<C.TerminalPresetsDoc>(C.TERMINAL_PRESETS_DOC, { items: [] }, { public: true, durable: true })
+      const sessionsDoc = ctx.doc<C.TerminalSessionsDoc>(C.TERMINAL_SESSIONS_DOC, { items: [] }, {
+        public: true, durable: true,
+        project({ items }) {
+          const access = new TerminalAccess(ctx.host)
+          return { items: items.filter(item => access.visible(item)) }
+        },
+      })
+      const presetsDoc = ctx.doc<C.TerminalPresetsDoc>(C.TERMINAL_PRESETS_DOC, { items: [] }, {
+        public: true, durable: true,
+        project({ items, hiddenBuiltinIds }) {
+          const access = new TerminalAccess(ctx.host)
+          // The browser adds defaults locally, so a hidden override must also suppress its default.
+          const hidden = BUILTIN_DEFAULT_PRESETS.filter(p => hiddenBuiltinIds?.includes(p.id) || !access.visiblePreset(p.id))
+          return { items: items.filter(p => access.visiblePreset(p.id)), ...(hidden.length > 0 && { hiddenBuiltinIds: hidden.map(p => p.id) }) }
+        },
+      })
       const launchDoc = ctx.doc<C.TerminalLaunchDoc>(C.TERMINAL_LAUNCH_DOC, { sessions: {}, presets: {} }, { public: false, durable: true })
-      const summaryDoc = ctx.doc<C.TerminalSummaryDoc>(C.TERMINAL_SUMMARY_DOC, { attentionCount: 0, attentionTone: 'neutral', hasWorking: false, terminals: [] }, { public: true, durable: false })
-      const preferencesDoc = ctx.doc<C.TerminalPreferencesDoc>(C.TERMINAL_PREFERENCES_DOC, C.DEFAULT_TERMINAL_PREFERENCES_DOC, { public: true, durable: true })
+      const summaryDoc = ctx.doc<C.TerminalSummaryDoc>(C.TERMINAL_SUMMARY_DOC, summarizeTerminals([]), {
+        public: true, durable: false,
+        project({ terminals }) {
+          const access = new TerminalAccess(ctx.host)
+          const visible = new Set(sessionsDoc.get().items.filter(item => item.desiredState === 'open' && access.visible(item)).map(item => item.id))
+          return summarizeTerminals(terminals.filter(item => visible.has(item.id)))
+        },
+      })
+      const preferencesDoc = ctx.doc<C.TerminalPreferencesDoc>(C.TERMINAL_PREFERENCES_DOC, C.DEFAULT_TERMINAL_PREFERENCES_DOC, {
+        public: true, durable: true,
+        project: value => canAccess(() => ctx.host.assertResourceAccess(preferencesResource('read').resolve(), 'read'))
+          ? value : { keybindings: [], mobileToolbarIds: [], updatedAt: 0 },
+      })
       const preferencesWrites = createSerialQueue()
 
       const workspaceFileCache = createWorkspaceFileCache()
@@ -243,7 +276,10 @@ export function createTerminalPlugin(): PluginDefinition {
         scopedFs: (target) => ctx.host.scopedFs(target),
         exec: (nodeId, command, args, options) => provider.exec(nodeId, command, args, options),
       })
+      // Compensating cleanup must not inherit the failed request's revoked delegation.
+      const service = AsyncLocalStorage.snapshot()
       const manager = new TerminalManager({
+        cleanup: operation => service(operation), access: new TerminalAccess(ctx.host),
         provider, identityDoc, sessionsDoc, presetsDoc, launchDoc, summaryDoc,
         redact: (text) => ctx.host.redact(text),
         onSessionsRemoved: (removed) => attachmentStore.cleanupSessions(removed),
@@ -265,12 +301,13 @@ export function createTerminalPlugin(): PluginDefinition {
         return { restricted: true, conversationNodeId: convNodeId, conversationCwd: conv.cwd, platform: rawPlatform === 'win32' ? 'win32' : 'posix' }
       }
 
-      const resolveScopeGuard = async (context: Pick<PluginActionContext, 'conversationId'>): Promise<TerminalScopeGuardContext | undefined> => {
+      const resolveScopeGuard = async (context: Pick<PluginActionContext, 'conversationId'>, access: TerminalAccess): Promise<TerminalScopeGuardContext | undefined> => {
         if (context.conversationId === undefined) return undefined
         const conv = getConversationOrUndefined(ctx.host, context.conversationId)
         if (conv === undefined) {
           throw new HelmxError('path_outside_workspace', `path_outside_workspace: conversation #${context.conversationId} not found; refusing to operate with an unverified scope`, 403, { conversationId: context.conversationId })
         }
+        access.conversation(conv.id)
         return resolveScopeGuardForConversation(conv)
       }
 
@@ -282,7 +319,7 @@ export function createTerminalPlugin(): PluginDefinition {
       }
 
       // Interactive WebSocket Channel (`builtin:terminal` / `attach`)
-      ctx.channel<C.TerminalChannelGrantedScope>({
+      ctx.channel<C.TerminalChannelGrantedScope & { delegation: ResourceDelegation }>({
         id: C.TERMINAL_CHANNEL_ID,
         authorizeTicket(rawScope) {
           if (rawScope === null || typeof rawScope !== 'object' || Array.isArray(rawScope)) {
@@ -303,13 +340,46 @@ export function createTerminalPlugin(): PluginDefinition {
             }
             initialSize = { cols: clampCols(rawCols), rows: clampRows(rawRows) }
           }
-          return { ...manager.authorizeTerminalChannel(terminalId), ...(initialSize ?? {}) }
+          const session = manager.getOpenSession(terminalId)
+          const access = new TerminalAccess(ctx.host)
+          access.terminal(session, initialSize ? 'control' : 'send')
+          return { terminalId, delegation: ctx.host.captureDelegation(), ...initialSize }
         },
         onConnect(conn, grantedScope) {
           try {
             const initialSize = grantedScope.cols !== undefined && grantedScope.rows !== undefined
               ? { cols: grantedScope.cols, rows: grantedScope.rows } : undefined
-            manager.attachClient(grantedScope.terminalId, conn, initialSize)
+            ctx.host.withDelegation(grantedScope.delegation, () => {
+              const session = manager.getOpenSession(grantedScope.terminalId)
+              const access = new TerminalAccess(ctx.host)
+              const run = AsyncLocalStorage.snapshot()
+              let closed = false
+              conn.onClose(() => { closed = true })
+              // A shared actor emits under the pipe's context, independent of the ticket holder.
+              const check = (tick: 'control' | 'send' = 'send') => {
+                if (closed) throw new HelmxError('aborted', 'Terminal connection closed', 499)
+                try { run(() => access.terminal(session, tick)) }
+                catch (error) {
+                  closed = true
+                  conn.close(4003, error instanceof HelmxError ? error.code : 'terminal_access_denied')
+                  throw error
+                }
+              }
+              access.terminal(session, initialSize ? 'control' : 'send')
+              manager.attachClient(session.id, {
+                check, checkControl: () => check('control'),
+                send(data) { check(); conn.send(data) },
+                onMessage(listener) {
+                  conn.onMessage(data => {
+                    try { check() } catch { return }
+                    run(() => listener(data))
+                  })
+                },
+                onClose: listener => conn.onClose(listener),
+                close: (code, reason) => conn.close(code, reason),
+                bufferedAmount: () => conn.bufferedAmount(),
+              }, initialSize)
+            })
           } catch (err) {
             conn.close(err instanceof HelmxError && err.status === 404 ? 4004 : 4003, err instanceof HelmxError ? err.code : 'terminal_attach_rejected')
           }
@@ -357,25 +427,38 @@ export function createTerminalPlugin(): PluginDefinition {
         id: string, cliSub: string, idempotent: boolean,
         description: string, cliDescription: string,
         inputSchema: Schema<TIn>, outputSchema: Schema<TOut>,
-        handler: (input: NoInfer<TIn>, scope: TerminalScopeGuardContext | undefined, context: PluginActionContext) => Promise<NoInfer<TOut>> | NoInfer<TOut>,
-        access: 'session' | 'global-write' | 'unscoped' = 'session',
+        resource: PluginActionSpec<NoInfer<TIn>, TOut>['resource'],
+        handler: (input: NoInfer<TIn>, scope: TerminalScopeGuardContext & { access: TerminalAccess }, context: PluginActionContext) => Promise<NoInfer<TOut>> | NoInfer<TOut>,
+        mode: 'session' | 'global-write' | 'unscoped' = 'session',
       ): void => {
         ctx.action<TIn, TOut>({
           id, description, visibility: 'public', exposeToPrompt: false, idempotent, inputSchema, outputSchema,
           cli: { command: ['terminal', cliSub], description: cliDescription },
-          handler: access === 'unscoped'
-            ? (input, context) => handler(input, undefined, context)
-            : async (input, context) => {
-                const scope = await resolveScopeGuard(context)
-                if (access === 'global-write' && scope?.restricted === true) {
-                  throw new HelmxError(
-                    'path_outside_workspace',
-                    `path_outside_workspace: ${id} modifies global terminal configuration and is not allowed under Profile.restrictToCwd (conversation #${context.conversationId})`,
-                    403, { conversationId: context.conversationId, action: id },
-                  )
-                }
-                return handler(input, scope, context)
-              },
+          resource,
+          async handler(input, context) {
+            const access = new TerminalAccess(ctx.host)
+            const profile = mode === 'unscoped' ? undefined : await resolveScopeGuard(context, access)
+            access.check()
+            if (mode === 'global-write' && profile?.restricted) {
+              throw new HelmxError('path_outside_workspace',
+                `path_outside_workspace: ${id} modifies global terminal configuration and is not allowed under Profile.restrictToCwd (conversation #${context.conversationId})`,
+                403, { conversationId: context.conversationId, action: id })
+            }
+            if (resource) {
+              const chain = resource.resolve(input, context)
+              const target = chain[0]!
+              if (target.kind === 'terminal') {
+                const session = manager.getSession(target.id)
+                access.require(delivery => access.terminal(session, delivery ? 'read' : resource.tick))
+              } else {
+                access.require(delivery => access.assert(chain, delivery ? 'read' : resource.tick))
+                if (target.kind === 'node') access.require(delivery => access.node(target.id, delivery ? 'read' : 'run'))
+              }
+            }
+            const result = await handler(input, { restricted: false, ...profile, access }, context)
+            access.deliver()
+            return result
+          },
         })
       }
 
@@ -387,7 +470,7 @@ export function createTerminalPlugin(): PluginDefinition {
         'list', 'list', true,
         'List persistent terminals with live three-axis runtime status',
         'List persistent terminals with live runtime status',
-        C.LIST_INPUT_SCHEMA, C.LIST_OUTPUT_SCHEMA,
+        C.LIST_INPUT_SCHEMA, C.LIST_OUTPUT_SCHEMA, undefined,
         (input, scope) => ({
           items: manager.list(input, scope).items.map((item) => ({
             ...item,
@@ -401,19 +484,23 @@ export function createTerminalPlugin(): PluginDefinition {
 
       reg(
         'mark_read', 'mark-read', true, 'Clear terminal unread badge', 'Clear unread attention indicator on one or all terminals',
-        C.MARK_READ_INPUT_SCHEMA, C.MARK_READ_OUTPUT_SCHEMA, (input, scope) => manager.markRead(input, scope),
+        C.MARK_READ_INPUT_SCHEMA, C.MARK_READ_OUTPUT_SCHEMA, undefined, (input, scope) => manager.markRead(input, scope),
       )
 
       reg(
         'probe_node', 'probe', true,
         'Probe a compute node for terminal multiplexer capabilities (tmux on POSIX, psmux on Windows) and installed CLI presets',
         'Probe a compute node for terminal multiplexer capabilities and installed CLI presets',
-        C.PROBE_NODE_INPUT_SCHEMA, C.PROBE_NODE_OUTPUT_SCHEMA,
-        (input, scope) => {
+        C.PROBE_NODE_INPUT_SCHEMA, C.PROBE_NODE_OUTPUT_SCHEMA, nodeResource,
+        async (input, scope) => {
           if (scope?.restricted === true && scope.conversationNodeId !== undefined && input.nodeId.trim() !== scope.conversationNodeId) {
             throw new HelmxError('path_outside_workspace', `path_outside_workspace: probing node '${input.nodeId}' is outside conversation node '${scope.conversationNodeId}'`, 403, { nodeId: input.nodeId, conversationNodeId: scope.conversationNodeId })
           }
-          return manager.probeNode(input)
+          const result = await manager.probeNode(input)
+          const presets = result.presets.filter(p => scope.access.visiblePreset(p.id))
+          const visible = new Set(presets.map(p => p.probeBinary))
+          const installedBinaries = Object.fromEntries(Object.entries(result.capabilities.installedBinaries).filter(([name]) => visible.has(name)))
+          return { ...result, presets, capabilities: { ...result.capabilities, installedBinaries } }
         },
       )
 
@@ -421,18 +508,18 @@ export function createTerminalPlugin(): PluginDefinition {
         'create', 'create', false,
         'Create a persistent terminal on a local or remote compute node (tmux on POSIX, psmux on Windows)',
         'Create a persistent terminal on a local or remote compute node',
-        C.CREATE_INPUT_SCHEMA, C.CREATE_OUTPUT_SCHEMA,
-        (input, scope, context) => manager.create(
-          { ...input, ...(input.conversationId === undefined && context.conversationId !== undefined ? { conversationId: context.conversationId } : {}) },
-          scope,
-        ),
+        C.CREATE_INPUT_SCHEMA, C.CREATE_OUTPUT_SCHEMA, nodeResource,
+        (input, scope, context) => {
+          if (input.conversationId !== context.conversationId) scope.access.conversation(input.conversationId)
+          return manager.create({ ...input, conversationId: input.conversationId ?? context.conversationId }, scope)
+        },
       )
 
       reg(
         'read', 'read', true,
         'Read terminal scrollback with deterministic pagination, linear substring grep, and alternateScreen detection (live tmux when online, cached tail offline for plain tail reads)',
         'Read or search scrollback output from a persistent terminal',
-        C.READ_INPUT_SCHEMA, C.READ_OUTPUT_SCHEMA,
+        C.READ_INPUT_SCHEMA, C.READ_OUTPUT_SCHEMA, terminalResource('read'),
         async (input, scope) => {
           const res = await manager.read(input, scope)
           return { ...res, content: ctx.host.redact(res.content) }
@@ -443,7 +530,7 @@ export function createTerminalPlugin(): PluginDefinition {
         'send', 'send', false,
         'Send literal text (with safe auto bracketed paste and submit delay), allowlisted named keys, or controlled multi-step sequences to a terminal',
         'Send literal text, allowlisted named keys, or multi-step input sequences to a persistent terminal',
-        C.SEND_INPUT_SCHEMA, C.SEND_OUTPUT_SCHEMA,
+        C.SEND_INPUT_SCHEMA, C.SEND_OUTPUT_SCHEMA, terminalResource('send'),
         (input, scope, context) => manager.send(input, scope, context.signal),
       )
 
@@ -451,7 +538,7 @@ export function createTerminalPlugin(): PluginDefinition {
         'wait', 'wait', true,
         'Wait for a terminal to match linear substring matchText or reach needs_attention, idle_hint, exited, or offline',
         'Wait until a persistent terminal matches output text, reaches a target state, or times out',
-        C.WAIT_INPUT_SCHEMA, C.WAIT_OUTPUT_SCHEMA,
+        C.WAIT_INPUT_SCHEMA, C.WAIT_OUTPUT_SCHEMA, terminalResource('read'),
         async (input, scope, context) => {
           const res = await manager.wait(input, scope, context.signal)
           return {
@@ -465,45 +552,48 @@ export function createTerminalPlugin(): PluginDefinition {
 
       reg(
         'restart', 'restart', false, 'Restart a terminal pane and increment generation', 'Restart a persistent terminal and increment its generation counter',
-        C.RESTART_INPUT_SCHEMA, C.RESTART_OUTPUT_SCHEMA, (input, scope) => manager.restart(input, scope),
+        C.RESTART_INPUT_SCHEMA, C.RESTART_OUTPUT_SCHEMA, terminalResource('control'), (input, scope) => manager.restart(input, scope),
       )
 
       reg(
         'rename', 'rename', false, 'Rename a terminal title', 'Update the display title of a persistent terminal',
-        C.RENAME_INPUT_SCHEMA, C.RENAME_OUTPUT_SCHEMA, (input, scope) => manager.rename(input, scope),
+        C.RENAME_INPUT_SCHEMA, C.RENAME_OUTPUT_SCHEMA, terminalResource('write'), (input, scope) => manager.rename(input, scope),
       )
 
       reg(
         'close', 'close', false, 'Close a terminal and destroy its isolated tmux session', 'Close a persistent terminal and terminate its tmux session',
-        C.CLOSE_INPUT_SCHEMA, C.CLOSE_OUTPUT_SCHEMA, (input, scope) => manager.close(input, scope),
+        C.CLOSE_INPUT_SCHEMA, C.CLOSE_OUTPUT_SCHEMA, terminalResource('control'), (input, scope) => manager.close(input, scope),
       )
 
       reg(
         'presets_list', 'presets', true, 'List built-in and custom terminal presets', 'List effective built-in and custom terminal presets',
-        C.PRESETS_LIST_INPUT_SCHEMA, C.PRESETS_LIST_OUTPUT_SCHEMA, () => manager.presetsList(), 'unscoped',
+        C.PRESETS_LIST_INPUT_SCHEMA, C.PRESETS_LIST_OUTPUT_SCHEMA, undefined,
+        (_, { access }) => ({ items: manager.presetsList().items.filter(item => access.visiblePreset(item.id)) }), 'unscoped',
       )
 
       reg(
         'preset_save', 'preset-save', false, 'Save or override a declarative CLI terminal preset', 'Save or override a declarative terminal preset',
-        C.PRESET_SAVE_INPUT_SCHEMA, C.PRESET_SAVE_OUTPUT_SCHEMA,
-        (input) => manager.presetSave(input), 'global-write',
+        C.PRESET_SAVE_INPUT_SCHEMA, C.PRESET_SAVE_OUTPUT_SCHEMA, presetResource,
+        (input, scope) => manager.presetSave(input, scope.access.check), 'global-write',
       )
 
       reg(
         'preset_delete', 'preset-delete', false, 'Delete a custom preset or reset a built-in override', 'Delete a custom terminal preset or reset a built-in override',
-        C.PRESET_DELETE_INPUT_SCHEMA, C.PRESET_DELETE_OUTPUT_SCHEMA,
-        (input) => manager.presetDelete(input), 'global-write',
+        C.PRESET_DELETE_INPUT_SCHEMA, C.PRESET_DELETE_OUTPUT_SCHEMA, presetResource,
+        (input, scope) => manager.presetDelete(input, scope.access.check), 'global-write',
       )
 
       reg(
         'complete_terminals', 'complete', true,
         'List terminals for @ composer context reference completion',
         'List structured @ reference completion candidates for active terminals',
-        C.COMPLETE_TERMINALS_INPUT_SCHEMA, C.COMPLETE_TERMINALS_OUTPUT_SCHEMA,
+        C.COMPLETE_TERMINALS_INPUT_SCHEMA, C.COMPLETE_TERMINALS_OUTPUT_SCHEMA, undefined,
         async (input, _scope, context) => {
           const effCtx = context.conversationId !== undefined ? context
             : input.conversationId !== undefined ? { ...context, conversationId: input.conversationId } : context
-          const scope = await resolveScopeGuard(effCtx)
+          const access = new TerminalAccess(ctx.host, effCtx.conversationId)
+          const scope = { restricted: false, ...await resolveScopeGuard(effCtx, access), access }
+          access.check()
           return {
             items: manager.completeTerminals(input, scope).items.map((item) => ({
               ...item,
@@ -519,16 +609,23 @@ export function createTerminalPlugin(): PluginDefinition {
         'preset_models', 'preset-models', true,
         'List static and live-probed CLI model options for a terminal preset',
         'List static and live-probed CLI models available for a terminal preset',
-        C.PRESET_MODELS_INPUT_SCHEMA, C.PRESET_MODELS_OUTPUT_SCHEMA, (input, scope) => manager.presetModels(input, scope),
+        C.PRESET_MODELS_INPUT_SCHEMA, C.PRESET_MODELS_OUTPUT_SCHEMA, modelResource,
+        (input, scope) => {
+          const nodeId = input.nodeId?.trim() || 'local'
+          scope.access.require(delivery => scope.access.node(nodeId, !delivery && input.presetId.trim() === 'agy' ? 'run' : 'read'))
+          return manager.presetModels(input, scope)
+        },
       )
 
       reg(
         'list_workspace_files', 'workspace-files', true,
         'List workspace files in a terminal directory',
         'List workspace files in a persistent terminal working directory',
-        C.LIST_WORKSPACE_FILES_INPUT_SCHEMA, C.LIST_WORKSPACE_FILES_OUTPUT_SCHEMA,
+        C.LIST_WORKSPACE_FILES_INPUT_SCHEMA, C.LIST_WORKSPACE_FILES_OUTPUT_SCHEMA, terminalResource('read'),
         async (input, scope, context) => {
           const session = manager.getOpenSession(input.id, scope)
+          const checkFile = scope.access.workspace(session)
+          scope.access.require(() => checkFile())
           assertNodeOnlineForSession(session, 'cannot list workspace files')
           const limit = workspaceLimit(input.limit)
           let files = workspaceFileCache.get(session.nodeId, session.cwd)
@@ -543,12 +640,14 @@ export function createTerminalPlugin(): PluginDefinition {
             )
             workspaceFileCache.set(session.nodeId, session.cwd, files)
           }
-          return {
-            items: rankWorkspaceFiles(files, input.query ?? '', limit).map((relPath) => {
-              const idx = relPath.lastIndexOf('/')
-              return { path: relPath, name: posixBasename(relPath), dir: idx >= 0 ? relPath.slice(0, idx) : '', icon: workspaceFileIcon(relPath) }
-            }),
+          const items: C.TerminalWorkspaceFileItem[] = []
+          for (const path of rankWorkspaceFiles(files, input.query ?? '', files.length)) {
+            if (!canAccess(() => checkFile(path))) continue
+            const idx = path.lastIndexOf('/')
+            items.push({ path, name: posixBasename(path), dir: idx >= 0 ? path.slice(0, idx) : '', icon: workspaceFileIcon(path) })
+            if (items.length === limit) break
           }
+          return { items }
         },
       )
 
@@ -556,15 +655,16 @@ export function createTerminalPlugin(): PluginDefinition {
         'preferences_get', 'preferences', true,
         'Get terminal keybindings and mobile toolbar preferences',
         'Get server-synced terminal keybindings and mobile toolbar preferences',
-        C.PREFERENCES_GET_INPUT_SCHEMA, C.PREFERENCES_OUTPUT_SCHEMA, () => normalizePreferencesDoc(preferencesDoc.get()), 'unscoped',
+        C.PREFERENCES_GET_INPUT_SCHEMA, C.PREFERENCES_OUTPUT_SCHEMA, preferencesResource('read'), () => normalizePreferencesDoc(preferencesDoc.get()), 'unscoped',
       )
 
       reg(
         'preferences_save', 'preferences-save', false,
         'Save terminal keybindings and mobile toolbar preferences',
         'Save server-synced terminal keybindings and mobile toolbar preferences',
-        C.PREFERENCES_SAVE_INPUT_SCHEMA, C.PREFERENCES_OUTPUT_SCHEMA,
-        (input) => preferencesWrites.enqueue(async () => {
+        C.PREFERENCES_SAVE_INPUT_SCHEMA, C.PREFERENCES_OUTPUT_SCHEMA, preferencesResource('manage'),
+        (input, scope) => preferencesWrites.enqueue(async () => {
+          scope.access.check()
           const next = applyPreferencesSave(preferencesDoc.get(), input, Date.now())
           preferencesDoc.set(next)
           await preferencesDoc.flush()
@@ -574,43 +674,48 @@ export function createTerminalPlugin(): PluginDefinition {
 
       reg(
         'resize', 'resize', false, 'Resize the live terminal and return observed pane dimensions', 'Resize the live terminal',
-        C.RESIZE_INPUT_SCHEMA, C.VIEWPORT_OUTPUT_SCHEMA, (input, scope) => manager.syncViewport(input, scope),
+        C.RESIZE_INPUT_SCHEMA, C.VIEWPORT_OUTPUT_SCHEMA, terminalResource('control'), (input, scope) => manager.syncViewport(input, scope),
       )
       reg(
         'redraw', 'redraw', false, 'Trigger a TUI redraw without clearing scrollback', 'Redraw the live terminal',
-        C.VIEWPORT_INPUT_SCHEMA, C.VIEWPORT_OUTPUT_SCHEMA, (input, scope) => manager.syncViewport({ ...input, operation: 'redraw' }, scope),
+        C.VIEWPORT_INPUT_SCHEMA, C.VIEWPORT_OUTPUT_SCHEMA, terminalResource('control'), (input, scope) => manager.syncViewport({ ...input, operation: 'redraw' }, scope),
       )
       reg(
         'resync', 'resync', false, 'Reattach if needed, refresh connected views and return the redacted live screen', 'Resync live terminal views',
-        C.VIEWPORT_INPUT_SCHEMA, C.VIEWPORT_OUTPUT_SCHEMA, (input, scope) => manager.syncViewport({ ...input, operation: 'resync' }, scope),
+        C.VIEWPORT_INPUT_SCHEMA, C.VIEWPORT_OUTPUT_SCHEMA, terminalResource('control'), (input, scope) => manager.syncViewport({ ...input, operation: 'resync' }, scope),
       )
 
       reg(
         'clear', 'clear', false,
         'Clear terminal viewport and tmux scrollback history (redraws only when alternate screen is active)',
         'Clear screen and tmux scrollback history for a persistent terminal',
-        C.CLEAR_INPUT_SCHEMA, C.CLEAR_OUTPUT_SCHEMA, (input, scope) => manager.clear(input, scope),
+        C.CLEAR_INPUT_SCHEMA, C.CLEAR_OUTPUT_SCHEMA, terminalResource('control'), (input, scope) => manager.clear(input, scope),
       )
 
       reg(
         'prune_exited', 'prune-exited', false,
         'Close all exited persistent terminals (optionally filtered by nodeId or clean exitCode === 0)',
         'Close exited persistent terminals and destroy their isolated tmux sessions',
-        C.PRUNE_EXITED_INPUT_SCHEMA, C.PRUNE_EXITED_OUTPUT_SCHEMA, (input, scope) => manager.pruneExited(input, scope),
+        C.PRUNE_EXITED_INPUT_SCHEMA, C.PRUNE_EXITED_OUTPUT_SCHEMA, undefined, (input, scope) => manager.pruneExited(input, scope),
       )
 
       reg(
         'duplicate', 'duplicate', false,
         'Duplicate an existing open terminal in the same node and working directory, preserving its preset, model, and private launch configuration with a unique auto-generated title',
         'Duplicate an existing persistent terminal with the same node, directory, preset, and launch config',
-        C.DUPLICATE_INPUT_SCHEMA, C.DUPLICATE_OUTPUT_SCHEMA, (input, scope, context) => manager.duplicate(input, scope, context.conversationId),
+        C.DUPLICATE_INPUT_SCHEMA, C.DUPLICATE_OUTPUT_SCHEMA, terminalResource('run'),
+        (input, scope, context) => {
+          const source = manager.getOpenSession(input.id, scope)
+          scope.access.require(delivery => scope.access.assert(nodeResource.resolve(source), delivery ? 'read' : 'run'))
+          return manager.duplicate(input, scope, context.conversationId)
+        },
       )
 
       reg(
         'recent_workspaces', 'workspaces', true,
         'List deduplicated workspace directories discovered from active terminals and projects',
         'List recent workspace directories across active terminals and projects',
-        C.RECENT_WORKSPACES_INPUT_SCHEMA, C.RECENT_WORKSPACES_OUTPUT_SCHEMA,
+        C.RECENT_WORKSPACES_INPUT_SCHEMA, C.RECENT_WORKSPACES_OUTPUT_SCHEMA, undefined,
         async (input, scope) => {
           const filterNode = input.nodeId?.trim() || undefined
           const limit = workspaceLimit(input.limit)
@@ -632,9 +737,13 @@ export function createTerminalPlugin(): PluginDefinition {
           }
           for (const { impl } of ctx.consume<ProjectContextCapability>(PROJECT_CONTEXT_CAPABILITY_ID)) {
             for (const project of impl.list()) {
-              if (project.archivedAt !== undefined) continue
+              if (project.archivedAt !== undefined || !canAccess(() => scope.access.assert([{ provider: PROJECTS_PLUGIN_ID, kind: 'project', id: project.id }], 'read'))) continue
               for (const resource of project.resources) {
-                if (resource.kind === 'workspace') add(resource.nodeId, resource.cwd, 'project', 0, false)
+                if (resource.kind !== 'workspace' || !canAccess(() => {
+                  scope.access.node(resource.nodeId, 'read')
+                  scope.access.workspace(resource)()
+                })) continue
+                add(resource.nodeId, resource.cwd, 'project', 0, false)
               }
             }
           }
@@ -654,7 +763,12 @@ export function createTerminalPlugin(): PluginDefinition {
         read: (session: C.TerminalSession) => Promise<TerminalAttachmentSource>,
       ) => {
         const session = manager.getOpenSession(id, caller)
-        const owner = session.conversationId === context.conversationId ? undefined : await resolveScopeGuard({ conversationId: session.conversationId })
+        const access = caller?.access ?? new TerminalAccess(ctx.host)
+        access.require(delivery => {
+          access.terminal(session, delivery ? 'read' : 'write')
+          if (!delivery) access.node(session.nodeId, 'write')
+        })
+        const owner = session.conversationId === context.conversationId ? undefined : await resolveScopeGuard({ conversationId: session.conversationId }, access)
         manager.getOpenSession(id, owner)
         assertNodeOnlineForSession(session, 'cannot store attachment')
         // A terminal created by an unrestricted caller may have a symlinked cwd inside a restricted caller's workspace.
@@ -671,10 +785,12 @@ export function createTerminalPlugin(): PluginDefinition {
           canonicalCwd = verified.canonicalTarget
         }
         const target = canonicalCwd ? { ...session, cwd: canonicalCwd } : session
+        access.check()
         const source = await read(target)
         const result = await attachmentStore.writeAttachment({
           session: target, ...source, restricted: canonicalCwd !== undefined, signal: context.signal,
           assertSessionStillOpen: () => {
+            access.check()
             for (const conversationId of [context.conversationId, session.conversationId]) {
               if (conversationId !== undefined && !getConversationOrUndefined(ctx.host, conversationId)) {
                 throw new HelmxError('path_outside_workspace', `Cannot verify attachment scope for missing conversation #${conversationId}`, 403)
@@ -684,6 +800,8 @@ export function createTerminalPlugin(): PluginDefinition {
             manager.getOpenSession(id, owner)
           },
         })
+        access.deliver()
+        manager.getOpenSession(id, caller)
         return { session, result }
       }
 
@@ -691,9 +809,21 @@ export function createTerminalPlugin(): PluginDefinition {
         'upload_attachment', 'upload-attachment', false,
         'Store an authorized artifact or terminal workspace file as a managed attachment on the terminal node without sending input',
         'Upload an artifact or workspace file to managed terminal storage',
-        C.UPLOAD_ATTACHMENT_INPUT_SCHEMA, C.UPLOAD_ATTACHMENT_OUTPUT_SCHEMA,
+        C.UPLOAD_ATTACHMENT_INPUT_SCHEMA, C.UPLOAD_ATTACHMENT_OUTPUT_SCHEMA, terminalResource('write'),
         async (input, scope, context) => {
-          const { session, result } = await uploadAttachment(input.id, scope, context, target => readAttachmentSource(ctx.host, target, input, context))
+          if (input.artifactId !== undefined && context.conversationId === undefined) scope.access.conversation(input.conversationId)
+          const { session, result } = await uploadAttachment(input.id, scope, context, target => {
+            const path = input.sourcePath
+            if (path !== undefined) {
+              if (!isWorkspaceRelativePath(path)) throw new HelmxError('validation_error', 'Expected a workspace-relative sourcePath', 400)
+              const session = manager.getOpenSession(input.id, scope)
+              const checkFile = scope.access.workspace(session)
+              scope.access.require(() => checkFile(path))
+            }
+            return readAttachmentSource(ctx.host, target, input, context, id => {
+              if (getConversationOrUndefined(ctx.host, id)) scope.access.conversation(id)
+            })
+          })
           return { id: session.id, nodeId: session.nodeId, ...result }
         },
       )
@@ -715,15 +845,30 @@ export function createTerminalPlugin(): PluginDefinition {
 
       // Ecosystem Capabilities
       ctx.provide<TerminalWorkspaceResolverCapability>(TERMINAL_WORKSPACE_RESOLVER_CAPABILITY_ID, {
-        resolveWorkspace: (terminalId) => manager.resolveWorkspace(terminalId),
+        resolveWorkspace(terminalId) {
+          const workspace = manager.resolveWorkspace(terminalId)
+          if (workspace) new TerminalAccess(ctx.host).terminal(workspace, 'read')
+          return workspace
+        },
       })
 
       ctx.provide<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
+        assertBeforeCommit({ reference, conversationId }) {
+          validateTerminalReference(reference)
+          const access = new TerminalAccess(ctx.host, conversationId)
+          access.conversation(conversationId)
+          access.terminal(manager.getOpenSession(reference.id), 'read')
+        },
         async resolve({ reference, conversation, maxBytes, signal }) {
           if (signal?.aborted) throw new HelmxError('aborted', 'Terminal context resolution aborted', 499)
-          if (reference.kind !== 'terminal' || reference.range || reference.expectedRevision) throw new HelmxError('validation_error', 'Invalid terminal reference', 400)
+          validateTerminalReference(reference)
+          const access = new TerminalAccess(ctx.host, conversation.id)
+          access.conversation(conversation.id)
+          access.require(() => access.terminal(manager.getOpenSession(reference.id), 'read'))
           const scope = await resolveScopeGuardForConversation(conversation)
+          access.check()
           const result = await manager.read({ id: reference.id, lines: C.DEFAULT_READ_LINES, ansi: false }, scope)
+          access.deliver()
           const redacted = ctx.host.redact(result.content)
           const header = `[Terminal ${result.id} | state=${result.processState} | source=${result.source}]\n`
           const full = `${header}${redacted}`
@@ -755,13 +900,16 @@ export function createTerminalPlugin(): PluginDefinition {
         }
       }
 
-      const resolveSearchScope = async (conversationId: number | undefined): Promise<TerminalScopeGuardContext | undefined> => {
-        if (conversationId === undefined) return undefined
-        const conv = getConversationOrUndefined(ctx.host, conversationId)
-        if (conv !== undefined) {
-          try { return await resolveScopeGuardForConversation(conv) } catch { /* fall through to fail-closed */ }
+      const resolveSearchScope = async (conversationId: number | undefined): Promise<TerminalScopeGuardContext> => {
+        const access = new TerminalAccess(ctx.host, conversationId)
+        try {
+          const scope = await resolveScopeGuard({ conversationId }, access)
+          access.check()
+          return { restricted: false, ...scope, access }
+        } catch (error) {
+          if (error instanceof HelmxError && ['path_outside_workspace', 'resource_forbidden'].includes(error.code)) return { restricted: true }
+          throw error
         }
-        return { restricted: true }
       }
 
       ctx.provide<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID, {

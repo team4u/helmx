@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, type TestContext } from 'vitest'
 import { HelmxError, type PluginDefinition } from '@helmx/protocol'
@@ -78,6 +78,29 @@ test('env.exec1: 插件边界真实 shell——会话 (nodeId,cwd) 传递、失�
   })
   assert.equal(tolerated.status, 'completed', tolerated.error)
   assert.deepEqual({ ok: (tolerated.result as { ok: boolean }).ok, exitCode: (tolerated.result as { exitCode: number | null }).exitCode }, { ok: false, exitCode: 7 })
+})
+
+test('env.exec 运行的历史输出跟随节点读取权限，恢复读取无需重跑', async t => {
+  const env = await makeEnv(t)
+  const { run } = await env.runWorkflow({
+    script: `${META('node-output')}return (await action('env.exec', { command: ['node', '-p', '123456789'] })).output`,
+    conversationId: env.convId, wait: true,
+  })
+  const dir = join(env.dataDir, 'resource-access')
+  mkdirSync(dir, { recursive: true })
+  const grant = (role: 'None' | 'Viewer') => writeFileSync(join(dir, 'policy.json'), JSON.stringify({ version: 1, groups: [], subjects: [{
+    id: 'user:owner', groups: [], grants: [
+      { scope: { provider: 'core:hub', kind: 'hub', id: 'local' }, role: 'Admin' },
+      { scope: { provider: 'core:nodes', kind: 'node', id: 'local' }, role },
+    ],
+  }] }))
+  assert.match(String(run.result), /123456789/)
+  grant('None')
+  const denied = (await env.inspectRun(run.id)).run
+  assert.equal(denied.errorCode, 'workflow_delivery_failed')
+  assert.equal(denied.result, undefined)
+  grant('Viewer')
+  assert.equal((await env.inspectRun(run.id)).run.result, run.result)
 })
 
 test('env.exec2: 普通插件动作 preflight invalid input 不锁死 resume；声明 idempotent 生效', async (t) => {

@@ -15,13 +15,14 @@ import { getConversationOrUndefined } from '../shared-helpers.js'
 import { isResumableFailedRun, resolveRunDisplayStatus, type ExecutionConversation } from './execution-status.js'
 import { indexWorkflowTasks, RunConversationStates, workflowTaskPage } from './run-pages.js'
 import { matchWorkflowChildLink, type WorkflowChildLink, type WorkflowChildLinkQuery, type WorkflowTaskScope } from './task-scope.js'
-import { firstNonEmptyLine, resolveDisplayName, shouldNotifyStandaloneSettlement } from './standalone-notify.js'
+import { shouldNotifyStandaloneSettlement } from './standalone-notify.js'
 import type { WorkflowRunSessionDocState, WorkflowRunSummary, WorkflowRunsSignalDocState } from '../contracts.js'
 import {
   compactObj,
   formatResultPreview,
   compactRunPresentation,
   slimNodeForHeader,
+  truncateText,
 } from './runs/run-repository.js'
 
 export const MAX_PROJECTED_RUNS_PER_CONVERSATION = 100
@@ -69,7 +70,7 @@ export interface RunsProjection {
   isStopping(): boolean
   refreshRunsSignal(): void
   markStandaloneRunRead(runId: string): number
-  markAllStandaloneRunsRead(): number
+  markAllStandaloneRunsRead(visible: (id: string) => boolean): number
   upsertConversation(conversation: ConversationSummary): void
   reprojectOnConversationDeleted(deletedConversationId: number, purgedRunIds?: readonly string[]): void
 }
@@ -131,44 +132,69 @@ function selectProjectedRuns(convRuns: WorkflowRunSummary[]): WorkflowRunSummary
   return [...running, ...terminals].sort((a, b) => b.createdAt - a.createdAt)
 }
 
-function computeBadge(directRuns: WorkflowRunSummary[]): WorkflowLocalizedBadgeEntry | undefined {
-  if (directRuns.length === 0) return undefined
-  let running = 0
-  let failed = 0
-  for (const r of directRuns) {
-    if (r.status === 'running') running++
-    else if (r.status === 'failed' && r.resumedByRunId === undefined) failed++
-  }
-  const tone: WorkflowLocalizedBadgeEntry['tone'] = running > 0 ? 'accent' : failed > 0 ? 'warn' : 'neutral'
-  if (running === 0 && failed === 0) return { count: directRuns.length, tone }
-  return {
-    count: directRuns.length,
-    tone,
-    footerText: {
-      en: [running > 0 ? `${running} running` : '', failed > 0 ? `${failed} failed` : ''].filter(Boolean).join(' · '),
-      'zh-CN': [running > 0 ? `${running} 运行中` : '', failed > 0 ? `${failed} 失败` : ''].filter(Boolean).join(' · '),
-    },
-  }
+interface BadgeRun {
+  id: string
+  tone: WorkflowLocalizedBadgeEntry['tone']
+  updatedAt: number
 }
 
-interface RunsSignalState {
-  counts: { runningCount: number; standaloneRunningCount: number; standaloneBlockedCount: number }
-  activityItems: ScreenActivityItem[]
+function badgeRun(run: WorkflowRunSummary): BadgeRun {
+  const tone = run.status === 'running' ? 'accent' : run.status === 'failed' && run.resumedByRunId === undefined ? 'warn' : 'neutral'
+  // Progress updates don't change a running badge's priority.
+  return { id: run.id, tone, updatedAt: tone === 'accent' ? run.createdAt : Math.max(run.updatedAt, run.createdAt) }
 }
+
+interface RankedBadge {
+  id: number
+  entry: WorkflowLocalizedBadgeEntry
+  updatedAt: number
+}
+
+const badgePriority = { accent: 0, warn: 1, neutral: 2 }
+const compareBadges = (a: RankedBadge, b: RankedBadge) =>
+  badgePriority[a.entry.tone] - badgePriority[b.entry.tone] || b.updatedAt - a.updatedAt || b.id - a.id
+
+function badgeDoc(badges: RankedBadge[]): WorkflowLocalizedBadgesDocState {
+  return { byConversation: Object.fromEntries(badges.slice(0, MAX_RUN_BADGE_ENTRIES).map(({ id, entry }) => [id, entry])) }
+}
+
+function computeBadge(id: number, runs: BadgeRun[], visible?: (id: string) => boolean): RankedBadge | undefined {
+  let count = 0, running = 0, failed = 0, updatedAt = 0
+  for (const run of runs) {
+    if (visible && !visible(run.id)) continue
+    count++
+    updatedAt = Math.max(updatedAt, run.updatedAt)
+    if (run.tone === 'accent') running++
+    else if (run.tone === 'warn') failed++
+  }
+  if (!count) return undefined
+  const entry: WorkflowLocalizedBadgeEntry = { count, tone: running ? 'accent' : failed ? 'warn' : 'neutral' }
+  if (running || failed) {
+    entry.footerText = {
+      en: [running > 0 ? `${running} running` : '', failed > 0 ? `${failed} failed` : ''].filter(Boolean).join(' · '),
+      'zh-CN': [running > 0 ? `${running} 运行中` : '', failed > 0 ? `${failed} 失败` : ''].filter(Boolean).join(' · '),
+    }
+  }
+  return { id, entry, updatedAt }
+}
+
+// The provider snapshot travels through the replay ring. Bound runs have no activity item.
+export interface RunsSignalSnapshot extends WorkflowRunsSignalDocState {
+  boundRunningIds?: string[]
+}
+
+type RunsSignalState = Omit<RunsSignalSnapshot, 'rev' | 'updatedAt'>
 
 const compareRunsDesc = (a: WorkflowRunSummary, b: WorkflowRunSummary): number => b.createdAt - a.createdAt || a.id.localeCompare(b.id)
 
 function buildStandaloneActivityItem(run: WorkflowRunSummary, tone: 'blocked' | 'working' | 'failed' | 'done'): ScreenActivityItem {
   const nodeId = run.nodeId?.trim()
-  const subtitle =
-    tone === 'blocked' || tone === 'working'
-      ? nodeId && nodeId !== 'local'
-        ? nodeId
-        : undefined
-      : tone === 'failed'
-        ? firstNonEmptyLine(run.error, ACTIVITY_SUBTITLE_MAX_CHARS)
-        : firstNonEmptyLine(run.resultPreview ?? (run.result !== undefined ? formatResultPreview(run.result) : undefined), ACTIVITY_SUBTITLE_MAX_CHARS)
-  const title = resolveDisplayName(run)
+  const preview = tone === 'failed' ? run.error : tone === 'done' ? run.resultPreview : undefined
+  const line = preview?.split(/\r?\n/).find(text => text.trim())?.trim()
+  const subtitle = tone === 'blocked' || tone === 'working'
+    ? nodeId && nodeId !== 'local' ? nodeId : undefined
+    : line && truncateText(line, ACTIVITY_SUBTITLE_MAX_CHARS)
+  const title = run.presetName?.trim() || run.name.trim() || run.id
   return compactObj({ id: run.id, title, subtitle, statusTone: tone, statusLabel: WORKFLOW_ACTIVITY_LABELS[tone] })
 }
 
@@ -206,14 +232,17 @@ function canRetainTaskIndex(index: TaskIndex): boolean {
 export function createRunsProjection(deps: {
   runsDoc: PluginSessionDocHandle<WorkflowRunSessionDocState>
   badgesDoc: PluginDocHandle<WorkflowLocalizedBadgesDocState>
-  runsSignalDoc?: PluginDocHandle<WorkflowRunsSignalDocState>
+  runsSignalDoc?: PluginDocHandle<RunsSignalSnapshot>
   taskScopeDoc: PluginSessionDocHandle<WorkflowTaskScope>
   listRuns: () => WorkflowRunSummary[]
   projectionOf?: (run: WorkflowRunSummary) => WorkflowRunSummary
   taskNodes: (run: WorkflowRunSummary) => WorkflowRunSummary['nodes']
   visitChildren: (visit: (child: ConversationSummary) => void) => void
   getConversation: (id: number) => ConversationSummary
-}): RunsProjection {
+}): RunsProjection & {
+  visibleSignal(value: RunsSignalSnapshot, visible: (id: string) => boolean): WorkflowRunsSignalDocState
+  visibleBadges(visible: (id: string) => boolean): WorkflowLocalizedBadgesDocState
+} {
   const { runsDoc, badgesDoc, runsSignalDoc, taskScopeDoc } = deps
 
   let stopping = false
@@ -231,10 +260,13 @@ export function createRunsProjection(deps: {
   let lastSignalCountsKey = ''
   let lastSignalAt = 0
   let signalTimer: ReturnType<typeof setTimeout> | undefined
+  const runningIds = new Set<string>()
   const unreadStandaloneRunIds = new Set<string>()
 
   const writtenRunsDigestByConv = new Map<number, string>()
-  const badges = new Map<number, { entry: WorkflowLocalizedBadgeEntry; updatedAt: number }>()
+  type BadgeGroup = RankedBadge & { runs: BadgeRun[] }
+  const badges = new Map<number, BadgeGroup>()
+  let badgeOrder: BadgeGroup[] = []
   let badgesInitialized = false
 
   const clearSignalTimer = (): void => {
@@ -254,9 +286,11 @@ export function createRunsProjection(deps: {
     childrenByConv.clear()
     restoredTaskRuns = new WeakMap()
     runsById.clear()
+    runningIds.clear()
     directRunsByConv.clear()
     writtenRunsDigestByConv.clear()
     badges.clear()
+    badgeOrder = []
     unreadStandaloneRunIds.clear()
   }
 
@@ -276,34 +310,39 @@ export function createRunsProjection(deps: {
   }
 
   const signalKeyOf = (state: RunsSignalState): string =>
-    `${historyRev}:${state.counts.runningCount}:${state.counts.standaloneRunningCount}:${state.counts.standaloneBlockedCount}:${JSON.stringify(state.activityItems)}`
+    `${historyRev}:${JSON.stringify(state)}`
 
   function currentRunsSignalState(): RunsSignalState {
     const buckets: Record<keyof typeof WORKFLOW_ACTIVITY_LABELS, WorkflowRunSummary[]> = {
       blocked: [], working: [], failed: [], done: [],
     }
-    let runningCount = 0
+    const boundRunningIds: string[] = []
     const states = new RunConversationStates(deps)
-    for (const run of runsById.values()) {
-      if (run.status === 'running') {
-        runningCount++
-        if (run.conversationId !== undefined) continue
-        const status = resolveRunDisplayStatus(restoredTaskRuns.get(run) ?? run, states)
-        buckets[status === 'blocked' ? 'blocked' : 'working'].push(run)
-      } else if (unreadStandaloneRunIds.has(run.id) && isEligibleUnreadStandaloneRun(run)) {
-        buckets[run.status === 'failed' ? 'failed' : 'done'].push(run)
+    for (const id of runningIds) {
+      const run = runsById.get(id)!
+      if (run.conversationId !== undefined) {
+        boundRunningIds.push(id)
+        continue
       }
+      const status = resolveRunDisplayStatus(restoredTaskRuns.get(run) ?? run, states)
+      buckets[status === 'blocked' ? 'blocked' : 'working'].push(run)
+    }
+    for (const id of unreadStandaloneRunIds) {
+      const run = runsById.get(id)!
+      buckets[run.status === 'failed' ? 'failed' : 'done'].push(run)
     }
     const standaloneBlockedCount = buckets.blocked.length
     const standaloneRunningCount = standaloneBlockedCount + buckets.working.length
     const activityItems: ScreenActivityItem[] = []
     for (const tone of ['blocked', 'working', 'failed', 'done'] as const) {
       for (const run of buckets[tone].sort(compareRunsDesc)) {
-        if (activityItems.length === MAX_WORKFLOW_ACTIVITY_ITEMS) break
         activityItems.push(buildStandaloneActivityItem(run, tone))
       }
     }
-    return { counts: { runningCount, standaloneRunningCount, standaloneBlockedCount }, activityItems }
+    return {
+      runningCount: runningIds.size, standaloneRunningCount, boundRunningIds, activityItems,
+      tone: standaloneBlockedCount > 0 ? 'warn' : standaloneRunningCount > 0 ? 'accent' : 'neutral',
+    }
   }
 
   function writeSignalDoc(state: RunsSignalState): void {
@@ -313,14 +352,7 @@ export function createRunsProjection(deps: {
     signalRev += 1
     lastSignalCountsKey = signalKeyOf(state)
     lastSignalAt = now
-    runsSignalDoc.set({
-      rev: signalRev,
-      runningCount: state.counts.runningCount,
-      standaloneRunningCount: state.counts.standaloneRunningCount,
-      tone: state.counts.standaloneBlockedCount > 0 ? 'warn' : state.counts.standaloneRunningCount > 0 ? 'accent' : 'neutral',
-      activityItems: state.activityItems,
-      updatedAt: now,
-    })
+    runsSignalDoc.set({ ...state, rev: signalRev, updatedAt: now })
   }
 
   function publishRunsSignal(immediate: boolean): void {
@@ -330,7 +362,7 @@ export function createRunsProjection(deps: {
       writeSignalDoc(state)
       return
     }
-    if (state.counts.runningCount === 0) return
+    if (state.runningCount === 0) return
     const elapsed = Date.now() - lastSignalAt
     if (elapsed >= RUNS_SIGNAL_THROTTLE_MS) {
       writeSignalDoc(state)
@@ -373,6 +405,7 @@ export function createRunsProjection(deps: {
     const existing = runsById.get(runId)
     if (existing === undefined) return
     runsById.delete(runId)
+    runningIds.delete(runId)
     if (existing.conversationId !== undefined) removeDirectRun(existing.conversationId, runId)
   }
 
@@ -383,6 +416,8 @@ export function createRunsProjection(deps: {
     if (prevConvId !== undefined) removeDirectRun(prevConvId, run.id)
     const projected = slimProjectedRun(run)
     runsById.set(run.id, projected)
+    if (run.status === 'running') runningIds.add(run.id)
+    else runningIds.delete(run.id)
     const prefix = projected.nodes?.length ?? 0
     if (run.nodes !== undefined && run.nodes.length > prefix) {
       restoredTaskRuns.set(projected, { ...projected, nodes: [
@@ -399,6 +434,7 @@ export function createRunsProjection(deps: {
 
   function hydrateFromListRuns(): void {
     runsById.clear()
+    runningIds.clear()
     directRunsByConv.clear()
     restoredTaskRuns = new WeakMap()
     for (const run of deps.listRuns()) indexRun(run)
@@ -502,28 +538,23 @@ export function createRunsProjection(deps: {
   function updateBadges(ids: Iterable<number>): void {
     let dirty = !badgesInitialized
     for (const id of ids) {
-      const direct = directRuns(id)
-      const runs = direct.length > 0 && findConversation(id) ? direct : []
-      const entry = computeBadge(runs)
-      if (!entry) {
+      if (!directRunsByConv.has(id) || !findConversation(id)) {
         if (badges.delete(id)) dirty = true
         continue
       }
-      const updatedAt = runs.reduce((latest, run) => Math.max(latest, run.updatedAt, run.createdAt), 0)
-      if (JSON.stringify(badges.get(id)?.entry) !== JSON.stringify(entry)) dirty = true
-      badges.set(id, { entry, updatedAt })
-    }
-    if (badges.size > MAX_RUN_BADGE_ENTRIES) {
-      const terminal = [...badges].filter(([, b]) => b.entry.tone === 'neutral')
-        .sort(([a, x], [b, y]) => x.updatedAt - y.updatedAt || a - b)
-      for (const [id] of terminal.slice(0, badges.size - MAX_RUN_BADGE_ENTRIES)) {
-        badges.delete(id)
-        dirty = true
-      }
+      const runs = directRuns(id).map(badgeRun)
+      const previous = badges.get(id)?.runs
+      if (previous?.length === runs.length && previous.every((run, i) => {
+        const next = runs[i]!
+        return run.id === next.id && run.tone === next.tone && run.updatedAt === next.updatedAt
+      })) continue
+      badges.set(id, { ...computeBadge(id, runs)!, runs })
+      dirty = true
     }
     if (!dirty) return
     badgesInitialized = true
-    badgesDoc.set({ byConversation: Object.fromEntries(Array.from(badges, ([id, b]) => [id, b.entry])) })
+    badgeOrder = [...badges.values()].sort(compareBadges)
+    badgesDoc.set(badgeDoc(badgeOrder))
   }
 
   function deleteShard(id: number): void {
@@ -559,6 +590,30 @@ export function createRunsProjection(deps: {
   }
 
   return {
+    visibleSignal({ rev, updatedAt, activityItems, boundRunningIds = [] }, visible) {
+      const items = activityItems.filter(item => visible(item.id))
+      const standaloneRunningCount = items.filter(item => item.statusTone === 'blocked' || item.statusTone === 'working').length
+      const runningCount = standaloneRunningCount + boundRunningIds.filter(visible).length
+      const tone = items.some(item => item.statusTone === 'blocked') ? 'warn' : standaloneRunningCount ? 'accent' : 'neutral'
+      return { rev, updatedAt, runningCount, standaloneRunningCount, tone, activityItems: items.slice(0, MAX_WORKFLOW_ACTIVITY_ITEMS) }
+    },
+    // Badge events invalidate the view. Read both membership and counts from the current index
+    // so replay never has to carry the entire history of run IDs for every conversation.
+    visibleBadges(visible) {
+      const selected: RankedBadge[] = []
+      for (const candidate of badgeOrder) {
+        // Filtering can only lower a conversation's priority and last visible update time.
+        if (selected.length === MAX_RUN_BADGE_ENTRIES && compareBadges(candidate, selected.at(-1)!) >= 0) break
+        const badge = computeBadge(candidate.id, candidate.runs, visible)
+        if (!badge) continue
+        selected.push(badge)
+        if (selected.length >= MAX_RUN_BADGE_ENTRIES) {
+          selected.sort(compareBadges)
+          selected.length = MAX_RUN_BADGE_ENTRIES
+        }
+      }
+      return badgeDoc(selected)
+    },
     taskPage(conversationId, limit, before, focusRunId) {
       if (stopping) throw new HelmxError('workflow_projection_unavailable', '工作流正在停止', 503)
       let index = taskIndexes.get(conversationId)
@@ -621,12 +676,12 @@ export function createRunsProjection(deps: {
       refreshRunsSignal()
       return 1
     },
-    markAllStandaloneRunsRead() {
+    markAllStandaloneRunsRead(visible) {
       if (stopping || unreadStandaloneRunIds.size === 0) return 0
-      const cleared = unreadStandaloneRunIds.size
-      unreadStandaloneRunIds.clear()
-      refreshRunsSignal()
-      return cleared
+      const ids = [...unreadStandaloneRunIds].filter(visible)
+      for (const id of ids) unreadStandaloneRunIds.delete(id)
+      if (ids.length) refreshRunsSignal()
+      return ids.length
     },
     upsertConversation(conversation) {
       if (stopping) return

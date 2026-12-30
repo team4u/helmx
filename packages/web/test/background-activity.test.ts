@@ -312,8 +312,8 @@ test('trailing status slot, on-demand badge doc fetch, and live compacting updat
   assert.ok(indicatorAfterLabel(findNavRow(html, '后台在跑'), '.status-dot-working'))
   const idleRow = findNavRow(html, '纯空闲')
   assert.ok(idleRow.querySelector('.sidebar-status-slot') === null && idleRow.querySelector('.nav-item-main .nav-status-slot') === null)
-  // 空闲且无补充信息的会话单行：更新时间留在标题行，不再有第二行元信息
-  assert.ok(idleRow.querySelector('.helmx-working-set-row-meta') === null && idleRow.querySelector('.sidebar-overview-head-meta time') !== null && !idleRow.querySelector('.sidebar-overview-head-meta')?.classList.contains('sidebar-overview-head-meta-actions-only'))
+  assert.ok(idleRow.querySelector('.helmx-working-set-row-meta time'))
+  assert.ok(idleRow.querySelector('.sidebar-overview-head-meta-actions-only'))
   assert.equal((sidebarConvHtml(html).match(/class="[^"]*\bsidebar-status-slot\b[^"]*"/g) ?? []).length, 3)
 
   // On-demand ensurePluginDoc on mount

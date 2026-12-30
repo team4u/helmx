@@ -38,7 +38,7 @@ import type {
   WhenPendingAsk,
 } from './conversation.js'
 import type { ContextReference } from './context-reference.js'
-import type { ActionPin, ResourceDelegation, ResourceOperation, ResourceRef, ResourceTick } from './resource-contract.js'
+import type { ActionPin, ReceiptRead, ResourceDelegation, ResourceOperation, ResourceRef, ResourceTick } from './resource-contract.js'
 import type { ProcessTokenScope, ScopedProcessTokenHandle } from './core-ops/types.js'
 import type {
   EnvExecRequest,
@@ -172,7 +172,7 @@ export interface PluginActionContext extends PluginTurnContext {
   readonly expectedTarget?: string
   readonly delegation?: ResourceDelegation
   /** Trusted journal sink. This hook records a completed action before checking result disclosure. */
-  readonly onCommitted?: (result: unknown) => Promise<void>
+  readonly onCommitted?: (result: unknown, reads: readonly ReceiptRead[]) => Promise<void>
   /** For prepareAction only. Recheck result disclosure without admitting execution. */
   readonly readResult?: boolean
   readonly assertResourceAccess?: (chain: readonly ResourceRef[], tick: ResourceTick) => void
@@ -679,8 +679,12 @@ export interface PreparedPluginAction {
 
 export interface HelmxHostActionApi {
   captureDelegation(): ResourceDelegation
+  /** Restore a captured ceiling for the whole callback, including nested host calls. */
+  withDelegation<T>(delegation: ResourceDelegation, operation: () => T): T
+  /** Check now. Call the returned guard again at commit or disclosure to verify both policy and membership. */
+  guardConversationAccess(id: number, tick: ResourceTick, delegation?: ResourceDelegation): () => void
   assertResourceAccess(chain: readonly ResourceRef[], tick: ResourceTick, conversationId?: number, delegation?: ResourceDelegation): void
-  assertReceiptAccess(pin: ActionPin, resources: readonly ResourceRef[], target: string, conversationId?: number, delegation?: ResourceDelegation): void
+  assertReceiptAccess(pin: ActionPin, resources: readonly ResourceRef[], target: string | undefined, conversationId?: number, delegation?: ResourceDelegation, reads?: readonly ReceiptRead[]): void
   prepareAction(pluginId: string, actionId: string, input: unknown, context?: PluginActionContext): PreparedPluginAction
   invokeAction(pluginId: string, actionId: string, input: unknown, context?: PluginActionContext): Promise<unknown>
   listActions(): ActionManifest[]
@@ -761,6 +765,11 @@ export interface ResourceReceiptSpec {
   resolve(input: unknown, context: PluginActionContext): readonly ResourceRef[]
 }
 
+/** Synchronous public projection for the reader. Storage and plugin-owned handles remain private to the provider. */
+export interface PluginDocProjection<T> {
+  project?(value: T, conversationId?: number): T
+}
+
 export interface HelmxPluginContext<TConfig = Record<string, unknown>> {
   readonly pluginId: string
   readonly dataDir: string
@@ -773,9 +782,9 @@ export interface HelmxPluginContext<TConfig = Record<string, unknown>> {
   tool<TIn>(spec: PluginToolSpec<TIn>): void
   route(spec: PluginRouteSpec): void
   channel<TScope = unknown>(spec: PluginChannelSpec<TScope>): void
-  doc<TState>(name: string, initial: TState, opts?: PluginDocOptions): PluginDocHandle<TState>
+  doc<TState>(name: string, initial: TState, opts?: PluginDocOptions & PluginDocProjection<TState>): PluginDocHandle<TState>
   sessionDoc<TState>(name: string, initial: TState, opts: PluginSessionDocOptions & { encrypted: true }): EncryptedPluginSessionDocHandle<TState>
-  sessionDoc<TState>(name: string, initial: TState, opts?: PluginSessionDocOptions): PluginSessionDocHandle<TState>
+  sessionDoc<TState>(name: string, initial: TState, opts?: PluginSessionDocOptions & PluginDocProjection<TState>): PluginSessionDocHandle<TState>
   kv<T = unknown>(namespace: string): PluginKvHandle<T>
   provide<T>(capabilityId: string, impl: T): () => void
   consume<T>(capabilityId: string): ReadonlyArray<ProvidedCapability<T>>

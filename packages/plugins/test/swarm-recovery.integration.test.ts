@@ -211,7 +211,7 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
       db.exec('PRAGMA cache_size = 1; BEGIN IMMEDIATE')
       const post = ${JSON.stringify(dirtyPost)}
       db.prepare("UPDATE groups SET json = json_set(json, '$.headSeq', ?) WHERE id = ?").run(post.seq, post.groupId)
-      db.prepare('INSERT INTO posts(group_id, seq, json) VALUES (?, ?, ?)').run(post.groupId, post.seq, JSON.stringify(post))
+      db.prepare('INSERT INTO posts(group_id, seq, json, delegation) VALUES (?, ?, ?, ?)').run(post.groupId, post.seq, JSON.stringify(post), JSON.stringify({ subjects: ['plugin:builtin:swarm'], query: false }))
       db.prepare('DELETE FROM groups WHERE id = ?').run(${JSON.stringify(group2Id)})
       writeSync(1, 'transaction-open')
       process.kill(process.pid, 'SIGKILL')

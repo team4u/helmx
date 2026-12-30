@@ -11,6 +11,8 @@ export const RESOURCE_TICKS = ['read', 'write', 'run', 'send', 'control', 'manag
 export type ResourceTick = typeof RESOURCE_TICKS[number]
 export interface ResourceAccessPort {
   readonly revision: number
+  /** Reuse one policy only for synchronous reads. Reject delivery if the policy changed. */
+  withReadSnapshot<T>(read: () => T): T
   assertAccess(subject: string, chain: readonly ResourceRef[], tick: ResourceTick): void
 }
 
@@ -26,8 +28,39 @@ export interface ResourceDelegation {
   readonly subjects: readonly string[]
   readonly allowActions?: readonly string[]
   readonly conversationId?: number
+  /** Every other origin whose conversation guards must still apply after a relay. */
+  readonly additionalOrigins?: readonly number[]
   readonly principal?: string
   readonly query: boolean
+}
+
+type Origins = Pick<ResourceDelegation, 'conversationId' | 'additionalOrigins'>
+
+/** A delegation can narrow another one, but it cannot replace its originating conversations. */
+export function delegationOrigins(...limits: (Origins | undefined)[]): Origins {
+  const ids = new Set<number>()
+  for (const limit of limits) {
+    if (limit?.conversationId !== undefined) ids.add(limit.conversationId)
+    for (const id of limit?.additionalOrigins ?? []) ids.add(id)
+  }
+  const [conversationId, ...additionalOrigins] = ids
+  if (conversationId === undefined) return {}
+  return additionalOrigins.length ? { conversationId, additionalOrigins } : { conversationId }
+}
+
+/** A successful resource check made while producing a result, never a cached authorization. */
+export interface ReceiptRead {
+  readonly chain: readonly ResourceRef[]
+  readonly subjects: readonly string[]
+  readonly membership?: { readonly root: number; readonly generation: number }
+  readonly guarded?: true
+}
+
+/** Providers with remountable identities verify them again before historical disclosure. */
+export const RECEIPT_GUARD_CAPABILITY_ID = 'helmx.receipt-guard'
+export interface ReceiptGuard {
+  /** The set is local to one provider, subject list and synchronous receipt check. */
+  assertCurrent(chain: readonly ResourceRef[], verified: Set<string>): void
 }
 
 export interface ActionPin {

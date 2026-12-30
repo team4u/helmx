@@ -34,7 +34,9 @@ test('builtin:skill-kits registers public actions with validated inputs and a ma
     assert.equal(action.visibility, 'public')
     assert.equal(action.exposeToPrompt, false)
     const input = action.id === 'export' ? { skillId: 'demo' } : action.id === 'record' ? { id: 'demo' } : {}
-    assert.deepEqual(host.prepareAction(action.pluginId, action.id, input, {}), {
+    const { target, ...flags } = host.prepareAction(action.pluginId, action.id, input, {})
+    assert.ok(target)
+    assert.deepEqual(flags, {
       idempotent: action.id !== 'record', readOnly: action.id === 'status',
     })
   }

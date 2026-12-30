@@ -48,7 +48,7 @@ function protect(overrides: Partial<ContentProtection> = {}): ContentProtection 
   return {
     request: () => ({ project: replacePrivate, finish() {} }),
     capture: (_id, text) => replacePrivate(text),
-    authorize: async () => new Map(),
+    authorize: async () => ({ values: new Map(), assertCurrent() {} }),
     ...overrides,
   }
 }

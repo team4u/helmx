@@ -2,7 +2,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { act, type ComponentType } from 'react'
 import { afterEach, beforeAll, onTestFinished, test } from 'vitest'
-import { COMPOSER_TOOLBAR_SLOT, CONVERSATION_HEADER_SLOT, type ComposerToolbarSlotProps, type ConversationHeaderSlotProps, type ConversationMenuItem } from '@helmx/protocol/browser'
+import { COMPOSER_SCOPE_SLOT, CONVERSATION_HEADER_SLOT, type ComposerScopePickerSlotProps, type ConversationHeaderSlotProps, type ConversationMenuItem } from '@helmx/protocol/browser'
 import type { ProjectDirectory } from '../../plugins/src/projects/contracts.js'
 import { MarkdownView } from '../src/conversation/MarkdownView.js'
 import { ConversationPane } from '../src/conversation/ConversationPane.js'
@@ -44,7 +44,7 @@ function setup(loading = false) {
       { pluginId, surface: 'sidebar.item', spec: { id: 'projects', label: 'Projects', target: `screen:${pluginId}/projects`, conversationGroups: { doc: 'directory', membershipDoc: 'membership', membershipField: 'projectId', label: 'Project', groupParam: 'projectId' } } },
       { pluginId, surface: 'workbench.panel', spec: { id: 'projects', label: 'Project', client: { module: 'index.tsx', export: 'ProjectsPanel' } } },
       { pluginId, surface: 'plugin.slot', spec: { id: 'project-header', target: CONVERSATION_HEADER_SLOT, scope: { topLevelOnly: true }, client: { module, export: 'ProjectHeader' } } },
-      { pluginId, surface: 'plugin.slot', spec: { id: 'project-picker', target: COMPOSER_TOOLBAR_SLOT, client: { module, export: 'ProjectComposer' } } },
+      { pluginId, surface: 'plugin.slot', spec: { id: 'project-picker', target: COMPOSER_SCOPE_SLOT, client: { module, export: 'ProjectComposer' } } },
     ],
     actionOverrides: {
       readGroupMemberships: async ({ conversationIds }) => ({ items: conversationIds.map(conversationId => ({ conversationId,
@@ -408,15 +408,15 @@ test('loading, personal and disabled states keep the original title and clean up
 
 const scope = { pluginId, id: 'alpha' }
 function standby(onAction: () => unknown = () => ({ resources: [{ id: 'doc', kind: 'workspace', nodeId: 'local', cwd: '/docs', name: 'Docs' }] })) {
-  const Picker = client.ProjectComposer as ComponentType<ComposerToolbarSlotProps>
+  const Picker = client.ProjectComposer as ComponentType<ComposerScopePickerSlotProps>
   const h = createBuiltinHostHarness({ pluginId, docs: { directory }, onAction })
   const changes: unknown[] = []
-  const setDraftScope: ComposerToolbarSlotProps['setDraftScope'] = (scope, env) => changes.push([scope, env])
+  const setDraftScope: ComposerScopePickerSlotProps['setDraftScope'] = (scope, env) => changes.push([scope, env])
   const moves: unknown[] = []
-  const draft: NonNullable<ComposerToolbarSlotProps['carryDraft']> = {
+  const draft: NonNullable<ComposerScopePickerSlotProps['carryDraft']> = {
     references: 2, files: 3, blocked: false, move: (scope, env) => moves.push([scope, env]),
   }
-  const picker = (draftScope?: typeof scope, carryDraft?: ComposerToolbarSlotProps['carryDraft']) =>
+  const picker = (draftScope?: typeof scope, carryDraft?: ComposerScopePickerSlotProps['carryDraft']) =>
     <Picker setDraftScope={setDraftScope} draftScope={draftScope} carryDraft={carryDraft}/>
   return { h, changes, picker, draft, moves }
 }

@@ -6,6 +6,7 @@
  */
 import { createKeyedMutex } from '@helmx/env-io'
 import { resolvePublicPresets } from './public-presets.js'
+import type { TerminalAccess } from './access.js'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { omitUndefined, pickDefinedFields, HelmxError, normalizeTargetPath, type PluginInUseItem } from '@helmx/protocol'
 import { errorMessageOf } from '../shared-helpers.js'
@@ -165,6 +166,8 @@ export interface TerminalManagerOptions extends TerminalActorTiming {
   launchDoc: TerminalDocStore<TerminalLaunchDoc>
   summaryDoc: TerminalDocStore<TerminalSummaryDoc>
   redact?: TerminalRedact
+  cleanup?: <T>(operation: () => T) => T
+  access?: TerminalAccess
   onRevokeChannels?: () => void
   onSessionsRemoved?: (removed: ReadonlyArray<TerminalSession>) => Promise<void> | void
 }
@@ -324,7 +327,7 @@ export class TerminalManager {
     const filterNode = input?.nodeId?.trim()
     if (filterNode) sessions = sessions.filter((s) => s.nodeId === filterNode)
     if (input?.conversationId !== undefined) sessions = sessions.filter((s) => s.conversationId === input.conversationId)
-    return { items: filterTerminalsByScope(scope, sessions).map((s) => this.#toViewItem(s)) }
+    return { items: filterTerminalsByScope(scope, sessions).filter(s => !scope?.access || scope.access.visible(s)).map(s => this.#toViewItem(s)) }
   }
 
   async probeNode(input: { nodeId: string; refresh?: boolean }): Promise<TerminalProbeNodeResult> {
@@ -403,6 +406,9 @@ export class TerminalManager {
   async create(input: CreateTerminalInput, scope?: TerminalScopeGuardContext): Promise<{ item: TerminalViewItem; deduplicated: boolean }> {
     const requestId = input.requestId?.trim() ?? ''
     return this.#locks.run(requestId ? `create:${requestId}` : 'create:__global__', async () => {
+      const access = scope?.access
+      access?.check()
+      access?.require(() => access.preset((input.presetId ?? 'shell').trim()))
       const preflight = await this.#prepareCreatePreflight(input, requestId, scope)
       if (preflight.kind === 'deduplicated') return { item: preflight.item, deduplicated: true }
       const openCount = this.#storedSessions().filter(isOpen).length
@@ -417,13 +423,16 @@ export class TerminalManager {
         const ownerId = assertValidOwnerId(this.ownerId)
         const tmuxSessionName = assertValidSessionName(generateTmuxSessionName(id))
         const session = { id, nodeId, ownerId, tmuxSessionName }
+        access?.require(() => access.terminal(session, 'read'))
+        access?.check()
         await this.#launchSession(session, backend, spawnCwd, launch, input)
         try {
+          access?.check()
           await this.#stampSessionOptions(session, backend)
-          const committed = await this.#commitAndAttachSession({ ...session, sessionCwd, requestId, conversationId: input.conversationId }, preflight, backend)
+          const committed = await this.#commitAndAttachSession({ ...session, sessionCwd, requestId, conversationId: input.conversationId }, preflight, backend, access?.check)
           return { item: this.#toViewItem(committed), deduplicated: false }
         } catch (err) {
-          await this.#killSession(nodeId, ownerId, tmuxSessionName, backend)
+          await this.#cleanup(() => this.#killSession(nodeId, ownerId, tmuxSessionName, backend))
           throw err
         }
       } finally {
@@ -458,6 +467,8 @@ export class TerminalManager {
     if (!requestId) return undefined
     const existing = this.#findSession(s => isOpen(s) && s.requestId === requestId)
     if (!existing) return undefined
+    const access = scope?.access
+    access?.require(() => access.terminal(existing, 'read'))
     assertTerminalAccessAllowedByScope(scope, existing)
     return this.#toViewItem(existing)
   }
@@ -475,7 +486,9 @@ export class TerminalManager {
     const effectiveScope: TerminalScopeGuardContext | undefined = scope
       ? { ...scope, ...(scope.platform === undefined && targetNode?.platform === 'win32' ? { platform: 'win32' as const } : {}), ...(memoizedCanonicalize ? { canonicalizePath: memoizedCanonicalize } : {}) }
       : undefined
-    const scopeVerdict = await assertCreateAllowedByScope({ scope: effectiveScope, nodeId, cwd: input.cwd, commandOverride: input.command, presets })
+    const access = scope?.access
+    const allowed = scope?.restricted && access && input.command ? presets.filter(p => access.visiblePreset(p.id)) : presets
+    const scopeVerdict = await assertCreateAllowedByScope({ scope: effectiveScope, nodeId, cwd: input.cwd, commandOverride: input.command, presets: allowed })
     if (targetNode?.platform === 'win32') {
       if (!scopeVerdict) assertAbsoluteWindowsPathInput(input.cwd)
       this.#requireWindowsCanonicalizer(nodeId, 'creation', memoizedCanonicalize)
@@ -519,7 +532,7 @@ export class TerminalManager {
 
   async #launchSession(
     session: SessionIdentity, backend: OnlineBackend, cwd: string,
-    launch: TerminalLaunchConfig | undefined, create?: Pick<CreateTerminalInput, 'cols' | 'rows'>,
+    launch: TerminalLaunchConfig | undefined, create?: Pick<CreateTerminalInput, 'cols' | 'rows'>, check?: () => void,
   ): Promise<void> {
     const { id, nodeId, ownerId, tmuxSessionName } = session
     const { adapter, runtimeContext } = backend
@@ -530,6 +543,7 @@ export class TerminalManager {
       const respawn = await exec(adapter.launch(runtimeContext, { ...params, target: tmuxSessionName }))
       if (respawn.exitCode === 0) return
       this.#assertProbeEpochFresh(nodeId, backend.probeEpoch, 'terminal restart fallback')
+      check?.()
     }
     const result = await exec(adapter.launch(runtimeContext, { ...params, sessionName: tmuxSessionName, cols: create?.cols, rows: create?.rows }))
     if (result.exitCode !== 0) {
@@ -546,12 +560,14 @@ export class TerminalManager {
     meta: SessionIdentity & { sessionCwd: string; requestId: string; conversationId?: number },
     preflight: CreatePreflightReady,
     backend: TerminalBackend,
+    check?: () => void,
   ): Promise<TerminalSession> {
     const { id, nodeId, ownerId, tmuxSessionName, sessionCwd, requestId, conversationId } = meta
     const { preset, explicitTitle, selectedModel, launch } = preflight
     let committed!: TerminalSession
     await this.#mutateSessions(
       (current) => {
+        check?.()
         const title = explicitTitle ?? allocateUniqueAutoTerminalTitle({ presetName: preset.name, cwd: sessionCwd, existingTitles: new Set(current.filter(isOpen).map((s) => s.title)) })
         committed = {
           id, nodeId, cwd: sessionCwd, title, presetId: preset.id, tmuxSessionName, ownerId, generation: 1,
@@ -584,6 +600,7 @@ export class TerminalManager {
     const launch = this.#getLaunch().sessions[src.id]
     const rt = this.#actors.get(src.id)?.getDetailedRuntime()
     const conversationId = conversationIdOverride ?? src.conversationId
+    if (conversationIdOverride === undefined) scope?.access?.conversation(conversationId)
     return this.create(omitUndefined({
       nodeId: src.nodeId, cwd: src.cwd, presetId: src.presetId, model: src.model,
       ...cloneLaunchConfig(launch), title: input.title,
@@ -619,7 +636,7 @@ export class TerminalManager {
       if (!deduplicated) {
         const stop = this.#stopController.signal
         const signal = callerSignal ? AbortSignal.any([callerSignal, stop]) : stop
-        await this.#ensureActor(session).sendInput({ ...input, humanInteraction: false, signal })
+        await this.#ensureActor(session).sendInput({ ...input, humanInteraction: false, signal, check: scope?.access?.check })
         if (requestId) this.#sendDedup.record(settledKey)
       }
       return { id, accepted: true, deduplicated, generation: session.generation }
@@ -667,16 +684,19 @@ export class TerminalManager {
     if (signal.aborted) return buildRes('cancelled')
     const waitId = randomUUID()
     this.#activeWaits.set(waitId, { terminalId: session.id, nodeId: session.nodeId })
-    return new Promise<TerminalWaitResult>((resolve) => {
+    return new Promise<TerminalWaitResult>((resolve, reject) => {
       let polling: false | 'initial' | 'refresh' = false
-      const finish = (...args: Parameters<typeof buildRes>) => {
-        if (!this.#activeWaits.delete(waitId)) return
+      const release = () => {
+        if (!this.#activeWaits.delete(waitId)) return false
         clearTimeout(timer)
         clearInterval(metaTimer)
         unsubState()
         unsubOutput?.()
         signal.removeEventListener('abort', cancel)
-        resolve(buildRes(...args))
+        return true
+      }
+      const finish = (...args: Parameters<typeof buildRes>) => {
+        if (release()) resolve(buildRes(...args))
       }
       const cancel = () => finish('cancelled')
       const matchState = () => {
@@ -689,6 +709,10 @@ export class TerminalManager {
       }
       const poll = async (initial = false) => {
         if (polling) return
+        try { scope?.access?.check() } catch (error) {
+          if (release()) reject(error)
+          return
+        }
         polling = initial ? 'initial' : 'refresh'
         if (actor.isPipeAttached) await actor.refreshMetadata().catch(() => undefined)
         if (!this.#activeWaits.has(waitId)) return
@@ -720,7 +744,8 @@ export class TerminalManager {
       const launch = this.#getLaunch().sessions[session.id]
       const cwd = await this.#resolveRestartCwd(session, backend.runtimeContext, scope)
       this.#assertProbeEpochFresh(session.nodeId, backend.probeEpoch, 'terminal restart')
-      await this.#launchSession(session, backend, cwd, launch)
+      scope?.access?.check()
+      await this.#launchSession(session, backend, cwd, launch, undefined, scope?.access?.check)
 
       const updated: TerminalSession = { ...session, generation: session.generation + 1 }
       await this.#replaceSession(updated)
@@ -747,7 +772,7 @@ export class TerminalManager {
     const title = validateTerminalTitle(input.title)
     return this.#withOpenSession(input, scope, async (session) => {
       const updated: TerminalSession = { ...session, title }
-      await this.#replaceSession(updated)
+      await this.#replaceSession(updated, scope?.access?.check)
       this.#actors.get(session.id)?.updateSession(updated)
       this.#publishSummary()
       return { item: this.#toViewItem(updated) }
@@ -758,17 +783,21 @@ export class TerminalManager {
     const trimmed = input.id.trim()
     this.#endSendBatch(trimmed)
     return this.#locks.run(`term:${trimmed}`, async () => {
-      const session = this.#findSession(s => s.id === trimmed)
-      if (!session) throw new HelmxError('not_found', `Terminal '${input.id}' not found`, 404, { id: input.id })
+      const session = this.getSession(trimmed)
+      const check = () => {
+        scope?.access?.check()
+        scope?.access?.terminal(session, 'control')
+      }
+      check()
       assertTerminalAccessAllowedByScope(scope, session)
       // Persist intent before remote I/O. Reads and tickets bypass the operation queue.
       if (isOpen(session)) {
-        await this.#replaceSession({ ...session, desiredState: 'closing' })
+        await this.#replaceSession({ ...session, desiredState: 'closing' }, check)
         this.#actors.get(trimmed)?.dispose(1000, 'terminal_closed')
         this.#actors.delete(trimmed)
         this.#publishSummary()
       }
-      const tombstoned = !(await this.#finishClose(session))
+      const tombstoned = !(await this.#cleanup(() => this.#finishClose(session)))
       return { id: session.id, closed: true, tombstoned }
     })
   }
@@ -780,7 +809,8 @@ export class TerminalManager {
       }
       const actor = this.#ensureActor(session)
       if (!actor.isPipeAttached) await actor.attach()
-      const viewport = await actor.syncViewport('operation' in input ? input.operation : input)
+      scope?.access?.check()
+      const viewport = await actor.syncViewport('operation' in input ? input.operation : input, scope?.access?.check)
       if ('content' in viewport) viewport.content = this.#redactText(viewport.content)
       return { id: session.id, generation: session.generation, ...viewport }
     })
@@ -793,18 +823,20 @@ export class TerminalManager {
       }
       const actor = this.#ensureActor(session)
       if (!actor.isPipeAttached) await actor.attach()
-      const res = await actor.clearScreen()
+      const res = await actor.clearScreen(scope?.access?.check)
       return { id: session.id, clearedHistory: res.clearedHistory, alternateScreen: res.alternateScreen }
     })
   }
 
   async pruneExited(input?: { nodeId?: string; onlyClean?: boolean }, scope?: TerminalScopeGuardContext): Promise<TerminalPruneExitedResult> {
-    const listed = this.list({ nodeId: input?.nodeId }, scope).items
+    const access = scope?.access
+    const listed = this.list({ nodeId: input?.nodeId }, scope).items.filter(item => !access || access.visible(item, 'control'))
     const candidates = listed.filter((item) => item.processState === 'exited' && (input?.onlyClean !== true || item.exitCode === 0))
     const closedIds: string[] = [], tombstonedIds: string[] = []
     for (const item of candidates) {
       try {
         const res = await this.close({ id: item.id }, scope)
+        access?.require(() => access.terminal(item, 'read'))
         if (res.tombstoned) tombstonedIds.push(item.id)
         else if (res.closed) closedIds.push(item.id)
       } catch (err) {
@@ -824,16 +856,18 @@ export class TerminalManager {
   presetsList(): { items: TerminalPublicPreset[] } { return { items: resolvePublicPresets(this.#opts.presetsDoc.get()) } }
   #effectivePresets(): TerminalPreset[] { return mergePresets(this.#opts.presetsDoc.get(), this.#getLaunch().presets) }
 
-  async presetSave(input: PresetSaveInput): Promise<{ item: TerminalPublicPreset }> {
+  async presetSave(input: PresetSaveInput, check?: () => void): Promise<{ item: TerminalPublicPreset }> {
     return this.#locks.run('__presets_doc__', async () => {
+      check?.()
       const { nextDoc, nextLaunch, saved } = savePresetInDoc(this.#opts.presetsDoc.get(), input, this.#getLaunch().presets)
       await this.#persistPresets(nextDoc, nextLaunch)
       return { item: saved }
     })
   }
 
-  async presetDelete(input: { id: string }): Promise<{ id: string; deleted: boolean; resetToBuiltin: boolean }> {
+  async presetDelete(input: { id: string }, check?: () => void): Promise<{ id: string; deleted: boolean; resetToBuiltin: boolean }> {
     return this.#locks.run('__presets_doc__', async () => {
+      check?.()
       const { nextDoc, nextLaunch, deleted, resetToBuiltin } = deletePresetFromDoc(this.#opts.presetsDoc.get(), input.id, this.#getLaunch().presets)
       await this.#persistPresets(nextDoc, nextLaunch)
       return { id: input.id.trim(), deleted, resetToBuiltin }
@@ -911,6 +945,12 @@ export class TerminalManager {
     }
   }
 
+  getSession(id: string): TerminalSession {
+    const session = this.#findSession(s => s.id === id)
+    if (!session) throw new HelmxError('not_found', `Terminal '${id}' not found`, 404, { id })
+    return session
+  }
+
   getOpenSession(id: string, scope?: TerminalScopeGuardContext): TerminalSession {
     const trimmed = id.trim()
     const session = this.#findOpenSession(trimmed)
@@ -927,9 +967,13 @@ export class TerminalManager {
         ...(input.id !== undefined ? { id: input.id } : {}), ...(input.all !== undefined ? { all: input.all } : {}),
       })
     }
-    const targets = hasId ? [this.getOpenSession(trimmedId!, scope).id] : this.list(undefined, scope).items.map((i) => i.id)
+    const access = scope?.access
+    const targets = hasId ? [this.getOpenSession(trimmedId!, scope)] : this.list(undefined, scope).items.filter(i => !access || access.visible(i, 'write'))
     let cleared = 0
-    for (const id of targets) if (this.#actors.get(id)?.clearUnreadAttention() === true) cleared += 1
+    for (const item of targets) {
+      access?.terminal(item, 'write')
+      if (this.#actors.get(item.id)?.clearUnreadAttention() === true) cleared += 1
+    }
     if (cleared > 0) this.#publishSummary()
     return { cleared }
   }
@@ -942,6 +986,7 @@ export class TerminalManager {
     for (const stored of this.#storedSessions()) {
       if (targetNodeId !== undefined && stored.nodeId !== targetNodeId) continue
       const session = toPublicSession(stored)
+      if (this.#opts.access && !this.#opts.access.visible(session, isOpen(session) ? 'read' : 'control')) continue
       const group = byNode.get(session.nodeId)
       if (group) group.push(session)
       else byNode.set(session.nodeId, [session])
@@ -958,6 +1003,7 @@ export class TerminalManager {
           const session = this.#findSession(s => s.id === initial.id)
           if (!session || session.generation !== initial.generation || session.desiredState !== initial.desiredState) return
           if (session.desiredState === 'closing') return remote && this.#finishClose(session)
+          if (this.#opts.access && !this.#opts.access.visible(session)) return
           const actor = this.#ensureActor(session)
           if (!remote) return actor.markProcessState('offline')
           const entry = remote.byName.get(session.tmuxSessionName)
@@ -975,25 +1021,42 @@ export class TerminalManager {
   }
 
   nodeBusyReason(nodeId: string): string | undefined {
-    for (const w of this.#activeWaits.values()) if (w.nodeId === nodeId) return `terminal '${w.terminalId}' has an active wait operation`
+    for (const w of this.#activeWaits.values()) if (w.nodeId === nodeId) {
+      if (this.#opts.access && !this.#opts.access.visible({ id: w.terminalId, nodeId })) return 'Terminal is busy'
+      return `terminal '${w.terminalId}' has an active wait operation`
+    }
     const now = this.#now()
     for (const a of this.#actors.values()) {
       if (a.session.nodeId === nodeId && a.attachedClients > 0 && a.lastHumanInteractionAt > 0 && now - a.lastHumanInteractionAt <= ACTIVE_INTERACTION_BUSY_WINDOW_MS) {
+        if (this.#opts.access && !this.#opts.access.visible(a.session)) return 'Terminal is busy'
         return `terminal '${a.id}' has recent interactive user input`
       }
     }
     return undefined
   }
 
-  liveTasks(): string[] { return [...this.#sends.keys()] }
+  liveTasks(): string[] {
+    const access = this.#opts.access
+    if (!access || !this.#sends.size) return [...this.#sends.keys()]
+    const visible = new Set(this.#openSessions().filter(s => access.visible(s)).map(s => s.id))
+    return [...new Set(Array.from(this.#sends, ([key, task]) => visible.has(task.id) ? key : 'terminal-send:restricted'))]
+  }
 
   inUse(): PluginInUseItem[] {
     const items: PluginInUseItem[] = []
+    const access = this.#opts.access
+    let restricted = false
     for (const s of this.#openSessions()) {
+      if (access && !access.visible(s)) { restricted = true; continue }
       const n = this.#actors.get(s.id)?.attachedClients ?? 0
       items.push({ kind: 'terminal', id: s.id, label: n > 0 ? `${s.title} (${s.nodeId}, ${n} attached client${n === 1 ? '' : 's'})` : `${s.title} (${s.nodeId})` })
     }
-    for (const [id, w] of this.#activeWaits) items.push({ kind: 'terminal_wait', id, label: `active wait on terminal ${w.terminalId}` })
+    for (const [id, w] of this.#activeWaits) {
+      if (access && !access.visible({ id: w.terminalId, nodeId: w.nodeId })) { restricted = true; continue }
+      items.push({ kind: 'terminal_wait', id, label: `active wait on terminal ${w.terminalId}` })
+    }
+    // Hidden resources must still block deactivation, without exposing their count or identity.
+    if (restricted) items.push({ kind: 'terminal', id: 'restricted', label: 'Terminal is in use' })
     return items
   }
 
@@ -1015,6 +1078,7 @@ export class TerminalManager {
   // Internal helpers
   #withOpenSession<T>(input: { id: string; expectedGeneration?: number }, scope: TerminalScopeGuardContext | undefined, run: (session: TerminalSession) => Promise<T>) {
     return this.#locks.run(`term:${input.id.trim()}`, () => {
+      scope?.access?.check()
       const session = this.getOpenSession(input.id, scope)
       this.#assertGeneration(session, input.expectedGeneration)
       return run(session)
@@ -1147,8 +1211,11 @@ export class TerminalManager {
     })
   }
 
-  #replaceSession(updated: TerminalSession): Promise<void> {
-    return this.#mutateSessions(current => current.map(s => s.id === updated.id ? updated : s))
+  #replaceSession(updated: TerminalSession, check?: () => void): Promise<void> {
+    return this.#mutateSessions(current => {
+      check?.()
+      return current.map(s => s.id === updated.id ? updated : s)
+    })
   }
 
   #ensureActor(session: TerminalSession, launch?: TerminalLaunchConfig): TerminalActor {
@@ -1250,9 +1317,14 @@ export class TerminalManager {
     return session.ownerId === this.ownerId && entry.ownerId === this.ownerId && entry.terminalId === session.id
   }
 
+  #cleanup<T>(operation: () => T): T {
+    return this.#opts.cleanup ? this.#opts.cleanup(operation) : operation()
+  }
+
   /** List under the terminal lock. A queued reconcile may have seen a different owner. */
   async #finishClose(session: TerminalSession): Promise<boolean> {
     const { id, nodeId, ownerId, tmuxSessionName } = session
+    if (this.#opts.access && !this.#opts.access.visible(session, 'control')) return false
     const remote = await this.#listRemoteSessions(nodeId)
     if (!remote || this.#stopped || ownerId !== this.ownerId || remote.epoch !== this.#probe(nodeId).epoch) return false
     // A rename preserves the stamps. A reused name or conflicting stamp prevents proving absence.
@@ -1261,6 +1333,7 @@ export class TerminalManager {
     if (candidates.length > 1) return false
     const [entry] = candidates
     if (entry) {
+      if (this.#opts.access && !this.#opts.access.visible(session, 'control')) return false
       if (!this.#owns(session, entry) || !(await this.#killSession(nodeId, ownerId, entry, remote.backend))) return false
     } else if (entries.some(e => !e.ownerId || !e.terminalId)) return false
     if (remote.epoch !== this.#probe(nodeId).epoch) return false

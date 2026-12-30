@@ -135,7 +135,7 @@ describe('acp JSON-RPC 2.0 transport', () => {
       if (method === closeAfter) mem.pipe.stdout.emit('error', new Error('stream closed in the same read'))
     })
     const open = (conversationId: number, signal?: AbortSignal) => pool.openSlot({
-      agent, conversationId, signal, nodeId: 'local', cwd: process.cwd(), modelOption: agent.selectedModels[0]!,
+      agent, conversationId, signal, assertRun: () => {}, nodeId: 'local', cwd: process.cwd(), modelOption: agent.selectedModels[0]!,
     })
     return { pool, agent, open, mem }
   }
@@ -165,7 +165,7 @@ describe('acp JSON-RPC 2.0 transport', () => {
     const pool = new AcpProcessPool({
       ctx: { host: { secrets } } as never, getAgent: () => undefined, getAgents: () => [], statusDoc: { set() {} } as never,
     })
-    await assert.rejects(pool.probe({ command: 'fake-acp', secretEnv: { FIRST: 'one', SECOND: 'two' } }), /registration failed/)
+    await assert.rejects(pool.probe({ command: 'fake-acp', secretEnv: { FIRST: 'one', SECOND: 'two' } }, () => {}), /registration failed/)
     assert.equal(active, 0)
   })
 

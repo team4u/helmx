@@ -12,7 +12,6 @@ import {
   agentGateResultMissingError,
   assertPin,
   pinAction,
-  type ActionManifest,
   errorMessageOf,
   isAbsoluteTargetPath,
   isCoreNamespace,
@@ -42,7 +41,7 @@ import { actionJournalKey } from '../dsl/journal.js'
 import type { ActionBinding, PreparedAction } from '../dsl/types.js'
 import type { RunsProjection } from '../projection.js'
 import { buildStandaloneLaunchNotification, buildStandaloneSettlementNotification } from '../standalone-notify.js'
-import { assertRunAccess, rememberReceipt } from './access.js'
+import { assertRunAccess, assertWorkflowReceipt, envExecManifest, rememberReceipt } from './access.js'
 import { workflowDefinitionRef } from '../reference-model.js'
 import { resolveWorkflowLocation } from './launch.js'
 import { runTargetNodeScript } from './node-script-runner.js'
@@ -52,8 +51,8 @@ import type { ActiveRun, BackgroundReportInfo, DslWorkflowRunHeader, WorkflowSer
 
 export type { WorkflowServiceHost } from './types.js'
 
-export const BUILTIN_ENV_EXEC_PLUGIN = 'env'
-export const BUILTIN_ENV_EXEC_ACTION = 'exec'
+export const BUILTIN_ENV_EXEC_PLUGIN = envExecManifest.pluginId
+export const BUILTIN_ENV_EXEC_ACTION = envExecManifest.id
 
 export interface ValidatedEnvExecInput extends Omit<EnvExecRequest, 'conversationId' | 'stream'> {
   allowFailure?: boolean
@@ -181,15 +180,6 @@ function actionCaller(run: ActiveRun): number | undefined {
   return run.header.kind === 'workflow' ? run.header.callerConversationId ?? run.conversationId : run.conversationId
 }
 
-const envExecManifest: ActionManifest = {
-  pluginId: BUILTIN_ENV_EXEC_PLUGIN, id: BUILTIN_ENV_EXEC_ACTION, description: 'env.exec',
-  inputSchema: { type: 'object', required: ['command'] },
-  outputSchema: {
-    type: 'object', additionalProperties: false, required: ['ok', 'exitCode', 'output', 'timedOut'],
-    properties: { ok: { type: 'boolean' }, exitCode: { type: ['integer', 'null'] }, output: { type: 'string' }, timedOut: { type: 'boolean' } },
-  },
-}
-
 function actionTarget(host: WorkflowServiceHost, run: ActiveRun, qualified: string, input: unknown): string {
   const target = run.header.kind === 'workflow' ? run.header : undefined
   const env = qualified === 'env.exec'
@@ -228,6 +218,11 @@ export function prepareEngineAction(
     }
     const pin = pinAction(envExecManifest)
     if (expected) assertPin(expected.pin, pin)
+    if (readResult && expected) {
+      assertWorkflowReceipt(host, expected, conversationId, delegation)
+      rememberReceipt(run, expected)
+      return { binding: expected, idempotent: false }
+    }
     return { binding: { pin, manifest: envExecManifest, request, runId: run.runId }, idempotent: false }
   }
   if (!host.prepareAction) throw new HelmxError('not_supported', '工作流宿主缺少动作预检端口', 501)
@@ -249,7 +244,10 @@ export function prepareEngineAction(
   if ((binding.manifest.resource && (!prepared.target || !prepared.resources?.length)) || (expected && expected.target !== prepared.target)) {
     throw new HelmxError('resource_changed', '无法核实原动作目标', 409)
   }
-  if (readResult && expected?.manifest.resource) rememberReceipt(run, expected)
+  if (readResult && expected && (expected.manifest.resource || expected.disclosure?.reads.length)) {
+    assertWorkflowReceipt(host, expected, conversationId, delegation)
+    rememberReceipt(run, expected)
+  }
   return { binding: compactObj({ ...binding, target: prepared.target, resources: prepared.resources }), idempotent: prepared.idempotent }
 }
 
@@ -270,6 +268,11 @@ export async function invokeEngineAction(
   if (qualified === 'env.exec') {
     const parsed = validateEnvExecInput(host, input)
     const wfHeader = run.header.kind === 'workflow' ? run.header : undefined
+    const location = resolveWorkflowLocation(parsed, run.conversationId === undefined ? wfHeader : host.getConversation(run.conversationId))
+    const chain = [{ provider: 'core:nodes', kind: 'node', id: location.nodeId ?? 'local' }]
+    host.assertResourceAccess(chain, 'run', conversationId, delegation)
+    const subjects = new Set(delegation?.subjects ?? host.captureDelegation().subjects)
+    if (run.conversationId !== undefined) subjects.add(`agent:${run.conversationId}`)
     const execPromise = host.execEnv?.(
       compactObj({
         command: parsed.command,
@@ -294,7 +297,8 @@ export async function invokeEngineAction(
         { exitCode: res.exitCode, timedOut: res.timedOut },
       )
     }
-    return context.onCommitted({ ok: succeeded, exitCode: res.exitCode, output: redactedOutput, timedOut: res.timedOut })
+    return context.onCommitted({ ok: succeeded, exitCode: res.exitCode, output: redactedOutput, timedOut: res.timedOut },
+      [{ chain, subjects: [...subjects] }])
   }
   const nesting = run.header.kind === 'workflow' ? run.header.nesting : undefined
   await withActionOrigin({
@@ -437,7 +441,7 @@ export function createWorkflowEngineHost(deps: {
               type: 'notification',
               level: 'warning',
               title: '工作流事件投影未同步',
-              body: `事件 ${type} 广播或投影失败：${message}`,
+              body: '请刷新运行记录查看最新状态。',
             }),
           ).catch(() => {})
         }

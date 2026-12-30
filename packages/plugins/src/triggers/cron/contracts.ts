@@ -3,7 +3,8 @@
  */
 import { HelmxError, type ConversationSummary } from '@helmx/protocol'
 import type { SchedulerClock } from '../../durable-scheduler.js'
-import { TRIGGER_ID_RE, type ProfileLookup, type TriggerTargetState } from '../contracts.js'
+import type { StoredTrigger } from '../access.js'
+import { TRIGGER_ID_RE, type ProfileLookup } from '../contracts.js'
 import type { DispatchTriggerHelper } from '../delivery.js'
 
 export const CRON_DOC_NAME = 'crons'
@@ -12,8 +13,7 @@ export const DECISION_RETRY_FLOOR_MS = 60_000
 
 export type CronClock = SchedulerClock
 
-export interface CronJob extends TriggerTargetState {
-  id: string
+export interface CronJob extends StoredTrigger {
   rev: string
   description?: string
   schedule: string
@@ -28,6 +28,8 @@ export interface CronJob extends TriggerTargetState {
   lastSkipReason?: string
 }
 
+export const publicCronJob = ({ delegation: _limit, ...job }: CronJob) => job
+
 export interface CronDoc { version: 1; jobs: CronJob[] }
 
 export interface CronDeps {
@@ -40,7 +42,7 @@ export interface CronRuntime {
   tickNow(): Promise<void>
   settle(): Promise<void>
   getJob(id: string): CronJob | undefined
-  listJobs(): CronJob[]
+  listJobs(caller?: number): CronJob[]
 }
 
 export function failValidation(message: string, field: string, extra?: Record<string, unknown>): never {

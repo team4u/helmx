@@ -206,6 +206,7 @@ test('buildShortcutCatalog: i18n, plugin commands, screen-scoped section, and co
   assert.ok(!navEn.some((i) => i.id === 'plugin:ext:notes/new-note'))
 
   const convEn = catalogWithPlugin.find((s) => s.key === 'conversation')!.items
+  assert.equal(convEn.find(item => item.id === 'conv:switch-profile')?.keys, 'Ctrl+Shift+;')
   const switchIdx = convEn.findIndex((i) => i.id === 'conv:switch-model')
   assert.ok(switchIdx >= 0)
   assert.deepEqual(convEn.slice(switchIdx, switchIdx + 3).map(({ id, keys }) => [id, keys]), [

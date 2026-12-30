@@ -60,7 +60,7 @@ test('resource interfaces bind the whole advertised method set to one active con
 test('stable calls bind the requested contract, authorized resource and current target before dispatch', async t => {
   let writes = 0, id = 'A'
   const { host } = await openTestPluginHost(t, { hostOverrides: { resourceAccess: {
-    revision: 0, assertAccess(actor, chain, tick) {
+    revision: 0, withReadSnapshot: read => read(), assertAccess(actor, chain, tick) {
       assert.equal(resourceKey(chain[0]!), resourceKey(target(id)))
       if (actor === 'agent:2' && tick === 'write') throw new HelmxError('resource_forbidden', 'Read only', 403)
     },
@@ -131,15 +131,42 @@ test('delegation stays narrow across parallel calls, nested plugins, persisted s
   const delegation = structuredClone(saved)
   assert.ok(delegation.subjects.includes('agent:2'))
   await rejectsCode(api.invokeAction(provider, 'save', {}, { delegation }), 'process_token_action_forbidden', 403)
+  await rejectsCode(api.withDelegation(delegation, async () => {
+    await Promise.resolve()
+    return api.invokeAction(provider, 'save', {})
+  }), 'process_token_action_forbidden', 403)
+  await rejectsCode(api.withDelegation({ subjects: ['user:owner'], query: true }, () => api.invokeAction(provider, 'save', {})), 'action_not_read_only', 403)
+  throwsCode(() => api.withDelegation({ subjects: [], query: false }, () => assert.fail()), 'resource_forbidden', 403)
   await rejectsCode(host.invokeAction('test:relay', 'forward', {}, {}, { ...admin, intent: 'query' }), 'action_not_read_only', 403)
   assert.equal(hits, 1)
+})
+
+test('restoring a delegation preserves the originating conversation inside another request', async t => {
+  const { host } = await openTestPluginHost(t)
+  let api!: HelmxHostApi
+  let caller: number | undefined
+  await host.register(makeTestPlugin('test:relay', ctx => { api = ctx.host }))
+  host.registerCoreAction('core:fixture', action('change', { cli: { hidden: true }, handler: (_, context) => { caller = context.conversationId; return {} } }))
+  const saved = host.withInvocation(reader, 2, () => api.captureDelegation())
+  const change = () => api.invokeAction('core:fixture', 'change', {})
+  await host.withInvocation(admin, undefined, () => api.withDelegation(saved, change))
+  assert.equal(caller, 2)
+  caller = undefined
+  const combined = host.withInvocation(reader, 3, () => api.withDelegation(saved, () => api.captureDelegation()))
+  await rejectsCode(api.withDelegation(combined, change), 'resource_forbidden', 403)
+  assert.equal(caller, undefined)
+  const guards: number[] = []
+  host.assertConversationActionGuard = input => { guards.push(input.conversationId) }
+  await host.register(makeTestPlugin(provider, ctx => ctx.action(action('save'))))
+  await api.withDelegation(combined, () => api.invokeAction(provider, 'save', {}, { conversationId: 4 }))
+  assert.deepEqual(guards.sort(), [2, 3, 4])
 })
 
 test('trusted receipt is recorded once before disclosure, a late revocation blocks the caller and stale target', async t => {
   const gate = createBarrier(t)
   let revoked = false
   const { host } = await openTestPluginHost(t, { hostOverrides: { resourceAccess: {
-    revision: 0, assertAccess(actor, _, tick) {
+    revision: 0, withReadSnapshot: read => read(), assertAccess(actor, _, tick) {
       if (revoked && actor === 'agent:3' && tick === 'read') throw new HelmxError('resource_forbidden', 'Revoked', 403)
     },
   } } })

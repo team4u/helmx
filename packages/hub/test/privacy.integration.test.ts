@@ -72,7 +72,8 @@ test('策略在真实请求生效，提醒与指定供应商发送原值，拦�
     const policy = { ...config, actions: { PASSWORD: 'warn' } }
     const read = () => action(env, 'get', {}) as Promise<{ revision: string }>
     const initial = await read()
-    const agent = (name: string, input: unknown) => kernel.plugins.invokeAction(plugin, name, input, {}, { surface: 'run_action' })
+    await assert.rejects(kernel.plugins.invokeAction(plugin, 'get', {}, {}, { surface: 'run_action' }), { code: 'resource_forbidden' })
+    const agent = (name: string, input: unknown) => kernel.plugins.invokeAction(plugin, name, input, { conversationId: 1 }, { surface: 'run_action' })
     assert.deepEqual(await agent('get', {}), initial)
     const saved = await agent('save', { ...initial, config: policy })
     assert.deepEqual(await read(), saved)
@@ -114,7 +115,7 @@ test('加密映射跨重启、归档和插件重启保留，使用原值始终�
     ref = found
     const protection = first.kernel.plugins.contentProtection()!
     const [allowed] = await Promise.all([protection.authorize(use, [ref]), decide(first, 1, 'session')])
-    assert.equal(allowed.get(ref), sample)
+    assert.equal(allowed.values.get(ref), sample)
     await first.kernel.conversations.updateConversation(1, { tags: [ARCHIVED_TAG] })
     const denied = assert.rejects(protection.authorize(use, [ref]), { code: 'privacy_use_denied' })
     await Promise.all([denied, decide(first, 1, 'deny')])
@@ -124,7 +125,7 @@ test('加密映射跨重启、归档和插件重启保留，使用原值始终�
     await first.kernel.plugins.enable(plugin)
     const reopened = first.kernel.plugins.contentProtection()!
     const [again] = await Promise.all([reopened.authorize(use, [ref]), decide(first, 1, 'session')])
-    assert.equal(again.get(ref), sample)
+    assert.equal(again.values.get(ref), sample)
     assert.deepEqual(sqliteTablesContaining(join(dataDir, 'state.sqlite'), sample), [])
   } finally { await first.close() }
 
@@ -134,7 +135,7 @@ test('加密映射跨重启、归档和插件重启保留，使用原值始终�
     const next = await captureTurn(restarted, 1, line)
     assert.ok(next.userTexts.at(-1)?.includes(ref))
     const [allowed] = await Promise.all([protection.authorize(use, [ref]), decide(restarted, 1, 'once')])
-    assert.equal(allowed.get(ref), sample)
+    assert.equal(allowed.values.get(ref), sample)
     const fork = await restarted.kernel.conversations.forkConversation(1)
     await assert.rejects(protection.authorize({ ...use, conversationId: fork.id }, [ref]), { code: 'privacy_reference_expired' })
     assert.notEqual(protection.capture(fork.id, line), `password=${ref}`)
@@ -210,7 +211,7 @@ test('会话重置和删除撤销密文，启动清理提交重置后残留的�
     const [allowed] = await Promise.all([
       protection.authorize({ ...use, conversationId: handoff.id }, [handoff.ref]), decide(restarted, handoff.id, 'once'),
     ])
-    assert.equal(allowed.get(handoff.ref), handoffValue)
+    assert.equal(allowed.values.get(handoff.ref), handoffValue)
     await restarted.kernel.plugins.disable(plugin)
     await restarted.kernel.conversations.deleteConversation(handoff.id)
     await restarted.kernel.sessionDocStore.flush()
@@ -292,7 +293,7 @@ test('工具交接只让新上下文中的引用生效', async () => {
     const protection = kernel.plugins.contentProtection()!
     await assert.rejects(protection.authorize(use, [oldRef]), { code: 'privacy_reference_expired' })
     const [allowed] = await Promise.all([protection.authorize(use, [newRef]), decide(env, 1, 'once')])
-    assert.equal(allowed.get(newRef), sample)
+    assert.equal(allowed.values.get(newRef), sample)
   } finally { await env.close() }
 })
 
@@ -333,7 +334,7 @@ test('授权绑定会话、节点和具体目标，文件与命令只在执行�
     await approval
     assert.ok(!written.toolResults.at(-1)?.isError, JSON.stringify(written.toolResults))
     assert.equal(await readFile(path, 'utf8'), line)
-    assert.equal((await protection.authorize(use, [ref])).get(ref), sample)
+    assert.equal((await protection.authorize(use, [ref])).values.get(ref), sample)
     const denied = protection.authorize({ ...use, nodeId: 'different' }, [ref])
     const failed = assert.rejects(denied, { code: 'privacy_use_denied' })
     await decide(env, id, 'deny')

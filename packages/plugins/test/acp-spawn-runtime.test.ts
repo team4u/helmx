@@ -442,7 +442,7 @@ describe('builtin:acp provider runtime, priority:250 inheritance, MCP readiness 
     const busyToken = latestToken()
     const abortCtrl = new AbortController()
     const overCapTurn = runProviderTurn({ conversationId: 2, agentId: 'open-fail', prompt: 'over capacity', signal: abortCtrl.signal })
-    await waitFor(() => issuedTokens.length === 4, { timeoutMs: 3000 })
+    await waitFor(() => latestToken() !== busyToken, { timeoutMs: 3000 })
     abortCtrl.abort()
     assert.equal((await overCapTurn).stopReason, 'aborted')
     assert.equal(latestToken().disposed, true)

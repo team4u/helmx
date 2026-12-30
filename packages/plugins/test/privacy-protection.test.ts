@@ -8,11 +8,12 @@ const value = 'cobalt-needle-17264'
 const target = { kind: 'file', path: '/project/config' } as const
 const use: ContentUse = { conversationId: 1, nodeId: 'worker', target }
 const identity = (x: string) => x
+const access = { model: () => () => {}, use: () => ({ subject: 'agent:1', check() {} }) }
 const policy = () => compilePolicy({ ...defaults(), words: [value] })
 
 test('占位符归会话所有，预览、跨会话与已释放的引用均不能取得原值', async () => {
   let approvals = 0
-  const guard = new PrivacyProtection({ redact: identity, record() {}, async approve() { approvals++; return true } })
+  const guard = new PrivacyProtection({ access, redact: identity, record() {}, async approve() { approvals++; return true } })
   guard.configure(policy())
   const own = guard.capture(1, value)
   const other = guard.capture(2, value)
@@ -24,7 +25,7 @@ test('占位符归会话所有，预览、跨会话与已释放的引用均不�
   }
   assert.equal(approvals, 0)
   for (const nodeId of ['worker', 'worker', 'worker2']) {
-    assert.equal((await guard.authorize({ ...use, nodeId }, [own])).get(own), value)
+    assert.equal((await guard.authorize({ ...use, nodeId }, [own])).values.get(own), value)
   }
   assert.equal(approvals, 2)
   guard.forget(1)
@@ -35,7 +36,7 @@ test('占位符归会话所有，预览、跨会话与已释放的引用均不�
 
 test('策略或受管凭据在授权时变化，不能交付旧值', async () => {
   let managed = false
-  const guard = new PrivacyProtection({
+  const guard = new PrivacyProtection({ access,
     redact: x => managed ? x.replaceAll(value, '[REDACTED]') : x, record() {},
     async approve() { managed = true; return true },
   })
@@ -61,7 +62,7 @@ test('回环地址不代表本机推理，优先使用明确的供应商配置',
 
 test('拦截请求记录去重后的类型和数量，错误与记录不含明文', () => {
   const records: PrivacyRecord[] = []
-  const guard = new PrivacyProtection({ redact: identity, record: (_, item) => records.push(item), async approve() { return false } })
+  const guard = new PrivacyProtection({ access, redact: identity, record: (_, item) => records.push(item), async approve() { return false } })
   guard.configure(compilePolicy({ ...defaults(), words: [value], actions: { CUSTOM: 'block' } }))
   const request = guard.request({ conversationId: 1, taskId: 42, attempt: 2, provider: 'remote' })
   assert.ok(!request.project(`${value} ${value}`).includes(value))
@@ -74,7 +75,7 @@ test('重置只保留新交接内容的映射，同时撤销旧会话投影及�
   let contextId = 0
   let stored: StoredPrivacyValues | null = null
   let staged: StoredPrivacyValues | null = null
-  const guard = new PrivacyProtection({
+  const guard = new PrivacyProtection({ access,
     redact: identity, record() {}, async approve() { return true },
     contextId: () => contextId, load: () => stored, save: (_id, data) => { stored = structuredClone(data) },
     stageReset: (_id, _handoff, data) => { staged = structuredClone(data) },
@@ -84,16 +85,16 @@ test('重置只保留新交接内容的映射，同时撤销旧会话投影及�
   const request = guard.request({ conversationId: 1, provider: 'remote' })
   const handoff = guard.prepareReset(1, value)
   assert.ok(handoff !== old && handoff !== value)
-  assert.equal((await guard.authorize(use, [old])).get(old), value)
+  assert.equal((await guard.authorize(use, [old])).values.get(old), value)
   stored = staged
   contextId++
   assert.throws(() => request.finish(), { code: 'privacy_reference_expired' })
   await assert.rejects(guard.authorize(use, [old]), { code: 'privacy_reference_expired' })
-  assert.equal((await guard.authorize(use, [handoff])).get(handoff), value)
+  assert.equal((await guard.authorize(use, [handoff])).values.get(handoff), value)
 })
 
 test('更改网关端点后，旧授权不能将原值发送到新地址', () => {
-  const guard = new PrivacyProtection({ redact: identity, record() {}, async approve() { return true } })
+  const guard = new PrivacyProtection({ access, redact: identity, record() {}, async approve() { return true } })
   const baseUrl = 'https://test.invalid/v1'
   guard.configure(compilePolicy({ ...defaults(), words: [value], skipProviders: ['office'] }, { office: endpointPin(baseUrl) }))
   const request = guard.request({ conversationId: 1, provider: 'office', baseUrl })
@@ -104,7 +105,7 @@ test('更改网关端点后，旧授权不能将原值发送到新地址', () =>
 })
 
 test('长值和嵌套前缀回显按最长原值替换，保留已有引用', () => {
-  const guard = new PrivacyProtection({ redact: identity, record() {}, async approve() { return true } })
+  const guard = new PrivacyProtection({ access, redact: identity, record() {}, async approve() { return true } })
   guard.configure(policy())
   const prefix = 'synthetic-prefix'
   const long = prefix + 'fixture'.repeat(10_000)

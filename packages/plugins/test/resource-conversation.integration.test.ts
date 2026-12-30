@@ -7,6 +7,7 @@ import { AgentDoc, type ConversationId, type Harness } from '@earendil-works/pi-
 import type { HelmxStore } from '@helmx/kernel/testing'
 import { HelmxError, conversationResource, type HelmxHostApi, type PluginDefinition, type ResourceRef } from '@helmx/protocol'
 import { test, vi } from 'vitest'
+import { createWorkflowPlugin } from '../src/workflow.js'
 import { createProjectsPlugin, PROJECTS_PLUGIN_ID } from '../src/projects.js'
 import type { CurrentProject } from '../src/projects/actions.js'
 import { DEFAULT_PROJECT_ID, PROJECT_MEMBERSHIP_DOC, type Project } from '../src/projects/contracts.js'
@@ -49,6 +50,46 @@ async function openTree(t: CleanupRegistrar, ...plugins: PluginDefinition[]) {
   }
   return { kernel, conversations, faux, boot, close, projects, a, b, id, ids, root, move, current, send, snapshot, restrict }
 }
+
+test('plugin guards retain the original subject outside the call, reject revoked reads and detect a move round trip', async t => {
+  let api!: HelmxHostApi
+  const h = await openTree(t, { id: 'test:guard', definePlugin(ctx) { api = ctx.host } })
+  const run = () => h.kernel.plugins.withInvocation({ surface: 'http', authKind: 'user' }, undefined, () => {
+    const delegation = api.captureDelegation()
+    return { recheck: api.guardConversationAccess(h.id, 'read'), delegation }
+  })
+  const { recheck, delegation } = run()
+  recheck()
+  h.restrict('user:owner', [])
+  assert.throws(recheck, { code: 'resource_forbidden' })
+  assert.throws(() => api.withDelegation(delegation, () => api.getConversation(h.id)), { code: 'resource_forbidden' })
+  h.restrict('user:owner', [[{ provider: 'core:hub', kind: 'hub', id: 'local' }, 'Admin']])
+  recheck()
+  await h.move()
+  await h.move(h.b, h.a)
+  assert.throws(recheck, { code: 'project_membership_conflict' })
+  await h.kernel.plugins.disable('test:guard')
+  assert.throws(recheck, { code: 'plugin_context_expired' })
+})
+
+test('工作流移项和项目删除以自己提交的归属交付，后续移项使旧回执失效', async t => {
+  const h = await openTree(t, createWorkflowPlugin())
+  const run = async (action: string, input: object) => {
+    const script = `export const meta = { name: 'transfer', description: 'Change ownership' }
+      return await action('builtin:projects.${action}', ${JSON.stringify(input)})`
+    const { run } = await h.kernel.plugins.invokeAction('builtin:workflow', 'run', { script, wait: true }) as {
+      run: { id: string; result?: unknown; error?: string }
+    }
+    assert.ok(run.result, run.error)
+    return run
+  }
+  const moved = await run('move', { conversationId: h.root.id, fromProjectId: h.a.id, projectId: h.b.id })
+  assert.deepEqual(moved.result, (await h.current(h.root.id)).membership)
+  const deleted = await run('delete', { projectId: h.b.id })
+  assert.deepEqual(deleted.result, { deleted: true })
+  const { run: stale } = await h.kernel.plugins.invokeAction('builtin:workflow', 'inspect', { runId: moved.id }) as { run: { result?: unknown } }
+  assert.equal(stale.result, undefined)
+})
 
 test('根、子、孙共享根代次，无关编辑、其他根移项及同项目操作不使句柄失效', async t => {
   const { kernel, conversations, faux, projects, a, b, ids, root, id, current, move, send } = await openTree(t)

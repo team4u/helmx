@@ -47,7 +47,8 @@ import {
   WORKFLOW_FORKED_CONTEXT_SECTION_ID,
   type ManagedSubagentEntry,
 } from './workflow/hooks.js'
-import { createRunsProjection, type WorkflowLocalizedBadgesDocState } from './workflow/projection.js'
+import { canReadRun } from './workflow/runs/access.js'
+import { createRunsProjection, type RunsSignalSnapshot, type WorkflowLocalizedBadgesDocState } from './workflow/projection.js'
 import { WORKFLOW_TASK_SCOPE_DOC, type WorkflowTaskScope } from './workflow/task-scope.js'
 import { childIdsOfHeader, createWorkflowEngineHost, isAutoRecoverEnvDisabled, WorkflowService, type RunHeader } from './workflow/runs/index.js'
 import { WORKFLOW_LIBRARY_TARGET } from './workflow/reference-model.js'
@@ -182,13 +183,18 @@ export function createWorkflowPlugin(): PluginDefinition {
     version: '0.1.0',
     ...resolvePluginClientAssets(WORKFLOW_PLUGIN_ID, 'workflow', 'workflow_plugin_client_missing'),
     definePlugin(ctx) {
-      const runsDoc = ctx.sessionDoc<WorkflowRunSessionDocState>(WORKFLOW_RUNS_DOC, { runs: [] }, { public: true, durable: false })
-      const badgesDoc = ctx.doc<WorkflowLocalizedBadgesDocState>(WORKFLOW_RUN_BADGES_DOC, { byConversation: {} }, { public: true, durable: false })
+      const visible = (id: string) => canReadRun(ctx.host, id)
+      const runsDoc = ctx.sessionDoc<WorkflowRunSessionDocState>(WORKFLOW_RUNS_DOC, { runs: [] }, {
+        public: true, durable: false, project: value => ({ runs: value.runs.filter(run => visible(run.id)) }),
+      })
+      const badgesDoc = ctx.doc<WorkflowLocalizedBadgesDocState>(WORKFLOW_RUN_BADGES_DOC, { byConversation: {} }, {
+        public: true, durable: false, project: (): WorkflowLocalizedBadgesDocState => projection.visibleBadges(visible),
+      })
       const activityDoc = ctx.sessionDoc(WORKFLOW_ACTIVITY_DOC, { rev: 0 }, { public: true, durable: false })
-      const runsSignalDoc = ctx.doc<WorkflowRunsSignalDocState>(
+      const runsSignalDoc = ctx.doc<RunsSignalSnapshot>(
         WORKFLOW_RUNS_SIGNAL_DOC,
         { rev: 0, runningCount: 0, standaloneRunningCount: 0, tone: 'neutral', activityItems: [], updatedAt: 0 },
-        { public: true, durable: false },
+        { public: true, durable: false, project: (value): WorkflowRunsSignalDocState => projection.visibleSignal(value, visible) },
       )
       const taskScopeDoc = ctx.sessionDoc<WorkflowTaskScope>(
         WORKFLOW_TASK_SCOPE_DOC, { epoch: randomUUID(), tasks: 0, links: 0 }, { public: true, durable: false },

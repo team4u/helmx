@@ -5,7 +5,7 @@ import {
   assertModuleRefShape, errorMessageOf, isAbsoluteTargetPath, isPlainObject,
   parseNonEmptyLocalizedText, parsePluginUiContribution,
   type HelmxPluginContext, type HookName, type LocalizedText,
-  type PluginDefinition, type PluginDiagnosticError, type PluginInUseItem,
+  type PluginDefinition, type PluginDiagnosticError, type PluginInUseItem, type PluginMutationOptions,
 } from '@helmx/protocol';
 import { emitDiagnostic, type KernelDiagnosticEmitter } from '../runtime/diagnostics.js';
 import { requireCompleteInventory } from '../runtime/conversation-visibility.js';
@@ -321,9 +321,11 @@ export async function rollbackIsolatedPlugin(state: PluginState, err: unknown, s
   ctx.emitPluginChanged(state);
 }
 
-async function persistEnabled(store: PluginConfigStore | undefined, state: PluginState, enabled: boolean): Promise<void> {
+async function persistEnabled(store: PluginConfigStore | undefined, state: PluginState, enabled: boolean, assertBeforeCommit?: () => void): Promise<void> {
+  assertBeforeCommit?.();
   if (!store?.setEnabled) return;
-  try { await store.setEnabled(state.definition.id, enabled); } catch (err) {
+  try { await store.setEnabled(state.definition.id, enabled, assertBeforeCommit); } catch (err) {
+    if (err instanceof HelmxError && err.code === 'resource_forbidden') throw err;
     throw new HelmxError('plugin_enabled_persist_failed', `Failed to persist enablement state for plugin ${state.definition.id}: ${errorMessageOf(err)}`, 500, {
       pluginId: state.definition.id, enabled, persistError: toJsonSafeError(err),
     });
@@ -407,6 +409,7 @@ export async function runRegisterTransaction(definition: PluginDefinition, optio
   const wantsEnabled = required || (persisted ?? options.enabled ?? definition.enabledByDefault ?? true);
   if (wantsEnabled) assertDependenciesSatisfied(ctx.plugins, pluginId, dependencies);
 
+  options.assertBeforeCommit?.();
   const dataDir = pluginDataDir(ctx.dataDir, pluginId);
   mkdirSync(dataDir, { recursive: true });
   const releaseTsRoot = options.tsRoot !== undefined ? registerPluginTsRoot(options.tsRoot, { transform: ctx.buildProvider?.transformBackendTs }) : undefined;
@@ -420,14 +423,15 @@ export async function runRegisterTransaction(definition: PluginDefinition, optio
   return defineAndActivate(state, ctx, { options, seq, wantsEnabled });
 }
 
-export async function runEnableTransaction(pluginId: string, ctx: PluginLifecycleContext): Promise<void> {
+export async function runEnableTransaction(pluginId: string, ctx: PluginLifecycleContext, assertBeforeCommit?: () => void): Promise<void> {
+  assertBeforeCommit?.();
   const state = requirePlugin(ctx.plugins, pluginId);
   if (state.enabled) return;
   if (state.loadFailed === true) {
     throw new HelmxError('plugin_load_failed', `Plugin ${pluginId} failed to load (${state.lastError?.message ?? 'unknown error'}); fix plugin source and reload or restart Hub`, 409, { pluginId, error: state.lastError });
   }
   assertDependenciesSatisfied(ctx.plugins, pluginId, state.dependencies);
-  return defineAndActivate(state, ctx);
+  return defineAndActivate(state, ctx, undefined, assertBeforeCommit);
 }
 
 function resolveConversationGroups(pluginId: string, ctx: PluginHostRegistries): PluginState['conversationGroups'] {
@@ -464,6 +468,7 @@ function settleConversationGroups(state: PluginState, groups: PluginState['conve
 async function defineAndActivate(
   state: PluginState, ctx: PluginLifecycleContext,
   registration?: { options: PluginRegisterOptions; seq: number; wantsEnabled: boolean },
+  assertBeforeCommit?: () => void,
 ): Promise<void> {
   const pluginId = state.definition.id;
   const { configSchema, humanChannel, conversationGroups } = state;
@@ -493,16 +498,18 @@ async function defineAndActivate(
       checkActivation(state, ctx, !!registration);
       ctx.ensureTransientSessionDocListener?.(pluginId);
       await ctx.uiRegistry.precompileClientModules(pluginId, ctx);
+      assertBeforeCommit?.();
       await registerProviders(state, ctx.providers);
       if (ctx.servicesStarted) {
         for (stage of ['prepare', 'start', 'reconcile'] as const) {
           if (stage === 'reconcile' && !ctx.servicesReconciled) break;
+          assertBeforeCommit?.();
           await runServiceStage(state, stage);
         }
         stage = 'enable';
       }
       if (!registration) {
-        await persistEnabled(ctx.configStore, state, true);
+        await persistEnabled(ctx.configStore, state, true, assertBeforeCommit);
         persisted = true;
       }
       checkActivation(state, ctx);
@@ -530,12 +537,14 @@ async function defineAndActivate(
     if (persisted && ctx.configStore?.setEnabled) {
       try { await persistEnabled(ctx.configStore, state, false); } catch (e) { rollbackError ??= toJsonSafeError(e); }
     }
+    if (!rollbackError && assertBeforeCommit && err instanceof HelmxError && err.code === 'resource_forbidden') throw err;
     state.lastError = toDiagError(err, 'enable');
     ctx.emitPluginChanged(state);
     throw attachRollbackError(err, rollbackError) ??
       new HelmxError('plugin_enable_failed', `Failed to enable plugin ${pluginId}: ${errorMessageOf(err)}`, 500, { pluginId, ...(rollbackError ? { rollbackError } : {}) });
   }
   ctx.emitPluginChanged(state);
+  if (state.enabled) ctx.docRegistry.publishPendingDocs(pluginId);
 }
 
 async function collectPluginInUse(pluginId: string, state: PluginState, ctx: PluginLifecycleContext): Promise<PluginInUseItem[]> {
@@ -583,8 +592,9 @@ export function assertPluginOptional(pluginId: string, plugin: { required?: bool
 }
 
 export async function deactivatePlugin(
-  pluginId: string, operation: 'disable' | 'unregister', options: { force?: boolean; skipInUse?: boolean }, ctx: PluginLifecycleContext,
+  pluginId: string, operation: 'disable' | 'unregister', options: PluginMutationOptions & { force?: boolean; skipInUse?: boolean }, ctx: PluginLifecycleContext,
 ): Promise<void> {
+  options.assertBeforeCommit?.();
   const state = requirePlugin(ctx.plugins, pluginId);
   assertPluginOptional(pluginId, state, operation);
   const remove = operation === 'unregister';
@@ -598,6 +608,7 @@ export async function deactivatePlugin(
   assertPluginIdle(state, ctx.tracker, ctx.providers);
   if (options.force !== true && !(remove && options.skipInUse === true)) {
     const usages = await collectPluginInUse(pluginId, state, ctx);
+    options.assertBeforeCommit?.();
     if (usages.length > 0) {
       const verb = remove ? 'unregistering' : 'disabling';
       throw new HelmxError('plugin_in_use', `Plugin ${pluginId} has ${usages.length} active resource usage(s); ${verb} may break dependent features (pass force to override)`, 409, { pluginId, usages });

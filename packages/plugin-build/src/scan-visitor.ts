@@ -7,13 +7,14 @@ import {
   parseNonEmptyLocalizedText,
   type PluginBuildProvider,
   type PluginDiagnosticError,
+  type PluginMutationOptions,
 } from '@helmx/protocol';
 import { nextPluginGeneration, registerPluginTsRoot, type BackendTsTransformFn } from '@helmx/env-io';
 import { describeError } from './client-paths.js';
 import { installedPluginDirectories } from './installed-plugins-dir.js';
 import { failedPluginMeta, importPluginDefinition, normalizeDefinition, type ExternalPluginHost } from './external-loader.js';
 
-export interface ExternalPluginScanOptions {
+export interface ExternalPluginScanOptions extends PluginMutationOptions {
   dataDir: string;
   host: ExternalPluginHost;
   buildProvider?: PluginBuildProvider;
@@ -53,7 +54,7 @@ async function visitExternalPluginDirs(
   options: ExternalPluginScanOptions,
   incremental: boolean,
 ): Promise<{ registered: string[]; skipped: number }> {
-  const { dataDir, host: plugins, buildProvider } = options;
+  const { dataDir, host: plugins, buildProvider, assertBeforeCommit } = options;
   const transform: BackendTsTransformFn | undefined = buildProvider?.transformBackendTs;
   const registered: string[] = [];
   let skipped = 0;
@@ -66,6 +67,7 @@ async function visitExternalPluginDirs(
       skipped += 1;
       continue;
     }
+    assertBeforeCommit?.();
     const releaseTsRoot = registerPluginTsRoot(dirPath, { transform });
     try {
       let definition = await importPluginDefinition(dirPath);
@@ -86,9 +88,11 @@ async function visitExternalPluginDirs(
       }
       const normalized = normalizeDefinition(definition, dirPath);
       existingIds.add(normalized.id);
-      await plugins.register(normalized, { enabled: false, isolateFailure: true, tsRoot: dirPath });
+      await plugins.register(normalized, { enabled: false, isolateFailure: true, tsRoot: dirPath, assertBeforeCommit });
       registered.push(normalized.id);
     } catch (err) {
+      // A denied registration must not create a failed plugin placeholder either.
+      assertBeforeCommit?.();
       registerScanFailure(plugins, dirPath, name, existingIds, err);
     } finally {
       releaseTsRoot();

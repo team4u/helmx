@@ -32,29 +32,31 @@ const TEST_MODELS = [
   { id: 'faux/fast', provider: 'faux', modelId: 'fast', available: true, thinkingLevels: ['off', 'low', 'high'], disabled: true },
   { id: 'faux/workhorse', provider: 'faux', modelId: 'workhorse', available: true, thinkingLevels: ['off', 'medium', 'high'] },
 ]
-const STATE_DOC = {
-  tiers: {
-    coder: { model: 'faux/workhorse', thinkingLevel: 'high', description: 'Daily coding workhorse' },
-    broken: { model: 'faux/missing', description: 'Points at a missing model' },
-    muted: { model: 'faux/fast', description: 'Target disabled' },
-  },
+const LIST_RESULT = {
+  tiers: [
+    { id: 'coder', model: 'faux/workhorse', thinkingLevel: 'high', description: 'Daily coding workhorse' },
+    { id: 'broken', model: 'faux/missing', description: 'Points at a missing model' },
+    { id: 'muted', model: 'faux/fast', description: 'Target disabled' },
+  ],
   activeTemplate: 'daily',
-  templates: {
-    daily: { id: 'daily', name: 'Daily', description: 'Weekday setup', tiers: { coder: { model: 'faux/workhorse', thinkingLevel: 'high' } }, updatedAt: 1_700_000_000_000 },
-  },
+  templates: [
+    { id: 'daily', name: 'Daily', description: 'Weekday setup', tiers: { coder: { model: 'faux/workhorse', thinkingLevel: 'high' } }, updatedAt: 1_700_000_000_000 },
+  ],
 }
 
-const makeSpyCtx = (failAction?: string) =>
-  makeSpyHost({ pluginId: 'builtin:tiers', theme: 'dark', callAction: async (id) => { if (failAction === id) throw new Error('kernel rejected'); return {} } })
+const makeSpyCtx = (failAction?: string) => {
+  const ctx = makeSpyHost({ pluginId: 'builtin:tiers', theme: 'dark', callAction: async (id) => { if (failAction === id) throw new Error('kernel rejected'); return {} } })
+  return { ...ctx, callAction: async (id: string, input?: unknown) => id === 'list' ? LIST_RESULT : ctx.callAction(id, input) }
+}
 
 const withModel = createBuiltinModelHarness('main', (props, hosted) =>
   loaded.useTiersManagerModel(hosted ? { ...props } : { screenId: props.screenId, params: props.params }))
-const sample = { docs: { state: STATE_DOC }, models: TEST_MODELS }
+const sample = { models: TEST_MODELS }
 
 describe('tiers-manager-model', () => {
   test('model: loading gate, tier synthesis, URL-backed tab & local fallback, search filtering', async () => {
     const ctx = makeSpyCtx()
-    await withModel({ docs: {}, models: undefined }, ctx, ({ model }) => assert.deepEqual([model.loading, model.hostModels], [true, undefined]))
+    await withModel({ models: undefined }, { ...ctx, callAction: async () => undefined }, ({ model }) => assert.deepEqual([model.loading, model.hostModels], [true, undefined]))
 
     await withModel(sample, ctx, async (h) => {
       assert.deepEqual([h.model.loading, h.model.activeTab, h.model.parsed.activeTemplate, h.model.starterPresets.length], [false, 'templates', 'daily', 5])

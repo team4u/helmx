@@ -1,4 +1,4 @@
-import { COMPOSER_TOOLBAR_SLOT, CONVERSATION_HEADER_SLOT, REFERENCE_PREVIEW_SLOT, type PluginDefinition } from '@helmx/protocol'
+import { COMPOSER_SCOPE_SLOT, CONVERSATION_HEADER_SLOT, REFERENCE_PREVIEW_SLOT, type PluginDefinition } from '@helmx/protocol'
 import { registerCompanionSkill } from './companion-skill.js'
 import { resolvePluginClientAssets } from './asset-paths.js'
 import { hasExecutions } from './collaboration/activity.js'
@@ -61,7 +61,7 @@ export function createProjectsPlugin(): PluginDefinition {
         client: { module: 'index.tsx', export: 'ProjectsPanel' },
       })
       ctx.ui.slot({ id: 'project-reference-preview', target: REFERENCE_PREVIEW_SLOT, client: { module: 'index.tsx', export: 'ProjectReferencePreview' } })
-      ctx.ui.slot({ id: 'project-picker', target: COMPOSER_TOOLBAR_SLOT, order: 10, client: { module: 'composer.tsx', export: 'ProjectComposer' } })
+      ctx.ui.slot({ id: 'project-picker', target: COMPOSER_SCOPE_SLOT, order: 10, client: { module: 'composer.tsx', export: 'ProjectComposer' } })
       ctx.ui.slot({ id: 'project-header', target: CONVERSATION_HEADER_SLOT, scope: { topLevelOnly: true }, order: 10, client: { module: 'composer.tsx', export: 'ProjectHeader' } })
     },
   }

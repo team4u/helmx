@@ -5,7 +5,7 @@ import {
 } from '@helmx/protocol'
 import { assertSessionDocUpdateShape } from '../event-validation.js'
 import { bufferedDelivery } from './buffered-delivery.js'
-import { eventStreamFrameBytes, serializeEventFrame, type EventStreamFrame, type EventStreamHandle, type EventStreamSink } from './event-stream-port.js'
+import { eventStreamFrameBytes, serializeEventFrame, type CaptureDocument, type EventStreamFrame, type EventStreamHandle, type EventStreamSink } from './event-stream-port.js'
 
 export interface SessionDocSnapshot extends PluginSessionDocSnapshot {}
 export interface SessionDocTarget extends SessionDocSubscription {}
@@ -29,6 +29,8 @@ export class SessionDocEventHub {
   private readonly subscribers = new Map<string, Set<Listener>>()
   private readonly streams = new Map<() => void, readonly SessionDocTarget[]>()
   private redactFn = (text: string) => text
+
+  constructor(private readonly captureDocument?: CaptureDocument) {}
 
   set redact(fn: (text: string) => string) {
     this.redactFn = fn
@@ -125,7 +127,11 @@ export class SessionDocEventHub {
     sink: EventStreamSink, targets: SessionDocTarget[],
     snapshot: (target: SessionDocTarget) => SessionDocSnapshot, multi: boolean,
   ): EventStreamHandle {
-    const stream = bufferedDelivery<EventStreamFrame>((frame) => sink.send(frame), (error) => {
+    // A subscription stays bound to the registrations sampled at open, including coalesced updates.
+    const documentChecks: Array<() => boolean> = []
+    const documentsCurrent = () => documentChecks.every(check => check())
+    const guard = (frame: EventStreamFrame) => documentChecks.length ? { ...frame, documentsCurrent } : frame
+    const stream = bufferedDelivery<EventStreamFrame>((frame) => sink.send(guard(frame)), (error) => {
       this.streams.delete(stream.close)
       for (const unsubscribe of subscriptions) unsubscribe()
       sink.close(error)
@@ -142,13 +148,14 @@ export class SessionDocEventHub {
     const watermarks: number[] = []
     const samples = stream.sample(() => targets.map((target) => {
       const snap = snapshot(target)
+      if (this.captureDocument) documentChecks.push(this.captureDocument(snap.doc))
       watermarks.push(snap.seq)
       return { target, snap }
     }))
     function* handshake(): Generator<EventStreamFrame> {
       while (samples.length > 0) {
         const { target, snap } = samples.shift()!
-        yield multi ? multiplex(target, snap.seq, snap.doc, 'snapshot') : serializeEventFrame('snapshot', snap)
+        yield guard(multi ? multiplex(target, snap.seq, snap.doc, 'snapshot') : serializeEventFrame('snapshot', snap))
       }
     }
     return { handshake: stream.sampleFrames(handshake()), replay: [], goLive: () => stream.goLive(watermarks), close: stream.close }

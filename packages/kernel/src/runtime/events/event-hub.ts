@@ -10,7 +10,7 @@ import { assembleHelmxEvent, validateAndRedactConversationLive, validateConversa
 import { bufferedDelivery } from './buffered-delivery.js'
 import { boundLiveView } from './live-view.js'
 import { snapshotFrames } from './snapshot-frames.js'
-import { eventStreamFrameBytes, serializeEventFrame, type EventResumeCredentials, type EventStreamFrame, type EventStreamHandle, type EventStreamSink } from './event-stream-port.js'
+import { eventStreamFrameBytes, serializeEventFrame, type CaptureDocument, type EventResumeCredentials, type EventStreamFrame, type EventStreamHandle, type EventStreamSink } from './event-stream-port.js'
 
 export type SnapshotProvider = () => Omit<HelmxSnapshot, 'bootId'>
 export type SseFrame = HelmxSnapshot | HelmxEventFrame
@@ -43,11 +43,11 @@ export class EventHub {
   redact: (text: string) => string = (t) => t
 
   constructor(options: {
-    initialSeq: number; snapshot: SnapshotProvider; persistSeq?: (seq: number) => void
+    initialSeq: number; snapshot: SnapshotProvider; persistSeq?: (seq: number) => void; captureDocument?: CaptureDocument
     emitDiagnostic?: KernelDiagnosticEmitter; bootId?: string; ringMaxFrames?: number; ringMaxBytes?: number
   }) {
-    const { snapshot, persistSeq, emitDiagnostic, ringMaxFrames, ringMaxBytes } = options
-    this.options = { snapshot, persistSeq, emitDiagnostic, ringMaxFrames, ringMaxBytes }
+    const { snapshot, persistSeq, emitDiagnostic, ringMaxFrames, ringMaxBytes, captureDocument } = options
+    this.options = { snapshot, persistSeq, emitDiagnostic, ringMaxFrames, ringMaxBytes, captureDocument }
     this.seqValue = options.initialSeq
     this.bootId = options.bootId ?? randomUUID()
   }
@@ -72,7 +72,10 @@ export class EventHub {
     const event = assembleHelmxEvent(type, payload, (t) => this.redact(t))
     const internal = options?.internalPayload === undefined ? event : assembleHelmxEvent(type, options.internalPayload, (t) => this.redact(t))
     const frame = { seq, event }
-    const bytes = serializeEventFrame(event.type, frame)
+    const serialized = serializeEventFrame(event.type, frame)
+    const bytes = event.type === 'plugin.doc.updated' && 'doc' in event && this.options.captureDocument
+      ? { ...serialized, documentsCurrent: this.options.captureDocument(event.doc) }
+      : serialized
     this.options.persistSeq?.(seq)
     this.seqValue = seq
     this.pushRing(seq, bytes)
@@ -166,6 +169,8 @@ export class EventHub {
     const replay: EventStreamFrame[] = []
     for (const { seq, frame } of this.ring) {
       if (seq <= afterSeq) continue
+      // A gap would strand the client at the same cursor. Resample the whole handshake instead.
+      if (frame.name === 'plugin.doc.updated' && !frame.documentsCurrent?.()) return undefined
       if (frame.name !== 'ask.upsert' && frame.name !== 'ask.resolved') {
         replay.push(frame)
         continue
@@ -252,7 +257,10 @@ export class EventHub {
         conversationLives: [...this.latestLives.values()], serverTime: Date.now(),
       } satisfies HelmxResumedFrame : this.sampleSnapshot()
       const headSeq = resumed && 'headSeq' in snapshot ? snapshot.headSeq : snapshot.seq
-      const frames = snapshotFrames(resumed ? 'resumed' : 'snapshot', snapshot, text => this.redact(text))
+      // Snapshot serialization is lazy, but registration identity belongs to this watermark.
+      const checks = 'pluginDocs' in snapshot && this.options.captureDocument
+        ? snapshot.pluginDocs?.map(this.options.captureDocument) : undefined
+      const frames = snapshotFrames(resumed ? 'resumed' : 'snapshot', snapshot, text => this.redact(text), checks)
       return { handshake: stream.sampleFrames(frames), replay: replay ?? [], goLive: () => stream.goLive([headSeq]), close: stream.close }
     })
   }

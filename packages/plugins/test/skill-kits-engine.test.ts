@@ -63,7 +63,11 @@ function makeEngine(stub: PortStub, overrides: Partial<KitSyncEngineDeps> = {}) 
     getManagedPluginRecord: (id) => stub.managedRecords?.get(id), resolvePluginSourceDir: async () => undefined,
     doctorPluginDir: async (d) => stub.doctor?.(d), buildPluginStandaloneBundle: async (o) => stub.buildStandaloneBundle?.(o),
   }
-  const engine = new KitSyncEngine({ assetSources, profiles: b.profiles, listPlugins: () => b.plugins, redact: (t) => b.stash.redact(t), withFileLock, atomicWriteFile, ...overrides })
+  const engine = new KitSyncEngine({
+    assetSources, profiles: b.profiles, listPlugins: () => b.plugins, redact: (t) => b.stash.redact(t), withFileLock, atomicWriteFile,
+    assertResourceAccess() {}, guardConversationAccess: () => assert.fail('unexpected conversation scope'),
+    getConversation: () => assert.fail('unexpected conversation lookup'), ...overrides,
+  })
   return { ...b, engine }
 }
 

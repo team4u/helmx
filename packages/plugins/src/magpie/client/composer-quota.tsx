@@ -9,7 +9,7 @@ import type { ComposerStatusSlotProps } from '@helmx/protocol/browser'
 import { Badge, HelmxIcon, IconButton, Popover, PopoverClose, PopoverContent, PopoverHeader, PopoverTrigger, StatusLight, useModelDisplay } from '@helmx/ui'
 import {
   useHostModels, usePluginAction, usePluginConfig, usePluginContext, usePluginDoc,
-  usePluginLocale, usePluginTranslator, useSharedNowMs,
+  usePluginLocale, usePluginQuery, usePluginTranslator, useSharedNowMs,
 } from '@helmx/plugin-client'
 import { parseStatus, type MagpieStatusView } from './models.ts'
 import {
@@ -86,7 +86,6 @@ export function MagpieComposerQuotaStatus(props: ComposerStatusSlotProps): React
   const ctx = usePluginContext()
   const locale = usePluginLocale()
   const t = usePluginTranslator()
-  const doc = usePluginDoc<MagpieStatusView>('status')
   const displayModel = useModelDisplay()
   const hostModels = useHostModels()
   const config = usePluginConfig()
@@ -109,6 +108,9 @@ export function MagpieComposerQuotaStatus(props: ComposerStatusSlotProps): React
     [showQuotaStatus, rawModel, hostModels?.modelTiers],
   )
   const isMagpieActive = activeModel !== null
+  const { data: doc, error } = usePluginQuery<MagpieStatusView>('status', {}, {
+    revision: usePluginDoc<{ rev: number }>('meta')?.rev, enabled: isMagpieActive,
+  })
   const refreshIntervalSec = resolveRefreshIntervalSec(config)
   const nowMs = useSharedNowMs(isMagpieActive, 15_000)
 
@@ -132,7 +134,7 @@ export function MagpieComposerQuotaStatus(props: ComposerStatusSlotProps): React
 
   const status = parseStatus(doc)
   const summary = selectModelQuotas(activeModel, status, nowMs)
-  const activeError = refreshAction.error ?? status.quotasError ?? pollError ?? (status.reachable ? undefined : status.lastError)
+  const activeError = error ?? refreshAction.error ?? status.quotasError ?? pollError ?? (status.reachable ? undefined : status.lastError)
   const gatewayQuota = summary.gateway !== undefined
   if (summary.accounts.length === 0 && activeError === undefined) return null
 

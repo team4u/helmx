@@ -1,6 +1,14 @@
+import { s, validateOrThrow, type ResourceDelegation } from '@helmx/protocol'
 import type { DatabaseSync } from 'node:sqlite'
 import { MAX_BOARD_POST_BYTES } from './admission.js'
 import { assertBoardPost, swarmError, type BoardPost, type BoardPostKind } from './contracts.js'
+
+const delegationSchema = s.object({
+  subjects: s.array(s.string({ minLength: 1 }), { minItems: 1 }), query: s.boolean(),
+  allowActions: s.optional(s.array(s.string())), principal: s.optional(s.string({ minLength: 1 })),
+  conversationId: s.optional(s.integer({ minimum: 1 })),
+  additionalOrigins: s.optional(s.array(s.integer({ minimum: 1 }))),
+})
 
 export const MAX_BOARD_PAGE_BYTES = 256 * 1024
 
@@ -11,7 +19,8 @@ export interface BoardScan {
 export type ScanPosts = (groupId: string, scan?: BoardScan) => Iterable<BoardPost>
 
 export function createBoardStorage(db: DatabaseSync) {
-  const put = db.prepare('INSERT INTO posts(group_id, seq, json) VALUES (?, ?, ?)')
+  const put = db.prepare('INSERT INTO posts(group_id, seq, json, delegation) VALUES (?, ?, ?, ?)')
+  const delegation = db.prepare('SELECT delegation FROM posts WHERE group_id = ? AND seq = ?')
   const putTarget = db.prepare('INSERT INTO post_targets VALUES (?, ?, ?, ?)')
   const wakeups = db.prepare(`SELECT count(*) AS n FROM post_targets
     WHERE group_id = ? AND target = ? AND wake = 1 AND seq > ? AND seq <= ?`)
@@ -20,10 +29,18 @@ export function createBoardStorage(db: DatabaseSync) {
     AND json_type(json, '$.worktreeSnapshot') IS NOT NULL ORDER BY seq DESC LIMIT 1`)
   const decode = (json: unknown) => assertBoardPost(JSON.parse(json as string))
   return {
-    insert(post: BoardPost) {
+    // Keep the original invocation private, including on chunked reads and idempotent replay.
+    delegation(groupId: string, seq: number): ResourceDelegation {
+      const row = delegation.get(groupId, seq)
+      if (!row) throw swarmError('swarm_doc_corrupt', '未找到黑板投递委托', 500)
+      const limit = JSON.parse(row.delegation as string)
+      validateOrThrow(delegationSchema, limit, '黑板投递委托非法', 'swarm_doc_corrupt', 500)
+      return limit
+    },
+    insert(post: BoardPost, limit: ResourceDelegation) {
       const json = JSON.stringify(post)
       if (Buffer.byteLength(json) > MAX_BOARD_POST_BYTES) throw swarmError('swarm_post_too_large', '黑板记录超过 240 KiB UTF-8 字节上限', 413)
-      put.run(post.groupId, post.seq, json)
+      put.run(post.groupId, post.seq, json, JSON.stringify(limit))
       for (const target of post.resolvedTargets) putTarget.run(post.groupId, post.seq, target, Number(post.wake && post.from !== target))
     },
     countWakeups(groupId: string, target: string, after: number, head: number) {

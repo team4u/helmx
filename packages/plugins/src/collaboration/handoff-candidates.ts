@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { HelmxError, s, type ConversationListPage, type ConversationListQuery, type ConversationSummary, type HelmxPluginContext, type Infer, type PublicPluginDoc } from '@helmx/protocol'
+import { canAccess } from '../resource-access.js'
 import type { ProjectDirectory } from '../projects/contracts.js'
 import { getConversationOrUndefined } from '../shared-helpers.js'
 import { cid, COLLABORATION_SCOPE_CAPABILITY_ID, scopeProvider, scopeSchema } from './contracts.js'
@@ -50,12 +51,15 @@ export function registerHandoffCandidates(ctx: HelmxPluginContext, resolveOwnerB
     signal?.throwIfAborted()
     const directory = await readDirectory()
     const groups = new Map(directory.directory.groups.map(group => [group.id, group]))
+    const guards: (() => void)[] = []
     const term = q?.trim().toLowerCase()
     const items: HandoffCandidatePage['items'] = []
     if (candidateId !== undefined) {
       const conversation = getConversationOrUndefined(ctx.host, candidateId)
+      const read = conversation && ctx.host.guardConversationAccess(candidateId, 'read')
       const row = conversation && project(conversation, directory, groups, currentOwnerId)
       if ((await readDirectory()).revision !== directory.revision) return
+      read?.()
       return { items: row ? [row] : [] }
     }
 
@@ -69,15 +73,18 @@ export function registerHandoffCandidates(ctx: HelmxPluginContext, resolveOwnerB
       if (expected !== undefined && revision !== expected) return
       expected = revision
       for (const conversation of page.conversations) {
+        if (!canAccess(() => ctx.host.guardConversationAccess(conversation.id, 'read'))) continue
         const row = project(conversation, directory, groups, currentOwnerId)
         if (!row) continue
         if (term && ![`#${row.id}`, row.title, row.profileId, row.projectLabel].filter(Boolean).join(' · ').toLowerCase().includes(term)) continue
+        guards.push(ctx.host.guardConversationAccess(row.id, 'read'))
         items.push(row)
       }
       const next = page.nextCursor ? { pinned, cursor: page.nextCursor, revision } : pinned ? { pinned: false, revision } : undefined
       // Continue past pages with no matches. Cross into unpinned rows when there is room.
       if (!next || items.length === limit || (items.length && page.nextCursor)) {
         if ((await readDirectory()).revision !== directory.revision) return
+        for (const check of guards) check()
         return { items, ...(next && { next }) }
       }
       pinned = next.pinned

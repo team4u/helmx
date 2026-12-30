@@ -10,6 +10,8 @@ import {
 import type {
   CloseGroupInput, CreateGroupInput, GroupResult, DispatchWorkerResult, ListGroupSummary, ListGroupsInput, UpdateGroupInput,
 } from './action-schemas.js'
+import { allGroups, guardGroup, guardMember, readableGroup, readableMember, readableWorktree } from './access.js'
+import { worktreeChain } from '../worktree/access.js'
 import { clearMemberTaskFields } from './recovery.js'
 import {
   checkMemberWorktree, isIgnorableWorktreeError, settleMemberWorktree,
@@ -179,13 +181,16 @@ export async function ensureCoordinatorGroup(
 ): Promise<GroupResult> {
   const { readConversationOrUndefined, enqueueDispatch, groups, getConfig } = coordinator
   const targetId = input.conversationId
+  const check = ctx.host.guardConversationAccess(targetId, 'write')
   const conv = readConversationOrUndefined(targetId)
   if (!conv) throw new HelmxError('not_found', `目标会话 #${targetId} 不存在`, 404, { conversationId: targetId })
   const err = checkCoordinatorEligibility(conv, ctx.host.getConversationOwnership(targetId))
   if (err) throw new HelmxError(err.code, err.message, err.status, err.details)
 
   return enqueueDispatch(`coord:${targetId}`, async () => {
+    check()
     const syncAndReturn = async (groupId: string) => {
+      check()
       const latest = readConversationOrUndefined(targetId)
       if (latest && !latest.tags.includes(COORDINATOR_TAG)) await setConversationTags(ctx, latest, COORDINATOR_TAG, [ARCHIVED_COORDINATOR_TAG])
       groups.syncCoordinatorProjection(targetId)
@@ -194,10 +199,13 @@ export async function ensureCoordinatorGroup(
     if (input.reuseExisting || input.createKey !== undefined) {
       const existing = groups.findActiveGroupByCoordinator(targetId)
       if (existing && (input.reuseExisting || existing.createKey === input.createKey)) {
+        guardGroup(ctx.host, existing, 'write')
         return syncAndReturn(existing.id)
       }
     }
+    ctx.host.assertResourceAccess([allGroups], 'write')
     const created = await groups.createGroup({
+      assertBeforeCommit: check,
       coordinatorConversationId: targetId, source: input.source, title: input.title.trim().slice(0, 120),
       ...(input.objective !== undefined ? { objective: input.objective } : {}),
       ...(input.createKey !== undefined ? { createKey: input.createKey } : {}),
@@ -390,7 +398,9 @@ export function createGroupHandlers(
     const group = resolveCoordinatorGroup(groups, input.groupId, conversationId, true, callerPrincipal)
     if (input.title !== undefined && (typeof input.title !== 'string' || !input.title.trim())) throw new HelmxError('validation_error', 'title 必须是非空字符串', 400, {})
     if (input.objective !== undefined && typeof input.objective !== 'string') throw new HelmxError('validation_error', 'objective 必须是字符串', 400, {})
+    const check = guardGroup(ctx.host, group, 'write')
     await groups.updateGroup(group.id, {
+      assertBeforeCommit: check,
       ...(input.title !== undefined ? { title: input.title.trim().slice(0, 120) } : {}),
       ...(input.objective !== undefined ? { objective: input.objective } : {}),
     })
@@ -401,9 +411,10 @@ export function createGroupHandlers(
     input: CloseGroupInput, conversationId: number | undefined, signal?: AbortSignal, callerPrincipal?: string,
   ): Promise<{ closed: true; groupId: string; retainedWorktrees: RetainedWorktreeInfo[]; uncleanedWorktrees?: UncleanedWorktreeInfo[] }> => {
     const group = resolveCoordinatorGroup(groups, input.groupId, conversationId, false, callerPrincipal)
+    const check = guardGroup(ctx.host, group, 'manage', 'write')
     if (group.status === 'closed') {
       if (group.pendingWorkerErrorAcks !== undefined) await groups.acknowledgeArchivedWorkerErrors(group.id)
-      return { closed: true, groupId: group.id, retainedWorktrees: group.retainedWorktrees ?? [] }
+      return { closed: true, groupId: group.id, retainedWorktrees: group.retainedWorktrees?.filter(w => readableWorktree(ctx.host, group, groups.findMember, w)) ?? [] }
     }
 
     return enqueueDispatch(`group:${group.id}`, async () => {
@@ -413,7 +424,7 @@ export function createGroupHandlers(
         if (!freshGroup) throw groupNotFoundError(group.id)
         if (freshGroup.status === 'closed') {
           if (freshGroup.pendingWorkerErrorAcks !== undefined) await groups.acknowledgeArchivedWorkerErrors(freshGroup.id)
-          return { closed: true, groupId: freshGroup.id, retainedWorktrees: freshGroup.retainedWorktrees ?? [] }
+          return { closed: true, groupId: freshGroup.id, retainedWorktrees: freshGroup.retainedWorktrees?.filter(w => readableWorktree(ctx.host, freshGroup, groups.findMember, w)) ?? [] }
         }
 
         const closing: GroupClosing = {
@@ -422,7 +433,13 @@ export function createGroupHandlers(
           allowUnverifiedUsage: input.allowUnverifiedUsage === true, summary: input.summary,
         }
         const activeMembers = freshGroup.members.filter((m) => m.lifecycle === 'active')
-        for (const member of activeMembers) assertOtherWorker(conversationId, member.conversationId)
+        check()
+        const checks = activeMembers.map(member => {
+          assertOtherWorker(conversationId, member.conversationId)
+          if (member.worktreeId) ctx.host.assertResourceAccess(worktreeChain(member.worktreeId), 'manage')
+          return guardMember(ctx.host, freshGroup.id, member, 'manage', 'write')
+        })
+        const recheck = () => { check(); for (const checkMember of checks) checkMember() }
         await abortOrRejectBusyMembers(closing, freshGroup, activeMembers)
 
         const worktreeChecks: CheckedMemberWorktree[] = []
@@ -434,11 +451,13 @@ export function createGroupHandlers(
 
         const retainedById = new Map<string, RetainedWorktreeInfo>()
         for (const prev of freshGroup.retainedWorktrees ?? []) {
+          if (!readableWorktree(ctx.host, freshGroup, groups.findMember, prev)) throw swarmError('resource_forbidden', '无权检视保留的工作树', 403)
           const still = await inspectRetainedWorktree(closing, prev)
           if (still) retainedById.set(prev.worktreeId, still)
         }
         const uncleanedWorktrees: UncleanedWorktreeInfo[] = []
         for (const item of worktreeChecks) {
+          recheck()
           const settled = await settleMemberWorktree(ctx, freshGroup.id, item, {
             keepWorktree: closing.keepWorktree, force: closing.force, allowUnverifiedUsage: closing.allowUnverifiedUsage,
             cleanupCleanWhenKeeping: true, signal,
@@ -449,6 +468,7 @@ export function createGroupHandlers(
         const retainedWorktrees = [...retainedById.values()]
         const now = Date.now()
         await groups.updateGroupMeta(freshGroup.id, (draft) => {
+          recheck()
           draft.status = 'closed'; draft.closedAt = now; draft.updatedAt = now; draft.retainedWorktrees = retainedWorktrees
           delete draft.lastReportHadActiveWorkers; delete draft.inflightReport; delete draft.reportRecovery; delete draft.peerHopsSinceCoordinator
           if (closing.summary?.trim()) draft.closeSummary = closing.summary.trim()
@@ -487,14 +507,16 @@ export function createGroupHandlers(
     for (const g of groups.listGroups(input.afterGroupId)) {
       if (input.status !== undefined && g.status !== input.status) continue
       if (input.coordinatorConversationId !== undefined && g.coordinatorConversationId !== input.coordinatorConversationId) continue
-      const activeMembers = g.status === 'active' ? g.members.filter((m) => m.lifecycle === 'active') : []
+      if (!readableGroup(ctx.host, g)) continue
+      const visible = g.members.filter(m => readableMember(ctx.host, g.id, m))
+      const activeMembers = g.status === 'active' ? visible.filter(m => m.lifecycle === 'active') : []
       const summary: ListGroupSummary = {
         ...(g.source && { source: g.source }),
         groupId: g.id, title: g.title, ...(g.objective !== undefined ? { objective: g.objective } : {}),
         status: g.status, coordinatorConversationId: g.coordinatorConversationId, headSeq: g.headSeq,
-        memberCount: g.members.length + (g.archivedMemberCount ?? 0), activeMemberCount: activeMembers.length,
+        memberCount: visible.length + (g.archivedMemberCount ?? 0), activeMemberCount: activeMembers.length,
         activeWorkingMembers: activeMembers.filter((m) => isWorkerBusy(coordinator, m, undefined, g.id)).map((m) => m.name),
-        retainedWorktreeCount: g.retainedWorktrees?.length ?? 0,
+        retainedWorktreeCount: g.retainedWorktrees?.filter(w => readableWorktree(ctx.host, g, groups.findMember, w)).length ?? 0,
         createdAt: g.createdAt, ...(g.closedAt !== undefined ? { closedAt: g.closedAt } : {}),
       }
       const size = Buffer.byteLength(JSON.stringify(summary)) + 1

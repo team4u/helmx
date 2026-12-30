@@ -1,8 +1,9 @@
+import { guardGroup, guardMember, postReader, readableMember } from './access.js'
 import { MAX_BOARD_PAGE_BYTES } from './board-storage.js'
 import { MAX_BOARD_POST_BYTES, postAdmissionBytes } from './admission.js'
 import { HelmxError, matchesSearchQuery, redactJsonValue, type HelmxPluginContext } from '@helmx/protocol'
 import {
-  MAX_BOARD_POST_BODY_CHARS, assertBoardPostKind, assertGroupId, groupClosedError, groupNotFoundError, isPosIntId, managementSender, swarmError,
+  COORDINATOR_ESCALATION_KINDS, MAX_BOARD_POST_BODY_CHARS, assertBoardPostKind, assertGroupId, groupClosedError, groupNotFoundError, isPosIntId, managementSender, swarmError,
   type BoardPost, type BoardPostKind, type BoardViewDoc, type CollabGroupRecord, type SwarmCoordinator, type WorktreeHandoffSnapshot,
 } from './contracts.js'
 import { resolveBoardTargets, resolveDefaultWake, truncateUtf8, type BoardCallerIdentity } from './board-router.js'
@@ -37,6 +38,8 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
     const targetGroup = participant?.group.id === groupId ? participant.group : groups.getGroup(groupId)
     if (!targetGroup) throw groupNotFoundError(groupId)
     const senderMember = participant?.role === 'worker' && participant.group.id === groupId ? participant.member : undefined
+    const checkGroup = guardGroup(ctx.host, targetGroup, 'send')
+    const checkSender = senderMember && guardMember(ctx.host, groupId, senderMember, 'send', 'read')
     const caller: BoardCallerIdentity = senderMember ? { role: 'worker', from: senderMember.name } : {
       role: conversationId === targetGroup.coordinatorConversationId ? 'coordinator' : 'external',
       from: managementSender(targetGroup, conversationId),
@@ -50,7 +53,10 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
     return groups.admitPost(targetGroup.id, cost + (sampleWorktree ? MAX_BOARD_POST_BYTES : 0), async () => {
       if (idempotencyKey !== undefined) {
         const existing = groups.findPostByKey(targetGroup.id, idempotencyKey)
-        if (existing) return { post: existing }
+        if (existing) {
+          if (!postReader(ctx.host, targetGroup, groups.findMember)(existing)) throw swarmError('resource_forbidden', '无权读取原黑板消息', 403)
+          return { post: existing }
+        }
       }
       if (targetGroup.status !== 'active') throw groupClosedError(targetGroup.id, '已结单，无法追加黑板消息')
       if (input.wake !== undefined && typeof input.wake !== 'boolean') throw new HelmxError('validation_error', 'wake 必须是布尔值', 400, {})
@@ -58,6 +64,16 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
       const wake = input.wake ?? resolveDefaultWake(kind, Array.isArray(input.to) ? input.to : [])
       const { normalizedTo, resolvedTargets } = resolveBoardTargets(targetGroup, caller, input.to, { wake })
 
+      const checks = [checkGroup]
+      if (checkSender) checks.push(checkSender)
+      if (caller.from !== 'coordinator' && ((wake && resolvedTargets.includes('coordinator')) || COORDINATOR_ESCALATION_KINDS.has(kind))) {
+        checks.push(ctx.host.guardConversationAccess(targetGroup.coordinatorConversationId, 'send'))
+      }
+      for (const member of targetGroup.members) {
+        if (!resolvedTargets.includes(member.name)) continue
+        checks.push(guardMember(ctx.host, groupId, member, wake ? 'run' : 'send', 'send'))
+        if (wake) checks.push(ctx.host.guardConversationAccess(member.conversationId, 'run'))
+      }
       const refs: number[] = []
       if (input.refs !== undefined) {
         if (!Array.isArray(input.refs)) throw new HelmxError('validation_error', 'refs 必须是正整数数组', 400, {})
@@ -77,6 +93,7 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
       }
 
       const post = await groups.appendPost(targetGroup.id, {
+        assertBeforeCommit: () => { for (const check of checks) check() },
         ...(source && { source }), from: caller.from, to: normalizedTo, resolvedTargets, wake, kind, refs, body: input.body.trim(),
         ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
         ...(worktreeSnapshot !== undefined ? { worktreeSnapshot } : {}),
@@ -105,6 +122,7 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
 
   const boardRead = async (input: BoardReadInput, conversationId: number | undefined, callerPrincipal?: string): Promise<BoardReadPage> => {
     const group = resolveReadableGroup(input.groupId, conversationId, callerPrincipal)
+    guardGroup(ctx.host, group, 'read')
     const limit = input.limit ?? 50
     if (!Number.isSafeInteger(limit) || limit <= 0 || limit > 200) {
       throw new HelmxError('validation_error', 'limit 必须是 1..200 整数', 400, {})
@@ -119,12 +137,14 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
       throw new HelmxError('validation_error', 'seqs 必须是最多 200 项的正整数数组', 400, {})
     }
     const base = { groupId: group.id, headSeq: group.headSeq }
+    const visible = postReader(ctx.host, group, groups.findMember)
     if (input.postOffset !== undefined) {
       const offset = input.postOffset
       if (input.seqs?.length !== 1 || !Number.isSafeInteger(offset) || offset < 0 || input.sinceSeq !== undefined || input.beforeSeq !== undefined || input.from !== undefined || input.kind !== undefined || input.q !== undefined) {
         throw new HelmxError('validation_error', 'postOffset 必须搭配单个 seqs 序号使用', 400, {})
       }
       for (const post of groups.scanPosts(group.id, { seqs: input.seqs })) {
+        if (!visible(post)) continue
         const json = Buffer.from(JSON.stringify(redactJsonValue(post, (text) => ctx.host.redact(text))))
         if (offset >= json.length || (json[offset]! & 0xc0) === 0x80) throw new HelmxError('validation_error', 'postOffset 必须指向有效的 UTF-8 字节边界', 400, {})
         let end = Math.min(json.length, offset + 32 * 1024)
@@ -138,6 +158,7 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
     const posts: BoardPost[] = [], excerptedSeqs: number[] = []
     let bytes = 1024, hasMore = false
     for (const post of groups.scanPosts(group.id, { ...input, kind, descending, beforeSeq: Math.min(input.beforeSeq ?? Infinity, group.headSeq + 1) })) {
+      if (!visible(post)) continue
       if (input.q?.trim() && !matchesSearchQuery([post.body, post.from, post.kind, ...post.to], input.q)) continue
       let item = post, size = Buffer.byteLength(JSON.stringify(post)) + 1
       if (size + 1024 > MAX_BOARD_PAGE_BYTES) {
@@ -160,6 +181,7 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
 
   const boardStatus = async (input: BoardStatusInput, conversationId: number | undefined, callerPrincipal?: string): Promise<BoardViewDoc> => {
     const group = resolveReadableGroup(input.groupId, conversationId, callerPrincipal)
+    guardGroup(ctx.host, group, 'read')
     return groups.buildBoardView(group.id, input.archivedBefore)
   }
 
@@ -169,7 +191,9 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
       throw swarmError('conversation_scope_violation', '受限主体只能查询绑定会话的候选成员', 403)
     }
     const participant = targetConvId !== undefined ? groups.findGroupByParticipant(targetConvId) : undefined
+    if (targetConvId !== undefined) ctx.host.guardConversationAccess(targetConvId, 'read')
     if (!participant) return { items: [] }
+    guardGroup(ctx.host, participant.group, 'read')
     const redact = (text: string): string => (typeof ctx.host.redact === 'function' ? ctx.host.redact(text) : text)
     const q = (input.query ?? '').trim().replace(/^@+/, '').toLowerCase()
     const items: SwarmMemberCompletionItem[] = [
@@ -193,6 +217,7 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
     ]
     for (const m of participant.group.members) {
       if (m.lifecycle !== 'active' || (participant.role === 'worker' && m.name === participant.member.name)) continue
+      if (!readableMember(ctx.host, participant.group.id, m)) continue
       items.push(
         buildSwarmMemberCompletionItem({
           id: m.name,

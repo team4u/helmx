@@ -13,6 +13,7 @@ import {
   DEFAULT_TRIGGER_KEEP_LAST, TRIGGERS_PLUGIN_ID, TRIGGERS_SKILL_ID, TRIGGER_ISOLATED_TAG, TRIGGER_TAG,
   parseTriggerSourceTag, type WebhookMeta,
 } from './triggers/contracts.js'
+import { withTriggerAccess } from './triggers/access.js'
 import { createDeliveryDispatch, findActiveTriggerRun, pruneIsolatedRuns } from './triggers/delivery.js'
 import { registerWebhook } from './triggers/webhook.js'
 import { registerTriggerRunSummaries } from './triggers/run-summaries.js'
@@ -52,14 +53,9 @@ export function createTriggersPlugin(): PluginDefinition {
         ) return
         const parsed = parseTriggerSourceTag(conv.tags)
         if (!parsed) return
-        let keepLast: number | undefined
-        try {
-          const item = parsed.kind === 'cron' ? crons.getJob(parsed.id) : webhooks.getWebhook(parsed.id)
-          if (item?.mode === 'isolated') keepLast = item.keepLast ?? DEFAULT_TRIGGER_KEEP_LAST
-        } catch {
-          return
-        }
-        if (keepLast !== undefined) await pruneIsolatedRuns(ctx.host, parsed.kind, parsed.id, keepLast)
+        const item = parsed.kind === 'cron' ? crons.getJob(parsed.id) : webhooks.getWebhook(parsed.id)
+        if (item?.mode === 'isolated') await withTriggerAccess(ctx.host, parsed.kind, item, () =>
+          pruneIsolatedRuns(ctx.host, parsed.kind, parsed.id, item.keepLast ?? DEFAULT_TRIGGER_KEEP_LAST))
       })
 
       registerCompanionSkill(ctx, TRIGGERS_SKILL_ID)
@@ -70,14 +66,14 @@ export function createTriggersPlugin(): PluginDefinition {
 
       const redactLine = (value: string | undefined): string | undefined =>
         value !== undefined ? compactOneLine(ctx.host.redact(value)) : undefined
-      const collectCandidates = (signal: AbortSignal): Candidate[] => {
+      const collectCandidates = (signal: AbortSignal, caller?: number): Candidate[] => {
         if (signal.aborted) return []
         const list: Candidate[] = []
-        for (const job of crons.listJobs()) {
+        for (const job of crons.listJobs(caller)) {
           if (signal.aborted) return []
           list.push({ kind: 'cron', job, description: redactLine(job.description), text: redactLine(job.text) })
         }
-        for (const hook of webhooks.listWebhooks().webhooks) {
+        for (const hook of webhooks.listWebhooks(caller).webhooks) {
           if (signal.aborted) return []
           list.push({ kind: 'webhook', hook, description: redactLine(hook.description), endpointPath: `/webhook/${hook.id}` })
         }
@@ -116,7 +112,7 @@ export function createTriggersPlugin(): PluginDefinition {
       ctx.provide<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID, {
         meta: { label: { en: 'Triggers', 'zh-CN': '触发器' }, icon: 'clock' },
         search(input, signal) {
-          const items = collectCandidates(signal)
+          const items = collectCandidates(signal, input.conversationId)
           if (signal.aborted) return []
           return rankSearchCandidates<Candidate, PluginSearchItem>({
             query: input.query, limit: input.limit, signal, items,
@@ -131,7 +127,7 @@ export function createTriggersPlugin(): PluginDefinition {
         suggest(input, signal) {
           const maxResults = signal.aborted ? 0 : normalizeSearchLimit(input.limit)
           if (maxResults === 0) return []
-          const ordered = collectCandidates(signal).sort((a, b) => suggestPriority(a) - suggestPriority(b) || keyOf(a).localeCompare(keyOf(b)))
+          const ordered = collectCandidates(signal, input.conversationId).sort((a, b) => suggestPriority(a) - suggestPriority(b) || keyOf(a).localeCompare(keyOf(b)))
           return signal.aborted ? [] : ordered.slice(0, maxResults).map((item, idx) => toSearchItem(item, descendingSuggestScore(idx)))
         },
       })

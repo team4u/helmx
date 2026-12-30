@@ -79,6 +79,6 @@
 
 ## 接入边界
 
-`createPlatform` 为每个实例构造一个 `resourceAccess` 服务。`assertAccess(subject, chain, tick)` 和 `revision` 都同步检查磁盘，适合本机小型策略。修订号只在当前服务实例内有效，文件替换或元数据变化也可能推进修订。它不提供跨重启的版本账本或每次编辑的事件通知。
+`createPlatform` 为每个实例构造一个 `resourceAccess` 服务。普通授权检查与 `revision` 同步检查磁盘。公开文档投影与回执复核在一次同步只读批次内共享策略快照，交付前复核修订。写入和执行始终单独检查。各插件的检查位置见[内置插件接入清单](../architecture/resource-implementation.md#内置插件接入清单)。修订号只在当前服务实例内有效，文件替换或元数据变化也可能推进修订。它不提供跨重启的版本账本或每次编辑的事件通知。
 
 撤权作用于下一次检查。宿主需要在实际提交、继续交付或再次读取前复核授权和归属。编辑文件无法与业务提交组成原子事务，无法单独终止在途任务、关闭已有订阅或追回已交付内容。各入口的具体覆盖范围取决于调用方是否接入及其实际传入的目标和权限项。参见[策略 Schema 与实现](../../packages/platform/src/resource-access.ts)和[平台测试](../../packages/platform/test/resource-access.test.ts)。

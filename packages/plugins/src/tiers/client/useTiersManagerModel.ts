@@ -4,10 +4,10 @@ import { useMemo, useState } from 'react'
 import type { ScreenProps } from '@helmx/protocol/browser'
 import {
   useHostModels, usePluginAction, usePluginContext, usePluginDoc, usePluginLocale,
-  usePluginTranslator, useScreenDialog,
+  usePluginQuery, usePluginTranslator, useScreenDialog,
 } from '@helmx/plugin-client'
 import {
-  TIERS_STATE_DOC, createEmptyTierDraft, filterTierItems, getStarterTierPresets, isTierDraftDirty,
+  createEmptyTierDraft, filterTierItems, getStarterTierPresets, isTierDraftDirty,
   parseTiersStateDoc, synthesizeTierItems, tierSpecToDraft, validateTierDraft,
   type StarterTierPreset, type TierFormDraft, type TierItemView, type TierTemplateView, type TiersManagerTab,
 } from './models.ts'
@@ -25,10 +25,12 @@ export function useTiersManagerModel(props: TiersManagerScreenProps) {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
   const t = usePluginTranslator()
-  const rawDoc = usePluginDoc(TIERS_STATE_DOC)
+  const { data, error: loadError } = usePluginQuery(
+    'list', {}, { revision: usePluginDoc<{ rev: number }>('meta')?.rev },
+  )
   const displayModel = useModelDisplay()
   const hostModels = useHostModels()
-  const parsed = useMemo(() => parseTiersStateDoc(rawDoc), [rawDoc])
+  const parsed = useMemo(() => parseTiersStateDoc(data), [data])
   const pickerCopy = useMemo(() => buildTiersPickerCopy(locale), [locale])
   const starterPresets = useMemo(() => getStarterTierPresets(locale), [locale])
   const models = hostModels?.models ?? []
@@ -78,7 +80,7 @@ export function useTiersManagerModel(props: TiersManagerScreenProps) {
   const closeDialog = (): void => { setFormError(null); setPendingPreset(undefined); dialog.close() }
 
   return {
-    loading: rawDoc === undefined,
+    loading: data === undefined, loadError,
     locale,
     actions,
     parsed,

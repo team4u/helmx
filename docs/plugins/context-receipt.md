@@ -35,7 +35,9 @@ flowchart LR
 
 ## 动作、工具与 CLI 速查
 
-本插件不向模型注入全局提示词（全部动作为 `visibility: 'public'`、`exposeToPrompt: false`、`idempotent: true`），在只读 Plan Mode 下也可安全执行：
+`get` 和 `history` 是公开、幂等的只读查询，支持 `intent: query` 和只读 Plan Mode，均不进入系统提示词。读取目标会话的回执需要 `read` 权限。指定其他会话时，宿主仍按原调用者和目标会话所属项目授权。
+
+后台记录、结算和重置瞬态回执需要来源会话的 `read` 和 `write` 权限。结算时还会复核对应请求的原始委托和项目归属。失去权限后停止发布并释放该会话的内存历史，已经显示的读数可能保留到下一次获准更新。
 
 | Action | CLI 命令 | 说明 |
 | :--- | :--- | :--- |

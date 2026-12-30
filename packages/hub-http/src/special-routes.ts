@@ -2,6 +2,7 @@
  * Binary, streaming, upload, and SSE special routes outside declarative `CORE_OPERATIONS`.
  */
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { projectDocuments } from './conversation-access.js'
 import { createHash } from 'node:crypto'
 import {
   errorMessageOf, isWorkspaceBinding,
@@ -323,7 +324,7 @@ export async function handleEnvExecDomain(
 }
 
 export interface SessionDocRoutesTarget {
-  readonly plugins: Pick<PluginHost, 'getPublicSessionDoc'>
+  readonly plugins: Pick<PluginHost, 'getPublicSessionDoc' | 'projectPublicDoc'>
   readonly sessionDocEvents: Pick<SessionDocEventHub, 'seq' | 'openMultiplexStream'>
 }
 
@@ -362,13 +363,13 @@ export async function handleSessionDocsDomain(ctx: RouteContext, kernel: Session
     (sink) => kernel.sessionDocEvents.openMultiplexStream(sink, subs, {
       snapshot: (s) => docSnapshot(kernel, s),
     }),
-    { request: ctx.request, ...ctx.sse, guardFor: () => check },
+    { request: ctx.request, ...ctx.sse, guardFor: () => check, project: projectDocuments(kernel.plugins) },
   )
 }
 
 export function sessionDocEventsResponse(
   ctx: RouteContext,
-  kernel: { readonly plugins: Pick<PluginHost, 'getPublicSessionDoc'>; readonly sessionDocEvents: Pick<SessionDocEventHub, 'seq' | 'openStream'> },
+  kernel: { readonly plugins: Pick<PluginHost, 'getPublicSessionDoc' | 'projectPublicDoc'>; readonly sessionDocEvents: Pick<SessionDocEventHub, 'seq' | 'openStream'> },
   pluginId: string,
   rawName: string,
 ): Response {
@@ -381,6 +382,6 @@ export function sessionDocEventsResponse(
   const check = AsyncLocalStorage.bind(ctx.guardConversationRead(conversationId))
   return eventStreamResponse(
     (sink) => kernel.sessionDocEvents.openStream(sink, { target, snapshot: () => docSnapshot(kernel, target) }),
-    { request: ctx.request, ...ctx.sse, guardFor: () => check },
+    { request: ctx.request, ...ctx.sse, guardFor: () => check, project: projectDocuments(kernel.plugins) },
   )
 }

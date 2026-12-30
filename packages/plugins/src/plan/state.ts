@@ -9,6 +9,7 @@ import {
   type PluginInUseItem,
 } from '@helmx/protocol'
 import { ensureCompanionSkill } from '../companion-skill.js'
+import { canAccess } from '../resource-access.js'
 import { getConversationOrUndefined, ignoreConversationNotFound } from '../shared-helpers.js'
 import {
   PLAN_BADGES_DOC, PLAN_RECORD_DOC, PLAN_SESSION_DOC, isPlanConversationEligible,
@@ -83,8 +84,26 @@ const planBadgeRecencyMs = (record: PlanConversationRecord | undefined): number 
 
 export function createPlanStateManager(ctx: HelmxPluginContext) {
   const recordDoc = ctx.sessionDoc<PlanConversationRecord | null>(PLAN_RECORD_DOC, null, { public: false, durable: true })
-  const planDoc = ctx.sessionDoc(PLAN_SESSION_DOC, createEmptyPlanSessionView(), { public: true, durable: false })
-  const badgesDoc = ctx.doc<PlanBadgesDoc>(PLAN_BADGES_DOC, { byConversation: {} }, { public: true, durable: false })
+  const readable = (id: number) => ignoreConversationNotFound(() => canAccess(() => ctx.host.guardConversationAccess(id, 'read')))
+  const projectView = (view: PlanSessionView): PlanSessionView => {
+    if (view.approved?.handoffConversationId === undefined || readable(view.approved.handoffConversationId)) return view
+    const { handoffConversationId: _id, executionProfileId: _profile, ...approved } = view.approved
+    return { ...view, approved }
+  }
+  const planDoc = ctx.sessionDoc(PLAN_SESSION_DOC, createEmptyPlanSessionView(), {
+    public: true, durable: false,
+    project(view, id) {
+      if (id === undefined) throw new HelmxError('session_doc_requires_conversation', 'Plan requires a conversation', 400)
+      ctx.host.guardConversationAccess(id, 'read')
+      return projectView(view)
+    },
+  })
+  const badgesDoc = ctx.doc<PlanBadgesDoc>(PLAN_BADGES_DOC, { byConversation: {} }, {
+    public: true, durable: false,
+    project: ({ byConversation }) => ({
+      byConversation: Object.fromEntries(Object.entries(byConversation).filter(([id]) => readable(Number(id)))),
+    }),
+  })
 
   let stopping = false
   let badgeSequence = 0
@@ -191,9 +210,23 @@ export function createPlanStateManager(ctx: HelmxPluginContext) {
     }
   }
 
+  // Capture membership before waiting for the previous edit.
+  const mutate = <T>(id: number, run: (assertWrite: () => void) => Promise<T>) => {
+    const delegation = ctx.host.captureDelegation()
+    const assertWrite = ctx.host.guardConversationAccess(id, 'write', delegation)
+    const assertRead = ctx.host.guardConversationAccess(id, 'read', delegation)
+    return enqueueConversation(id, () => ctx.host.withDelegation(delegation, async () => {
+      assertWrite()
+      const result = await run(assertWrite)
+      assertRead()
+      return result
+    }))
+  }
+
   const saveDraft = async (
     conversationId: number,
     current: PlanConversationRecord | undefined,
+    assertWrite: () => void,
     content: Pick<PlanDraftSummary, 'title' | 'markdown'>,
     expectedVersion?: number,
   ): Promise<PlanConversationRecord & { draft: PlanDraftSummary }> => {
@@ -208,6 +241,7 @@ export function createPlanStateManager(ctx: HelmxPluginContext) {
     }
     const { pendingAskId, ...rest } = current ?? { conversationId, mode: 'planning' as const }
     if (pendingAskId !== undefined) await cancelAskSafe(pendingAskId, 'superseded')
+    assertWrite()
     const previousDraft = resolveNextPreviousDraft(current)
     const next = {
       ...rest,
@@ -234,6 +268,7 @@ export function createPlanStateManager(ctx: HelmxPluginContext) {
   const applyModeTransition = async (
     conversationId: number,
     nextMode: PlanMode,
+    assertWrite: () => void,
     supersedePending = false,
   ): Promise<PlanSessionView> => {
     const current = getRecord(conversationId)
@@ -242,6 +277,7 @@ export function createPlanStateManager(ctx: HelmxPluginContext) {
       cancelledPendingAskId = current.pendingAskId
       await cancelAskSafe(current.pendingAskId, nextMode === 'normal' ? 'cancelled' : 'superseded')
     }
+    assertWrite()
     const latest = getRecord(conversationId)
     const { pendingAskId: latestAskId, ...latestRest } = latest ?? { conversationId, mode: nextMode }
     const keepAsk = nextMode === 'planning' && latestAskId !== undefined && latestAskId !== cancelledPendingAskId
@@ -250,9 +286,9 @@ export function createPlanStateManager(ctx: HelmxPluginContext) {
     return toPlanSessionView(nextRecord)
   }
 
-  const changeMode = (id: number, mode?: PlanMode) => enqueueConversation(id, async () => {
+  const changeMode = (id: number, mode?: PlanMode) => mutate(id, async assertWrite => {
     requireEligibleConversation(id)
-    return applyModeTransition(id, mode ?? (getRecord(id)?.mode === 'planning' ? 'normal' : 'planning'))
+    return applyModeTransition(id, mode ?? (getRecord(id)?.mode === 'planning' ? 'normal' : 'planning'), assertWrite)
   })
 
   ctx.service({
@@ -308,8 +344,9 @@ export function createPlanStateManager(ctx: HelmxPluginContext) {
 
   return {
     isStopping: () => stopping,
-    enqueueConversation, getRecord, commitRecord, saveDraft, cancelAskSafe, clearPendingAsk,
+    enqueueConversation, mutate, getRecord, commitRecord, saveDraft, cancelAskSafe, clearPendingAsk,
     hasInFlightAsk: (conversationId: number) => [...inFlightAsks.values()].some(task => task.conversationId === conversationId),
+    projectView,
     async trackAsk<T>(conversationId: number, askId: string, promise: Promise<T>): Promise<T> {
       inFlightAsks.set(askId, { conversationId, promise })
       const cleanup = () => {
@@ -333,7 +370,7 @@ export function createPlanStateManager(ctx: HelmxPluginContext) {
         ? toPlanSessionView(getRecord(conversationId))
         : createEmptyPlanSessionView(),
     enterPlanningMode: (conversationId: number) =>
-      enqueueConversation(conversationId, () => applyModeTransition(conversationId, 'planning', true)),
+      mutate(conversationId, assertWrite => applyModeTransition(conversationId, 'planning', assertWrite, true)),
     supersedePendingAsk: (conversationId: number) =>
       enqueueConversation(conversationId, async () => {
         const askId = getRecord(conversationId)?.pendingAskId
@@ -344,7 +381,7 @@ export function createPlanStateManager(ctx: HelmxPluginContext) {
     setMode: (id: number, mode: PlanMode) => changeMode(id, mode),
     toggleMode: (id: number) => changeMode(id),
     updateDraft: (conversationId: number, input: { title: string; markdown: string; expectedVersion?: number }) =>
-      enqueueConversation(conversationId, async () => {
+      mutate(conversationId, async assertWrite => {
         if (stopping) throw new HelmxError('plugin_stopping', 'builtin:plan is stopping', 409, { conversationId })
         requireEligibleConversation(conversationId)
         const current = getRecord(conversationId)
@@ -354,7 +391,7 @@ export function createPlanStateManager(ctx: HelmxPluginContext) {
         }
         const validated = validateAndRedactPlanDraft(input.title, input.markdown, (text) => ctx.host.redact(text))
         if (!validated.ok) throw new HelmxError('validation_error', validated.message, 400, { conversationId })
-        return toPlanSessionView(await saveDraft(conversationId, current, { title: validated.title, markdown: validated.markdown }, input.expectedVersion))
+        return toPlanSessionView(await saveDraft(conversationId, current, assertWrite, { title: validated.title, markdown: validated.markdown }, input.expectedVersion))
       }),
     markExpectedHandoffReset: (conversationId: number) => {
       expectedHandoffResets.set(conversationId, (expectedHandoffResets.get(conversationId) ?? 0) + 1)

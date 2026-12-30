@@ -16,7 +16,7 @@ import { runWorkflowWithProgress } from '../dsl/runtime.js'
 import { MAX_JOURNAL_BYTES, MAX_JOURNAL_ROWS } from '../budgets.js'
 import { runTargetNodeScript, type RunNodeScriptOutput } from './node-script-runner.js'
 import { classifyRunFailureCode, type RecoveryJournal } from './recovery.js'
-import { receiptBindings } from './access.js'
+import { indexJournalReceipt } from './access.js'
 import { writeRedactedStderr } from './diagnostics.js'
 import type { RunCoordinatorCore } from './run-coordinator.js'
 import { compactObj } from './run-repository.js'
@@ -102,6 +102,7 @@ export class DslRunDriver {
     detail: RunDetail,
     script: string,
     journal: RecoveryJournal,
+    receipts: ActiveRun['receipts'],
   ): Promise<void> {
     const parentId = header.conversationId ?? header.carrierConversationId
     const parent = parentId !== undefined ? this.core.host.getConversation(parentId) : undefined
@@ -111,7 +112,7 @@ export class DslRunDriver {
       maxRows: MAX_JOURNAL_ROWS - (journal.historyRows - journal.rows),
     })
     const run = this.core.createActiveRun(header, detail)
-    if (detail.receiptKeys) run.receipts = receiptBindings(journal.entries)
+    run.receipts = receipts
     this.core.registerActiveRun(run)
 
     const horizon = deferredTask()
@@ -181,6 +182,8 @@ export class DslRunDriver {
     },
   ): void {
     const { redact, caps } = this.core
+    const ordinals = opts.replay?.receiptOrdinals ?? new Map<string, number>()
+    run.receiptOrdinals = ordinals
     const engineHost = buildEngineHost(this.core, run, parent, () => this.ensureSpawnParentConversation(run))
 
     let lastPersistAt = Date.now()
@@ -226,6 +229,7 @@ export class DslRunDriver {
               retryFailedCalls: opts.retryFailedCalls,
               append: async (entry: Parameters<typeof redactJournalEntry>[0]) => {
                 await writer.append(redactJournalEntry(entry, redact))
+                indexJournalReceipt(ordinals, entry)
               },
             }),
           }),

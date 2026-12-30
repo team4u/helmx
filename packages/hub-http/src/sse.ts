@@ -52,6 +52,7 @@ export function encodeSseFrame(frame: EventStreamFrame): Uint8Array {
 interface SseResponseOptions extends SseTransportOptions {
   readonly request: Request
   readonly guardFor: (frame?: EventStreamFrame) => () => void
+  readonly project?: (frame: EventStreamFrame) => EventStreamFrame
 }
 
 export interface SseStreamControllerOptions extends SseResponseOptions {
@@ -84,13 +85,19 @@ export class SseStreamController implements EventStreamSink {
 
   send(frame: EventStreamFrame): boolean {
     if (this.closed || !this.canFit(frame)) return false
-    try { return this.write(encodeSseFrame(frame), frame) }
+    try {
+      // Keep the shared frame until pull. A queued document may lose part of its audience in the meantime.
+      if (!this.hasUnread) this.lastProgressAt = Date.now()
+      return this.output.write({ byteLength: frame.data.byteLength + Buffer.byteLength(frame.name) + 16,
+        encode: () => this.encode(frame) }, frame.coalesceKey, this.options.guardFor(frame))
+    }
     catch (error) { this.close(error); return false }
   }
 
-  private write(chunk: Uint8Array, frame?: EventStreamFrame): boolean {
-    if (!this.hasUnread) this.lastProgressAt = Date.now()
-    return this.output.write(chunk, frame?.coalesceKey, this.options.guardFor(frame))
+  private encode(frame: EventStreamFrame) {
+    const projected = this.options.project ? this.options.project(frame) : frame
+    if (!this.canFit(projected)) throw new HelmxError('event_frame_too_large', 'Projected SSE frame exceeds budget', 413)
+    return encodeSseFrame(projected)
   }
 
   stage(iterator: Iterator<EventStreamFrame>, first: EventStreamFrame): void {
@@ -111,7 +118,7 @@ export class SseStreamController implements EventStreamSink {
       throw new HelmxError('event_frame_too_large', 'An SSE initial frame exceeds the configured frame budget', 413)
     }
     check()
-    out.enqueue(encodeSseFrame(frame))
+    out.enqueue(this.encode(frame))
     const next = this.initial!.next()
     this.nextInitial = next.done ? undefined : { frame: next.value, check: this.options.guardFor(next.value) }
     if (next.done) this.initial = undefined
@@ -129,7 +136,8 @@ export class SseStreamController implements EventStreamSink {
         if (now - this.lastProgressAt >= stallMs) this.close(new Error('SSE consumer stopped reading'))
       } else if (keepaliveMs > 0 && now - heartbeatAt >= keepaliveMs) {
         heartbeatAt = now
-        if (!this.write(keepalive)) this.close()
+        this.lastProgressAt = now
+        if (!this.output.write(keepalive, undefined, this.options.guardFor())) this.close()
       }
     }, interval)
     this.timer.unref?.()

@@ -12,7 +12,7 @@ export function withSwarmDb<T>(dir: string, fn: (db: DatabaseSync) => T): T {
 
 export function writeGroupFixture(dir: string, group: CollabGroupRecord, posts: BoardPost[] = []): void {
   const store = openSwarmStore(dir)
-  try { store.commit(group, posts) } finally { store.close() }
+  try { store.commit(group, posts, { subjects: ['plugin:builtin:swarm'], query: false }) } finally { store.close() }
 }
 
 export function readStoredGroup(dir: string, groupId: string): CollabGroupRecord {

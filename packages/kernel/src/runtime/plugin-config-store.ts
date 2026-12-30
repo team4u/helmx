@@ -107,9 +107,10 @@ export class HelmxPluginConfigStore implements PluginConfigStore {
     return structuredClone(schema ? joinBuckets(schema, plain, secrets) : { ...plain, ...secrets })
   }
 
-  set(pluginId: string, value: Record<string, unknown>, schema: JsonSchema): Promise<void> {
+  set(pluginId: string, value: Record<string, unknown>, schema: JsonSchema, assertBeforeCommit?: () => void): Promise<void> {
     const fail = (message: string): never => { throw invalid(pluginId, message) }
     return this.enqueue(async () => {
+      assertBeforeCommit?.()
       if (!isPlainObject(value)) fail('config value must be an object')
       assertPluginConfigData(value, fail)
       const properties = pluginConfigProperties(schema) ?? {}
@@ -148,7 +149,7 @@ export class HelmxPluginConfigStore implements PluginConfigStore {
           if (Object.keys(next).length === 0) delete merged[pluginId]
           else merged[pluginId] = next
           return { ...current, plugins: merged }
-        })
+        }, { beforeRename: assertBeforeCommit })
         const bucket = ownValue(committed['plugins'], pluginId)
         if (isPlainObject(bucket)) this.mirror.plain.set(pluginId, bucket)
         else this.mirror.plain.delete(pluginId)
@@ -159,10 +160,10 @@ export class HelmxPluginConfigStore implements PluginConfigStore {
       for (const [key, secret] of secretPatch) {
         const committed = { ...(this.mirror.secrets.get(pluginId) ?? {}) }
         if (secret === null) {
-          await this.secrets.deletePluginSecret(pluginId, key)
+          await this.secrets.deletePluginSecret(pluginId, key, assertBeforeCommit)
           delete committed[key]
         } else {
-          await this.secrets.setPluginSecret(pluginId, key, secret)
+          await this.secrets.setPluginSecret(pluginId, key, secret, assertBeforeCommit)
           committed[key] = secret
         }
         if (Object.keys(committed).length === 0) this.mirror.secrets.delete(pluginId)
@@ -173,7 +174,7 @@ export class HelmxPluginConfigStore implements PluginConfigStore {
 
   getEnabled(pluginId: string): boolean | undefined { return this.mirror.enabled.get(pluginId) }
 
-  async setEnabled(pluginId: string, enabled: boolean): Promise<void> {
+  async setEnabled(pluginId: string, enabled: boolean, assertBeforeCommit?: () => void): Promise<void> {
     if (typeof enabled !== 'boolean') {
       throw new HelmxError('validation_error', `Plugin '${pluginId}' enabled state must be a boolean (got ${typeof enabled})`, 400, { pluginId })
     }
@@ -185,7 +186,7 @@ export class HelmxPluginConfigStore implements PluginConfigStore {
           for (const [id, v] of Object.entries(existing)) if (typeof v !== 'boolean') throw corrupt('pluginEnabled', `'${id}' must be a boolean (got ${typeof v})`)
         }
         return { ...current, pluginEnabled: { ...(isJsonObject(existing) ? existing : {}), [pluginId]: enabled } }
-      })
+      }, { beforeRename: assertBeforeCommit })
       this.mirror.enabled.set(pluginId, enabled)
     })
   }

@@ -81,11 +81,19 @@ helmx tiers apply-template --id daily-eng
 | `apply_template` | `helmx tiers apply-template --id <id> [--force]` | 应用已保存模板并同步触发继承重对齐 |
 | `delete_template` | `helmx tiers delete-template --id <id>` | 删除已保存模板（不影响当前已激活档位） |
 
+## 资源授权
+
+[本机策略](../guides/resource-access.md)中，`provider` 为 `builtin:tiers`，`catalog / all` 是 `tier / 档位 ID` 与 `template / 模板 ID` 的上级资源。
+
+- `list` 需要目录 `read`。档位目录、搜索、建议、提示词与写入返回的集合都按可读范围筛选。只有模板及其全部档位可读时才展示该模板和生效标记。
+- `set`、`remove` 需要目标档位的 `manage`。`save_template`、`delete_template` 需要目标模板的 `manage`，并检查模板内的档位读权。保存当前表为快照时，任一档位不可读都会阻止保存。
+- `replace` 需要目录和所有新旧档位的 `manage`。`apply_template` 还需要所选模板的 `manage`。`force` 只能跳过引用保护。写队列保留调用者委托，在实际写入前复核管理权，完成后按当前读权交付结果。
+
 ## 配置、数据边界与停用语义
 
 - **配置项（`ctx.configSchema`）**：`autoInjectCatalog`（`boolean`，默认 `true`）控制是否在每回合自动注入 `<available_model_tiers>`；关闭后仅通过 `model-tiers` 技能与 `builtin:tiers.list` 按需查询。
 - **数量与长度上限**：最多 `32` 个档位（`MAX_TIERS_COUNT`）、`32` 套模板（`MAX_TEMPLATES_COUNT`）；档位与模板 ID 仅限 `1..63` 位小写字母、数字、`-` 或 `_`；档位说明与模板备注上限 `240` 字符，模板名称上限 `80` 字符。
-- **持久化存储**：公开文档 `ctx.doc('state', ..., { public: true })` 保存 `tiers`、`templates` 与 `activeTemplate`，写入经串行写链保护并同步触发内核重新解析。
+- **持久化存储**。私有文档 `state` 保存 `tiers`、`templates` 与 `activeTemplate`。公开文档 `meta` 只含修订号 `rev`。管理页面在修订号变化后重新调用 `list`。
 - **停用语义**：若仍有 `Profile.model`、`defaultModel` 或 `defaultCompactionModel` 引用了任意 `tier/<id>`，直接停用插件会被 `inUse()` 拦下并返回 `409 plugin_in_use`（可带 `--force` 强制停用）。停用后档位映射、目录注入、受管技能 `model-tiers`、Omnibox 搜索项、Web 管理页与模型选择器中的档位分组即时消失；已固化到具体 `provider/modelId` 的活跃会话继续无损运行。
 
 ## 源码与测试入口

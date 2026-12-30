@@ -14,9 +14,10 @@ import { createProjectsPlugin, PROJECTS_PLUGIN_ID } from '../src/projects.js'
 import type { CurrentProject } from '../src/projects/actions.js'
 import type { Project } from '../src/projects/contracts.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
-import { STABLE_ACTIONS } from '../src/contracts.js'
+import { STABLE_ACTIONS, type WorkflowRunSummary } from '../src/contracts.js'
+import { inspectRun } from './helpers/workflow-recovery-harness.js'
 import { openNotesTestDir, openNotesTestVault } from './helpers/notes-test-harness.js'
-import { assertRejectsCode, deferred } from './helpers/plugin-test-env.js'
+import { assertRejectsCode, createTempDir, deferred } from './helpers/plugin-test-env.js'
 
 type VaultRuntime = Awaited<ReturnType<typeof openNotesTestVault>>
 const subject = 'agent:1'
@@ -345,6 +346,36 @@ test('Conversation → Workflow → Notes: project run permission and note acces
   grant(h, agent, [nodeRead, { scope: project, role: 'Viewer' }, { scope: runs, role: 'Participant' }, { scope: ref, role: 'Viewer' }])
   await assertRejectsCode(launch, 'resource_forbidden', 403)
   assert.deepEqual(seen, [conversation.id, conversation.id])
+})
+
+test('Workflow rechecks each visible note and the original mount before disclosing an index after restart', async t => {
+  const dataDir = createTempDir(t, 'notes-index-receipt-')
+  const open = () => openNotesTestVault(t, { dataDir, extraPlugins: [createWorkflowPlugin()] })
+  const h = await open()
+  const path = await openNotesTestDir(t, 'receipt-index-', { 'one.md': 'first', 'two.md': 'second', 'hidden.md': 'hidden' })
+  const vault = await h.invoke('add_vault', { id: 'manuals', path })
+  const setVisible = (visible: boolean) => grant(h, subject, [
+    { scope: { provider: 'core:hub', kind: 'hub', id: 'local' }, role: 'Admin' },
+    { scope: locate(vault, 'hidden.md').ref, role: 'None' },
+    { scope: locate(vault, 'two.md').ref, role: visible ? 'Viewer' : 'None' },
+  ])
+  setVisible(true)
+  const script = `export const meta = { name: 'index', description: 'List notes' }
+    return (await action('builtin:notes.index', {vault: 'manuals'})).notes.map(n => n.path).sort()`
+  const { run } = await h.kernel.plugins.invokeAction('builtin:workflow', 'run', { conversationId: 1, script, wait: true }) as { run: WorkflowRunSummary }
+  assert.deepEqual(run.result, ['one.md', 'two.md'], run.error)
+  await h.close()
+  setVisible(false)
+  const next = await open()
+  const inspect = () => inspectRun(next.kernel, run.id)
+  const denied = await inspect()
+  assert.equal(denied.errorCode, 'workflow_delivery_failed')
+  assert.doesNotMatch(JSON.stringify(denied), /two\.md/)
+  setVisible(true)
+  assert.deepEqual((await inspect()).result, run.result)
+  await next.invoke('remove_vault', { id: vault.id })
+  await next.invoke('add_vault', { id: vault.id, path })
+  assert.equal((await inspect()).errorCode, 'workflow_delivery_failed')
 })
 
 test('Notes: group grants combine only at the closest scope and an explicit denial wins over a direct grant', async t => {

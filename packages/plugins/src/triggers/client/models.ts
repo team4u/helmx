@@ -10,7 +10,7 @@ import { TRIGGERS_COPY, triggerModeIsolated, triggerTargetConversation, triggerT
 
 export type { TriggerSessionMode }
 export type TriggerNotify = NonNullable<NormalizedTriggerTarget['notify']>
-export type CronJobRow = CronJob
+export type CronJobRow = Omit<CronJob, 'delegation'>
 export type WebhookRow = WebhookMeta
 export type TriggersManagerTab = TriggerKind
 export interface TriggerDetailSelection { kind: TriggersManagerTab; id: string }

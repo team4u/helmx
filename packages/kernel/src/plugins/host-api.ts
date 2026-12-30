@@ -33,6 +33,7 @@ import {
 } from '@helmx/protocol';
 import { withAbortSignal } from '@earendil-works/chord/context';
 import { FileError, type ExecutionEnv } from '@earendil-works/pi-durable/env';
+import type { BoundedFileReaderEnv } from '@helmx/env-io';
 import { nodeResource, pluginSpawnRequest } from '../shared/node-resource.js';
 import {
   MAX_SCOPED_ALLOW_ACTIONS,
@@ -63,6 +64,8 @@ export interface HostApiDependencies {
   assertResourceAccess: HelmxHostApi['assertResourceAccess'];
   assertConversationRead(id: number): void;
   captureDelegation: HelmxHostApi['captureDelegation'];
+  withDelegation: HelmxHostApi['withDelegation'];
+  guardConversationAccess: HelmxHostApi['guardConversationAccess'];
   invokeAction(targetPluginId: string, actionId: string, input: unknown, context?: PluginActionContext): Promise<unknown>;
   prepareAction: HelmxHostApi['prepareAction'];
   assertReceiptAccess: HelmxHostApi['assertReceiptAccess'];
@@ -95,8 +98,8 @@ function assertNodeAccess(deps: HostApiDependencies, nodeId: string, tick: NodeT
 // and future filesystem methods must never acquire write access through read.
 const ENV_READS = new Set<string>([
   'absolutePath', 'joinPath', 'readTextFile', 'openTextLineReader', 'readTextLines', 'readBinaryFile', 'openBinaryReader',
-  'fileInfo', 'listDir', 'listFiles', 'openFileSearch', 'openDirReader', 'canonicalPath', 'exists',
-] satisfies (keyof ExecutionEnv)[]);
+  'fileInfo', 'listDir', 'listFiles', 'openFileSearch', 'openDirReader', 'canonicalPath', 'exists', 'readScopedFile',
+] satisfies (keyof ExecutionEnv | keyof BoundedFileReaderEnv<unknown>)[]);
 
 function createControlledExecutionEnv(
   state: PluginState,
@@ -548,7 +551,9 @@ export function wrapHostApi(state: PluginState, deps: HostApiDependencies): Helm
       guard('host.invokeAction');
       const sink = context?.onCommitted;
       if (sink && !isBuiltinNamespace(pluginId)) throw new HelmxError('forbidden', 'Only built-in services may record action receipts', 403);
-      const call = sink ? { ...context, onCommitted: (value: unknown) => sink(deps.options.redactText ? redactJsonValue(value, deps.options.redactText) : value) } : context;
+      const onCommitted: PluginActionContext['onCommitted'] = sink && ((value, reads) =>
+        sink(deps.options.redactText ? redactJsonValue(value, deps.options.redactText) : value, reads));
+      const call = onCommitted ? { ...context, onCommitted } : context;
       const raw = await deps.tracker.withTask(pluginId, `host.invokeAction:${targetPluginId}.${actionId}`, () =>
         Promise.resolve(deps.invokeAction(targetPluginId, actionId, input, call)),
       );
@@ -561,6 +566,16 @@ export function wrapHostApi(state: PluginState, deps: HostApiDependencies): Helm
     },
     listActions: () => { guard('host.listActions'); return deps.listActions(); },
     captureDelegation: () => { guard('host.captureDelegation'); return deps.captureDelegation(); },
+    withDelegation: <T>(delegation: ReturnType<HelmxHostApi['captureDelegation']>, operation: () => T) => {
+      guard('host.withDelegation');
+      if (!delegation) throw new HelmxError('resource_forbidden', 'Missing delegation', 403);
+      return deps.withDelegation(delegation, operation);
+    },
+    guardConversationAccess: (...args: Parameters<HelmxHostApi['guardConversationAccess']>) => {
+      guard('host.guardConversationAccess');
+      const recheck = deps.guardConversationAccess(...args);
+      return () => { guard('host.guardConversationAccess'); recheck(); };
+    },
     assertReceiptAccess: (...args: Parameters<HelmxHostApi['assertReceiptAccess']>) => {
       guard('host.assertReceiptAccess');
       if (!isBuiltinNamespace(pluginId)) throw new HelmxError('forbidden', 'A receipt requires a trusted journal', 403);

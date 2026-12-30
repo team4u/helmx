@@ -29,11 +29,13 @@ import {
 } from './contract.js'
 import { isPathWithin, nativeRealpathSync, readLocalFileBounded, sameCanonicalPath } from '@helmx/env-io'
 import { errorMessageOf } from '../shared-helpers.js'
+import { canAccess } from '../resource-access.js'
+import { catalogRead, checkAsset, checkKit, checkTierRef, guardScope, kitExport, kitManage, type KitAccess } from './access.js'
 
 /** Upper bound for any single companion kit file read from a skill directory. */
 export const KIT_FILE_MAX_BYTES = 256 * 1024
 
-export interface KitSyncEngineDeps {
+export interface KitSyncEngineDeps extends KitAccess {
   readonly assetSources: HelmxHostAssetSources
   readonly profiles: Pick<HelmxHostProfilesPort, 'list' | 'get' | 'getSystem'>
   readonly listPlugins: () => ReadonlyArray<PluginSummary>
@@ -735,9 +737,10 @@ export class KitSyncEngine {
     }
   }
 
-  private async loadKitBundle(skill: SkillSummary, scope: SkillScopeTarget) {
+  private async loadKitBundle(skill: SkillSummary, scope: SkillScopeTarget, check: () => void) {
     const localSkillDir = this.deps.assetSources.resolveLocalSkillDir(skill, scope)
     const readKitFile = async (relPath: string): Promise<string> => {
+      check()
       try {
         if (localSkillDir !== undefined) return readLocalFileInsideSkill(localSkillDir, relPath, skill.id)
         if (scope.nodeId === undefined && scope.conversationId === undefined) throw kitErr('unsupported', 'scoped skill reader is not available for remote kit', 501)
@@ -767,6 +770,18 @@ export class KitSyncEngine {
     return { manifest, profiles, templates, plugins }
   }
 
+  private checkBundle(bundle: Awaited<ReturnType<KitSyncEngine['loadKitBundle']>>, owners: ReturnType<typeof indexKitAssetOwners>) {
+    for (const section of ['profiles', 'templates'] as const) {
+      for (const asset of bundle[section]) {
+        checkAsset(this.deps, section === 'profiles' ? 'profile' : 'template', asset.id)
+        checkTierRef(this.deps, asset.record.baseModelPreset?.model)
+        const owner = owners[section].get(asset.id)
+        if (owner) checkKit(this.deps, owner)
+      }
+    }
+    for (const plugin of bundle.plugins) checkAsset(this.deps, 'plugin', plugin.id)
+  }
+
   private resolveMissingTier(modelRef: string | undefined, tiers: Readonly<Record<string, ModelTierSpec>>): string | undefined {
     const tierId = modelRef !== undefined ? parseModelTierRef(modelRef) : undefined
     if (tierId === undefined) return undefined
@@ -780,19 +795,31 @@ export class KitSyncEngine {
 
   /** Scan visible skills containing `helmx/kit.json` and return deterministic reconciliation diffs. */
   async listStatus(scope: SkillScopeTarget = {}, conversationId?: number): Promise<SkillKitsStatusResponse> {
+    const checkScope = guardScope(this.deps, scope, conversationId)
+    const check = () => {
+      checkScope()
+      this.deps.assertResourceAccess(catalogRead.resolve(), 'read')
+    }
+    check()
     const visibleSkills = await this.discoverSkills(scope, conversationId)
+    check()
     const stateFile = await this.readState()
     const owners = indexKitAssetOwners(stateFile.kits)
     const catalogs = await this.loadLocalCatalogs()
     const registeredTiers = this.deps.assetSources.getRegisteredTiers()
 
     const kits: SkillKitStatusSummary[] = []
+    const checks: (() => void)[] = []
     for (const skill of visibleSkills) {
+      const checkSource = () => checkKit(this.deps, skill.id)
+      if (!canAccess(checkSource)) continue
       if (!this.hasKitCandidate(skill, this.deps.assetSources.resolveLocalSkillDir(skill, scope))) continue
       let bundle: Awaited<ReturnType<typeof this.loadKitBundle>>
       try {
-        bundle = await this.loadKitBundle(skill, scope)
+        bundle = await this.loadKitBundle(skill, scope, () => { check(); checkSource() })
       } catch (err) {
+        if (err instanceof HelmxError && !['kit_manifest_invalid', 'kit_duplicate_asset_id', 'skill_path_escape', 'validation_error'].includes(err.code)) throw err
+        checks.push(checkSource)
         kits.push(omitUndefined({
           skillId: skill.id, source: skill.source, status: 'invalid_manifest' as const,
           error: this.deps.redact(errorMessageOf(err)), errorCode: err instanceof HelmxError ? err.code : undefined,
@@ -801,6 +828,9 @@ export class KitSyncEngine {
         continue
       }
 
+      const checkSources = () => { checkSource(); this.checkBundle(bundle, owners) }
+      if (!canAccess(checkSources)) continue
+      checks.push(checkSources)
       const prevKitState = stateFile.kits[skill.id]
       const otherOwner = (owner?: string) => owner === skill.id ? undefined : owner
       const missingTier = (asset: LoadedPortableAsset<Baseline>) =>
@@ -836,6 +866,8 @@ export class KitSyncEngine {
         syncedAt: prevKitState?.syncedAt, profiles: profileItems, templates: templateItems, plugins: pluginItems,
       }))
     }
+    check()
+    for (const recheck of checks) recheck()
     return { kits: kits.sort((a, b) => compareCodeUnit(a.skillId, b.skillId)) }
   }
 
@@ -844,14 +876,24 @@ export class KitSyncEngine {
     this.deps.assetSources.assertWritable()
     assertValidSkillIdOrThrow(input.id, 'skill id')
 
+    const checkScope = guardScope(this.deps, input, conversationId)
+    const check = () => {
+      checkScope()
+      this.deps.assertResourceAccess(kitManage.resolve(input, {}), 'manage')
+      if (!input.remove) checkKit(this.deps, input.id)
+    }
+    check()
     if (input.remove === true) {
       await this.deps.withFileLock(this.statePath, async () => {
         const stateFile = await this.readStateUnlocked()
         if (Object.hasOwn(stateFile.kits, input.id)) {
           delete stateFile.kits[input.id]
+          check()
           await this.writeState(stateFile)
         }
       })
+      checkScope()
+      this.deps.assertResourceAccess(kitManage.resolve(input, {}), 'read')
       return { ok: true, skillId: input.id, removed: true }
     }
 
@@ -862,16 +904,19 @@ export class KitSyncEngine {
       throw kitErr('not_found', `skill '${input.id}' does not contain a companion kit (${SKILL_KIT_MANIFEST_PATH})`, 404, { skillId: input.id })
     }
 
-    const bundle = await this.loadKitBundle(skill, scope)
+    const bundle = await this.loadKitBundle(skill, scope, check)
+    check()
     const recordProfiles = selectKitAssets(input.id, 'profile', bundle.profiles, input.profiles)
     const recordTemplates = selectKitAssets(input.id, 'template', bundle.templates, input.templates)
     const recordPlugins = selectKitAssets(input.id, 'plugin', bundle.plugins, input.plugins)
     const catalogs = await this.loadLocalCatalogs()
 
-    const nextState = await this.deps.withFileLock(this.statePath, async () => {
+    const { nextState, owners } = await this.deps.withFileLock(this.statePath, async () => {
       const stateFile = await this.readStateUnlocked()
       const prevKit = stateFile.kits[input.id]
       const owners = indexKitAssetOwners(stateFile.kits, input.id)
+      check()
+      this.checkBundle(bundle, owners)
 
       const skillId = input.id
       function portable<T extends Baseline>(kind: 'profile' | 'template', asset: LoadedPortableAsset<T>, prior: T | undefined, explicit: boolean) {
@@ -914,10 +959,15 @@ export class KitSyncEngine {
         }),
       }
       stateFile.kits[input.id] = updated
+      check()
+      this.checkBundle(bundle, owners)
       await this.writeState(stateFile)
-      return updated
+      return { nextState: updated, owners }
     })
 
+    checkScope()
+    checkKit(this.deps, input.id)
+    this.checkBundle(bundle, owners)
     return { ok: true, skillId: input.id, state: nextState }
   }
 
@@ -935,12 +985,28 @@ export class KitSyncEngine {
     const templateIds = assertUniqueIds(input.templates ?? [], 'template')
     const pluginInputs = assertUniquePluginInputs(input.plugins ?? [])
 
+    const checkScope = guardScope(this.deps, {}, conversationId)
+    const check = () => {
+      checkScope()
+      this.deps.assertResourceAccess(kitExport.resolve(), 'manage')
+      for (const id of profileIds) checkAsset(this.deps, 'profile', id)
+      for (const id of templateIds) checkAsset(this.deps, 'template', id)
+      for (const { id } of pluginInputs) checkAsset(this.deps, 'plugin', id)
+    }
+    check()
     const { manifestProfiles, referencedSkillIds } = await this.exportProfiles(
       input.skillId, profileIds, input.includeReferencedSkills === true, files, warnings,
     )
+    const checkSources = () => {
+      check()
+      for (const id of referencedSkillIds) checkAsset(this.deps, 'skill', id)
+    }
+    checkSources()
     const manifestTemplatesPath = await this.exportTemplates(templateIds, files, warnings)
     const includedSkillIds = await this.bundleReferencedSkills(referencedSkillIds, files, warnings, conversationId)
-    const manifestPlugins = await this.exportPlugins(pluginInputs, files, warnings)
+    checkSources()
+    const manifestPlugins = await this.exportPlugins(pluginInputs, files, warnings, checkSources)
+    checkSources()
 
     const manifest: SkillKitManifest = omitUndefined({
       schemaVersion: SKILL_KIT_SCHEMA_VERSION,
@@ -1027,7 +1093,7 @@ export class KitSyncEngine {
     return includedSkillIds
   }
 
-  private async exportPlugins(pluginInputs: readonly SkillKitExportPluginInput[], files: Record<string, string>, warnings: string[]): Promise<SkillKitPluginEntry[]> {
+  private async exportPlugins(pluginInputs: readonly SkillKitExportPluginInput[], files: Record<string, string>, warnings: string[], check: () => void): Promise<SkillKitPluginEntry[]> {
     const manifestPlugins: SkillKitPluginEntry[] = []
     const installedById = new Map(this.deps.listPlugins().map((p) => [p.id, p]))
     const stagingRoots: string[] = []
@@ -1046,6 +1112,7 @@ export class KitSyncEngine {
         }
 
         const sourceDir = await this.resolveInstalledPluginDir(pluginId, managedRecord)
+        check()
         if (!sourceDir) throw kitErr('plugin_source_missing', `installed source directory for plugin '${pluginId}' was not found under Hub installed-plugins`, 404, { pluginId })
         const relTarget = `helmx/plugins/${pluginId}`
         if (pluginInput.mode === 'source') {
@@ -1059,9 +1126,12 @@ export class KitSyncEngine {
         const stagingPluginDir = join(stagingRoot, pluginId)
         await mkdir(stagingRoot, { recursive: true })
 
+        check()
         const bundleResult = await this.deps.assetSources.buildPluginStandaloneBundle({ pluginDir: sourceDir, outDir: stagingPluginDir, pluginId, emitGzip: false })
         if (!bundleResult) throw kitErr('unsupported_plugin_bundle', `Current host build provider does not implement buildPluginStandaloneBundle (cannot export plugin '${pluginId}' in bundle mode)`, 501, { pluginId })
+        check()
         const doctorReport = await this.deps.assetSources.doctorPluginDir(stagingPluginDir)
+        check()
         if (doctorReport && !doctorReport.ok) {
           const first = doctorReport.checks.find((c) => c.error !== undefined)
           const reason = first?.error ? `${first.label}: ${first.error.message}` : 'check failed'

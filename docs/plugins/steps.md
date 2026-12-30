@@ -50,7 +50,7 @@ helmx steps dismiss --conversation-id 1
 flowchart TD
     Update["模型调用 update_steps (递增 version)"] --> Check{"所有步骤均为 done / skipped？"}
     Check -->|"是 (零 pending/in_progress/failed)"| Fold["桌面端自动折叠为 32px 单行摘要"]
-    Fold --> SettleOk["turn_settled 结算：立即清空 KV 与 sessionDoc 并关闭托盘"]
+    Fold --> SettleOk["turn_settled 结算时清空持久记录和公开视图并关闭托盘"]
     Check -->|"否：含 failed 终态"| KeepFail["回合结束后仍保留并高亮失败项 (直到点击 × 或下次人类输入清空)"]
     Check -->|"否：仍有 pending / in_progress"| Pause["回合结束后保留清单；非 working 时 in_progress 显示为已暂停/已中断"]
     Pause --> NextHuman["下次人类输入：若未终态则清 settledOutcome 跨轮续跑；若已全终态则清空"]
@@ -58,10 +58,10 @@ flowchart TD
 
 各生命周期事件处理规则由 `steps/state.ts` 统一收敛：
 
-- **全部完成即自动折叠并关闭**：当清单全部为 `done` 或 `skipped`（零 `failed` / `pending` / `in_progress`）时，托盘先自动折叠为单行完成摘要；随后在该回合结算（`turn_settled`）时立即删除 KV 与 `steps` 会话文档，托盘自动关闭。
+- **全部完成即自动折叠并关闭**：当清单全部为 `done` 或 `skipped`（零 `failed` / `pending` / `in_progress`）时，托盘先自动折叠为单行完成摘要；随后在该回合结算（`turn_settled`）时立即删除 `steps-record` 和 `steps` 会话文档，托盘自动关闭。
 - **含失败项时保留现场**：只要存在 `failed` 步骤，即使全部步骤都已到达终态，`turn_settled` 也不会清除清单，方便用户确认失败原因；直到用户点击右上角 `×`（`dismiss`）或发送下一轮人类消息时才自动清空。
 - **中途中断或跨轮续跑**：若回合因异常中止或部分完成而结算（`settledOutcome: 'completed' | 'failed' | 'aborted'`），插件保留清单并记录 `settledOutcome`；当会话不再处于 `working` 时，原 `in_progress` 步骤派生展示为「已暂停 / 已中断」灯色，不再持续转圈；下一轮人类输入到来时若旧清单未终态则保留并清除 `settledOutcome` 继续推进。
-- **重置、删除与历史回滚**：`/clear`（`pi.reset`）与 `conversation.deleted` 立即清空清单；编辑历史重发（`helmx.rewind`）逆向扫描最近历史条目（至多 5 页 × 500 条），仅在遇到回滚点前的未完结 `update_steps` 时恢复清单（遇 `pi.reset` 或已全部终态清单则清空，绝不复活已完成旧清单）。
+- **重置、删除与历史回滚**：`/clear`（`pi.reset`）与 `conversation.deleted` 立即清空清单；编辑历史重发（`helmx.rewind`）逆向扫描最近历史条目（每页最多 500 条），仅在遇到回滚点前的未完结 `update_steps` 时恢复清单（遇 `pi.reset` 或已全部终态清单则清空，绝不复活已完成旧清单）。
 
 ### 3. 执行过程中的步骤更新
 
@@ -76,11 +76,15 @@ flowchart TD
 | `update_steps` | 模型工具 | 顶层会话可用（`replay: 'safe'`） | 全量替换 0..12 项步骤清单并驱动实时托盘与轨迹行 |
 | `get` | 插件动作 | `public`（`idempotent: true`） / `helmx steps get --current` | 读取当前会话的 `StepsSessionView`（非顶层子会话返回空视图） |
 | `clear` | 插件动作 | `public` / `helmx steps clear --current` | 清空当前会话的活动步骤清单 |
-| `dismiss` | 插件动作 | `ui`（无 CLI） | 按当前 `version` 收起关闭托盘，直至模型再次更新递增 `version` |
+| `dismiss` | 插件动作 | `public` / `helmx steps dismiss --current` | 按当前 `version` 收起关闭托盘，直至模型再次更新递增 `version` |
 
 ## 配置、数据边界与停用语义
 
-- **配置与存储**：无插件配置项；按会话 ID 存入 `ctx.kv('steps')`（每项变更加键级串行队列并发前先 `await kv.flush()`，失败回滚内存保证与 SQLite 一致），启动时 `hydrate()` 自动过滤无效或非顶层会话记录；前端通过非持久公开会话文档 `ctx.sessionDoc('steps', null, { public: true, durable: false })` 按需订阅推送。
+`get` 支持 `intent: query`，需要目标会话的 `read` 权限。`update_steps`、`dismiss` 和 `clear` 需要 `read` 和 `write`。显式选择其他会话保留原调用者身份。输入、结算、重置、回退和启动恢复也受来源会话及所属项目的授权限制。后台更新被拒时会跳过该清单，不阻断用户输入，也不会把无权访问的记录当作损坏数据删除。
+
+清单在排队后、读取回退历史后、提交和发布前复核权限与项目归属。若撤权发生在持久化成功之后，已提交的版本会保留，旧请求不再发布新视图。重新授权后可用 `get` 查看最新版本。
+
+- **配置与存储**。插件无配置项。清单保存在私有持久会话文档 `steps-record`，按会话串行更新。`flush()` 成功后才发布到前端订阅的瞬态公开会话文档 `steps`，失败则恢复原记录。删除会话时宿主一并清理两份文档。
 - **停用语义**：停用插件后，工具、提示词、CLI、输入框上方的托盘、总览进度行和时间线渲染即时消失。重新启用后从持久会话文档恢复未结清单。
 
 ## 源码与测试入口 + 相关文档

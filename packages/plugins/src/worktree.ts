@@ -16,6 +16,8 @@ import {
   type IdlePathReleaseCapability, type WorktreeAttachmentCapability,
 } from './contracts.js'
 import { asDeletedConversationId, getConversationOrUndefined } from './shared-helpers.js'
+import { canAccess } from './resource-access.js'
+import { guardWorktree } from './worktree/access.js'
 import { WorktreeIsolation } from './worktree/isolation.js'
 import { registerWorktreeActions } from './worktree/actions.js'
 import { resolveWorktreeContextSection, WORKTREE_CONTEXT_SECTION_ID, worktreeContextSectionText } from './worktree/worktree-context.js'
@@ -45,6 +47,8 @@ export function createWorktreePlugin(): PluginDefinition {
     definePlugin(ctx) {
       const isolation = new WorktreeIsolation({
         host: {
+          guardConversationAccess: (...args) => ctx.host.guardConversationAccess(...args),
+          assertResourceAccess: (...args) => ctx.host.assertResourceAccess(...args),
           resolveSpawnTarget: (input) => ctx.host.resolveSpawnTarget(input),
           execEnv: (req, opts) => ctx.host.execEnv(req, opts),
           executionEnv: (nodeId, cwd) => ctx.host.executionEnv(nodeId, cwd),
@@ -70,9 +74,14 @@ export function createWorktreePlugin(): PluginDefinition {
         },
       })
 
+      const visibleAt = (id: number, nodeId: string, cwd: string) => {
+        const record = isolation.activeAt(nodeId, cwd)
+        if (record && canAccess(() => { guardWorktree(ctx.host, record, 'read', 'read', id) })) return record
+      }
+
       ctx.hook.onAgentSpawn(async (request, next) => { await isolation.aroundSpawn(request, next) }, { priority: 200 })
       ctx.hook.onBeforeTurn((turn) => {
-        const contextSection = resolveWorktreeContextSection(isolation.activeAt(turn.conversation.nodeId ?? 'local', turn.conversation.cwd))
+        const contextSection = resolveWorktreeContextSection(visibleAt(turn.conversation.id, turn.conversation.nodeId ?? 'local', turn.conversation.cwd))
         const sections = turn.sections.filter((s) => s.id !== WORKTREE_CONTEXT_SECTION_ID)
         if (contextSection !== undefined) sections.push(contextSection)
         const changed = sections.length !== turn.sections.length || sections.some((s, i) => turn.sections[i]?.id !== s.id || turn.sections[i]?.text !== s.text)
@@ -103,11 +112,15 @@ export function createWorktreePlugin(): PluginDefinition {
         resolve: (conversationId, nodeId, cwd) => isolation.resolveAttachment(conversationId, nodeId, cwd),
       })
       ctx.provide<ForkCwdResolverCapability>(FORK_CWD_RESOLVER_CAPABILITY_ID, {
-        resolveForkCwd: ({ nodeId, cwd }) => isolation.store.findByLocation(nodeId, cwd)?.repoRoot?.trim() || undefined,
+        resolveForkCwd: ({ nodeId, cwd }) => {
+          const tree = isolation.store.findByLocation(nodeId, cwd)
+          if (tree) guardWorktree(ctx.host, tree, 'read')
+          return tree?.repoRoot?.trim() || undefined
+        },
       })
       ctx.provide<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, {
         buildContext: (input) => {
-          const active = isolation.activeAt(input.nodeId, input.cwd)
+          const active = visibleAt(input.conversation.id, input.nodeId, input.cwd)
           return active?.status === 'active'
             ? [{ id: 'worktree.context', scope: 'session_open', priority: 60, text: worktreeContextSectionText(active) }]
             : []

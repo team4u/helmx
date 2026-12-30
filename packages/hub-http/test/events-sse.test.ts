@@ -292,7 +292,7 @@ test('backpressure, re-entrant snapshot overflow, idle heartbeat lifecycle, and 
 
 
 test('large snapshots stream within frame budgets and complete before live events', async () => {
-  const { hub, snapshotValue } = makeHub({ bootId: 'large-snapshot' })
+  const { hub, snapshotValue } = makeHub({ bootId: 'large-snapshot', captureDocument: () => () => true })
   snapshotValue.pluginDocs = Array.from({ length: 5 }, (_, index) => ({
     pluginId: 'p:large', name: `doc-${index}`, value: String(index).repeat(1024 * 1024),
   }))

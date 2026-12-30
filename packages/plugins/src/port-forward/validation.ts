@@ -4,7 +4,7 @@
  */
 import { HelmxError, isJsonObject } from '@helmx/protocol'
 import { isLoopbackHost, isPortNum, parseHost, RESERVED_HUB_PORTS } from './endpoints.js'
-import type { PortForwardRule, PortForwardRulesDoc } from './contracts.js'
+import type { PortForwardRule, StoredRule } from './contracts.js'
 
 const RULE_NAME_MAX_LENGTH = 120
 const NODE_ID_MAX_LENGTH = 128
@@ -87,10 +87,12 @@ export function assertNoListenConflict(
   candidate: { listenHost: string; listenPort: number },
   existingRules: ReadonlyArray<PortForwardRule>,
   ignoreRuleId?: string,
+  visible?: (rule: PortForwardRule) => boolean,
 ): void {
   for (const rule of existingRules) {
     if (ignoreRuleId !== undefined && rule.id === ignoreRuleId) continue
     if (listenEndpointsConflict(candidate, rule)) {
+      if (visible && !visible(rule)) throw new HelmxError('port_forward_conflict', 'Listen endpoint is unavailable', 409)
       throw new HelmxError(
         'port_forward_conflict',
         `Listen endpoint ${candidate.listenHost}:${candidate.listenPort} conflicts with existing rule '${rule.name}' (${rule.listenHost}:${rule.listenPort})`,
@@ -101,9 +103,9 @@ export function assertNoListenConflict(
   }
 }
 
-export function sanitizeRulesDoc(raw: unknown): PortForwardRulesDoc {
+export function sanitizeRulesDoc(raw: unknown): { items: StoredRule[] } {
   if (!isJsonObject(raw) || !Array.isArray(raw['items'])) return { items: [] }
-  const items: PortForwardRule[] = []
+  const items: StoredRule[] = []
   const seen = new Set<string>()
   for (const e of raw['items']) {
     if (!isJsonObject(e)) continue
@@ -114,6 +116,8 @@ export function sanitizeRulesDoc(raw: unknown): PortForwardRulesDoc {
     const createdAt = typeof e['createdAt'] === 'number' && Number.isFinite(e['createdAt']) ? e['createdAt'] : 0
     const updatedAt = typeof e['updatedAt'] === 'number' && Number.isFinite(e['updatedAt']) ? e['updatedAt'] : createdAt
     items.push({
+      // The host validates the opaque ceiling before use, including absent or malformed values.
+      delegation: e['delegation'] as StoredRule['delegation'],
       id, name: trimmedStr(e['name']) ?? defaultRuleName(nodeId, listenPort, targetHost, targetPort),
       nodeId, listenHost, listenPort, targetHost, targetPort, enabled: e['enabled'] === true, createdAt, updatedAt,
     })

@@ -102,11 +102,11 @@ test('integration: default enabled, managed skill, client bundles, reserved name
   const managerMod = await kernel.plugins.getClientModule(TIERS_PLUGIN_ID, 'manager.tsx')
   assert.ok(/TiersManagerScreen/.test(managerMod.code) && !/TiersSettingsPanel/.test(managerMod.code))
 
-  assert.deepEqual(kernel.plugins.getPublicDoc(TIERS_PLUGIN_ID, TIERS_STATE_DOC).value, { tiers: {}, templates: {} })
-  assert.ok(kernel.plugins.listPublicDocs().some((d) => d.pluginId === TIERS_PLUGIN_ID && d.name === TIERS_STATE_DOC))
+  assert.throws(() => kernel.plugins.getPublicDoc(TIERS_PLUGIN_ID, TIERS_STATE_DOC), { code: 'plugin_doc_not_found' })
+  assert.deepEqual(kernel.plugins.getPublicDoc(TIERS_PLUGIN_ID, 'meta').value, { rev: 0 })
   assert.equal((await kernel.models.listModels()).modelTiers, undefined)
   assert.equal(kernel.plugins.listActions().find((a) => a.pluginId === TIERS_PLUGIN_ID && a.id === 'replace')?.visibility, 'public')
-  await kernel.plugins.invokeAction(TIERS_PLUGIN_ID, 'replace', { tiers: {} }, {}, { surface: 'run_action' })
+  await kernel.plugins.invokeAction(TIERS_PLUGIN_ID, 'replace', { tiers: {} }, { conversationId: 1 }, { surface: 'run_action' })
   await assertRejectsCode(() => kernel.models.setDisabledModels('tier', ['scout']), 'validation_error')
   await assertRejectsCode(() => kernel.models.setModelThinkingDefault('tier/scout', 'high'), 'validation_error')
   await assert.rejects(() => kernel.providers.save([{ id: 'tier', protocol: 'openai', baseUrl: 'http://127.0.0.1:9999', models: ['x'], enabled: true }]), /reserved/)
@@ -127,8 +127,10 @@ test('integration: default enabled, managed skill, client bundles, reserved name
   const applied = await invokeTier<{ tiers: Array<{ id: string; model: string }>; activeTemplate?: string }>(kernel, 'apply_template', { id: 'budget-2' })
   assert.equal(applied.activeTemplate, 'budget-2')
   assert.deepEqual(applied.tiers.map((t) => [t.id, t.model]), [['scout', 'faux/fast'], ['coder', 'faux/fast']])
-  const doc = kernel.plugins.getPublicDoc(TIERS_PLUGIN_ID, TIERS_STATE_DOC).value as { activeTemplate?: string; tiers: Record<string, { model: string }>; templates: Record<string, unknown> }
-  assert.ok(doc.activeTemplate === 'budget-2' && doc.tiers['coder']?.model === 'faux/fast' && 'flagship-3' in doc.templates && 'budget-2' in doc.templates)
+  const doc = await invokeTier<{ activeTemplate?: string; templates: Array<{ id: string }> }>(kernel, 'list')
+  assert.equal(doc.activeTemplate, 'budget-2')
+  assert.deepEqual(doc.templates.map(t => t.id).sort(), ['budget-2', 'flagship-3'])
+  assert.deepEqual(kernel.plugins.getPublicDoc(TIERS_PLUGIN_ID, 'meta').value, { rev: 7 })
 
   await invokeTier(kernel, 'apply_template', { id: 'flagship-3' })
   const conv = await kernel.conversations.createConversation({ title: 'prompt-check' })

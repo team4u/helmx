@@ -3,6 +3,7 @@
  * Text passes through raw (kernel `dispatchTrigger` applies unified defang anti-escape wrapping once).
  */
 import { HelmxError, pickDefinedFields, type ConversationSummary, type ExternalTriggerEnvelope, type HelmxHostTriggerApi } from '@helmx/protocol'
+import type { RecheckDelivery } from './access.js'
 import { errorMessageOf, getConversationOrUndefined, isConversationNotFoundError } from '../shared-helpers.js'
 import {
   DEFAULT_TRIGGER_KEEP_LAST, DEFAULT_TRIGGER_PROFILE_ID, TRIGGER_DEDICATED_TAG, TRIGGER_ISOLATED_TAG, TRIGGER_TAG,
@@ -20,7 +21,7 @@ export type TriggerDeliveryTarget =
 
 export interface TriggerDispatchResult { conversationId: number }
 export type TriggerPayload = Omit<ExternalTriggerEnvelope, 'targetConversationId' | 'replyToConversationId'>
-export type DispatchTriggerHelper = (event: TriggerPayload, target: TriggerDeliveryTarget) => Promise<TriggerDispatchResult>
+export type DispatchTriggerHelper = (event: TriggerPayload, target: TriggerDeliveryTarget, recheck: RecheckDelivery) => Promise<TriggerDispatchResult>
 
 export interface TriggerDeliverySource extends TriggerTargetState {
   triggerKind: TriggerKind; id: string; description?: string; timezone?: string
@@ -62,7 +63,7 @@ export function formatTriggerConversationTitle(input: {
 
 export function findActiveTriggerRun(host: ConversationLookup, triggerKind: TriggerKind, triggerId: string) {
   let active: ConversationSummary | undefined
-  host.visitConversations({ tag: triggerSourceTag(triggerKind, triggerId), level: 'top', sort: 'createdAt', visit({ id }) {
+  host.visitConversations({ tag: triggerSourceTag(triggerKind, triggerId), level: 'top', sort: 'createdAt', requireComplete: true, visit({ id }) {
     const c = host.getConversation(id)
     if (c.parentConversationId !== undefined || (c.status !== 'working' && c.status !== 'blocked' && !c.pendingAskCount)) return
     active = c
@@ -169,6 +170,7 @@ async function resolveDedicatedConversation(
   target: Extract<TriggerDeliveryTarget, { kind: 'dedicated' }>,
   profileId: string,
   inflightMap: Map<string, Promise<number>>,
+  recheck: RecheckDelivery,
 ): Promise<number> {
   const sourceTag = triggerSourceTag(target.triggerKind, target.triggerId)
   if (target.dedicatedConversationId !== undefined) {
@@ -177,10 +179,11 @@ async function resolveDedicatedConversation(
   }
 
   let discovered: number | undefined
-  host.visitConversations({ tag: sourceTag, ownedBy: 'helmx', level: 'top', profileId, visit(c) {
+  host.visitConversations({ tag: sourceTag, ownedBy: 'helmx', level: 'top', profileId, requireComplete: true, visit(c) {
     if (isDedicatedMatch(c, sourceTag, profileId)) discovered = c.id
   } })
   if (discovered !== undefined) {
+    recheck(discovered)
     if (target.dedicatedConversationId !== discovered) await target.onDedicatedConversationId?.(discovered)
     return discovered
   }
@@ -190,6 +193,7 @@ async function resolveDedicatedConversation(
       title: formatTriggerConversationTitle({ triggerKind: target.triggerKind, triggerId: target.triggerId, label: target.label }),
       profileId, tags: [TRIGGER_TAG, sourceTag, TRIGGER_DEDICATED_TAG], ownedBy: 'helmx',
     })
+    recheck(created.id)
     await target.onDedicatedConversationId?.(created.id)
     return created.id
   })
@@ -211,10 +215,11 @@ export function createDeliveryDispatch(options: {
     await host.dispatchTrigger({ ...event, targetConversationId: conversationId, ...(replyToConversationId && { replyToConversationId }) })
   }
 
-  return async (event, target) => {
+  return async (event, target, recheck) => {
     assertNotClosing(event.source)
     if (target.kind === 'conversation') {
       assertConversationExists(host, target.conversationId)
+      recheck(target.conversationId)
       await dispatchTo(event, target.conversationId, target.replyToConversationId)
       return { conversationId: target.conversationId }
     }
@@ -224,6 +229,7 @@ export function createDeliveryDispatch(options: {
     await assertTriggerProfileExists(profiles, effectiveProfileId, 'refusing to deliver to the wrong role')
     assertNotClosing(event.source)
 
+    recheck()
     if (target.kind === 'isolated') {
       const sourceTag = triggerSourceTag(target.triggerKind, target.triggerId)
       const created = await host.createConversation({
@@ -234,18 +240,26 @@ export function createDeliveryDispatch(options: {
         profileId: effectiveProfileId, tags: [TRIGGER_TAG, sourceTag, TRIGGER_ISOLATED_TAG], ownedBy: 'helmx',
       })
       try {
+        recheck(created.id)
         await dispatchTo(automation, created.id)
       } catch (err) {
         await host.deleteConversationGuarded?.(created.id, { expectedOwnership: 'helmx' }).catch(() => {})
         throw err
       }
-      await pruneIsolatedRuns(host, target.triggerKind, target.triggerId, target.keepLast ?? DEFAULT_TRIGGER_KEEP_LAST, {
-        excludeConversationId: created.id, reserveSlotForActive: true,
-      })
+      // Delivery is committed. A restricted retention scan must not invite a duplicate webhook retry.
+      try {
+        recheck(created.id)
+        await pruneIsolatedRuns(host, target.triggerKind, target.triggerId, target.keepLast ?? DEFAULT_TRIGGER_KEEP_LAST, {
+          excludeConversationId: created.id, reserveSlotForActive: true,
+        })
+      } catch (error) {
+        console.error(`[triggers] post-delivery retention failed: ${errorMessageOf(error)}`)
+      }
       return { conversationId: created.id }
     }
 
-    const conversationId = await resolveDedicatedConversation(host, target, effectiveProfileId, dedicatedInflight)
+    const conversationId = await resolveDedicatedConversation(host, target, effectiveProfileId, dedicatedInflight, recheck)
+    recheck(conversationId)
     await dispatchTo(automation, conversationId)
     return { conversationId }
   }

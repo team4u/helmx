@@ -7,6 +7,7 @@ import {
   type EncryptedPluginSessionDocHandle,
   type PluginDocHandle,
   type PluginDocOptions,
+  type PluginDocProjection,
   type PluginManifestDoc,
   type PluginSessionDocOptions,
   type PublicPluginDoc,
@@ -36,6 +37,7 @@ export interface PluginSessionDocStore {
 
 export interface PluginDocRegistryOptions {
   sessionStore?: PluginSessionDocStore
+  isPluginActive?: (pluginId: string) => boolean
   assertConversationExists?: (conversationId: number) => { lastEntryId?: number } | void
   assertSessionDocWritable?: (pluginId: string, name: string, conversationId: number) => void
   encryption?: StorageEncryptionPort
@@ -48,8 +50,8 @@ export interface PluginDocRegistryOptions {
 export const PLUGIN_DOC_MAX_JSON_BYTES = 2 * 1024 * 1024
 const identity = (text: string) => text
 
-type Registration = { isPublic: boolean; durable: boolean } & (
-  | { kind: 'doc'; read(): unknown; capture(): () => unknown; reset(): void }
+type Registration = { generation: symbol; isPublic: boolean; durable: boolean; project?: (value: unknown, id?: number) => unknown } & (
+  | { kind: 'doc'; read(): unknown; capture(): () => unknown; reset(): void; pending: boolean }
   | { kind: 'sessionDoc'; read(id: number, store?: PluginSessionDocStore): unknown; capture(id: number, store?: PluginSessionDocStore): () => unknown; transient?: Map<number, unknown>; storageName: string; encode(value: unknown): { json: string } }
 )
 
@@ -69,10 +71,10 @@ export class PluginDocRegistry {
     private readonly options: PluginDocRegistryOptions = {},
   ) {}
 
-  private prepare<T>(pluginId: string, name: string, kind: Registration['kind'], initial: T, opts?: PluginSessionDocOptions) {
+  private prepare<T>(pluginId: string, name: string, kind: Registration['kind'], initial: T, opts?: PluginSessionDocOptions & PluginDocProjection<T>) {
     assertValidId(kind, name)
     const label = `Plugin ${pluginId} ${kind} ${name}`
-    const allowed = kind === 'sessionDoc' ? ['public', 'durable', 'encrypted'] : ['public', 'durable']
+    const allowed = kind === 'sessionDoc' ? ['public', 'durable', 'encrypted', 'project'] : ['public', 'durable', 'project']
     if (opts !== undefined && (!isPlainObject(opts) || Object.keys(opts).some(key => !allowed.includes(key)))) {
       throw new HelmxError('invalid_doc_spec', `${label} options may only contain ${allowed.join(', ')}`)
     }
@@ -83,6 +85,10 @@ export class PluginDocRegistry {
       if (opts?.[key] !== undefined && typeof opts[key] !== 'boolean') throw new HelmxError('invalid_doc_spec', `${label} option '${key}' must be a boolean`)
     }
     const isPublic = opts?.public === true
+    const project = opts?.project
+    if (project !== undefined && (!isPublic || typeof project !== 'function')) {
+      throw new HelmxError('invalid_doc_spec', `${label} project must be a function on a public document`)
+    }
     const durable = opts?.durable !== false
     const ports: Partial<Pick<PluginDocRegistryOptions, 'sessionStore' | 'assertConversationExists' | 'emitSessionDocUpdated'>> =
       kind === 'sessionDoc'
@@ -118,11 +124,19 @@ export class PluginDocRegistry {
     try { fallback = encode(initial).value } finally { this.reserved.delete(route) }
     const docs = this.docs.get(pluginId) ?? new Map<string, Registration>()
     this.docs.set(pluginId, docs)
-    return { docs, isPublic, durable, fallback, encode, ...ports }
+    const projectValue = project && ((value: unknown, id?: number) => {
+      const result = project(value as T, id)
+      if (result instanceof Promise) {
+        void result.catch(() => {})
+        throw new HelmxError('invalid_doc_value', `${label} project must be synchronous`, 500)
+      }
+      return encode(result, id).value
+    })
+    return { docs, isPublic, durable, fallback, encode, projectValue, ...ports }
   }
 
-  registerDoc<T>(pluginId: string, name: string, initial: T, opts: PluginDocOptions | undefined, assertUsable: () => void): PluginDocHandle<T> {
-    const { docs, isPublic, durable, fallback, encode } = this.prepare(pluginId, name, 'doc', initial, opts)
+  registerDoc<T>(pluginId: string, name: string, initial: T, opts: (PluginDocOptions & PluginDocProjection<T>) | undefined, assertUsable: () => void): PluginDocHandle<T> {
+    const { docs, isPublic, durable, fallback, projectValue, encode } = this.prepare(pluginId, name, 'doc', initial, opts)
     const key = `${pluginId}:${name}`
     let current = fallback
     const read = () => (durable ? jsonClone(this.store.get(key, fallback)) : structuredClone(current))
@@ -134,15 +148,22 @@ export class PluginDocRegistry {
       const value = durable ? read() : current
       return () => (durable ? value : structuredClone(value))
     }
+    const registration: Registration = {
+      kind: 'doc', generation: Symbol(), isPublic, durable, project: projectValue, read, capture,
+      reset: () => { current = fallback }, pending: false,
+    }
     const write = (next: T) => {
       const { value, json } = encode(next)
       if (!durable) current = value
       else if (this.store.setJson) this.store.setJson(key, json)
       else this.store.set(key, value)
-      if (isPublic) this.emitDocUpdated(pluginId, name, durable ? value : structuredClone(value))
+      if (!isPublic) return
+      // Before activation the projection cannot run. Publish the committed value after plugin.changed.
+      registration.pending = this.options.isPluginActive?.(pluginId) === false
+      if (!registration.pending) this.emitDocUpdated(pluginId, name, durable ? value : structuredClone(value))
     }
     const get = () => { assertUsable(); return read() }
-    docs.set(name, { kind: 'doc', isPublic, durable, read, capture, reset: () => { current = fallback } })
+    docs.set(name, registration)
     return {
       get,
       set: (next) => { assertUsable(); write(next) },
@@ -160,8 +181,8 @@ export class PluginDocRegistry {
     }
   }
 
-  registerSessionDoc<T>(pluginId: string, name: string, initial: T, opts: PluginSessionDocOptions | undefined, assertUsable: () => void): EncryptedPluginSessionDocHandle<T> {
-    const { docs, isPublic, durable, fallback, encode, sessionStore: store, emitSessionDocUpdated: emit } = this.prepare(pluginId, name, 'sessionDoc', initial, opts)
+  registerSessionDoc<T>(pluginId: string, name: string, initial: T, opts: (PluginSessionDocOptions & PluginDocProjection<T>) | undefined, assertUsable: () => void): EncryptedPluginSessionDocHandle<T> {
+    const { docs, isPublic, durable, fallback, projectValue, encode, sessionStore: store, emitSessionDocUpdated: emit } = this.prepare(pluginId, name, 'sessionDoc', initial, opts)
     const transient = durable ? undefined : new Map<number, T>()
     const encrypted = opts?.encrypted === true
     const storageName = encrypted ? ENCRYPTED_SESSION_DOC_PREFIX + name : name
@@ -213,7 +234,7 @@ export class PluginDocRegistry {
       publish(conversationId, value)
     }
     const get = (id: number) => { guard(id); return read(id) }
-    docs.set(name, { kind: 'sessionDoc', isPublic, durable, read, capture, transient, storageName, encode })
+    docs.set(name, { kind: 'sessionDoc', generation: Symbol(), isPublic, durable, project: projectValue, read, capture, transient, storageName, encode })
     return {
       get,
       set: (id, next) => { guard(id); write(id, next) },
@@ -250,11 +271,26 @@ export class PluginDocRegistry {
     return doc?.isPublic ? doc : undefined
   }
 
+  publishPendingDocs(pluginId: string): void {
+    for (const [name, doc] of this.docs.get(pluginId) ?? []) {
+      if (doc.kind !== 'doc' || !doc.pending) continue
+      doc.pending = false
+      this.emitDocUpdated(pluginId, name, doc.read())
+    }
+  }
+
+  capturePublicDoc({ pluginId, name }: PublicPluginDoc): () => boolean {
+    // A replay entry must not retain an unloaded provider or its projection closure.
+    const generation = this.publicDoc(pluginId, name)?.generation
+    return () => generation !== undefined && this.options.isPluginActive?.(pluginId) !== false &&
+      generation === this.publicDoc(pluginId, name)?.generation
+  }
+
   getPublicDoc(pluginId: string, name: string, isPluginActive: boolean): PublicPluginDoc {
     const doc = isPluginActive && this.publicDoc(pluginId, name)
     if (!doc) throw new HelmxError('plugin_doc_not_found', `Plugin ${pluginId} has no public doc ${name}`, 404, { pluginId, name })
     if (doc.kind !== 'doc') throw new HelmxError('session_doc_requires_conversation', `Plugin ${pluginId} document ${name} is a sessionDoc; reading requires a conversationId query parameter`, 400, { pluginId, name })
-    return { pluginId, name, value: doc.read() }
+    return this.projectPublicDoc({ pluginId, name, value: doc.read() })
   }
 
   getPublicSessionDoc(pluginId: string, name: string, conversationId: number, isPluginActive: boolean, snapshot = false): PublicPluginSessionDoc {
@@ -273,7 +309,17 @@ export class PluginDocRegistry {
       const read = doc.capture(conversationId, sessionStore)
       return { ...details, get value() { return read() } }
     }
-    return { ...details, value: doc.read(conversationId, sessionStore) }
+    return this.projectPublicDoc({ ...details, value: doc.read(conversationId, sessionStore) })
+  }
+
+  projectPublicDoc<T extends PublicPluginDoc>(doc: T): T {
+    const registration = this.publicDoc(doc.pluginId, doc.name)
+    const id = 'conversationId' in doc ? (doc as PublicPluginSessionDoc).conversationId : undefined
+    if (!registration || (registration.kind === 'sessionDoc') !== (id !== undefined)) {
+      throw new HelmxError('plugin_doc_not_found', 'Public document is no longer available', 404)
+    }
+    if (!registration.project) return doc
+    return { ...doc, value: registration.project(doc.value, id) }
   }
 
   listPublicDocs(activePluginIds: Iterable<string>): PublicPluginDoc[] {

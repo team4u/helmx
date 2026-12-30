@@ -59,7 +59,7 @@ import {
   type ProductRouteHandler,
   type RouteContext,
 } from './http-utils.js'
-import { assertHubRead, assertReadable, eventDeliveryGuard } from './conversation-access.js'
+import { assertHubRead, assertReadable, eventDeliveryGuard, projectDocuments } from './conversation-access.js'
 import { handleMcpDomain } from './mcp.js'
 import { handleActionsDomain, handlePluginSpecialRoute, type PluginRoutesTarget } from './plugin-routes.js'
 import { assertProcessAuth } from './process-auth.js'
@@ -345,7 +345,7 @@ const specialRoutes = new Map<string, SpecialRoute<CoreRoutesTarget>>([
     if (ctx.method !== 'GET' || ctx.segments[1] !== undefined) return routeNotFound(redactor)
     const resume = parseResumeParams(ctx.url.searchParams)
     return eventStreamResponse((sink) => kernel.events.openStream(sink, resume), {
-      request: ctx.request, ...ctx.sse, guardFor: eventDeliveryGuard(ctx, kernel.plugins, kernel.asks),
+      request: ctx.request, ...ctx.sse, guardFor: eventDeliveryGuard(ctx, kernel.plugins, kernel.asks), project: projectDocuments(kernel.plugins),
     })
   }],
   ['conversations', conversationSpecial],

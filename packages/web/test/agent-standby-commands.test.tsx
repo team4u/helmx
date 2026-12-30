@@ -6,7 +6,9 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test, vi } from 'vitest'
 import { act, createElement as e } from 'react'
-import { COMPOSER_TOOLBAR_SLOT, type ComposerToolbarSlotProps } from '@helmx/protocol'
+import { importBuiltinClientModule } from './helpers/builtin-clients.js'
+import { dispatchWindowKey, modInit } from './helpers/shortcuts-harness.js'
+import { COMPOSER_SCOPE_SLOT, COMPOSER_TOOLBAR_SLOT, type ComposerToolbarSlotProps } from '@helmx/protocol'
 import { conversationNewTopicTarget } from '../src/conversation/agent-standby/conversation-draft-scope.js'
 import { patchCompletionQueryDebounceMs } from '../src/conversation/composer-completion-model.js'
 import { UiStateStore } from '@helmx/ui'
@@ -16,7 +18,7 @@ import type { ResolvedTarget } from '../src/lib/types.js'
 import { nodesApi } from '../src/lib/api.js'
 import { seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { actClick, actKey, buttonByText, flushMacrotask, flushMicrotasks, waitForCondition } from './helpers/dom-harness.js'
-import { openListboxAndClick } from './helpers/dom-interactions.js'
+import { actPointerDown, openListboxAndClick } from './helpers/dom-interactions.js'
 import { makePlugin } from './helpers/fixtures.js'
 import { readComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import {
@@ -273,6 +275,45 @@ describe('agent-standby-commands', () => {
     assert.equal(store.getRightStage().activeKey, `a:draft:${draftId}`)
     assert.deepEqual(store.getRightStage().tabs, [{ kind: 'conversation', conversationId: 9 }, active])
     assert.equal(next.value, 'beta')
+  })
+
+  test.each(['primary', 'split'])('New Topic in %s prefers project defaults and keeps the profile shortcut independent', async panel => {
+    const pluginId = 'builtin:projects', module = 'composer.tsx'
+    seedPluginClientModule(pluginId, module, await importBuiltinClientModule(pluginId, module))
+    state.plugins = [makePlugin({ id: pluginId, enabled: true, clientHashes: { [module]: 'seeded' } })]
+    state.ui = [
+      { pluginId, surface: 'sidebar.item', spec: { id: 'projects', label: 'Projects', target: `screen:${pluginId}/projects`, conversationGroups: { doc: 'directory', label: 'Project', groupParam: 'projectId' } } },
+      { pluginId, surface: 'plugin.slot', spec: { id: 'project-picker', target: COMPOSER_SCOPE_SLOT, client: { module, export: 'ProjectComposer' } } },
+    ]
+    state.docs[`${pluginId}/directory`] = { revision: 1, defaultGroupId: 'personal', byConversation: {}, groups: [
+      { id: 'personal', label: 'Personal' }, { id: 'alpha', label: 'Alpha', profileId: 'coder', nodeId: 'remote-1', cwd: '/base' },
+    ] }
+    await mountStandbyApp(panel === 'primary' ? '#/a/assistant' : '#/c/1?right=a/assistant')
+    const pane = `[data-helmx-panel="${panel}"]`
+    const editor = await waitForComposerEditor(document, `${pane} .agent-standby-pane textarea.composer-textarea`)
+    await waitForCondition(() => !!q(`${pane} .agent-standby-intro .project-composer-trigger`))
+    await actPointerDown(editor)
+    const original = editor.closest<HTMLElement>('[data-draft-id]')!.dataset.draftId!
+    typeText(editor, 'keep here')
+    const key = { ...modInit('o'), shiftKey: true }
+    const role = { key: ':', code: 'Semicolon', ctrlKey: true, shiftKey: true }
+    assert.ok(!dispatchWindowKey({ ...role, isComposing: true }, editor).defaultPrevented)
+    assert.ok(dispatchWindowKey(key, editor).defaultPrevented)
+    await waitForCondition(() => !!q('.composer-scope-popover input'))
+    assert.ok(document.activeElement === q('.composer-scope-popover input') && !q('.agent-standby-profile-popover'))
+    assert.ok(dispatchWindowKey(key, document.activeElement!).defaultPrevented)
+    await waitForCondition(() => !q('.composer-scope-popover'))
+    assert.ok(dispatchWindowKey(key, editor).defaultPrevented)
+    await waitForCondition(() => !!q('.composer-scope-popover input'))
+    await actKey(q('.composer-scope-popover input')!, 'Enter')
+    const target = `${pane} .agent-standby-pane[data-agent="coder"]`
+    await waitForCondition(() => !!q(`${target} .project-composer-trigger`) && document.activeElement === q(`${target} textarea.composer-textarea`))
+    assert.equal(getStandbyDraft(original).text, 'keep here')
+    assert.equal(q(`${target} .project-composer-trigger`)?.textContent, 'Alpha')
+    assert.match(q(`${target} .agent-standby-env-bar`)!.textContent!, /base/)
+    assert.ok(dispatchWindowKey(role, document.activeElement!).defaultPrevented)
+    await waitForCondition(() => !!q('.agent-standby-profile-popover'))
+    assert.ok(!q('.composer-scope-popover, .composer-plus-menu'))
   })
 
   test('toolbar scope changes select separate drafts, then send replaces only the scoped tab', async () => {

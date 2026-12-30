@@ -2,6 +2,20 @@
 
 技能目录中的 `helmx/kit.json` 可以声明便携角色、全局提示词模板和外部插件依赖。`builtin:skill-kits` 提供三个公开动作，分别用于查看差异、记录已同步的基线和导出可分享的文件。插件负责清单、对账、账本和脱敏规则。
 
+## 资源授权
+
+[本机策略](../guides/resource-access.md)中，三个动作的提供方均为 `builtin:skill-kits`。
+
+| 动作 | 主资源 `kind / id` | 权限与范围 |
+| --- | --- | --- |
+| `status` | `catalog / all` | 需要 `read`。套件或其关联资产不可读时，列表隐藏整个套件，避免泄露差异、基线或归属。 |
+| `record` | `kit / 技能 ID` | 继承 `catalog / all`，需要 `manage`。记录基线前检查来源，锁内复核后写入。`remove` 仅取消跟踪，允许清理已不存在的上游套件。 |
+| `export` | `export / all` | 需要 `manage`。输出名称由调用者指定，不能授予来源访问权。导出前及返回文件时检查所选资产和要打包的引用技能。 |
+
+资产按 ID 单独核对 `read`，对应的 `provider / kind` 为 `core:profiles / profile`、`core:templates / template`、`core:plugins / plugin`、`core:skills / skill`。检查上游档位可用性还需要[档位](tiers.md)读取权。套件声明的插件及三种插件导出模式都受检查。原有两级密钥检查继续生效。
+
+指定节点时需要 `core:nodes / node` 对应节点的读取权。指定会话还要有该会话及其实际节点的读取权。扫描、写入及交付期间若会话归属代次、节点、目录或角色改变，原请求失效。
+
 ## 快速上手
 
 ### 1. 对话中同步或更新套件

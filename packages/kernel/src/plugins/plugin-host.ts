@@ -6,7 +6,7 @@ import { createKeyedMutex } from '@helmx/env-io';
 import {
   errorMessageOf,
   CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
-  conversationResource,
+  conversationResource, CORE_CONVERSATION_REF_PROVIDER, RECEIPT_GUARD_CAPABILITY_ID, type ReceiptGuard, type ReceiptRead,
   CONVERSATION_MEMBERSHIP_CAPABILITY_ID,
   type ConversationMembershipCapability,
   CONVERSATION_TOOL_POLICY_CAPABILITY_ID,
@@ -50,6 +50,7 @@ import {
   type PluginDefinition,
   type PluginDiagnosticError,
   type PluginManagementHost,
+  type PluginMutationOptions,
   type PluginManifestProjection,
   type PluginPackageRecord,
   type PluginSummary,
@@ -81,6 +82,7 @@ import { enabledStatesInDependencyOrder, enabledStatesInReconcileOrder, getActiv
 import { buildPluginConfigCatalogEntry, buildPluginManifestProjection, buildPluginSummary, readPluginConfig } from './plugin-projections.js';
 import { assertProviderAvailable } from './plugin-providers.js';
 import { InvocationScope } from './invocation.js';
+import { guardConversationAccess } from '../runtime/conversation-service/resource-access.js';
 import { PluginHostGate } from './plugin-host-gate.js';
 import {
   assertActive,
@@ -103,7 +105,7 @@ import { holdTask, PluginTaskTracker } from './tracking.js';
 import type { PluginConfigStore, PluginHostOptions, PluginState } from './types.js';
 import { UiRegistry } from './ui-registry.js';
 
-export interface PluginRegisterOptions {
+export interface PluginRegisterOptions extends PluginMutationOptions {
   /** Composition-root policy. Never read from a plugin definition or persisted config. */
   required?: boolean;
   enabled?: boolean;
@@ -163,6 +165,10 @@ export class PluginHost {
       },
       {
         sessionStore: options.sessionDocs,
+        isPluginActive: pluginId => {
+          const state = this.plugins.get(pluginId);
+          return state !== undefined && isPluginStateActive(state);
+        },
         encryption: options.encryption,
         contextId: options.sessionContextId,
         assertConversationExists: (id) => options.host.getConversation(id),
@@ -175,6 +181,7 @@ export class PluginHost {
           if (this.plugins.get(doc.pluginId)?.conversationGroups?.some(g => g.membershipDoc === doc.name)) {
             this.conversationProjectionVersion += 1;
             this.membershipVersion += 1;
+            this.invocation.recordTransfer(doc.pluginId, doc.conversationId);
             options.host.emitEvent('conversation.upsert', options.host.getConversation(doc.conversationId));
           }
           options.host.emitEvent('plugin.session_doc.updated', { type: 'plugin.session_doc.updated', doc });
@@ -232,15 +239,15 @@ export class PluginHost {
     });
   }
 
-  unregister(pluginId: string, options: { force?: boolean; skipInUse?: boolean } = {}): Promise<void> {
+  unregister(pluginId: string, options: PluginMutationOptions & { force?: boolean; skipInUse?: boolean } = {}): Promise<void> {
     return this.enqueue(pluginId, ctx => deactivatePlugin(pluginId, 'unregister', options, ctx));
   }
 
-  enable(pluginId: string): Promise<void> {
-    return this.enqueue(pluginId, ctx => runEnableTransaction(pluginId, ctx));
+  enable(pluginId: string, options: PluginMutationOptions = {}): Promise<void> {
+    return this.enqueue(pluginId, ctx => runEnableTransaction(pluginId, ctx, options.assertBeforeCommit));
   }
 
-  disable(pluginId: string, options: { force?: boolean } = {}): Promise<void> {
+  disable(pluginId: string, options: PluginMutationOptions & { force?: boolean } = {}): Promise<void> {
     return this.enqueue(pluginId, ctx => deactivatePlugin(pluginId, 'disable', options, ctx));
   }
 
@@ -470,8 +477,8 @@ export class PluginHost {
         if (Object.hasOwn(options, 'required') || (typeof definition?.id === 'string' && isBuiltinNamespace(definition.id))) {
           throw new HelmxError('invalid_plugin_definition', 'External registration cannot declare a required or built-in plugin', 400, { pluginId: definition.id });
         }
-        const { enabled, isolateFailure, tsRoot } = options;
-        await this.register(definition, { enabled, isolateFailure, tsRoot });
+        const { enabled, isolateFailure, tsRoot, assertBeforeCommit } = options;
+        await this.register(definition, { enabled, isolateFailure, tsRoot, assertBeforeCommit });
       },
       registerFailed: (spec) => this.registerFailed(spec),
       unregister: (pluginId, options) => this.unregister(pluginId, options),
@@ -513,6 +520,16 @@ export class PluginHost {
     });
   }
 
+  capturePublicDoc(doc: PublicPluginDoc): () => boolean {
+    return this.docRegistry.capturePublicDoc(doc);
+  }
+
+  projectPublicDoc<T extends PublicPluginDoc>(doc: T): T {
+    this.assertNotDisposed();
+    assertActive(requirePlugin(this.plugins, doc.pluginId));
+    return this.docRegistry.projectPublicDoc(doc);
+  }
+
   getPublicDoc(pluginId: string, name: string): PublicPluginDoc {
     this.assertNotDisposed();
     const s = this.plugins.get(pluginId);
@@ -522,7 +539,9 @@ export class PluginHost {
   getPublicSessionDoc(pluginId: string, name: string, conversationId: number, options?: { snapshot?: boolean }): PublicPluginSessionDoc {
     this.assertNotDisposed();
     const s = this.plugins.get(pluginId);
-    return this.docRegistry.getPublicSessionDoc(pluginId, name, conversationId, s !== undefined && isPluginStateActive(s), options?.snapshot);
+    const doc = this.docRegistry.getPublicSessionDoc(pluginId, name, conversationId, s !== undefined && isPluginStateActive(s), options?.snapshot);
+    if (!options?.snapshot) this.assertConversationAccess(conversationId, 'read');
+    return doc;
   }
 
   listPublicDocs(): PublicPluginDoc[] { this.assertNotDisposed(); return this.docRegistry.listPublicDocs(getActiveEnabledPluginIds(this.plugins)); }
@@ -540,7 +559,7 @@ export class PluginHost {
     return false;
   }
 
-  conversationGroupMembershipReader(pluginId: string, name: string): ((id: number) => string | null) | undefined {
+  conversationGroupMembershipReader(pluginId: string, name: string, view: 'authoritative' | 'public' = 'authoritative'): ((id: number) => string | null) | undefined {
     const state = this.plugins.get(pluginId);
     const group = state && isPluginStateActive(state) && state.conversationGroups?.find(g => g.doc === name);
     if (!group || !group.membershipDoc || !group.membershipField) return;
@@ -553,6 +572,10 @@ export class PluginHost {
       let record: unknown;
       try { record = JSON.parse(raw); }
       catch { throw invalid(); }
+      if (view === 'public') {
+        record = this.projectPublicDoc({ pluginId, name: membershipDoc, conversationId: id, value: record }).value;
+        if (record === null) return null;
+      }
       const value = isPlainObject(record) && ownValue(record, membershipField);
       if (typeof value !== 'string' || !value.trim()) throw invalid();
       return value;
@@ -560,7 +583,7 @@ export class PluginHost {
   }
 
   readConversationGroupMemberships(pluginId: string, name: string, conversationIds: readonly number[]) {
-    const read = this.conversationGroupMembershipReader(pluginId, name);
+    const read = this.conversationGroupMembershipReader(pluginId, name, 'public');
     if (!read) throw new HelmxError('conversation_directory_unavailable', `Point membership reads are unavailable for ${pluginId}/${name}`, 409, { pluginId, name });
     return { items: conversationIds.map(conversationId => {
       let conversation: ConversationSummary;
@@ -569,6 +592,7 @@ export class PluginHost {
         if (!(error instanceof HelmxError) || error.code !== 'not_found') throw error;
         return { conversationId, status: 'missing' as const };
       }
+      this.assertConversationAccess(conversationId, 'read');
       if (conversation.parentConversationId !== undefined) return { conversationId, status: 'child' as const };
       return { conversationId, status: 'known' as const, groupId: read(conversationId) };
     }) };
@@ -782,6 +806,10 @@ export class PluginHost {
     return this.invocation.readSubjects();
   }
 
+  conversationQueryRecorder() {
+    return this.invocation.readRecorder();
+  }
+
   resolveConversationMembership(id: number) {
     const owner = this.conversationInitializer();
     if (!owner) return;
@@ -808,6 +836,51 @@ export class PluginHost {
   assertResourceAccess(chain: readonly ResourceRef[], tick: ResourceTick, conversationId?: number): void {
     this.assertNotDisposed();
     this.invocation.assertAccess(chain, tick, conversationId);
+  }
+
+  private receiptGuard(provider: string) {
+    return this.consumeCapability<ReceiptGuard>(RECEIPT_GUARD_CAPABILITY_ID).find(p => p.pluginId === provider)?.impl;
+  }
+
+  private describeRead(chain: readonly ResourceRef[], subjects: readonly string[]): ReceiptRead {
+    const first = chain[0]!;
+    const membership = first.provider === CORE_CONVERSATION_REF_PROVIDER && first.kind === 'conversation'
+      ? this.resolveConversationMembership(Number(first.id)) : undefined;
+    return {
+      chain: chain.map(({ provider, kind, id }) => ({ provider, kind, id })), subjects,
+      ...(membership && { membership: { root: membership.rootConversationId, generation: membership.generation } }),
+      ...(this.receiptGuard(first.provider) && { guarded: true as const }),
+    };
+  }
+
+  // Only a membership write by this journaled action can advance its preflight reads.
+  // Concurrent moves and round trips must still invalidate the old evidence.
+  private afterTransfer(pluginId: string, read: ReceiptRead): ReceiptRead {
+    const before = read.membership!;
+    const current = this.resolveConversationMembership(before.root);
+    if (current?.owner.provider !== pluginId || current.generation !== before.generation + 1 || current.rootConversationId !== before.root) return read;
+    return this.describeRead([read.chain[0]!, current.owner], read.subjects);
+  }
+
+  private checkReceiptRead(read: ReceiptRead, verified: Map<string, Set<string>>) {
+    const { chain, subjects, membership } = read;
+    this.invocation.run({ surface: 'plugin' }, undefined, () => {
+      this.assertResourceAccess(chain, 'read');
+      const first = chain[0]!;
+      if (first.provider === CORE_CONVERSATION_REF_PROVIDER && first.kind === 'conversation') {
+        const current = this.resolveConversationMembership(Number(first.id));
+        if (current?.generation !== membership?.generation || current?.rootConversationId !== membership?.root) {
+          throw new HelmxError('project_membership_conflict', 'Receipt conversation has moved', 409);
+        }
+      }
+      if (read.guarded) {
+        const guard = this.receiptGuard(first.provider);
+        const key = JSON.stringify([first.provider, subjects]);
+        const checked = verified.get(key) ?? new Set<string>();
+        verified.set(key, checked);
+        if (!guard || guard.assertCurrent(chain, checked) !== undefined) throw new HelmxError('resource_changed', 'Resource guard unavailable', 409);
+      }
+    }, { subjects, query: true });
   }
 
   private capabilityExecOpts() {
@@ -863,7 +936,10 @@ export class PluginHost {
     return this.invocation.run(caller, context.conversationId, (identity, conversationId) => {
       this.invocation.assertAction(pluginId, actionId);
       const stamped = { ...context, conversationId, ...this.turnContext(modelCall ? conversationId : undefined) };
-      return this.capabilityRegistry.invokeAction(pluginId, actionId, input, stamped, { ...this.capabilityExecOpts(), caller: identity });
+      const invoke = (takeReceiptReads?: () => readonly ReceiptRead[]) =>
+        this.capabilityRegistry.invokeAction(pluginId, actionId, input, stamped, { ...this.capabilityExecOpts(), caller: identity, takeReceiptReads });
+      return context.onCommitted ? this.invocation.journal(pluginId, (chain, subjects) => this.describeRead(chain, subjects), invoke,
+        read => this.afterTransfer(pluginId, read)) : invoke();
     }, context.delegation);
   }
 
@@ -911,7 +987,7 @@ export class PluginHost {
     return sourceTree(schema, stored, effective);
   }
 
-  async setConfig(pluginId: string, value: Record<string, unknown>): Promise<void> {
+  async setConfig(pluginId: string, value: Record<string, unknown>, { assertBeforeCommit }: PluginMutationOptions = {}): Promise<void> {
     this.assertNotDisposed();
     requirePlugin(this.plugins, pluginId);
     const store = this.configStore;
@@ -921,7 +997,8 @@ export class PluginHost {
     return this.configWriteMutex.run(pluginId, async () => {
       this.assertNotDisposed();
       const state = requirePlugin(this.plugins, pluginId);
-      await store.set(pluginId, value, state.configSchema ?? SCHEMA_WITHOUT_CONFIG);
+      assertBeforeCommit?.();
+      await store.set(pluginId, value, state.configSchema ?? SCHEMA_WITHOUT_CONFIG, assertBeforeCommit);
       if (!this.disposed && this.plugins.get(pluginId) === state) this.emitPluginChanged(state);
     });
   }
@@ -1014,10 +1091,20 @@ export class PluginHost {
         list: () => this.list(), listUi: () => this.listUi(), listActions: () => this.listActions(),
         withConversationQuery: operation => this.invocation.run(caller, undefined, operation),
         captureDelegation: () => this.invocation.capture(pluginId),
+        withDelegation: (limit, operation) => this.invocation.run(caller, undefined, operation, limit),
+        guardConversationAccess: (id, tick, limit) => this.invocation.run(caller, undefined, () => {
+          const captured = this.invocation.capture(pluginId);
+          const recheck = guardConversationAccess(this, id, [tick]);
+          return () => this.invocation.run(caller, undefined, recheck, captured);
+        }, limit),
         assertConversationRead: id => this.invocation.run(caller, undefined, () => this.assertConversationAccess(id, 'read')),
-        assertReceiptAccess: (pin, resources, target, id, limit) => this.invocation.run(caller, id, () => {
+        assertReceiptAccess: (pin, resources, target, id, limit, reads) => this.invocation.run(caller, id, () => {
           this.invocation.assertAction(pin.pluginId, pin.actionId);
-          this.capabilityRegistry.assertReceiptAccess(pin, resources, target, this.capabilityExecOpts());
+          this.options.host.resourceAccess.withReadSnapshot(() => {
+            this.capabilityRegistry.assertReceiptAccess(pin, resources, target, this.capabilityExecOpts());
+            const verified = new Map<string, Set<string>>();
+            for (const read of reads ?? []) this.checkReceiptRead(read, verified);
+          });
         }, limit),
         assertResourceAccess: (chain, tick, id, limit) => this.invocation.run(caller, id, () => this.assertResourceAccess(chain, tick, id), limit),
         invokeAction: (t, a, i, c) => this.invokeAction(t, a, i, c, caller),

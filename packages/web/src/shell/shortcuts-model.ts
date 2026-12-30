@@ -24,11 +24,13 @@ import { collectEnabledPluginIds, isHumanSelectableProfile, type ConversationBac
 import { buildNewTopicCandidates, type AgentStandingsInput } from './sidebar-model.js'
 
 export const SIDEBAR_COLLAPSED_STORAGE_KEY = 'helmx:sidebar-collapsed'
+export const PROFILE_PICKER_SHORTCUT = 'Ctrl+Shift+;'
 export const ESC_ABORT_WINDOW_MS = 1500
 
 export type HelmxShortcutAction =
   | 'toggle-model-picker'
   | 'toggle-next-turn-picker'
+  | 'toggle-scope-picker'
   | 'toggle-profile-picker'
   | 'toggle-process-groups'
   | 'toggle-outline'
@@ -89,6 +91,8 @@ export const hasDialogOpen = (): boolean => hasVisibleOverlay('[role="dialog"], 
 export const hasNonWorkbenchDialogOpen = (): boolean => hasVisibleOverlay('[role="alertdialog"], [role="dialog"]:not(.right-stage-overlay-dialog)')
 export const hasNonModelPickerDialogOpen = (allowRightStage = false): boolean =>
   hasVisibleOverlay(`[role="alertdialog"], [role="dialog"]:not(.composer-model-popover)${allowRightStage ? ':not(.right-stage-overlay-dialog)' : ''}`)
+export const hasNonScopePickerDialogOpen = (allowRightStage = false): boolean =>
+  hasVisibleOverlay(`[role="alertdialog"], [role="dialog"]:not(.composer-scope-popover)${allowRightStage ? ':not(.right-stage-overlay-dialog)' : ''}`)
 export const hasNonProfilePickerDialogOpen = (allowRightStage = false): boolean =>
   hasVisibleOverlay(`[role="alertdialog"], [role="dialog"]:not(.agent-standby-profile-popover)${allowRightStage ? ':not(.right-stage-overlay-dialog)' : ''}`)
 export const hasNonOutlinePopoverDialogOpen = (): boolean => hasVisibleOverlay('[role="alertdialog"], [role="dialog"]:not(.conversation-outline-popover):not([data-helmx-outline-popover="true"]):not(.right-stage-overlay-dialog)')
@@ -295,6 +299,7 @@ export function buildShortcutCatalog(input: BuildShortcutCatalogInput): Shortcut
     ['conv:focus-composer', formatModShortcut('I'), 'modals.shortcuts.item.focusComposer', 'modals.shortcuts.item.focusComposerDesc'],
     ['conv:toggle-workbench', formatModShortcut('J'), 'modals.shortcuts.item.toggleWorkbench'],
     ['conv:toggle-outline', formatModShortcut('G'), 'modals.shortcuts.item.toggleOutline'],
+    ['conv:switch-profile', PROFILE_PICKER_SHORTCUT, 'modals.shortcuts.item.switchProfile'],
     ['conv:switch-model', 'Ctrl+L', 'modals.shortcuts.item.switchModel', 'modals.shortcuts.item.switchModelDesc'],
     ['conv:switch-next-turn-model', 'Ctrl+Shift+L', 'modals.shortcuts.item.switchNextTurnModel', 'modals.shortcuts.item.switchNextTurnModelDesc'],
     ['conv:toggle-plus-menu', 'Ctrl+;', 'modals.shortcuts.item.togglePlusMenu'],

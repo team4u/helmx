@@ -37,7 +37,7 @@ export function canReadMember(ctx: HelmxPluginContext, projectId: string, id: nu
   return canRead(ctx, [conversationResource(id), projectRef(projectId)], conversationId)
 }
 
-type WorkspaceLocation = Extract<ProjectResource, { kind: 'workspace' | 'file' }>
+type WorkspaceLocation = Extract<ProjectResource, { kind: 'file' }> | { kind: 'workspace'; nodeId: string; cwd: string }
 
 export function referenceResolver(ctx: HelmxPluginContext, provider: string) {
   const matches = ctx.consume<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID).filter(p => p.pluginId === provider)
