@@ -42,6 +42,9 @@
 .btn-ghost:not(.is-active)[data-state='open'] { background: var(--bg-muted); color: var(--fg); }
 
 .btn-sm { height: var(--control-h-sm); padding: 0 9px; font-size: var(--control-font-sm); border-radius: var(--control-radius-sm); }
+.btn.helmx-picker-trigger { min-width: 0; padding-inline: 7px; }
+.helmx-picker-trigger > svg { color: var(--fg-muted); }
+.helmx-picker-trigger > span { line-height: 1.35; text-box-trim: trim-both; text-box-edge: cap alphabetic; }
 .btn-xs { height: var(--control-h-xs); padding: 0 6px; font-size: var(--control-font-xs); gap: 4px; border-radius: var(--control-radius-xs); }
 
 .btn-inline {

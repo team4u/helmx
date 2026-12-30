@@ -92,7 +92,7 @@ export {
   STATUS_LIGHT_PRIORITY, STATUS_LIGHT_TONES, normalizeStatusLightTone, isKnownStatusLightStatus,
   type StatusLightTone,
 } from './primitives/status-light-model.js'
-export { Button, IconButton, type ButtonProps, type ButtonSize, type ButtonVariant, type IconButtonProps } from './primitives/Button.js'
+export { Button, IconButton, PickerTrigger, type PickerTriggerProps, type ButtonProps, type ButtonSize, type ButtonVariant, type IconButtonProps } from './primitives/Button.js'
 export { EditorActions, type EditorActionsProps } from './primitives/EditorActions.js'
 export { SplitButton, type SplitButtonProps, type SplitButtonSize, type SplitButtonVariant } from './primitives/SplitButton.js'
 export * from './primitives/InlineTags.js'

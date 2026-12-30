@@ -553,7 +553,7 @@ Unsaved draft`)
       await waitForCondition(() => harness.calls('save', 'topics/Chrome Repro Note.md').length > 0)
       await waitForCondition(() => mem.noteStore['topics/Chrome Repro Note.md']?.content.includes('Must survive multiDoc tab replacement.') === true)
 
-      // 2. Edit title (blur rename held) + type + select + click Ask AI -> flushes body to final path, replaces tab into reading mode, opens @notes standby with final path#L3
+      // 2. Edit title (blur rename held) + type + select + click Ask AI -> flushes body to final path, replaces tab into reading mode, opens the question dialog with final path#L3
       const gate2 = mem.holdNext('rename')
       await blurNoteTitle(stageHost, pm, 'MultiDoc Ask Final', harness)
 

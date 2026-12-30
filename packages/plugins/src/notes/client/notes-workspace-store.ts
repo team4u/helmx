@@ -1411,12 +1411,18 @@ export class NotesWorkspaceStore {
     }
   }
 
+  private askWithReference(reference: ContextReference): void {
+    this.host.ctx.openAgentStandby(undefined, {
+      dialogTitle: resolveLocalizedText(NOTES_COPY.askAi, this.host.locale), references: [reference],
+    })
+  }
+
   askAiForNote = (tabKey: string): void => {
     const sess = this.getSession(tabKey)
     if (sess?.editing || !sess?.note) return
     const { vaultId, relPath } = parseNoteTabKey(tabKey)
     const ref = this.buildNoteContextRef(vaultId, relPath, sess.note)
-    this.host.ctx.openAgentStandby(NOTES_PROFILE_ID, { split: true, references: [ref] })
+    this.askWithReference(ref)
   }
 
   async askAiForSelection(key: string, selectionText: string): Promise<void> {
@@ -1432,7 +1438,7 @@ export class NotesWorkspaceStore {
     const ref = selectionReference(selectionText, this.buildNoteContextRef(vaultId, path, note, range))
     const issue = selectionSizeIssue(ref, this.host.locale)
     if (issue) { this.host.ctx.notify(issue, 'error'); return }
-    this.host.ctx.openAgentStandby(NOTES_PROFILE_ID, { split: true, references: [ref] })
+    this.askWithReference(ref)
   }
 
   vaultLabel(id: string): string {

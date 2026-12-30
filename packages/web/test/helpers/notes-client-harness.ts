@@ -265,12 +265,12 @@ export const dispatchNotesCommand = (commandId: 'new-note' | 'edit-note' | 'ask-
   window.dispatchEvent(new CustomEvent('helmx:shortcut', { detail: { action: 'run-plugin-command', panel, pluginId: 'builtin:notes', commandId } }))
 }
 const testBinding = (vault: string) => createHash('sha256').update(vault).digest('hex').slice(0, 32)
-export function makeStandbyCall(path: string, label: string, hint: string, target: string, selection?: { text: string; location?: { line: number; revision: string } }) {
+export function makeStandbyCall(path: string, label: string, hint: string, target: string, selection?: { text: string; location?: { line: number; revision: string } }, dialogTitle = 'Ask AI') {
   const vault = new URL(target).searchParams.get('vault') ?? 'default'
   const bindingId = testBinding(vault)
   const id = JSON.stringify(['local', vault, bindingId, path])
   const location = selection?.location
-  return { profileId: 'notes', options: { split: true, references: [{
+  return { profileId: undefined, options: { dialogTitle, references: [{
     provider: selection ? 'core:selection' : 'builtin:notes', kind: 'note', id, label, hint, icon: 'file-text',
     target: `${target}${location ? `&revision=${location.revision}` : ''}&binding=${bindingId}`,
     ...(selection && { quote: { text: selection.text, sourceProvider: 'builtin:notes' } }),
@@ -418,7 +418,7 @@ export function createNotesClient(options: NotesHarnessOptions, workspace?: Buil
     fetches: [] as Array<{ path: string; method: string }>,
     openScreens: [] as Array<{ target: string; options?: OpenScreenOptions }>,
     closeScreens: [] as Array<{ target: string; options?: CloseScreenOptions }>,
-    standbyCalls: [] as Array<{ profileId: string; options?: OpenAgentStandbyOptions }>,
+    standbyCalls: [] as Array<{ profileId: string | undefined; options?: OpenAgentStandbyOptions }>,
     sidebarClaims: [] as Array<{ claimed: boolean; label?: string }>, tabMetaUpdates: [] as ScreenTabMetaUpdate[],
     pinCount: 0, closeTabCalls: [] as Array<{ force?: boolean } | undefined>, mobileCloses: 0,
     titleClaims: [] as Array<{ claimed: boolean; hideIcon: boolean }>,
@@ -447,7 +447,7 @@ export function createNotesClient(options: NotesHarnessOptions, workspace?: Buil
       if (workspace) base.store.actions.closeTarget(target, opts)
       else if (followNavigation && target.startsWith('screen:builtin:notes/library?')) navigate('screen:builtin:notes/library', options.isSplit === true)
     },
-    openAgentStandby: (profileId: string, opts?: OpenAgentStandbyOptions) => logs.standbyCalls.push({ profileId, ...(opts !== undefined ? { options: opts } : {}) }),
+    openAgentStandby: (profileId: string | undefined, opts?: OpenAgentStandbyOptions) => logs.standbyCalls.push({ profileId, ...(opts !== undefined ? { options: opts } : {}) }),
     markdown: { view: options.markdownView ?? TestMarkdownView, codeBlock: ({ code }: { code: string }) => e('pre', null, code) },
   })
   const { ctx } = base
