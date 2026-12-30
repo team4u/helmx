@@ -440,7 +440,7 @@ export function createWorkflowEngineHost(deps: {
               type: 'notification',
               level: 'warning',
               title: '工作流事件投影未同步',
-              body: `事件 ${type} 广播或投影失败：${message}`,
+              body: '请刷新运行记录查看最新状态。',
             }),
           ).catch(() => {})
         }

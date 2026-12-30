@@ -1,11 +1,6 @@
-/**
- * Standalone workflow run notifications (launch, settlement & pending human approval).
- */
-import { isPlainObject, type AskSpec, type LocalizedText, type NotificationEvent } from '@helmx/protocol'
+/** Standalone workflow run notifications (launch, settlement & pending human approval). */
+import { isPlainObject, type NotificationEvent } from '@helmx/protocol'
 import { WORKFLOW_PLUGIN_ID, type WorkflowRunSummary } from '../contracts.js'
-import { formatResultPreview, truncateText } from './runs/run-repository.js'
-
-const NOTICE_PREVIEW_MAX_CHARS = 160
 
 export const standaloneRunViewTarget = (runId: string): string =>
   `screen:${WORKFLOW_PLUGIN_ID}/library?run=${encodeURIComponent(runId)}`
@@ -28,43 +23,32 @@ function formatCompactDuration(ms: number): string {
   return remMinutes > 0 ? `${hours}h ${remMinutes}m` : `${hours}h`
 }
 
-export function firstNonEmptyLine(text: string | undefined, maxChars = NOTICE_PREVIEW_MAX_CHARS): string | undefined {
-  if (text === undefined) return undefined
-  const line = text.split(/\r?\n/).map((l) => l.trim()).find((l) => l !== '')
-  return line === undefined ? undefined : truncateText(line, maxChars)
+const notices = {
+  running: { level: 'info', title: { en: 'Workflow started', 'zh-CN': '工作流已启动' } },
+  completed: { level: 'info', title: { en: 'Workflow completed', 'zh-CN': '工作流已完成' } },
+  failed: { level: 'error', title: { en: 'Workflow failed', 'zh-CN': '工作流执行失败' } },
+  aborted: { level: 'warning', title: { en: 'Workflow aborted', 'zh-CN': '工作流已中止' } },
+  pending: { level: 'warning', title: { en: 'Workflow awaiting approval', 'zh-CN': '工作流等待审批' } },
+} as const
+
+// Global notifications can be replayed to other readers. Only the detail view checks run and receipt access.
+function buildStandaloneNotice(runId: string, status: keyof typeof notices, elapsedMs?: number): NotificationEvent {
+  const elapsed = elapsedMs === undefined ? '' : ` · ${formatCompactDuration(elapsedMs)}`
+  return {
+    type: 'notification',
+    ...notices[status],
+    body: { en: `Run ${runId}${elapsed}`, 'zh-CN': `运行 ID：${runId}${elapsed}` },
+    view: standaloneRunViewTarget(runId),
+    tag: standaloneRunNoticeTag(runId),
+    browser: status !== 'running',
+    suppressWhenViewing: true,
+  }
 }
-
-export const resolveDisplayName = (run: Pick<WorkflowRunSummary, 'id' | 'name' | 'presetName'>): string =>
-  run.presetName?.trim() || run.name.trim() || run.id
-
-const buildStandaloneNotice = (
-  runId: string,
-  level: NotificationEvent['level'],
-  title: LocalizedText,
-  body: LocalizedText,
-  browser = true,
-): NotificationEvent => ({
-  type: 'notification',
-  level,
-  title,
-  body,
-  view: standaloneRunViewTarget(runId),
-  tag: standaloneRunNoticeTag(runId),
-  browser,
-  suppressWhenViewing: true,
-})
 
 export function buildStandaloneLaunchNotification(summary: WorkflowRunSummary): NotificationEvent | null {
   if (summary.kind !== 'workflow' || summary.conversationId !== undefined || summary.status !== 'running') return null
   if (summary.trigger !== undefined || summary.notify !== 'always') return null
-  const name = resolveDisplayName(summary)
-  return buildStandaloneNotice(
-    summary.id,
-    'info',
-    { en: `Workflow started: ${name}`, 'zh-CN': `工作流已启动：${name}` },
-    { en: `Run ${summary.id}`, 'zh-CN': `运行 ID：${summary.id}` },
-    false,
-  )
+  return buildStandaloneNotice(summary.id, summary.status)
 }
 
 export function shouldNotifyStandaloneSettlement(summary: WorkflowRunSummary): boolean {
@@ -76,42 +60,8 @@ export function shouldNotifyStandaloneSettlement(summary: WorkflowRunSummary): b
 
 export function buildStandaloneSettlementNotification(summary: WorkflowRunSummary): NotificationEvent | null {
   if (summary.kind !== 'workflow' || summary.conversationId !== undefined || summary.status === 'running' || !shouldNotifyStandaloneSettlement(summary)) return null
-  const name = resolveDisplayName(summary)
-  const duration =
-    summary.settledAt !== undefined && summary.settledAt >= summary.createdAt
-      ? formatCompactDuration(summary.settledAt - summary.createdAt)
-      : undefined
-
-  if (summary.status === 'completed') {
-    const message = isPlainObject(summary.result) && (summary.trigger !== undefined || summary.result['notify'] === true)
-      ? summary.result['message'] : undefined
-    const preview = (typeof message === 'string' ? firstNonEmptyLine(message) : undefined) ?? firstNonEmptyLine(
-      summary.resultPreview ?? (summary.result !== undefined ? formatResultPreview(summary.result) : undefined),
-    )
-    const body: LocalizedText =
-      preview !== undefined
-        ? duration !== undefined ? `${preview} · ${duration}` : preview
-        : duration !== undefined
-          ? { en: `Finished in ${duration}`, 'zh-CN': `已结束 · 耗时 ${duration}` }
-          : { en: 'Finished', 'zh-CN': '已完成' }
-    return buildStandaloneNotice(summary.id, 'info', { en: `Workflow completed: ${name}`, 'zh-CN': `工作流已完成：${name}` }, body)
-  }
-
-  if (summary.status === 'failed') {
-    return buildStandaloneNotice(
-      summary.id,
-      'error',
-      { en: `Workflow failed: ${name}`, 'zh-CN': `工作流执行失败：${name}` },
-      firstNonEmptyLine(summary.error) ?? { en: 'Execution failed', 'zh-CN': '执行失败' },
-    )
-  }
-
-  const body: LocalizedText =
-    firstNonEmptyLine(summary.error) ??
-    (duration !== undefined
-      ? { en: `Aborted after ${duration}`, 'zh-CN': `运行已中止 · 耗时 ${duration}` }
-      : { en: 'Run aborted', 'zh-CN': '运行已中止' })
-  return buildStandaloneNotice(summary.id, 'warning', { en: `Workflow aborted: ${name}`, 'zh-CN': `工作流已中止：${name}` }, body)
+  const elapsed = summary.settledAt !== undefined && summary.settledAt >= summary.createdAt ? summary.settledAt - summary.createdAt : undefined
+  return buildStandaloneNotice(summary.id, summary.status, elapsed)
 }
 
 export function findActiveStandaloneRunForConversation(
@@ -127,15 +77,6 @@ export function findActiveStandaloneRunForConversation(
   )
 }
 
-export function buildStandalonePendingAskNotification(
-  run: Pick<WorkflowRunSummary, 'id' | 'name' | 'presetName'>,
-  ask: Pick<AskSpec, 'id' | 'title'>,
-): NotificationEvent {
-  const name = resolveDisplayName(run)
-  return buildStandaloneNotice(
-    run.id,
-    'warning',
-    { en: `Workflow awaiting approval: ${name}`, 'zh-CN': `工作流等待审批：${name}` },
-    ask.title,
-  )
+export function buildStandalonePendingAskNotification(runId: string): NotificationEvent {
+  return buildStandaloneNotice(runId, 'pending')
 }

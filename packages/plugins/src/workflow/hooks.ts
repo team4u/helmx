@@ -342,7 +342,7 @@ export function registerWorkflowHooks(
       if (oldest !== undefined) notifiedAskIds.delete(oldest)
     }
     notifiedAskIds.add(ask.id)
-    void Promise.resolve(ctx.host.emitEvent('notification', buildStandalonePendingAskNotification(run, ask))).catch((error: unknown) => {
+    void Promise.resolve(ctx.host.emitEvent('notification', buildStandalonePendingAskNotification(run.id))).catch((error: unknown) => {
       process.stderr.write(`builtin:workflow: standalone pending-ask notification failed (${run.id}): ${errorMessageOf(error)}\n`)
     })
   })
