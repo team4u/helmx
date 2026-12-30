@@ -2,6 +2,7 @@ import { createKeyedMutex } from '@helmx/env-io'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { redactJsonValue, type HelmxPluginContext } from '@helmx/protocol'
+import { groupChain } from './access.js'
 import { createSwarmAdmission } from './admission.js'
 import {
   assertCollabGroupRecord, groupClosedError, groupNotFoundError, isLifecycleTeardownError, swarmError,
@@ -60,7 +61,7 @@ export function createGroupRepository(
     let saved: CollabGroupRecord
     try {
       acquireWorkers(clean, acquired)
-      saved = store().commit(clean, posts)
+      saved = store().commit(clean, posts, ctx.host.captureDelegation())
     } catch (error) {
       for (const id of acquired) releaseWorker(id)
       throw error
@@ -116,7 +117,11 @@ export function createGroupRepository(
         status: 'active', members: [], headSeq: 0, coordinatorNotifiedSeq: 0, coordinatorPendingSeq: 0, createdAt: now, updatedAt: now,
         ...(objective?.trim() ? { objective: objective.trim() } : {}), ...(createKey !== undefined ? { createKey } : {}),
       }
-      const saved = await runLocked(id, async () => save(record), 1024 + 2 * (record.title.length + (record.objective?.length ?? 0)))
+      const saved = await runLocked(id, async () => {
+        input.assertBeforeCommit?.()
+        ctx.host.assertResourceAccess(groupChain(id), 'write')
+        return save(record)
+      }, 1024 + 2 * (record.title.length + (record.objective?.length ?? 0)))
       onCreated(saved)
       return saved
     }))

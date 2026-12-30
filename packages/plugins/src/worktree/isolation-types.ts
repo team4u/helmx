@@ -3,6 +3,7 @@
  */
 import type { AgentExecutionInfo, NodePathUsage } from '@helmx/protocol'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
+import type { AccessHost } from './access.js'
 import type { WorktreeKvHandles } from './worktree-store.js'
 import type { AcquireWorktreeResult, ManagedWorktreeHold } from '../contracts.js'
 import type { WorktreeExecResult } from './worktree-git.js'
@@ -55,7 +56,7 @@ export interface DetachCurrentResult extends WorktreeCoordinates {
 }
 
 export interface WorktreeIsolationDeps {
-  host: {
+  host: AccessHost & {
     resolveSpawnTarget(input: SpawnTargetInput): Promise<{ nodeId: string; sourceCwd: string; parentCwd: string | undefined }>
     execEnv(
       req: { command: string | string[]; nodeId?: string; cwd?: string; timeoutMs?: number },

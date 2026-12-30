@@ -1,3 +1,5 @@
+import { canAccess } from '../resource-access.js'
+import { groupChain, memberChain } from './access.js'
 import { hold } from '../task-lifetime.js'
 import {
   escapeXml, isPluginSummaryActive, isSkillAvailable, matchesConversationScope, parseLeadingSkillInvocations,
@@ -139,12 +141,12 @@ export function registerSwarmHooks(ctx: HelmxPluginContext, coordinator: SwarmCo
     const toolsChanged = nextTools.length !== turn.tools.length
 
     let sectionText: string | undefined
-    if (activeCoordGroup !== undefined) {
+    if (activeCoordGroup && canAccess(() => ctx.host.assertResourceAccess(groupChain(activeCoordGroup.id), 'read', conv.id))) {
       sectionText = activeSwarmGroupCoordinatorSection(activeCoordGroup.id, {
         skillAvailable: await isSwarmSkillAllowed(ctx, conv.profileId),
         maxWorkers: coordinator.getConfig().maxWorkersPerGroup,
       })
-    } else if (participant?.role === 'worker') {
+    } else if (participant?.role === 'worker' && canAccess(() => ctx.host.assertResourceAccess(memberChain(participant.group.id, participant.member.name), 'read', conv.id))) {
       sectionText = activeSwarmGroupWorkerSection(
         participant.group.id, participant.member.name, participant.member.access, participant.member.isolation, participant.member.forked === true,
       )

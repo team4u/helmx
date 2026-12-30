@@ -146,7 +146,7 @@ test('boardPost：worktree 已停用/动作不可用/记录缺失时 done 与 ha
     const group = makeGroup({ id: GROUP_ID, members: [worker] })
     const posts: Array<Record<string, unknown>> = []
     const { boardPost } = createBoardHandlers(
-      { host: { invokeAction: async () => { throw new HelmxError(errCode, `simulated ${errCode}`, status) } } } as never,
+      makeFakeSwarmCtx({ host: { invokeAction: async () => { throw new HelmxError(errCode, `simulated ${errCode}`, status) } } }).fakeCtx,
       {
         groups: {
           findGroupByParticipant: (cid: number) => (cid === 11 ? { group, role: 'worker' as const, member: worker } : undefined),

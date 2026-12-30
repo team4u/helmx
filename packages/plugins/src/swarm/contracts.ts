@@ -66,6 +66,7 @@ export interface SwarmConfig { maxWorkersPerGroup: number; maxPeerHopsWithoutCoo
 export interface CollabGroupRecord extends Infer<typeof collabGroupRecordSchema> {}
 export interface SwarmDocs { index: PluginDocHandle<SwarmIndexDoc>; boardBadges: PluginDocHandle<BoardBadgesDoc>; boardState: PluginSessionDocHandle<BoardStateDoc | null> }
 export interface AppendPostDraft extends Omit<BoardPost, 'seq' | 'groupId' | 'createdAt'> {
+  assertBeforeCommit?: () => void
   lastStallWatermarkAfterPost?: string
   deferDelivery?: boolean
 }
@@ -121,13 +122,13 @@ export interface CollabGroupRuntime {
   syncCoordinatorProjection(coordinatorConversationId: number): void
   onConversationUpsert(conversationId: number): void
   onConversationDeleted(conversationId: number): Promise<void>
-  createGroup(input: { coordinatorConversationId: number; source?: ExecutionSource; title: string; objective?: string; createKey?: string }): Promise<CollabGroupRecord>
-  updateGroup(groupId: string, patch: { title?: string; objective?: string }): Promise<void>
+  createGroup(input: { assertBeforeCommit?: () => void; coordinatorConversationId: number; source?: ExecutionSource; title: string; objective?: string; createKey?: string }): Promise<CollabGroupRecord>
+  updateGroup(groupId: string, patch: { assertBeforeCommit?: () => void; title?: string; objective?: string }): Promise<void>
   addMemberWithBrief(
     groupId: string,
     member: Omit<GroupMemberState, 'readCursorSeq' | 'pendingWakeupSeq' | 'lastWakeTaskSeq'>,
     briefPrompt: string,
-    options?: { wake?: boolean; from?: string },
+    options?: { wake?: boolean; from?: string; assertBeforeCommit?: () => void },
   ): Promise<{ group: CollabGroupRecord; member: GroupMemberState; post: BoardPost }>
   appendPost(groupId: string, draft: AppendPostDraft): Promise<BoardPost>
   updateGroupMeta(groupId: string, fn: (group: CollabGroupRecord, block: RecordBlocker) => MaybePromise<void | false>): Promise<boolean>

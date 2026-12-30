@@ -11,7 +11,7 @@
  */
 import {
   HelmxError,
-  type ContextReference,
+  type ContextReference, type HelmxHostApi,
   type ConversationSummary,
   type ResolvedContextReferenceContent,
 } from '@helmx/protocol'
@@ -20,11 +20,11 @@ import {
   SWARM_PLUGIN_ID,
   isMemberStandby,
   swarmError,
-  type CollabGroupRecord,
   type GroupMemberState,
   type SwarmCoordinator,
 } from './contracts.js'
 import type { BoardPostInput } from './action-schemas.js'
+import { guardGroup, guardMember } from './access.js'
 import { SWARM_WORKBENCH_PANEL_ID } from './ui.js'
 
 export const SWARM_MEMBER_REF_PREFIX = 'member:' as const
@@ -86,7 +86,22 @@ function formatMemberSummaryLine(
   return `- ${parts.join(' | ')}`
 }
 
+export function assertMemberReferenceAccess(host: HelmxHostApi, coordinator: SwarmCoordinator, reference: ContextReference, conversationId?: number) {
+  if (reference.kind !== 'member' || reference.range || reference.expectedRevision) throw new HelmxError('validation_error', 'Invalid swarm member reference', 400)
+  const target = parseSwarmMemberReferenceId(reference.id)
+  const participant = conversationId !== undefined && coordinator.groups.findGroupByParticipant(conversationId)
+  if (!participant) throw swarmError('swarm_group_not_found', '当前会话未参与活跃协作组', 404)
+  const { group } = participant
+  guardGroup(host, group, 'read')
+  if (target === 'all' && participant.role === 'worker') throw swarmError('swarm_broadcast_forbidden', '成员禁止引用全组', 403)
+  const selected = group.members.filter(m => m.lifecycle === 'active' && (target === 'all' || m.name === target))
+  if (target !== 'coordinator' && target !== 'all' && !selected.length) throw swarmError('swarm_unknown_target', `未知或已归档的协同目标 '@${target}'`, 404)
+  for (const member of selected) guardMember(host, group.id, member, 'read')
+  return { group, participant, target, activeMembers: selected }
+}
+
 export function resolveSwarmMemberContextReference(options: {
+  host: HelmxHostApi
   reference: ContextReference
   conversation: ConversationSummary
   maxBytes: number
@@ -107,22 +122,9 @@ export function resolveSwarmMemberContextReference(options: {
     )
   }
 
-  if (reference.kind !== 'member' || reference.range || reference.expectedRevision) throw new HelmxError('validation_error', 'Invalid swarm member reference', 400)
-  const target = parseSwarmMemberReferenceId(reference.id)
-  const participant = coordinator.groups.findGroupByParticipant(conversation.id)
-  if (!participant) {
-    throw swarmError(
-      'swarm_group_not_found',
-      `conversation #${conversation.id} is not participating in an active Swarm group`,
-      404,
-      { conversationId: conversation.id, target },
-    )
-  }
-
-  const group: CollabGroupRecord = participant.group
+  const { group, participant, target, activeMembers } = assertMemberReferenceAccess(options.host, coordinator, reference, conversation.id)
   const safeGroupId = redact(group.id)
   const safeGroupTitle = redact(group.title)
-  const activeMembers = group.members.filter((m) => m.lifecycle === 'active')
   const postExample = (kind: BoardPostInput['kind'], wake = true): string => {
     const input: BoardPostInput = { groupId: safeGroupId, to: [redact(target)], kind, wake, body: '...' }
     return `swarm_board_post(${JSON.stringify(input)})`
@@ -131,14 +133,6 @@ export function resolveSwarmMemberContextReference(options: {
   let readMoreHint = `Use swarm_board_status({ groupId: ${JSON.stringify(safeGroupId)} }) to inspect full Swarm group state.`
 
   if (target === 'all') {
-    if (participant.role === 'worker') {
-      throw swarmError(
-        'swarm_broadcast_forbidden',
-        `成员 @${participant.member.name} 禁止引用或广播 'all'；请定向点名协作成员或 'coordinator'`,
-        403,
-        { groupId: group.id, from: participant.member.name },
-      )
-    }
     lines.push(
       `Explicitly Mentioned Swarm Target: @all (Broadcast)`,
       `Group: ${safeGroupId} (${safeGroupTitle})`,
@@ -178,15 +172,7 @@ export function resolveSwarmMemberContextReference(options: {
           ]),
     )
   } else {
-    const member = activeMembers.find((m) => m.name === target)
-    if (!member) {
-      throw swarmError(
-        'swarm_unknown_target',
-        `未知或已归档的协同目标 '@${target}'`,
-        404,
-        { groupId: group.id, target },
-      )
-    }
+    const member = activeMembers[0]!
     const runtime = coordinator.readConversationOrUndefined(member.conversationId)
     const status = describeMemberStatus(member, runtime)
     const safeMemberName = redact(member.name)

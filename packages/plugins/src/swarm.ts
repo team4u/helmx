@@ -27,12 +27,15 @@ import {
 } from './swarm/contracts.js'
 import { findMemberBrief } from './swarm/board-router.js'
 import { assertSwarmStateAvailable } from './swarm/recovery.js'
+import { publicBoardDocs } from './swarm/projections.js'
+import { canAccess } from './resource-access.js'
+import { groupChain, memberChain, readableGroup, readableMember } from './swarm/access.js'
 import { createCollabGroupRuntime } from './swarm/group-store.js'
 import { registerSwarmActions } from './swarm/actions.js'
 import { createSwarmDispatchGuard, isWorkerBusy } from './swarm/actions-group.js'
 import { activeSwarmGroupExternalCoordinatorSection, activeSwarmGroupExternalWorkerSection, registerSwarmHooks } from './swarm/hooks.js'
 import { registerSwarmUi } from './swarm/ui.js'
-import { resolveSwarmMemberContextReference } from './swarm/context-reference.js'
+import { assertMemberReferenceAccess, resolveSwarmMemberContextReference } from './swarm/context-reference.js'
 
 const DEFAULT_ABORT_SETTLE_TIMEOUT_MS = 5_000
 const SWARM_WORKER_EXTRA_MCP_ACTIONS = [
@@ -83,10 +86,11 @@ export function createSwarmPlugin(): PluginDefinition {
 
       const reportError = (title: string, detail: unknown): void => { reportPluginError(ctx.host, { logTag: 'swarm', title, detail, log: false }) }
       const getConfig = (): SwarmConfig => resolveSwarmConfig(ctx.getConfig() as Record<string, unknown>)
+      const projections = publicBoardDocs(ctx.host, () => groupsRuntime)
       const docs: SwarmDocs = {
-        index: ctx.doc<SwarmIndexDoc>(INDEX_DOC_NAME, { workers: [], groups: [] }, { public: true, durable: false }),
-        boardBadges: ctx.doc<BoardBadgesDoc>(BOARD_BADGES_DOC_NAME, { byConversation: {} }, { public: true, durable: false }),
-        boardState: ctx.sessionDoc<BoardStateDoc | null>(BOARD_STATE_DOC_NAME, null, { public: true, durable: false }),
+        index: ctx.doc<SwarmIndexDoc>(INDEX_DOC_NAME, { workers: [], groups: [] }, projections.index),
+        boardBadges: ctx.doc<BoardBadgesDoc>(BOARD_BADGES_DOC_NAME, { byConversation: {} }, projections.boardBadges),
+        boardState: ctx.sessionDoc<BoardStateDoc | null>(BOARD_STATE_DOC_NAME, null, projections.boardState),
       }
       const readIndex = (): SwarmIndexDoc => assertIndexDoc(docs.index.get())
       const writeIndex = (next: SwarmIndexDoc): SwarmIndexDoc => { assertIndexDoc(next); docs.index.set(next); return next }
@@ -133,9 +137,13 @@ export function createSwarmPlugin(): PluginDefinition {
 
       registerSwarmActions(ctx, coordinator, dispatchGuard)
       ctx.provide<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
+        assertBeforeCommit({ reference, conversationId }) {
+          assertMemberReferenceAccess(ctx.host, coordinator, reference, conversationId)
+        },
         resolve({ reference, conversation, maxBytes, signal }) {
           return Promise.resolve(
             resolveSwarmMemberContextReference({
+              host: ctx.host,
               reference,
               conversation,
               maxBytes,
@@ -147,12 +155,12 @@ export function createSwarmPlugin(): PluginDefinition {
         },
       })
       const groupStatus = ({ members, id }: CollabGroupRecord) => members.some(m =>
-        m.lifecycle === 'active' && isWorkerBusy(coordinator, m, undefined, id)) ? 'running' : 'idle'
+        m.lifecycle === 'active' && readableMember(ctx.host, id, m) && isWorkerBusy(coordinator, m, undefined, id)) ? 'running' : 'idle'
       ctx.provide<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID, {
         activityDocs: [BOARD_STATE_DOC_NAME],
         parentExecutionId(id) {
           const participant = groupsRuntime.findGroupByParticipant(id)
-          return participant?.role === 'worker' ? participant.group.id : undefined
+          return participant?.role === 'worker' && readableMember(ctx.host, participant.group.id, participant.member) ? participant.group.id : undefined
         },
         hasBrief(id, source, brief) {
           const group = groupsRuntime.findActiveGroupByCoordinator(id)
@@ -162,13 +170,17 @@ export function createSwarmPlugin(): PluginDefinition {
         },
         lookup(parent, id, child) {
           const group = groupsRuntime.getGroup(id)
-          if (group?.coordinatorConversationId !== parent || (child !== undefined && !groupsRuntime.findMember(group, child))) return
+          if (group?.coordinatorConversationId !== parent || !readableGroup(ctx.host, group)) return
+          if (child !== undefined) {
+            const member = groupsRuntime.findMember(group, child)
+            if (!member || !readableMember(ctx.host, id, member)) return
+          }
           return { kind: 'swarm', status: group.status === 'closed' ? 'closed' : groupStatus(group), source: group.source }
         },
         active: (ids) => [...groupsRuntime.activeGroups()].flatMap(group => {
           const { id, title, coordinatorConversationId, members } = group
-          if (!ids.has(coordinatorConversationId)) return []
-          const workers = members.filter(m => m.lifecycle === 'active')
+          if (!ids.has(coordinatorConversationId) || !readableGroup(ctx.host, group)) return []
+          const workers = members.filter(m => m.lifecycle === 'active' && readableMember(ctx.host, id, m))
           return [{ conversationId: coordinatorConversationId, execution: {
             ...(group.source && { source: group.source }), childConversationIds: workers.map(m => m.conversationId),
             kind: 'swarm', id, title, status: groupStatus(group), target: `conversation:${coordinatorConversationId}`,
@@ -202,7 +214,7 @@ export function createSwarmPlugin(): PluginDefinition {
         buildContext(input) {
           if (!isActive()) return []
           const activeCoordGroup = groupsRuntime.findActiveGroupByCoordinator(input.conversation.id)
-          if (activeCoordGroup !== undefined) {
+          if (activeCoordGroup && canAccess(() => ctx.host.assertResourceAccess(groupChain(activeCoordGroup.id), 'read', input.conversation.id))) {
             return [{
               id: ACTIVE_SWARM_GROUP_SECTION_ID, scope: 'turn_constraint', priority: 80,
               text: activeSwarmGroupExternalCoordinatorSection(activeCoordGroup.id, {
@@ -220,7 +232,7 @@ export function createSwarmPlugin(): PluginDefinition {
             }]
           }
           const participant = groupsRuntime.findGroupByParticipant(input.conversation.id)
-          if (participant?.role === 'worker') {
+          if (participant?.role === 'worker' && canAccess(() => ctx.host.assertResourceAccess(memberChain(participant.group.id, participant.member.name), 'read', input.conversation.id))) {
             return [{
               id: ACTIVE_SWARM_GROUP_SECTION_ID, scope: 'session_open', priority: 80,
               text: activeSwarmGroupExternalWorkerSection(
