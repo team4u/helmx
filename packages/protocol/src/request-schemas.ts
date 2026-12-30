@@ -69,6 +69,9 @@ const CONVERSATION_COMMON_PROPS = {
 
 const CONVERSATION_INPUT_PROPS = {
   text: field.str,
+  expectedMembershipGeneration: s.optional(s.integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER,
+    description: 'Require the root membership generation observed via projects.current, including after a move back to the same project.',
+  })),
   meta: s.optional(openObject({}, { additionalProperties: true, description: 'Input metadata for plugin hooks. Omit for ordinary messages.' })),
   whenPendingAsk: optional(field.choice(['supersede', 'reject'] as const)),
   attachments: s.optional(s.array(IdString)),

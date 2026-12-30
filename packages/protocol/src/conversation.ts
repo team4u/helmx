@@ -2,11 +2,27 @@
 import type { RequestBody } from './request-schemas.js'
 import type { ConversationDto, ConversationRead } from './conversation-schemas.js'
 import type { ConversationAttachmentRef } from './artifact.js'
-import type { ContextReference } from './context-reference.js'
+import { CORE_CONVERSATION_REF_PROVIDER, type ContextReference } from './context-reference.js'
+import type { ResourceRef } from './resource-contract.js'
 import { isPlainObject } from './utils.js'
 import { isConversationRunning } from './conversation-tree.js'
 
 export type { ConversationAttachmentRef, ContextReference }
+
+export const CONVERSATION_MEMBERSHIP_CAPABILITY_ID = 'helmx.conversation-membership' as const
+
+/** Only the root initializer's provider can supply an inherited resource owner. */
+export interface ConversationMembershipCapability {
+  resolveMembership(conversationId: number): {
+    readonly rootConversationId: number
+    readonly generation: number
+    readonly owner: ResourceRef
+  }
+}
+
+export function conversationResource(id: number): ResourceRef {
+  return { provider: CORE_CONVERSATION_REF_PROVIDER, kind: 'conversation', id: String(id) }
+}
 
 export const CONVERSATION_STATUSES = ['working', 'blocked', 'done', 'idle', 'error'] as const
 export type ConversationStatus = (typeof CONVERSATION_STATUSES)[number]
