@@ -590,7 +590,7 @@ test('每个内置插件的动态目标、宿主保护入口、独立工具和�
     mentions: { collection: 'list_artifacts list_conversations list_mentionable list_workspace_files' },
     mermaid: {},
     notes: { host: 'add_vault remove_vault', collection: 'complete_notes search vaults', docs: 'meta' },
-    openui: { host: 'present', local: 'validate_spec' },
+    openui: { local: 'present validate_spec' },
     plan: { host: 'get handoff handoff_draft set_mode toggle update_draft', tools: 'plan_propose plan_save', docs: 'plan plan-badges' },
     'port-forward': { collection: 'list', docs: 'activity rules runtime' },
     privacy: {},
