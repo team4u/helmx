@@ -284,7 +284,7 @@ test('session-doc SSE transport: keepalive, slow-consumer eviction, pre-aborted 
     assert.equal(r.status, 200)
     const reader = r.body!.getReader()
     const blocks = parseDataBlocks(await readSseBlock(reader))
-    sessionDocHub.close()
+    sessionDocHub.closeForConversation(1)
     assert.equal((await reader.read()).done, true)
     assert.equal(blocks.length, 1)
     const snap = blocks[0]!.data as { seq: number; doc: { value: { n: number } } }
