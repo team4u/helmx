@@ -17,7 +17,7 @@ beforeAll(async () => {
 beforeEach(() => resetHappyDom())
 const labeled = (label: string) => mustQuery<HTMLButtonElement>(document.body, `button[aria-label="${label}"]`)
 const click = (label: string | RegExp) => actClick(buttonByText(document.body, label))
-const note = { provider: 'builtin:notes', id: 'plan.md', label: 'Plan', target: 'screen:builtin:notes/library?vault=default&path=plan.md' }
+const note = { provider: 'builtin:notes', kind: 'note', id: 'plan.md', label: 'Plan', target: 'screen:builtin:notes/library?vault=default&path=plan.md' }
 const project: Project = {
   id: 'alpha', name: 'Alpha', createdAt: 1, updatedAt: 1, defaultWorkspaceId: 'src', resources: [
     { id: 'src', name: 'Source', kind: 'workspace', nodeId: 'local', cwd: '/code' },

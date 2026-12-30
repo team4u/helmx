@@ -11,7 +11,7 @@ import { useHelmxExternalStore, useOptionalGroupedUi, useOptionalPlugins, usePlu
 import { matchesUiScope, type GroupedUiSpecs } from '../lib/types.js'
 import { collectSlotItems } from '../ui/plugin-slot-model.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
-import { contextReferenceTooltip, conversationScreenRoute, resolveContextReferenceAction } from './context-references.js'
+import { contextReferenceKey, contextReferenceTooltip, conversationScreenRoute, resolveContextReferenceAction } from './context-references.js'
 import { useWorkspaceFileOpener } from './preview-blob-hooks.js'
 
 function previewContribution(provider: string, plugins: readonly PluginSummary[] | undefined, ui: GroupedUiSpecs | undefined, scope: ConversationScopeTarget | undefined) {
@@ -29,7 +29,7 @@ export interface ContextReferenceChipProps {
 
 export function ContextReferenceChip({ reference, surface, conversationId, scope, children }: ContextReferenceChipProps) {
   const store = useHelmxExternalStore()
-  const { openFilePreview, openArtifactPreview, openRightWorkbench, openTarget } = useStoreActions()
+  const { openArtifactPreview, openRightWorkbench, openTarget } = useStoreActions()
   const { openFile: openVerifiedFile } = useWorkspaceFileOpener()
   const { t } = useWebLocale()
   const catalogReady = usePluginCatalogReady()
@@ -44,7 +44,8 @@ export function ContextReferenceChip({ reference, surface, conversationId, scope
   const canUseSlot = action.kind !== 'workspace' && action.kind !== 'artifact'
   const contribution = canUseSlot ? previewContribution(reference.provider, plugins, ui, scope) : undefined
   const contributionId = contribution?.spec.id
-  const binding = useMemo(() => ({ preview, contributionId }), [preview, contributionId, conversationId, reference.provider, reference.id, reference.target])
+  const referenceKey = contextReferenceKey(reference)
+  const binding = useMemo(() => ({ preview, contributionId }), [preview, contributionId, conversationId, referenceKey, reference.expectedRevision, reference.target])
   const liveBinding = useRef<typeof binding | null>(null)
   useLayoutEffect(() => {
     liveBinding.current = binding
@@ -96,8 +97,7 @@ export function ContextReferenceChip({ reference, surface, conversationId, scope
     const direct = event.ctrlKey || event.metaKey
     if (action.kind === 'workspace' && conversationId !== undefined) {
       const request = { conversationId, ...action.file, ...previewIntent(event) }
-      if (message) void openVerifiedFile(request)
-      else openFilePreview(request)
+      void openVerifiedFile(request)
       return
     }
     if (action.kind === 'artifact') {

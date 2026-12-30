@@ -69,7 +69,7 @@ export function toProfileCompletionItem(
     label: formatProfileMentionLabel(entry),
     hint: entry.summary ?? entry.name,
     icon: 'bot',
-    provider: pluginId,
+    provider: pluginId, kind: 'profile',
     prefix: PROFILE_REF_PREFIX,
     target: `agent:${entry.id.trim()}`,
     redact,

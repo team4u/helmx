@@ -3,6 +3,7 @@
  * Inspector screen, Workbench panel, WorktreeActionsSlot, PreviewFileDiffSlot & narrow/wide URL params.
  */
 import './helpers/register-happy-dom.js'
+import { workspaceFileAddress } from '@helmx/protocol/browser'
 import assert from 'node:assert/strict'
 import { describe, onTestFinished, test } from 'vitest'
 import * as React from 'react'
@@ -518,7 +519,7 @@ describe('changes-client-interactions', () => {
 
       const rowApp = [...container.querySelectorAll<HTMLButtonElement>('.chg-file-row')].find((b) => (b.textContent ?? '').includes('app.ts'))!
       assert.equal(rowApp.getAttribute('draggable'), 'true')
-      assert.match(dispatchDragStart(rowApp).get('application/x-helmx-context-ref') ?? '', /"id":"src\/app\.ts"/)
+      assert.equal(workspaceFileAddress(JSON.parse(dispatchDragStart(rowApp).get('application/x-helmx-context-ref')!)[0])?.path, 'src/app.ts')
 
       await selectNodeText(mustQuery(container, '.helmx-diff-row-add .helmx-diff-content'))
       assert.ok(container.querySelector('[data-helmx-selection-bar="true"]') !== null)
@@ -584,11 +585,11 @@ describe('changes-client-interactions', () => {
       const rows = [...host.querySelectorAll<HTMLButtonElement>('.chg-file-row')]
       const [appRow, siblingRow, deletedRow] = ['App.tsx', 'index.ts', 'removed.ts'].map((n) => rows.find((b) => (b.textContent ?? '').includes(n))!)
       assert.deepEqual([appRow!.getAttribute('draggable'), siblingRow!.getAttribute('draggable'), deletedRow!.getAttribute('draggable')], ['true', 'false', 'false'])
-      assert.match(dispatchDragStart(appRow!).get('application/x-helmx-context-ref') ?? '', /"id":"src\/App\.tsx"/)
+      assert.equal(workspaceFileAddress(JSON.parse(dispatchDragStart(appRow!).get('application/x-helmx-context-ref')!)[0])?.path, 'src/App.tsx')
 
       await clickAndFlush(mustQuery(host, 'button[aria-label*="Reference"], button[aria-label*="引用"]'))
       assert.equal(inserted.length, 1)
-      assert.ok(inserted[0]!.references[0]?.provider === 'core:workspace' && inserted[0]!.references[0]?.id === 'src/App.tsx')
+      assert.ok(inserted[0]!.references[0]?.provider === 'core:workspace' && workspaceFileAddress(inserted[0]!.references[0]!)?.path === 'src/App.tsx')
 
       await clickAndFlush(siblingRow!)
       await waitForCondition(() => (host.textContent ?? '').includes('changed:packages/kernel/src/index.ts'))

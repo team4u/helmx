@@ -1,3 +1,4 @@
+import { workspaceFileRef } from '@helmx/protocol/browser'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test, vi } from 'vitest'
 import { CoreRpcError, type Profile } from '@helmx/protocol'
@@ -78,8 +79,8 @@ describe('standby-model', () => {
   test('a draft action settles only the text, files and references submitted by that attempt', async () => {
     const s = scenario()
     const gate = deferred<number>()
-    const ref = { provider: 'core:workspace', id: 'work.md', label: 'Work' }
-    const extra = { ...ref, id: 'next.md' }
+    const ref = { ...workspaceFileRef({ cwd: '/repo' }, 'work.md'), label: 'Work' }
+    const extra = { ...ref, ...workspaceFileRef({ cwd: '/repo' }, 'next.md') }
     updateStandbyDraft(key, { text: 'first', references: [ref], ...files('first.md') })
     const submit = vi.fn(() => gate.promise)
     const pending = executeStandbySend(assistant, { ...s, action: { sourceConversationId: 1, label: 'Post', submit } }, enT)
@@ -133,7 +134,7 @@ describe('standby-model', () => {
   test.each([false, true])('重试提交后，迟到的产物不会随草稿转给另一会话（另有本地附件 %s）', async added => {
     const s = scenario()
     s.submit.mockRejectedValueOnce(new Error('offline'))
-    const sent = { provider: 'plugin:workflow', id: 'sent', label: 'Old' }
+    const sent = { provider: 'plugin:workflow', kind: 'definition', id: 'sent', label: 'Old' }
     const fresh = { ...sent, id: 'fresh', label: 'New' }
     updateStandbyDraft(key, { text: 'sent once', references: [sent] })
     await s.send('failed')
@@ -260,7 +261,7 @@ describe('standby-model', () => {
 
   test('部分上传失败后重试，停用提供方阻断提交，恢复后复用成功项', async () => {
     const s = scenario()
-    const reference = { provider: 'plugin:workflow', id: 'example', label: 'Example' }
+    const reference = { provider: 'plugin:workflow', kind: 'definition', id: 'example', label: 'Example' }
     const upload = s.upload.getMockImplementation()!
     s.upload.mockImplementationOnce(upload).mockRejectedValueOnce(new Error('upload failed: b.txt'))
     updateStandbyDraft(key, { ...files('a.txt', 'b.txt'), text: '部分上传失败', references: [reference] })
@@ -390,6 +391,28 @@ describe('standby-model', () => {
     assert.deepEqual(mergeStandbyDraftAppendText('Look at [A](a.md)\n', '[A](a.md)\n'), { text: 'Look at [A](a.md)\n', changed: false })
   })
 
+  test('standby validates each binding before first send and preserves the original draft on failure', async () => {
+    const s = scenario()
+    const first = { ...workspaceFileRef({ cwd: '/first' }, 'readme.md'), label: 'first' }
+    const second = { ...workspaceFileRef({ cwd: '/second' }, 'readme.md'), label: 'second' }
+    updateStandbyDraft(key, { text: 'review', references: [first, second], envCustomized: true, envNodeId: 'local', envCwd: '/second' })
+    await s.send('invalid')
+    assert.equal(s.creates.length, 0)
+    assert.deepEqual(s.draft().references, [first, second])
+    updateStandbyDraft(key, { references: [second], envNodeId: 'remote' })
+    await s.send('invalid')
+    assert.equal(s.creates.length, 0)
+    assert.equal(s.draft().text, 'review')
+
+    updateStandbyDraft(key, { envCustomized: false, ...files('pending.md') })
+    s.create.mockResolvedValueOnce(makeConversation(9, { cwd: '/first' }))
+    await s.send('failed')
+    assert.equal(s.upload.mock.calls.length, 0)
+    assert.equal(s.submits.length, 0)
+    assert.deepEqual(s.draft().references, [second])
+    assert.equal(s.draft().conversationId, 9)
+  })
+
   test('inputMeta and references stay with the draft across profile changes', async () => {
     const pKey = key
     const sKey = standbyDraftKey({ ...assistant, panel: 'split' })
@@ -427,9 +450,9 @@ describe('standby-model', () => {
     resetStandbyDrafts()
     const keyA = standbyDraftKey({ panel: 'split', profileId: 'notes' })
     const keyB = standbyDraftKey({ panel: 'split', profileId: 'coder' })
-    const overviewRef = { provider: 'core:workspace', id: 'topics/overview.md', label: 'Vault Overview', hint: 'topics/overview.md', icon: 'file-text' }
-    const otherRef = { provider: 'core:workspace', id: 'topics/other.md', label: 'Other' }
-    const linkedRef = { provider: 'plugin:docs', id: 'topics/linked.md', label: 'Linked', hint: 'Docs · topics/linked.md', icon: 'book-open', target: 'screen:plugin:docs/view?path=topics%2Flinked.md' }
+    const overviewRef = { ...workspaceFileRef({ cwd: '/repo' }, 'topics/overview.md'), label: 'Vault Overview', hint: 'topics/overview.md', icon: 'file-text' }
+    const otherRef = { ...workspaceFileRef({ cwd: '/repo' }, 'topics/other.md'), label: 'Other' }
+    const linkedRef = { provider: 'plugin:docs', kind: 'document', id: 'topics/linked.md', label: 'Linked', hint: 'Docs · topics/linked.md', icon: 'book-open', target: 'screen:plugin:docs/view?path=topics%2Flinked.md' }
     updateStandbyDraft(keyA, { references: [overviewRef] })
     assert.deepEqual(standbyDirtyDraftKeys(), [keyA])
     updateStandbyDraft(keyB, { references: [otherRef] })
@@ -438,12 +461,14 @@ describe('standby-model', () => {
     clearStandbyDraft(keyB)
     assert.equal(configureTopic(keyA, { kind: 'agent', profileId: 'coder' })?.draftId, keyA)
     const log1 = scenario({ panel: 'split', profileId: 'coder', draftId: keyA })
+    log1.create.mockResolvedValueOnce(makeConversation(9, { cwd: '/repo' }))
     await log1.send('sent')
     assert.deepEqual([log1.submits[0]?.[1].text, log1.submits[0]?.[1].references, getStandbyDraft(keyA).references], ['', [overviewRef], []])
 
     configureTopic(keyA, { kind: 'agent', profileId: 'notes' })
     updateStandbyDraft(keyA, { text: '/skill:notes-tidy 请汇总重点', references: [overviewRef, linkedRef] })
     const log2 = scenario({ panel: 'split', profileId: 'notes' })
+    log2.create.mockResolvedValueOnce(makeConversation(10, { cwd: '/repo' }))
     await log2.send('sent')
     assert.deepEqual([log2.submits[0]?.[1].text, log2.submits[0]?.[1].references], ['/skill:notes-tidy 请汇总重点', [overviewRef, linkedRef]])
   })

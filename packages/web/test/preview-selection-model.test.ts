@@ -1,4 +1,5 @@
 import './helpers/register-happy-dom.js'
+import { workspaceFileRef } from '@helmx/protocol/browser'
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, test } from 'vitest'
 import { ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
@@ -29,11 +30,11 @@ describe('preview-selection-model', () => {
     assert.equal(computeClickedLineRange({ start: 12 }, 12, false), null)
     assert.deepEqual(computeClickedLineRange({ start: 5, end: 12 }, 5, false), { start: 5 })
 
-    assert.deepEqual(buildAuthorizedWorkspaceReference({ path: 'src/index.ts', insideCwd: true, startLine: 10, endLine: 20 }), {
-      provider: 'core:workspace', id: 'src/index.ts#L10-L20', label: 'index.ts:10-20', hint: 'src/index.ts', icon: 'file-text',
+    assert.deepEqual(buildAuthorizedWorkspaceReference({ workspace: { cwd: '/repo' }, revision: 'a'.repeat(64), path: 'src/index.ts', insideCwd: true, startLine: 10, endLine: 20 }), {
+      ...workspaceFileRef({ cwd: '/repo' }, 'src/index.ts'), range: { startLine: 10, endLine: 20 }, expectedRevision: 'a'.repeat(64), label: 'index.ts:10-20', hint: 'src/index.ts', icon: 'file-text',
     })
     for (const bad of [{ path: '/etc/passwd', insideCwd: false, startLine: 1 }, { path: '../secret.ts', insideCwd: true }, { path: '~/notes.md', insideCwd: true }]) {
-      assert.equal(buildAuthorizedWorkspaceReference(bad), null)
+      assert.equal(buildAuthorizedWorkspaceReference({ ...bad, workspace: { cwd: '/repo' } }), null)
     }
     assert.equal(buildOutsideWorkspacePathReference('/etc/passwd', 4, 9), '`/etc/passwd:4-9` ')
     assert.equal(buildArtifactTextReference('art-1', 'report.md'), '`artifact:art-1` (report.md) ')
@@ -54,8 +55,10 @@ describe('preview-selection-model', () => {
     assert.equal(extractPreviewSelection(host), null)
 
     const dt1 = makeDt()
-    writeContextRefDragData(dt1 as unknown as DataTransfer, { provider: 'core:workspace', id: 'src/a.ts#L5', label: 'a.ts:5' })
-    assert.ok(dt1.effectAllowed === 'copy' && /"id":"src\/a\.ts#L5"/.test(dt1.data.get(HELMX_CONTEXT_REF_MIME) ?? '') && dt1.data.get('text/plain') === 'src/a.ts#L5')
+    writeContextRefDragData(dt1 as unknown as DataTransfer, { ...workspaceFileRef({ cwd: '/repo' }, 'src/a.ts'), range: { startLine: 5 }, expectedRevision: 'a'.repeat(64), label: 'a.ts:5' })
+    assert.equal(dt1.effectAllowed, 'copy')
+    assert.equal(dt1.data.get('text/plain'), 'src/a.ts')
+    assert.deepEqual(JSON.parse(dt1.data.get(HELMX_CONTEXT_REF_MIME)!).range, { startLine: 5 })
 
     const dt2 = makeDt()
     writeArtifactDragData(dt2 as unknown as DataTransfer, { artifactId: 'art-42', name: 'summary.md', mimeType: 'text/markdown', size: 512, conversationId: 7 })

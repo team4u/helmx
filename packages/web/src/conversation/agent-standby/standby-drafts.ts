@@ -1,6 +1,6 @@
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
 import { useSyncExternalStore } from 'react'
-import { CORE_WORKSPACE_REF_PROVIDER, isPrototypeParamKey, type ConversationSummary } from '@helmx/protocol/browser'
+import { isPrototypeParamKey, type ConversationSummary } from '@helmx/protocol/browser'
 import { subscribeWithSelector } from 'zustand/middleware'
 import { createStore } from 'zustand/vanilla'
 import { agentStandbyTarget, isDraftId, type AgentTarget } from '../../lib/target-path-model.js'
@@ -28,7 +28,6 @@ export interface StandbyDraftState extends ComposerContent {
   /** An untouched suggestion must not evict a user draft from the session quota. */
   uneditedPrefill?: true
   restored?: true
-  referenceEnvironment?: string
   selection?: { start: number; end: number; direction: 'forward' | 'backward' | 'none'; scrollTop: number }
   localFiles: StandbyLocalFile[]
   uploaded: StandbyUploadedAttachment[]
@@ -216,7 +215,6 @@ export function updateStandbyDraft(key: string, patch: Partial<StandbyDraftState
     if (!patch.restored) delete next.restored
     delete next.selection
   }
-  if (patch.references && !next.references.some(ref => ref.provider === CORE_WORKSPACE_REF_PROVIDER)) delete next.referenceEnvironment
   if (!next.sending) delete next[attempt]
   if (previous.uneditedPrefill && (next.text !== previous.text || next.references !== previous.references)) {
     delete next.uneditedPrefill

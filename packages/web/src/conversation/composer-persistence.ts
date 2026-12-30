@@ -50,8 +50,9 @@ export function parsePersistedSessionDraft(raw: unknown, allowEmpty = false): Pe
   if (containsSensitiveCredentialPattern(rawText)) return null
   if (rawText.length > MAX_PERSISTED_DRAFT_CHARS) return null
   const text = rawText
-  const references = mergeContextReferences([], Array.isArray(raw.references) ? raw.references : []).references
-  if (hasSensitiveQuote(references)) return null
+  if (raw.references !== undefined && !Array.isArray(raw.references)) return null
+  const { references, invalid, overflow } = mergeContextReferences([], raw.references ?? [])
+  if (invalid || overflow || hasSensitiveQuote(references)) return null
   const fields = raw.modelOverride
   let modelOverride: NextTurnModelOverride | undefined
   if (isRecord(fields)) {

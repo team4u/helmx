@@ -67,6 +67,7 @@ export function registerWorkflowReferences(ctx: HelmxPluginContext, workflows: W
   ctx.provide<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
     async resolve({ reference, maxBytes, signal }) {
       signal?.throwIfAborted()
+      if (reference.kind !== 'definition' || reference.range || reference.expectedRevision) throw new HelmxError('validation_error', 'Invalid workflow definition reference', 400)
       const workflow = workflows.get(reference.id)
       if (workflow.metadataError !== undefined) {
         throw new HelmxError('workflow_script_invalid', `工作流「${workflow.name}」元数据无效：${workflow.metadataError}`, 400)

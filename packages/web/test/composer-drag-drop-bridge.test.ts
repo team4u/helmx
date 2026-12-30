@@ -2,6 +2,7 @@
  * Pure unit tests for composer drag-drop MIME parsing, artifact lineage checks,
  * and conversation/panel-scoped composer insert bridge.
  */
+import { workspaceFileRef } from '@helmx/protocol/browser'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
 import {
@@ -39,9 +40,9 @@ test('composer-drag-drop: MIME detection, strict parsing, and artifact normaliza
     getData: (type: string) =>
       type === HELMX_CONTEXT_REF_MIME
         ? JSON.stringify([
-            { provider: 'core:workspace', id: 'src/app.ts#L10-L20', label: 'app.ts:10-20', icon: 'file-code' },
-            { provider: '', id: 'bad', label: 'bad' },
-            { provider: 'core:workspace', id: 'bad\npath', label: 'bad' },
+            { ...workspaceFileRef({ cwd: '/repo' }, 'src/app.ts'), range: { startLine: 10, endLine: 20 }, expectedRevision: 'a'.repeat(64), label: 'app.ts:10-20', icon: 'file-code' },
+            { provider: '', kind: 'document', id: 'bad', label: 'bad' },
+            { provider: 'core:workspace', kind: 'file', id: 'bad\npath', label: 'bad' },
           ])
         : type === HELMX_ARTIFACT_DRAG_MIME
           ? JSON.stringify([
@@ -52,7 +53,7 @@ test('composer-drag-drop: MIME detection, strict parsing, and artifact normaliza
           : '',
   })
   assert.equal(parsed.files.length, 0)
-  assert.deepEqual(parsed.references, [{ provider: 'core:workspace', id: 'src/app.ts#L10-L20', label: 'app.ts:10-20', icon: 'file-code' }])
+  assert.deepEqual(parsed.references, [{ ...workspaceFileRef({ cwd: '/repo' }, 'src/app.ts'), range: { startLine: 10, endLine: 20 }, expectedRevision: 'a'.repeat(64), label: 'app.ts:10-20', icon: 'file-code' }])
   assert.deepEqual(parsed.artifacts, [{ artifactId: 'art-1', conversationId: 5, name: 'diff.patch', mimeType: 'text/plain', size: 512 }])
   assert.equal(parsed.rejectedArtifactCount, 2)
 
@@ -97,7 +98,7 @@ test('composer-insert-bridge: immediate delivery, inert deferral/flush, and conv
   let active = true
   const off = registerComposerInsertTarget({ conversationId: 10, panel: 'primary', isActive: () => active, apply: (p) => delivered.push(p) })
   try {
-    assert.equal(dispatchComposerInsert({ conversationId: 10, references: [{ provider: 'core:workspace', id: 'src/a.ts', label: 'a.ts' }], insertText: '> quoted line\n' }), true)
+    assert.equal(dispatchComposerInsert({ conversationId: 10, references: [{ ...workspaceFileRef({ cwd: '/repo' }, 'src/a.ts'), label: 'a.ts' }], insertText: '> quoted line\n' }), true)
     assert.equal(delivered[0]!.insertText, '> quoted line\n')
 
     active = false

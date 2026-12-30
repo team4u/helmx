@@ -26,7 +26,7 @@ const provider = { pluginId: scope.pluginId, doc: 'groups', defaultProfileId: 'a
 const suggestion = { conversationId: 1, suggestions: [topic] }
 const chosen = { ...suggestion, expectedScope: scope, sourceCallId: 't1' }
 const existing = { ...suggestion, suggestions: [{ ...topic, targetConversationId: 2 }] }
-const reference = { provider: pluginId, id: '1/builtin:groups/alpha', label: 'Planning', target: 'conversation:1' }
+const reference = { provider: pluginId, kind: 'discussion', id: '1/builtin:groups/alpha', label: 'Planning', target: 'conversation:1' }
 const scopedDraft = (appendText: string, split = false) => [{ profileId: 'design', options: {
   ...(split && { split }), draftScope: scope, onlyIfEmpty: true, appendText, references: [reference],
 } }]

@@ -2,6 +2,7 @@
  * CLI command tests: `artifacts put`, `send --attach/--references/--replace-from`,
  * and `conversations withdraw/promote/reset/compact/fork/continue`.
  */
+import { workspaceFileRef } from '@helmx/protocol/browser'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
@@ -61,7 +62,7 @@ test('send --attach, --references/--references-file, and conversations rewrite',
     'POST /api/conversations/5/rewrite': () => ({ status: 202, body: { status: 'accepted', submissionId: 1 } }),
     'POST /api/conversations/5/input': () => ({ status: 202, body: { submissionId: 's-1' } }),
   })
-  const refs = [{ provider: 'core:workspace', id: 'src/index.ts#L1-L20', label: 'index.ts', hint: 'src' }]
+  const refs = [{ ...workspaceFileRef({ cwd: '/repo' }, 'src/index.ts'), range: { startLine: 1, endLine: 20 }, expectedRevision: 'a'.repeat(64), label: 'index.ts', hint: 'src' }]
   const refsFile = path.join(dir, 'refs.json')
   await fsp.writeFile(refsFile, JSON.stringify(refs))
 

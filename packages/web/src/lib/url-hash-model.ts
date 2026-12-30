@@ -1,4 +1,4 @@
-import { CONVERSATION_ENTRY_QUERY_KEY, encodeNavigationSegment, parsePositiveSafeInt, PRIMARY_SCREEN_PARAM_PREFIX, normalizeTargetPath, pathRulesForShape, targetPathShape } from '@helmx/protocol/browser'
+import { isWorkspaceBinding, CONVERSATION_ENTRY_QUERY_KEY, encodeNavigationSegment, parsePositiveSafeInt, PRIMARY_SCREEN_PARAM_PREFIX, normalizeTargetPath, pathRulesForShape, targetPathShape } from '@helmx/protocol/browser'
 import {
   isOpeningCenterDrawer, isSameRightStageFrame, isSkillsScopeChanged, isValidRightTabToken,
   normalizeRightStageFrame, normalizeWorkbenchTab, shouldPushRightStageFrameHistory,
@@ -145,6 +145,8 @@ export function parseResolvedTargetToken(raw: string): ResolvedTarget | null {
 export function formatRightFrameToken(frame: RightStageFrame, opts?: { includeScreenParams?: boolean }): string {
   if (frame.kind === 'file') {
     const q = new URLSearchParams([['path', frame.path.trim()]])
+    if (frame.binding) q.set('binding', frame.binding)
+    if (frame.expectedRevision) q.set('revision', frame.expectedRevision)
     if (frame.startLine !== undefined && Number.isSafeInteger(frame.startLine) && frame.startLine > 0) q.set('line', formatLineRange(frame.startLine, frame.endLine))
     return `file@${frame.conversationId}?${q.toString()}`
   }
@@ -184,7 +186,11 @@ export function parseRightFrameToken(raw: string): RightStageFrame | null {
 
 function fileTarget(conversationId: number | null, params: URLSearchParams) {
   const path = normalizeHashWorkspacePath(params.get('path') ?? '')
-  return path && conversationId ? { kind: 'file' as const, conversationId, path, ...parseHashLineRange(params.get('line')) } : null
+  const binding = params.get('binding'), expectedRevision = params.get('revision')
+  if (binding !== null && (!isWorkspaceBinding(binding) || params.getAll('binding').length !== 1)) return null
+  if (expectedRevision !== null && (!binding || !/^[0-9a-f]{64}$/.test(expectedRevision) || params.getAll('revision').length !== 1)) return null
+  return path && conversationId ? { kind: 'file' as const, conversationId, path, ...parseHashLineRange(params.get('line')),
+    ...(binding && { binding }), ...(expectedRevision && { expectedRevision }) } : null
 }
 
 function parseActiveModal(params: URLSearchParams): ActiveModal {
@@ -252,6 +258,8 @@ export function formatLocationHash(state: WorkspaceLocationState): string {
     query.push(['modal', modal.kind === 'skill-preview' ? 'skill' : modal.kind])
     if (modal.kind === 'file') {
       query.push(['conv', String(modal.conversationId)], ['path', modal.path])
+      if (modal.binding) query.push(['binding', modal.binding])
+      if (modal.expectedRevision) query.push(['revision', modal.expectedRevision])
       if (modal.startLine !== undefined && Number.isSafeInteger(modal.startLine) && modal.startLine > 0) query.push(['line', formatLineRange(modal.startLine, modal.endLine)])
     } else {
       query.push(['id', modal.kind === 'artifact' ? modal.artifactId : modal.skillId])

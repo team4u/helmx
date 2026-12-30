@@ -5,7 +5,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
 import { createElement as e, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { createTemplateSession, type TemplateSessionState, COMPOSER_MENU_SLOT, CORE_WORKSPACE_REF_PROVIDER, type ContextReference, type Profile } from '@helmx/protocol/browser'
+import { createTemplateSession, type TemplateSessionState, COMPOSER_MENU_SLOT, workspaceFileRef, type ContextReference, type Profile } from '@helmx/protocol/browser'
 import { insertTriggerSymbol, type QualifiedCommand } from '../src/lib/commands-model.js'
 import { resolveSlashTemplateApplication, resolveStarterApplication } from '../src/conversation/composer-model.js'
 import {
@@ -101,8 +101,8 @@ test('useComposerShellWiring: slash catalog, IME Enter guard, and active vs stan
   const slotCmd: QualifiedCommand = { pluginId: 'builtin:has-slot', spec: { id: 'a', title: 'A', slash: 'a', actionId: 'a' } }
   const plainCmd: QualifiedCommand = { pluginId: 'builtin:no-slot', spec: { id: 'b', title: 'B', slash: 'b', actionId: 'b' } }
   const refs: ContextReference[] = [
-    { provider: CORE_WORKSPACE_REF_PROVIDER, id: 'src/app.ts:10-20', label: 'app.ts' },
-    { provider: 'builtin:notes', id: 'note-1', label: 'Note 1', target: 'screen:builtin:notes/library' },
+    { ...workspaceFileRef({ cwd: '/repo' }, 'src/app.ts:10-20'), label: 'app.ts' },
+    { provider: 'builtin:notes', kind: 'note', id: 'note-1', label: 'Note 1', target: 'screen:builtin:notes/library' },
   ]
   const store = makeTestStore({
     conversations: [conv], profiles: [profile], plugins: [makePlugin({ id: 'builtin:notes' })],

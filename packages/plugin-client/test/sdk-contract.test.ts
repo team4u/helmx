@@ -1,4 +1,5 @@
 import './helpers/register-happy-dom.js'
+import { workspaceFileRef } from '@helmx/protocol/browser'
 import assert from 'node:assert/strict'
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
@@ -346,7 +347,7 @@ test('createPluginClientContext: actions, input, nav, workbench, docs, validatio
 
   ctx.openScreen('conversation:1'); ctx.openSplitScreen('screen:builtin:herdr/overview')
   const standbyOpts: SDK.OpenAgentStandbyOptions = {
-    split: true, references: [{ provider: 'core:workspace', id: 'topics/overview.md#L10-L25', label: 'Overview', hint: 'topics', icon: 'file-text' }],
+    split: true, references: [{ ...workspaceFileRef({ cwd: '/repo' }, 'topics/overview.md'), range: { startLine: 10, endLine: 25 }, expectedRevision: 'a'.repeat(64), label: 'Overview', hint: 'topics', icon: 'file-text' }],
     appendText: '[Overview](topics/overview.md)\n', dedupeToken: '(topics/overview.md)', nodeId: 'win-node-1', cwd: 'C:\\work\\repo',
   }
   assert.equal(ctx.openAgentStandby('  notes  ', standbyOpts), true)

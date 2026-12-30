@@ -105,6 +105,8 @@ export function normalizeRightStageFrame(frame: RightStageFrame): RightStageFram
       kind: 'file',
       conversationId: frame.conversationId,
       path: frame.path.trim(),
+      ...(frame.binding && { binding: frame.binding }),
+      ...(frame.expectedRevision && { expectedRevision: frame.expectedRevision }),
       ...(startLine !== undefined ? { startLine } : {}),
       ...(endLine !== undefined ? { endLine } : {}),
     }
@@ -167,7 +169,7 @@ export function isSameRightStageFrame(a: RightStageFrame, b: RightStageFrame): b
   // Same frame identity but a different entry anchor is a different location (the hash carries `?entry=`).
   if (na.kind === 'conversation' && nb.kind === 'conversation') return na.entryId === nb.entryId
   if (na.kind === 'workbench' && nb.kind === 'workbench') return rightFrameParamsEqual(na.params, nb.params)
-  if (na.kind === 'file' && nb.kind === 'file') return na.startLine === nb.startLine && na.endLine === nb.endLine
+  if (na.kind === 'file' && nb.kind === 'file') return na.startLine === nb.startLine && na.endLine === nb.endLine && na.binding === nb.binding && na.expectedRevision === nb.expectedRevision
   if (na.kind === 'artifact' && nb.kind === 'artifact') return na.conversationId === nb.conversationId
   return canPromoteRightFrame(na) && canPromoteRightFrame(nb) && isSameResolvedTarget(na, nb)
 }

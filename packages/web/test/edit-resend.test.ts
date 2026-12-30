@@ -37,7 +37,7 @@ test('historical edits retain their target and ordered attachments', () => {
   for (const change of [
     { text: '新文本' }, { editingEntryId: null }, { editingEntryId: 6 }, { attachments: [] },
     { attachments: [att('a1', '图')] }, { attachments: [...base.attachments].reverse() },
-    { references: [{ provider: 'files', id: 'a', label: 'a' }] }, { modelOverride: { model: 'provider/model' } },
+    { references: [{ provider: 'files', kind: 'document', id: 'a', label: 'a' }] }, { modelOverride: { model: 'provider/model' } },
     { personalAssistant: true }, { groups: [{ pluginId: 'test', id: 'b' }] },
     { commandOwner: { pluginId: 'test', id: 'ping', slash: 'ping' } },
     { templateSession: { template: '{{slot}}', values: { slot: '文本' } } },

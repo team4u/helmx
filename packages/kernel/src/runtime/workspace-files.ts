@@ -23,12 +23,14 @@ export interface ConversationFileContent {
 
 export interface ReadWorkspaceFileDeps {
   expectedResolvedPath?: string
+  assertWorkspacePath?: (path: string) => void
   nodeId: string; cwd: string; rawPath: string; scope?: ConversationFileReadScope
   envFabric: ExecutionTargetPort; redact?: (text: string) => string; signal?: AbortSignal
 }
 
 interface WorkspaceReadTarget {
   expectedResolvedPath?: string
+  assertWorkspacePath?: (path: string) => void
   nodeId: string; cwd: string; rawPath: string; scope: ConversationFileReadScope
   cwdNorm: string; lexicalAbs?: string; lexicalShape: 'posix' | 'win32' | undefined; signal?: AbortSignal
 }
@@ -52,7 +54,7 @@ function isHubSelfProcPath(canonicalPath: string): boolean {
   return canonicalPath === '/proc/self' || canonicalPath.startsWith('/proc/self/') || canonicalPath === pidPrefix || canonicalPath.startsWith(`${pidPrefix}/`)
 }
 
-function checkContainment({ scope, expectedResolvedPath }: WorkspaceReadTarget, targetReal: string, cwdReal: string | undefined, cwdNorm: string, lexicalShape: 'posix' | 'win32' | undefined) {
+function checkContainment({ scope, expectedResolvedPath, assertWorkspacePath }: WorkspaceReadTarget, targetReal: string, cwdReal: string | undefined, cwdNorm: string, lexicalShape: 'posix' | 'win32' | undefined) {
   const realShape = (cwdReal !== undefined ? targetPathShape(cwdReal) : undefined) ?? targetPathShape(targetReal) ?? lexicalShape
   const workspacePath = cwdReal !== undefined ? relativizeInsideRoot(targetReal, cwdReal, realShape) : relativizeInsideRoot(targetReal, cwdNorm, lexicalShape)
   const insideCwd = workspacePath !== undefined
@@ -60,6 +62,7 @@ function checkContainment({ scope, expectedResolvedPath }: WorkspaceReadTarget, 
   if (expectedResolvedPath !== undefined && expectedResolvedPath !== targetReal) {
     throw new HelmxError('file_changed', 'file resolved to a different path than expected', 409)
   }
+  if (workspacePath) assertWorkspacePath?.(workspacePath)
   return { insideCwd, workspacePath }
 }
 
@@ -225,6 +228,7 @@ async function accessWorkspaceFile(deps: ReadWorkspaceFileDeps, inspectOnly: boo
   }
 
   const target: WorkspaceReadTarget = {
+    assertWorkspacePath: deps.assertWorkspacePath,
     ...(deps.expectedResolvedPath !== undefined ? { expectedResolvedPath: deps.expectedResolvedPath } : {}),
     nodeId, cwd, rawPath, scope, cwdNorm, ...(lexicalAbs !== undefined ? { lexicalAbs } : {}), lexicalShape, signal,
   }

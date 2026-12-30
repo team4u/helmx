@@ -18,8 +18,7 @@ export const ARTIFACT_MAX_RESOLVE_READ_BYTES = 1024 * 1024 // 1 MiB
 const ARTIFACT_LINEAGE_MAX_DEPTH = 32
 const MAX_LABEL_LENGTH = 256
 const MAX_HINT_LENGTH = 512
-const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
-const ARTIFACT_REF_RE = /^artifact:([A-Za-z0-9][A-Za-z0-9._:-]{0,127})(?:#L(\d+)(?:-L?(\d+))?)?$/
+const ARTIFACT_REF_RE = /^([1-9]\d*)\/([A-Za-z0-9][A-Za-z0-9._:-]{0,127})$/
 const SAFE_PLAIN_FILENAME_RE = /^[A-Za-z0-9._-]+$/
 const IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif'])
 const ARCHIVE_MIMES = new Set(['application/zip', 'application/gzip', 'application/x-tar', 'application/x-7z-compressed', 'application/vnd.rar'])
@@ -38,8 +37,7 @@ export interface ArtifactCompletionItem extends ComposerCompletionItem {
 }
 export interface ParsedArtifactReferenceId {
   readonly artifactId: string
-  readonly startLine?: number
-  readonly endLine?: number
+  readonly conversationId: number
 }
 export interface ArtifactContextResolverHost {
   getConversation(id: number): ConversationSummary
@@ -83,26 +81,12 @@ function formatArtifactPullCommand(artifactId: string, fileName: string): string
   return cmd.includes('`') ? `\`\` ${cmd} \`\`` : `\`${cmd}\``
 }
 
-/** Strictly parse `artifact:<id>` with optional `#L<start>(-L?<end>)?`. */
 export function parseArtifactReferenceId(rawId: string): ParsedArtifactReferenceId {
-  if (typeof rawId !== 'string' || CONTROL_CHAR_RE.test(rawId)) {
-    throw new HelmxError('validation_error', `invalid artifact reference id '${String(rawId)}': expected 'artifact:<id>'`, 400, { id: rawId })
+  const match = ARTIFACT_REF_RE.exec(rawId)
+  if (!match || !Number.isSafeInteger(Number(match[1])) || match[2]!.includes('..')) {
+    throw new HelmxError('validation_error', 'Expected a source conversation and artifact ID', 400)
   }
-  const match = ARTIFACT_REF_RE.exec(rawId.trim())
-  if (!match) {
-    throw new HelmxError('validation_error', `invalid artifact reference id '${rawId}': expected 'artifact:<id>' without paths or control characters`, 400, { id: rawId })
-  }
-  const artifactId = match[1]!
-  if (artifactId.includes('..')) {
-    throw new HelmxError('validation_error', `invalid artifact reference id '${rawId}': '..' is forbidden in artifact IDs`, 400, { id: rawId })
-  }
-  if (match[2] === undefined) return { artifactId }
-  const startLine = Number(match[2])
-  const endLine = match[3] !== undefined ? Number(match[3]) : startLine
-  if (!Number.isSafeInteger(startLine) || startLine < 1 || !Number.isSafeInteger(endLine) || endLine < startLine) {
-    throw new HelmxError('validation_error', `invalid line range in artifact reference '${rawId}': startLine must be >= 1 and endLine >= startLine`, 400, { id: rawId, startLine, endLine })
-  }
-  return { artifactId, startLine, endLine }
+  return { conversationId: Number(match[1]), artifactId: match[2]! }
 }
 
 export function toArtifactCompletionItem(
@@ -111,10 +95,10 @@ export function toArtifactCompletionItem(
   const label = sanitizeDisplayLabel(redact(artifact.name), artifact.id)
   const hint = clampHint(redact(`${artifact.kind} · ${artifact.mimeType} · ${formatArtifactByteSize(artifact.size)}`))
   const icon = artifactCompletionIcon(artifact.mimeType, label)
-  const refId = `artifact:${artifact.id}`
+  const refId = `${artifact.conversationId}/${artifact.id}`
   return {
     id: artifact.id, label, insertText: '', hint, icon,
-    reference: { provider: pluginId, id: refId, label, hint, icon, target: refId },
+    reference: { provider: pluginId, kind: 'artifact', id: refId, label, hint, icon, target: `artifact:${artifact.id}` },
   }
 }
 
@@ -225,16 +209,14 @@ function formatOversizedArtifactSummary(
 /** Collect verified live conversation IDs accessible to `conversationId` (self + parent/fork lineage, 32-hop cycle-safe). */
 export function collectAccessibleArtifactLineageIds(
   getConversation: (id: number) => ConversationSummary, conversationId: number,
-): { orderedIds: number[]; accessibleIds: Set<number> } {
+): Set<number> {
   const root = getConversation(conversationId)
-  const orderedIds: number[] = []
   const accessibleIds = new Set<number>()
   const visited = new Set<number>([root.id])
   const queue: Array<{ conv: ConversationSummary; depth: number }> = [{ conv: root, depth: 0 }]
 
   for (let i = 0; i < queue.length; i += 1) {
     const { conv, depth } = queue[i]!
-    orderedIds.push(conv.id)
     accessibleIds.add(conv.id)
     if (depth >= ARTIFACT_LINEAGE_MAX_DEPTH) continue
     for (const nextId of [conv.parentConversationId, conv.forkedFrom?.conversationId]) {
@@ -248,7 +230,7 @@ export function collectAccessibleArtifactLineageIds(
       }
     }
   }
-  return { orderedIds, accessibleIds }
+  return accessibleIds
 }
 
 const assertNotAborted = (signal: AbortSignal | undefined): void => {
@@ -266,15 +248,11 @@ export async function resolveArtifactContextReference(input: {
   assertNotAborted(signal)
 
   const effectiveMaxBytes = Math.max(0, maxBytes)
-  const parsed = parseArtifactReferenceId(reference.id)
-  const { orderedIds, accessibleIds } = collectAccessibleArtifactLineageIds((id) => host.getConversation(id), conversation.id)
-
-  let matchedMeta: ArtifactMetadata | undefined
-  for (const cid of orderedIds) {
-    assertNotAborted(signal)
-    const hit = (await host.listArtifacts(cid)).find((item) => item.id === parsed.artifactId && item.conversationId === cid)
-    if (hit) { matchedMeta = hit; break }
-  }
+  const parsed = { ...parseArtifactReferenceId(reference.id), ...reference.range }
+  const accessibleIds = collectAccessibleArtifactLineageIds((id) => host.getConversation(id), conversation.id)
+  if (!accessibleIds.has(parsed.conversationId)) throw artifactScopeNotFoundError(conversation.id, parsed.artifactId)
+  if (reference.target !== undefined && reference.target !== `artifact:${parsed.artifactId}`) throw new HelmxError('validation_error', 'Invalid artifact target', 400)
+  const matchedMeta = (await host.listArtifacts(parsed.conversationId)).find(item => item.id === parsed.artifactId && item.conversationId === parsed.conversationId)
   if (!matchedMeta) throw artifactScopeNotFoundError(conversation.id, parsed.artifactId)
 
   const redact = (text: string): string => host.redact(text)
@@ -304,7 +282,7 @@ export async function resolveArtifactContextReference(input: {
   }
   const { metadata, bytes } = readResult
   assertNotAborted(signal)
-  if (!accessibleIds.has(metadata.conversationId)) throw artifactScopeNotFoundError(conversation.id, parsed.artifactId)
+  if (metadata.conversationId !== parsed.conversationId || metadata.id !== parsed.artifactId) throw artifactScopeNotFoundError(conversation.id, parsed.artifactId)
   if (bytes.byteLength > ARTIFACT_MAX_RESOLVE_READ_BYTES) {
     return formatOversizedArtifactSummary(metadata, safeName, ARTIFACT_MAX_RESOLVE_READ_BYTES, effectiveMaxBytes, redact)
   }

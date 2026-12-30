@@ -1497,7 +1497,7 @@ export class WorkflowService {
     }
     const launchedName = savedName ?? meta?.name
     const hasSourceSnapshot = reusedSource && origin.detail.script !== undefined
-    const matchesLaunch = (ref: ContextReference) => ref.provider === WORKFLOW_PLUGIN_ID && ref.id === launchedName
+    const matchesLaunch = (ref: ContextReference) => ref.provider === WORKFLOW_PLUGIN_ID && ref.kind === 'definition' && ref.id === launchedName
     const referenced = !(hasSourceSnapshot && reuseArgs) && (request.reference !== undefined || context?.turnReferences?.some(matchesLaunch))
     if (referenced && parent === undefined) {
       throw new HelmxError('validation_error', '引用的工作流须绑定会话以确认运行参数和执行环境', 400)

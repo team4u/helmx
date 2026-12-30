@@ -1,3 +1,4 @@
+import { workspaceFileRef } from '@helmx/protocol/browser'
 import { isHelmxError } from './helpers/errors.js'
 import { strict as assert } from 'node:assert'
 import { describe, it } from 'vitest'
@@ -247,7 +248,7 @@ describe('live, session_doc, stream, turn_context, pruneUndefined & assertBodySc
 
     const e2 = capture(() => assertBodySchema(REQUEST_SCHEMAS.conversationInput, {
       text: 'hi', rogueRoot: 1,
-      references: [{ provider: 'core:workspace', id: 'a.ts', label: 'a.ts', rogueNested: 2 }, { provider: 'core:workspace', id: 'b.ts', label: 'b.ts', rogueNested: 3 }],
+      references: [{ ...workspaceFileRef({ cwd: '/repo' }, 'a.ts'), label: 'a.ts', rogueNested: 2 }, { ...workspaceFileRef({ cwd: '/repo' }, 'b.ts'), label: 'b.ts', rogueNested: 3 }],
     }, 'input body'))
     assert.ok(e2.message.endsWith(' (unsupported field(s): rogueRoot, rogueNested)'))
 

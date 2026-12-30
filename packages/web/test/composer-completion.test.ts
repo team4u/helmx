@@ -3,6 +3,8 @@
  * real mounted Composer interactions, CSS cascade, and shared Popover primitives).
  */
 import './helpers/register-happy-dom.js'
+import { withFetchStub } from './helpers/fetch-stub.js'
+import { workspaceBinding, workspaceFileRef } from '@helmx/protocol/browser'
 import assert from 'node:assert/strict'
 import { test, vi } from 'vitest'
 import { act, createElement as e } from 'react'
@@ -435,7 +437,7 @@ test('interaction: action source manifest check, late-response race, >50 cap cyc
 test('interaction: workflow candidates insert two structured references and preserve surrounding text', async () => {
   const pluginId = 'builtin:workflow'
   const refs = ['deploy', 'audit'].map((name) => ({
-    provider: pluginId, id: name, label: name, icon: 'workflow', target: `screen:${pluginId}/library?wf=${name}`,
+    provider: pluginId, kind: 'definition', id: name, label: name, icon: 'workflow', target: `screen:${pluginId}/library?wf=${name}`,
   }))
   await withSubmissions(async submit => {
     await withComposerApp(conv(18), {
@@ -483,8 +485,8 @@ test('interaction: workflow candidates insert two structured references and pres
 })
 
 test('interaction: @ references capsules (dedupe, preview, empty-body submit, error restore, prefill/withdraw restore)', async () => {
-  const wsRef = { provider: 'core:workspace', id: 'src/app.ts#L10-L20', label: 'app.ts', hint: 'src/app.ts', icon: 'file-code' }
-  const pluginRef = { provider: 'plugin:docs', id: 'guides/intro.md', label: 'Intro Guide', hint: 'Docs · guides/intro.md', icon: 'book-open', target: 'screen:plugin:docs/view?path=guides%2Fintro.md' }
+  const wsRef = { ...workspaceFileRef(conv(12), 'src/app.ts'), range: { startLine: 10, endLine: 20 }, expectedRevision: 'a'.repeat(64), label: 'app.ts', hint: 'src/app.ts', icon: 'file-code' }
+  const pluginRef = { provider: 'plugin:docs', kind: 'document', id: 'guides/intro.md', label: 'Intro Guide', hint: 'Docs · guides/intro.md', icon: 'book-open', target: 'screen:plugin:docs/view?path=guides%2Fintro.md' }
   await withSubmissions(async submit => {
     await withComposerApp(conv(12), {
       plugins: [makePlugin({ id: 'plugin:docs' })],
@@ -523,10 +525,10 @@ test('interaction: @ references capsules (dedupe, preview, empty-body submit, er
       assert.equal(chips.length, 2)
 
       const fileChip = chips[0]!.querySelector<HTMLButtonElement>('button.composer-file-ref-preview')!
-      await actClick(fileChip)
+      await withFetchStub(async () => new Response('example', { headers: { 'x-helmx-file-revision': 'a'.repeat(64) } }), async () => { await actClick(fileChip); await flushAct(1) })
       const { source, ...filePreview } = openFilePreview.mock.calls[0]![0]
       assert.ok(source === fileChip)
-      assert.deepEqual(filePreview, { conversationId: 12, path: 'src/app.ts', startLine: 10, endLine: 20 })
+      assert.deepEqual(filePreview, { conversationId: 12, path: 'src/app.ts', startLine: 10, endLine: 20, binding: workspaceBinding(conv(12)), expectedRevision: 'a'.repeat(64) })
       await actClick(chips[1]!.querySelector<HTMLButtonElement>('button.composer-file-ref-preview'))
       assert.deepEqual(openTarget.mock.calls[0], ['screen:plugin:docs/view?path=guides%2Fintro.md', { split: true }])
 

@@ -2,8 +2,9 @@
  * Binary, streaming, upload, and SSE special routes outside declarative `CORE_OPERATIONS`.
  */
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { createHash } from 'node:crypto'
 import {
-  errorMessageOf,
+  errorMessageOf, isWorkspaceBinding,
   buildSafeContentDisposition,
   compileValidator,
   conversationGroupScopeSchema,
@@ -180,7 +181,11 @@ export async function getConversationFile(
   if (rawScope && rawScope !== 'workspace' && rawScope !== 'node') {
     throw new ValidationError("x-helmx-file-scope header must be 'workspace' or 'node'")
   }
+  const bindings = ctx.url.searchParams.getAll('expectedWorkspace')
+  const expectedWorkspace = bindings[0]
+  if (bindings.length > 1 || (expectedWorkspace !== undefined && !isWorkspaceBinding(expectedWorkspace))) throw new ValidationError('Invalid workspace binding')
   const options = {
+    ...(expectedWorkspace && { expectedWorkspace }),
     scope: rawScope === 'node' ? 'node' as const : 'workspace' as const,
     ...(ctx.authKind !== undefined ? { authKind: ctx.authKind } : {}),
   }
@@ -220,9 +225,10 @@ export async function getConversationFile(
       'cache-control': 'private, no-store',
       ...documentHeaders(result.mimeType, inline),
       'content-disposition': buildSafeContentDisposition(result.name, inline),
+      'x-helmx-file-revision': createHash('sha256').update(result.bytes).digest('hex'),
       'x-helmx-resolved-path': encodeURIComponent(result.resolvedPath),
       'x-helmx-inside-cwd': result.insideCwd ? '1' : '0',
-      'access-control-expose-headers': 'x-helmx-resolved-path,x-helmx-inside-cwd,x-helmx-workspace-path',
+      'access-control-expose-headers': 'x-helmx-resolved-path,x-helmx-inside-cwd,x-helmx-workspace-path,x-helmx-file-revision',
       ...(result.insideCwd && result.workspacePath !== undefined ? { 'x-helmx-workspace-path': encodeURIComponent(result.workspacePath) } : {}),
     },
   })

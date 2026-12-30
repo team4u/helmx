@@ -1,7 +1,8 @@
 /** Agent standby pane: first send persists the conversation. */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { flushSync } from 'react-dom'
-import { CORE_WORKSPACE_REF_PROVIDER, DEFAULT_PROFILE_ID, type ConversationScopeTarget } from '@helmx/protocol/browser'
+import { workspaceReferencesChanged } from './context-references.js'
+import { DEFAULT_PROFILE_ID, type ConversationScopeTarget } from '@helmx/protocol/browser'
 import {
   Button, HelmxIcon, isVisibleForInteraction, Stack, UiScopeContext, UiStateScopeContext, useScreenTabHost,
   useScreenTopbarNavigation, useScreenTopbarTrailing, useWindowHeader, useModelDisplay,
@@ -191,16 +192,11 @@ function StandbyPaneContent({ profileId, nodeId, cwd, workspaceId, draftScope, d
   const nodes = useNodes()
   const defaultEnv = useMemo(() => anchoredConversation ? { nodeId: anchoredConversation.nodeId || 'local', cwd: anchoredConversation.cwd }
     : resolveStandbyDefaultEnv(draft, project), [draft, project, anchoredConversation])
-  const workspace = JSON.stringify([defaultEnv.nodeId, defaultEnv.cwd])
-  const hasWorkspaceReference = draft.references.some(ref => ref.provider === CORE_WORKSPACE_REF_PROVIDER)
-  useEffect(() => {
-    if (standbyReady && hasWorkspaceReference && !draft.referenceEnvironment) updateStandbyDraft(draftKey, { referenceEnvironment: workspace })
-  }, [standbyReady, hasWorkspaceReference, draft.referenceEnvironment, draftKey, workspace])
   const environmentError = (current: typeof draft, env: typeof defaultEnv) => {
     const checkNode = !action?.inheritedEnvironment && !current.conversationId && env.nodeId !== 'local' &&
       (purpose || nodes.some(node => node.id === env.nodeId))
     const offline = checkNode ? nodeIssue(nodes, env.nodeId, (en, zh) => locale === 'zh-CN' ? zh : en) : undefined
-    const stale = current.referenceEnvironment && current.referenceEnvironment !== JSON.stringify([env.nodeId, env.cwd])
+    const stale = !action?.inheritedEnvironment && current.pendingRequest?.kind !== 'submit' && workspaceReferencesChanged(current.references, env)
     return standbyEnvError(current, t) ?? offline ?? (stale ? t('composer.standby.workspaceChanged') : null)
   }
   const envError = environmentError(draft, defaultEnv)

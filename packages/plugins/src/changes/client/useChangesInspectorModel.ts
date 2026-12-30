@@ -312,6 +312,7 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
 
   return {
     worktreeEnabled, worktrees, scopedWorktrees, scopedConversationId,
+    referenceWorkspace: isTurnScope ? watchedConv.summary : currentWorkspace,
     fileOpenConversationId: fileOpenTarget.conversationId, fileOpenRootPath: fileOpenTarget.rootPath,
     targetKey, activeScope, effectiveWorkspaceScope, effectiveCommit, effectiveBase,
     isTurnScope, turnChanges, selectedTurnGroup, turnOptions, turnSelectValue, isTurnLoading, isTurnEmpty, selectedFileOutsideCwd,

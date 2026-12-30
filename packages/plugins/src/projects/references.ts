@@ -3,7 +3,7 @@ import {
   COMPOSER_COMPLETION_ITEM_SCHEMA, HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, HelmxError, checkSchema,
   escapeXml, matchesConversationScope, matchesSearchQuery, s,
   type ConversationSummary, type ExternalAgentContextMcpInfo, type HelmxPluginContext, type Infer,
-  type PluginContextResolver,
+  type PluginContextResolver, type ContextReference,
 } from '@helmx/protocol'
 import { COLLABORATION_PLUGIN_ID } from '../collaboration/contracts.js'
 import { isPersonalAssistant } from '../assistant.js'
@@ -93,23 +93,23 @@ export function registerProjectReferences(ctx: HelmxPluginContext, store: Direct
         const hint = [description, capabilities].filter(Boolean).join(' · ')
         const item = { id, label, hint, icon: 'folder' }
         const target = projectSettingsTarget(id)
-        return { ...item, insertText: '', reference: { provider: PROJECTS_PLUGIN_ID, id, label, icon: item.icon, target } }
+        return { ...item, insertText: '', reference: { provider: PROJECTS_PLUGIN_ID, kind: 'project', id, label, icon: item.icon, target } }
       })
       return { items }
     },
   })
 
-  function active(id: string) {
-    if (!checkSchema(projectIdSchema, id)) throw new HelmxError('validation_error', 'Invalid project reference ID', 400)
+  function active({ kind, id, range, expectedRevision }: ContextReference) {
+    if (kind !== 'project' || range || expectedRevision || !checkSchema(projectIdSchema, id)) throw new HelmxError('validation_error', 'Invalid project reference ID', 400)
     const project = store.require(id)
     if (project.archivedAt !== undefined) throw new HelmxError('project_archived', `Project '${id}' is archived`, 409)
     return project
   }
   ctx.provide<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
-    assertBeforeCommit({ reference }) { active(reference.id) },
+    assertBeforeCommit({ reference }) { active(reference) },
     async resolve({ reference, maxBytes, signal }) {
       signal?.throwIfAborted()
-      const project = active(reference.id)
+      const project = active(reference)
       const { name, description } = summary(ctx, project)
       const content = [
         `Project ${escapeXml(name)} (projectId=${project.id})`,

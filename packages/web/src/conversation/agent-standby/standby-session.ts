@@ -25,7 +25,6 @@ function savedTopic(raw: unknown) {
   if (conversationId !== undefined && (typeof conversationId !== 'number' || !Number.isSafeInteger(conversationId) || conversationId <= 0)) return
   if (raw.attachments.length && !conversationId) return
   if (envNodeId !== undefined && typeof envNodeId !== 'string' || envCwd !== undefined && typeof envCwd !== 'string') return
-  if (raw.referenceEnvironment !== undefined && typeof raw.referenceEnvironment !== 'string') return
   const pendingRequest = parseStandbyPendingRequest(raw.pendingRequest, conversationId)
   if (raw.pendingRequest !== undefined && !pendingRequest) return
   const submitRequestId = raw.submitRequestId
@@ -33,7 +32,6 @@ function savedTopic(raw: unknown) {
       (pendingRequest && pendingRequest.requestId !== submitRequestId))) return
   const result = {
     pendingRequest, submitRequestId,
-    referenceEnvironment: raw.referenceEnvironment,
     ...content, attachments: content.attachments ?? [], target: raw.target, conversationId, model: model as string | undefined, nextTurnModel: nextTurnModel as string | undefined,
     thinkingLevel: thinkingLevel as string | undefined, nextTurnThinkingLevel: nextTurnThinkingLevel as string | undefined,
     envCustomized: raw.envCustomized === true, envNodeId, envCwd, thinkingLevelSynced: raw.thinkingLevelSynced === true,
@@ -78,7 +76,7 @@ export function watchTopicSession(store: UiStateStore, policy: () => 'save' | 'o
     }
     const { text, references, uploaded, conversationId, model, thinkingLevel, nextTurnModel, nextTurnThinkingLevel,
       envCustomized, envNodeId, envCwd, thinkingLevelSynced } = draft
-    const saved = savedTopic({ text, references, pendingRequest: draft.pendingRequest, submitRequestId: draft.submitRequestId, referenceEnvironment: draft.referenceEnvironment, target: formatResolvedTargetToken(target), attachments: uploaded, conversationId,
+    const saved = savedTopic({ text, references, pendingRequest: draft.pendingRequest, submitRequestId: draft.submitRequestId, target: formatResolvedTargetToken(target), attachments: uploaded, conversationId,
       model, thinkingLevel, nextTurnModel, nextTurnThinkingLevel, envCustomized, envNodeId, envCwd, thinkingLevelSynced })
     if (saved) store.set(key, saved, session)
     else store.clear(key, session)

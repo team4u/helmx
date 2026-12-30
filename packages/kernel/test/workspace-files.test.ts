@@ -3,6 +3,8 @@ import { openNodeGateway } from './helpers/node-fixture.js'
 import { afterAll, beforeAll, describe, it, vi } from 'vitest'
 import { mkdir, realpath, rename, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { createHash } from 'node:crypto'
+import { workspaceBinding } from '@helmx/protocol'
 import { createNodeDaemon } from '@helmx/node'
 import { testRegistryOf } from '@helmx/envfabric/testing'
 import { MAX_ARTIFACT_BYTES, detectWorkspaceFileMime } from '../src/index.js'
@@ -116,6 +118,26 @@ describe('workspace file reader & HTTP GET /api/conversations/:id/files/content'
         assert.ok((await stream.read()).done)
       } finally { await stream.cancel() }
     }
+  })
+
+  it('binds HTTP reads and watches before opening a same-named file in a different worktree', async () => {
+    const conv = await kernel.conversations.createConversation({ cwd: workspaceDir })
+    await writeFile(join(workspaceDir, 'bound.txt'), 'source')
+    await writeFile(join(outsideDir, 'bound.txt'), 'other')
+    const guard = `&expectedWorkspace=${encodeURIComponent(workspaceBinding(conv))}`
+    const query = `?path=bound.txt${guard}`
+    const first = await reqFile(conv.id, query)
+    assert.equal(await first.text(), 'source')
+    assert.equal(first.headers.get('x-helmx-file-revision'), createHash('sha256').update('source').digest('hex'))
+    assert.equal((await reqFile(conv.id, query + guard)).status, 400)
+    await kernel.conversations.updateConversation(conv.id, { cwd: outsideDir })
+    const changed = await reqFile(conv.id, query)
+    assert.equal(changed.status, 409)
+    assert.match(await changed.text(), /workspace_changed/)
+    const stream = await handler(new Request(`http://127.0.0.1:3202/api/conversations/${conv.id}/files/watch${query}`, {
+      headers: { authorization: `Bearer ${token}` },
+    }))
+    assert.match(await stream.text(), /workspace_changed/)
   })
 
   it('rechecks a safe link replaced during registration before publishing ready, and stops the late handle', async (t) => {

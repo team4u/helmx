@@ -1,10 +1,10 @@
 import { isConversationFileWatchFrame, type ConversationFileWatchFrame } from '@helmx/protocol/browser'
-import { coreRpc } from '../lib/api.js'
+import { coreRpc, workspaceFileQuery } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
 
-async function readWatch(conversationId: number, path: string, signal: AbortSignal, receive: (frame: ConversationFileWatchFrame) => void) {
-  const response = await coreRpc.requestRaw('GET', `/api/conversations/${conversationId}/files/watch?path=${encodeURIComponent(path)}`, {
-    headers: { 'X-Helmx-File-Scope': 'node', Accept: 'application/x-ndjson' }, signal,
+async function readWatch(conversationId: number, path: string, signal: AbortSignal, receive: (frame: ConversationFileWatchFrame) => void, binding?: string) {
+  const response = await coreRpc.requestRaw('GET', `/api/conversations/${conversationId}/files/watch?${workspaceFileQuery(path, binding)}`, {
+    headers: { 'X-Helmx-File-Scope': binding ? 'workspace' : 'node', Accept: 'application/x-ndjson' }, signal,
   })
   if (!response.body || response.headers.get('content-type')?.split(';')[0] !== 'application/x-ndjson') {
     await response.body?.cancel()
@@ -43,7 +43,7 @@ async function readWatch(conversationId: number, path: string, signal: AbortSign
 
 export function subscribeWorkspaceFile(
   conversationId: number, path: string, signal: AbortSignal,
-  reload: () => Promise<unknown>, diagnose: (message: string | null) => void,
+  reload: () => Promise<unknown>, diagnose: (message: string | null) => void, binding?: string,
 ): void {
   let backoff = 1000
   let retry: ReturnType<typeof setTimeout> | undefined
@@ -76,7 +76,7 @@ export function subscribeWorkspaceFile(
       else backoff = 1000
       // Ready also closes the gap between prefetch (or reconnect) and coverage.
       invalidate()
-    }).catch((error: unknown) => {
+    }, binding).catch((error: unknown) => {
       if (signal.aborted) return
       diagnose(errorText(error))
       retry = setTimeout(connect, backoff)

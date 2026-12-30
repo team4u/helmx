@@ -1236,7 +1236,7 @@ async function projectHarness(t: TestContext, options: { withoutSessionDocs?: bo
   return { ...h, membership, directory, status, read, dir, pause }
 }
 
-const projectRef = (id: string) => ({ provider: PROJECTS_PLUGIN_ID, id, label: '同名标签' })
+const projectRef = (id: string) => ({ provider: PROJECTS_PLUGIN_ID, kind: 'project', id, label: '同名标签' })
 const message = (text: string, ...ids: string[]): ConversationInput => ({
   id: 'request', text, origin: 'human', createdAt: 1, references: ids.map(projectRef),
 })
@@ -1292,7 +1292,7 @@ test('Dream 以成员关系为唯一自动归属，单个或多个项目引用�
   }
   await settle(personal, message(request, projectA))
   await settle(personal, message(request, 'missing'))
-  await settle(member, { ...message(request), references: [{ provider: 'builtin:collaboration', label: '#4',
+  await settle(member, { ...message(request), references: [{ provider: 'builtin:collaboration', kind: 'discussion', label: '#4',
     id: `4/${JSON.stringify({ targetScope: { pluginId: PROJECTS_PLUGIN_ID, id: projectA } })}` }] })
   assert.ok(!existsSync(dreamDirOf(h.dataDir, 'assistant')) && !existsSync(dreamDirOf(h.dataDir, 'coder')))
   assert.ok(!existsSync(h.dir(projectA)) && !existsSync(h.dir(projectB)))
@@ -1499,7 +1499,7 @@ test('宿主盖章的引用不授权 update_memory 或隐式动作，显式保�
   await assert.rejects(() => tool({ scope: 'project', text: '每周发布' }), denied)
   inputs.push({ ...message('顺便对比', projectB), id: 'steer' })
   await assert.rejects(() => tool({ text: '每周发布' }, 1), denied)
-  inputs.splice(0, inputs.length, { ...message('复核规则'), references: [{ provider: 'builtin:collaboration', label: '#4',
+  inputs.splice(0, inputs.length, { ...message('复核规则'), references: [{ provider: 'builtin:collaboration', kind: 'discussion', label: '#4',
     id: `4/${JSON.stringify({ targetScope: { pluginId: PROJECTS_PLUGIN_ID, id: projectA } })}` }] })
   await assert.rejects(() => tool({ text: '要求双人复核' }, 1), denied)
   await assert.rejects(() => tool({ text: '要求双人复核', scope: 'profile' }, 1), denied)

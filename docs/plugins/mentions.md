@@ -64,7 +64,7 @@ helmx mentions list_artifacts --conversation-id 1 --query report --json
 
 ### 2. 输入框 `@` 角色补全与 `profile:<id>` 上下文解析（`role-mentions`，`priority: 100`）
 
-通过 `ctx.ui.composerCompleter` 注册触发字符为 `@`、优先级 `100` 的补全源 `role-mentions`，数据源绑定到本插件幂等动作 `list_mentionable`。当用户在输入框键入 `@` 后，按 `id`、`name` 与 `summary` 模糊匹配（兼容剥离前导 `@`）返回候选条目，每条返回 `insertText: ''`、`icon: 'bot'` 与结构化 `reference: { provider: 'builtin:mentions', id: 'profile:<id>', label, hint, icon: 'bot', target: 'agent:<id>' }`。发送时由本插件注册的 `HELMX_CONTEXT_RESOLVER_CAPABILITY_ID` 解析 `profile:<id>`：
+通过 `ctx.ui.composerCompleter` 注册触发字符为 `@`、优先级 `100` 的补全源 `role-mentions`，数据源绑定到本插件幂等动作 `list_mentionable`。当用户在输入框键入 `@` 后，按 `id`、`name` 与 `summary` 模糊匹配（兼容剥离前导 `@`）返回候选条目，每条返回 `insertText: ''`、`icon: 'bot'` 与结构化 `reference: { provider: 'builtin:mentions', kind: 'profile', id: 'profile:<id>', label, hint, icon: 'bot', target: 'agent:<id>' }`。发送时由本插件注册的 `HELMX_CONTEXT_RESOLVER_CAPABILITY_ID` 解析 `profile:<id>`：
 
 - **实体存活与托管插件校验**：严格校验 `profile:<id>` 语法（非法报 `400 validation_error`），不存在报 `404 not_found`，所属托管插件停用报 `409 plugin_disabled`，绝不静默忽略；
 - **脱敏元数据与防随机发挥规约**：按 `SecretStash` 脱敏并有界截断角色信息与 `SYSTEM.md` 摘要，向模型明确标注这是用户经 `@` 菜单显式选中的协作目标，要求在具备派工工具的回合通过对应工具委派而非冒充自答，在无派工工具回合（如 `/plan` 或子代理深度上限）诚实说明限制、严禁伪造派工结果。
@@ -76,7 +76,7 @@ helmx mentions list_artifacts --conversation-id 1 --query report --json
 - **统一单次 RPC 树快照遍历与远端诚实性**：目标 `(nodeId, cwd)` 经共享底座 `ctx.host.scanNodeTree` 扫描（本地走 `@helmx/env-io` 有界目录树扫描，远端节点通过 `envScanTree` 单次 RPC 完成整棵目录快照，不支持该能力的远端节点经脱敏错误边界显式返回 `501 node_capability_unsupported`，不再降级至 `listDir`；上限 `2500` 个文件，单工作区约 `3s` 短期内存缓存）；远端节点离线时 `0ms` 快速返回 `409 node_offline`，绝不静默回退本机。
 - **严格目录忽略**：自动跳过所有以 `.` 开头的隐藏目录以及 `.git`、`node_modules`、`dist`、`build`、`target`、`vendor`、`__pycache__`、`.next`、`coverage`、`.turbo`、`.helmx-worktrees`，不递归符号链接目录。
 - **跨平台路径与排序**：所有相对路径统一规范为 POSIX `/`；空查询返回最多 `30` 条（优先根目录与浅层文档及源码文件）；非空查询按空格分词进行大小写无关匹配，按「文件名精确/前缀命中 > 文件名子串命中 > 路径命中」排序，返回最多 `30` 条。
-- **结构化上下文引用输出**：每条候选返回 `insertText: ''`、`label: basename(relPath)`、`hint: relPath`、`icon`（`.md`/`.mdx`/`.txt`/`.rst` 为 `file-text`，其余为 `file-code`）以及 `reference: { provider: 'core:workspace', id: relPath, label, hint, icon }`。
+- **结构化上下文引用输出**：每条候选返回 `insertText: ''`、`label: basename(relPath)`、`hint: relPath`、`icon`（`.md`/`.mdx`/`.txt`/`.rst` 为 `file-text`，其余为 `file-code`）以及 `reference: { ...workspaceFileRef(conversation, relPath), label, hint, icon }`。`core:workspace` 的 `file` 身份绑定原始节点、规范工作目录摘要和相对路径。文件名中的 `#L` 按字面处理。预览、拖放和发送沿用该绑定，切换节点或工作树后需重新选择。行片另存 `range` 和 `expectedRevision`，内容变化时拒绝发送。
 
 ### 4. 输入框 `@` 会话引用补全（`conversation-at-mentions`）
 
@@ -84,7 +84,7 @@ helmx mentions list_artifacts --conversation-id 1 --query report --json
 
 ### 5. 输入框 `@` 当前会话产物补全与 `helmx.context-resolver` 解析（`artifact-mentions`）
 
-通过 `ctx.ui.composerCompleter` 注册触发字符为 `@`、优先级 `50` 的补全源 `artifact-mentions`，数据源绑定到幂等公开动作 `list_artifacts`，并注册 `HELMX_CONTEXT_RESOLVER_CAPABILITY_ID`（`provider: 'builtin:mentions'`）解析 `artifact:<id>`（支持可选 `#L<start>(-L?<end>)?` 行切片）：
+通过 `ctx.ui.composerCompleter` 注册触发字符为 `@`、优先级 `50` 的补全源 `artifact-mentions`，数据源绑定到幂等公开动作 `list_artifacts`，并注册 `HELMX_CONTEXT_RESOLVER_CAPABILITY_ID`（`provider: 'builtin:mentions'`）解析 `kind: 'artifact'`、`id: '<conversationId>/<artifactId>'` 的引用。行片使用独立的 `range` 字段，导航地址为 `artifact:<id>`：
 
 - **严格当前会话来源与谱系校验**：`list_artifacts` 仅列出当前会话自身真实所属产物（服务端上下文 `context.conversationId` 优先，待命 `profileId` 返回空列表）；`resolve` 基于 `ctx.host.getConversation(conversation.id)` 沿真实且仍存活的 `parentConversationId` / `forkedFrom`（32 跳防环，自动跳过已删除祖先）校验产物归属，绝不扫描无关会话，作用域外或已删除来源统一返回不泄漏存在性的 `404 not_found`（绝不跨会话读取字节），非法或越界行号引用报 `400 validation_error`（末行超出时向下钳制并在提示中注明）。
 - **受限文本读取与脱敏**：文本及未知流产物仅在 `1 MiB`（`1048576` 字节）读入上限内读取——先拦截登记尺寸超限的产物，再通过 `ctx.host.readArtifact(..., { maxBytes: 1048576 })` 在同一授权链路与已打开文件句柄上校验 `fstat` 实际大小并做定长探针读取（`maxBytes + 1`），若实际文件大于限额或并发追加超出上限，文件服务直接抛 `413 artifact_too_large` 并由插件降级为超限摘要（文本引导 `read_artifact` 分页/检索，非文本如 `application/octet-stream` 引导 Web 预览/CLI 拉取；I/O 与缺失/越权错误照常上抛，绝不缓冲无界大文件）；经 `ctx.host.redact` 脱敏并在单条 `24 KiB` / 总计 `64 KiB` 预算内按 UTF-8 码点安全截断，绝不暴露服务器磁盘 `metadata.path`；当剩余全局预算收紧时，二进制与超限摘要同样收缩到 `maxBytes` 内并保留 `readMoreHint`。

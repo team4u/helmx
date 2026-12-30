@@ -9,6 +9,7 @@ import type { OmniboxItem } from './types.js'
 
 export interface OmniboxWorkspaceFileHit {
   readonly id: string
+  readonly binding?: string
   readonly label: string
   readonly hint?: string
   readonly icon?: string
@@ -95,7 +96,7 @@ export function buildAsyncWorkspaceFileItems(
         aliases: dedupeStrings([relPath, subtitle, 'file', 'workspace', '文件', '工作区']),
         exactTokens: [relPath, label],
       },
-      intent: { type: 'workspace-file', conversationId: hit.conversationId, path: relPath },
+      intent: { type: 'workspace-file', conversationId: hit.conversationId, path: relPath, ...(hit.binding && { binding: hit.binding }) },
     })
   }
   return out

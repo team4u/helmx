@@ -626,7 +626,7 @@ test('bulk-delete 汇总各批失败，中断批结果未知，后续批不发�
 test('排队插话和插件卡片沿用同一输入身份，落库后移除预览标记和重复队列项', () => {
   const data = {
     id: 'q', text: 'note', origin: 'human' as const, createdAt: 123, meta: { renderer: 'note' },
-    channel: { pluginId: 'demo', senderName: 'X' }, references: [{ provider: 'demo', id: 'doc', label: 'Doc' }],
+    channel: { pluginId: 'demo', senderName: 'X' }, references: [{ provider: 'demo', kind: 'document', id: 'doc', label: 'Doc' }],
     attachments: [{ id: 'file', name: 'note.txt', mimeType: 'text/plain', size: 12 }],
   }
   const preview = { ...data, mode: 'steer' as const, submissionId: 7, truncated: true as const }

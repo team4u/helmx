@@ -156,7 +156,7 @@ describe('agent-standby', () => {
     assert.equal(getStandbyDraft(key), failed)
     assert.match(q('.agent-standby-error')!.textContent!, /create failed.*Retry/)
     typeText(input, '')
-    act(() => port.openAgentStandby('assistant', { onlyIfEmpty: true, references: [{ provider: 'docs', id: '', label: 'Invalid' }] }))
+    act(() => port.openAgentStandby('assistant', { onlyIfEmpty: true, references: [{ provider: 'docs', kind: 'document', id: '', label: 'Invalid' }] }))
     assert.ok(q('.agent-standby-error'))
     suggest()
     assert.equal(readComposerText(input), 'suggestion')
@@ -175,7 +175,7 @@ describe('agent-standby', () => {
     typeText(cwd, '/manual')
     const prior = getStandbyDraft(key)
     const suggest = () => act(() => port.openAgentStandby('assistant', {
-      ...target, onlyIfEmpty: true, appendText: 'suggestion', references: [{ provider: 'docs', id: '1', label: 'Guide' }],
+      ...target, onlyIfEmpty: true, appendText: 'suggestion', references: [{ provider: 'docs', kind: 'document', id: '1', label: 'Guide' }],
     }))
     suggest()
     assert.deepEqual(store.getPrimaryTarget(), { ...target, draftId: key })
@@ -194,7 +194,7 @@ describe('agent-standby', () => {
     const port = createPluginClientHostPort(store)
     const draftId = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
     const scope = standbyDraftScopeKey(draftId)
-    const references = [{ provider: 'docs', id: '1', label: 'Guide' }, { provider: 'docs', id: '2', label: 'Notes' }]
+    const references = [{ provider: 'docs', kind: 'document', id: '1', label: 'Guide' }, { provider: 'docs', kind: 'document', id: '2', label: 'Notes' }]
     act(() => port.openAgentStandby('assistant', { onlyIfEmpty: true, references }))
     assert.equal(readSavedComposerDraft(store.uiState, scope), null)
     await actClick(q('button.agent-standby-profile-trigger'))
@@ -217,7 +217,7 @@ describe('agent-standby', () => {
     const store = await mountStandbyPane(undefined, { uiState })
     const port = createPluginClientHostPort(store)
     const scope = standbyDraftScopeKey(standbyDraftKey({ panel: 'primary', profileId: 'assistant' }))
-    const references = [{ provider: 'docs', id: '1', label: 'Guide' }]
+    const references = [{ provider: 'docs', kind: 'document', id: '1', label: 'Guide' }]
     act(() => port.openAgentStandby('assistant', { onlyIfEmpty: true, appendText: 'suggestion', references }))
     act(() => store.actions.openTarget({ kind: 'agent', profileId: 'coder' }))
     act(() => store.actions.openTarget({ kind: 'agent', profileId: 'assistant' }))

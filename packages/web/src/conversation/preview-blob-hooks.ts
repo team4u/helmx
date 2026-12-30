@@ -2,7 +2,7 @@
  * Unified preview blob/resource loaders, file-preview text/outline hooks,
  * workspace prefetch/opener, and artifact/workspace preview controllers.
  */
-import { pickDefinedFields } from '@helmx/protocol/browser'
+import { pickDefinedFields, workspaceBinding } from '@helmx/protocol/browser'
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject, type SyntheticEvent } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
@@ -405,13 +405,19 @@ export async function openWorkspaceFileVerified(
       nav.rightStage.activeKey === origin.rightStage.activeKey && nav.rightLockKey === origin.rightLockKey
   }
   try {
-    const workspace = scope()
-    if (!workspace) {
+    const summary = cache.getConversationSummaryState(conversationId)?.summary
+    const workspace = workspaceScope(summary)
+    if (!summary || !workspace) {
       pushNotice({ type: 'notification', level: 'warning', title: store.ttInternal('shell.nav.targetNotReady'), body: cache.getConversationSummaryState(conversationId)?.loadError ?? req.path })
       return false
     }
+    const binding = workspaceBinding(summary)
+    if (req.binding && binding !== req.binding) {
+      pushNotice({ type: 'notification', level: 'warning', title: store.ttInternal('composer.standby.workspaceChanged') })
+      return false
+    }
     const result = await conversationsApi.fetchWorkspaceFile(req.conversationId, req.path, {
-      inline: true, scope: 'node', signal,
+      inline: true, scope: req.binding ? 'workspace' : 'node', binding, signal,
     })
     if (!isCurrent()) return false
     const canonicalPath = result.insideCwd === true && result.workspacePath !== undefined ? result.workspacePath : result.resolvedPath ?? req.path
@@ -419,7 +425,11 @@ export async function openWorkspaceFileVerified(
       pushNotice({ type: 'notification', level: 'warning', title: store.ttInternal('conv.workspaceFile.contextChanged') })
       return false
     }
-    const file = { conversationId, path: canonicalPath, ...pickDefinedFields(req, 'startLine', 'endLine') }
+    if (req.expectedRevision && req.expectedRevision !== result.revision) {
+      pushNotice({ type: 'notification', level: 'warning', title: store.ttInternal('conv.workspaceFile.reselect') })
+      return false
+    }
+    const file = { conversationId, path: req.binding ? req.path : canonicalPath, ...pickDefinedFields(req, 'startLine', 'endLine', 'binding', 'expectedRevision') }
     const key = previewSurfaceKey({ kind: 'file', ...file }, req.mode && store.getRightStageOwnerKey())
     store.previews.verified = { key, scope: workspace, result }
     store.actions.openFilePreview({ ...file, ...pickDefinedFields(req, 'mode', 'source', 'onPromote', 'position') })
@@ -448,7 +458,7 @@ export function useWorkspaceFileOpener(sourceKey?: string | null) {
   const openFile = async (input: FilePreviewRequest) => {
     const req = mode && !input.mode && !input.source?.closest('.helmx-modal') ? { ...input, mode } : input
     const key = workspaceFileRequestKey(req)
-    const id = JSON.stringify([key, req.startLine, req.endLine, req.mode])
+    const id = JSON.stringify([key, req.startLine, req.endLine, req.mode, req.binding, req.expectedRevision])
     if (pending.current?.id === id && !pending.current.controller.signal.aborted) return
     const controller = new AbortController()
     pending.current = { id, controller }
@@ -495,12 +505,19 @@ export function useDocumentPreview(target: DocumentTarget, active: boolean) {
   const surface = previewSurfaceKey(target, owner)
   const verified = useSyncExternalStore(previews.subscribe, () =>
     workspace && previews.verified?.key === surface && previews.verified.scope === workspace ? previews.verified : undefined, () => undefined)
-  const resetKey = target.kind === 'file' ? `${workspace}:${workspaceFileRequestKey(target)}` : `artifact:${target.artifactId}`
+  const currentBinding = useMemo(() => watchedSummary && workspaceBinding(watchedSummary), [watchedSummary?.nodeId, watchedSummary?.cwd])
+  const changed = !!file?.binding && !!currentBinding && file.binding !== currentBinding
+  const resetKey = target.kind === 'file' ? JSON.stringify([workspace, workspaceFileRequestKey(target), target.binding, target.expectedRevision]) : `artifact:${target.artifactId}`
   const { state: resource, refreshing, refreshError, revalidate } = usePreviewBlob<WorkspaceFileFetchResult & { conversationId?: number }>(resetKey, async signal => {
     if (target.kind === 'artifact') return artifactsApi.fetchContent(target.artifactId, true, signal)
-    return conversationsApi.fetchWorkspaceFile(target.conversationId, target.path, { inline: true, scope: 'node', signal })
-  }, file ? !!workspace : active, verified)
-  const state = summaryState?.loadError ? { phase: 'error' as const, message: summaryState.loadError } : resource
+    const result = await conversationsApi.fetchWorkspaceFile(target.conversationId, target.path, {
+      inline: true, scope: target.binding ? 'workspace' : 'node', binding: target.binding ?? currentBinding, signal,
+    })
+    if (target.expectedRevision && result.revision !== target.expectedRevision) throw new Error(store.ttInternal('conv.workspaceFile.reselect'))
+    return result
+  }, file ? !!workspace && !changed : active, verified)
+  const error = changed ? store.ttInternal('composer.standby.workspaceChanged') : summaryState?.loadError
+  const state = error ? { phase: 'error' as const, message: error } : resource
   const artifacts = useConversationArtifacts(artifact?.conversationId)
   useEffect(() => {
     if (active && artifact?.conversationId !== undefined && !artifacts) void loadConversationArtifacts(artifact.conversationId)
@@ -519,12 +536,12 @@ export function useDocumentPreview(target: DocumentTarget, active: boolean) {
   const scope = readingConversationId === undefined ? '' : `conv:${readingConversationId}/`
   const readingScope = scope + (file ? `file:${JSON.stringify([workspace, resolvedPath ?? file.path])}` : resetKey)
   const download = () => target.kind === 'file'
-    ? conversationsApi.downloadWorkspaceFileToBrowser(target.conversationId, target.path, name)
+    ? conversationsApi.downloadWorkspaceFileToBrowser(target.conversationId, target.path, name, target.binding)
     : artifactsApi.downloadToBrowser(target.artifactId, name)
-  const { watchError, retry } = useFileUpdates(file, resetKey, watchedSummary, active && !!workspace, state.phase, revalidate)
+  const { watchError, retry } = useFileUpdates(file, resetKey, watchedSummary, active && !!workspace && !changed, state.phase, revalidate)
   return {
     ...content, document: target, state, meta, name, readingConversationId, readingScope, download,
-    workspaceBaseDir, resolvedPath, insideCwd, nodeId: watchedSummary?.nodeId,
+    workspaceBaseDir, resolvedPath, insideCwd, nodeId: watchedSummary?.nodeId, workspace: watchedSummary,
     retry: file && summaryState?.loadError ? () => {
       store.requestActions.conversationSummaries.reloadConversationSummary(file.conversationId)
       return undefined
@@ -538,7 +555,7 @@ export type PreviewControllerState = ReturnType<typeof useDocumentPreview>
 function useFileUpdates(file: Extract<DocumentTarget, { kind: 'file' }> | undefined, resetKey: string,
   watchedSummary: ConversationSummary | undefined, isActive: boolean, phase: FilePreviewLoadState['phase'],
   revalidate: () => Promise<true | string | undefined>) {
-  const { conversationId, path } = file ?? {}
+  const { conversationId, path, binding } = file ?? {}
   const keepAliveBoundary = useKeepAliveBoundary()
   const previousVisibility = useRef({ active: isActive, key: resetKey })
   const lastFocusAttempt = useRef(0)
@@ -548,7 +565,7 @@ function useFileUpdates(file: Extract<DocumentTarget, { kind: 'file' }> | undefi
   // A workspace change or manual retry starts a new subscription even for the same relative path.
   const subscribe = useCallback((signal: AbortSignal) => {
     setWatchError(null)
-    if (conversationId !== undefined && path !== undefined) subscribeWorkspaceFile(conversationId, path, signal, revalidate, setWatchError)
+    if (conversationId !== undefined && path !== undefined) subscribeWorkspaceFile(conversationId, path, signal, revalidate, setWatchError, binding)
   }, [conversationId, path, resetKey, watchAttempt, revalidate])
   useVisibleSubscription({ active: isActive && phase !== 'loading', subscribe })
 

@@ -6,7 +6,7 @@ import { act } from 'react'
 import { KeepAliveBoundary, MobilePreviewBar, MobilePreviewProvider } from '@helmx/ui'
 import {
   CORE_CONVERSATION_REF_PROVIDER,
-  CORE_WORKSPACE_REF_PROVIDER,
+  workspaceBinding, workspaceFileRef,
   type ContextReference,
   type ConversationEntry,
   type ConversationSummary,
@@ -426,10 +426,10 @@ describe('reading-experience', () => {
     // TimelineHumanMessage context references
     const [conv, otherConv] = [makeConv(10), makeConv(11, { title: '另一个会话' })]
     const refs: ContextReference[] = [
-      { provider: CORE_WORKSPACE_REF_PROVIDER, id: 'src/main.ts#L10-L25', label: 'main.ts#L10-25' },
-      { provider: 'builtin:mentions', id: 'artifact:art-42', label: 'design.md', target: 'artifact:art-42#L2-L8' },
-      { provider: CORE_CONVERSATION_REF_PROVIDER, id: '11', label: '#11 会话' },
-      { provider: 'third-party:notes', id: 'screen:third-party/notes', label: 'Notes', target: 'screen:third-party/notes' },
+      { ...workspaceFileRef(conv, 'src/main.ts'), range: { startLine: 10, endLine: 25 }, expectedRevision: 'a'.repeat(64), label: 'main.ts#L10-25' },
+      { provider: 'builtin:mentions', kind: 'artifact', id: '10/art-42', range: { startLine: 2, endLine: 8 }, label: 'design.md', target: 'artifact:art-42' },
+      { provider: CORE_CONVERSATION_REF_PROVIDER, kind: 'conversation', id: '11', label: '#11 会话' },
+      { provider: 'third-party:notes', kind: 'note', id: 'screen:third-party/notes', label: 'Notes', target: 'screen:third-party/notes' },
     ]
     const refStore = makeTestStore({
       conversations: [conv, otherConv], primaryTarget: { kind: 'conversation', conversationId: conv.id },
@@ -448,11 +448,11 @@ describe('reading-experience', () => {
         await actClick(chipBtns[1]!)
         assert.equal(refStore.getNavSlice().rightOpen, false)
         assert.deepEqual(refStore.getNavSlice().activeModal, { kind: 'artifact', artifactId: 'art-42', conversationId: conv.id })
-        await withFetchStub(async () => jsonOk({ ok: true, workspacePath: 'src/main.ts', resolvedPath: 'src/main.ts', insideCwd: true, content: 'export const ok = 1\n', mime: 'text/typescript', size: 20 }), async () => {
+        await withFetchStub(async () => new Response('export const ok = 1\n', { headers: { 'x-helmx-file-revision': 'a'.repeat(64) } }), async () => {
           await actClick(chipBtns[0]!, { metaKey: true })
           await flushMacrotask(10)
         })
-        assert.deepEqual(refStore.getNavSlice().rightStage.tabs.at(-1), { kind: 'file', conversationId: conv.id, path: 'src/main.ts', startLine: 10, endLine: 25 })
+        assert.deepEqual(refStore.getNavSlice().rightStage.tabs.at(-1), { kind: 'file', conversationId: conv.id, path: 'src/main.ts', startLine: 10, endLine: 25, binding: workspaceBinding(conv), expectedRevision: 'a'.repeat(64) })
         assert.notEqual(refStore.getNavSlice().rightStage.previewKey, refStore.getNavSlice().rightStage.activeKey)
         await actClick(chipBtns[2]!, { ctrlKey: true })
         assert.deepEqual(refStore.getNavSlice().primaryTarget, { kind: 'conversation', conversationId: 11 })

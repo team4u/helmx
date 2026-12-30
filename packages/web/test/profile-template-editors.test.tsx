@@ -132,7 +132,7 @@ describe('Profile & Template MarkdownEditor integrations', () => {
     const profile: Profile = { id: 'builder', name: 'Builder' }
     const resources: NonNullable<Profile['resources']> = [
       { kind: 'file', id: 'plan', name: 'Plan', nodeId: 'local', path: '/plan.md' },
-      { kind: 'reference', id: 'ref', name: 'Guide', reference: { provider: 'builtin:notes', id: 'guide.md', label: 'Guide' } },
+      { kind: 'reference', id: 'ref', name: 'Guide', reference: { provider: 'builtin:notes', kind: 'note', id: 'guide.md', label: 'Guide' } },
     ]
     const saved: Profile[] = []
     await withFetchStub(async (_input, init) => {
@@ -177,7 +177,7 @@ describe('Profile & Template MarkdownEditor integrations', () => {
   test('profile resource edits are staged until profile save, even without Notes', async () => {
     const profile: Profile = { id: 'builder', restrictToCwd: true, resources: [
       { kind: 'file', id: 'docs', name: 'Docs', nodeId: 'local', path: '/docs.md' },
-      { kind: 'reference', id: 'ref', name: 'Guide', reference: { provider: 'builtin:notes', id: 'guide.md', label: 'Guide', icon: 'book' } },
+      { kind: 'reference', id: 'ref', name: 'Guide', reference: { provider: 'builtin:notes', kind: 'note', id: 'guide.md', label: 'Guide', icon: 'book' } },
     ] }
     const saved: Profile[] = []
     await withFetchStub(async (_input, init) => {

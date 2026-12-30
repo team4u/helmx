@@ -286,7 +286,7 @@ export function createStoreNavActions(
     closeRightStage: opts => tabs.close('split', store.getRightStage().tabs.map(rightStageFrameKey), opts),
 
     openFilePreview: opts => openPreview({
-      kind: 'file', conversationId: opts.conversationId, path: opts.path, ...pickDefinedFields(opts, 'startLine', 'endLine'),
+      kind: 'file', conversationId: opts.conversationId, path: opts.path, ...pickDefinedFields(opts, 'startLine', 'endLine', 'binding', 'expectedRevision'),
     }, opts),
     openArtifactPreview: opts => openPreview({
       kind: 'artifact', artifactId: opts.artifactId, ...pickDefinedFields(opts, 'conversationId'),

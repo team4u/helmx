@@ -1,8 +1,9 @@
+import { createHash } from 'node:crypto'
 import { truncateUtf8 } from '@helmx/env-io'
 import {
   contextReferenceKey,
   omitUndefined,
-  pickDefinedFields,
+  isContextReference, workspaceBinding, workspaceFileAddress,
   CONTEXT_REF_MAX_SINGLE_BYTES,
   CONTEXT_REF_MAX_TOTAL_BYTES,
   CORE_CONVERSATION_REF_PROVIDER, CORE_SELECTION_REF_PROVIDER,
@@ -18,15 +19,13 @@ import {
 import { isTextMime } from '../services/index.js'
 import type { ConversationFileContent } from './workspace-files.js'
 
-const WORKSPACE_LINE_RANGE_RE = /^(.*)#L(\d+)(?:-L?(\d+))?$/
-const CONVERSATION_REF_ID_RE = /^#?(\d+)$/
 export const CONTEXT_REF_MAX_HINT_BYTES = 1024 as const
 
-export interface ParsedWorkspaceReferenceId { readonly path: string; readonly startLine?: number; readonly endLine?: number }
 export interface ResolveContextReferencesDeps {
   readonly references: ReadonlyArray<ContextReference>
   readonly conversation: ConversationSummary
-  readonly readWorkspaceFile: (rawPath: string, signal?: AbortSignal) => Promise<ConversationFileContent>
+  readonly readWorkspaceFile: (rawPath: string, binding: string, signal?: AbortSignal) => Promise<ConversationFileContent>
+  readonly assertWorkspaceBinding?: (binding: string, path: string) => void
   readonly getConversationSummary?: (id: number) => ConversationSummary
   readonly listConversationArtifacts?: (id: number) => Promise<ReadonlyArray<ArtifactMetadata>> | ReadonlyArray<ArtifactMetadata>
   readonly resolvePluginContextResolver?: (provider: string) => PluginContextResolver | undefined
@@ -34,37 +33,23 @@ export interface ResolveContextReferencesDeps {
   readonly signal?: AbortSignal
 }
 
-export function parseWorkspaceReferenceId(rawId: string): ParsedWorkspaceReferenceId {
-  const match = WORKSPACE_LINE_RANGE_RE.exec(rawId)
-  if (!match) return { path: rawId }
-  const filePath = match[1] ?? ''
-  if (filePath.trim() === '') {
-    throw new HelmxError('invalid_path', `workspace reference '${rawId}' must specify a non-empty file path before the line range`, 400, { id: rawId })
-  }
-  const startLine = Number(match[2]), endLine = match[3] !== undefined ? Number(match[3]) : startLine
-  if (!Number.isSafeInteger(startLine) || startLine < 1 || !Number.isSafeInteger(endLine) || endLine < startLine) {
-    throw new HelmxError('validation_error', `invalid line range in workspace reference '${rawId}': startLine must be >= 1 and endLine >= startLine`, 400, { id: rawId, startLine, endLine })
-  }
-  return { path: filePath, startLine, endLine }
-}
-
 export function dedupeContextReferences(references: ReadonlyArray<ContextReference>): ContextReference[] {
   const seen = new Set<string>(), out: ContextReference[] = []
   for (const r of references) {
+    if (!isContextReference(r)) throw new HelmxError('validation_error', 'Invalid reference identity, selection or range. Reselect the source.', 400)
     const key = contextReferenceKey(r)
     if (seen.has(key)) continue
     seen.add(key)
-    out.push({
-      provider: r.provider, id: r.id, label: r.label,
-      ...pickDefinedFields(r, 'hint', 'icon', 'target', 'quote'),
-    })
+    out.push(structuredClone(r))
   }
   return out
 }
 
 export function redactContextReference(ref: ContextReference, redact: (text: string) => string): ContextReference {
   return {
-    provider: ref.provider, id: redact(ref.id), label: redact(ref.label),
+    provider: ref.provider, kind: redact(ref.kind), id: redact(ref.id), label: redact(ref.label),
+    ...(ref.range && { range: { ...ref.range } }),
+    ...(ref.expectedRevision !== undefined && { expectedRevision: redact(ref.expectedRevision) }),
     ...(ref.quote && { quote: { ...ref.quote, text: redact(ref.quote.text),
       ...(ref.quote.sourceProvider && { sourceProvider: redact(ref.quote.sourceProvider) }) } }),
     ...(ref.hint !== undefined ? { hint: redact(ref.hint) } : {}),
@@ -87,7 +72,12 @@ function formatContextReferenceXml(
   ref: ContextReference, content: string, truncated: boolean, redact: (text: string) => string,
   hint?: { readMoreHint?: string; contextHint?: string },
 ): string {
-  const open = `<context_reference provider="${escapeXml(ref.provider)}" id="${escapeXml(redact(ref.id))}" label="${escapeXml(redact(ref.label))}" truncated="${truncated ? 'true' : 'false'}">`
+  // Locators and navigation targets may contain private paths. A quote needs no live address.
+  const path = workspaceFileAddress(ref)?.path
+  const publicId = path ?? (/^[A-Za-z0-9._:-]+$/.test(ref.id) ? ref.id : undefined)
+  const id = !ref.quote && publicId ? ` id="${escapeXml(redact(publicId))}"` : ''
+  const range = ref.range ? ` lines="${ref.range.startLine}-${ref.range.endLine ?? ref.range.startLine}"` : ''
+  const open = `<context_reference provider="${escapeXml(ref.provider)}"${id}${range} label="${escapeXml(redact(ref.label))}" truncated="${truncated ? 'true' : 'false'}">`
   const lines: string[] = []
   if (content !== '') lines.push(content)
   const safeHint = formatBoundedHint(truncated ? hint?.readMoreHint : hint?.contextHint, redact)
@@ -118,7 +108,7 @@ function formatConversationPointer(summary: ConversationSummary, artifacts: Read
     `Conversation Pointer: conversation:${summary.id}`,
     ...(summary.title.trim() ? [`Title: ${redact(summary.title.trim())}`] : []),
     `Profile: ${redact(summary.profileId)}`,
-    `Location: ${(summary.nodeId ?? 'local').trim() || 'local'}:${redact(summary.cwd)}`,
+    `Node: ${redact(summary.nodeId ?? 'local')}`,
     ...(summary.status !== undefined ? [`Status: ${summary.status}`] : []),
   ]
   if (artifacts.length > 0) {
@@ -157,9 +147,6 @@ export function assertReferenceProviders(references: readonly ContextReference[]
 function checkSelectionBudget(references: readonly ContextReference[]) {
   let total = 0
   for (const ref of references) {
-    if ((ref.provider === CORE_SELECTION_REF_PROVIDER) !== !!ref.quote) {
-      throw new HelmxError('validation_error', 'Only core:selection references must supply a quote.', 400)
-    }
     if (!ref.quote) continue
     const bytes = Buffer.byteLength(ref.quote.text)
     total += bytes
@@ -173,6 +160,12 @@ function checkSelectionBudget(references: readonly ContextReference[]) {
 export async function resolveContextReferencesBlock(deps: ResolveContextReferencesDeps) {
   const unique = dedupeContextReferences(deps.references)
   const checks: Array<() => void> = []
+  const revisions = new Map<string, () => Promise<void>>()
+  // Whole-file references and all selected ranges must describe the same snapshot.
+  const expected = new Map<string, string>()
+  for (const ref of unique) {
+    if (ref.provider === CORE_WORKSPACE_REF_PROVIDER && ref.expectedRevision) expected.set(ref.id, ref.expectedRevision)
+  }
 
   // Reserve frozen excerpts before spending the remaining budget on live resources.
   let remainingBytes = CONTEXT_REF_MAX_TOTAL_BYTES - checkSelectionBudget(unique)
@@ -190,7 +183,7 @@ export async function resolveContextReferencesBlock(deps: ResolveContextReferenc
     const budget = Math.min(CONTEXT_REF_MAX_SINGLE_BYTES, remainingBytes)
 
     if (ref.quote) {
-      const source = ref.target ?? (ref.quote.conversationId ? `conversation:${ref.quote.conversationId}` : undefined)
+      const source = ref.quote.conversationId ? `conversation:${ref.quote.conversationId}` : undefined
       const body = deps.redact(ref.quote.text).replaceAll(']]>', ']]]]><![CDATA[>')
       const address = source ? ` source="${escapeXml(deps.redact(source))}"` : ''
       blocks.push(formatContextReferenceXml(ref, `<quoted_text${address}><![CDATA[${body}]]></quoted_text>`, false, deps.redact,
@@ -198,16 +191,44 @@ export async function resolveContextReferencesBlock(deps: ResolveContextReferenc
       continue
     }
     if (ref.provider === CORE_WORKSPACE_REF_PROVIDER) {
-      const parsed = parseWorkspaceReferenceId(ref.id)
-      const file = await deps.readWorkspaceFile(parsed.path, deps.signal)
+      const parsed = workspaceFileAddress(ref)!
+      const check = () => {
+        deps.assertWorkspaceBinding?.(parsed.binding, parsed.path)
+        if (workspaceBinding(deps.conversation) !== parsed.binding) throw new HelmxError('workspace_changed', 'Workspace changed. Reselect the file.', 409)
+      }
+      checks.push(check)
+      check()
+      const file = await deps.readWorkspaceFile(parsed.path, parsed.binding, deps.signal)
+      check()
+      const revision = expected.get(ref.id)
+      if (revision) {
+        const verify = (content: ConversationFileContent) => {
+          if ((ref.expectedRevision && revision !== ref.expectedRevision) || createHash('sha256').update(content.bytes).digest('hex') !== revision) {
+            throw new HelmxError('file_changed', 'File changed. Reselect the referenced lines.', 409)
+          }
+        }
+        verify(file)
+        // Other resolvers and attachment reads can yield before input admission.
+        revisions.set(ref.id, async () => {
+          check()
+          verify(await deps.readWorkspaceFile(parsed.path, parsed.binding, deps.signal))
+          check()
+        })
+      }
       if (!isTextMime(file.mimeType) || file.bytes.includes(0)) {
         throw new HelmxError('unsupported_media_type', `cannot reference binary file '${parsed.path}' (${file.mimeType}); attach it as an artifact instead`, 415, { provider: ref.provider, id: ref.id, mimeType: file.mimeType })
       }
       const decoded = Buffer.from(file.bytes).toString('utf8')
-      const sliced = parsed.startLine !== undefined ? decoded.split(/\r?\n/).slice(parsed.startLine - 1, parsed.endLine ?? parsed.startLine).join('\n') : decoded
+      let sliced = decoded, range = ''
+      if (ref.range) {
+        const { startLine, endLine = startLine } = ref.range
+        const lines = decoded.split(/\r?\n/)
+        if (endLine > lines.length) throw new HelmxError('validation_error', 'Referenced lines are out of bounds. Reselect the file.', 400)
+        sliced = lines.slice(startLine - 1, endLine).join('\n')
+        range = ` (lines ${startLine}-${endLine})`
+      }
       const redacted = deps.redact(sliced)
       const fullBytes = Buffer.byteLength(redacted, 'utf8')
-      const range = parsed.startLine !== undefined ? (parsed.endLine !== undefined && parsed.endLine !== parsed.startLine ? ` (lines ${parsed.startLine}-${parsed.endLine})` : ` (line ${parsed.startLine})`) : ''
       const hint = budget <= 0
         ? `Total context reference budget (${CONTEXT_REF_MAX_TOTAL_BYTES} bytes) exhausted (${fullBytes} bytes omitted); use the read tool on "${parsed.path}"${range} to inspect it.`
         : `Truncated from ${fullBytes} bytes; use the read tool on "${parsed.path}"${range} to inspect the remainder.`
@@ -219,12 +240,10 @@ export async function resolveContextReferencesBlock(deps: ResolveContextReferenc
       if (!deps.getConversationSummary) {
         throw new HelmxError('reference_provider_unavailable', `context reference provider '${ref.provider}' is unavailable on this runtime`, 404, { provider: ref.provider, id: ref.id })
       }
-      const m = CONVERSATION_REF_ID_RE.exec(ref.id.trim())
-      const targetId = m ? Number(m[1]) : NaN
-      if (!m || !Number.isSafeInteger(targetId) || targetId < 1) {
-        throw new HelmxError('validation_error', `invalid conversation reference id '${ref.id}': expected a positive integer conversation ID`, 400, { id: ref.id })
-      }
-      const targetSummary = deps.getConversationSummary(targetId)
+      const targetId = Number(ref.id)
+      const getSummary = deps.getConversationSummary
+      const targetSummary = getSummary(targetId)
+      checks.push(() => { getSummary(targetId) })
       let artifacts: ReadonlyArray<ArtifactMetadata> = []
       if (deps.listConversationArtifacts) {
         try { artifacts = await Promise.resolve(deps.listConversationArtifacts(targetId)) } catch { artifacts = [] }
@@ -239,7 +258,7 @@ export async function resolveContextReferencesBlock(deps: ResolveContextReferenc
     const resolver = requireResolver(deps.resolvePluginContextResolver, ref)
     checks.push(() => {
       requireResolver(deps.resolvePluginContextResolver, ref, resolver)
-      const result: unknown = resolver.assertBeforeCommit?.({ reference: { ...ref }, conversationId: deps.conversation.id })
+      const result: unknown = resolver.assertBeforeCommit?.({ reference: structuredClone(ref), conversationId: deps.conversation.id })
       if (result !== undefined) {
         if (result instanceof Promise) void result.catch(() => {})
         throw new HelmxError('invalid_context_reference_result', `context resolver '${ref.provider}' must check references synchronously without returning a value`, 500)
@@ -248,22 +267,23 @@ export async function resolveContextReferencesBlock(deps: ResolveContextReferenc
     const insufficient = () => new HelmxError('validation_error', 'Insufficient space for required context. Remove some references or shorten the selection.', 400)
     if (budget <= 0) {
       if (resolver.requireFullContent) throw insufficient()
-      consume(ref, '', 0, `Total context reference budget (${CONTEXT_REF_MAX_TOTAL_BYTES} bytes) exhausted; inspect '${ref.id}' via '${ref.provider}' directly.`)
+      consume(ref, '', 0, `Total context reference budget (${CONTEXT_REF_MAX_TOTAL_BYTES} bytes) exhausted; consult '${ref.provider}' for the referenced content.`)
       continue
     }
     const resolved = assertValidResolvedContent(ref.provider, ref.id, await resolver.resolve({
-      purpose: 'input', reference: { ...ref }, conversation: deps.conversation, maxBytes: budget, ...(deps.signal !== undefined ? { signal: deps.signal } : {}),
+      purpose: 'input', reference: structuredClone(ref), conversation: deps.conversation, maxBytes: budget, ...(deps.signal !== undefined ? { signal: deps.signal } : {}),
     }))
     const redactedContent = deps.redact(resolved.content)
     const redactedBytes = Buffer.byteLength(redactedContent, 'utf8')
     if (resolver.requireFullContent && (redactedBytes > budget || (resolved.totalBytes ?? 0) > redactedBytes)) throw insufficient()
     const customHint = resolved.readMoreHint !== undefined ? deps.redact(resolved.readMoreHint) : undefined
-    const hint = customHint?.trim() ? customHint : `Content truncated to ${budget} bytes; inspect '${ref.id}' via '${ref.provider}' for more.`
+    const hint = customHint?.trim() ? customHint : `Content truncated to ${budget} bytes; consult '${ref.provider}' for more.`
     consume(ref, redactedContent, budget, hint, resolved.contextHint, resolved.totalBytes !== undefined && resolved.totalBytes > redactedBytes)
   }
 
   return {
     block: blocks.length ? `<referenced_context>\n${blocks.join('\n')}\n</referenced_context>` : undefined,
+    async verifyRevisions() { for (const verify of revisions.values()) await verify() },
     assertBeforeCommit() { for (const check of checks) check() },
   }
 }

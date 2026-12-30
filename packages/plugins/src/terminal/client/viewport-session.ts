@@ -708,7 +708,7 @@ export class TerminalViewportSession {
     const trimmed = selectedText.trim()
     const excerpt = trimmed.length > 4000 ? trimmed.slice(-4000) : trimmed
     const ref: ContextReference = {
-      provider: TERMINAL_PLUGIN_ID, id: terminal.id, label: terminal.title,
+      provider: TERMINAL_PLUGIN_ID, kind: 'terminal', id: terminal.id, label: terminal.title,
       hint: `${terminal.nodeId} · ${terminal.cwd}`, icon: 'terminal', target: buildTerminalScreenTarget({ id: terminal.id }),
     }
     const defaultProfile = profiles?.find((p) => p.id === 'assistant')?.id ?? profiles?.[0]?.id ?? 'assistant'

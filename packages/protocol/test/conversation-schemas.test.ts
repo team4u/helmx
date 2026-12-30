@@ -6,7 +6,7 @@ import {
   CONVERSATION_DTO_SCHEMAS,
   CONVERSATION_READ_OUTPUT_SCHEMAS,
   CONVERSATION_STATUSES,
-  CORE_WORKSPACE_REF_PROVIDER,
+  workspaceFileRef, workspaceFileAddress, contextReferenceKey, selectionReference, resourceKey, isContextReference, contextResource,
   MAX_CONTEXT_REFERENCES_PER_INPUT,
   MAX_CONVERSATION_LIST_FUZZY_QUERY_LENGTH,
   REQUEST_SCHEMAS,
@@ -195,6 +195,36 @@ describe('CONVERSATION_DTO_SCHEMAS & CONVERSATION_STATUSES', () => {
     ] as const) rejects(refCheck, bad, label)
   })
 
+  it('separates resource, range and frozen text, with no delimiter guessing', () => {
+    const location = { nodeId: 'north', cwd: 'C:\\private\\repo' }
+    const file = workspaceFileRef(location, 'docs\\a.md#L1')
+    assert.deepEqual(file, workspaceFileRef({ ...location, cwd: 'c:/private/repo/' }, 'docs/a.md#L1'))
+    assert.equal(workspaceFileAddress(file)?.path, 'docs/a.md#L1')
+    assert.ok(!file.id.includes('private'))
+    assert.notEqual(file.id, workspaceFileRef({ ...location, nodeId: 'south' }, 'docs/a.md#L1').id)
+    for (const path of ['../outside', 'a//b', 'a/./b', 'C:relative', '/absolute', '\\\\host\\share', 'tab\tfile']) {
+      assert.throws(() => workspaceFileRef(location, path), { code: 'invalid_path' })
+    }
+    const first = { ...file, label: 'First', range: { startLine: 1 }, expectedRevision: 'a'.repeat(64) }
+    const next = { ...first, label: 'Second', range: { startLine: 2 } }
+    assert.equal(resourceKey(first), resourceKey(next))
+    assert.notEqual(contextReferenceKey(first), contextReferenceKey(next))
+    assert.notEqual(contextReferenceKey(first), contextReferenceKey({ ...first, kind: 'other' }))
+    assert.equal(contextReferenceKey(first), contextReferenceKey({ ...first, range: { startLine: 1, endLine: 1 } }))
+    const revised = { ...first, expectedRevision: 'b'.repeat(64), target: 'screen:example/test', label: 'Renamed' }
+    assert.equal(contextReferenceKey(first), contextReferenceKey(revised))
+    const quote = selectionReference(' one\r\n ', first, 1)
+    assert.ok(isContextReference(quote))
+    assert.deepEqual(contextResource(first), file)
+    assert.equal(contextResource(quote), undefined)
+    assert.equal(quote.quote?.text, ' one\r\n ')
+    assert.notEqual(contextReferenceKey(quote), contextReferenceKey(selectionReference('one', first, 1)))
+    assert.notEqual(contextReferenceKey(quote), contextReferenceKey(selectionReference(' one\r\n ', next, 1)))
+    assert.equal(isContextReference({ ...first, range: { startLine: 2, endLine: 1 } }), false)
+    assert.equal(isContextReference({ ...first, expectedRevision: '' }), false)
+    assert.equal(isContextReference({ ...first, quote: { text: 'forged' } }), false)
+  })
+
   it('contextReference & input.references: enforces trimmed single-line fields, bounds, no control chars, and maxItems', () => {
     for (const s of [CONVERSATION_DTO_SCHEMAS.contextReference, COMPOSER_COMPLETION_ITEM_SCHEMA, REQUEST_SCHEMAS.conversationInput]) assertSchemaCompilable(s)
     const refCheck = checker(CONVERSATION_DTO_SCHEMAS.contextReference)
@@ -203,24 +233,27 @@ describe('CONVERSATION_DTO_SCHEMAS & CONVERSATION_STATUSES', () => {
     const completionCheck = checker(COMPOSER_COMPLETION_ITEM_SCHEMA)
 
     const validRef = {
-      provider: CORE_WORKSPACE_REF_PROVIDER, id: 'src/index.ts#L1-L20', label: 'index.ts',
+      ...workspaceFileRef({ cwd: '/repo' }, 'src/index.ts'), range: { startLine: 1, endLine: 20 }, expectedRevision: 'a'.repeat(64), label: 'index.ts',
       hint: 'src', icon: 'file-code', target: 'screen:builtin:notes/library?path=src/index.ts',
     }
     accepts(refCheck, validRef, 'full context reference')
-    accepts(refCheck, { provider: 'builtin:notes', id: 'notes/a.md', label: 'Note A' }, 'minimal context reference')
+    accepts(refCheck, { provider: 'builtin:notes', kind: 'note', id: 'notes/a.md', label: 'Note A' }, 'minimal context reference')
     accepts(inputCheck, makeInput({ text: '', references: [validRef] }), 'input DTO with references')
     accepts(reqCheck, { text: '', references: [validRef] }, 'HTTP input with references')
     accepts(completionCheck, { id: 'c1', label: 'index.ts', insertText: '@index.ts', reference: validRef }, 'completion item')
 
-    const minimalRef = { provider: 'p', id: 'a', label: 'A' }
+    const minimalRef = { provider: 'p', kind: 'document', id: 'a', label: 'A' }
     for (const [label, fields] of [
+      ['empty kind', { kind: '' }],
+      ['invalid line number', { range: { startLine: 0 } }],
+      ['invalid revision', { expectedRevision: '\t' }],
       ['empty provider', { provider: '' }],
       ['untrimmed provider', { provider: ' core:workspace' }],
       ['overlong provider', { provider: 'p'.repeat(129) }],
       ['control char in provider', { provider: 'a\nb' }],
       ['empty id', { id: '' }],
       ['whitespace id', { id: '   ' }],
-      ['overlong id', { id: 'x'.repeat(1025) }],
+      ['overlong id', { id: 'x'.repeat(4097) }],
       ['control char in id', { id: 'a\u0000b' }],
       ['multiline label', { label: 'line1\nline2' }],
       ['overlong label', { label: 'l'.repeat(257) }],
@@ -232,7 +265,7 @@ describe('CONVERSATION_DTO_SCHEMAS & CONVERSATION_STATUSES', () => {
     ] as const) rejects(refCheck, { ...minimalRef, ...fields }, label)
 
     const tooMany = Array.from({ length: MAX_CONTEXT_REFERENCES_PER_INPUT + 1 }, (_, i) => ({
-      provider: CORE_WORKSPACE_REF_PROVIDER, id: `f-${i}.ts`, label: `f-${i}.ts`,
+      ...workspaceFileRef({ cwd: '/repo' }, `f-${i}.ts`), label: `f-${i}.ts`,
     }))
     rejects(inputCheck, makeInput({ references: tooMany }), 'DTO references exceeding maxItems')
     rejects(reqCheck, { text: '', references: tooMany }, 'HTTP input references exceeding maxItems')

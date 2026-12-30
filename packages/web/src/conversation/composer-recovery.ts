@@ -37,7 +37,7 @@ export function setRecoverableDraft(draft: RecoverableComposerDraft): void {
     ...details,
     ...(templateSession !== undefined ? { templateSession: { ...templateSession, values: { ...templateSession.values } } } : {}),
     attachments: [...attachments],
-    ...(references !== undefined && references.length > 0 ? { references: [...references] } : {}),
+    ...(references !== undefined && references.length > 0 ? { references: structuredClone(references) } : {}),
   }
   const pending = next.get(draft.conversationId) ?? []
   next.set(draft.conversationId, draft.kind === 'draft' || draft.kind === 'prefill' ? [...pending, recovered] : [recovered, ...pending])

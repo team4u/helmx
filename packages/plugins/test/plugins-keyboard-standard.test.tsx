@@ -441,7 +441,7 @@ describe('builtin:changes and remaining 8 plugins keyboard parity', () => {
       <ChangesInspectorStage
         mode="workbench" selection={{ kind: 'workspace', conversationId: 1 }}
         model={{
-          worktreeEnabled: false, worktrees: [], scopedWorktrees: [], currentWorktree: undefined,
+          worktreeEnabled: false, worktrees: [], scopedWorktrees: [], currentWorktree: undefined, referenceWorkspace: undefined,
           scopedConversationId: 1, fileOpenConversationId: 1, fileOpenRootPath: '/repo', targetKey: 'conv:1',
           activeScope: 'working', effectiveWorkspaceScope: 'working', effectiveCommit: undefined, effectiveBase: undefined,
           isTurnScope: false, turnChanges: [], selectedTurnGroup: undefined, turnOptions: [], turnSelectValue: '',

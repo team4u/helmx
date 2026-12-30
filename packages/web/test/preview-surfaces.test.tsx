@@ -3,7 +3,7 @@ import { PreviewShell } from '../src/conversation/PreviewShell.js'
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, test } from 'vitest'
 import { StrictMode, act, createElement as e, useState } from 'react'
-import { PREVIEW_TOOLBAR_SLOT, type ArtifactMetadata, type ConversationSummary, type PreviewToolbarSlotProps } from '@helmx/protocol'
+import { workspaceFileRef, PREVIEW_TOOLBAR_SLOT, type ArtifactMetadata, type ConversationSummary, type PreviewToolbarSlotProps } from '@helmx/protocol'
 import { actClick, actKey, ensureHappyDom, resetHappyDom, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 import { clickTab, flushPreview as flush, trackObjectUrls } from './helpers/preview.js'
 import { actPointerDown, clickMenuItem } from './helpers/dom-interactions.js'
@@ -338,7 +338,8 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
             })
             await waitForCondition(() => host.querySelector('[data-helmx-selection-bar="true"]') !== null)
             await actClick(host.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button')!)
-            assert.deepEqual([delivered.length, delivered[0]!.references[0]?.provider, delivered[0]!.references[0]?.id, closes], [1, 'core:selection', 'src/demo.ts#L2', 1])
+            assert.deepEqual([delivered.length, delivered[0]!.references[0]?.provider, delivered[0]!.references[0]?.id, closes], [1, 'core:selection', workspaceFileRef({ cwd: '/repo' }, 'src/demo.ts').id, 1])
+            assert.deepEqual(delivered[0]!.references[0]?.range, { startLine: 2 })
             assert.equal(delivered[0]!.insertText, undefined)
             assert.deepEqual(delivered[0]!.references[0]?.quote, { sourceProvider: 'core:workspace', conversationId: 35, text: 'const two = 2' })
           })

@@ -132,7 +132,7 @@ test('prefill/cancelEdit/insertTextState, send success/rollback, slash commands,
 test('send captures the text, attachment and reference staged in the same editor event', async () => {
   const api = stubApi()
   const h = await mount()
-  const reference = { provider: 'core:workspace-file', id: 'spec.md', label: 'Spec' }
+  const reference = { provider: 'core:workspace-file', kind: 'document', id: 'spec.md', label: 'Spec' }
   await act(async () => {
     const composer = h.api()
     composer.setDraftState('Review the spec')
@@ -293,7 +293,7 @@ test('references alone pin membership, and only real group changes require confi
   const api = stubApi()
   const h = await mount()
   const { questions } = h.confirmation
-  const reference = { provider: 'core:workspace-file', id: 'spec.md', label: 'Spec' }
+  const reference = { provider: 'core:workspace-file', kind: 'document', id: 'spec.md', label: 'Spec' }
   setGroup(h, 'a')
   act(() => h.api().stageReference(reference))
   setGroup(h, 'home')
@@ -578,7 +578,7 @@ test('a menu can prefill a source reference without text and preserve the target
   const api = stubApi()
   const h = await mount()
   const port = createPluginClientHostPort(h.store)
-  const references = [{ provider: 'test:source', id: '2', label: 'Two' }]
+  const references = [{ provider: 'test:source', kind: 'document', id: '2', label: 'Two' }]
   act(() => h.api().setDraftState('Local changes'))
   await act(async () => port.openTarget('conversation:1', { draft: { text: '', references } }))
   assert.equal(h.api().text, 'Local changes')
@@ -638,7 +638,7 @@ test('opening a conversation with background stages one unsent draft and preserv
   const api = stubApi()
   const h = await mount()
   const port = createPluginClientHostPort(h.store)
-  const references = [{ provider: 'test:project', id: '1', label: 'One' }]
+  const references = [{ provider: 'test:project', kind: 'document', id: '1', label: 'One' }]
   const stage = (text: string) => act(async () => port.openTarget('conversation:1', { draft: { text, references } }))
   await stage('First topic')
   assert.equal(h.api().text, 'First topic')
@@ -704,7 +704,7 @@ test.each([true, false])('a targeted prefill isolates the saved draft, current a
   const api = stubApi()
   const h = await mount({ conversation: conv(1, { profileId: 'assistant', hasGroupMembership: true, inDefaultGroup: true }), personalAssistant: true })
   const port = createPluginClientHostPort(h.store)
-  const reference = { provider: 'core:workspace-file', id: 'private.md', label: 'Private' }
+  const reference = { provider: 'core:workspace-file', kind: 'document', id: 'private.md', label: 'Private' }
   act(() => { h.api().setDraftState('private'); h.api().stageReference(reference) })
   await h.rerender({ conversation: conv(2), personalAssistant: false })
   act(() => h.api().setDraftState('unrelated'))
@@ -778,7 +778,7 @@ test('draft command settles only submitted content when references change in fli
   setGroup(h, 'a')
   const gate = deferred<void>()
   commandRegistry.register(cmd.pluginId, 'ping', () => gate.promise)
-  const ref = { id: 'one', label: 'File', provider: 'test:files' }
+  const ref = { id: 'one', label: 'File', provider: 'test:files', kind: 'document' }
   const next = { ...ref, id: 'two' }
   act(() => { h.api().setDraftState('Question'); h.api().stageReference(ref) })
   act(() => h.api().runDraftCommand(cmd))

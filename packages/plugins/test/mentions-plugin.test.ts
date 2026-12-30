@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { test, type TestContext } from 'vitest'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import {
-  CORE_CONVERSATION_REF_PROVIDER, CORE_WORKSPACE_REF_PROVIDER, HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
+  CORE_CONVERSATION_REF_PROVIDER, workspaceFileRef, HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
   HelmxError, type ArtifactMetadata, type ConversationSummary, type EnvScanTreeOptions,
   type EnvScanTreeResult, type PluginContextResolver, type PluginDefinition, type Profile,
   type ReadArtifactOptions,
@@ -109,7 +109,7 @@ test('pure helpers: extractSystemSummary, catalog rendering, workspace-files ran
   assert.deepEqual(rankWorkspaceFiles(['pnpm-lock.yaml', '.gitignore', 'a/b/c/deep.ts', 'src/index.ts', 'package.json', 'README.md', 'AGENTS.md'], '').slice(0, 4), ['AGENTS.md', 'README.md', 'package.json', 'src/index.ts'])
   assert.equal(rankWorkspaceFiles(Array.from({ length: 60 }, (_, i) => `src/f-${i}.ts`), '').length, 30)
   assert.deepEqual(rankWorkspaceFiles(['packages/mentions/src/catalog.ts', 'packages/plugins/src/my-mentions.ts', 'packages/plugins/test/mentions-plugin.test.ts', 'packages/plugins/src/mentions.ts'], 'mentions'), ['packages/plugins/src/mentions.ts', 'packages/plugins/test/mentions-plugin.test.ts', 'packages/plugins/src/my-mentions.ts', 'packages/mentions/src/catalog.ts'])
-  assert.deepEqual(toWorkspaceFileCompletionItem('docs\\plugins\\mentions.md').reference, { provider: CORE_WORKSPACE_REF_PROVIDER, id: 'docs/plugins/mentions.md', label: 'mentions.md', hint: 'docs/plugins/mentions.md', icon: 'file-text' })
+  assert.deepEqual(toWorkspaceFileCompletionItem('docs\\plugins\\mentions.md', { cwd: 'C:/repo' }).reference, { ...workspaceFileRef({ cwd: 'C:/repo' }, 'docs/plugins/mentions.md'), label: 'mentions.md', hint: 'docs/plugins/mentions.md', icon: 'file-text' })
 
   let clock = 1000
   const cache = createWorkspaceFileCache({ ttlMs: 3000, maxEntries: 2, now: () => clock })
@@ -119,10 +119,8 @@ test('pure helpers: extractSystemSummary, catalog rendering, workspace-files ran
   assert.equal(cache.get('local', '/a'), undefined); assert.deepEqual(cache.get('local', '/c'), ['c.ts']); cache.clear()
 
   // Artifact pure helpers
-  assert.deepEqual(parseArtifactReferenceId('artifact:art-1'), { artifactId: 'art-1' })
-  assert.deepEqual(parseArtifactReferenceId('artifact:art_2.txt:v1#L10'), { artifactId: 'art_2.txt:v1', startLine: 10, endLine: 10 })
-  assert.deepEqual(parseArtifactReferenceId('artifact:art-3#L2-L8'), { artifactId: 'art-3', startLine: 2, endLine: 8 })
-  for (const bad of ['', 'art-1', 'artifact:', 'artifact:../etc/passwd', 'artifact:sub/file', 'artifact:foo..bar', 'artifact:bad id', 'artifact:art-1#L0', 'artifact:art-1#L8-L2', 'artifact:art-1#L99999999999999999999999']) {
+  assert.deepEqual(parseArtifactReferenceId('1/art-1'), { conversationId: 1, artifactId: 'art-1' })
+  for (const bad of ['0/abc', '1/../passwd', '1/a#L2', '1/sub/file', '1/foo..bar', '1/bad id', '01/art']) {
     assert.throws(() => parseArtifactReferenceId(bad), (e: unknown) => e instanceof HelmxError && e.code === 'validation_error' && e.status === 400)
   }
   assert.ok(isArtifactTextMime('text/markdown; charset=utf-8') && isArtifactTextMime('application/json') && !isArtifactTextMime('application/pdf') && !isArtifactTextMime('image/png'))
@@ -195,7 +193,7 @@ test('角色点名与本轮可用的派工参数一致，正式委托使用 prof
   await env.seedProfile({ id: 'reviewer' })
   const resolver = env.host.consumeCapability<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID).find(p => p.pluginId === MENTIONS_PLUGIN_ID)!.impl
   const mention = async () => (await resolver.resolve({ purpose: 'input', conversation: env.conversations.get(1)!, maxBytes: 4096,
-    reference: { provider: MENTIONS_PLUGIN_ID, id: 'profile:reviewer', label: '@reviewer' } })).content
+    reference: { provider: MENTIONS_PLUGIN_ID, kind: 'profile', id: 'profile:reviewer', label: '@reviewer' } })).content
   const turn = makeTurn({ tools: [tool('collaboration_send')] })
   const catalog = sectionsOf(await env.host.runHook('before_turn', turn as never), turn).find(s => s.id === MENTIONS_CATALOG_SECTION_ID)!.text
   assert.match(catalog, /collaboration_send \(profileId/)
@@ -364,40 +362,40 @@ test('list_artifacts & HELMX_CONTEXT_RESOLVER_CAPABILITY_ID (artifact:* and prof
 
   const resolver = env.host.consumeCapability<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID).find((e) => e.pluginId === MENTIONS_PLUGIN_ID)!.impl
   const conv1 = env.conversations.get(1)!
-  const resolve = (id: string, conv = conv1, maxBytes = 4096, signal?: AbortSignal) =>
-    resolver.resolve({ purpose: 'input', reference: { provider: MENTIONS_PLUGIN_ID, id, label: id }, conversation: conv, maxBytes, ...(signal ? { signal } : {}) })
+  const resolve = (id: string, conv = conv1, maxBytes = 4096, signal?: AbortSignal, range?: { startLine: number; endLine: number }) =>
+    resolver.resolve({ purpose: 'input', reference: { provider: MENTIONS_PLUGIN_ID, kind: id.trim().startsWith('profile:') ? 'profile' : 'artifact', id, label: id, range }, conversation: conv, maxBytes, ...(signal ? { signal } : {}) })
 
   // Artifact resolution: text, line slice, clamp, truncation, binary/huge/stale/EIO, lineage, cross-conv 404
-  assert.equal((await resolve('artifact:art-text')).content, 'line1\nsecret=[REDACTED]\nline3\nline4')
+  assert.equal((await resolve('1/art-text')).content, 'line1\nsecret=[REDACTED]\nline3\nline4')
   assert.deepEqual(readCalls[0]?.options, { maxBytes: ARTIFACT_MAX_RESOLVE_READ_BYTES })
-  assert.equal((await resolve('artifact:art-text#L2-L3')).content, 'secret=[REDACTED]\nline3')
-  const clamped = await resolve('artifact:art-text#L3-L99')
+  assert.equal((await resolve('1/art-text', conv1, 4096, undefined, { startLine: 2, endLine: 3 })).content, 'secret=[REDACTED]\nline3')
+  const clamped = await resolve('1/art-text', conv1, 4096, undefined, { startLine: 3, endLine: 99 })
   assert.ok(clamped.content === 'line3\nline4' && clamped.contextHint?.includes('clamped from requested 99'))
-  await assertRejectsCode(() => resolve('artifact:art-text#L10-L12'), 'validation_error', 400)
-  const trunc = await resolve('artifact:art-text', conv1, 12)
+  await assertRejectsCode(() => resolve('1/art-text', conv1, 4096, undefined, { startLine: 10, endLine: 12 }), 'validation_error', 400)
+  const trunc = await resolve('1/art-text', conv1, 12)
   assert.ok(Buffer.byteLength(trunc.content, 'utf8') <= 12 && trunc.readMoreHint?.includes('read_artifact'))
 
   const rcBin = readCalls.length
-  const pdf = await resolve('artifact:art-pdf')
+  const pdf = await resolve('1/art-pdf')
   assert.ok(readCalls.length === rcBin && pdf.content.includes('application/pdf') && pdf.content.includes('helmx artifacts get art-pdf'))
-  assert.ok((await resolve('artifact:art-png')).content.includes('Binary Artifact: img.dat'))
+  assert.ok((await resolve('1/art-png')).content.includes('Binary Artifact: img.dat'))
   const rcHuge = readCalls.length
-  assert.ok((await resolve('artifact:art-huge')).content.includes('Oversized Text Artifact: huge.log') && readCalls.length === rcHuge)
-  assert.ok(Buffer.byteLength((await resolve('artifact:art-pdf', conv1, 120)).content, 'utf8') <= 120)
-  assert.ok((await resolve('artifact:art-stale-txt')).content.includes('Oversized Text Artifact: stale.log'))
-  const staleBin = await resolve('artifact:art-stale-bin')
+  assert.ok((await resolve('1/art-huge')).content.includes('Oversized Text Artifact: huge.log') && readCalls.length === rcHuge)
+  assert.ok(Buffer.byteLength((await resolve('1/art-pdf', conv1, 120)).content, 'utf8') <= 120)
+  assert.ok((await resolve('1/art-stale-txt')).content.includes('Oversized Text Artifact: stale.log'))
+  const staleBin = await resolve('1/art-stale-bin')
   assert.ok(staleBin.content.includes('Oversized Artifact: stale.bin') && !staleBin.content.includes('read_artifact'))
-  await assert.rejects(() => resolve('artifact:art-eio'), (e: unknown) => (e as { code?: string }).code === 'EIO')
+  await assert.rejects(() => resolve('1/art-eio'), (e: unknown) => (e as { code?: string }).code === 'EIO')
 
   // Lineage inheritance (child & fork inherit; deleted parent & unrelated conv rejected 404 without readArtifact)
-  for (const id of [2, 3]) assert.equal((await resolve('artifact:art-text', env.conversations.get(id)!)).content, 'line1\nsecret=[REDACTED]\nline3\nline4')
+  for (const id of [2, 3]) assert.equal((await resolve('1/art-text', env.conversations.get(id)!)).content, 'line1\nsecret=[REDACTED]\nline3\nline4')
   const rcCross = readCalls.length
   for (const [id, conv, code, st] of [
-    ['artifact:art-404', env.conversations.get(4)!, 'not_found', 404],
-    ['artifact:art-99', conv1, 'not_found', 404],
-    ['artifact:art-text', env.conversations.get(99)!, 'not_found', 404],
-    ['artifact:missing', conv1, 'not_found', 404],
-    ['artifact:../../etc/passwd', conv1, 'validation_error', 400],
+    ['1/art-404', env.conversations.get(4)!, 'not_found', 404],
+    ['1/art-99', conv1, 'not_found', 404],
+    ['1/art-text', env.conversations.get(99)!, 'not_found', 404],
+    ['1/missing', conv1, 'not_found', 404],
+    ['1/../../etc/passwd', conv1, 'validation_error', 400],
   ] as const) await assertRejectsCode(() => resolve(id, conv), code, st)
   assert.equal(readCalls.length, rcCross)
 
@@ -418,6 +416,6 @@ test('list_artifacts & HELMX_CONTEXT_RESOLVER_CAPABILITY_ID (artifact:* and prof
   assert.equal(tightP.totalBytes, Buffer.byteLength(pRev.content))
   assert.match(tightP.readMoreHint ?? '', /core:profiles.get/)
   const ac = new AbortController(); ac.abort()
-  await assertRejectsCode(() => resolve('artifact:art-text', conv1, 4096, ac.signal), 'aborted', 499)
+  await assertRejectsCode(() => resolve('1/art-text', conv1, 4096, ac.signal), 'aborted', 499)
   await assertRejectsCode(() => resolve('profile:reviewer', conv1, 4096, ac.signal), 'aborted', 499)
 })
