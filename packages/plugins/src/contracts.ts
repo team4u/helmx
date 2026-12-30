@@ -52,6 +52,12 @@ import type {
 import { WORKFLOW_DATE_RULE_PRESETS, WORKFLOW_NOTIFY_POLICIES, type WorkflowRuntimeKind } from './contracts-types.js'
 export * from './contracts-types.js'
 
+/** Frozen release pins. The production registry is compared against these in the integration suite. */
+export const STABLE_ACTIONS = [
+  { pluginId: 'builtin:notes', actionId: 'read_text', version: 1, fingerprint: '673ec01674aa9b62ebe1a76e0022a5c1d1c2afa0a29ebfbcdaa25857d65cd3f2' },
+  { pluginId: 'builtin:notes', actionId: 'save', version: 1, fingerprint: '261b153b3a086edeff0b0216dc61ae2bc15b652c4cd5051a31aec6fab2a52289' },
+] as const
+
 // ---------------------------------------------------------------------------
 // workflow 运行 / 定义 / 投影契约（迁自 @helmx/protocol workflow.ts）
 // ---------------------------------------------------------------------------

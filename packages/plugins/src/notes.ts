@@ -235,7 +235,7 @@ export function createNotesPlugin(): PluginDefinition {
         signal,
       })
 
-      type NotesAction<K extends NoteAction> = Pick<PluginActionSpec<ActionInput<K>, ActionOutput<K>>, 'resource' | 'presentationMetaSchema' | 'projectPresentationMeta' | 'sharePresentationMetaWithMcp'> & {
+      type NotesAction<K extends NoteAction> = Pick<PluginActionSpec<ActionInput<K>, ActionOutput<K>>, 'resource' | 'stable' | 'presentationMetaSchema' | 'projectPresentationMeta' | 'sharePresentationMetaWithMcp'> & {
         id: K
         description: string
         idempotent: boolean
@@ -272,6 +272,7 @@ export function createNotesPlugin(): PluginDefinition {
         const expectedBinding = (input: ActionInput<K>) => 'expectedBindingId' in input ? input.expectedBindingId : undefined
         registerNotesAction<K>({
           ...spec,
+          ...(method && { stable: true as const }),
           resource: {
             kind: 'note', tick,
             ...(method && { interface: { id: method === 'read' ? 'helmx.document-text' : 'helmx.document-edit', version: 1, method } }),

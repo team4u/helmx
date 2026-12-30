@@ -105,7 +105,7 @@ const project: Project = {
 }
 const conversation = makeConversation(1, { title: 'Design', nodeId: 'build', updatedAt: 55 })
 const review = makeConversation(2, { title: 'Check tests', status: 'blocked', pendingAskCount: 1, nodeId: 'build', updatedAt: 54 })
-const member = { projectId: 'alpha', joinedAt: 1 }
+const member = { projectId: 'alpha', joinedAt: 1, generation: 1 }
 const item = (c: typeof conversation, bucket: ProjectActivityItem['bucket']): ProjectActivityItem => ({
   conversation: c, bucket, targetConversationId: c.id, membership: member, executions: [],
 })
@@ -171,7 +171,7 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
           return result
         }
         case 'create': return { ...project, name: args.name }
-        case 'current': return state.assigned ? { project: state.project, membership: member } : { project: null, membership: null }
+        case 'current': return state.assigned ? { project: state.project, membership: member, membershipGeneration: member.generation } : { project: null, membership: null }
         case 'move': state.assigned = true; return {}
         case 'messages': {
           const rows = args.conversationId === 4 ? [
@@ -231,7 +231,7 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
   h.port.getSessionDocState = ({ conversationId }) => {
     const projectId = members[conversationId] ?? null
     if (!states.has(projectId)) states.set(projectId, { hasValue: true, connected: true, deleted: false,
-      value: projectId ? { projectId, joinedAt: 1 } : null })
+      value: projectId ? { ...member, projectId } : null })
     return states.get(projectId)!
   }
   h.port.subscribeSessionDoc = (_key, listener) => { membershipListeners.add(listener); return () => membershipListeners.delete(listener) }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, type TestContext } from 'vitest'
-import { HelmxError, type PluginDefinition, type ResourceRef } from '@helmx/protocol'
+import { HelmxError, type ActionPin, type PluginDefinition, type ResourceRef } from '@helmx/protocol'
 import type { WorkflowRunSummary } from '../src/contracts.js'
 import { readJournal } from '../src/workflow/dsl/index.js'
 import { assertRejectsCode, createTempDir, waitFor } from './helpers/plugin-test-env.js'
@@ -32,10 +32,14 @@ async function fixture(t: TestContext) {
     calls: 0, resolved: 0, revokeAfterWrite: false, remap: false, denyBeforeInvoke: false,
     fail: false, idempotent: false, large: false, denySecondRead: false,
   }
-  const open = (mode: 'original' | 'drift' | 'absent' | 'replacement' = 'original') => {
+  const open = (mode: 'original' | 'drift' | 'absent' | 'replacement' | ActionPin = 'original') => {
     const plugin: PluginDefinition = {
       id: mode === 'replacement' ? 'test:other' : provider, name: 'Counter',
       definePlugin(ctx) {
+        if (typeof mode === 'object') {
+          ctx.resourceReceipt({ contract: mode, kind: 'counter', resolve: input => [counter((input as { id: string }).id)] })
+          return
+        }
         ctx.action<{ id: string }, { count: number; value: string }>({
           id: 'increment', description: 'Increment counter', contractVersion: 3, idempotent: state.idempotent,
           inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false },
@@ -96,6 +100,7 @@ async function fixture(t: TestContext) {
       return run.id
     },
     action: (name: string, input: object) => runtime.kernel.plugins.invokeAction(workflow, name, input),
+    increment: () => runtime.kernel.plugins.invokeAction(provider, 'increment', { id: 'alpha' }),
   }
 }
 
@@ -159,6 +164,23 @@ test('原位恢复使用保存脚本快照和原委托，已加载的第二条�
   assert.ok(detail.delegation?.subjects.includes('user:owner'))
   assert.equal(detail.script, script)
   assert.equal(wf.state.calls, 2)
+})
+
+test('保留原契约定位器即可交付历史回执，无需加载写处理器', async t => {
+  const wf = await fixture(t)
+  const first = await wf.run(failAfterWrite)
+  const row = readJournal(wf.path(first.id)).entries[1]
+  assert.ok(row?.type === 'action' && row.ok && typeof row.binding === 'object')
+  await wf.reopen(row.binding.pin)
+  await assert.rejects(wf.increment(), { code: 'unknown_action' })
+  wf.policy('None')
+  const denied = await wf.run(source(), first.id)
+  assert.equal(denied.errorCode, 'workflow_delivery_failed')
+  wf.policy('Viewer')
+  const delivered = await wf.run(source(), denied.id)
+  assert.deepEqual(delivered.result, wf.receipt(), delivered.error)
+  assert.equal(delivered.nodes?.[0]?.cached, true)
+  assert.equal(wf.state.calls, 1)
 })
 
 for (const mode of ['drift', 'absent', 'replacement', 'remap', 'input', 'output'] as const) {

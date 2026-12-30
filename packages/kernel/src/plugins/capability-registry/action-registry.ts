@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import {
   pickDefinedFields,
   pinAction,
+  assertPin,
+  type ResourceReceiptSpec,
   RESOURCE_TICKS,
   type ResourceOperation,
   type ResourceInterfaceSpec,
@@ -89,6 +91,21 @@ const identifier = (v: unknown) => typeof v === 'string' && /^[a-zA-Z0-9][a-zA-Z
 export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
   private readonly interfaces = new Map<string, ResourceInterfaceSpec & { owner: string }>();
 
+  private readonly receipts = new Map<string, ResourceReceiptSpec>();
+
+  registerReceipt(pluginId: string, spec: ResourceReceiptSpec): void {
+    const pin = spec?.contract;
+    if (!pin || pin.pluginId !== pluginId || !identifier(pin.actionId) || !identifier(spec.kind) || typeof spec.resolve !== 'function') {
+      throw new HelmxError('invalid_resource', `Invalid receipt locator for ${pluginId}`, 400);
+    }
+    assertPin(pin, pin);
+    const key = `${pluginId}/${pin.fingerprint}`;
+    if (this.receipts.has(key)) throw new HelmxError('contract_mismatch', 'Duplicate receipt locator', 409);
+    this.receipts.set(key, { contract: { ...pin }, kind: spec.kind, resolve: spec.resolve });
+  }
+
+  receipt(pluginId: string, fingerprint: string) { return this.receipts.get(`${pluginId}/${fingerprint}`); }
+
   registerInterface(owner: string, spec: ResourceInterfaceSpec): void {
     if (!spec || !identifier(spec.id) || !Number.isSafeInteger(spec.version) || spec.version < 1 ||
         !isPlainObject(spec.methods) || !Object.keys(spec.methods).length ||
@@ -103,6 +120,7 @@ export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
 
   override removePlugin(pluginId: string): void {
     for (const [key, spec] of this.interfaces) if (spec.owner === pluginId) this.interfaces.delete(key);
+    for (const [key, spec] of this.receipts) if (spec.contract.pluginId === pluginId) this.receipts.delete(key);
     super.removePlugin(pluginId);
   }
 
