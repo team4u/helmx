@@ -238,7 +238,7 @@ test('Vault asset lifecycle via ScopedNodeFs: allocation, concurrent lock, impor
   assert.deepEqual(await deleteVaultAssetWithFs(fs, svg.path, lockDeps), { path: svg.path, deleted: true })
   await assertRejectsCode(() => deleteVaultAssetWithFs(fs, svg.path, lockDeps), 'not_found', 404)
 
-  // Characterization (P2): escaping dir symlinks refused 403; in-vault dir symlinks readable/deletable
+  // A directory alias must not turn other Vault files into authorized assets.
   const dirVault = await openNotesTestDir(t, 'helmx-notes-dirsym-', { 'inbox/private.txt': 'priv', '.obsidian/ws.json': '{"h":true}' })
   const dirOut = await openNotesTestDir(t, 'helmx-notes-dirsym-out-', { 'leak.png': PNG_BYTES })
   await mkdir(path.join(dirVault, 'assets/2026-12'), { recursive: true })
@@ -249,11 +249,13 @@ test('Vault asset lifecycle via ScopedNodeFs: allocation, concurrent lock, impor
   await assertRejectsCode(() => openVaultAssetStreamWithFs(dfs, 'assets/link-outside/leak.png'), 'notes_path_escape', 403)
   await assertRejectsCode(() => deleteVaultAssetWithFs(dfs, 'assets/link-outside/leak.png', lockDeps, { force: true }), 'notes_path_escape', 403)
   assert.deepEqual(await readdir(dirOut), ['leak.png'])
-  assert.deepEqual((await streamReadAsset(dfs, 'assets/link-inbox/private.txt')).bytes, enc('priv'))
-  assert.deepEqual((await streamReadAsset(dfs, 'assets/link-hidden/ws.json')).bytes, enc('{"h":true}'))
+  for (const path of ['assets/link-inbox/private.txt', 'assets/link-hidden/ws.json']) {
+    await assertRejectsCode(() => streamReadAsset(dfs, path), 'notes_path_escape', 403)
+    await assertRejectsCode(() => deleteVaultAssetWithFs(dfs, path, lockDeps, { force: true }), 'notes_path_escape', 403)
+  }
   await rm(path.join(dirVault, 'assets'), { recursive: true, force: true })
   await symlink(path.join(dirVault, '.obsidian'), path.join(dirVault, 'assets'))
-  assert.deepEqual((await listVaultAssetsWithFs(dfs, host.scanNodeTree)).map((i) => i.path), ['assets/ws.json'])
+  await assertRejectsCode(() => listVaultAssetsWithFs(dfs, host.scanNodeTree), 'notes_path_escape', 403)
 })
 
 test('asset-refs, VaultAssetBlobCache (evict + multi-vault), orphan protection, and external vault allowAnyVaultFolder', async (t) => {

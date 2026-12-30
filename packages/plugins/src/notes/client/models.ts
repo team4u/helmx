@@ -13,7 +13,7 @@ export type NotesVaultInfo = Omit<RegisteredVault, 'bindingId'> & { bindingId?: 
 export type { NoteReadResult, NoteSummary, NoteTreeNode, NoteBacklink, CreateFolderResult } from '../contracts.js'
 export {
   NOTES_DEFAULT_VAULT_ID, noteLineAnchor, validateNoteRevision, NOTES_PLUGIN_ID, NOTES_PROFILE_ID,
-  NOTES_META_DOC, NOTES_SOURCES_DOC, readVaultSources,
+  NOTES_META_DOC,
 } from '../navigation.js'
 export { deriveFilenameTitle as getNoteBasenameTitle } from '../text-primitives.js'
 export const NOTES_STREAM_BATCH_SIZE = 30
@@ -100,6 +100,11 @@ function readErrorParts(err: unknown): { code: unknown; status: unknown; message
     message: str(rec['message']),
     details: asRecord(rec['details']) ?? asRecord(inner?.['details']),
   }
+}
+
+export function isVaultAccessLost(err: unknown): boolean {
+  const { code, status } = readErrorParts(err)
+  return status === 403 || code === 'resource_forbidden' || code === 'resource_changed'
 }
 
 export const isNodeOfflineError = (err: unknown): boolean => {

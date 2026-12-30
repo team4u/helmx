@@ -76,7 +76,7 @@ function mapSourceReadError(err: unknown, sourceLabel: string): never {
 export async function readImportNoteSource(
   host: ImportNoteHost,
   input: ImportNoteInput,
-  context: { conversationId?: number; signal?: AbortSignal },
+  context: { conversationId?: number; signal?: AbortSignal; assertSourceFile: (nodeId: string, path: string) => void },
 ): Promise<ResolvedImportSource> {
   const rawSourcePath = typeof input.sourcePath === 'string' ? input.sourcePath.trim() : ''
   const rawArtifactId = typeof input.artifactId === 'string' ? input.artifactId.trim() : ''
@@ -131,9 +131,10 @@ export async function readImportNoteSource(
     throw new HelmxError('validation_error', `sourcePath must point to a regular file: '${resolvedPath}'`, 400, { nodeId: targetNodeId, sourcePath: resolvedPath })
   }
 
-  const opened = await host
-    .scopedFs({ nodeId: targetNodeId, rootPath: parentDir })
-    .openBinaryStream(baseName, { maxBytes: NOTES_MAX_FILE_BYTES, signal: context.signal })
+  const fs = host.scopedFs({ nodeId: targetNodeId, rootPath: parentDir })
+  const root = await fs.canonicalRoot(context.signal)
+  context.assertSourceFile(targetNodeId, rules.join(root, baseName))
+  const opened = await fs.openBinaryStream(baseName, { maxBytes: NOTES_MAX_FILE_BYTES, signal: context.signal })
     .catch((err) => mapSourceReadError(err, resolvedPath))
 
   let bytes: Uint8Array
@@ -152,7 +153,7 @@ export async function importVaultNoteWithFs(
   fs: ScopedNodeFs,
   source: ResolvedImportSource,
   input: Pick<ImportNoteInput, 'folder' | 'title'>,
-  deps: { redact: (text: string) => string; now?: () => Date; defaultToRoot?: boolean; signal?: AbortSignal },
+  deps: Parameters<typeof createVaultNoteWithFs>[2],
 ): Promise<RawNoteReadResult> {
   const title = typeof input.title === 'string' ? input.title.trim() : ''
   return createVaultNoteWithFs(fs, { folder: input.folder, title: title || source.defaultTitle, content: source.rawContent }, deps)

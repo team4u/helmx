@@ -109,8 +109,9 @@ export async function runGit(cwd: string, args: string[]): Promise<string> {
 export function createNotesAssetsHttpHarness(kernel: KernelRuntime, options: { token?: string; fullHub?: boolean } = {}) {
   const routeBase = `http://localhost/api/plugins/${encodeURIComponent(NOTES_PLUGIN_ID)}/routes/assets`
   if (options.fullHub) {
-    const cred = kernel.processTokens.createProcessToken()
-    return { handler: createHubHandler(kernel), routeBase, authHeaders: { authorization: `Bearer ${cred.token}` }, token: cred.token, dispose: () => cred.dispose() }
+    const token = options.token
+    assert.ok(token)
+    return { handler: createHubHandler(kernel), routeBase, authHeaders: { authorization: `Bearer ${token}` }, token, dispose: () => {} }
   }
   const token = options.token ?? 'test-notes-bearer-token'
   const handler = createHubHandler({
@@ -124,7 +125,8 @@ type WatchFrame = { type: 'ready'; mode: string } | { type: 'changed'; paths: st
 
 export async function attachNotesWatch(h: Awaited<ReturnType<typeof openNotesTestVault>>, scope: unknown) {
   const host = h.kernel.plugins
-  const { ticket } = await host.issueChannelTicket(NOTES_PLUGIN_ID, 'watch', scope, { authKind: 'user' })
+  const { ticket } = await host.withInvocation({ surface: 'http', authKind: 'user' }, undefined,
+    () => host.issueChannelTicket(NOTES_PLUGIN_ID, 'watch', scope, { authKind: 'user' }))
   const grant = host.consumeChannelTicket(NOTES_PLUGIN_ID, 'watch', ticket)
   const frames: WatchFrame[] = []
   const listeners = new Set<(code: number, reason: string) => void>()

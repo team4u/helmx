@@ -1,12 +1,14 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import {
   errorMessageOf,
-  HelmxError, type HelmxPluginContext, type PluginChannelConnection, type ScopedFileChange, type ScopedFileWatcher,
+  HelmxError, type HelmxPluginContext, type PluginChannelConnection, type ResourceDelegation, type ScopedFileChange, type ScopedFileWatcher,
 } from '@helmx/protocol'
 import { NOTES_IGNORED_DIR_NAMES } from './contracts.js'
 import type { NotesIndexSync } from './search-index.js'
 import { normalizeVaultIdParam } from './sources.js'
 import type { ResolvedVaultTarget, VaultRegistry } from './vault-registry.js'
 import { createNotesVaultSync } from './vault-sync.js'
+import { vaultAccess, type VaultAccess } from './resources.js'
 
 const MAX_PATHS = 256
 const MAX_FRAME_BYTES = 64 * 1024
@@ -14,7 +16,7 @@ const WATCH_OPTIONS = { path: '', recursive: true, exclude: { hidden: true, name
 type VaultChange = { paths: string[]; tree: boolean; overflow: boolean }
 interface VaultFeed {
   target: ResolvedVaultTarget
-  clients: Set<PluginChannelConnection>
+  clients: Map<PluginChannelConnection, (change?: VaultChange) => void>
   waiters: Set<{ resolve(change: VaultChange): void; reject(error: unknown): void }>
   controller: AbortController
   watcher?: ScopedFileWatcher
@@ -48,7 +50,7 @@ export function registerVaultWatches(ctx: HelmxPluginContext, registry: VaultReg
     feed.controller.abort()
     const done = Promise.allSettled([feed.running, feed.watcher?.stop()]).then(() => { closing.delete(done) })
     closing.add(done)
-    for (const conn of feed.clients) {
+    for (const conn of feed.clients.keys()) {
       if (error) {
         const code = error instanceof HelmxError ? error.code : 'watch_failed'
         send(conn, JSON.stringify({ type: 'failed', code, message: ctx.host.redact(errorMessageOf(error)) }))
@@ -64,12 +66,19 @@ export function registerVaultWatches(ctx: HelmxPluginContext, registry: VaultReg
     if (!feed.clients.size && !feed.waiters.size) close(feed)
   }
 
+  function visibleChange(access: VaultAccess, change: VaultChange) {
+    access.node()
+    access.vault('read')
+    const paths = change.paths.filter(access.canReadNote)
+    if (change.paths.length && !paths.length && !change.overflow) return
+    const visible = { ...change, paths }
+    return Buffer.byteLength(JSON.stringify({ type: 'changed', ...visible })) > MAX_FRAME_BYTES
+      ? { paths: [], tree: true, overflow: true } : visible
+  }
+
   function notify(feed: VaultFeed, change: VaultChange) {
-    const frame = JSON.stringify({ type: 'changed', ...change })
-    const bounded = Buffer.byteLength(frame) > MAX_FRAME_BYTES ? { paths: [], tree: true, overflow: true } : change
-    const message = bounded === change ? frame : JSON.stringify({ type: 'changed', ...bounded })
-    for (const waiter of feed.waiters) waiter.resolve(bounded)
-    for (const conn of feed.clients) send(conn, message)
+    for (const waiter of feed.waiters) waiter.resolve(change)
+    for (const deliver of feed.clients.values()) deliver(change)
   }
 
   function schedule(feed: VaultFeed) {
@@ -111,7 +120,7 @@ export function registerVaultWatches(ctx: HelmxPluginContext, registry: VaultReg
     const initial = await sync.sync(feed.target, null, signal)
     if (signal.aborted) return
     feed.ready = JSON.stringify({ type: 'ready', mode: watcher.mode })
-    for (const conn of feed.clients) send(conn, feed.ready)
+    for (const deliver of feed.clients.values()) deliver()
     // The initial scan may already have consumed a write made while the watch was opening.
     const paths = initial.paths.filter(path => feed.dirty.has(path))
     if (paths.length) notify(feed, { paths, tree: true, overflow: feed.overflow })
@@ -121,25 +130,37 @@ export function registerVaultWatches(ctx: HelmxPluginContext, registry: VaultReg
     if (stopped) throw new HelmxError('watch_stopped', 'Vault watch service is stopped', 409)
     const prior = feeds.get(target.id)
     if (prior) {
-      if (prior.target.nodeId === target.nodeId && prior.target.vaultDir === target.vaultDir) return prior
+      if (prior.target.bindingId === target.bindingId) return prior
       close(prior)
     }
-    const feed: VaultFeed = { target, controller: new AbortController(), clients: new Set(), waiters: new Set(), dirty: new Set(), overflow: false }
+    const feed: VaultFeed = { target, controller: new AbortController(), clients: new Map(), waiters: new Set(), dirty: new Set(), overflow: false }
     feeds.set(target.id, feed)
     feed.running = open(feed).catch(err => close(feed, err)).finally(() => { feed.running = undefined; schedule(feed) })
     return feed
   }
 
-  ctx.channel<{ vault: string }>({
+  const channelAccess = (vault: string, bindingId: string, caller: ResourceDelegation) => {
+    const binding = registry.resolveVaultBinding(vault, bindingId)
+    return vaultAccess(registry, binding, (chain, tick) => ctx.host.assertResourceAccess(chain, tick, undefined, caller))
+  }
+
+  ctx.channel<{ vault: string; bindingId: string; caller: ResourceDelegation }>({
     id: 'watch',
     authorizeTicket(scope, auth) {
       if (auth.authKind !== 'user') throw new HelmxError('forbidden', 'Vault watch requires a user session', 403)
       if (!scope || typeof scope !== 'object' || Array.isArray(scope) || Object.keys(scope).some(key => key !== 'vault')) {
         throw new HelmxError('validation_error', 'Notes watch accepts only a Vault ID', 400)
       }
-      return { vault: normalizeVaultIdParam((scope as { vault?: string }).vault) }
+      const vault = normalizeVaultIdParam((scope as { vault?: string }).vault)
+      const { bindingId } = registry.resolveVaultBinding(vault)
+      const caller = ctx.host.captureDelegation()
+      if (!caller.subjects.includes('user:owner')) throw new HelmxError('resource_forbidden', 'Missing authenticated Vault watch subject', 403)
+      const access = channelAccess(vault, bindingId, caller)
+      access.vault('read')
+      access.node()
+      return { vault, bindingId, caller }
     },
-    async onConnect(conn, { vault }) {
+    async onConnect(conn, { vault, bindingId, caller }) {
       let detached = false
       let current: VaultFeed | undefined
       conn.onClose(() => {
@@ -148,11 +169,28 @@ export function registerVaultWatches(ctx: HelmxPluginContext, registry: VaultReg
       })
       conn.onMessage(() => conn.close(1008, 'read_only'))
       try {
-        const target = await registry.resolveVaultTarget(vault)
+        const target = await registry.resolveVaultTarget(vault, bindingId)
         if (detached || stopped) { conn.close(1001, 'stopped'); return }
-        current = acquire(target)
-        current.clients.add(conn)
-        if (current.ready) send(conn, current.ready)
+        const access = channelAccess(vault, bindingId, caller)
+        access.node()
+        access.vault('read')
+        const feed = acquire(target)
+        current = feed
+        // Notifications may run in the first subscriber's or a writer's async context.
+        const deliver = AsyncLocalStorage.bind((change?: VaultChange) => {
+          try {
+            if (change) {
+              const visible = visibleChange(access, change)
+              if (visible) send(conn, JSON.stringify({ type: 'changed', ...visible }))
+            } else if (feed.ready) {
+              access.node()
+              access.vault('read')
+              send(conn, feed.ready)
+            }
+          } catch { conn.close(1008, 'vault_access_changed') }
+        })
+        feed.clients.set(conn, deliver)
+        if (feed.ready) deliver()
       } catch (err) {
         if (detached) return
         send(conn, JSON.stringify({ type: 'failed', code: err instanceof HelmxError ? err.code : 'watch_failed', message: ctx.host.redact(String(err)) }))
@@ -168,13 +206,18 @@ export function registerVaultWatches(ctx: HelmxPluginContext, registry: VaultReg
       for (const feed of feeds.values()) close(feed)
       await Promise.all(closing)
     },
-    async wait(target: ResolvedVaultTarget, timeoutMs = 30_000, signal?: AbortSignal) {
+    async wait(target: ResolvedVaultTarget, access: VaultAccess, timeoutMs = 30_000, signal?: AbortSignal) {
       if (signal?.aborted) throw new HelmxError('aborted', 'Vault watch cancelled', 499)
       let cleanup: () => void
       const feed = acquire(target)
       const change = await new Promise<VaultChange | undefined>((resolve, reject) => {
         const abort = () => reject(new HelmxError('aborted', 'Vault watch cancelled', 499))
-        const waiter = { resolve, reject }
+        const waiter = { reject, resolve: AsyncLocalStorage.bind((event: VaultChange) => {
+          try {
+            const visible = visibleChange(access, event)
+            if (visible) resolve(visible)
+          } catch (error) { reject(error) }
+        }) }
         feed.waiters.add(waiter)
         const timer = setTimeout(() => resolve(undefined), timeoutMs)
         signal?.addEventListener('abort', abort, { once: true })
@@ -185,6 +228,9 @@ export function registerVaultWatches(ctx: HelmxPluginContext, registry: VaultReg
           releaseIfIdle(feed)
         }
       }).finally(() => cleanup())
+      access.node()
+      access.vault('read')
+      if (change) change.paths = change.paths.filter(access.canReadNote)
       return {
         vault: target.id, nodeId: target.nodeId, status: change ? 'changed' as const : 'timeout' as const,
         ...(change ?? { paths: [], tree: false, overflow: false }),

@@ -3,7 +3,7 @@ import { NOTES_IGNORED_DIR_NAMES, NOTES_MAX_FILE_BYTES, type NotesIndexResult } 
 import type { NotesIndexSync } from './search-index.js'
 import { buildVaultDeepLinkTarget } from './sources.js'
 import { buildVaultTree, mapVaultFiles, scanVaultTreeEntriesWithFs, type ScannedVaultTreeSnapshot } from './vault.js'
-import { normalizeNoteRelPath } from './vault-path.js'
+import { assertDirectVaultPath, normalizeNoteRelPath } from './vault-path.js'
 import type { ResolvedVaultTarget } from './vault-registry.js'
 
 type Target = Pick<ResolvedVaultTarget, 'id' | 'nodeId' | 'fs'>
@@ -19,8 +19,11 @@ async function scan(target: Target, paths: ReadonlySet<string> | undefined, sign
   const { fs } = target
   if (!paths) return scanVaultTreeEntriesWithFs(fs, { signal })
   const files = await mapVaultFiles([...paths], signal, async path => {
-    try { return await fs.stat(path, signal) } catch (err) {
-      if (err instanceof HelmxError && err.code === 'not_found') return null
+    try {
+      await assertDirectVaultPath(fs, path, signal)
+      return await fs.stat(path, signal)
+    } catch (err) {
+      if (err instanceof HelmxError && (err.code === 'not_found' || err.code === 'notes_path_escape')) return null
       throw err
     }
   })

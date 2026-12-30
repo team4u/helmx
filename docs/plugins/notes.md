@@ -103,10 +103,10 @@ Notes 通过 `builtin:profile/resource-picker` 给角色资料提供单篇或多
 
 ### 3. 跨节点路径安全、离线诚实语义与工作区边界守卫
 
-- **有效 Vault 根目录与跨节点路由**：默认库（`id: 'default'`）由 Notes 配置中的 `vaultNodeId` 和 `vaultDir` 共同定位。更换节点时请同时指定目标节点上的绝对路径。外挂库清单 `{ id, label, nodeId, path }` 持久化于 `ctx.doc('sources', { vaults: [] }, { public: true, durable: true })`。全部文件、资产与 Git 操作统一经由共享跨节点底座 `ctx.host.scopedFs`、`ctx.host.scanNodeTree`、`ctx.host.withTargetLock` 与 `ctx.host.readOnlyGitHistory` 执行（跨 POSIX/Windows 路径规则，绝不对远端路径调用本机 `fs.realpath`）。
+- **有效 Vault 根目录与跨节点路由**：默认库（`id: 'default'`）由 Notes 配置中的 `vaultNodeId` 和 `vaultDir` 共同定位。更换节点时请同时指定目标节点上的绝对路径。外挂库清单 `{ id, label, nodeId, path, bindingId }` 持久化于私有 `sources` 文档。界面监听公开的 `meta.rev`，再通过 `vaults` 获取可见清单。全部文件、资产与 Git 操作统一经由共享跨节点底座 `ctx.host.scopedFs`、`ctx.host.scanNodeTree`、`ctx.host.withTargetLock` 与 `ctx.host.readOnlyGitHistory` 执行（跨 POSIX/Windows 路径规则，绝不对远端路径调用本机 `fs.realpath`）。
 - **0ms 离线快速失败与 FTS5 缓存保留**：远端节点离线时，单库操作与 `@` 引用解析 0ms 直接返回 `409 node_offline`（绝不回退本机）；`NotesSearchIndex.syncAllVaults` 通过 `preserveVaultIds` 完整保留离线挂载库的 SQLite FTS5 与反链缓存行（卸载外部库或更换默认库来源时清理对应记录），同时 `complete_notes` 与 `Mod+K` Omnibox 跳过离线库而不阻塞在线库；前端对离线库展示清晰空态，节点经 `node.changed` 重连后自动增量同步并恢复界面。
 - **显式 `Profile.restrictToCwd` 工作区守卫**：默认 `notes` 角色不设 `restrictToCwd: true`，具备与人类同等跨目录/跨节点挂载平权；当用户对任意沙箱角色显式启用 `Profile.restrictToCwd === true` 时，`add_vault`、`import` 与 `import_asset` 在任何文件系统 IO 前严格强制 **同 `nodeId`** 且目标路径词法与规范路径包含于 `conversation.cwd` 内，越界或跨节点一律返回 `403 path_outside_workspace`。
-- **严格边界校验与流式附件**：只允许 Vault 内相对 POSIX `.md` 路径（拒绝 `..`、绝对路径、反斜杠与 `.` 开头隐藏项），所有读写删均由 `ScopedNodeFs` 强制规范路径 containment 拒绝逃逸符号链接（`403 notes_path_escape`）；保存支持 `expectedSha256` 乐观锁（`409 conflict`）与 `SecretStash` 脱敏；`GET /assets` 通过 `scopedFs.openBinaryStream` 按 `1 MiB` 分块流式输出（避免 20 MiB 单帧 Base64 堆峰值），按魔数嗅探 MIME 并对非 `inlineSafe` 类型强制 `application/octet-stream` + `attachment`。
+- **严格边界校验与流式附件**：只允许 Vault 内相对 POSIX `.md` 路径（拒绝 `..`、绝对路径、反斜杠与 `.` 开头隐藏项），所有读写删均由 `ScopedNodeFs` 强制规范路径 containment 拒绝逃逸符号链接（`403 notes_path_escape`）；保存要求 `expectedSha256` 乐观锁（`409 conflict`）与 `SecretStash` 脱敏；`GET /assets` 通过 `scopedFs.openBinaryStream` 按 `1 MiB` 分块流式输出（避免 20 MiB 单帧 Base64 堆峰值），按魔数嗅探 MIME 并对非 `inlineSafe` 类型强制 `application/octet-stream` + `attachment`。
 
 ### 4. 外部文件变更与草稿保护
 
@@ -118,6 +118,27 @@ Notes 通过 `builtin:profile/resource-picker` 给角色资料提供单篇或多
 - **读取与校验**。`notes.index` 和 `notes.read` 接受 `--live`。有活跃订阅且快照就绪时，`index` 使用已同步的目录快照，`read` 直接读取磁盘正文并查询索引反链。手动刷新请求完整目录校验。`meta.rev` 继续通知库配置变化及未订阅时的操作。无需打开页面，`notes` 角色回合结束仍会触发默认库索引对账。
 - **编辑保护**。阅读或没有未保存内容时可以静默更新。存在草稿时保留本地修改并提示冲突。文件删除或移动后保留已打开的内容。恢复连接后重新核对磁盘，离线期间可以查看上次获取的内容。保存继续使用 `expectedSha256` 校验。
 - **Git**。保存只更新文件，外部变化只刷新派生数据。`init_git` 由用户显式发起，初始化后由用户管理提交。已有仓库可查阅历史和恢复历史正文。
+
+### 5. 资源授权与委托范围
+
+Notes 使用宿主传入的身份和委托链。单篇笔记和附件沿自身、所属库依次查权，节点权限独立检查。重新挂载同一路径也会换发 `bindingId`。授权给单篇笔记不会开放库清单或同级条目。路径按库内相对位置授权，直接文件操作拒绝通过库内符号链接访问其他路径。
+
+| 入口 | 执行时检查 |
+| --- | --- |
+| `vaults`、`index`、`search`、`complete_notes`、反链和项目资料 | `vaults` 只返回可读库。`index` 和项目目录浏览要求库读权，并按单篇读权过滤。跨库检索、补全、反链及项目范围内的指定路径按单篇读权交付。共享索引是内部派生数据。 |
+| `read_text`、`read`、`grep`、`history`、`revision`、`edit`、`save` | 按指定路径检查读写权。编辑和条件保存还会在文件锁内复核库绑定及写权。 |
+| `create`、`import`、`capture_conversation`、`create_folder` | 新建要求库写权。每次分配笔记文件名都检查目标写权，包括重名后的编号。导入会话产物和提炼对话要求来源会话可读，在写入前复核。 |
+| `rename`、`rename_folder` | 要求库、源和目标写权。移动前扫描可处理的 Markdown，无法读取待检查笔记、扫描被截断或任一反链不可写时终止。目录操作还检查每个后代文件。移动后按预检摘要进行条件改写。 |
+| `delete`、`delete_folder` | 检查目标写权，目录递归删除检查库及所有后代文件。请求清理孤立附件时先检查候选附件，排除项只需可读。剩余笔记的引用扫描不完整时保留附件。 |
+| `list_assets`、`download_asset`、`import_asset`、`delete_asset` | 按附件检查读写权，引用路径按笔记读权过滤。下载到会话还要求目标会话可读、可写。上传指定 `notePath` 时要求该笔记可写。强制删除还要求库管理权。 |
+| `watch` 和 Web 监听频道 | 要求库及节点可读。按订阅者过滤变更路径，每次交付复核。撤销库或节点访问后，下一次交付失败，频道断开。目录刷新和溢出仍可发送不含文件名的通知。 |
+| 库管理和 Git 初始化 | `add_vault` 要求 Hub 管理权，`remove_vault` 同时要求 Hub 和库管理权。`update_vault` 修改显示名称需库管理权。`init_git` 需要库管理权和节点写权。 |
+
+**委托限制**
+
+- 从任意文件路径导入笔记或附件需要 Hub 管理权、来源节点读权，并受调用会话工作目录限制。来源落在已挂载库中时再检查对应笔记或附件。Web 监听票据和 `/assets` 上传下载仅供已认证用户使用。下载流逐块复核，已发送的字节无法撤回。
+- 需要在撤权后重新交付历史结果的受限工作流，应使用 `read_text` 和 `save`。宿主可以复核它们的原始笔记链、库绑定和节点。集合、动态命名、跨会话和多文件操作的主目标不能代表每个返回项，当前回执无法逐项复核这些结果。不要将这类回执委托给受限主体重放。
+- 同库的 Notes 写操作串行执行。文件系统的创建、移动和删除接口只能在派发前复核。外部程序直接修改文件、策略在派发后变化或跨节点失败，仍可能导致部分文件已经变更。多文件操作不提供事务回滚，重试前应先核对磁盘与当前引用。Shell 和直接访问文件系统的可信代码另受执行环境约束。
 
 ## 动作与界面扩展点速查
 
@@ -140,7 +161,7 @@ Notes 通过 `builtin:profile/resource-picker` 给角色资料提供单篇或多
 | `edit` | `helmx notes edit <path> [--vault <id>] [--revision <rev>] [--edits <json>]` | 否 | 支持精确替换、整行替换或删除、定向插入、行范围内精确替换、最多 50 项的原子批量编辑和文末追加。按行操作必须传 `revision`。返回精简差异 `diff`、是否发生写入 `replaced` 和可用的新版本。 |
 | `create` | `helmx notes create [--vault <id>] [--folder <dir>] [--title <title>] [--content <md>] [--open-in-workbench]` | 否 | 免覆盖原子新建标准 `.md` 笔记（直接以可读标题命名 `<标题>.md`，冲突自动追加 ` 2`/` 3`；空目录默认写入默认库 `inbox/YYYY-MM/` 或外挂库根目录）、更新索引并通知订阅该库的页面。`openInWorkbench` 只用于从会话工具结果请求展示，命令行创建文件不会控制浏览器。 |
 | `import` | `helmx notes import [sourcePath] [--artifact-id <id>] [--conversation-id <id>] [--node-id <id>] [--vault <id>] [--folder <dir>] [--title <title>]` | 否 | 免复述无损导入本机/远端节点 Markdown 或 UTF-8 文本文件（`sourcePath`，相对路径按当前会话 `cwd` 解析并校验 `restrictToCwd`）或对话产物（`artifactId`，与 `sourcePath` 互斥）至指定 Vault；100% 原样脱敏落盘、同步索引并返回精简元数据与 `target` 深链 |
-| `save` | `helmx notes save <path> --content <md> [--vault <id>] [--expected-sha256 <sha>]` | 否 | 轻量编辑保存，支持 `expectedSha256` CAS 校验（冲突报 `409 conflict`）、脱敏原子落盘、更新索引并通知订阅该库的页面 |
+| `save` | `helmx notes save <path> --content <md> --expected-sha256 <sha> [--vault <id>] [--expected-binding-id <bindingId>]` | 否 | 轻量编辑保存，要求 `expectedSha256` CAS 校验（冲突报 `409 conflict`）、脱敏原子落盘、更新索引并通知订阅该库的页面 |
 | `rename` | `helmx notes rename <path> [--title <title>] [--new-path <relPath>] [--vault <id>]` | 否 | 原子重命名或跨目录移动单篇 `.md` 笔记（拒绝非法文件名字符与重名冲突 `409 already_exists`）、双向重写同库入向与出向相对 Markdown 及 `assets/` 链接、同步 FTS5 索引并通知订阅该库的页面 |
 | `delete` | `helmx notes delete <path> [--vault <id>] [--delete-orphan-assets] [--exclude-assets <json>]` | 否 | 安全删除单篇 `.md`、移除索引并通知订阅该库的页面；显式传入 `deleteOrphanAssets` 时仅检查/清理 `assets/` 内确认无其他引用的孤儿附件，返回 `deletedAssets` 与 `retainedAssets` |
 | `create_folder` | `helmx notes create-folder <path> [--vault <id>]` | 否 | 在笔记库内新建目录（拒绝保留目录 `assets`/隐藏段与重名冲突 `409 already_exists`，空目录在 `index` 树中可见）并通知订阅该库的页面 |

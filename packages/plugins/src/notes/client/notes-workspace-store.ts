@@ -394,7 +394,7 @@ export class NotesWorkspaceStore {
 
   // --- Vaults, SWR Index & List View ---
   fetchVaults = async (opts?: { force?: boolean }): Promise<void> => {
-    await ensureNotesVaults(this.host.ctx, { metaRev: this.host.metaRev, sourcesKey: this.host.sourcesKey, force: opts?.force === true })
+    await ensureNotesVaults(this.host.ctx, { metaRev: this.host.metaRev, force: opts?.force === true })
   }
 
   fetchIndex = async (opts: { silent?: boolean; live?: boolean; vaultId?: string; force?: boolean } = {}): Promise<void> => {

@@ -34,7 +34,6 @@ function setup(initial: NotesVaultInfo[] = [local, work]) {
     tree: (_vault: string): NoteTreeNode[] | Promise<NoteTreeNode[]> => [{ kind: 'file', path: 'plan.md', name: 'plan.md', title: 'Plan' }],
     hits: (): { vault: string; path: string }[] => state.vaults.filter(v => v.online).map(v => ({ vault: v.id, path: 'plan.md' })),
   }
-  let sources = { vaults: initial.slice(1) }
   let meta = { rev: 1 }
   const h = createBuiltinHostHarness({ pluginId, onAction: async (_, action, args) => {
     if (action === 'vaults') return state.load ? state.load() : { vaults: state.vaults }
@@ -49,10 +48,9 @@ function setup(initial: NotesVaultInfo[] = [local, work]) {
   const subscribe = (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener) }
   h.port.getNodes = () => state.nodes
   h.port.subscribeNodes = subscribe
-  h.port.getPluginDocValue = key => key === `${pluginId}/sources` ? sources : key === `${pluginId}/meta` ? meta : undefined
+  h.port.getPluginDocValue = key => key === `${pluginId}/meta` ? meta : undefined
   h.port.subscribePluginDoc = (_, listener) => subscribe(listener)
-  const publish = (event: 'sources' | 'meta' | 'nodes') => act(async () => {
-    if (event === 'sources') sources = { vaults: state.vaults.slice(1) }
+  const publish = (event: 'meta' | 'nodes') => act(async () => {
     if (event === 'meta') meta = { rev: meta.rev + 1 }
     for (const listener of listeners) listener()
   })
@@ -84,7 +82,7 @@ function setup(initial: NotesVaultInfo[] = [local, work]) {
   return { ...h, state, publish, clock, selectedIds, Form, ScopeForm, selection: () => selection, valid: () => valid, listeners, calls, indexed }
 }
 
-test('picker coalesces source and meta notifications, ignores host telemetry and refreshes a live search without scanning unrelated vaults', async () => {
+test('picker coalesces catalog revisions, ignores host telemetry and refreshes a live search without scanning unrelated vaults', async () => {
   const h = setup()
   await h.withMount(<h.Form />, async ({ container }) => {
     await choose(homeNote)
@@ -95,10 +93,9 @@ test('picker coalesces source and meta notifications, ignores host telemetry and
     await choose(workNote)
     h.state.nodes = [...nodes.map(n => ({ ...n, lastSeenAt: 123 })), { id: 'unrelated', kind: 'byom', online: false }]
     await h.publish('nodes')
-    await h.publish('sources')
     assert.ok(h.valid())
     h.state.vaults = [local, { ...work, label: 'Team' }]
-    await h.publish('sources')
+    await h.publish('meta')
     assert.ok(!h.valid())
     await refresh('meta') // Vault refresh schedules a new search.
     await refresh()
@@ -131,10 +128,10 @@ test('a missing node invalidates a saved reference without picker metadata, and 
     assert.ok(h.valid())
     assert.equal(checked(workNote), 'true')
     h.state.vaults = [local, { ...work, bindingId: 'c'.repeat(32) }]
-    await refresh('sources')
+    await refresh('meta')
     assert.ok(!h.valid(), 'a remount at the same directory must not adopt the saved selection')
     h.state.vaults = [local, work]
-    await refresh('sources')
+    await refresh('meta')
     assert.ok(h.valid())
     h.state.nodes = nodes.slice(0, 1)
     await h.publish('nodes')

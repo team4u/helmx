@@ -29,7 +29,7 @@ import { rewriteRelativeNoteLinksByMap } from '../src/notes/markdown-links.js'
 import {
   NOTES_DEFAULT_VAULT_ID, NOTES_MAX_FILE_BYTES, NOTES_PLUGIN_ID, NOTES_PROFILE_ID, NOTES_SKILL_ID,
   NOTES_SOURCES_DOC, NOTES_VAULT_SUBDIRS, type CaptureConversationResult, type EditNoteResult,
-  type NotesVaultInfo, type NotesVaultsResult,
+  type NotesVaultsResult,
 } from '../src/notes/contracts.js'
 import { DEFAULT_NOTES_STARTERS, DEFAULT_NOTES_SYSTEM_MD } from '../src/notes/defaults.js'
 import { noteResource } from '../src/notes/reference.js'
@@ -47,8 +47,8 @@ import {
 } from './helpers/notes-test-harness.js'
 import { assertRejectsCode, deferred, fauxToolMsg, openMinimalRuntime, sameRealPath, waitFor } from './helpers/plugin-test-env.js'
 
-function assetsRoute(kernel: KernelRuntime, fullHub = false) {
-  const http = createNotesAssetsHttpHarness(kernel, { fullHub })
+function assetsRoute(kernel: KernelRuntime, token?: string) {
+  const http = createNotesAssetsHttpHarness(kernel, { fullHub: !!token, token })
   const request = (query: string, body?: BodyInit, headers: Record<string, string> = {}) =>
     http.handler(new Request(http.routeBase + query, { method: body ? 'POST' : 'GET', body, headers: { ...http.authHeaders, ...headers } }))
   const read = (path: string, vault?: string, etag?: string) =>
@@ -367,7 +367,7 @@ test('multi-vault, restrictToCwd, complete_notes, Phase 2 Knowledge Hub (FTS5/ba
       'topics/gateway-notes.md': '---\ntitle: "网关鉴权设计"\n---\n\n参见 [缓存](./cache-architecture.md)。\n',
     },
   })
-  const http = assetsRoute(h.kernel, true)
+  const http = assetsRoute(h.kernel, (await h.kernel.auth.setup('notes-assets-authorization')).token)
   t.onTestFinished(() => http.dispose())
 
   // Mount, overlap guard, ignore dirs, external vault assets & orphan delete boundary
@@ -455,7 +455,8 @@ test('multi-vault, restrictToCwd, complete_notes, Phase 2 Knowledge Hub (FTS5/ba
   assert.equal((await h.invoke('update_vault', { id: 'work-docs', label: 'Handbook' })).label, 'Handbook')
   assert.deepEqual(await h.invoke('remove_vault', { id: 'work-docs' }), { id: 'work-docs', removed: true })
   assert.equal(existsSync(path.join(workDir, 'README.md')), true)
-  assert.deepEqual(((h.kernel.plugins.getPublicDoc(NOTES_PLUGIN_ID, NOTES_SOURCES_DOC).value as { vaults?: NotesVaultInfo[] }).vaults ?? []).map((v) => v.id), ['work-docs-2', 'team-notes'])
+  assert.throws(() => h.kernel.plugins.getPublicDoc(NOTES_PLUGIN_ID, NOTES_SOURCES_DOC), { code: 'plugin_doc_not_found' })
+  assert.deepEqual((await h.invoke('vaults')).vaults.filter(v => !v.isDefault).map(v => v.id), ['work-docs-2', 'team-notes'])
 
   // Explicit 409 model_not_configured without silent fallback
   const noModelDir = await openNotesTestDir(t, 'helmx-notes-nomodel-')

@@ -4,7 +4,8 @@
  */
 import { editableRevision, formatNumberedLines, paginateRawLines } from '@helmx/env-io'
 import { HelmxError, type ScopedNodeFs, type TargetPathRef } from '@helmx/protocol'
-import { normalizeMutableFolderRelPath, normalizeNoteFolderRelPath, normalizeNoteRelPath } from './vault-path.js'
+import type { VaultAccess } from './resources.js'
+import { assertDirectVaultPath, normalizeMutableFolderRelPath, normalizeNoteFolderRelPath, normalizeNoteRelPath } from './vault-path.js'
 import { extractNoteAssetReferences } from './asset-refs.js'
 import {
   NOTES_IGNORED_DIR_NAMES,
@@ -63,6 +64,7 @@ export interface RawFolderDeleteResult extends Omit<DeleteFolderResult, 'vault' 
 export interface DeleteVaultFolderOptions { recursive?: boolean; deleteOrphanAssets?: boolean }
 export interface DeleteVaultNoteOptions { deleteOrphanAssets?: boolean; excludeAssets?: ReadonlyArray<string> }
 export interface DeleteVaultNoteWithFsDeps {
+  access?: VaultAccess
   withTargetLock<T>(target: TargetPathRef, fn: () => Promise<T>, opts?: { signal?: AbortSignal }): Promise<T>
   deleteAsset: (assetRelPath: string) => Promise<{ path: string; deleted: true }>
   normalizeAssetPath: (rawPath: string) => string
@@ -213,7 +215,7 @@ export async function readScannedNote(fs: ScopedNodeFs, path: string, signal?: A
 
 export async function scanVaultAssetReferencesWithFs(
   fs: ScopedNodeFs,
-  options: { excludeNotePath?: string; signal?: AbortSignal } = {},
+  options: { excludeNotePath?: string; signal?: AbortSignal; canRead?: (path: string) => boolean } = {},
 ): Promise<VaultAssetReferenceScanResult> {
   const referencesByAsset = new Map<string, string[]>()
   const { signal, excludeNotePath } = options
@@ -227,7 +229,7 @@ export async function scanVaultAssetReferencesWithFs(
     (e) => (excludeNotePath === undefined || e.relPath !== excludeNotePath) && isValidNoteRelPath(e.relPath),
   )
   await mapVaultFiles(candidates, signal, async (entry) => {
-    if (entry.size > NOTES_MAX_FILE_BYTES) { skippedNoteCount += 1; return }
+    if (entry.size > NOTES_MAX_FILE_BYTES || options.canRead?.(entry.relPath) === false) { skippedNoteCount += 1; return }
     const read = await readScannedNote(fs, entry.relPath, signal)
     if (!read) { skippedNoteCount += 1; return }
     scannedNoteCount += 1
@@ -276,6 +278,7 @@ export async function readVaultNoteWithFs(
   const relPath = normalizeNoteRelPath(rawPath)
   const offset = validatePositiveIntParam('offset', options.offset)
   const limit = validatePositiveIntParam('limit', options.limit)
+  await assertDirectVaultPath(fs, relPath, options.signal)
   const read = await fs.readText(relPath, {
     maxBytes: NOTES_MAX_FILE_BYTES, signal: options.signal, requireExactUtf8: options.editable,
   }).catch((err) => {
@@ -327,7 +330,7 @@ export async function saveVaultNoteWithFs(
 export async function writeUniqueMarkdownNoteWithFs(
   fs: ScopedNodeFs,
   options: { folder: string; title: string; fullContent: string; now?: Date; emptySlugFallback?: string },
-  deps: { redact: (text: string) => string; signal?: AbortSignal },
+  deps: { redact: (text: string) => string; signal?: AbortSignal; assertCreate?: (path: string) => void },
 ): Promise<RawNoteReadResult> {
   assertNoteByteLimit(options.fullContent)
   const folder = options.folder ? normalizeNoteFolderRelPath(options.folder) : ''
@@ -338,6 +341,9 @@ export async function writeUniqueMarkdownNoteWithFs(
   for (let attempt = 1; attempt <= 1000; attempt += 1) {
     const fileName = attempt === 1 ? `${baseName}.md` : `${baseName} ${attempt}.md`
     const relPath = normalizeNoteRelPath(folder ? `${folder}/${fileName}` : fileName)
+    deps.assertCreate?.(relPath)
+    await assertDirectVaultPath(fs, relPath, deps.signal)
+    deps.assertCreate?.(relPath)
     try {
       const written = await fs.createExclusive(relPath, safeContent, {
         maxBytes: NOTES_MAX_FILE_BYTES, mkdirParents: true, signal: deps.signal,
@@ -359,7 +365,7 @@ export async function writeUniqueMarkdownNoteWithFs(
 export async function createVaultNoteWithFs(
   fs: ScopedNodeFs,
   input: CreateNoteInput,
-  deps: { redact: (text: string) => string; now?: () => Date; defaultToRoot?: boolean; signal?: AbortSignal },
+  deps: { redact: (text: string) => string; now?: () => Date; defaultToRoot?: boolean; signal?: AbortSignal; assertCreate?: (path: string) => void },
 ): Promise<RawNoteReadResult> {
   const now = deps.now ? deps.now() : new Date()
   const requestedFolder = input.folder !== undefined ? normalizeNoteFolderRelPath(input.folder) : ''
@@ -377,52 +383,68 @@ export async function createVaultNoteWithFs(
   )
 }
 
-// Unified rename link-rewrite helpers shared by note rename and folder rename
-interface RewriteOptions { vaultId: string; redact: (text: string) => string; signal?: AbortSignal }
+interface RewriteOptions { vaultId: string; redact: (text: string) => string; signal?: AbortSignal; access: VaultAccess }
 
-async function rewriteNote(
-  fs: ScopedNodeFs, path: string, moves: ReadonlyMap<string, string>,
-  { vaultId, redact, signal }: RewriteOptions, oldPath?: string, forceRewrite = false,
-) {
-  let read
-  try {
-    read = await fs.readText(path, { maxBytes: NOTES_MAX_FILE_BYTES, signal })
-  } catch {
-    return null
+// Plan incoming writes before moving anything. A denied backlink cannot be silently skipped after a rename.
+async function planMove(fs: ScopedNodeFs, moves: ReadonlyMap<string, string>, assets: ReadonlyMap<string, string>, deps: RewriteOptions) {
+  const { access, signal, vaultId } = deps
+  const checkTargets = () => {
+    access.vault('write')
+    for (const [from, to] of moves) { access.note(from, 'write'); access.note(to, 'write') }
+    for (const [from, to] of assets) { access.asset(from, 'write'); access.asset(to, 'write') }
   }
-  const snapshot = (content: string, stat: Pick<typeof read, 'sha256' | 'size' | 'mtimeMs'>, rewritten: boolean) => ({
-    doc: { path, content, sha256: stat.sha256, modifiedAt: Math.round(stat.mtimeMs), size: stat.size }, rewritten,
-  })
-  const parent = (name: string) => name.slice(0, name.lastIndexOf('/') + 1)
-  const out = oldPath === undefined ? rewriteRelativeNoteLinksByMap(read.content, vaultId, path, moves)
-    : forceRewrite || parent(oldPath) !== parent(path) ? rewriteMovedNoteOutgoingLinks(read.content, vaultId, oldPath, path, moves)
-    : undefined
-  if (out && out.updatedCount > 0 && out.markdown !== read.content) {
-    const content = redact(out.markdown)
-    try {
-      const written = await fs.writeTextCas(path, content, {
-        expectedSha256: read.sha256, maxBytes: NOTES_MAX_FILE_BYTES, mkdirParents: false, signal,
-      })
-      return snapshot(content, written, true)
-    } catch {
-      // Concurrent edits never fail the rename. Index moved notes even if the rewrite lost its CAS.
+  checkTargets()
+  const digests = new Map<string, string>()
+  const incoming: string[] = []
+  if (moves.size) {
+    const tree = await scanMarkdownTree(fs, signal)
+    if (!tree || tree.truncated) throw new HelmxError('notes_scan_incomplete', 'Cannot verify all incoming links before moving notes', 409)
+    const paths = new Set(moves.keys())
+    for (const { relPath, size } of tree.entries) {
+      if (size <= NOTES_MAX_FILE_BYTES && isValidNoteRelPath(relPath)) paths.add(relPath)
     }
+    await mapVaultFiles([...paths], signal, async path => {
+      access.note(path, 'read')
+      const read = await fs.readText(path, { maxBytes: NOTES_MAX_FILE_BYTES, signal }).catch(error => mapScopedFsNoteError(error, path))
+      const destination = moves.get(path)
+      if (destination) {
+        digests.set(destination, read.sha256)
+      } else {
+        const result = rewriteRelativeNoteLinksByMap(read.content, vaultId, path, moves)
+        if (result.updatedCount > 0 && result.markdown !== read.content) {
+          incoming.push(path)
+          digests.set(path, read.sha256)
+        }
+      }
+    })
   }
-  return snapshot(read.content, read, false)
-}
-
-async function rewriteIncomingVaultLinks(fs: ScopedNodeFs, moves: ReadonlyMap<string, string>, deps: RewriteOptions) {
-  const updatedNotes: NoteDocSnapshot[] = []
-  if (!moves.size || deps.signal?.aborted) return updatedNotes
-  const tree = await scanMarkdownTree(fs, deps.signal)
-  if (!tree || deps.signal?.aborted) return updatedNotes
-  const destinations = new Set(moves.values())
-  const others = tree.entries.filter(e => !destinations.has(e.relPath) && e.size <= NOTES_MAX_FILE_BYTES && isValidNoteRelPath(e.relPath))
-  await mapVaultFiles(others, deps.signal, async ({ relPath }) => {
-    const result = await rewriteNote(fs, relPath, moves, deps)
-    if (result?.rewritten) updatedNotes.push(result.doc)
-  })
-  return updatedNotes
+  return {
+    assertBeforeMove() {
+      checkTargets()
+      for (const path of incoming) access.note(path, 'write')
+    },
+    async rewrite(path: string, oldPath?: string, forceRewrite = false) {
+      access.note(path, 'write')
+      const parent = (name: string) => name.slice(0, name.lastIndexOf('/') + 1)
+      const updated = await fs.updateTextCas(path, ({ content }) => {
+        access.note(path, 'write')
+        const out = oldPath === undefined ? rewriteRelativeNoteLinksByMap(content, vaultId, path, moves)
+          : forceRewrite || parent(oldPath) !== parent(path) ? rewriteMovedNoteOutgoingLinks(content, vaultId, oldPath, path, moves)
+          : undefined
+        return out && out.updatedCount > 0 && out.markdown !== content ? deps.redact(out.markdown) : content
+      }, { expectedSha256: digests.get(path), maxBytes: NOTES_MAX_FILE_BYTES, signal })
+      const { content, sha256, size, mtimeMs, changed } = updated
+      return { doc: { path, content, sha256, size, modifiedAt: Math.round(mtimeMs) }, rewritten: changed }
+    },
+    async rewriteIncoming() {
+      const updated: NoteDocSnapshot[] = []
+      await mapVaultFiles(incoming, signal, async path => {
+        const result = await this.rewrite(path)
+        if (result.rewritten) updated.push(result.doc)
+      })
+      return updated
+    },
+  }
 }
 
 export async function renameVaultNoteWithFs(
@@ -445,25 +467,29 @@ export async function renameVaultNoteWithFs(
     throw new HelmxError('validation_error', "Either 'title' or 'newPath' must be provided to rename a note", 400, { path: oldRelPath })
   }
 
+  deps.access.note(newRelPath, 'write')
+  await assertDirectVaultPath(fs, oldRelPath, deps.signal)
+  await assertDirectVaultPath(fs, newRelPath, deps.signal)
   if (oldRelPath === newRelPath) {
     const read = await fs.readText(oldRelPath, { maxBytes: NOTES_MAX_FILE_BYTES, signal: deps.signal }).catch((err) => mapScopedFsNoteError(err, oldRelPath))
     return { oldPath: oldRelPath, path: newRelPath, title: deriveFilenameTitle(newRelPath), modifiedAt: Math.round(read.mtimeMs), size: read.size, updatedLinks: [], updatedNotes: [] }
   }
 
+  const plan = await planMove(fs, new Map([[oldRelPath, newRelPath]]), new Map(), deps)
+  plan.assertBeforeMove()
   const moved = await fs
     .renameFile(oldRelPath, newRelPath, { mkdirParents: true, overwrite: false, rejectSymlink: true, signal: deps.signal })
     .catch((err) => mapScopedFsNoteError(err, newRelPath))
 
-  const movedMap = new Map([[oldRelPath, newRelPath]])
-  const outgoing = await rewriteNote(fs, newRelPath, movedMap, deps, oldRelPath)
-  const updatedNotes = await rewriteIncomingVaultLinks(fs, movedMap, deps)
+  const outgoing = await plan.rewrite(newRelPath, oldRelPath)
+  const updatedNotes = await plan.rewriteIncoming()
   return {
     oldPath: oldRelPath, path: newRelPath, title: deriveFilenameTitle(newRelPath),
-    modifiedAt: outgoing?.rewritten ? outgoing.doc.modifiedAt : Math.round(moved.mtimeMs),
-    size: outgoing?.rewritten ? outgoing.doc.size : moved.size,
+    modifiedAt: outgoing.rewritten ? outgoing.doc.modifiedAt : Math.round(moved.mtimeMs),
+    size: outgoing.rewritten ? outgoing.doc.size : moved.size,
     updatedLinks: updatedNotes.map(note => note.path).sort((a, b) => a.localeCompare(b)),
     updatedNotes,
-    ...(outgoing ? { renamedNote: outgoing.doc } : {}),
+    renamedNote: outgoing.doc,
   }
 }
 
@@ -489,6 +515,7 @@ async function removeAndSweep(
   const candidates = new Set<string>()
   let incomplete = false
   await mapVaultFiles(paths, deps.signal, async path => {
+    deps.access?.note(path, 'read')
     try {
       const note = await fs.readText(path, { maxBytes: NOTES_MAX_FILE_BYTES, signal: deps.signal })
       for (const ref of extractNoteAssetReferences(path, note.content)) candidates.add(ref.assetPath)
@@ -498,21 +525,33 @@ async function removeAndSweep(
     }
   })
   deps.signal?.throwIfAborted()
+  await mapVaultFiles([...candidates], deps.signal, async path => {
+    deps.access?.asset(path, 'read')
+    await assertDirectVaultPath(fs, path, deps.signal)
+  })
+  for (const path of candidates) {
+    deps.access?.asset(path, policy !== 'folder' && policy.exclude.has(path) ? 'read' : 'write')
+  }
   await remove()
   const deletedAssets: string[] = []
   const retainedAssets: NoteRetainedAsset[] = []
   if (!candidates.size) return { deletedAssets, retainedAssets }
-  const scan = await scanVaultAssetReferencesWithFs(fs, { signal: deps.signal })
+  const scan = await scanVaultAssetReferencesWithFs(fs, { signal: deps.signal, canRead: deps.access?.canReadNote })
   for (const path of policy !== 'folder' ? candidates : [...candidates].sort((a, b) => a.localeCompare(b))) {
     const refs = scan.referencesByAsset.get(path)
     if (policy !== 'folder' && policy.exclude.has(path)) retainedAssets.push({ path, reason: 'excluded' })
     else if (!scan.scanComplete || incomplete) retainedAssets.push({ path, reason: 'reference_scan_incomplete' })
-    else if (refs?.length) retainedAssets.push({ path, reason: 'referenced_by_other_notes', referencedBy: refs })
-    else try {
-      await deps.deleteAsset(path)
-      deletedAssets.push(path)
-    } catch (err) {
-      retainedAssets.push({ path, reason: err instanceof HelmxError && err.code === 'not_found' ? 'not_found' : 'delete_failed' })
+    else if (refs?.length) {
+      for (const ref of refs) deps.access?.note(ref, 'read')
+      retainedAssets.push({ path, reason: 'referenced_by_other_notes', referencedBy: refs })
+    } else {
+      deps.access?.asset(path, 'write')
+      try {
+        await deps.deleteAsset(path)
+        deletedAssets.push(path)
+      } catch (err) {
+        retainedAssets.push({ path, reason: err instanceof HelmxError && err.code === 'not_found' ? 'not_found' : 'delete_failed' })
+      }
     }
   }
   return { deletedAssets, retainedAssets }
@@ -527,7 +566,11 @@ export async function deleteVaultNoteWithFs(
   const relPath = normalizeNoteRelPath(rawPath)
   const excludeSet = new Set((options.excludeAssets ?? []).map((a) => deps.normalizeAssetPath(a)))
   return withVaultCanonicalLock(fs, relPath, 'Note', deps, async () => {
-    const remove = () => fs.removeFile(relPath, { rejectSymlink: true, signal: deps.signal }).catch(err => mapScopedFsNoteError(err, relPath))
+    await assertDirectVaultPath(fs, relPath, deps.signal)
+    const remove = () => {
+      deps.access?.note(relPath, 'write')
+      return fs.removeFile(relPath, { rejectSymlink: true, signal: deps.signal }).catch(err => mapScopedFsNoteError(err, relPath))
+    }
     const swept = await removeAndSweep(fs, deps, options.deleteOrphanAssets === true ? [relPath] : [], remove, { exclude: excludeSet })
     return { path: relPath, deleted: true, ...swept }
   })
@@ -536,9 +579,11 @@ export async function deleteVaultNoteWithFs(
 export async function createVaultFolderWithFs(
   fs: ScopedNodeFs,
   rawFolder: string,
+  access: VaultAccess,
   signal?: AbortSignal,
 ): Promise<{ path: string; created: true }> {
   const folder = normalizeMutableFolderRelPath(rawFolder)
+  await assertDirectVaultPath(fs, folder, signal)
   try {
     await fs.stat(folder, signal)
     throw new HelmxError('already_exists', `Folder '${folder}' already exists`, 409, { path: folder })
@@ -546,6 +591,7 @@ export async function createVaultFolderWithFs(
     if (err instanceof HelmxError && err.code === 'already_exists') throw err
     if (!(err instanceof HelmxError && err.code === 'not_found')) mapScopedFsNoteError(err, folder)
   }
+  access.vault('write')
   await fs.createDir(folder, { recursive: true, signal }).catch((err) => mapScopedFsNoteError(err, folder))
   return { path: folder, created: true }
 }
@@ -557,6 +603,8 @@ export async function renameVaultFolderWithFs(
 ): Promise<RawFolderRenameResult> {
   const oldFolder = normalizeMutableFolderRelPath(input.path)
   const newFolder = normalizeMutableFolderRelPath(input.newPath)
+  await assertDirectVaultPath(fs, oldFolder, deps.signal)
+  await assertDirectVaultPath(fs, newFolder, deps.signal)
   if (oldFolder === newFolder) {
     const st = await fs.stat(oldFolder, deps.signal).catch((err) => mapScopedFsNoteError(err, oldFolder))
     if (st.kind !== 'directory') throw new HelmxError('validation_error', `Path '${oldFolder}' is not a directory`, 400, { path: oldFolder })
@@ -566,18 +614,12 @@ export async function renameVaultFolderWithFs(
     throw new HelmxError('validation_error', `Cannot move folder '${oldFolder}' into its own subfolder '${newFolder}'`, 400, { path: oldFolder, newPath: newFolder })
   }
 
-  const preScan = await scanMarkdownTree(fs, deps.signal)
-  const prefix = `${oldFolder}/`
-  const movedPathMap = new Map<string, string>()
-  const movedNotes: Array<{ oldPath: string; path: string }> = []
-  for (const entry of preScan?.entries ?? []) {
-    if (entry.relPath.startsWith(prefix) && isValidNoteRelPath(entry.relPath)) {
-      const nextRel = `${newFolder}${entry.relPath.slice(oldFolder.length)}`
-      movedPathMap.set(entry.relPath, nextRel)
-      movedNotes.push({ oldPath: entry.relPath, path: nextRel })
-    }
-  }
-  movedNotes.sort((a, b) => a.path.localeCompare(b.path))
+  const contents = await inspectFolderContents(fs, oldFolder, deps.signal)
+  const destinations = (paths: string[]) => new Map(paths.map(path => [path, newFolder + path.slice(oldFolder.length)]))
+  const movedPathMap = destinations(contents.notePaths)
+  const movedNotes = [...movedPathMap].map(([oldPath, path]) => ({ oldPath, path }))
+  const plan = await planMove(fs, movedPathMap, destinations(contents.assets), deps)
+  plan.assertBeforeMove()
 
   await fs
     .renameDir(oldFolder, newFolder, { mkdirParents: true, rejectSymlink: true, signal: deps.signal })
@@ -587,13 +629,12 @@ export async function renameVaultFolderWithFs(
   const updatedLinksSet = new Set<string>()
   if (movedNotes.length > 0 && !deps.signal?.aborted) {
     await mapVaultFiles(movedNotes, deps.signal, async (pair) => {
-      const res = await rewriteNote(fs, pair.path, movedPathMap, deps, pair.oldPath, true)
-      if (!res) return
+      const res = await plan.rewrite(pair.path, pair.oldPath, true)
       if (res.rewritten) updatedLinksSet.add(pair.path)
       movedNoteDocs.push(res.doc)
     })
   }
-  const updatedNotes = await rewriteIncomingVaultLinks(fs, movedPathMap, deps)
+  const updatedNotes = await plan.rewriteIncoming()
   for (const note of updatedNotes) updatedLinksSet.add(note.path)
 
   return {
@@ -608,24 +649,27 @@ export async function renameVaultFolderWithFs(
 
 async function inspectFolderContents(fs: ScopedNodeFs, folder: string, signal?: AbortSignal) {
   const direct = await fs.listDir(folder, signal)
-  if (direct.length === 0) return { notePaths: [] as string[], otherFileCount: 0, directEntryCount: 0 }
-  const notePaths: string[] = []
-  let otherFileCount = 0
+  const notePaths: string[] = [], assets: string[] = []
   const queue: string[] = []
   const classify = (entries: Awaited<ReturnType<ScopedNodeFs['listDir']>>): void => {
     for (const entry of entries) {
-      if (entry.kind === 'directory') queue.push(entry.relPath)
-      else if (entry.kind === 'file' && /\.md$/i.test(entry.name) && isValidNoteRelPath(entry.relPath)) notePaths.push(entry.relPath)
-      else otherFileCount += 1
+      if (entry.kind === 'directory' && entry.relPath.trim() === entry.relPath) queue.push(normalizeNoteFolderRelPath(entry.relPath))
+      else if (entry.kind !== 'file' || entry.relPath.trim() !== entry.relPath) {
+        throw new HelmxError('notes_scan_incomplete', 'The folder contains an entry that cannot be authorized safely', 409)
+      } else if (/\.md$/i.test(entry.name)) notePaths.push(normalizeNoteRelPath(entry.relPath))
+      else assets.push(entry.relPath)
+      if (queue.length + notePaths.length + assets.length > NOTES_MAX_SCAN_FILES) {
+        throw new HelmxError('notes_scan_incomplete', 'The folder is too large to verify safely', 409)
+      }
     }
   }
   classify(direct)
   for (const path of queue) {
-    if (signal?.aborted) break
-    try { classify(await fs.listDir(path, signal)) } catch { otherFileCount += 1 }
+    signal?.throwIfAborted()
+    classify(await fs.listDir(path, signal))
   }
   notePaths.sort((a, b) => a.localeCompare(b))
-  return { notePaths, otherFileCount, directEntryCount: direct.length }
+  return { notePaths, assets, otherFileCount: assets.length, directEntryCount: direct.length }
 }
 
 export async function deleteVaultFolderWithFs(
@@ -637,9 +681,16 @@ export async function deleteVaultFolderWithFs(
   const folder = normalizeMutableFolderRelPath(rawFolder)
   const recursive = options.recursive === true
   return withVaultCanonicalLock(fs, folder, 'Folder', deps, async () => {
+    await assertDirectVaultPath(fs, folder, deps.signal)
     const st = await fs.stat(folder, deps.signal).catch((err) => mapScopedFsNoteError(err, folder))
     if (st.kind !== 'directory') throw new HelmxError('validation_error', `Path '${folder}' is not a directory`, 400, { path: folder })
     const contents = await inspectFolderContents(fs, folder, deps.signal)
+    const check = () => {
+      deps.access?.vault('write')
+      for (const path of contents.notePaths) deps.access?.note(path, 'write')
+      for (const path of contents.assets) deps.access?.asset(path, 'write')
+    }
+    check()
     if (!recursive && contents.directEntryCount > 0) {
       throw new HelmxError(
         'folder_not_empty',
@@ -649,7 +700,10 @@ export async function deleteVaultFolderWithFs(
       )
     }
 
-    const remove = () => fs.removeDir(folder, { recursive, rejectSymlink: true, signal: deps.signal }).catch(err => mapScopedFsNoteError(err, folder))
+    const remove = () => {
+      check()
+      return fs.removeDir(folder, { recursive, rejectSymlink: true, signal: deps.signal }).catch(err => mapScopedFsNoteError(err, folder))
+    }
     const paths = recursive && options.deleteOrphanAssets === true ? contents.notePaths : []
     const swept = await removeAndSweep(fs, deps, paths, remove, 'folder')
     return { path: folder, deleted: true, deletedNotes: contents.notePaths, deletedOtherFiles: contents.otherFileCount, ...swept }
