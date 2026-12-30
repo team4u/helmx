@@ -28,6 +28,14 @@ const stripZone = (h: string): string => { const i = h.indexOf('%'); return i ==
 const bareLower = (h: string): string => stripZone(stripBrackets(h.trim())).toLowerCase()
 const normalizeHostname = (n: string): string => n.trim().replace(/\.+$/, '')
 
+/** A wildcard binds a socket but is not a destination for local clients. */
+export function localCallbackUrl(url: string): string {
+  const parsed = new URL(url)
+  if (!isWildcardHost(parsed.hostname)) return url
+  parsed.hostname = parsed.hostname.includes(':') ? '[::1]' : '127.0.0.1'
+  return parsed.href.replace(/\/$/, '')
+}
+
 export function formatUrlHost(host: string): string {
   const t = host.trim()
   return (t.startsWith('[') && t.endsWith(']')) || !t.includes(':') ? t : `[${t}]`

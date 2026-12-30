@@ -14,6 +14,10 @@ import type { HelmxToolDeps } from '../tool-deps.js'
 
 type EnvDeps = Pick<HelmxToolDeps, 'dataDir' | 'cliBinDir' | 'processToken' | 'hubUrl' | 'envFabric'>
 
+export function nodeHubUrl(deps: Pick<HelmxToolDeps, 'hubUrl' | 'envFabric'>, nodeId: string) {
+  return nodeId === 'local' ? deps.hubUrl : deps.envFabric.getNodeHubUrl(nodeId)
+}
+
 /** Assemble tool env: `process.env < options.env < managed vars` (pinned overrides; see `buildManagedEnv`). */
 export function buildToolEnv(
   deps: EnvDeps,
@@ -68,8 +72,7 @@ export function buildManagedEnv(
     nodeId,
     ...(conversationId !== undefined ? { conversationId } : {}),
   })
-  // Guard remote callback URL: use only registered node's reported hubUrl, else omit (never fall back to local Hub URL).
-  const hubUrl = nodeId === 'local' ? deps.hubUrl : deps.envFabric.getNodeHubUrl(nodeId)
+  const hubUrl = nodeHubUrl(deps, nodeId)
   return {
     HELMX_ENV: '1',
     ...(hubUrl !== undefined ? { HELMX_HUB_URL: hubUrl } : {}),

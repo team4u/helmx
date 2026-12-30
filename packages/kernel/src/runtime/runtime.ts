@@ -41,7 +41,8 @@ import { bootstrapCoreSkills } from './core-skills/index.js'
 import { formatDiagnosticError, type KernelDiagnosticInput } from './diagnostics.js'
 import type { EventHub, SessionDocEventHub } from './events.js'
 import type { ExecutionTargetPort } from './execution-ports.js'
-import type { HubListenInfo } from './hub-access.js'
+import { localCallbackUrl, type HubListenInfo } from './hub-access.js'
+import { requireHttpUrl } from '../shared/request-validation.js'
 import type { ModelRegistry } from './model-registry.js'
 import { waitForNodesOnline } from './node-join-grace.js'
 import type { NodeManager } from './node-manager.js'
@@ -523,8 +524,7 @@ export class KernelRuntime {
   }
 
   setHubUrl(url: string, listen?: HubListenInfo): () => void {
-    if (typeof url !== 'string' || !url) throw new HelmxError('validation_error', `Hub URL must be a non-empty string: ${String(url)}`, 400)
-    const endpoint = { url, listen }
+    const endpoint = { url: localCallbackUrl(requireHttpUrl(url, 'hubUrl').trim()), listen }
     this.endpoint = endpoint
     // A closing listener must never withdraw a newer publication, even on the same port.
     return () => { if (this.endpoint === endpoint) this.endpoint = undefined }

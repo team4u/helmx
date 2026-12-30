@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import type { PluginSecretStore } from '../platform-ports.js'
 import type { PluginDocStore, PluginHostBackend, PluginKvStore, PluginSessionDocStore } from '../plugins/index.js'
 import { createConversationReader } from './conversation-service/resource-access.js'
+import { nodeHubUrl } from './tools/managed-env.js'
 import type { RuntimeHostBackendSource } from './runtime-types.js'
 import type { HelmxStore } from './store.js'
 import { profileDirectoryHelper } from './target-cwd.js'
@@ -145,7 +146,7 @@ export function createPluginHostBackend(runtime: RuntimeHostBackendSource, plugi
 
     nodeIpc: {
       isOnline: (nodeId) => envFabric.isOnline(nodeId),
-      getNodeHubUrl: (nodeId) => envFabric.getNodeHubUrl(nodeId),
+      getNodeHubUrl: (nodeId) => nodeHubUrl(runtime, nodeId),
       nodePlatform: (nodeId) => envFabric.nodePlatformOf(nodeId),
       listNodes: () => structuredClone(runtime.nodes.listNodesSync()),
     },

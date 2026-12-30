@@ -143,8 +143,12 @@ test('only a published listener or an explicit instance URL can supply a local H
   await listener.close()
   assert.equal(local(), undefined)
   assert.equal(kernel.hubUrl, undefined)
-  kernel.setHubUrl('http://localhost:46702')
+  const stale = kernel.setHubUrl('http://localhost:46702')
+  const withdraw = kernel.setHubUrl('http://localhost:46702')
+  stale()
   assert.equal(local()?.listenPort, 46702)
+  withdraw()
+  assert.equal(local(), undefined)
 })
 
 test('startHub integration: GET /api/nodes, /api/nodes/endpoints, POST /api/nodes/issue, 503 unavailable, and publicUrl', async (t) => {
@@ -193,6 +197,7 @@ test('startHub integration: GET /api/nodes, /api/nodes/endpoints, POST /api/node
   // 3. Wildcard 0.0.0.0 listener
   const any = await openHubServer(t, { hostname: '0.0.0.0', prefix: 'helmx-hub-access-any-' })
   const local2 = ((await (await fetch(`${any.base}/api/nodes`, { headers: any.headers })).json()) as NodeRow[]).find((n) => n.id === 'local')!
+  assert.equal(any.kernel.hubUrl, any.base)
   assert.equal(local2.hubAccess?.wildcard, true)
   assert.equal(local2.hubAccess?.loopbackOnly, false)
   assert.ok(local2.hubAccess?.endpoints.some((e) => e.kind === 'loopback' && e.url === `http://127.0.0.1:${any.port}`))

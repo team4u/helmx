@@ -1,7 +1,7 @@
 /**
  * Shared Hub URL & Streamable HTTP MCP server descriptor helpers for `builtin:acp`.
  */
-import { DEFAULT_NODE_ID, type HelmxPluginContext } from '@helmx/protocol'
+import type { HelmxPluginContext } from '@helmx/protocol'
 
 export interface AcpMcpServerHttpSpec {
   type: 'http'
@@ -17,27 +17,7 @@ export function resolveOptionalHubUrlForNode(
   ctx: Pick<HelmxPluginContext, 'host'>,
   nodeId: string,
 ): string | undefined {
-  const direct = ctx.host.nodeIpc.getNodeHubUrl?.(nodeId)?.trim()
-  if (direct && direct !== '') return direct
-
-  if (nodeId !== DEFAULT_NODE_ID) {
-    return undefined
-  }
-
-  const nodes = ctx.host.nodeIpc.listNodes?.()
-  const localNode = nodes?.find((n) => n.id === DEFAULT_NODE_ID)
-  if (localNode?.hubUrl && localNode.hubUrl.trim() !== '') {
-    return localNode.hubUrl.trim()
-  }
-  if (localNode?.hubAccess) {
-    const loopback = localNode.hubAccess.endpoints.find((e) => e.kind === 'loopback')
-    if (loopback?.url) return loopback.url
-    if (localNode.hubAccess.endpoints[0]?.url) return localNode.hubAccess.endpoints[0].url
-    if (localNode.hubAccess.listenPort > 0) {
-      return `http://127.0.0.1:${localNode.hubAccess.listenPort}`
-    }
-  }
-  return undefined
+  return ctx.host.nodeIpc.getNodeHubUrl?.(nodeId)?.trim() || undefined
 }
 
 export function buildMcpHttpSpec(hubUrl: string, token: string): AcpMcpServerHttpSpec {
