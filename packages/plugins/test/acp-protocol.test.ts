@@ -169,6 +169,36 @@ describe('acp JSON-RPC 2.0 transport', () => {
     assert.equal(active, 0)
   })
 
+  test('a late startup read cannot register redactions or publish after stop', async t => {
+    const value = deferred<string>()
+    let registered = 0, published = 0
+    const secrets = { get: () => value.promise, addRedaction: () => { registered++; return () => { registered-- } } }
+    const pool = new AcpProcessPool({
+      ctx: { host: { secrets } } as never, getAgent: () => undefined,
+      getAgents: () => [makeAgent({ secretEnvKeys: ['TEST_KEY'] })], statusDoc: { set() { published++ } } as never,
+    })
+    t.onTestFinished(() => pool.stop())
+    const starting = pool.start()
+    await pool.stop()
+    const atStop = published
+    value.resolve('late')
+    await starting
+    assert.deepEqual([registered, published], [0, atStop])
+  })
+
+  test('stopping a pool cancels its own opening probe and leaves the peer probe running', async () => {
+    const a = memoryPool(), b = memoryPool()
+    const probe = (pool: AcpProcessPool) => pool.probe({ command: 'fake-acp' }, () => {})
+    const cancelled = assertRejectsCode(() => probe(a.pool), 'aborted', 499)
+    const peer = probe(b.pool)
+    await a.pool.stop()
+    assert.equal(a.mem.pipe.stdin.writableEnded, true)
+    await cancelled
+    assert.equal((await peer).ok, true)
+    assert.equal(a.mem.sentFrames().some(frame => frame.method === 'session/new'), false)
+    await b.pool.stop()
+  })
+
   test('a reserved slot cannot publish a warm process after pool shutdown', async () => {
     const { pool, open, mem } = memoryPool(1)
     const opening = open(1)

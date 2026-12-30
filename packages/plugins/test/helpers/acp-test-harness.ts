@@ -156,6 +156,7 @@ export interface AcpHostHarnessOptions {
   restrictToNode?: string
   restrictToCwd?: string
   strictRemoteCwd?: boolean
+  localHubUrl?: string
   remoteHubUrl?: string
   parentProfile?: Profile
   extraProfiles?: Profile[]
@@ -200,6 +201,7 @@ export async function createAcpHostHarness(opts: AcpHostHarnessOptions = {}) {
     return out
   }
 
+  const localHubUrl = opts.localHubUrl ?? 'http://127.0.0.1:3202'
   const baseFixture = createPluginHostBackendFixture()
   const hostBackend = {
     ...baseFixture,
@@ -267,9 +269,9 @@ export async function createAcpHostHarness(opts: AcpHostHarnessOptions = {}) {
     },
     nodeIpc: {
       isOnline: () => true,
-      getNodeHubUrl: (nodeId: string) => (nodeId === 'local' ? 'http://127.0.0.1:3202' : opts.remoteHubUrl),
+      getNodeHubUrl: (nodeId: string) => (nodeId === 'local' ? localHubUrl : opts.remoteHubUrl),
       listNodes: () => [
-        { id: 'local', kind: 'local' as const, online: true, hubUrl: 'http://127.0.0.1:3202' },
+        { id: 'local', kind: 'local' as const, online: true, hubUrl: localHubUrl },
         { id: 'remote-1', kind: 'byom' as const, online: true, ...(opts.remoteHubUrl ? { hubUrl: opts.remoteHubUrl } : {}) },
       ],
     },

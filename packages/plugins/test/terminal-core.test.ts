@@ -79,7 +79,6 @@ import {
   TERMINAL_SUMMARY_DOC, TERMINAL_VIEW_ITEM_SCHEMA,
   WAIT_INPUT_SCHEMA, WAIT_OUTPUT_SCHEMA,
   isAllowedNamedKey,
-  type TerminalIdentityDoc,
   type TerminalServerControlMessage, type TerminalSession,
   type TerminalSessionsDoc, type TerminalWaitResult,
 } from '../src/terminal/contracts.js'
@@ -1299,19 +1298,17 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
 describe('builtin:terminal real local tmux 3.5a & agy integration', () => {
   it('probes real tmux & agy, runs UTF-8 roundtrip, read/hydration/Hook wait, owner isolation, restart CAS, and stop() keeping tmux alive', async (t) => {
     if (!REAL_TMUX_AVAILABLE) t.skip('requires a POSIX host with real tmux installed')
-    const [ownerA, ownerB] = [`testa${randomBytes(4).toString('hex')}`, `testb${randomBytes(4).toString('hex')}`]
-    t.onTestFinished(() => killTestTmuxServer(ownerA, ownerB))
-
     const nodeState = { online: true, platform: process.platform }
     const provider = createLocalPosixProvider(nodeState)
-    const identityDocA = createMemoryDoc<TerminalIdentityDoc>({ ownerId: ownerA, createdAt: Date.now() })
-
     let revokeCalled = 0
-    const { manager: managerA, sessionsDoc, presetsDoc, summaryDoc } = createTestTerminalManager(provider, {
-      identityDoc: identityDocA,
-      debounceMs: 50, onRevokeChannels: () => { revokeCalled += 1 },
+    const { manager: managerA, identityDoc: identityDocA, sessionsDoc, presetsDoc, summaryDoc } = createTestTerminalManager(provider, {
+      ownerId: '', debounceMs: 50, onRevokeChannels: () => { revokeCalled += 1 },
     })
-    await managerA.start()
+    const { manager: managerB } = createTestTerminalManager(provider, { ownerId: '' })
+    await Promise.all([managerA.start(), managerB.start()])
+    const [ownerA, ownerB] = [managerA.ownerId, managerB.ownerId]
+    assert.notEqual(ownerA, ownerB)
+    t.onTestFinished(() => killTestTmuxServer(ownerA, ownerB))
 
     const probe = await managerA.probeNode({ nodeId: 'local' })
     assert.ok(probe.capabilities.supported && probe.capabilities.backend === 'tmux' && probe.capabilities.status === 'ready' && probe.capabilities.available && probe.capabilities.version?.includes('tmux'))
@@ -1352,9 +1349,8 @@ describe('builtin:terminal real local tmux 3.5a & agy integration', () => {
     // Owner isolation & foreign session untouched by reconcile
     assert.equal(spawnSync('tmux', ['-L', tmuxSocketName(ownerA), '-f', '/dev/null', 'new-session', '-d', '-s', 'foreign_unowned', '-c', process.cwd(), '--', '/bin/sh']).status, 0)
     spawnSync('tmux', ['-L', tmuxSocketName(ownerA), '-f', '/dev/null', 'set-option', '-t', 'foreign_unowned', '@helmx_owner', ownerB])
-    const { manager: managerB } = createTestTerminalManager(provider, { ownerId: ownerB })
-    await managerB.start()
-    const createdB = await managerB.create({ nodeId: 'local', cwd: process.cwd(), command: '/bin/sh', title: 'Hub B Shell' })
+    const createdB = await managerB.create({ nodeId: 'local', cwd: process.cwd(), command: '/bin/sh', title: 'Hub B Shell', requestId: 'live-e2e-req-1' })
+    assert.equal(createdB.deduplicated, false)
     assert.ok(managerA.list().items.length === 1 && managerB.list().items.length === 1 && createdB.item.ownerId !== ownerA)
     await managerA.reconcile('local')
     assert.equal(managerA.list().items.length, 1)
@@ -1395,6 +1391,7 @@ describe('builtin:terminal real local tmux 3.5a & agy integration', () => {
       assert.equal(remaining.stdout.trim(), 'foreign_unowned')
       assert.equal(sessionsDoc.get().items.length, 0)
     })
+    assert.equal((await managerB.read({ id: createdB.item.id })).source, 'live_tmux')
     await managerB.close({ id: createdB.item.id })
     await managerB.stop()
   })
@@ -2184,13 +2181,14 @@ describe('builtin:terminal review regression hardening', () => {
 
     try {
       await mkdir(dataDir, { recursive: true }); await mkdir(cwdDir, { recursive: true })
-      const store = new TerminalAttachmentStore({
-        localDataDir: dataDir,
+      const makeStore = (localDataDir: string) => new TerminalAttachmentStore({
+        localDataDir,
         getNodeInfo: (nid) => (nid === 'local' ? { id: 'local', online: true, platform: process.platform === 'win32' ? 'win32' : 'linux' } : nid === 'remote-1' ? { id: 'remote-1', online: remoteOnline, platform: 'linux' } : undefined),
         scopedFs: makeFs,
         exec: async (_n, command) => { remoteExecs.push({ command }); return { exitCode: 0, stdout: command === 'sh' ? '/home/dev/.helmx/cache/terminal-attachments\n' : '', stderr: '' } },
         now: () => Date.UTC(2026, 11, 7, 12, 0, 0), randomHex: () => 'cafebabe',
       })
+      const store = makeStore(dataDir)
       const localSess = makeTerminalSession({ id: 'term_local_1', cwd: cwdDir, presetId: 'agy', tmuxSessionName: 'term_local_1', ownerId: '112233445566' })
       const lr = await store.writeAttachment({ session: localSess, bytes: pdf, filename: '需求 文档 (v2).pdf', contentType: 'application/pdf', restricted: false })
       assert.ok(!lr.restricted && lr.mime === 'application/pdf' && lr.filename === '20261207-120000-cafebabe-需求_文档_v2.pdf' && lr.path.startsWith(join(dataDir, 'attachments', 'term_local_1')))
@@ -2201,11 +2199,11 @@ describe('builtin:terminal review regression hardening', () => {
 
       const restrSess = { ...localSess, id: 'term_restricted_1' }
       const rr = await store.writeAttachment({ session: restrSess, bytes: pdf, filename: 'spec.md', contentType: 'text/markdown', restricted: true })
-      assert.ok(rr.restricted && rr.path.startsWith(join(cwdDir, '.helmx', 'terminal-attachments', 'term_restricted_1')))
+      assert.ok(rr.restricted && rr.path.startsWith(join(cwdDir, '.helmx', 'terminal-attachments', 'term_restricted_1.112233445566')))
 
       const remSess = { ...localSess, id: 'term_remote_1', nodeId: 'remote-1', cwd: '/srv/app' }
       const remR = await store.writeAttachment({ session: remSess, bytes: pdf, filename: 'logs.tar.gz', contentType: 'application/gzip', restricted: false })
-      assert.ok(remR.path === '/home/dev/.helmx/cache/terminal-attachments/term_remote_1/20261207-120000-cafebabe-logs.tar.gz' && remoteFiles.has(remR.path))
+      assert.ok(remR.path === '/home/dev/.helmx/cache/terminal-attachments/term_remote_1.112233445566/20261207-120000-cafebabe-logs.tar.gz' && remoteFiles.has(remR.path))
 
       remoteOnline = false; store.onNodeOffline('remote-1')
       await assert.rejects(() => store.writeAttachment({ session: remSess, bytes: pdf, filename: 'a.pdf', restricted: false }), isHelmxErr('node_offline', 409))
@@ -2213,7 +2211,15 @@ describe('builtin:terminal review regression hardening', () => {
       await assert.rejects(() => stat(join(cwdDir, '.helmx', 'terminal-attachments', 'term_closed_race')))
 
       remoteOnline = true
+      const other = makeStore(join(baseDir, 'second'))
+      const otherRestricted = { ...restrSess, ownerId: '665544332211' }
+      const otherRemote = { ...remSess, ownerId: otherRestricted.ownerId }
+      const peerFile = await other.writeAttachment({ session: otherRestricted, bytes: png, filename: 'spec.md', restricted: true })
+      const peerRemote = await other.writeAttachment({ session: otherRemote, bytes: png, filename: 'logs.tar.gz', restricted: false })
       await store.cleanupSessions([localSess, restrSess, remSess])
+      assert.deepEqual(new Uint8Array(await readFile(peerFile.path)), png)
+      assert.deepEqual(remoteFiles.get(peerRemote.path), png)
+      await other.cleanupSessions([otherRestricted, otherRemote])
       await assert.rejects(() => stat(lr.path))
       await assert.rejects(() => stat(rr.path))
       assert.ok(!remoteFiles.has(remR.path) && remoteExecs.some((c) => c.command === 'rmdir'))

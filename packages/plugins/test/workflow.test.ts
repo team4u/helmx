@@ -909,8 +909,8 @@ describe('WorkflowService', { concurrent: true }, () => {
       host: {
         ...base,
         spawnAgent: async () => { agentRuns++; return { ok: true, text: 'agent-1-done' } },
-        invokeAction: async (p, a, inp, ctx) => {
-          if (a !== 'good_act') return base.invokeAction(p, a, inp, ctx)
+        invokeAction: async (p, a, inp, ctx, origin) => {
+          if (a !== 'good_act') return base.invokeAction(p, a, inp, ctx, origin)
           fixedRuns++
           await ctx?.onCommitted?.({ success: true }, [])
         },

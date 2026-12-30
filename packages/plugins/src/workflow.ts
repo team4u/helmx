@@ -36,6 +36,7 @@ import {
   type WorkflowRunSessionDocState,
   type WorkflowRunsSignalDocState,
 } from './contracts.js'
+import { createActionOrigins } from './workflow/action-origin.js'
 import { AUTOMATION_CAPABILITY_ID, type WorkflowAutomation } from './workflow-automation.js'
 import { registerWorkflowActions, WORKFLOW_STEER_TOOL_NAME, WORKFLOW_SWITCH_MODEL_TOOL_NAME } from './workflow/actions.js'
 import { BACKGROUND_REPORT_RENDERER, createBackgroundPolicy, createBackgroundReporter } from './workflow/background.js'
@@ -287,6 +288,7 @@ export function createWorkflowPlugin(): PluginDefinition {
       const assertRunOwner = (id: number, runId: string | undefined) => {
         if (!runId || depthDoc.get(id)?.runId !== runId) throw new HelmxError('ownership_conflict', '子会话执行归属已改变', 409, { id, runId })
       }
+      const origins = createActionOrigins()
       const workflows = new WorkflowService({
         dataDir: ctx.dataDir,
         kv: runsKv,
@@ -314,7 +316,7 @@ export function createWorkflowPlugin(): PluginDefinition {
             assertResourceAccess: (...args) => ctx.host.assertResourceAccess(...args),
             assertReceiptAccess: (...args) => ctx.host.assertReceiptAccess(...args),
             captureDelegation: () => ctx.host.captureDelegation(),
-            invokeAction: (p, a, i, c) => ctx.host.invokeAction(p, a, i, c),
+            invokeAction: (p, a, i, c, origin) => origins.run(origin, () => ctx.host.invokeAction(p, a, i, c)),
             prepareAction: (p, a, i, c) => ctx.host.prepareAction(p, a, i, c),
             execEnv: (r, o) => ctx.host.execEnv(r, o),
             executionEnv: (n, c) => ctx.host.executionEnv(n, c),
@@ -403,8 +405,10 @@ export function createWorkflowPlugin(): PluginDefinition {
         },
         async stop() {
           projection.beginStopping()
-          if (ctx.host.isClosing && isEffectiveAutoRecover()) await workflows.suspend()
-          else await workflows.close()
+          try {
+            if (ctx.host.isClosing && isEffectiveAutoRecover()) await workflows.suspend()
+            else await workflows.close()
+          } finally { origins.stop() }
           await runsKv.flush()
           await presetsKv.flush()
           await depthDoc.flush()
@@ -422,6 +426,7 @@ export function createWorkflowPlugin(): PluginDefinition {
       ctx.provide<WorkflowAutomation>(AUTOMATION_CAPABILITY_ID, workflows.automation)
       ctx.provide<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID, {
         activityDocs: [WORKFLOW_ACTIVITY_DOC],
+        actionOrigin: origins.current,
         parentExecutionId(id) {
           const owner = registry.ownerOf(id)
           return owner && workflows.findRunHeader(owner)?.status === 'running' ? owner : undefined

@@ -14,7 +14,7 @@ import {
   type PluginActionSpec,
   type Schema,
 } from '@helmx/protocol'
-import { turnSource, WORKFLOW_DATE_RULES_SCHEMA, WORKFLOW_NOTIFY_SCHEMA, type WorkflowRunSummary } from '../contracts.js'
+import { actionOrigin, turnSource, WORKFLOW_DATE_RULES_SCHEMA, WORKFLOW_NOTIFY_SCHEMA, type WorkflowRunSummary } from '../contracts.js'
 import {
   type WorkflowDispatchDeps,
   executeSubagentDispatch,
@@ -24,7 +24,6 @@ import {
   workflowOutputSchema,
   workflowToolInputSchema,
 } from './dispatch-core.js'
-import { actionOrigin } from './action-origin.js'
 import { assertRunAccess, canReadRun, runResources } from './runs/access.js'
 import { WORKFLOW_PLUGIN_ID, workflowDefinitionRef } from './reference-model.js'
 import { hasLaunchTarget } from './runs/launch.js'
@@ -204,7 +203,7 @@ function historyTarget(input: Infer<typeof RESUME_FAILED_INPUT_SCHEMA>, context:
 function launchContext(ctx: HelmxPluginContext, context: PluginActionContext) {
   return compactObj({
     callerConversationId: context.conversationId,
-    upstream: actionOrigin(context),
+    upstream: actionOrigin(ctx, context),
     source: turnSource(ctx, context),
     turnReferences: launchReferences(context),
     signal: context.signal,
@@ -405,7 +404,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     cli: { description: 'Abort a workflow run', positional: RUN_ID_POSITIONAL },
     async handler(input, context) {
       checkRunScope(context, input.runId)
-      await workflows.abort(input.runId, context.authKind === 'user' ? undefined : context.conversationId, actionOrigin(context)?.source.upstreamExecutionId)
+      await workflows.abort(input.runId, context.authKind === 'user' ? undefined : context.conversationId, actionOrigin(ctx, context)?.source.upstreamExecutionId)
       return runViewById(workflows, input.runId)
     },
   })

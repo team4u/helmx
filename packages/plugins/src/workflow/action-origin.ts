@@ -19,14 +19,15 @@ export interface ActionOrigin {
 
 // A plugin can relay a call without forwarding its signal. Keep ancestry local to
 // the invocation and revoke it when the handler returns, even for detached work.
-const actions = new AsyncLocalStorage<{ current?: ActionOrigin }>()
-
-export async function withActionOrigin<T>(origin: ActionOrigin, invoke: () => Promise<T>): Promise<T> {
-  const scope: { current?: ActionOrigin } = { current: origin }
-  try { return await actions.run(scope, invoke) }
-  finally { scope.current = undefined }
-}
-
-export function actionOrigin(context: { callerPluginId?: string }): ActionOrigin | undefined {
-  return context.callerPluginId ? actions.getStore()?.current : undefined
+export function createActionOrigins() {
+  const actions = new AsyncLocalStorage<{ current?: ActionOrigin }>()
+  return {
+    current: () => actions.getStore()?.current,
+    stop: () => actions.disable(),
+    async run<T>(origin: ActionOrigin, invoke: () => Promise<T>): Promise<T> {
+      const scope: { current?: ActionOrigin } = { current: origin }
+      try { return await actions.run(scope, invoke) }
+      finally { scope.current = undefined }
+    },
+  }
 }

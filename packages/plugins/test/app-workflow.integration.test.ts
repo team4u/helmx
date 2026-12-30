@@ -137,6 +137,50 @@ test('DSL action 派工持久记录直接上游，沿用真实消息来源且不
   assert.deepEqual(observed, [undefined, undefined])
 })
 
+test('相同插件和会话 ID 的两个 Hub 嵌套转调时只继承本实例尚未结束的 action 来源', async t => {
+  const a = await makeWfEnv(t)
+  const b = await makeWfEnv(t)
+  assert.notEqual(a.dataDir, b.dataDir)
+  const release = deferred()
+  let detached!: Promise<string>
+  const relay = async (env: typeof a, label: string) => {
+    const result = await env.kernel.plugins.invokeAction('test:bridge', 'launch', { label }, { conversationId: 1 })
+    return String(result)
+  }
+  for (const env of [a, b]) {
+    await env.kernel.plugins.register({
+      id: 'test:bridge',
+      definePlugin(ctx) {
+        ctx.action<{ label: string }, string>({
+          id: 'launch', description: '在当前 Hub 派发',
+          inputSchema: { type: 'object', properties: { label: { type: 'string' } }, required: ['label'], additionalProperties: false },
+          outputSchema: { type: 'string' },
+          async handler({ label }) {
+            const { run } = await ctx.host.invokeAction('builtin:workflow', 'run', {
+              script: `${META('child')}return 1`, label, conversationId: 1, wait: true,
+            }) as { run: WorkflowRunSummary }
+            return run.id
+          },
+        })
+        ctx.action({
+          id: 'relay', description: '跨 Hub 转调', inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+          outputSchema: { type: 'array', items: { type: 'string' } },
+          async handler() {
+            detached = release.promise.then(() => relay(env, 'detached'))
+            return [await relay(b, 'other'), await relay(env, 'local')]
+          },
+        })
+      },
+    })
+  }
+  const { run } = await a.runWorkflow({ script: `${META('outer')}return action('test:bridge.relay', {})`, conversationId: 1, wait: true })
+  release.resolve()
+  const [other, local] = run.result as [string, string]
+  assert.deepEqual((await a.inspectRun(local)).run.source, { conversationId: 1, upstreamExecutionId: run.id })
+  assert.equal((await a.inspectRun(await detached)).run.source, undefined)
+  assert.equal((await b.inspectRun(other)).run.source, undefined)
+})
+
 test('DSL 内部异步 run 继承上游消息用于追溯，不重复唤醒原会话', async t => {
   const env = await makeWfEnv(t)
   const { conversations, plugins } = env.kernel

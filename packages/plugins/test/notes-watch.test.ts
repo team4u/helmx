@@ -15,6 +15,25 @@ test('concurrent live index requests without a watch each return the default Vau
   }
 })
 
+test('两个 Hub 的同名 Vault 和路径独立索引，关闭一个 Hub 后另一个仍能收到文件变化', async t => {
+  const open = async (content: string) => {
+    const hub = await openNotesTestVault(t, { files: { 'same.md': content } })
+    const feed = await attachNotesWatch(hub, { vault: 'default' })
+    t.onTestFinished(feed.close)
+    await waitFor(() => feed.frames[0]?.type === 'ready')
+    const hits = async (query: string) => (await hub.invoke('search', { query })).hits.map(hit => hit.path)
+    return { hub, feed, hits }
+  }
+  const a = await open('alphaOnly'), b = await open('betaOnly')
+  assert.notEqual(a.hub.dataDir, b.hub.dataDir)
+  assert.deepEqual(await Promise.all([a.hits('alphaOnly'), b.hits('alphaOnly'), b.hits('betaOnly')]), [['same.md'], [], ['same.md']])
+  await a.hub.close()
+  assert.deepEqual([a.feed.closed(), b.feed.closed()], [true, false])
+  await writeFile(path.join(b.hub.vaultDir, 'same.md'), 'betaChanged')
+  await waitFor(() => b.feed.frames.some(f => f.type === 'changed' && f.paths.includes('same.md')))
+  assert.deepEqual(await b.hits('betaChanged'), ['same.md'])
+})
+
 test('switching the default Vault during index rejects the old scan and isolates the new root', async t => {
   const h = await openNotesTestVault(t, { files: { 'old.md': '# Old' } })
   const next = path.join(h.dataDir, 'next')

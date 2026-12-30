@@ -5,7 +5,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { canAccess } from '../resource-access.js'
 import { assertAgent, assertNode } from './access.js'
-import { deferredTask, hold, taskWait, watchTask } from '../task-lifetime.js'
+import { PendingTasks, deferredTask, hold, taskWait, watchTask } from '../task-lifetime.js'
 import {
   DEFAULT_NODE_ID,
   HelmxError,
@@ -218,6 +218,7 @@ export class AcpProcessPool {
   private readonly slots = new Map<number, AcpSessionSlot>()
   private readonly inFlightExecutions = new Map<string, number>()
   private readonly openings = new Set<OpenSlotOptions>()
+  private readonly probes = new PendingTasks()
   private readonly openingByAgent = new Map<string, number>()
   private readonly capacityWaiters = new Map<string, Set<AcpCapacityWaiter>>()
   private readonly redactions = new Map<string, () => void>()
@@ -241,7 +242,9 @@ export class AcpProcessPool {
 
   async start(): Promise<void> {
     if (this.lifetime.signal.aborted) this.lifetime = new AbortController()
-    await this.syncAllSecretRedactions()
+    const { signal } = this.lifetime
+    await this.syncAllSecretRedactions(signal)
+    if (signal.aborted) return
     this.publishStatus()
     this.idleTimer = setInterval(() => this.evictExpiredIdleSlots(), this.idleSweepIntervalMs)
     this.idleTimer.unref?.()
@@ -258,6 +261,7 @@ export class AcpProcessPool {
       for (const waiter of queue) waiter.reject(error)
     }
     for (const slot of [...this.slots.values()]) this.destroySlot(slot, { notifyWaiters: false })
+    await this.probes.drain()
     this.releaseAllRedactions()
     this.publishStatus()
   }
@@ -325,11 +329,12 @@ export class AcpProcessPool {
     prev()
   }
 
-  async syncAllSecretRedactions(): Promise<void> {
+  private async syncAllSecretRedactions(signal: AbortSignal): Promise<void> {
     for (const agent of this.getAgents()) {
       for (const varName of agent.secretEnvKeys) {
         const key = secretEnvKey(agent.id, varName)
         const val = await this.ctx.host.secrets.get(key)
+        if (signal.aborted) return
         if (val) this.registerSecretRedaction(key, val)
       }
     }
@@ -486,8 +491,17 @@ export class AcpProcessPool {
   // Probe
   // -------------------------------------------------------------------------
 
-  async probe(input: AcpProbeInput, checkAccess: () => void, signal?: AbortSignal): Promise<AcpProbeResult> {
-    checkAccess()
+  probe(input: AcpProbeInput, checkAccess: () => void, signal?: AbortSignal): Promise<AcpProbeResult> {
+    const lifetime = this.lifetime.signal
+    return this.probes.track(this.runProbe(input, checkAccess, signal ? AbortSignal.any([lifetime, signal]) : lifetime))
+  }
+
+  private async runProbe(input: AcpProbeInput, checkAccess: () => void, signal: AbortSignal): Promise<AcpProbeResult> {
+    const check = () => {
+      if (signal.aborted) throw new HelmxError('aborted', 'ACP probe aborted', 499)
+      checkAccess()
+    }
+    check()
     const existing = input.id ? this.getAgent(input.id) : undefined
     if (input.id !== undefined && existing === undefined && input.command === undefined) {
       throw new HelmxError('not_found', `ACP agent '${input.id}' not found`, 404, { id: input.id })
@@ -502,7 +516,8 @@ export class AcpProcessPool {
     const env = { ...(existing?.env ?? {}), ...(input.env ?? {}) }
 
     using resources = new DisposableStack()
-    const secretEnv: Record<string, string> = { ...(existing ? await this.loadAgentSecrets(existing) : {}) }
+    const secretEnv: Record<string, string> = existing ? await this.loadAgentSecrets(existing) : {}
+    if (existing) check()
     if (input.secretEnv) {
       for (const [k, v] of Object.entries(input.secretEnv)) {
         secretEnv[k] = v
@@ -513,7 +528,6 @@ export class AcpProcessPool {
     const diagnostics: string[] = []
 
     try {
-      checkAccess()
       const cwd = explicitCwd ?? defaultCwd ?? (nodeId === DEFAULT_NODE_ID ? process.cwd() : '.')
       const launch = prepareAcpLaunch({
         command,
@@ -539,7 +553,7 @@ export class AcpProcessPool {
       const { transport, initInfo } = connection
       if (initInfo.agentVersion) diagnostics.push(`agentVersion=${initInfo.agentVersion}`)
 
-      checkAccess()
+      check()
       const sessionRaw = await this.openSession(connection, [])
       captureInitialContextSize = false
       const sessionCatalog = parseSessionOpenResult(sessionRaw, initInfo.initModels)
@@ -550,6 +564,7 @@ export class AcpProcessPool {
         diagnostics,
         signal,
       })
+      check()
       const availableModels = applyProbedContextWindow(refinedModels, sessionCatalog.currentModelId, probedContextSize)
       if (probedContextSize !== undefined) diagnostics.push(`contextWindow=${probedContextSize}`)
 
