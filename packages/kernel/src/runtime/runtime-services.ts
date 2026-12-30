@@ -21,6 +21,7 @@ import {
   type ConversationTreeQuery,
   type ForkCwdResolverCapability,
   type ModelsChangedEvent,
+  type PublicPluginDoc,
   type PluginContextResolver,
   type TurnSettledPayload,
 } from '@helmx/protocol'
@@ -121,7 +122,8 @@ export function assembleRuntimeServices(
     { assertWritable, capture },
   )
   store.ftsRedact = redact
-  const sessionDocStreams = new SessionDocEventHub()
+  const captureDocument = (doc: PublicPluginDoc) => runtime.plugins.capturePublicDoc(doc)
+  const sessionDocStreams = new SessionDocEventHub(captureDocument)
   sessionDocStreams.redact = redact
 
   const late = {
@@ -135,7 +137,7 @@ export function assembleRuntimeServices(
   }
 
   const events = new EventHub({
-    initialSeq: store.eventSeqNow,
+    initialSeq: store.eventSeqNow, captureDocument,
     snapshot: () => {
       const ui = runtime.plugins.listUi()
       const pendingAsks = late.asks.get().listAsks('pending')

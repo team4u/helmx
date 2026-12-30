@@ -1,18 +1,115 @@
 /**
- * Integration tests for dedicated & multiplexed sessionDoc SSE lifecycle (`KernelRuntime` + HTTP hub):
+ * Integration tests for global, dedicated & multiplexed document SSE lifecycle (`KernelRuntime` + HTTP hub):
  * disable/conversation.deleted/kernel.close termination, transient durable:false zero-SQLite path,
  * failed-while-enabled dependency cascading + recovery, and non-active plugin.changed summaries.
  */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { withTimeout } from '@helmx/test-kit'
+import { deferred, withTimeout } from '@helmx/test-kit'
+import { handleApi } from '@helmx/hub-http'
 import { createModels } from '@earendil-works/pi-ai/models'
 import { openAuthenticatedHub } from './helpers/http-api.js'
 import type { PluginSessionDocHandle } from '@helmx/protocol'
 import { openHelmxDatabase } from '../src/runtime/sqlite.js'
 import type { CleanupRegistrar } from './helpers.js'
-import { openTestRuntimeCtx } from './helpers/runtime-fixture.js'
+import { openTestRuntime, openTestRuntimeCtx, type TestRuntime } from './helpers/runtime-fixture.js'
 import { makeTestPlugin } from './helpers/plugin-fixture.js'
+
+// Use the pull-driven HTTP body directly so the socket cannot drain queued frames before teardown.
+async function globalStream(t: CleanupRegistrar, kernel: TestRuntime, afterSeq?: number) {
+  const query = afterSeq === undefined ? '' : `?afterSeq=${afterSeq}&bootId=${kernel.events.bootId}`
+  const response = await handleApi(new Request(`http://hub/api/events${query}`), kernel, undefined, { authKind: 'user' })
+  assert.equal(response.status, 200)
+  const reader = response.body!.getReader()
+  t.onTestFinished(() => reader.cancel().catch(() => {}))
+  return async () => {
+    const chunk = await withTimeout(reader.read(), 3000, 'expected SSE frame')
+    assert.ok(!chunk.done)
+    return new TextDecoder().decode(chunk.value)
+  }
+}
+
+test('global SSE refuses old snapshots, queued updates and staged replay after same-ID registration', async t => {
+  const kernel = await openTestRuntime(t)
+  const id = 'p:replace'
+  let write!: (value: string) => void
+  await kernel.plugins.register(makeTestPlugin(id, ctx => {
+    const doc = ctx.doc('data', 'old snapshot', { public: true, durable: false, project: () => 'masked' })
+    write = doc.set
+  }))
+  const snapshot = await globalStream(t, kernel)
+  const queued = await globalStream(t, kernel)
+  assert.match(await queued(), /masked/)
+  const cursor = kernel.events.seq
+  write('old update')
+  const replay = await globalStream(t, kernel, cursor)
+  assert.match(await replay(), /event: resumed/)
+  await kernel.plugins.unregister(id)
+  const seen: string[] = []
+  await kernel.plugins.register(makeTestPlugin(id, ctx => {
+    const doc = ctx.doc('data', 'new snapshot', { public: true, durable: false, project: value => { seen.push(value); return value } })
+    write = doc.set
+  }))
+  for (const pull of [snapshot, queued, replay]) await assert.rejects(pull, { code: 'plugin_doc_stale' })
+  assert.deepEqual(seen, [])
+  const fresh = await globalStream(t, kernel, cursor)
+  write('new update')
+  write('last update')
+  assert.match(await fresh(), /event: snapshot[\s\S]*new snapshot/)
+  assert.match(await fresh(), /event: plugin\.doc\.updated[\s\S]*new update/)
+  assert.match(await fresh(), /event: plugin\.doc\.updated[\s\S]*last update/)
+  assert.deepEqual(seen, ['new snapshot', 'new update', 'last update'])
+})
+
+test('resume past a disabled document samples a fresh snapshot and continues live', async t => {
+  const kernel = await openTestRuntime(t)
+  let write!: (value: string) => void
+  await kernel.plugins.register(makeTestPlugin('p:gone', ctx => {
+    write = ctx.doc('data', '', { public: true }).set
+  }))
+  const cursor = kernel.events.seq
+  write('old update')
+  await kernel.plugins.disable('p:gone')
+  const fresh = await globalStream(t, kernel, cursor)
+  const first = await fresh()
+  assert.match(first, /event: snapshot/)
+  assert.doesNotMatch(first, /old update/)
+  kernel.events.publish('test:after-disable', {})
+  assert.match(await fresh(), /event: test:after-disable/)
+})
+
+test('a pending global read survives hot enable and receives the projected startup value after activation', async t => {
+  const kernel = await openTestRuntime(t)
+  const started = deferred<void>(), finish = deferred<void>()
+  const id = 'p:hot'
+  await kernel.plugins.register(makeTestPlugin(id, ctx => {
+    const doc = ctx.doc('data', '', { public: true, durable: false, project: value => `public-${value}` })
+    ctx.service({ id: 'init', async start() {
+      doc.set('loading')
+      started.resolve()
+      await finish.promise
+      doc.set('ready')
+    }, stop() {} })
+  }), { enabled: false })
+  const pull = await globalStream(t, kernel)
+  assert.match(await pull(), /event: snapshot/)
+  const pending = pull()
+  const enabling = kernel.plugins.enable(id)
+  try {
+    await Promise.race([started.promise, enabling])
+    kernel.events.publish('test:during-start', {})
+    assert.match(await pending, /event: test:during-start/)
+  } finally { finish.resolve(); await enabling }
+  assert.match(await pull(), /event: plugin\.changed/)
+  assert.match(await pull(), /event: plugin\.doc\.updated[\s\S]*public-ready/)
+
+  await assert.rejects(kernel.plugins.register(makeTestPlugin('p:failed', ctx => {
+    ctx.doc('data', '', { public: true }).set('uncommitted')
+    throw new Error('registration failed')
+  })), /registration failed/)
+  kernel.events.publish('test:after-rollback', {})
+  assert.match(await pull(), /event: test:after-rollback/)
+})
 
 async function openApp(t: CleanupRegistrar) {
   const { runtime: kernel } = await openTestRuntimeCtx(t, {

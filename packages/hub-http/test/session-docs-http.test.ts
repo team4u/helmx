@@ -52,7 +52,7 @@ const backend: PluginHostBackend = {
 
 beforeEach(async () => {
   dataDir = await makeTempDir('helmx-http-sd-')
-  sessionDocHub = new SessionDocEventHub()
+  sessionDocHub = new SessionDocEventHub(doc => pluginHost.capturePublicDoc(doc))
   globalFrames = []
   metricsHandle = undefined
   const auth = new AccountService(dataDir)

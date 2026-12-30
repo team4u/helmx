@@ -37,6 +37,7 @@ export interface PluginSessionDocStore {
 
 export interface PluginDocRegistryOptions {
   sessionStore?: PluginSessionDocStore
+  isPluginActive?: (pluginId: string) => boolean
   assertConversationExists?: (conversationId: number) => { lastEntryId?: number } | void
   assertSessionDocWritable?: (pluginId: string, name: string, conversationId: number) => void
   encryption?: StorageEncryptionPort
@@ -49,8 +50,8 @@ export interface PluginDocRegistryOptions {
 export const PLUGIN_DOC_MAX_JSON_BYTES = 2 * 1024 * 1024
 const identity = (text: string) => text
 
-type Registration = { isPublic: boolean; durable: boolean; project?: (value: unknown, id?: number) => unknown } & (
-  | { kind: 'doc'; read(): unknown; capture(): () => unknown; reset(): void }
+type Registration = { generation: symbol; isPublic: boolean; durable: boolean; project?: (value: unknown, id?: number) => unknown } & (
+  | { kind: 'doc'; read(): unknown; capture(): () => unknown; reset(): void; pending: boolean }
   | { kind: 'sessionDoc'; read(id: number, store?: PluginSessionDocStore): unknown; capture(id: number, store?: PluginSessionDocStore): () => unknown; transient?: Map<number, unknown>; storageName: string; encode(value: unknown): { json: string } }
 )
 
@@ -147,15 +148,22 @@ export class PluginDocRegistry {
       const value = durable ? read() : current
       return () => (durable ? value : structuredClone(value))
     }
+    const registration: Registration = {
+      kind: 'doc', generation: Symbol(), isPublic, durable, project: projectValue, read, capture,
+      reset: () => { current = fallback }, pending: false,
+    }
     const write = (next: T) => {
       const { value, json } = encode(next)
       if (!durable) current = value
       else if (this.store.setJson) this.store.setJson(key, json)
       else this.store.set(key, value)
-      if (isPublic) this.emitDocUpdated(pluginId, name, durable ? value : structuredClone(value))
+      if (!isPublic) return
+      // Before activation the projection cannot run. Publish the committed value after plugin.changed.
+      registration.pending = this.options.isPluginActive?.(pluginId) === false
+      if (!registration.pending) this.emitDocUpdated(pluginId, name, durable ? value : structuredClone(value))
     }
     const get = () => { assertUsable(); return read() }
-    docs.set(name, { kind: 'doc', isPublic, durable, project: projectValue, read, capture, reset: () => { current = fallback } })
+    docs.set(name, registration)
     return {
       get,
       set: (next) => { assertUsable(); write(next) },
@@ -226,7 +234,7 @@ export class PluginDocRegistry {
       publish(conversationId, value)
     }
     const get = (id: number) => { guard(id); return read(id) }
-    docs.set(name, { kind: 'sessionDoc', isPublic, durable, project: projectValue, read, capture, transient, storageName, encode })
+    docs.set(name, { kind: 'sessionDoc', generation: Symbol(), isPublic, durable, project: projectValue, read, capture, transient, storageName, encode })
     return {
       get,
       set: (id, next) => { guard(id); write(id, next) },
@@ -261,6 +269,21 @@ export class PluginDocRegistry {
   private publicDoc(pluginId: string, name: string): Registration | undefined {
     const doc = this.docs.get(pluginId)?.get(name)
     return doc?.isPublic ? doc : undefined
+  }
+
+  publishPendingDocs(pluginId: string): void {
+    for (const [name, doc] of this.docs.get(pluginId) ?? []) {
+      if (doc.kind !== 'doc' || !doc.pending) continue
+      doc.pending = false
+      this.emitDocUpdated(pluginId, name, doc.read())
+    }
+  }
+
+  capturePublicDoc({ pluginId, name }: PublicPluginDoc): () => boolean {
+    // A replay entry must not retain an unloaded provider or its projection closure.
+    const generation = this.publicDoc(pluginId, name)?.generation
+    return () => generation !== undefined && this.options.isPluginActive?.(pluginId) !== false &&
+      generation === this.publicDoc(pluginId, name)?.generation
   }
 
   getPublicDoc(pluginId: string, name: string, isPluginActive: boolean): PublicPluginDoc {

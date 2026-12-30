@@ -164,6 +164,10 @@ export class PluginHost {
       },
       {
         sessionStore: options.sessionDocs,
+        isPluginActive: pluginId => {
+          const state = this.plugins.get(pluginId);
+          return state !== undefined && isPluginStateActive(state);
+        },
         encryption: options.encryption,
         contextId: options.sessionContextId,
         assertConversationExists: (id) => options.host.getConversation(id),
@@ -514,6 +518,10 @@ export class PluginHost {
     });
   }
 
+  capturePublicDoc(doc: PublicPluginDoc): () => boolean {
+    return this.docRegistry.capturePublicDoc(doc);
+  }
+
   projectPublicDoc<T extends PublicPluginDoc>(doc: T): T {
     this.assertNotDisposed();
     assertActive(requirePlugin(this.plugins, doc.pluginId));
@@ -549,7 +557,7 @@ export class PluginHost {
     return false;
   }
 
-  conversationGroupMembershipReader(pluginId: string, name: string): ((id: number) => string | null) | undefined {
+  conversationGroupMembershipReader(pluginId: string, name: string, view: 'authoritative' | 'public' = 'authoritative'): ((id: number) => string | null) | undefined {
     const state = this.plugins.get(pluginId);
     const group = state && isPluginStateActive(state) && state.conversationGroups?.find(g => g.doc === name);
     if (!group || !group.membershipDoc || !group.membershipField) return;
@@ -562,6 +570,10 @@ export class PluginHost {
       let record: unknown;
       try { record = JSON.parse(raw); }
       catch { throw invalid(); }
+      if (view === 'public') {
+        record = this.projectPublicDoc({ pluginId, name: membershipDoc, conversationId: id, value: record }).value;
+        if (record === null) return null;
+      }
       const value = isPlainObject(record) && ownValue(record, membershipField);
       if (typeof value !== 'string' || !value.trim()) throw invalid();
       return value;
@@ -569,7 +581,7 @@ export class PluginHost {
   }
 
   readConversationGroupMemberships(pluginId: string, name: string, conversationIds: readonly number[]) {
-    const read = this.conversationGroupMembershipReader(pluginId, name);
+    const read = this.conversationGroupMembershipReader(pluginId, name, 'public');
     if (!read) throw new HelmxError('conversation_directory_unavailable', `Point membership reads are unavailable for ${pluginId}/${name}`, 409, { pluginId, name });
     return { items: conversationIds.map(conversationId => {
       let conversation: ConversationSummary;
