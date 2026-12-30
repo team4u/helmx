@@ -1,7 +1,7 @@
 import { useCallback, useContext, useMemo } from 'react'
-import type { PluginClientContext } from '@helmx/protocol/browser'
+import { parseNavigationTarget, type PluginClientContext } from '@helmx/protocol/browser'
 import { useScreenTabHost } from '@helmx/ui'
-import { PluginClientHostContext, type WorkbenchNavigation } from './host-port.js'
+import { ConversationPreviewContext, PluginClientHostContext, type WorkbenchNavigation } from './host-port.js'
 import { useHostSubscription } from './internal/hooks.js'
 import { resolveWorkbenchPanelTabId, useRequiredPluginContextBase } from './plugin-context.js'
 import { useScreenParams } from './screen-params.js'
@@ -39,8 +39,13 @@ export function useConversationComparison(): boolean {
 export function useConversationLink(): PluginClientContext['openScreen'] {
   const ctx = useRequiredPluginContextBase()
   const binding = useNavigationBinding()
+  const preview = useContext(ConversationPreviewContext)
   return useCallback((target, options) => {
+    if (preview.dismiss && !options?.draft && !options?.tabMode && !options?.history && !options?.replaceTarget) {
+      const link = parseNavigationTarget(target)
+      if (link?.kind === 'conversation') return preview.open(link.conversationId, link.entryId, undefined, { askId: options?.askId })
+    }
     if (binding?.getSnapshot().canCompare) ctx.openSplitScreen(target, options)
     else ctx.openScreen(target, options)
-  }, [binding, ctx])
+  }, [binding, ctx, preview])
 }

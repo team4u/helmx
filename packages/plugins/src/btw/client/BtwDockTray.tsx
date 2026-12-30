@@ -11,7 +11,6 @@ import {
   ConversationActivityLine, MarkdownView, truncateText, useComposerCommand, useConversation, useConversationPreview, useConversationSummaries, usePluginAction, usePluginContext,
   usePluginLocale, usePluginSessionDocState, usePluginTranslator, useSharedNowMs,
 } from '@helmx/plugin-client'
-import { useBtwNavigation } from './use-btw-navigation.ts'
 import { BTW_COPY, btwActionFailedNotice, btwJoinSelectedCountLabel, btwTrayOpenAria, btwTurnLabel, type BtwActionVerb } from './copy.ts'
 import {
   btwInterruptionHint, btwParentTrayStatusLabel, btwParentTrayStatusLight, deriveBtwTraySnippet, extractBtwConversationId,
@@ -33,7 +32,7 @@ function useBtwAction(verb: BtwActionVerb) {
 function useBtwCommand(conversationId: number, resumeId?: number, replacing = false) {
   const ctx = usePluginContext()
   const zh = usePluginLocale() === 'zh-CN'
-  const open = useBtwNavigation(ctx.openConversationInSplit)
+  const open = useConversationPreview(ctx.openConversationInSplit)
   const active = useRef(false)
   useEffect(() => { active.current = true; return () => { active.current = false } }, [conversationId])
   useComposerCommand(BTW_COMMAND_ID, meta => {

@@ -3,7 +3,6 @@ import { useLayoutEffect, useState } from 'react'
 import { useConversation, useConversationLink, usePluginClientHost, usePluginConfig, usePluginContext, usePluginLocale } from '@helmx/plugin-client'
 import { Callout, ModalDialog, Stack } from '@helmx/ui'
 import { extractBtwConversationId } from './models.ts'
-import { useBtwNavigation } from './use-btw-navigation.ts'
 import { BTW_ACTION_ASK } from './types.ts'
 
 export function BtwSelectionActions({ registerActions, ...source }: SelectionProps) {
@@ -23,8 +22,7 @@ function QuestionDialog({ conversationId, text, quotes, expectedScope, sourceIss
   const Draft = usePluginClientHost().conversationDraft
   const { summary } = useConversation(conversationId, { includeDetail: false, includeLive: false })
   const config = usePluginConfig<{ model?: string }>()
-  const link = useConversationLink()
-  const open = useBtwNavigation(id => link(`conversation:${id}`))
+  const open = useConversationLink()
   const [parent] = useState(summary)
   const issue = sourceIssue || (!parent || !summary ? zh ? '原会话不可用' : 'Source unavailable' : undefined)
   return <Draft initial={parent && { profileId: parent.profileId, text, references: [...quotes] }} action={{
@@ -40,7 +38,7 @@ function QuestionDialog({ conversationId, text, quotes, expectedScope, sourceIss
       if (!id || id === conversationId) throw new Error(zh ? '未收到临时会话编号。' : 'Missing side conversation ID.')
       return id
     },
-  }} onAccepted={id => { close(true); open(id) }}>
+  }} onAccepted={id => { close(true); open(`conversation:${id}`) }}>
     {(editor, sending) => <ModalDialog open allowFullscreen mobilePreview sheet={mobile} title={label} onClose={() => close()} closeDisabled={sending}>
       <div className="conversation-preview-draft">
         <Stack gap="sm">

@@ -1,8 +1,11 @@
-import { useCallback, useContext, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from 'react'
 import { IconButton, isElementVisibleInDocument, KeepAliveBoundary, ModalDialog, SegmentedControl, useIsomorphicLayoutEffect, type ModalDialogProps } from '@helmx/ui'
-import { ConversationPreviewContext, usePluginClientHost, type ConversationPreviewTarget } from './host-port.js'
+import { ConversationPreviewContext, PluginClientHostContext, usePluginClientHost, type ConversationPreviewTarget, type PluginClientHostPort } from './host-port.js'
 import { useKeyedHostSubscription } from './internal/hooks.js'
 import { usePluginLocale } from './i18n.js'
+
+// Nested readers must hand off to the workspace once, without routing back through their parent page.
+const WorkspaceHost = createContext<PluginClientHostPort | null>(null)
 
 type PreviewView = 'chat' | 'artifacts'
 type PreviewPage = Omit<ConversationPreviewTarget, 'conversationId'> & { conversationId?: number; origin?: HTMLElement }
@@ -30,7 +33,8 @@ export type ConversationPreviewProps = {
 export function ConversationPreview({ conversationId, draft, closeDisabled, entryId, askId, title, actions, openLabel, suspended, onSuspendedChange, mobile, view, artifacts, onViewChange, onClose, onCloseAutoFocus }: ConversationPreviewProps) {
   const zh = usePluginLocale() === 'zh-CN'
   const filesLabel = zh ? '产物' : 'Artifacts'
-  const host = usePluginClientHost()
+  const enclosingHost = usePluginClientHost()
+  const host = useContext(WorkspaceHost) ?? enclosingHost
   const parent = useContext(ConversationPreviewContext)
   const source = useMemo<PreviewPage>(() => ({ conversationId, entryId, askId }), [conversationId, entryId, askId])
   const [navigation, setNavigation] = useState({ source, pages: [source] })
@@ -42,9 +46,10 @@ export function ConversationPreview({ conversationId, draft, closeDisabled, entr
   const page = pages[pages.length - 1]!
   const currentId = page.conversationId
   const nested = pages.length > 1
+  const atSource = currentId === conversationId
   const creating = currentId === undefined
   const summary = useKeyedHostSubscription(host, currentId, host.subscribeConversationSummaryState, host.getConversationSummaryState, undefined)
-  const currentTitle = nested ? summary?.summary?.title || `#${currentId}` : title
+  const currentTitle = atSource ? title : summary?.summary?.title || `#${currentId}`
   const error = useKeyedHostSubscription(host, creating ? undefined : `conversation:${currentId}`,
     host.subscribeLoadError, host.getLoadError, undefined)
   const selectedAsks = useRef(new WeakMap<PreviewPage, SelectedAsk>())
@@ -81,11 +86,10 @@ export function ConversationPreview({ conversationId, draft, closeDisabled, entr
     if (index < pages.length - 1) returnFocus.current = pages[index + 1]?.origin ?? null
     setNavigation({ source, pages: [...pages.slice(0, index), locate ? { ...previous, ...target } : previous] })
   }
-  useIsomorphicLayoutEffect(() => {
-    if (!summary?.missing || closeDisabled) return
+  const leaveMissing = () => {
     if (nested) showPage(pages.length - 2)
     else onClose()
-  }, [summary?.missing, closeDisabled, currentId])
+  }
   const revealHere = (target: ConversationPreviewTarget, beforeReuse?: () => void): boolean => {
     const index = pages.findIndex(item => item.conversationId === target.conversationId)
     if (index === -1) return false
@@ -109,7 +113,9 @@ export function ConversationPreview({ conversationId, draft, closeDisabled, entr
     if (reveal(target) || parent.reuseWorkspace?.(target, dismiss) || parent.reusePreview?.(target, () => onClose())) return
     const focused = activeBody.current?.ownerDocument.activeElement
     returnFocus.current = null
-    setNavigation({ source, pages: [...pages, { ...target, origin: origin ?? (focused instanceof HTMLElement ? focused : undefined) }] })
+    const replace = summary?.missing
+    const from = replace ? page.origin : origin ?? (focused instanceof HTMLElement ? focused : undefined)
+    setNavigation({ source, pages: [...(replace ? pages.slice(0, -1) : pages), { ...target, origin: from }] })
   }
   const navigate = (split: boolean) => {
     if (creating) return
@@ -122,21 +128,22 @@ export function ConversationPreview({ conversationId, draft, closeDisabled, entr
     else host.openTarget(target, { askId: pendingAsk, tabMode: 'pinned', history: 'push' })
   }
 
-  const rootActions = nested ? undefined : actions
+  const rootActions = atSource ? actions : undefined
   const tools = creating || error ? rootActions : <>
     {rootActions}
     <IconButton size="sm" icon="panel-right" label={zh ? '在工作台打开' : 'Open in workbench'} onClick={() => navigate(true)} />
-    <IconButton size="sm" icon="arrow-up-right" label={(!nested && openLabel) || (zh ? '打开会话' : 'Open conversation')} onClick={() => navigate(false)} />
+    <IconButton size="sm" icon="arrow-up-right" label={(atSource && openLabel) || (zh ? '打开会话' : 'Open conversation')} onClick={() => navigate(false)} />
   </>
   const controls = creating ? null : <>
     {nested && <IconButton size="sm" icon="arrow-left" label={zh ? '返回上一层' : 'Go back'} disabled={closeDisabled} onClick={() => showPage(pages.length - 2)} />}
-    {nested || onViewChange === undefined ? <span className="text-muted mono truncate">#{currentId}</span> : <SegmentedControl<PreviewView> size="sm" aria-label={title} value={view} onValueChange={onViewChange} items={[
+    {!atSource || onViewChange === undefined ? <span className="text-muted mono truncate">#{currentId}</span> : <SegmentedControl<PreviewView> size="sm" aria-label={title} value={view} onValueChange={onViewChange} items={[
       { value: 'chat', label: zh ? '对话' : 'Conversation' },
       { value: 'artifacts', label: filesLabel },
     ]} />}
     {mobile && tools}
   </>
-  return <ConversationPreviewContext.Provider value={{ ...parent, dismiss, open, reveal }}>
+  const preview = { ...parent, dismiss, open, reveal }
+  return <ConversationPreviewContext.Provider value={preview}>
     <ModalDialog open allowFullscreen mobilePreview suspended={isSuspended} onSuspendedChange={setSuspended} sheet={mobile} closeDisabled={closeDisabled} size={creating ? 'md' : 'lg'}
       className={creating ? undefined : 'conversation-preview'} title={creating ? title : <span className="sr-only">{currentTitle}</span>}
       titleExtra={controls} headerActions={mobile && !creating ? undefined : tools} flushBody={!creating}
@@ -145,19 +152,64 @@ export function ConversationPreview({ conversationId, draft, closeDisabled, entr
         event.preventDefault()
         showPage(pages.length - 2)
       }} onClose={() => onClose()} onCloseAutoFocus={onCloseAutoFocus}>
-      {pages.map((item, index) => {
+      {pages.map(item => {
         const active = item === page
-        const chat = index > 0 || view === 'chat'
+        const chat = item.conversationId !== conversationId || view === 'chat'
         return <KeepAliveBoundary key={item.conversationId ?? 'draft'} active={active}>
-          <div className="conversation-preview-page" ref={active ? activeBody : undefined} inert={!active}>
-            {item.conversationId === undefined ? <div className="conversation-preview-draft">{draft}</div> :
-              <PreviewPageBody conversationId={item.conversationId} page={item} active={active} chat={chat} filesLabel={filesLabel}
-                artifacts={index === 0 ? artifacts : undefined} selectedAsks={selectedAsks.current} />}
-          </div>
+          <PreviewPageScope host={host} active={active && !isSuspended && !closeDisabled} id={item.conversationId}
+            onMissing={active && summary?.missing && !closeDisabled ? leaveMissing : undefined}>
+            <div className="conversation-preview-page" ref={active ? activeBody : undefined} inert={!active}>
+              {item.conversationId === undefined ? <div className="conversation-preview-draft">{draft}</div> :
+                <PreviewPageBody conversationId={item.conversationId} page={item} active={active} chat={chat} filesLabel={filesLabel}
+                  artifacts={item.conversationId === conversationId ? artifacts : undefined} selectedAsks={selectedAsks.current} />}
+            </div>
+          </PreviewPageScope>
         </KeepAliveBoundary>
       })}
     </ModalDialog>
   </ConversationPreviewContext.Provider>
+}
+
+function PreviewPageScope({ host, active, id, onMissing, children }: {
+  host: PluginClientHostPort; active: boolean; id?: number; onMissing?: () => void; children: ReactNode
+}) {
+  const preview = useContext(ConversationPreviewContext)
+  // A write can delete its own source before returning the replacement conversation.
+  const [pending, setPending] = useState(0)
+  useIsomorphicLayoutEffect(() => { if (!pending) onMissing?.() }, [pending, onMissing])
+  // A command may settle after Back, suspension or unmount. Never let it take over another page.
+  const current = useRef<typeof preview | null>(null)
+  useIsomorphicLayoutEffect(() => {
+    current.current = active ? preview : null
+    return () => { current.current = null }
+  }, [active, preview])
+  const navigation = useMemo<PluginClientHostPort>(() => {
+    const handoff = <Args extends unknown[]>(navigate: (...args: Args) => void | boolean) => (...args: Args) => {
+      if (!current.current || navigate(...args) === false) return false
+      current.current?.dismiss?.()
+      return true
+    }
+    return {
+      ...host,
+      invokePluginAction(plugin, action, input, conversationId, options) {
+        const result = host.invokePluginAction(plugin, action, input, conversationId, options)
+        if (id === undefined || conversationId !== id || options?.intent === 'query') return result
+        setPending(n => n + 1)
+        return result.finally(() => setPending(n => n - 1))
+      },
+      openTarget: handoff(host.openTarget),
+      openConversationInSplit: handoff(host.openConversationInSplit),
+      openAgentStandby: handoff(host.openAgentStandby),
+      openWorkbench: host.openWorkbench && handoff(host.openWorkbench),
+    }
+  }, [host, id])
+  const open = useCallback<typeof preview.open>((...args) => current.current?.open(...args), [])
+  const dismiss = useCallback(() => current.current?.dismiss?.(), [])
+  return <WorkspaceHost.Provider value={host}>
+    <PluginClientHostContext.Provider value={navigation}>
+      <ConversationPreviewContext.Provider value={{ ...preview, open, dismiss }}>{children}</ConversationPreviewContext.Provider>
+    </PluginClientHostContext.Provider>
+  </WorkspaceHost.Provider>
 }
 
 function PreviewPageBody({ conversationId, page, active, chat, filesLabel, artifacts, selectedAsks }: {

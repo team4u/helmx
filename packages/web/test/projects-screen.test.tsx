@@ -1493,7 +1493,7 @@ test('a child approval with a missing project root appears in the header, workbe
   h.state.items = []
   await h.revise({ byConversation: { 1: 'alpha', 2: 'alpha', 40: 'alpha' } })
   const jumps: unknown[] = []
-  h.port.openTarget = (target, options) => jumps.push([target, options?.askId])
+  h.port.openTarget = (target, options) => { jumps.push([target, options?.askId]) }
   const reply = deferred<Response>()
   await withFetchJson([{ match: 'GET /api/conversations', respond: () => reply.promise }], async ({ calls }) => {
     await h.withMount(<>
@@ -1539,7 +1539,7 @@ test('project activity ranks pending requests across roots before newer errors a
   const child = makeConversation(9, { parentConversationId: 2, ownedBy: 'helmx' })
   const lateChild = makeConversation(13, { parentConversationId: 14, ownedBy: 'helmx' })
   const jumps: unknown[] = []
-  h.port.openTarget = (target, options) => jumps.push([target, options?.askId])
+  h.port.openTarget = (target, options) => { jumps.push([target, options?.askId]) }
   h.store.updateLive(live => ({ ...live,
     uiContributions: [...live.uiContributions, { pluginId, surface: 'workbench.panel', spec: { id: 'background', title: 'Background',
       badge: { doc: 'background', byConversationField: 'byConversation' }, client: { module: 'index.tsx', export: 'ProjectsPanel' } } }],

@@ -165,7 +165,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
         setRecoverableDraft({ conversationId: link.conversationId, kind: 'prefill', text: draft.text,
           groups, attachments: [], references: draft.references?.map(r => ({ ...r })) })
       }
-      openWithAsk(store, open, link?.kind === 'conversation' ? link.conversationId : undefined, id)
+      return openWithAsk(store, open, link?.kind === 'conversation' ? link.conversationId : undefined, id)
     },
     closeTarget: (target, options) => store.actions.closeTarget(target, options),
     openAgentStandby: (profileId, options) => {

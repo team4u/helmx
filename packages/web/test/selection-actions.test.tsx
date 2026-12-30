@@ -5,7 +5,7 @@ import { afterEach, beforeAll, beforeEach, test } from 'vitest'
 import { selectionReference, type ConversationTreeQuery } from '@helmx/protocol/browser'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, MobilePreviewBar, MobilePreviewProvider } from '@helmx/ui'
 import { useComposerAttachments } from '../src/conversation/use-composer-attachments.js'
-import { ConversationPreview, createPluginClientContext, PluginClientContext } from '@helmx/plugin-client'
+import { ConversationPreview, createPluginClientContext, PluginClientContext, usePluginClientHost } from '@helmx/plugin-client'
 import { installStandbyFetch, resetStandbyHarness, standbyState } from './helpers/standby-app-harness.js'
 import {
   getStandbyDraft, standbyDirtyDraftKeys, standbyDraftKey, updateStandbyDraft,
@@ -58,6 +58,13 @@ function DraftMenu(props: ComponentProps<typeof ConversationSelection>) {
   </>
 }
 
+function Contribution({ pluginId, conversationId, Component, slotProps }: {
+  pluginId: string; conversationId?: number; Component: ComponentType<Record<string, unknown>>; slotProps?: Record<string, unknown>
+}) {
+  const port = usePluginClientHost()
+  return <PluginClientContext.Provider value={createPluginClientContext(port, pluginId, conversationId)}><Component {...slotProps} /></PluginClientContext.Provider>
+}
+
 function fixture(canCompare = true) {
   const state = { fail: false, delay: undefined as Promise<void> | undefined, wrongEntry: false, homeWorkspace: undefined as { nodeId: string; cwd: string } | undefined }
   const h = createBuiltinHostHarness({ pluginId: collaboration, conversationId: 1, locale: 'zh-CN', conversations: [conversation],
@@ -89,7 +96,7 @@ function fixture(canCompare = true) {
     })),
     renderItem: ({ pluginId, contributionId }, { slotProps, conversationId }) => {
       const Component = contributionId === 'dock' ? Dock : clients.get(pluginId)!
-      return <PluginClientContext.Provider value={createPluginClientContext(h.port, pluginId, conversationId)}><Component {...slotProps} /></PluginClientContext.Provider>
+      return <Contribution pluginId={pluginId} conversationId={conversationId} Component={Component} slotProps={slotProps} />
     },
   }
   h.publishDoc('scope-directory', { pluginId: team, doc: 'directory', defaultProfileId: 'author' })
@@ -706,6 +713,31 @@ test('quick questions from a preview open one level deeper and can be asked agai
       assert.equal(source.value, '')
     }
     assert.deepEqual(h.logs.actions.map(a => a.input.question), ['First', 'Second'])
+  })
+})
+
+test('a command can replace its own preview even when deletion arrives before the response', async () => {
+  const h = fixture()
+  const gate = deferred<void>()
+  h.state.delay = gate.promise
+  const temporary = makeConversation(1, { profileId: 'author', ownedBy: 'helmx', tags: ['btw'] })
+  h.port.conversationPane = ({ conversationId }) => conversationId === 1
+    ? <Composer conversation={temporary} prefill={null} /> : <div data-peer={conversationId} />
+  const missing = { missing: true } as const
+  const summary = h.port.getConversationSummaryState
+  let deleted = false
+  h.port.getConversationSummaryState = id => deleted && id === 1 ? missing : summary(id)
+  const render = () => <ConversationPreview conversationId={1} view="chat" title="Source" onClose={() => assert.fail('lost preview')} />
+  await h.withMount(render(), async ({ rerender }) => {
+    await actType(textarea(), 'Replace')
+    await openMenuAndClick(mustQuery(dialog(), '.composer-plus-trigger'), /临时问/)
+    assert.equal(h.logs.actions.length, 1)
+    deleted = true
+    await rerender(render())
+    await act(async () => gate.resolve())
+    assert.ok(dialog().querySelector('[data-peer="53"]'))
+    assert.ok(!dialog().querySelector('[aria-label="返回上一层"]'))
+    assert.deepEqual(h.logs.splitScreens, [])
   })
 })
 

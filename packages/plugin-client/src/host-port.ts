@@ -147,11 +147,12 @@ export interface PluginClientNavigationPort {
     subscribe(listener: () => void): () => void
     getSnapshot(): WorkbenchNavigation
   }
-  openTarget(target: string, options?: { split?: boolean } & OpenScreenOptions): void
+  /** False means the host rejected the request before navigation. Keep the source open. */
+  openTarget(target: string, options?: { split?: boolean } & OpenScreenOptions): void | boolean
   closeTarget?(target: string, options?: CloseScreenOptions): void
   /** Returns false when the requested prefill was refused. With onlyIfEmpty, refusal leaves navigation unchanged. */
   openAgentStandby(profileId?: string, options?: OpenAgentStandbyOptions): boolean
-  openConversationInSplit(conversationId: number, entryId?: number, askId?: string): void
+  openConversationInSplit(conversationId: number, entryId?: number, askId?: string): void | boolean
   openArtifactPreview(artifactId: string, conversationId?: number, mode?: 'preview' | 'pinned'): void
   openWorkspaceFile?(options: { mode?: 'preview' | 'pinned'; conversationId: number; path: string; startLine?: number; endLine?: number }): Promise<boolean>
   openWorkbench?(options?: { tab?: string; conversationId?: number; params?: Record<string, unknown> }): void
@@ -295,7 +296,8 @@ export const ConversationPreviewContext = createContext<{
   open() { throw new Error('Conversation preview requires a host') },
 })
 
-/** Inspect a related conversation without requesting a workspace tab or a split. */
-export function useConversationPreview(): PreviewConversation {
-  return useContext(ConversationPreviewContext).open
+/** Follow the current preview path. Outside a preview the caller may prefer a workspace destination. */
+export function useConversationPreview(outsidePreview?: PreviewConversation): PreviewConversation {
+  const preview = useContext(ConversationPreviewContext)
+  return !preview.dismiss && outsidePreview ? outsidePreview : preview.open
 }
