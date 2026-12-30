@@ -53,15 +53,17 @@ export function checkImportPath(registry: VaultRegistry, check: AssertAccess, no
   }
 }
 
-export function assertNoteReceipt(registry: VaultRegistry, host: HelmxHostApi, resources: readonly ResourceRef[]): void {
+export function assertNoteReceipt(registry: VaultRegistry, host: HelmxHostApi, resources: readonly ResourceRef[], verified?: Set<string>): void {
   const root = resources.at(-1)
   if (root?.provider !== NOTES_PLUGIN_ID || root.kind !== 'vault') bindingChanged()
+  if (verified?.has(root.id)) return
   const parts: unknown = JSON.parse(root.id)
   if (!Array.isArray(parts) || parts.length !== 4 || !parts.every(v => typeof v === 'string' && v)) bindingChanged()
   const [nodeId, vaultId, vaultDir, bindingId] = parts
   const current = registry.resolveVaultBinding(vaultId, bindingId)
   if (current.nodeId !== nodeId || current.vaultDir !== vaultDir) bindingChanged()
   host.assertResourceAccess([nodeResource(nodeId)], 'read')
+  verified?.add(root.id)
 }
 
 export function vaultAccess(registry: VaultRegistry, target: VaultBinding, check: AssertAccess, signal?: AbortSignal) {

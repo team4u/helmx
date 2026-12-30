@@ -60,7 +60,7 @@ test('resource interfaces bind the whole advertised method set to one active con
 test('stable calls bind the requested contract, authorized resource and current target before dispatch', async t => {
   let writes = 0, id = 'A'
   const { host } = await openTestPluginHost(t, { hostOverrides: { resourceAccess: {
-    revision: 0, assertAccess(actor, chain, tick) {
+    revision: 0, withReadSnapshot: read => read(), assertAccess(actor, chain, tick) {
       assert.equal(resourceKey(chain[0]!), resourceKey(target(id)))
       if (actor === 'agent:2' && tick === 'write') throw new HelmxError('resource_forbidden', 'Read only', 403)
     },
@@ -166,7 +166,7 @@ test('trusted receipt is recorded once before disclosure, a late revocation bloc
   const gate = createBarrier(t)
   let revoked = false
   const { host } = await openTestPluginHost(t, { hostOverrides: { resourceAccess: {
-    revision: 0, assertAccess(actor, _, tick) {
+    revision: 0, withReadSnapshot: read => read(), assertAccess(actor, _, tick) {
       if (revoked && actor === 'agent:3' && tick === 'read') throw new HelmxError('resource_forbidden', 'Revoked', 403)
     },
   } } })

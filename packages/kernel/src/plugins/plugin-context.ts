@@ -7,6 +7,8 @@ import {
   type HookHandler,
   type HookName,
   type HookOptions,
+  type PluginDocProjection,
+  type PluginSessionDocOptions,
   type PluginProviderOptions,
   type PluginServiceSpec,
   type UiSurfaceMethodName,
@@ -74,6 +76,12 @@ export function createPluginContext(options: CreatePluginContextOptions): HelmxP
   const { assertContextUsable, inStopWindow } = hostDeps;
   const pluginId = state.definition.id;
 
+  function projected<T>(opts?: PluginSessionDocOptions & PluginDocProjection<T>) {
+    const project = opts?.project;
+    if (typeof project !== 'function') return opts;
+    return { ...opts, project: (value: T, id?: number) => hostDeps.backend.resourceAccess.withReadSnapshot(() => project(value, id)) };
+  }
+
   const assertOpen = (what: string) => {
     assertNotDisposed();
     if (epoch !== state.epoch || state.phase !== 'defining') {
@@ -125,8 +133,8 @@ export function createPluginContext(options: CreatePluginContextOptions): HelmxP
     tool: (spec) => { assertOpen(`declare tool ${spec.name}`); capabilityRegistry.registerTool(pluginId, spec); },
     route: (spec) => { assertOpen(`declare route ${spec.path}`); capabilityRegistry.registerRoute(pluginId, spec); },
     channel: (spec) => { assertOpen(`declare channel ${(spec as { id?: unknown })?.id ?? '<unknown>'}`); channelRegistry.registerChannel(pluginId, spec); },
-    doc: (name, initial, opts) => { assertOpen(`declare doc ${name}`); return docRegistry.registerDoc(pluginId, name, initial, opts, () => assertHandleUsable(`doc ${name} handle`)); },
-    sessionDoc: (name, initial, opts) => { assertOpen(`declare sessionDoc ${name}`); return docRegistry.registerSessionDoc(pluginId, name, initial, opts, () => assertHandleUsable(`doc ${name} handle`)); },
+    doc: (name, initial, opts) => { assertOpen(`declare doc ${name}`); return docRegistry.registerDoc(pluginId, name, initial, projected(opts), () => assertHandleUsable(`doc ${name} handle`)); },
+    sessionDoc: (name, initial, opts) => { assertOpen(`declare sessionDoc ${name}`); return docRegistry.registerSessionDoc(pluginId, name, initial, projected(opts), () => assertHandleUsable(`doc ${name} handle`)); },
     kv: <T = unknown>(namespace: string) => { assertHandleUsable(`kv ${namespace} handle`); return kvRegistry.createHandle<T>(pluginId, namespace, () => assertHandleUsable(`kv ${namespace} handle`)); },
     provide: <T,>(capabilityId: string, impl: T): (() => void) => {
       assertContextUsable(`provide ${capabilityId}`);

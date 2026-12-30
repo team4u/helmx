@@ -845,7 +845,7 @@ export class PluginHost {
     return this.describeRead([read.chain[0]!, current.owner], read.subjects);
   }
 
-  private checkReceiptRead(read: ReceiptRead) {
+  private checkReceiptRead(read: ReceiptRead, verified: Map<string, Set<string>>) {
     const { chain, subjects, membership } = read;
     this.invocation.run({ surface: 'plugin' }, undefined, () => {
       this.assertResourceAccess(chain, 'read');
@@ -858,7 +858,10 @@ export class PluginHost {
       }
       if (read.guarded) {
         const guard = this.receiptGuard(first.provider);
-        if (!guard || guard.assertCurrent(chain) !== undefined) throw new HelmxError('resource_changed', 'Resource guard unavailable', 409);
+        const key = JSON.stringify([first.provider, subjects]);
+        const checked = verified.get(key) ?? new Set<string>();
+        verified.set(key, checked);
+        if (!guard || guard.assertCurrent(chain, checked) !== undefined) throw new HelmxError('resource_changed', 'Resource guard unavailable', 409);
       }
     }, { subjects, query: true });
   }
@@ -1079,8 +1082,11 @@ export class PluginHost {
         assertConversationRead: id => this.invocation.run(caller, undefined, () => this.assertConversationAccess(id, 'read')),
         assertReceiptAccess: (pin, resources, target, id, limit, reads) => this.invocation.run(caller, id, () => {
           this.invocation.assertAction(pin.pluginId, pin.actionId);
-          this.capabilityRegistry.assertReceiptAccess(pin, resources, target, this.capabilityExecOpts());
-          for (const read of reads ?? []) this.checkReceiptRead(read);
+          this.options.host.resourceAccess.withReadSnapshot(() => {
+            this.capabilityRegistry.assertReceiptAccess(pin, resources, target, this.capabilityExecOpts());
+            const verified = new Map<string, Set<string>>();
+            for (const read of reads ?? []) this.checkReceiptRead(read, verified);
+          });
         }, limit),
         assertResourceAccess: (chain, tick, id, limit) => this.invocation.run(caller, id, () => this.assertResourceAccess(chain, tick, id), limit),
         invokeAction: (t, a, i, c) => this.invokeAction(t, a, i, c, caller),

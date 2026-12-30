@@ -127,6 +127,7 @@ export class ResourceAccessService implements ResourceAccessPort {
   private readonly file: string
   private generation = 0
   private policy: Policy = new Map()
+  private readSnapshot?: Policy
   private configured = false
   private source?: { stamp: string; bytes: Buffer }
 
@@ -153,9 +154,20 @@ export class ResourceAccessService implements ResourceAccessPort {
     }
   }
 
+  withReadSnapshot<T>(read: () => T): T {
+    if (this.readSnapshot) return read()
+    const revision = this.revision
+    this.readSnapshot = this.policy
+    let value: T
+    try { value = read() } finally { this.readSnapshot = undefined }
+    if (revision !== this.revision) throw new HelmxError('resource_forbidden', 'Resource policy changed during disclosure', 403)
+    return value
+  }
+
   assertAccess(subject: string, chain: readonly ResourceRef[], tick: ResourceTick): void {
-    this.refresh()
-    if (!allowed(this.policy, subject, chain, tick)) {
+    const snapshot = tick === 'read' ? this.readSnapshot : undefined
+    if (!snapshot) this.refresh()
+    if (!allowed(snapshot ?? this.policy, subject, chain, tick)) {
       throw new HelmxError('resource_forbidden', 'Resource operation denied', 403)
     }
   }

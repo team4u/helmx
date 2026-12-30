@@ -11,6 +11,8 @@ export const RESOURCE_TICKS = ['read', 'write', 'run', 'send', 'control', 'manag
 export type ResourceTick = typeof RESOURCE_TICKS[number]
 export interface ResourceAccessPort {
   readonly revision: number
+  /** Reuse one policy only for synchronous reads. Reject delivery if the policy changed. */
+  withReadSnapshot<T>(read: () => T): T
   assertAccess(subject: string, chain: readonly ResourceRef[], tick: ResourceTick): void
 }
 
@@ -57,7 +59,8 @@ export interface ReceiptRead {
 /** Providers with remountable identities verify them again before historical disclosure. */
 export const RECEIPT_GUARD_CAPABILITY_ID = 'helmx.receipt-guard'
 export interface ReceiptGuard {
-  assertCurrent(chain: readonly ResourceRef[]): void
+  /** The set is local to one provider, subject list and synchronous receipt check. */
+  assertCurrent(chain: readonly ResourceRef[], verified: Set<string>): void
 }
 
 export interface ActionPin {
