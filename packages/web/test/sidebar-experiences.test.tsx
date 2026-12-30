@@ -687,7 +687,7 @@ test('目录未就绪时仍显示全部会话，已选项目不会失去草稿�
   assert.ok(buttonByText(container, 'Retry'))
 })
 
-test('pinning via row menu and trimmed duplicate meta + honest running status', async () => {
+test('recent rows keep role and time below the title, including matching role names, before pinning', async () => {
   const { patches, restore } = stubConvPatch()
   const now = Date.now()
   const store = makeTestStore({
@@ -709,14 +709,14 @@ test('pinning via row menu and trimmed duplicate meta + honest running status', 
     assert.match(pinnedRow.querySelector('.sidebar-overview-meta-time')?.textContent ?? '', /^\d+s$/)
     assert.doesNotMatch(pinnedRow.textContent!, /Internal build/)
 
-    // 空闲且无补充信息的会话单行：标题行内直接带最近交流时间，不再有第二行元信息
     const dupRow = findRowByTitle(container, '个人助理')
     assert.equal(dupRow.querySelector('time')?.getAttribute('datetime'), new Date(now - 1000).toISOString())
     assert.match(dupRow.querySelector('time')!.title, /^最近交流 /)
-    assert.ok(dupRow.querySelector('.sidebar-overview-meta-profile') === null && dupRow.querySelector('.helmx-working-set-row-head time') !== null && dupRow.querySelector('.helmx-working-set-row-meta') === null)
-    // 空闲行的角色与时间都在标题行。
+    assert.equal(dupRow.querySelector('.helmx-working-set-row-meta .sidebar-overview-meta-profile')?.textContent, '个人助理')
+    assert.ok(dupRow.querySelector('.helmx-working-set-row-meta time'))
     const idleRole = findRowByTitle(container, '昨日调研')
-    assert.ok(idleRole.querySelector('.helmx-working-set-row-head .sidebar-overview-meta-profile')?.textContent === '编码专员' && idleRole.querySelector('.helmx-working-set-row-meta') === null && idleRole.querySelector('.helmx-working-set-row-head time') !== null)
+    assert.equal(idleRole.querySelector('.helmx-working-set-row-meta .sidebar-overview-meta-profile')?.textContent, '编码专员')
+    assert.ok(idleRole.querySelector('.helmx-working-set-row-meta time'))
     // 活跃会话保留第二行：角色（多角色时不可推导）+ 进度摘要 + 运行计时
     const runningMeta = pinnedRow.querySelector('.helmx-working-set-row-meta')!
     assert.ok(runningMeta.querySelector('.sidebar-overview-meta-profile')?.textContent === '编码专员' && pinnedRow.querySelector('.helmx-working-set-row-head time') === null)
@@ -853,19 +853,22 @@ test('touch gestures: long-press opens quick menu without click leak; left-swipe
   } finally { restore() }
 })
 
-test('idle rows are single-line; role label only when ambiguous; remote node kept on attention rows; local node hidden in hover preview', async () => {
+test('only recent rows always show the role, with remote nodes and no local placeholder', async () => {
   const single = makeTestStore({
     locale: 'zh-CN', profiles: [{ id: 'assistant', name: '个人助理' }], primaryTarget: { kind: 'overview' },
     conversations: [
       conv({ id: 1, title: '唯一的安静会话', status: 'idle', updatedAt: 5000 }),
       conv({ id: 2, title: '唯一角色在跑', status: 'working', doing: 'thinking...', updatedAt: 6000 }),
       conv({ id: 3, title: '未读完的会话', status: 'done', unread: true, updatedAt: 7000 }),
+      conv({ id: 4, title: '置顶空闲', pinned: true, updatedAt: 8000 }),
     ],
   })
   try {
     const container = await renderList(single)
-    assert.ok(container.querySelector('.sidebar-overview-meta-profile') === null)
-    for (const title of ['唯一的安静会话', '未读完的会话']) {
+    const recent = findRowByTitle(container, '唯一的安静会话')
+    assert.equal(recent.querySelector('.helmx-working-set-row-meta .sidebar-overview-meta-profile')?.textContent, '个人助理')
+    assert.ok(recent.querySelector('.helmx-working-set-row-meta time'))
+    for (const title of ['置顶空闲', '未读完的会话']) {
       const row = findRowByTitle(container, title)
       assert.ok(row.querySelector('.helmx-working-set-row-meta') === null && row.querySelector('.helmx-working-set-row-head time') !== null, title)
     }
@@ -881,7 +884,7 @@ test('idle rows are single-line; role label only when ambiguous; remote node kep
     conversations: [
       conv({ id: 4, title: '远端出错会话', profileId: 'coder', nodeId: 'gpu-1', status: 'error', lastError: 'boom', updatedAt: 9000 }),
       conv({ id: 5, title: '本地空闲会话', profileId: 'coder', updatedAt: 8000 }),
-      conv({ id: 6, title: '有子会话的空闲根', profileId: 'coder', updatedAt: 7000 }),
+      conv({ id: 6, title: '有子会话的空闲根', profileId: 'coder', nodeId: 'gpu-1', updatedAt: 7000 }),
       conv({ id: 61, parentConversationId: 6, title: '安静的子会话', updatedAt: 7100 }),
     ],
   })
@@ -889,9 +892,10 @@ test('idle rows are single-line; role label only when ambiguous; remote node kep
   const errRow = findRowByTitle(container, '远端出错会话')
   assert.ok(errRow.querySelector('.helmx-working-set-row-meta .sidebar-overview-meta-node')?.textContent === '@gpu-1' && errRow.querySelector('.sidebar-overview-meta-err') !== null)
   const localRow = findRowByTitle(container, '本地空闲会话')
-  assert.ok(localRow.querySelector('.sidebar-overview-meta-node') === null && localRow.querySelector('.helmx-working-set-row-meta') === null && localRow.querySelector('.sidebar-overview-meta-profile') === null)
+  assert.equal(localRow.querySelector('.sidebar-overview-meta-text')?.textContent, '编码专员')
   const parentRow = findRowByTitle(container, '有子会话的空闲根')
-  assert.ok(parentRow.querySelector('.helmx-working-set-row-head time') && !parentRow.querySelector('.helmx-working-set-row-meta'))
+  assert.equal(parentRow.querySelector('.sidebar-overview-meta-text')?.textContent, '编码专员·@gpu-1')
+  assert.ok(parentRow.querySelector('.helmx-working-set-row-meta time'))
   assert.equal(parentRow.querySelectorAll('button').length, localRow.querySelectorAll('button').length)
   assert.ok(!container.querySelector('[data-conversation-id="61"]'))
 

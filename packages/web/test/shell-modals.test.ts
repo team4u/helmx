@@ -363,9 +363,9 @@ test('SSR 渲染回归：Sidebar 控件、无 Emoji、状态圆点、Activity Ra
 
   const convs = [conv({ id: 1, title: '个人助理', profileId: 'assistant' }), conv({ id: 10, title: '周末计划', profileId: 'assistant' }), conv({ id: 11, title: '代码审查', profileId: 'assistant' })]
   const convHtml = renderToString(e(HostStoreProviders, { value: makeTestStore({ conversations: convs, profiles: [{ id: 'assistant', name: '个人助理' }] }) }, e(Sidebar)))
-  assert.ok(convHtml.includes('sidebar-overview-item sidebar-overview-item-idle sidebar-overview-item-single nav-item-active') && !convHtml.includes('sidebar-new-topic-btn is-active'))
+  assert.ok(convHtml.includes('sidebar-overview-item sidebar-overview-item-idle nav-item-active') && !convHtml.includes('sidebar-new-topic-btn is-active'))
   const standbyHtml = renderToString(e(HostStoreProviders, { value: makeTestStore({ conversations: convs, profiles: [{ id: 'assistant', name: '个人助理' }], primaryTarget: { kind: 'agent', profileId: 'assistant' } }) }, e(Sidebar)))
-  assert.ok(standbyHtml.includes('sidebar-new-topic-btn is-active') && !standbyHtml.includes('sidebar-overview-item-idle sidebar-overview-item-single nav-item-active'))
+  assert.ok(standbyHtml.includes('sidebar-new-topic-btn is-active') && !standbyHtml.includes('sidebar-overview-item-idle nav-item-active'))
 
   const splitHtml = renderToString(e(HostStoreProviders, {
     value: makeTestStore({
@@ -374,7 +374,7 @@ test('SSR 渲染回归：Sidebar 控件、无 Emoji、状态圆点、Activity Ra
       primaryTarget: { kind: 'conversation', conversationId: 1 }, rightTarget: { kind: 'agent', profileId: 'coder' }, focusedPanel: 'split',
     }),
   }, e(Sidebar)))
-  assert.ok(splitHtml.includes('sidebar-overview-item-idle sidebar-overview-item-single nav-item-split') && !splitHtml.includes('nav-pane-tag') && splitHtml.includes('sidebar-new-topic-btn is-active nav-item-focused'))
+  assert.ok(splitHtml.includes('sidebar-overview-item-idle nav-item-split') && !splitHtml.includes('nav-pane-tag') && splitHtml.includes('sidebar-new-topic-btn is-active nav-item-focused'))
   const start = splitHtml.indexOf('sidebar-new-topic-btn is-active nav-item-focused')
   assert.ok(splitHtml.slice(start, splitHtml.indexOf('>', start)).includes('aria-current="page"'))
 })
