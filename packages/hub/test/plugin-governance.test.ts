@@ -441,7 +441,7 @@ test('createHelmx 全部内置插件的只读契约投影完整暴露 presentati
     assert.deepEqual([act('builtin:steps', 'get')?.exposeToPrompt, act('builtin:steps', 'clear')?.exposeToPrompt, act('builtin:steps', 'dismiss')?.visibility], [false, false, 'public'])
     assert.deepEqual([uiSpec('builtin:steps', 'plugin.slot')?.target, uiSpec('builtin:steps', 'tool.view')?.id, uiSpec('builtin:steps', 'tool.view')?.placement], ['builtin:composer/dock', 'steps-tool-row', 'log'])
 
-    assert.deepEqual([docFlags('builtin:port-forward', 'rules'), docFlags('builtin:port-forward', 'runtime')], [[true, true], [false, true]])
+    assert.deepEqual(['bindings', 'rules', 'runtime'].map(name => docFlags('builtin:port-forward', name)), [undefined, [false, true], [false, true]])
     assert.ok(get('builtin:port-forward').actions.every((a) => a.exposeToPrompt === false))
     // Port forwarding keeps one screen entry plus the Nodes-center detail section; its summary settings panel duplicated "Open view".
     assert.deepEqual([uiSpec('builtin:port-forward', 'screen')?.id, uiSpec('builtin:port-forward', 'sidebar.item')?.id, uiSpec('builtin:port-forward', 'settings.panel'), uiSpec('builtin:port-forward', 'plugin.slot')?.target], ['main', 'port-forward-manager', undefined, 'builtin:node/detail-section'])
