@@ -5,25 +5,29 @@ import type { PluginHost } from '../plugins/plugin-host.js'
 
 // Maintenance must fail rather than interpret an incomplete inventory as proof of deletion.
 // Timers spawned by a lifecycle hook must not inherit this requirement after the hook returns.
-const inventory = new AsyncLocalStorage<{ active: boolean }>()
-export function requireCompleteInventory<T>(operation: () => T): T {
-  const state = { active: true }
-  return inventory.run(state, () => {
+export class ConversationInventory {
+  private readonly scope = new AsyncLocalStorage<{ active: boolean }>()
+
+  get required() { return this.scope.getStore()?.active === true }
+
+  run<T>(operation: () => T): T {
+    const state = { active: true }
+    const finish = () => { state.active = false }
     try {
-      const result = operation()
-      if (result instanceof Promise) return result.finally(() => { state.active = false }) as T
-      state.active = false
+      const result = this.scope.run(state, operation)
+      if (result instanceof Promise) return result.finally(finish) as T
+      finish()
       return result
-    } catch (error) { state.active = false; throw error }
-  })
+    } catch (error) { finish(); throw error }
+  }
 }
 
 /** One policy snapshot per query. Membership and authorization revisions fence all asynchronous reads. */
-export function conversationVisibility(host: PluginHost, policy: PlatformServices['resourceAccess']) {
+export function conversationVisibility(host: PluginHost, policy: PlatformServices['resourceAccess'], requireComplete = false) {
   const subjects = host.conversationQuerySubjects()
   const view = policy.readView(subjects)
   const membership = host.conversationMembershipRevision
-  const complete = inventory.getStore()?.active === true
+  const complete = requireComplete || host.inventory.required
   const key = JSON.stringify([view.revision, view.unrestricted ? null : [subjects, membership], complete])
   const assertCurrent = () => {
     if (view.revision !== policy.revision) throw new HelmxError('resource_forbidden', 'Resource policy changed during the query', 403)

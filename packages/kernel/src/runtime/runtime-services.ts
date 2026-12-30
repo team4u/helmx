@@ -454,7 +454,7 @@ export function assembleRuntimeServices(
       },
       hasGroupMembership: id => runtime.plugins.hasGroupMembership(id),
       requiresHostTools: id => runtime.plugins.requiresHostTools(id),
-      conversationVisibility: () => conversationVisibility(pluginHost(), init.platform.resourceAccess),
+      conversationVisibility: requireComplete => conversationVisibility(pluginHost(), init.platform.resourceAccess, requireComplete),
       guardConversationAccess: (id, ticks, generation) => guardConversationAccess(pluginHost(), id, ticks, generation),
       guardInputScopes: (id, meta) => runtime.plugins.guardInputScopes(id, meta),
       runInputHook: (payload) => hookBridge.runHookChain('input', payload),

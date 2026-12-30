@@ -83,6 +83,7 @@ import { buildPluginConfigCatalogEntry, buildPluginManifestProjection, buildPlug
 import { assertProviderAvailable } from './plugin-providers.js';
 import { InvocationScope } from './invocation.js';
 import { guardConversationAccess } from '../runtime/conversation-service/resource-access.js';
+import { ConversationInventory } from '../runtime/conversation-visibility.js';
 import { PluginHostGate } from './plugin-host-gate.js';
 import {
   assertActive,
@@ -117,6 +118,7 @@ export interface PluginRegisterOptions extends PluginMutationOptions {
 const SCHEMA_WITHOUT_CONFIG = s.object({});
 
 export class PluginHost {
+  readonly inventory = new ConversationInventory();
   protected plugins = new Map<string, PluginState>();
   protected coreOwnerIds = new Set<string>();
   protected pipelines = new Map<HookName, HookPipeline<HookName>>();
@@ -1041,6 +1043,7 @@ export class PluginHost {
   protected registries(): PluginHostRegistries {
     return {
       pipelines: this.pipelines,
+      inventory: this.inventory,
       capabilityRegistry: this.capabilityRegistry,
       capabilityServiceRegistry: this.capabilityServiceRegistry,
       uiRegistry: this.uiRegistry,

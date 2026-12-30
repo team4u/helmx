@@ -51,7 +51,7 @@ import { grepConversationEntries } from './conversation-grep.js'
 import { requireSdkConversation } from './sdk-ids.js'
 import type { ReadonlyConvMeta } from './store/conversation-repo.js'
 import type { ConversationTreeSource } from './conversation-tree-query.js'
-import { requireCompleteInventory, type ConversationVisibility } from './conversation-visibility.js'
+import type { ConversationVisibility } from './conversation-visibility.js'
 import type { ConversationListPosition } from './store.js'
 import type { ConversationFileContent, ConversationFileReadScope } from './workspace-files.js'
 
@@ -293,8 +293,8 @@ export class ConversationService {
     return result
   }
 
-  listConversations(filter?: ConversationListFilter): ConversationSummary[] {
-    const view = this.ctx.conversationVisibility()
+  listConversations(filter?: ConversationListFilter, options?: { requireComplete: true }): ConversationSummary[] {
+    const view = this.ctx.conversationVisibility(options?.requireComplete)
     const rows: ConversationSummary[] = []
     const limit = filter?.limit ?? Infinity
     if (limit <= 0) return rows
@@ -307,8 +307,7 @@ export class ConversationService {
   }
 
   visitConversations(options: ConversationVisit): void {
-    const view = 'requireComplete' in options && options.requireComplete
-      ? requireCompleteInventory(this.ctx.conversationVisibility) : this.ctx.conversationVisibility()
+    const view = this.ctx.conversationVisibility('requireComplete' in options && options.requireComplete)
     if ('parent' in options) {
       const roots = options.requireCompleteTrees
       const tree = roots && new Set(roots)

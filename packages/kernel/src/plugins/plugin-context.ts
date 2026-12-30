@@ -36,7 +36,7 @@ interface CreatePluginContextOptions extends PluginHostRegistries {
 }
 
 // Bind the registered methods once. Spreading the spec drops prototype methods and changes `this`.
-function normalizeService(pluginId: string, spec: PluginServiceSpec): ServiceEntry {
+function normalizeService(pluginId: string, spec: PluginServiceSpec, inventory: PluginHostRegistries['inventory']): ServiceEntry {
   const id = spec?.id;
   assertValidId('service', id);
   const { start, stop, prepare, reconcile, liveTasks, inUse, nodeBusyReason, recoveryNodeIds } = spec;
@@ -47,11 +47,12 @@ function normalizeService(pluginId: string, spec: PluginServiceSpec): ServiceEnt
       throw new HelmxError('invalid_service_spec', `Plugin ${pluginId} service ${id} ${field} must be a function`, 400, { pluginId, serviceId: id });
     }
   }
+  const maintenance = <T,>(fn: () => T | Promise<T>) => () => inventory.run(() => fn.call(spec));
   return {
     id, pluginId, started: false, prepared: false, reconciled: false,
     reconcileAfter: normalizeServiceReconcileAfter(pluginId, id, spec.reconcileAfter),
-    start: start.bind(spec), stop: stop.bind(spec), prepare: prepare?.bind(spec), reconcile: reconcile?.bind(spec),
-    liveTasks: liveTasks?.bind(spec), inUse: inUse?.bind(spec),
+    start: maintenance(start), stop: maintenance(stop), prepare: prepare && maintenance(prepare), reconcile: reconcile && maintenance(reconcile),
+    liveTasks: liveTasks?.bind(spec), inUse: inUse && maintenance(inUse),
     nodeBusyReason: nodeBusyReason?.bind(spec), recoveryNodeIds: recoveryNodeIds?.bind(spec),
   };
 }
@@ -150,7 +151,7 @@ export function createPluginContext(options: CreatePluginContextOptions): HelmxP
     },
     service: (spec: PluginServiceSpec) => {
       assertOpen('declare service');
-      const service = normalizeService(pluginId, spec);
+      const service = normalizeService(pluginId, spec, options.inventory);
       if (state.services.some((s) => s.id === service.id)) {
         throw new HelmxError('duplicate_service', `Plugin ${pluginId} declared duplicate service ${service.id}`, 409);
       }
