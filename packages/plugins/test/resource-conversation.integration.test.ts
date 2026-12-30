@@ -5,7 +5,7 @@ import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { AgentDoc, type ConversationId, type Harness } from '@earendil-works/pi-durable'
 import type { HelmxStore } from '@helmx/kernel/testing'
-import { HelmxError, conversationResource, type PluginDefinition, type ResourceRef } from '@helmx/protocol'
+import { HelmxError, conversationResource, type HelmxHostApi, type PluginDefinition, type ResourceRef } from '@helmx/protocol'
 import { test, vi } from 'vitest'
 import { createProjectsPlugin, PROJECTS_PLUGIN_ID } from '../src/projects.js'
 import type { CurrentProject } from '../src/projects/actions.js'
@@ -319,6 +319,103 @@ test('所有异步预检完成后，在 SDK 提交事务内撤权仍阻止入队
   assert.equal(committing, true)
   assert.equal(await conversations.getConversationSubmission(id, 'commit'), undefined)
   assert.deepEqual(snapshot(), before)
+})
+
+async function openReader(t: CleanupRegistrar) {
+  const pluginId = 'test:direct-reader'
+  let host!: HelmxHostApi
+  const tree = await openTree(t, { id: pluginId, definePlugin(ctx) { host = ctx.host } })
+  const { kernel, conversations, id, faux, restrict, a } = tree
+  const invoke = <T>(load: (api: HelmxHostApi) => T) => kernel.plugins.withInvocation(
+    { surface: 'plugin', callerPluginId: pluginId }, undefined, () => load(host),
+  )
+  const subject = `plugin:${pluginId}`
+  const role = (level: string) => restrict(subject, [[projectRef(a.id), level]])
+  const file = await conversations.createArtifact(id, { name: 'readme.txt', mimeType: 'text/plain', bytes: Buffer.from('private') })
+  faux.setResponses([fauxAssistantMessage('private')])
+  const admission = await conversations.submitInput(id, 'Review', { requestId: 'review' })
+  assert.ok(admission.status === 'accepted')
+  await conversations.waitForIdle(id)
+  const entryId = conversations.getConversation(id).lastEntryId!
+  return { ...tree, invoke, role, subject, file, entryId, submissionId: admission.submissionId }
+}
+
+test('受限插件不能从 Host 读取详情、回执、产物或经 Core 读取单条消息', async t => {
+  const { invoke, conversations, kernel, id, role, file, entryId, submissionId } = await openReader(t)
+  const detail = vi.spyOn(conversations, 'getConversationDetail')
+  const lookup = vi.spyOn(conversations, 'getConversationSubmission')
+  const list = vi.spyOn(kernel.artifacts, 'list')
+  const bytes = vi.spyOn(kernel.artifacts, 'readBufferForMetadata')
+  const entry = vi.spyOn(conversations, 'getConversationEntry')
+  const reads = [
+    () => invoke(host => host.getConversationDetail(id)),
+    () => invoke(host => host.getConversationSubmission(id, 'review')),
+    () => invoke(host => host.waitForInput(id, submissionId)),
+    () => invoke(host => host.listArtifacts(id)),
+    () => invoke(host => host.readArtifact(id, file.id)),
+    () => invoke(host => host.invokeAction('core:conversations', 'entry', { conversationId: id, entryId })),
+  ]
+  role('None')
+  assert.throws(() => invoke(host => host.isConversationBusy(id)), { code: 'resource_forbidden' })
+  assert.throws(() => invoke(host => host.getConversationOwnership(id)), { code: 'resource_forbidden' })
+  for (const read of reads) await assertRejectsCode(read, 'resource_forbidden', 403)
+  for (const spy of [detail, lookup, list, bytes, entry]) assert.equal(spy.mock.calls.length, 0)
+  role('Viewer')
+  assert.equal(invoke(host => host.isConversationBusy(id)), false)
+  assert.equal(invoke(host => host.getConversationOwnership(id)), 'helmx')
+  for (const read of reads) assert.ok(await read())
+  for (const spy of [detail, lookup, list, bytes, entry]) assert.equal(spy.mock.calls.length, 1)
+})
+
+test('Host 在返回详情或回执前复核 read 和项目代次', async t => {
+  const { invoke, conversations, id, role, a, b, move } = await openReader(t)
+  role('Viewer')
+  const detail = conversations.getConversationDetail.bind(conversations)
+  vi.spyOn(conversations, 'getConversationDetail').mockImplementationOnce(async (...args) => {
+    const result = await detail(...args)
+    role('None')
+    return result
+  })
+  await assertRejectsCode(() => invoke(host => host.getConversationDetail(id)), 'resource_forbidden', 403)
+  role('Viewer')
+  const receipt = conversations.getConversationSubmission.bind(conversations)
+  const loaded = deferred(), release = deferred()
+  vi.spyOn(conversations, 'getConversationSubmission').mockImplementationOnce(async (...args) => {
+    const result = await receipt(...args)
+    loaded.resolve()
+    await release.promise
+    return result
+  })
+  const pending = invoke(host => host.getConversationSubmission(id, 'review'))
+  try {
+    await Promise.race([loaded.promise, pending.then(() => assert.fail('Receipt bypassed the read barrier'))])
+    await move()
+    await move(b, a)
+  } finally { release.resolve() }
+  await assertRejectsCode(() => pending, 'project_membership_conflict', 409)
+})
+
+test('Host 读取跨会话产物按实际来源授权，读完字节后撤权也不得交付', async t => {
+  const { invoke, kernel, conversations, a, b, role, subject, restrict, file } = await openReader(t)
+  const other = await conversations.createConversation({ scope: scope(b.id) })
+  const read = () => invoke(host => host.readArtifact(other.id, file.id))
+  const load = kernel.artifacts.readBufferForMetadata.bind(kernel.artifacts)
+  const bytes = vi.spyOn(kernel.artifacts, 'readBufferForMetadata')
+  const otherOnly = () => restrict(subject, [[projectRef(b.id), 'Viewer']])
+  otherOnly()
+  await assertRejectsCode(read, 'resource_forbidden', 403)
+  assert.equal(bytes.mock.calls.length, 0)
+  role('Viewer')
+  await assertRejectsCode(read, 'resource_forbidden', 403)
+  assert.equal(bytes.mock.calls.length, 0)
+  restrict(subject, [[projectRef(a.id), 'Viewer'], [projectRef(b.id), 'Viewer']])
+  bytes.mockImplementationOnce(async (...args) => {
+    const result = await load(...args)
+    otherOnly()
+    return result
+  })
+  await assertRejectsCode(read, 'resource_forbidden', 403)
+  assert.equal(bytes.mock.calls.length, 1)
 })
 
 test('有控制权也不能用旧状态序号或其他请求号停止正在运行的 Agent 输入', async t => {

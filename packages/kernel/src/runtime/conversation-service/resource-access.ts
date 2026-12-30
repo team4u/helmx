@@ -1,7 +1,17 @@
-import { HelmxError, conversationResource, resourceKey, type ResourceTick } from '@helmx/protocol'
+import { HelmxError, conversationResource, resourceKey, type MaybePromise, type ResourceTick } from '@helmx/protocol'
 import type { PluginHost } from '../../plugins/plugin-host.js'
+import type { ConversationService } from '../conversation-service.js'
 
 type ResourceHost = Pick<PluginHost, 'resolveConversationMembership' | 'assertResourceAccess'>
+
+export function createConversationReader(conversations: Pick<ConversationService, 'guardConversationRead'>) {
+  return async <T>(id: number, load: () => MaybePromise<T>) => {
+    const assertRead = conversations.guardConversationRead(id)
+    const result = await load()
+    assertRead()
+    return result
+  }
+}
 
 /** Pin ownership across awaits. Always authorize the current chain before reporting a stale handle. */
 export function guardConversationAccess(host: ResourceHost, id: number, ticks: readonly ResourceTick[], expectedGeneration?: number) {

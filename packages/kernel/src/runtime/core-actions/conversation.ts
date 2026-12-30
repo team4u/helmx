@@ -20,6 +20,7 @@ import {
 } from '../guards/index.js'
 import type { PluginHost } from '../../plugins/plugin-host.js'
 import type { ConversationService } from '../conversation-service.js'
+import { createConversationReader } from '../conversation-service/resource-access.js'
 import type { CoreOperationCaller, CoreOperationCommand, CoreOperationCommands } from './index.js'
 
 export type ConversationCommandsDeps = {
@@ -77,12 +78,7 @@ export function createConversationCommands(
   plugins: Pick<PluginHost, 'assertConversationGroupScope'>,
 ): CoreOperationCommands<typeof CONVERSATION_CORE_OPERATIONS> {
   const { conversations } = deps
-  const read = async <T>(id: number, load: () => MaybePromise<T>) => {
-    const assertRead = conversations.guardConversationRead(id)
-    const result = await load()
-    assertRead()
-    return result
-  }
+  const read = createConversationReader(conversations)
   const mutate = <T>(
     prepare: (body: Record<string, unknown>) => T,
     run: (id: number, value: T, access: MutationAccess, caller: CoreOperationCaller) => MaybePromise<unknown>,
