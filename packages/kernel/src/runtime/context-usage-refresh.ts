@@ -14,7 +14,7 @@ const BOUNDARY_KINDS: ReadonlySet<string> = new Set(['pi.assistant', 'pi.compact
 export interface ContextUsageHost {
   readonly harness: Harness
   readonly store: HelmxStore
-  onSummaryChanged(summary: ConversationSummary): void
+  onSummaryChanged(summary: ConversationSummary, usageOnly: boolean): void
   modelsOf(): Models | undefined
   generationOf(conversationId: number): symbol | undefined
   liveOf(conversationId: number): LiveStateShape | undefined
@@ -160,12 +160,10 @@ export class ContextUsageRefresh {
     })
     const key = contextUsageKeyOf(usage), previousKey = this.keys.get(conversationId)
     const shouldPublishInitial = this.notifyInitial.delete(conversationId)
+    const usageOnly = this.cache.get(conversationId)?.compacting === usage.compacting
     this.cache.set(conversationId, usage)
     this.keys.set(conversationId, key)
-    if (previousKey === undefined) {
-      if (usage.compacting !== undefined || shouldPublishInitial) this.host.onSummaryChanged(this.host.summaryOf(conversationId))
-      return
-    }
-    if (key !== previousKey) this.host.onSummaryChanged(this.host.summaryOf(conversationId))
+    if (previousKey === undefined && usageOnly && !shouldPublishInitial) return
+    if (key !== previousKey) this.host.onSummaryChanged(this.host.summaryOf(conversationId), usageOnly)
   }
 }

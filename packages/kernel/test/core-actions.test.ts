@@ -290,7 +290,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     for (const [index, conv] of [...roots, independent].entries()) {
       const meta = k['store'].getConv(conv.id)!
       k['store'].upsertConv({ ...meta, createdAt: baseTime + [1, 3, 2, 4, 5, 6, 7, 8, 9][index]!,
-        updatedAt: baseTime + [200, 100, 100, 300, 300, 300, 300, 50, 400][index]! })
+        updatedAt: baseTime + index, touchedAt: baseTime + [200, 100, 100, 300, 300, 300, 300, 50, 400][index]! })
     }
     const pluginId = 'ext:quiet-recent'
     await k.plugins.register(makeTestPlugin(pluginId, ctx => {
@@ -361,6 +361,29 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.equal((await query({ ...filters, groupsOnly: true })).counts.archived, 1)
     await k.conversations.deleteConversation(first.id)
     assert.equal((await query({ ...filters, groupsOnly: true })).counts.archived, 0)
+  })
+
+  it('keeps tree indexes through live frames and context measurements, including initial usage', async t => {
+    const k = await useCoreRuntime(t)
+    const root = await k.conversations.createConversation({ title: 'Cached root' })
+    const source = vi.spyOn(k.conversations, 'conversationTreeSource')
+    t.onTestFinished(() => source.mockRestore())
+    const query = () => k.queryConversationTrees({ groupsOnly: true })
+    const before = await query()
+    for (let i = 0; i < 1000; i++) {
+      k.events.publishTransientLive({ conversationId: root.id, text: String(i), tools: [], updatedAt: i })
+    }
+    await trackerOf(k).ensureContextUsage(root.id)
+    const summary = k.conversations.getConversation(root.id)
+    assert.ok(summary.contextUsage)
+    assert.equal(summary.touchedAt, root.createdAt)
+    const after = await query()
+    assert.ok(after.seq > before.seq)
+    assert.equal(after.rowsRevision, before.rowsRevision)
+    assert.equal(source.mock.calls.length, 1)
+    await k.conversations.updateConversation(root.id, { pinned: true })
+    assert.notEqual((await query()).rowsRevision, before.rowsRevision)
+    assert.equal(source.mock.calls.length, 2)
   })
 
   it('uses point reads for exact sidebar roots without poisoning overview filter options', async t => {
@@ -496,8 +519,9 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.equal(list.mock.calls.length, 1)
     await apiErr(k, 'POST', '/api/conversations/query', 400, 'validation_error', { ...filters, metadataOffset: 1 })
     await apiErr(k, 'POST', '/api/conversations/query', 400, 'validation_error', { ...filters, metadataRevision: first.metadataRevision })
-    const replacement = { ...conversations.at(-1)!, cwd: '/fixture/replacement' }
-    conversations[replacement.id - 1] = replacement
+    const replacement = { ...conversations[0]!, cwd: '/fixture/replacement' }
+    conversations[0] = replacement
+    k['store'].upsertConv({ ...k['store'].getConv(replacement.id)!, cwd: replacement.cwd })
     k.events.publish('conversation.upsert', replacement)
     await apiErr(k, 'POST', '/api/conversations/query', 409, 'conversation_query_metadata_changed', continuation)
     const next = await query(filters)
@@ -929,15 +953,15 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const now = Date.parse('2027-01-02T02:00:00Z')
     const yesterday = Date.parse('2026-12-31T20:00:00Z')
     const summaries = [
-      { id: 10, status: 'done', unread: true, updatedAt: now },
+      { id: 10, status: 'done', unread: true, touchedAt: now, updatedAt: now },
       { id: 11, parentConversationId: 10, status: 'working', quiet: true, doing: 'internal progress', runStartedAt: now - 5000, updatedAt: now },
-      { id: 12, status: 'done', unread: true, updatedAt: now },
-      { id: 20, updatedAt: yesterday },
-      { id: 21, parentConversationId: 20, status: 'working', doing: 'public progress', runStartedAt: now - 1000, updatedAt: now },
+      { id: 12, status: 'done', unread: true, touchedAt: now, updatedAt: now },
+      { id: 20, title: 'shared root', touchedAt: yesterday, updatedAt: now },
+      { id: 21, parentConversationId: 20, title: 'shared working', status: 'working', doing: 'public progress', runStartedAt: now - 1000, touchedAt: now, updatedAt: now },
       { id: 22, parentConversationId: 20, status: 'blocked', pendingAskCount: 1, pendingAskSince: now - 2000, stateChangeSeq: 19, updatedAt: now },
-      { id: 23, parentConversationId: 20, status: 'error', lastError: 'child failure', updatedAt: now },
-      { id: 30, contextUsage: { tokens: null, compacting: true }, updatedAt: yesterday },
-      { id: 40, parentConversationId: 999, updatedAt: yesterday },
+      { id: 23, parentConversationId: 20, title: 'shared failure', status: 'error', lastError: 'child failure', touchedAt: yesterday, updatedAt: now },
+      { id: 30, contextUsage: { tokens: null, compacting: true }, touchedAt: yesterday, updatedAt: yesterday },
+      { id: 40, parentConversationId: 999, touchedAt: yesterday, updatedAt: yesterday },
       { id: 50, profileId: 'hidden', title: 'hidden conversation' },
       { id: 70, ownedBy: 'helmx', status: 'error', nodeId: 'remote' },
     ] satisfies Array<Partial<ConversationSummary>>
@@ -1002,7 +1026,10 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.equal(compacting?.root.id, 30)
     assert.equal(compacting?.compacting, true)
     const dates = query({ groupBy: 'date', timeZone: 'America/Los_Angeles', anchorRowId: 40 })
-    assert.deepEqual(dates.groups.map(group => [group.key, group.count]), [['date:today', 3], ['date:yesterday', 2]])
+    assert.deepEqual(dates.groups.map(group => [group.key, group.count]), [['date:today', 2], ['date:yesterday', 3]])
+    const search = { groupBy: 'date', timeZone: 'America/Los_Angeles', q: 'shared' }
+    assert.deepEqual(query({ ...search, groupKey: 'date:today' }).page?.rows.map(row => row.rowId), [21])
+    assert.deepEqual(query({ ...search, groupKey: 'date:yesterday' }).page?.rows.map(row => row.rowId), [20, 23])
     assert.equal(dates.page?.groupKey, 'date:yesterday')
     assert.deepEqual(dates.page?.rows.find(row => row.rowId === 40)?.ancestorPath, [])
   })

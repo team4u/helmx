@@ -44,7 +44,7 @@ export interface TurnSettledListener {
 }
 
 export interface TrackerEvents {
-  onSummaryChanged(summary: ConversationSummary): void
+  onSummaryChanged(summary: ConversationSummary, usageOnly?: boolean): void
   onInputCommitted(conversationId: number, input: ConversationInput): void
   onAssistantText(conversationId: number, entryId: number, text: string): void
   onTurnSettled: TurnSettledListener
@@ -123,7 +123,7 @@ export class ConversationTracker {
     }
     this.usage = new ContextUsageRefresh({
       harness: options.harness, store: options.store,
-      onSummaryChanged: (s) => options.events.onSummaryChanged(s),
+      onSummaryChanged: (summary, usageOnly) => options.events.onSummaryChanged(summary, usageOnly),
       modelsOf: () => options.models?.(),
       generationOf: (id) => this.mirrors.get(id)?.observeGeneration,
       liveOf: (id) => this.mirrors.get(id)?.live,

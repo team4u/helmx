@@ -33,7 +33,7 @@ export function makeSummary(over: Partial<ConversationSummary> = {}): Conversati
   return {
     id: 7, title: 'conv-7', profileId: 'assistant', tags: ['alpha'], cwd: '/root/code/helm',
     model: 'provider/model', thinkingLevel: 'high', status: 'working', stateChangeSeq: 3,
-    completionSeq: 2, unread: false, pinned: true, pendingAskCount: 1, createdAt: 1_000, updatedAt: 2_000,
+    completionSeq: 2, unread: false, pinned: true, pendingAskCount: 1, createdAt: 1_000, touchedAt: 1_500, updatedAt: 2_000,
     ...over,
   }
 }

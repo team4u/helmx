@@ -93,9 +93,13 @@ function trackerEnv(options?: EnvOpts) {
   const store = new FakeStore()
   store.convs.set(1, makeConvMeta(1, { title: 'conversation one', model: options?.model ?? 'faux/m-known', createdAt: 0, updatedAt: 0 }))
   const summaries: ConversationSummary[] = []
+  const usageOnly: boolean[] = []
   const notifications: Array<{ level: string; title: string; body?: string; conversationId: number }> = []
   const events: TrackerEvents = {
-    onSummaryChanged: (s) => { summaries.push(s) },
+    onSummaryChanged: (s, onlyUsage) => {
+      summaries.push(s)
+      if (onlyUsage !== undefined) usageOnly.push(onlyUsage)
+    },
     onInputCommitted: () => {},
     onTurnSettled: async () => {},
     onAssistantText: () => {},
@@ -109,7 +113,7 @@ function trackerEnv(options?: EnvOpts) {
     models: () => models(),
     ...(options?.redactError !== undefined ? { redactError: options.redactError } : {}),
   })
-  return { harness, store, events: { summaries, notifications }, tracker }
+  return { harness, store, events: { summaries, notifications, usageOnly }, tracker }
 }
 
 async function observedEnv(options?: EnvOpts) {
@@ -204,6 +208,12 @@ describe('context usage refresh: initial populate, provenance & compaction failu
     await compacting.tracker.ensureContextUsage(1)
     assert.equal(compacting.events.summaries.length, 1)
     assert.equal(compacting.events.summaries[0]!.contextUsage?.compacting, true)
+    compacting.harness.pushView(usageView(500))
+    compacting.tracker.scheduleContextUsageRefresh(1)
+    await compacting.tracker.ensureContextUsage(1)
+    compacting.harness.advance(viewOf({ entries: entriesOf([[1, 'pi.compaction']]), live: {} }))
+    await compacting.tracker.ensureContextUsage(1)
+    assert.deepEqual(compacting.events.usageOnly, [false, true, false])
 
     const idle = trackerEnv()
     await idle.tracker.observe(1)

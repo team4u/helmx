@@ -1,11 +1,11 @@
-import type { ConversationSummary } from './conversation.js'
+import { compareConversationRecency, type ConversationSummary } from './conversation.js'
 import { parseNavigationTarget } from './navigation-target.js'
 import { DEFAULT_PROFILE_ID } from './profile-validation.js'
 import { ARCHIVED_TAG, type PluginUiContribution } from './ui.js'
 
 export const RECENT_CONVERSATION_ROOTS = 64
 
-type Candidate = Pick<ConversationSummary, 'id' | 'parentConversationId' | 'ownedBy' | 'profileId' | 'pinned' | 'unread' | 'updatedAt'> & {
+type Candidate = Pick<ConversationSummary, 'id' | 'parentConversationId' | 'ownedBy' | 'profileId' | 'pinned' | 'unread' | 'updatedAt' | 'createdAt' | 'touchedAt'> & {
   tags: readonly string[]
 }
 
@@ -24,7 +24,7 @@ export function conversationWorkingSetTargets(ui: readonly PluginUiContribution[
 const newest = (a: Candidate, b: Candidate) => a.updatedAt - b.updatedAt || a.id - b.id
 const priority = (a: Candidate, b: Candidate) => Number(!!a.pinned) - Number(!!b.pinned) || newest(a, b)
 
-/** The input is ordered by recency, optionally partitioned by pinned status. */
+/** Runtime update order still resolves navigation targets. Only exchanges rank the recent roots. */
 export function selectConversationWorkingSet<T extends Candidate>({ ordered, read, required, isActive, inDefaultGroup, targets }: {
   ordered: Iterable<T>
   read: (id: number) => T | undefined
@@ -46,7 +46,7 @@ export function selectConversationWorkingSet<T extends Candidate>({ ordered, rea
     const conversation = read(id)
     if (conversation) retain(conversation)
   }
-  let recent = 0
+  const recent: T[] = []
   let assistant: T | undefined
   const profileTargets = new Map<string, T>(), tagTargets = new Map<string, T>()
   for (const conversation of ordered) {
@@ -66,15 +66,19 @@ export function selectConversationWorkingSet<T extends Candidate>({ ordered, rea
     const humanRoot = conversation.parentConversationId === undefined && conversation.ownedBy !== 'helmx'
     if (conversation.pinned || humanRoot && conversation.unread) retain(conversation)
     if (!humanRoot) continue
-    if (!conversation.pinned && !conversation.unread && recent < RECENT_CONVERSATION_ROOTS) {
-      retain(conversation)
-      recent++
+    if (!conversation.pinned && !conversation.unread && (recent.length < RECENT_CONVERSATION_ROOTS ||
+        compareConversationRecency(conversation, recent[recent.length - 1]!) < 0)) {
+      let i = recent.length
+      while (i && compareConversationRecency(conversation, recent[i - 1]!) < 0) i--
+      recent.splice(i, 0, conversation)
+      if (recent.length > RECENT_CONVERSATION_ROOTS) recent.pop()
     }
     // The assistant shortcut resolves independently of the global recent list and pin order.
     if (profileId === DEFAULT_PROFILE_ID && (!assistant || newest(conversation, assistant) > 0) && inDefaultGroup(conversation)) {
       assistant = conversation
     }
   }
+  for (const conversation of recent) retain(conversation)
   if (assistant) retain(assistant)
   for (const target of profileTargets.values()) retain(target)
   for (const target of tagTargets.values()) retain(target)
