@@ -149,6 +149,7 @@ export class ConversationRepo {
   scan(sort: ConversationListSort, after?: ConversationListPosition, conversationIds?: readonly number[]): IterableIterator<ReadonlyConvMeta> {
     return this.index.scan(sort, after, conversationIds)
   }
+  scanByRecency() { return this.index.scanByRecency() }
   scanParents(): IterableIterator<{ id: number; parentConversationId: number }> { return this.index.scanParents() }
   childrenOf(id: number) { return this.index.childrenOf(id) }
   list(): ConvMeta[] { return this.index.list() }
