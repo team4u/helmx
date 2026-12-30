@@ -5,12 +5,17 @@ import { collectTrees } from '../collaboration/query-scope.js'
 import { getConversationOrUndefined } from '../shared-helpers.js'
 import { PROJECT_QUERY_REVISION_DOC, type ProjectQueryRevision } from './contracts.js'
 import type { ProjectStore } from './store.js'
+import { canRead, projectRef } from './store-fields.js'
 
 const maxProjects = 64
 
 export function registerProjectQueryRevision(ctx: HelmxPluginContext, store: Pick<ProjectStore, 'resolveMembership' | 'memberIds'>) {
   const doc = ctx.doc<ProjectQueryRevision>(PROJECT_QUERY_REVISION_DOC,
-    { generation: randomUUID(), revision: 0, base: 0, byProject: {} }, { public: true, durable: false })
+    { generation: randomUUID(), revision: 0, base: 0, byProject: {} }, {
+      public: true, durable: false,
+      project: value => ({ ...value, byProject: Object.fromEntries(Object.entries(value.byProject)
+        .filter(([id]) => canRead(ctx, [projectRef(id)]))) }),
+    })
   const pending = new Set<string>()
   let invalidateAll = false
   let timer: ReturnType<typeof setTimeout> | undefined

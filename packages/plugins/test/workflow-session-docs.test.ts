@@ -719,7 +719,7 @@ test('runs-signal 节流心跳晚于 PluginHost dispose 触发：视为停机且
     assert.equal(signalWrites, 1)
     hostDisposed = false
     projection.upsertRun({ ...runningRun, status: 'completed', updatedAt: 3 })
-    projection.markAllStandaloneRunsRead()
+    projection.markAllStandaloneRunsRead(() => true)
     vi.advanceTimersByTime(5_000)
     assert.equal(signalWrites, 1)
     assert.equal(projection.isStopping(), true)

@@ -52,6 +52,7 @@ export function createHttpTestKernel(ports: HttpTestPorts): NodeServerKernelTarg
     : new PluginHost({ dataDir: ports.dataDir ?? '.', docs: new MemoryDocStore(), host: createPluginHostBackendFixture() })
   const plugins = ports.plugins === host ? host : {
     withInvocation: host.withInvocation.bind(host),
+    projectPublicDoc: <T,>(doc: T) => doc,
     assertResourceAccess: host.assertResourceAccess.bind(host),
     assertConversationAccess: host.assertConversationAccess.bind(host),
     ...ports.plugins,

@@ -35,7 +35,7 @@ export type PluginRoutesHost = Pick<
   PluginHost,
   | 'list' | 'get' | 'getManifest' | 'listConfigCatalog' | 'enable' | 'disable'
   | 'listActions' | 'invokeAction' | 'getActionPresentation' | 'getConfig' | 'getConfigSchema' | 'getConfigSources'
-  | 'setConfig' | 'listRoutes' | 'getPublicDoc' | 'getPublicSessionDoc' | 'getClientModule' | 'readConversationGroupMemberships'
+  | 'setConfig' | 'listRoutes' | 'getPublicDoc' | 'getPublicSessionDoc' | 'projectPublicDoc' | 'getClientModule' | 'readConversationGroupMemberships'
   | 'beginTask' | 'endTask' | 'assertConversationActionGuard' | 'assertConversationGroupScope'
   | 'issueChannelTicket' | 'consumeChannelTicket' | 'getChannelConfig'
 >

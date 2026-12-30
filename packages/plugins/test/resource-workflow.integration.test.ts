@@ -372,7 +372,12 @@ test('运行撤读后禁止 inspect、枚举与续跑，未授权的运行零派
   const scope = { provider: workflow, kind: 'run', id: first.id }
   wf.policy('Viewer', scope)
   await assertRejectsCode(() => wf.action('abort', { runId: first.id }), 'resource_forbidden', 403)
+  const docs = () => wf.kernel.plugins.withInvocation({ surface: 'http', authKind: 'user' }, undefined, () => ({
+    runs: wf.shard(), badges: wf.kernel.plugins.getPublicDoc(workflow, 'run-badges').value,
+  }))
+  assert.match(JSON.stringify(docs().runs), new RegExp(first.id))
   wf.policy('None', scope)
+  assert.deepEqual(docs(), { runs: { runs: [] }, badges: { byConversation: {} } })
   await assertRejectsCode(() => wf.action('task_page', { conversationId: 1 }), 'resource_forbidden', 403)
   await assertRejectsCode(() => wf.inspect(first.id), 'resource_forbidden', 403)
   await assertRejectsCode(() => wf.run(source(), first.id), 'resource_forbidden', 403)

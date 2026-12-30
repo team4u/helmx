@@ -514,6 +514,12 @@ export class PluginHost {
     });
   }
 
+  projectPublicDoc<T extends PublicPluginDoc>(doc: T): T {
+    this.assertNotDisposed();
+    assertActive(requirePlugin(this.plugins, doc.pluginId));
+    return this.docRegistry.projectPublicDoc(doc);
+  }
+
   getPublicDoc(pluginId: string, name: string): PublicPluginDoc {
     this.assertNotDisposed();
     const s = this.plugins.get(pluginId);
@@ -523,7 +529,9 @@ export class PluginHost {
   getPublicSessionDoc(pluginId: string, name: string, conversationId: number, options?: { snapshot?: boolean }): PublicPluginSessionDoc {
     this.assertNotDisposed();
     const s = this.plugins.get(pluginId);
-    return this.docRegistry.getPublicSessionDoc(pluginId, name, conversationId, s !== undefined && isPluginStateActive(s), options?.snapshot);
+    const doc = this.docRegistry.getPublicSessionDoc(pluginId, name, conversationId, s !== undefined && isPluginStateActive(s), options?.snapshot);
+    if (!options?.snapshot) this.assertConversationAccess(conversationId, 'read');
+    return doc;
   }
 
   listPublicDocs(): PublicPluginDoc[] { this.assertNotDisposed(); return this.docRegistry.listPublicDocs(getActiveEnabledPluginIds(this.plugins)); }
@@ -570,6 +578,7 @@ export class PluginHost {
         if (!(error instanceof HelmxError) || error.code !== 'not_found') throw error;
         return { conversationId, status: 'missing' as const };
       }
+      this.assertConversationAccess(conversationId, 'read');
       if (conversation.parentConversationId !== undefined) return { conversationId, status: 'child' as const };
       return { conversationId, status: 'known' as const, groupId: read(conversationId) };
     }) };

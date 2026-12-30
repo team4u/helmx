@@ -25,7 +25,8 @@ import {
   workflowToolInputSchema,
 } from './dispatch-core.js'
 import { actionOrigin } from './action-origin.js'
-import { assertRunAccess } from './runs/access.js'
+import { assertRunAccess, canReadRun, runResources } from './runs/access.js'
+import { WORKFLOW_PLUGIN_ID, workflowDefinitionRef } from './reference-model.js'
 import { hasLaunchTarget } from './runs/launch.js'
 import { launchReferences, WORKFLOW_REFERENCE_INPUT } from './references.js'
 import type { RunsProjection } from './projection.js'
@@ -266,6 +267,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
   })
 
   action('get', WORKFLOW_NAME_INPUT_SCHEMA, GET_OUTPUT_SCHEMA, {
+    resource: { kind: 'definition', tick: 'read', resolve: input => [workflowDefinitionRef(input.name)] },
     description: 'Read the source and metadata of a saved workflow.',
     idempotent: true, readOnly: true,
     cli: { description: 'Read a saved workflow definition (read-only source and metadata)', positional: [{ field: 'name', required: true }] },
@@ -294,6 +296,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
   })
 
   action('delete', WORKFLOW_NAME_INPUT_SCHEMA, DELETE_OUTPUT_SCHEMA, {
+    resource: { kind: 'definition', tick: 'write', resolve: input => [workflowDefinitionRef(input.name)] },
     description: 'Delete a saved workflow definition file (historical run records are unaffected)',
     cli: { description: 'Delete a saved workflow definition file (historical run records are unaffected)', positional: [{ field: 'name', required: true }] },
     handler: async (input) => workflows.delete(input.name),
@@ -372,7 +375,10 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       const id = requireTargetConversationId(input.conversationId, context)
       ctx.host.getConversation(id)
       if (deps.projection === undefined) throw new HelmxError('workflow_projection_unavailable', '工作流子会话关联索引不可用', 503)
-      return deps.projection.childLinks(id, input.pairs)
+      for (const pair of input.pairs) ctx.host.guardConversationAccess(pair.parentConversationId, 'read')
+      const result = deps.projection.childLinks(id, input.pairs)
+      for (const link of result.links) if (link.match === 'unique') ctx.host.guardConversationAccess(link.conversationId, 'read')
+      return result
     },
   })
 
@@ -381,7 +387,9 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     if (context.callerPrincipal) checkScope(context, workflows.findRunHeader(runId.trim())?.conversationId)
   }
 
+  const runBinding = (tick: 'read' | 'control') => ({ kind: 'run', tick, resolve: ({ runId }: { runId: string }) => runResources(runId.trim()) })
   action('inspect', RUN_ID_INPUT_SCHEMA, RUN_OUTPUT_SCHEMA, {
+    resource: runBinding('read'),
     description: 'Inspect a single workflow or subagent run by runId (status, steps, child executions, result, and error)',
     idempotent: true, readOnly: true,
     cli: { description: 'Inspect a single workflow run', positional: RUN_ID_POSITIONAL },
@@ -392,6 +400,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
   })
 
   action('abort', RUN_ID_INPUT_SCHEMA, RUN_OUTPUT_SCHEMA, {
+    resource: runBinding('control'),
     description: 'Abort an active workflow or background subagent run by runId and return its updated run state',
     cli: { description: 'Abort a workflow run', positional: RUN_ID_POSITIONAL },
     async handler(input, context) {
@@ -451,6 +460,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
   })
 
   action('preset_delete', PRESET_DELETE_INPUT_SCHEMA, PRESET_DELETE_OUTPUT_SCHEMA, {
+    resource: { kind: 'preset', tick: 'write', resolve: input => [{ provider: WORKFLOW_PLUGIN_ID, kind: 'preset', id: input.id }] },
     description: 'Delete a saved workflow launch preset (historical run records and workflow definitions are unaffected)',
     cli: { description: 'Delete a saved workflow launch preset', positional: [{ field: 'id', required: true }] },
     handler: (input) => workflows.deletePreset(input.id),
@@ -464,6 +474,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
   }
 
   action('steer', STEER_INPUT_SCHEMA, STEER_OUTPUT_SCHEMA, {
+    resource: runBinding('control'),
     description: 'Add mid-run guidance to a running background subagent: native sub-conversations go through the kernel guarded port with atomic ownership and CAS watermark rechecks. Only runs with kind=subagent and status=running are supported; DSL workflows and human ownership are rejected. steered=true only means delivery succeeded, not that the guidance was executed; timeouts and disconnects are not retried automatically.',
     cli: { description: 'Steer a running background subagent back on course', positional: RUN_ID_POSITIONAL },
     exposeAsTool: {
@@ -494,6 +505,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
   })
 
   action('switch_model', SWITCH_MODEL_INPUT_SCHEMA, SWITCH_MODEL_OUTPUT_SCHEMA, {
+    resource: runBinding('control'),
     description: 'Switch the model (and optional thinking effort) of a background subagent or a running native agent node inside a DSL workflow run. By default (restart: false) hot-switches live via kernel guarded update so the next LLM request uses the new model without interrupting in-flight tools (atomically rejecting 409 ask_pending if waiting on human approval). Pass restart: true on a running single subagent to abort only the in-flight turn, switch model, and resume immediately under the same runId while preserving worktree holds.',
     cli: { description: 'Switch the model of a subagent or running workflow agent node (live hot-switch or same-runId restart)', positional: RUN_ID_POSITIONAL },
     exposeAsTool: {
@@ -616,7 +628,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       }
       if (hasRunId) assertRunAccess(ctx.host, trimmedRunId, 'read')
       return {
-        cleared: hasAll ? (deps.projection?.markAllStandaloneRunsRead() ?? 0) : (deps.projection?.markStandaloneRunRead(trimmedRunId!) ?? 0),
+        cleared: hasAll ? (deps.projection?.markAllStandaloneRunsRead(id => canReadRun(ctx.host, id)) ?? 0) : (deps.projection?.markStandaloneRunRead(trimmedRunId!) ?? 0),
       }
     },
   })

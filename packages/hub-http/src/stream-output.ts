@@ -3,10 +3,13 @@ import { HelmxError } from '@helmx/protocol'
 /** Charge even tiny frames for the space held by their queue entries. */
 export const frameCost = (bytes: number) => Math.max(128, bytes)
 
+type Chunk = Uint8Array | { byteLength: number; encode: () => Uint8Array }
+const encode = (chunk: Chunk) => chunk instanceof Uint8Array ? chunk : chunk.encode()
+
 /** A single demand-driven FIFO owns unread bytes and cancellation. Replay is pulled
  * separately so a snapshot larger than the live budget can precede buffered events. */
 export class StreamOutput {
-  private readonly pending = new Map<string | symbol, { chunk: Uint8Array; beforeDelivery?: () => void }>()
+  private readonly pending = new Map<string | symbol, { chunk: Chunk; beforeDelivery?: () => void }>()
   private controller?: ReadableStreamDefaultController<Uint8Array>
   private waiting = false
   private cost = 0
@@ -24,12 +27,12 @@ export class StreamOutput {
   get unread() { return this.pending.size > 0 }
   get remaining() { return this.budget - this.cost }
 
-  write(chunk: Uint8Array, key: string | symbol = Symbol(), beforeDelivery?: () => void): boolean {
+  write(chunk: Chunk, key: string | symbol = Symbol(), beforeDelivery?: () => void): boolean {
     if (this.done) return false
     try { beforeDelivery?.() } catch (error) { this.close(error); return false }
     if (this.waiting) {
       this.waiting = false
-      this.controller!.enqueue(chunk)
+      this.controller!.enqueue(encode(chunk))
       return true
     }
     // Replacement preserves the original FIFO slot. Unkeyed writes never coalesce.
@@ -79,7 +82,7 @@ export class StreamOutput {
           beforeDelivery?.()
           this.pending.delete(key)
           this.cost -= frameCost(chunk.byteLength)
-          output.enqueue(chunk)
+          output.enqueue(encode(chunk))
           onRead()
         } catch (err) { this.close(err) }
       },

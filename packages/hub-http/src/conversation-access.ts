@@ -7,6 +7,7 @@ import {
   type HelmxSnapshot,
   type HelmxTransientLiveDeltaFrame,
   type HelmxTransientLiveFrame,
+  type PublicPluginDoc,
 } from '@helmx/protocol'
 import type { RouteContext } from './http-utils.js'
 
@@ -20,6 +21,24 @@ export function assertReadable(ctx: RouteContext, ids: Iterable<number>) {
 }
 
 const decoder = new TextDecoder()
+
+// The replay ring stores one provider value. Never cache or mutate a subscriber-specific view there.
+export function projectDocuments(plugins: Pick<PluginHost, 'projectPublicDoc'>) {
+  return AsyncLocalStorage.bind((frame: EventStreamFrame): EventStreamFrame => {
+    if (!['snapshot', 'snapshot.part', 'session_doc', 'plugin.doc.updated', 'plugin.session_doc.updated'].includes(frame.name)) return frame
+    const body: { pluginDocs?: PublicPluginDoc[]; doc?: PublicPluginDoc; event?: { doc: PublicPluginDoc } } = JSON.parse(decoder.decode(frame.data))
+    let changed = false
+    const project = (doc: PublicPluginDoc) => {
+      const next = plugins.projectPublicDoc(doc)
+      if (next !== doc) changed = true
+      return next
+    }
+    if (body.pluginDocs) body.pluginDocs = body.pluginDocs.map(project)
+    if (body.doc) body.doc = project(body.doc)
+    if (body.event?.doc) body.event.doc = project(body.event.doc)
+    return changed ? { ...frame, data: Buffer.from(JSON.stringify(body)) } : frame
+  })
+}
 
 // The global sequence cannot skip frames. Only the core envelopes below identify a conversation.
 function* frameConversationIds(frame: EventStreamFrame, asks: AskCommandsDeps['asks']) {

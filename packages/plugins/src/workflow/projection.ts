@@ -69,7 +69,7 @@ export interface RunsProjection {
   isStopping(): boolean
   refreshRunsSignal(): void
   markStandaloneRunRead(runId: string): number
-  markAllStandaloneRunsRead(): number
+  markAllStandaloneRunsRead(visible: (id: string) => boolean): number
   upsertConversation(conversation: ConversationSummary): void
   reprojectOnConversationDeleted(deletedConversationId: number, purgedRunIds?: readonly string[]): void
 }
@@ -213,7 +213,10 @@ export function createRunsProjection(deps: {
   taskNodes: (run: WorkflowRunSummary) => WorkflowRunSummary['nodes']
   visitChildren: (visit: (child: ConversationSummary) => void) => void
   getConversation: (id: number) => ConversationSummary
-}): RunsProjection {
+}): RunsProjection & {
+  visibleSignal(value: WorkflowRunsSignalDocState, visible: (id: string) => boolean): WorkflowRunsSignalDocState
+  visibleBadges(value: WorkflowLocalizedBadgesDocState, visible: (id: string) => boolean): WorkflowLocalizedBadgesDocState
+} {
   const { runsDoc, badgesDoc, runsSignalDoc, taskScopeDoc } = deps
 
   let stopping = false
@@ -559,6 +562,25 @@ export function createRunsProjection(deps: {
   }
 
   return {
+    visibleSignal(value, visible) {
+      const activityItems = value.activityItems.filter(item => visible(item.id))
+      let runningCount = 0, standaloneRunningCount = 0
+      for (const run of runsById.values()) {
+        if (run.status !== 'running' || !visible(run.id)) continue
+        runningCount++
+        if (run.conversationId === undefined) standaloneRunningCount++
+      }
+      const tone = activityItems.some(item => item.statusTone === 'blocked') ? 'warn' : standaloneRunningCount ? 'accent' : 'neutral'
+      return { ...value, runningCount, standaloneRunningCount, tone, activityItems }
+    },
+    visibleBadges(value, visible) {
+      const byConversation: WorkflowLocalizedBadgesDocState['byConversation'] = {}
+      for (const id of Object.keys(value.byConversation)) {
+        const badge = computeBadge(directRuns(Number(id)).filter(run => visible(run.id)))
+        if (badge) byConversation[id] = badge
+      }
+      return { byConversation }
+    },
     taskPage(conversationId, limit, before, focusRunId) {
       if (stopping) throw new HelmxError('workflow_projection_unavailable', '工作流正在停止', 503)
       let index = taskIndexes.get(conversationId)
@@ -621,12 +643,12 @@ export function createRunsProjection(deps: {
       refreshRunsSignal()
       return 1
     },
-    markAllStandaloneRunsRead() {
+    markAllStandaloneRunsRead(visible) {
       if (stopping || unreadStandaloneRunIds.size === 0) return 0
-      const cleared = unreadStandaloneRunIds.size
-      unreadStandaloneRunIds.clear()
-      refreshRunsSignal()
-      return cleared
+      const ids = [...unreadStandaloneRunIds].filter(visible)
+      for (const id of ids) unreadStandaloneRunIds.delete(id)
+      if (ids.length) refreshRunsSignal()
+      return ids.length
     },
     upsertConversation(conversation) {
       if (stopping) return

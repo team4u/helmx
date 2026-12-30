@@ -5,7 +5,7 @@ import { atomicWriteFileSync } from '@helmx/env-io'
 import { PluginHost, SessionDocEventHub } from '@helmx/kernel'
 import { createPluginHostBackendFixture, MemoryDocStore, MemorySessionDocStore } from '@helmx/kernel/testing'
 import { ResourceAccessService, type ResourceAccessPolicy } from '@helmx/platform'
-import { conversationResource, type ConversationFileWatchFrame } from '@helmx/protocol'
+import { conversationResource, HelmxError, type ConversationFileWatchFrame } from '@helmx/protocol'
 import { deferred } from '@helmx/test-kit'
 import { useTempDir as createTestDir, type CleanupRegistrar } from '@helmx/test-kit/node'
 import { createHubHandler } from '../src/index.js'
@@ -153,6 +153,50 @@ test('global SSE rechecks snapshot, replay, queued live frames and pending reads
   hub.publish('ask.resolved', { askId: 'ask', status: 'answered', answers: { text: 'sensitive' } })
   await assert.rejects(pending, forbidden)
   assert.equal(hub.subscriberCount, 0)
+})
+
+test('public documents project at delivery for each subscriber, including replay, queued and multiplexed updates', async t => {
+  const { bind, get, plugins, snapshotValue, hub, sessionDocEvents, deny } = await fixture(t)
+  const pluginId = 'test:groups'
+  const items = [{ id: 1, label: 'shared' }, { id: 2, label: 'private' }]
+  await plugins.register({ id: pluginId, definePlugin(ctx) {
+    const project = (value: typeof items) => value.filter(({ id }) => {
+      try { ctx.host.guardConversationAccess(id, 'read'); return true }
+      catch (error) {
+        if (error instanceof HelmxError && error.code === 'resource_forbidden') return false
+        throw error
+      }
+    })
+    ctx.doc('index', items, { public: true, project })
+    ctx.sessionDoc('subset', items, { public: true, project })
+  } })
+  const doc = { pluginId, name: 'index', value: items }
+  snapshotValue.pluginDocs = [doc]
+  const handle = bind()
+  const subscribe = async (path: string, bearer?: string) => (await handle(get(path, bearer))).body!.getReader()
+  const agent = await subscribe('events')
+  const owner = await subscribe('events', 'owner')
+  const one = await subscribe('plugins/test:groups/docs/subset/events?conversationId=1')
+  const many = await subscribe('session-docs/events?sub=test:groups/subset/1')
+  hub.publish('plugin.doc.updated', { doc })
+  sessionDocEvents.dispatch({ doc: { ...doc, name: 'subset', conversationId: 1 } })
+  deny(2)
+  const replay = await subscribe('events?afterSeq=0&bootId=test')
+  try {
+    for (const path of ['index', 'subset?conversationId=1']) {
+      const res = await handle(get(`plugins/test:groups/docs/${path}`))
+      assert.equal(res.status, 200)
+      assert.deepEqual((await res.json() as { value: unknown }).value, items.slice(0, 1))
+    }
+    assert.match(await readSseBlock(replay), /event: resumed/)
+    for (const stream of [agent, agent, one, one, many, many, replay]) {
+      const block = await readSseBlock(stream)
+      assert.match(block, /shared/)
+      assert.doesNotMatch(block, /private/)
+    }
+    for (let i = 0; i < 2; i++) assert.match(await readSseBlock(owner), /private/)
+    assert.deepEqual(plugins.getPublicDoc(pluginId, 'index').value, items)
+  } finally { await Promise.all([agent, owner, one, many, replay].map(reader => reader.cancel())) }
 })
 
 test('dedicated and multiplex session documents check all subscriptions before sampling and again at delivery', async t => {

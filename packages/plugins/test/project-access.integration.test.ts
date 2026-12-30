@@ -62,6 +62,18 @@ async function fixture(t: TestContext) {
     workspace: workspaceRootRef(workspaceBinding(workspace)) }
 }
 
+test('项目目录按当前读取者过滤项目名称和默认工作区，恢复权限不改源文档', async t => {
+  const { kernel: { plugins }, grant, root, visible, workspace, cwd } = await fixture(t)
+  const read = () => plugins.withInvocation({ surface: 'run_action' }, root.id, () =>
+    JSON.stringify(plugins.getPublicDoc(provider, 'directory').value))
+  grant([visible, 'Viewer'])
+  assert.match(read(), /Visible/)
+  assert.doesNotMatch(read(), /Secret project|private-root/)
+  grant([visible, 'Viewer'], [workspace, 'Viewer'])
+  assert.ok(read().includes(JSON.stringify(cwd)))
+  assert.match(JSON.stringify(plugins.getPublicDoc(provider, 'directory').value), /Secret project/)
+})
+
 test('管理查询按调用者逐项投影项目、资料和会话树，授权回收后不能通过摘要和候选命中', async t => {
   const { act, grant, id, root, child, hidden, peer, visible, secret, file, other } = await fixture(t)
   grant([visible, 'Viewer'], [file, 'Viewer'], [conversationResource(hidden.id), 'None'], [conversationResource(child.id), 'None'])
