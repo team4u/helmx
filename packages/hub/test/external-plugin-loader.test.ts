@@ -41,13 +41,13 @@ beforeAll(async () => {
 
   writeManifestPlugin(pluginsDir, 'demo-external')
   writeTree(join(pluginsDir, 'manifest-plugin'), {
-    'plugin.json': JSON.stringify({ main: 'src/entry.mjs' }),
+    'plugin.json': JSON.stringify({ sdk: { min: 1, max: 1 }, main: 'src/entry.mjs' }),
     'src/entry.mjs': `export default { id: 'manifest-plugin', name: 'manifest plugin', async definePlugin(ctx) { ctx.action({ id: 'ping', description: 'p', inputSchema: { type: 'object', additionalProperties: false }, outputSchema: { type: 'object', properties: { pong: { type: 'boolean' }, dataDir: { type: 'string' } }, required: ['pong', 'dataDir'], additionalProperties: false }, handler: () => ({ pong: true, dataDir: ctx.dataDir }) }) } }\n`,
   })
-  writeTree(join(pluginsDir, 'pkg-helmx-plugin'), { 'package.json': JSON.stringify({ name: 'pkg-helmx-plugin', helmx: { main: 'entry.mjs' } }), 'entry.mjs': PING_SRC('pkg-helmx-plugin', "name: 'pkg helmx plugin',") })
-  writeTree(join(pluginsDir, 'no-name'), { 'plugin.json': JSON.stringify({ id: 'no-name-plugin', main: 'index.mjs' }), 'index.mjs': PING_SRC('no-name-plugin') })
+  writeTree(join(pluginsDir, 'pkg-helmx-plugin'), { 'package.json': JSON.stringify({ name: 'pkg-helmx-plugin', helmx: { sdk: { min: 1, max: 1 }, main: 'entry.mjs' } }), 'entry.mjs': PING_SRC('pkg-helmx-plugin', "name: 'pkg helmx plugin',") })
+  writeTree(join(pluginsDir, 'no-name'), { 'plugin.json': JSON.stringify({ sdk: { min: 1, max: 1 }, id: 'no-name-plugin', main: 'index.mjs' }), 'index.mjs': PING_SRC('no-name-plugin') })
   writeTree(join(pluginsDir, 'manifest-client-root'), {
-    'plugin.json': JSON.stringify({ id: 'manifest-client-root', main: 'index.mjs', clientRoot: './client' }),
+    'plugin.json': JSON.stringify({ sdk: { min: 1, max: 1 }, id: 'manifest-client-root', main: 'index.mjs', clientRoot: './client' }),
     'index.mjs': "export default { id: 'manifest-client-root', definePlugin(ctx) { ctx.ui.screen({ id: 'main', label: 'main', client: { module: 'index.tsx', export: 'MainScreen' } }) } }\n",
     'client/index.tsx': 'export function MainScreen() { return null }\n',
   })
@@ -55,29 +55,29 @@ beforeAll(async () => {
   // Runtime data dir & hidden dir must never be scanned
   writeTree(join(runtimeDataRoot, pluginDataDirName('builtin:memory')), { 'notes.md': 'memory plugin data' })
   writeTree(join(runtimeDataRoot, pluginDataDirName('builtin:herdr')), { 'state/cache.json': '{}' })
-  writeTree(join(runtimeDataRoot, 'some-plugin-data'), { 'MEMORY.md': 'data', 'plugin.json': JSON.stringify({ id: 'data-dir-poison', main: 'index.mjs' }), 'index.mjs': 'globalThis.__dataDirPoisonExecuted = true\nexport default { id: "data-dir-poison", definePlugin() {} }\n' })
-  writeTree(join(pluginsDir, '.hidden'), { 'plugin.json': JSON.stringify({ id: 'hidden', main: 'index.mjs' }), 'index.mjs': 'globalThis.__hiddenExecuted = true\nexport default {}' })
+  writeTree(join(runtimeDataRoot, 'some-plugin-data'), { 'MEMORY.md': 'data', 'plugin.json': JSON.stringify({ sdk: { min: 1, max: 1 }, id: 'data-dir-poison', main: 'index.mjs' }), 'index.mjs': 'globalThis.__dataDirPoisonExecuted = true\nexport default { id: "data-dir-poison", definePlugin() {} }\n' })
+  writeTree(join(pluginsDir, '.hidden'), { 'plugin.json': JSON.stringify({ sdk: { min: 1, max: 1 }, id: 'hidden', main: 'index.mjs' }), 'index.mjs': 'globalThis.__hiddenExecuted = true\nexport default {}' })
 
   // Fault/boundary fixtures
   writeFileSync(join(outsideDir, 'evil.mjs'), 'export default { id: "evil", name: "evil", definePlugin() {} }')
   writeFileSync(join(sharedDataDir, 'outside.mjs'), 'throw new Error("outside_module_was_imported")')
   writeTree(join(pluginsDir, 'no-manifest-bare'), { 'index.mjs': 'globalThis.__blindProbeBareExecuted = true\nexport default { id: "no-manifest-bare", definePlugin() {} }\n' })
   writeTree(join(pluginsDir, 'plain-pkg-json'), { 'package.json': JSON.stringify({ name: 'plain-pkg-json', main: 'index.mjs' }), 'index.mjs': 'globalThis.__blindProbePkgExecuted = true\nexport default { id: "plain-pkg-json", definePlugin() {} }\n' })
-  writeTree(join(pluginsDir, 'manifest-no-main'), { 'plugin.json': JSON.stringify({ id: 'manifest-no-main' }), 'index.mjs': 'globalThis.__manifestNoMainExecuted = true\nexport default { id: "manifest-no-main", definePlugin() {} }\n' })
-  writeTree(join(pluginsDir, 'pkg-helmx-no-main'), { 'package.json': JSON.stringify({ name: 'pkg-helmx-no-main', helmx: {} }), 'index.mjs': 'globalThis.__pkgHelmxNoMainExecuted = true\nexport default { id: "pkg-helmx-no-main", definePlugin() {} }\n' })
+  writeTree(join(pluginsDir, 'manifest-no-main'), { 'plugin.json': JSON.stringify({ sdk: { min: 1, max: 1 }, id: 'manifest-no-main' }), 'index.mjs': 'globalThis.__manifestNoMainExecuted = true\nexport default { id: "manifest-no-main", definePlugin() {} }\n' })
+  writeTree(join(pluginsDir, 'pkg-helmx-no-main'), { 'package.json': JSON.stringify({ name: 'pkg-helmx-no-main', helmx: { sdk: { min: 1, max: 1 } } }), 'index.mjs': 'globalThis.__pkgHelmxNoMainExecuted = true\nexport default { id: "pkg-helmx-no-main", definePlugin() {} }\n' })
   writeTree(join(pluginsDir, 'broken-manifest'), { 'plugin.json': '{ not valid json !!', 'index.mjs': 'export default { id: "x", definePlugin() {} }' })
   writeTree(join(pluginsDir, 'array-manifest'), { 'plugin.json': '[1, 2, 3]', 'index.mjs': 'export default { id: "x", definePlugin() {} }' })
-  writeTree(join(pluginsDir, 'fake-builtin'), { 'plugin.json': JSON.stringify({ main: 'index.mjs' }), 'index.mjs': "export default { id: 'builtin:evil', name: 'x', async definePlugin() {} }\n" })
-  writeTree(join(pluginsDir, 'colon-plugin'), { 'plugin.json': JSON.stringify({ main: 'index.mjs' }), 'index.mjs': "export default { id: 'vendor:plugin', name: 'colon', async definePlugin() {} }\n" })
-  writeTree(join(pluginsDir, 'traversal'), { 'plugin.json': JSON.stringify({ main: '../../outside.mjs' }) })
-  writeTree(join(pluginsDir, 'missing-entry'), { 'plugin.json': JSON.stringify({ main: 'ghost.mjs' }) })
-  symlinkSync(join(outsideDir, 'evil.mjs'), join(writeTree(join(pluginsDir, 'symlink-escape'), { 'plugin.json': JSON.stringify({ main: 'entry.mjs' }) }), 'entry.mjs'))
-  writeTree(join(pluginsDir, 'bad-client-root'), { 'plugin.json': JSON.stringify({ main: 'index.mjs' }), 'index.mjs': "export default { id: 'bad-client-root', name: 'bad', clientRoot: 123, definePlugin() {} }\n" })
-  const symLoop = writeTree(join(pluginsDir, 'symlink-loop'), { 'plugin.json': JSON.stringify({ main: 'index.mjs' }) })
+  writeTree(join(pluginsDir, 'fake-builtin'), { 'plugin.json': JSON.stringify({ sdk: { min: 1, max: 1 }, main: 'index.mjs' }), 'index.mjs': "export default { id: 'builtin:evil', name: 'x', async definePlugin() {} }\n" })
+  writeTree(join(pluginsDir, 'colon-plugin'), { 'plugin.json': JSON.stringify({ sdk: { min: 1, max: 1 }, main: 'index.mjs' }), 'index.mjs': "export default { id: 'vendor:plugin', name: 'colon', async definePlugin() {} }\n" })
+  writeTree(join(pluginsDir, 'traversal'), { 'plugin.json': JSON.stringify({ sdk: { min: 1, max: 1 }, main: '../../outside.mjs' }) })
+  writeTree(join(pluginsDir, 'missing-entry'), { 'plugin.json': JSON.stringify({ sdk: { min: 1, max: 1 }, main: 'ghost.mjs' }) })
+  symlinkSync(join(outsideDir, 'evil.mjs'), join(writeTree(join(pluginsDir, 'symlink-escape'), { 'plugin.json': JSON.stringify({ sdk: { min: 1, max: 1 }, main: 'entry.mjs' }) }), 'entry.mjs'))
+  writeTree(join(pluginsDir, 'bad-client-root'), { 'plugin.json': JSON.stringify({ sdk: { min: 1, max: 1 }, main: 'index.mjs' }), 'index.mjs': "export default { id: 'bad-client-root', name: 'bad', clientRoot: 123, definePlugin() {} }\n" })
+  const symLoop = writeTree(join(pluginsDir, 'symlink-loop'), { 'plugin.json': JSON.stringify({ sdk: { min: 1, max: 1 }, main: 'index.mjs' }) })
   symlinkSync(join(symLoop, 'index.mjs'), join(symLoop, 'index.mjs'))
-  writeTree(join(pluginsDir, 'setup-alias'), { 'plugin.json': JSON.stringify({ main: 'index.mjs' }), 'index.mjs': "export default { id: 'setup-alias', name: 'old', setup() {} }\n" })
-  writeTree(join(pluginsDir, 'empty-name'), { 'plugin.json': JSON.stringify({ main: 'index.mjs' }), 'index.mjs': "export default { id: 'empty-name', name: '', definePlugin() {} }\n" })
-  writeTree(join(pluginsDir, 'no-setup'), { 'plugin.json': JSON.stringify({ main: 'index.mjs' }), 'index.mjs': 'export default { id: "no-setup", name: "without entry" }' })
+  writeTree(join(pluginsDir, 'setup-alias'), { 'plugin.json': JSON.stringify({ sdk: { min: 1, max: 1 }, main: 'index.mjs' }), 'index.mjs': "export default { id: 'setup-alias', name: 'old', setup() {} }\n" })
+  writeTree(join(pluginsDir, 'empty-name'), { 'plugin.json': JSON.stringify({ sdk: { min: 1, max: 1 }, main: 'index.mjs' }), 'index.mjs': "export default { id: 'empty-name', name: '', definePlugin() {} }\n" })
+  writeTree(join(pluginsDir, 'no-setup'), { 'plugin.json': JSON.stringify({ sdk: { min: 1, max: 1 }, main: 'index.mjs' }), 'index.mjs': 'export default { id: "no-setup", name: "without entry" }' })
 
   sharedApp = (await createHubTestApp({ builtinFactories: [createMentionsPlugin, createMemoryPlugin], dataDir: sharedDataDir, cwd: sharedDataDir })).app
 })

@@ -20,7 +20,7 @@ function writeExtPlugin(
   extraFiles: Record<string, string> = {},
 ): string {
   mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, 'plugin.json'), JSON.stringify(manifest))
+  writeFileSync(join(dir, 'plugin.json'), JSON.stringify({ sdk: { min: 1, max: 1 }, ...manifest }))
   writeFileSync(join(dir, String(manifest.main ?? 'index.ts')), entryCode)
   for (const [rel, content] of Object.entries(extraFiles)) {
     const full = join(dir, rel)

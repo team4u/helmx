@@ -12,7 +12,7 @@ export function writeTree(root: string, files: Record<string, string>) {
 }
 
 export function writeRawPlugin(parent: string, dir: string, manifest: Record<string, unknown>, files: Record<string, string>) {
-  return writeTree(join(parent, dir), { 'plugin.json': JSON.stringify(manifest), ...files })
+  return writeTree(join(parent, dir), { 'plugin.json': JSON.stringify({ sdk: { min: 1, max: 1 }, ...manifest }), ...files })
 }
 
 export function writeExternalPlugin(parent: string, id: string, source: string, version?: string) {

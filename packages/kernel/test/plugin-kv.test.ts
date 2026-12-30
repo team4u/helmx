@@ -194,7 +194,7 @@ test('ctx.kv: epoch guards, stopWindow flush, 501 unwired, and doctorPluginDir d
 
   // doctorPluginDir dry-run passes for an external plugin using ctx.kv + ctx.provide
   const extDir = allocTempDir(t, 'helmx-kv-doctor-')
-  writeFileSync(join(extDir, 'plugin.json'), JSON.stringify({ id: 'ext-kv-demo', version: '0.1.0', main: 'index.mjs' }))
+  writeFileSync(join(extDir, 'plugin.json'), JSON.stringify({ sdk: { min: 1, max: 1 }, id: 'ext-kv-demo', version: '0.1.0', main: 'index.mjs' }))
   writeFileSync(
     join(extDir, 'index.mjs'),
     `export default { id: 'ext-kv-demo', name: 'KV Demo', definePlugin(ctx) { ctx.kv('items').set('k', { ok: true }); ctx.provide('demo.ext-cap', { ready: true }) } }\n`,

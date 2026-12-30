@@ -63,6 +63,8 @@ test('plugins init: all three templates pass real standalone tsc --noEmit outsid
     assert.equal(res.code, 0, `${template}: ${res.err}`)
     const body = JSON.parse(res.out) as { dir: string; files: string[] }
     assert.ok(body.files.includes('.helmx/types/'))
+    const manifest = JSON.parse(await fsp.readFile(path.join(body.dir, 'plugin.json'), 'utf8'))
+    assert.deepEqual(manifest.sdk, { min: 1, max: 1 })
     const tsconfig = JSON.parse(await fsp.readFile(path.join(body.dir, 'tsconfig.json'), 'utf8')) as { compilerOptions: { baseUrl?: string; paths?: Record<string, string[]> } }
     assert.equal(tsconfig.compilerOptions.baseUrl, '.')
     for (const [k, v] of Object.entries(EXPECTED_PATHS)) assert.deepEqual(tsconfig.compilerOptions.paths?.[k], v)
@@ -91,7 +93,9 @@ export const invalid = <ModalDialog {...props} onEscapeKeyDown={(event: string) 
   await fsp.writeFile(path.join(dirs.app, 'client/shim-aria-probe.tsx'), SHIM_ARIA_PROBE, 'utf8')
   await fsp.writeFile(path.join(dirs.app, 'client/host-event-probe.ts'), `
 import { CORE_HTTP_ROUTES, type HostEventMap } from '@helmx/protocol/browser'
-import type { PluginDefinition } from '@helmx/protocol'
+import { PLUGIN_SDK_VERSION, type PluginSdkRange, type PluginDefinition } from '@helmx/protocol'
+export const baseline: 1 = PLUGIN_SDK_VERSION
+export const supported: PluginSdkRange = { min: baseline, max: baseline }
 import type { Screen } from '@helmx/ui'
 // @ts-expect-error Screen layouts must stay constrained in offline clients.
 const badLayout: Parameters<typeof Screen>[0]['layout'] = 'invalid-layout'

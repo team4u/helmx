@@ -42,7 +42,7 @@ function makeChartPlugin(workDir: string, options: { name?: string; clientDeps?:
   writeJson(join(dir, 'plugin.json'), {
     id: 'chart-plugin',
     version: '1.0.0',
-    main: 'index.ts',
+    sdk: { min: 1, max: 1 }, main: 'index.ts',
     clientRoot: './client',
     ...(options.clientDeps !== undefined ? { clientDependencies: options.clientDeps } : {}),
   })
@@ -92,8 +92,8 @@ test('inspectPluginDirManifest & resolvePluginEntryFromManifest: symlinks, js->t
 
   // 1. Escaping symlinks and directory manifest rejected across loader, CLI, and readManifestMeta.
   const outsideDir = join(workDir, 'outside-manifest')
-  writeJson(join(outsideDir, 'plugin.json'), { id: 'escaped', main: 'index.ts' })
-  writeJson(join(outsideDir, 'package.json'), { name: 'escaped-pkg', helmx: { main: 'index.ts' } })
+  writeJson(join(outsideDir, 'plugin.json'), { sdk: { min: 1, max: 1 }, id: 'escaped', main: 'index.ts' })
+  writeJson(join(outsideDir, 'package.json'), { name: 'escaped-pkg', helmx: { sdk: { min: 1, max: 1 }, main: 'index.ts' } })
   for (const [sub, file, metaFile] of [['sym-manifest-pl', 'plugin.json', undefined], ['sym-pkg-pl', 'package.json', 'package.json']] as const) {
     const d = join(workDir, sub)
     mkdirSync(d, { recursive: true })
@@ -109,29 +109,29 @@ test('inspectPluginDirManifest & resolvePluginEntryFromManifest: symlinks, js->t
 
   // 2. helmx.main prefers matching .ts/.mts over .js/.mjs and falls back when absent.
   const tsPrefDir = join(workDir, 'helmx-ts-pref')
-  writeJson(join(tsPrefDir, 'package.json'), { name: 'helmx-ts-pref', helmx: { main: 'entry.mjs', clientRoot: './ui' } })
+  writeJson(join(tsPrefDir, 'package.json'), { name: 'helmx-ts-pref', helmx: { sdk: { min: 1, max: 1 }, main: 'entry.mjs', clientRoot: './ui' } })
   writeFiles(tsPrefDir, { 'entry.mts': 'export default { id: "helmx-ts-pref", definePlugin() {} }\n', 'entry.mjs': 'export default { id: "helmx-ts-pref", definePlugin() {} }\n' })
   assert.ok(sameFileSystemPath((await resolvePluginEntry(tsPrefDir))!, join(tsPrefDir, 'entry.mts')))
 
   const jsFallbackDir = join(workDir, 'helmx-js-fallback')
-  writeJson(join(jsFallbackDir, 'package.json'), { name: 'helmx-js-fallback', helmx: { main: 'entry.js' } })
+  writeJson(join(jsFallbackDir, 'package.json'), { name: 'helmx-js-fallback', helmx: { sdk: { min: 1, max: 1 }, main: 'entry.js' } })
   writeFiles(jsFallbackDir, { 'entry.js': 'export default { id: "helmx-js-fallback", definePlugin() {} }\n' })
   assert.ok(sameFileSystemPath((await resolvePluginEntry(jsFallbackDir))!, join(jsFallbackDir, 'entry.js')))
 
   // 3a-3e. Stage-scoped entry diagnostics.
   const noMainDir = join(workDir, 'plugin-json-no-main')
-  writeJson(join(noMainDir, 'plugin.json'), { id: 'plugin-json-no-main', clientRoot: 123 })
+  writeJson(join(noMainDir, 'plugin.json'), { sdk: { min: 1, max: 1 }, id: 'plugin-json-no-main', clientRoot: 123 })
   writeJson(join(noMainDir, 'package.json'), { name: 'plugin-json-no-main', helmx: { main: 'entry.js' } })
   writeFileSync(join(noMainDir, 'entry.js'), 'export default {}\n')
   await assertRejectsHelmx(() => resolvePluginEntry(noMainDir), 'plugin_manifest_invalid', 400, /plugin\.json main must be a non-empty string/)
 
   const validMainBadPkg = join(workDir, 'valid-main-bad-pkg')
-  writeJson(join(validMainBadPkg, 'plugin.json'), { id: 'valid-main-bad-pkg', main: 'index.mjs' })
+  writeJson(join(validMainBadPkg, 'plugin.json'), { sdk: { min: 1, max: 1 }, id: 'valid-main-bad-pkg', main: 'index.mjs' })
   writeFiles(validMainBadPkg, { 'index.mjs': 'export default { id: "valid-main-bad-pkg", definePlugin() {} }\n', 'package.json': '{corrupt' })
-  assert.ok(sameFileSystemPath((await resolvePluginEntry(validMainBadPkg))!, join(validMainBadPkg, 'index.mjs')))
+  await assertRejectsHelmx(() => resolvePluginEntry(validMainBadPkg), 'plugin_manifest_invalid', 500, /package\.json is not valid JSON/)
 
   const emptyHelmxMainDir = join(workDir, 'empty-helmx-main')
-  writeJson(join(emptyHelmxMainDir, 'package.json'), { name: 'empty-helmx-main', helmx: { main: '' } })
+  writeJson(join(emptyHelmxMainDir, 'package.json'), { name: 'empty-helmx-main', helmx: { sdk: { min: 1, max: 1 }, main: '' } })
   await assertRejectsHelmx(() => resolvePluginEntry(emptyHelmxMainDir), 'plugin_manifest_invalid', 500, /package\.json helmx\.main must be a non-empty string/)
   assertThrowsHelmx(
     () => resolvePluginEntryFromManifest(inspectPluginDirManifest(emptyHelmxMainDir, { manifestErrorStatus: 400, dirDetailKey: 'pluginDir' }), { pluginJsonMainMode: 'standalone' }),
@@ -140,26 +140,26 @@ test('inspectPluginDirManifest & resolvePluginEntryFromManifest: symlinks, js->t
 
   const badHelmxRootDir = join(workDir, 'bad-helmx-client-root')
   writeFiles(badHelmxRootDir, { 'dist/index.js': 'export default { id: "readonly-review", definePlugin() {} }\n' })
-  writeJson(join(badHelmxRootDir, 'package.json'), { name: 'readonly-review', helmx: { main: 'dist/index.js', clientRoot: 2 } })
+  writeJson(join(badHelmxRootDir, 'package.json'), { name: 'readonly-review', helmx: { sdk: { min: 1, max: 1 }, main: 'dist/index.js', clientRoot: 2 } })
   const rootPat = /package\.json helmx\.clientRoot must be a non-empty string/
   await assertRejectsHelmx(() => resolvePluginEntry(badHelmxRootDir), 'plugin_manifest_invalid', 500, rootPat)
   assertThrowsHelmx(() => normalizeDefinition({ id: 'readonly-review', clientRoot: '.', definePlugin() {} }, badHelmxRootDir), 'plugin_manifest_invalid', 500, rootPat)
   assertThrowsHelmx(() => verifyDeclaredPrebuiltDir(badHelmxRootDir), 'plugin_manifest_invalid', 500, rootPat)
 
   const emptyMainDir = join(workDir, 'plugin-json-empty-main')
-  writeJson(join(emptyMainDir, 'plugin.json'), { id: 'plugin-json-empty-main', main: '' })
+  writeJson(join(emptyMainDir, 'plugin.json'), { sdk: { min: 1, max: 1 }, id: 'plugin-json-empty-main', main: '' })
   const inspectedEmpty = inspectPluginDirManifest(emptyMainDir)
   assertThrowsHelmx(() => resolvePluginEntryFromManifest(inspectedEmpty), 'plugin_manifest_invalid', 400, /plugin\.json main must be a non-empty string/)
   assertThrowsHelmx(() => resolvePluginEntryFromManifest(inspectedEmpty, { pluginJsonMainMode: 'standalone' }), 'plugin_manifest_invalid', 400, /plugin\.json\.main must be a non-empty string/)
 
   // 4. CLI build-plan policy.
   const badCliDir = join(workDir, 'bad-cli-manifest')
-  writeJson(join(badCliDir, 'plugin.json'), { id: 'bad-cli-manifest', clientDependencies: ['   '] })
+  writeJson(join(badCliDir, 'plugin.json'), { sdk: { min: 1, max: 1 }, id: 'bad-cli-manifest', clientDependencies: ['   '] })
   assertThrowsHelmx(() => resolvePluginClientBuildPlan(badCliDir), 'invalid_plugin_manifest')
 
   const relPlanDir = join(workDir, 'rel-plan-pl')
   mkdirSync(join(relPlanDir, 'client'), { recursive: true })
-  writeJson(join(relPlanDir, 'plugin.json'), { id: 'rel-plan-pl', clientRoot: '', clientDist: 2, clientDependencies: [' fake-chart-lib ', 'fake-chart-lib'] })
+  writeJson(join(relPlanDir, 'plugin.json'), { sdk: { min: 1, max: 1 }, id: 'rel-plan-pl', clientRoot: '', clientDist: 2, clientDependencies: [' fake-chart-lib ', 'fake-chart-lib'] })
   writeJson(join(relPlanDir, 'package.json'), { name: 'rel-plan-pl', helmx: { clientDependencies: ['  other-lib  '] } })
   const explicitOut = join(workDir, 'override-out')
   const relPlan = resolvePluginClientBuildPlan(relative(process.cwd(), relPlanDir), { outDir: explicitOut })
@@ -175,11 +175,11 @@ test('inter-plugin dependencies merge & deduplicate; assertExternalDefinition en
   writeJson(join(dir, 'package.json'), { name: 'chart-plugin-pkg', dependencies: { 'some-runtime-lib': '^1.0.0' }, helmx: { dependencies: ['builtin:mentions', 'another-plugin'] } })
   assert.deepEqual((await importNormalized(dir)).dependencies, ['builtin:mentions', 'another-plugin'])
 
-  writeJson(join(dir, 'plugin.json'), { id: 'chart-plugin', main: 'index.ts', clientRoot: './client', dependencies: ['dep-a', 'dep-b'] })
+  writeJson(join(dir, 'plugin.json'), { sdk: { min: 1, max: 1 }, id: 'chart-plugin', main: 'index.ts', clientRoot: './client', dependencies: ['dep-a', 'dep-b'] })
   const raw2 = await importPluginDefinition(dir, (await resolvePluginEntry(dir))!)
   assert.deepEqual(normalizeDefinition({ ...raw2, dependencies: ['dep-a', 'code-dep'] }, dir).dependencies, ['dep-a', 'code-dep', 'dep-b', 'builtin:mentions', 'another-plugin'])
 
-  writeJson(join(dir, 'plugin.json'), { id: 'chart-plugin', main: 'index.ts', dependencies: ['dep@^1.0.0'] })
+  writeJson(join(dir, 'plugin.json'), { sdk: { min: 1, max: 1 }, id: 'chart-plugin', main: 'index.ts', dependencies: ['dep@^1.0.0'] })
   await assertRejectsHelmx(() => importNormalized(dir), 'plugin_manifest_invalid')
 
   const base = { id: 'chart-plugin', definePlugin: () => {} }
@@ -259,7 +259,7 @@ test('managed install: frontend deps --no-save, plain --omit=dev, non-object pac
   // 4. Valid prebuilt dist-client skips clientDependencies (both without & with backend deps); corrupt rejects before npm.
   const buildPrebuilt = async (name: string, parent = workDir, backendDeps?: Record<string, string>) => {
     const dir = join(parent, name)
-    writeJson(join(dir, 'plugin.json'), { id: name, main: 'index.ts', clientRoot: './client', clientDependencies: ['heavy-chart', 'extra-widget/subpath'] })
+    writeJson(join(dir, 'plugin.json'), { sdk: { min: 1, max: 1 }, id: name, main: 'index.ts', clientRoot: './client', clientDependencies: ['heavy-chart', 'extra-widget/subpath'] })
     writeJson(join(dir, 'package.json'), { name, version: '1.0.0', ...(backendDeps ? { dependencies: backendDeps } : {}), devDependencies: { 'heavy-chart': '^12.0.0' }, helmx: { clientDependencies: ['heavy-chart', 'extra-widget/subpath'] } })
     writeFiles(dir, {
       'index.ts': `export default { id: '${name}', definePlugin(ctx) { ctx.ui.screen({ id: 'home', title: 'Home', client: { module: 'index.tsx', export: 'HomeScreen' } }) } }\n`,
@@ -282,7 +282,7 @@ test('managed install: frontend deps --no-save, plain --omit=dev, non-object pac
   const corruptRec = makeRecordingRunner()
   const corruptSrc = writeMinimalTsPlugin(workDir, 'corrupt-prebuilt-plugin')
   mkdirSync(join(corruptSrc, 'dist-client'), { recursive: true })
-  writeJson(join(corruptSrc, 'plugin.json'), { id: 'corrupt-prebuilt-plugin', main: 'index.ts', clientDependencies: ['heavy-chart'] })
+  writeJson(join(corruptSrc, 'plugin.json'), { sdk: { min: 1, max: 1 }, id: 'corrupt-prebuilt-plugin', main: 'index.ts', clientDependencies: ['heavy-chart'] })
   await assertRejectsHelmx(() => makeMgr(t, workDir, corruptRec.runner).install(corruptSrc), 'prebuilt_client_invalid')
   assert.equal(corruptRec.calls.length, 0)
 
@@ -305,6 +305,6 @@ test('managed install: frontend deps --no-save, plain --omit=dev, non-object pac
   assert.equal(aliasRec.calls.length, 0)
 
   symlinkSync(useTempDir(t, 'helmx-ext-outside-'), join(aliasPluginDir, 'sym-out'), 'junction')
-  writeJson(join(aliasPluginDir, 'plugin.json'), { id: 'alias-prebuilt-plugin', main: 'index.ts', clientRoot: './sym-out/missing-subdir' })
+  writeJson(join(aliasPluginDir, 'plugin.json'), { sdk: { min: 1, max: 1 }, id: 'alias-prebuilt-plugin', main: 'index.ts', clientRoot: './sym-out/missing-subdir' })
   assertThrowsHelmx(() => normalizeDefinition({ id: 'alias-prebuilt-plugin', definePlugin() {} }, aliasPluginDir), 'invalid_plugin_definition')
 })

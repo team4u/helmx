@@ -147,7 +147,7 @@ test('conversation skill inspection, workflow save, and embedded kits resolve th
   writeText(join(sharedKit, 'helmx/kit.json'), JSON.stringify({
     schemaVersion: 1, plugins: [{ id: 'ancestor-ui', path: 'helmx/plugins/ancestor-ui' }],
   }))
-  writeText(join(sharedKit, 'helmx/plugins/ancestor-ui/plugin.json'), JSON.stringify({ id: 'ancestor-ui', main: 'index.mjs' }))
+  writeText(join(sharedKit, 'helmx/plugins/ancestor-ui/plugin.json'), JSON.stringify({ sdk: { min: 1, max: 1 }, id: 'ancestor-ui', main: 'index.mjs' }))
   writeText(join(sharedKit, 'helmx/plugins/ancestor-ui/index.mjs'), 'export default { id: "ancestor-ui", definePlugin() {} }\n')
   symlinkSync(sharedKit, join(skillRoot, 'ancestor-kit'), 'junction')
 

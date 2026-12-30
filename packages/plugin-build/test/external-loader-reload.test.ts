@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
-import { writeFileSync } from 'node:fs'
+import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'vitest'
 import { HelmxError, type PluginDefinition } from '@helmx/protocol'
 import { makePluginSummary } from '@helmx/test-kit'
 import { useTempDir } from '@helmx/test-kit/node'
-import { reloadExternalPlugin, type ReloadablePluginHost } from '../src/external-loader.js'
-import { assertRejectsHelmx, writeFiles } from './helpers/plugin-fixtures.js'
+import { buildPluginStandaloneBundle, doctorPluginDir, importPluginDefinition, reloadExternalPlugin, resolvePluginEntry, type ReloadablePluginHost } from '../src/index.js'
+import { makeStubDoctorHost } from './helpers/management-host-stub.js'
+import { assertRejectsHelmx, writeFiles, writeJson } from './helpers/plugin-fixtures.js'
 
 const PLUGIN_ID = 'ext-reload-swap'
 const PLUGIN_SOURCE = `export default { id: '${PLUGIN_ID}', name: 'Ext Reload Swap', definePlugin() {} }\n`
@@ -43,12 +44,44 @@ function makeReloadHost(options: { enabled: boolean; registerOutcomes?: Array<Er
 
 function writePluginSource(dataDir: string): string {
   const dir = join(dataDir, 'installed-plugins', PLUGIN_ID)
-  writeFiles(dir, { 'plugin.json': JSON.stringify({ id: PLUGIN_ID, main: 'index.mjs' }), 'index.mjs': PLUGIN_SOURCE })
+  writeFiles(dir, { 'plugin.json': JSON.stringify({ sdk: { min: 1, max: 1 }, id: PLUGIN_ID, main: 'index.mjs' }), 'index.mjs': PLUGIN_SOURCE })
   return dir
 }
 
 const mutationsOf = (calls: HostCall[]) => calls.filter((c) => c.op !== 'list').map((c) => c.op)
 const registersOf = (calls: HostCall[]) => calls.filter((c) => c.op === 'register')
+
+test('SDK admission rejects missing, malformed and incompatible ranges before any entry import, including stale resolutions', async t => {
+  const dataDir = useTempDir(t, 'helmx-sdk-gate-')
+  const dir = writePluginSource(dataDir)
+  const marker = join(dataDir, 'entry-ran')
+  const entry = await resolvePluginEntry(dir)
+  writeFileSync(entry, `import { writeFileSync } from 'node:fs'\nwriteFileSync(${JSON.stringify(marker)}, 'ran')\n${PLUGIN_SOURCE}`)
+  const manifest = (sdk: unknown) => writeJson(join(dir, 'plugin.json'), { id: PLUGIN_ID, main: 'index.mjs', sdk })
+  for (const sdk of [undefined, null, 1, '1', [], {}, { min: 1 }, { min: 0, max: 1 }, { min: '1', max: 1 },
+    { min: 1, max: 1.5 }, { min: 2, max: 1 }, { min: 1, max: 2 ** 53 }, { min: 1, max: 1, extra: true }]) {
+    manifest(sdk)
+    const report = await doctorPluginDir(dir, { createDoctorHost: makeStubDoctorHost })
+    assert.deepEqual(report.checks.map(c => [c.id, c.error?.code]), [['manifest', 'plugin_manifest_invalid']], JSON.stringify(sdk))
+  }
+  manifest({ min: 2, max: 3 })
+  const { host, calls } = makeReloadHost({ enabled: true })
+  await assertRejectsHelmx(importPluginDefinition(dir, entry), 'plugin_sdk_incompatible', 422)
+  await assertRejectsHelmx(reloadExternalPlugin(dataDir, PLUGIN_ID, host), 'plugin_sdk_incompatible', 422)
+  await assertRejectsHelmx(buildPluginStandaloneBundle({ pluginDir: dir, outDir: join(dataDir, 'bundle') }), 'plugin_sdk_incompatible', 422)
+  assert.deepEqual(mutationsOf(calls), [])
+  writeJson(join(dir, 'package.json'), { helmx: { sdk: { min: 1, max: 1 } } })
+  await assertRejectsHelmx(importPluginDefinition(dir, entry), 'plugin_manifest_invalid', 400)
+  assert.equal(existsSync(marker), false)
+  writeJson(join(dir, 'package.json'), {})
+  manifest({ min: 1, max: 3 })
+  assert.equal((await importPluginDefinition(dir, entry)).id, PLUGIN_ID)
+  assert.equal(existsSync(marker), true)
+  await assertRejectsHelmx(reloadExternalPlugin(dataDir, PLUGIN_ID, host, {
+    doctor: async () => { manifest({ min: 2, max: 2 }) },
+  }), 'plugin_sdk_incompatible', 422)
+  assert.deepEqual(mutationsOf(calls), [])
+})
 
 test('reloadExternalPlugin: happy swap preserves enabled state & generation', async (t) => {
   const dataDir = useTempDir(t, 'helmx-ext-reload-')

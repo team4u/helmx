@@ -11,7 +11,7 @@ import { CredentialService } from '@helmx/platform'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { HelmxError, s, type ConversationSummary, type PluginDefinition, type PluginSummary, type Profile } from '@helmx/protocol'
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'vitest'
 import {
@@ -69,12 +69,26 @@ test('配置和外部清单不能改写必需标记，HTTP 和动作不能停用
   writeRawPlugin(join(dataDir, 'installed-plugins'), 'extra', { id: 'extra', main: 'index.mjs', required: true }, {
     'index.mjs': `export default { id: 'extra', definePlugin() {} }`,
   })
+  const marker = join(dataDir, 'incompatible-entry-ran')
+  const sdk = { min: 2, max: 2 }
+  writeTree(join(dataDir, 'installed-plugins', 'future-package'), {
+    'package.json': JSON.stringify({ helmx: { id: 'future', main: 'index.mjs', sdk, required: true } }),
+    'index.mjs': `import { writeFileSync } from 'node:fs'\nwriteFileSync(${JSON.stringify(marker)}, 'ran')\nexport default { id: 'future', definePlugin() {} }`,
+  })
   const app = await assembleHub(hubOptions(dataDir), [factory], new Map([[factory, id]]))
   try {
     const { plugins } = app.kernel
     const { call } = hubTestClient(createHubHandler(app.kernel), 'http://127.0.0.1:3202', await createFastTestUserToken(dataDir))
     const list = await call<PluginSummary[]>('GET', '/api/plugins')
     assert.deepEqual(list.body.filter(plugin => plugin.required).map(plugin => plugin.id), [id])
+    assert.partialDeepStrictEqual(plugins.get('future'), { enabled: false, status: 'failed',
+      error: { code: 'plugin_sdk_incompatible', details: { hostSdkVersion: 1, sdk, source: 'package.json#helmx' } } })
+    const management = managementOf(app.kernel)
+    const { plugins: rescanned } = await management.rescan()
+    assert.deepEqual(rescanned.filter(plugin => plugin.status === 'failed').map(plugin => plugin.id), ['future'])
+    const report = await management.doctor({ id: 'future' })
+    assert.deepEqual(report.checks.map(c => c.error?.code), ['plugin_sdk_incompatible'])
+    assert.equal(existsSync(marker), false)
     assert.equal(plugins.get('extra')?.status, 'active')
     await plugins.disable('extra')
     for (const [action, args] of [['disable', {}], ['disable', { force: true }], ['remove', {}]] as const) {
@@ -144,7 +158,7 @@ test('createHelmx 外部插件混合故障隔离、reload/enable 自愈恢复与
   writeExternalPlugin(pluginsDir, 'good-plugin', PING('good-plugin'))
   writeTree(pluginsDir, {
     'bad-json/plugin.json': '{ broken !!',
-    'missing-entry/plugin.json': JSON.stringify({ main: 'ghost.mjs' }),
+    'missing-entry/plugin.json': JSON.stringify({ sdk: { min: 1, max: 1 }, main: 'ghost.mjs' }),
     'fix-me/plugin.json': '{ broken',
   })
   writeExternalPlugin(pluginsDir, 'bad-define', "export default { id: 'bad-define', name: 'crash', definePlugin() { throw new Error('define phase crash') } }\n")

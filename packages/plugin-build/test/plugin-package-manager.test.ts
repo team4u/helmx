@@ -6,7 +6,7 @@ import { test } from 'vitest'
 import { HelmxError } from '@helmx/protocol'
 import { useTempDir } from '@helmx/test-kit/node'
 import { createPackageRunner, createPluginManagement, parsePluginSource, PluginPackageManagerStore, tailLines, type PackageRunner } from '../src/index.js'
-import { createJsonConfigPort, FAIL_RUNNER, gitCloneRunner, makeManagementEnv, stubSummaryOf, type ManagementTestEnv } from './helpers/management-host-stub.js'
+import { createJsonConfigPort, FAIL_RUNNER, gitCloneRunner, makeManagementEnv, makeRecordingRunner, stubSummaryOf, type ManagementTestEnv } from './helpers/management-host-stub.js'
 import { assertRejectsHelmx, assertThrowsHelmx, PLUGIN_SRC, readJson, readPluginVersionFromDir, writeFiles, writeJson, writeLocalPlugin } from './helpers/plugin-fixtures.js'
 
 const installedDir = (env: ManagementTestEnv, id: string) => join(env.dataDir, 'installed-plugins', id)
@@ -119,7 +119,7 @@ test('createPluginManagement, local install/remove copy & purge semantics, and m
   assert.ok(!existsSync(installedDir(failEnv, 'broken-repo')))
 
   const badDir = join(useTempDir(t, 'helmx-pkg-bad-'), 'bad-plugin')
-  writeFiles(badDir, { 'plugin.json': JSON.stringify({ id: 'bad-plugin', main: 'index.ts' }), 'index.ts': 'export default { id: "bad-plugin", definePlugin() { throw new Error("boom") } }\n' })
+  writeFiles(badDir, { 'plugin.json': JSON.stringify({ sdk: { min: 1, max: 1 }, id: 'bad-plugin', main: 'index.ts' }), 'index.ts': 'export default { id: "bad-plugin", definePlugin() { throw new Error("boom") } }\n' })
   await assertRejectsHelmx(() => env.manager.install(badDir), 'plugin_package_doctor_failed')
   assert.ok(!existsSync(installedDir(env, 'bad-plugin')))
   assertStagingClean(env)
@@ -133,10 +133,42 @@ test('createPluginManagement, local install/remove copy & purge semantics, and m
   await assertRejectsHelmx(() => env.manager.install(inside), undefined, 400)
 })
 
+test('incompatible SDK blocks install, reinstall and update before dependency installation, import and directory swap', async t => {
+  const { runner, calls } = makeRecordingRunner()
+  const env = makeManagementEnv(t, { runner })
+  const id = 'sdk-demo'
+  const src = writeLocalPlugin(env.cwd, id)
+  const marker = join(env.dataDir, 'entry-ran')
+  const incompatible = () => writeFiles(src, {
+    'plugin.json': JSON.stringify({ id, main: 'index.mjs', sdk: { min: 2, max: 3 } }),
+    'package.json': JSON.stringify({ dependencies: { dep: '1.0.0' } }),
+    'index.mjs': `import { writeFileSync } from 'node:fs'\nwriteFileSync(${JSON.stringify(marker)}, 'ran')\n${PLUGIN_SRC(id, '2.0.0')}`,
+  })
+  incompatible()
+  await assertRejectsHelmx(env.manager.install(src, { enable: true }), 'plugin_sdk_incompatible', 422)
+  assert.equal(existsSync(installedDir(env, id)), false)
+  assert.deepEqual(env.hostCalls, [])
+  assert.deepEqual(calls, [])
+  writeLocalPlugin(env.cwd, id)
+  writeJson(join(src, 'package.json'), {})
+  const { record } = await env.manager.install(src, { enable: true })
+  env.hostCalls.length = 0
+  incompatible()
+  await assertRejectsHelmx(env.manager.install(src), 'plugin_sdk_incompatible', 422)
+  await assertRejectsHelmx(env.manager.update(id), 'plugin_sdk_incompatible', 422)
+  assert.deepEqual(env.manager.getRecord(id), record)
+  assert.equal(readFileSync(join(record.installPath, 'index.mjs'), 'utf8'), PLUGIN_SRC(id))
+  assert.equal(env.registered.get(id)?.enabled, true)
+  assert.deepEqual(env.hostCalls, [`assert-safe:${id}`])
+  assert.deepEqual(calls, [])
+  assert.equal(existsSync(marker), false)
+  assertStagingClean(env)
+})
+
 test('git ref/subdir install, staging runtime deps, update resync/409/guards, and purge-fail retryable remove', async (t) => {
   const gitEnv = makeManagementEnv(t, {
     runner: gitCloneRunner((repo) => {
-      writeFiles(join(repo, 'packages', 'inner-plugin'), { 'plugin.json': JSON.stringify({ id: 'git-plugin', version: '1.0.0', main: 'index.mjs' }), 'index.mjs': PLUGIN_SRC('git-plugin', '1.0.0'), 'node_modules/junk/x.js': 'junk' })
+      writeFiles(join(repo, 'packages', 'inner-plugin'), { 'plugin.json': JSON.stringify({ sdk: { min: 1, max: 1 }, id: 'git-plugin', version: '1.0.0', main: 'index.mjs' }), 'index.mjs': PLUGIN_SRC('git-plugin', '1.0.0'), 'node_modules/junk/x.js': 'junk' })
       writeFiles(join(repo, '.git'), { HEAD: 'ref: refs/heads/main' })
     }),
   })
@@ -177,7 +209,7 @@ test('git ref/subdir install, staging runtime deps, update resync/409/guards, an
   await env.manager.install(busySrc)
   const busyManaged = installedDir(env, 'busy-plugin')
   const manifestBefore = readFileSync(join(busyManaged, 'plugin.json'), 'utf8')
-  writeJson(join(busySrc, 'plugin.json'), { id: 'busy-plugin', version: '2.0.0', main: 'index.mjs' })
+  writeJson(join(busySrc, 'plugin.json'), { sdk: { min: 1, max: 1 }, id: 'busy-plugin', version: '2.0.0', main: 'index.mjs' })
   env.updateBlockedIds.add('busy-plugin')
   await assertRejectsHelmx(() => env.manager.update('busy-plugin'), undefined, 409)
   assert.ok(env.hostCalls.includes('assert-safe:busy-plugin') && !env.hostCalls.includes('update:busy-plugin'))
@@ -366,7 +398,7 @@ test('notify after persistence, unchanged noop update, source switch, npm tarbal
   // npm pack "--", tarball stripping, doctor runs once per install/update
   const rawDir = join(useTempDir(t, 'helmx-npm-tar-'), 'tar-src')
   const packCalls: string[][] = []
-  writeFiles(join(rawDir, 'package'), { 'plugin.json': JSON.stringify({ id: 'tar-plugin', version: '1.0.0', main: 'index.mjs' }), 'index.mjs': PLUGIN_SRC('tar-plugin', '1.0.0'), '.git/config': 'secret', 'node_modules/junk/x.js': 'junk' })
+  writeFiles(join(rawDir, 'package'), { 'plugin.json': JSON.stringify({ sdk: { min: 1, max: 1 }, id: 'tar-plugin', version: '1.0.0', main: 'index.mjs' }), 'index.mjs': PLUGIN_SRC('tar-plugin', '1.0.0'), '.git/config': 'secret', 'node_modules/junk/x.js': 'junk' })
   symlinkSync('/etc/passwd', join(rawDir, 'package', 'evil-link'))
   const tarEnv = makeManagementEnv(t, {
     runner: async (cmd, args, opts) => {
@@ -403,7 +435,7 @@ test('notify after persistence, unchanged noop update, source switch, npm tarbal
   const badPkgSrc = writeLocalPlugin(env.cwd, 'bad-pkg-json', '1.0.0')
   writeFileSync(join(badPkgSrc, 'package.json'), '{not-json')
   await assertRejectsHelmx(() => env.manager.install(badPkgSrc), 'plugin_manifest_invalid', 500)
-  const gitStageEnv = makeManagementEnv(t, { runner: gitCloneRunner((repo) => writeFiles(repo, { 'plugin.json': JSON.stringify({ id: 'git-stage-test', version: '1.0.0', main: 'index.mjs' }), 'index.mjs': PLUGIN_SRC('git-stage-test', '1.0.0') })) })
+  const gitStageEnv = makeManagementEnv(t, { runner: gitCloneRunner((repo) => writeFiles(repo, { 'plugin.json': JSON.stringify({ sdk: { min: 1, max: 1 }, id: 'git-stage-test', version: '1.0.0', main: 'index.mjs' }), 'index.mjs': PLUGIN_SRC('git-stage-test', '1.0.0') })) })
   await gitStageEnv.manager.install('git:github.com/u/r')
   await assertRejectsHelmx(() => gitStageEnv.makeManager({ runner: FAIL_RUNNER }).update('git-stage-test'), 'plugin_package_update_failed', 500)
 

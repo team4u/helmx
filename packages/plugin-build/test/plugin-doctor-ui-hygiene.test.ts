@@ -16,7 +16,7 @@ interface UiHygieneDetails { pluginId: string; violations: Array<{ file: string;
 
 function writeExternalClientPlugin(baseDir: string, id: string, files: { tsx: string; css?: string; extraFiles?: Record<string, string> }): string {
   const dir = join(baseDir, id)
-  writeJson(join(dir, 'plugin.json'), { id, name: `${id} Plugin`, version: '0.1.0', main: 'index.ts', clientRoot: './client' })
+  writeJson(join(dir, 'plugin.json'), { sdk: { min: 1, max: 1 }, id, name: `${id} Plugin`, version: '0.1.0', main: 'index.ts', clientRoot: './client' })
   writeFiles(dir, {
     'index.ts': `export default { id: '${id}', name: '${id} Plugin', version: '0.1.0', clientRoot: './client', definePlugin(ctx: { ui: { screen: (s: unknown) => void } }) { ctx.ui.screen({ id: 'main', label: 'Main', client: { module: 'index.tsx', export: 'MainScreen' } }) } }\n`,
     'client/index.tsx': files.tsx,
@@ -63,7 +63,7 @@ test('doctor 验证工具详情模块的导出，即使插件沿用宿主时间�
   const baseDir = useTempDir(t, 'helmx-doctor-tool-detail-')
   const id = 'ext-tool-detail'
   const clientRoot = './client'
-  writeJson(join(baseDir, 'plugin.json'), { id, name: id, version: '0.1.0', main: 'index.mjs', clientRoot })
+  writeJson(join(baseDir, 'plugin.json'), { sdk: { min: 1, max: 1 }, id, name: id, version: '0.1.0', main: 'index.mjs', clientRoot })
   writeFiles(baseDir, {
     'index.mjs': `export default { id: '${id}', name: '${id}', clientRoot: '${clientRoot}',
       definePlugin(ctx) { ctx.ui.toolView({ id: 'task', toolNames: ['task'], detailClient: { module: 'detail.tsx', export: 'TaskDetail' } }) } }`,

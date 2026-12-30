@@ -436,7 +436,7 @@ test('cli golden sequence: installed helmx updates from a real payload tarball, 
 
     const pluginDir = path.join(outsideRoot, 'client-fixture');
     mkdirSync(pluginDir);
-    writeFileSync(path.join(pluginDir, 'plugin.json'), JSON.stringify({ id: 'client-fixture', clientRoot: '.' }));
+    writeFileSync(path.join(pluginDir, 'plugin.json'), JSON.stringify({ sdk: { min: 1, max: 1 }, id: 'client-fixture', clientRoot: '.' }));
     writeFileSync(path.join(pluginDir, 'client.tsx'), 'export function Panel() { return null }\n');
     const compiled = await runCli(['plugins', 'build', pluginDir, '--module', 'client.tsx', '--json']);
     assert.deepEqual(JSON.parse(compiled.stdout).manifest.modules['client.tsx'].exports, ['Panel']);
