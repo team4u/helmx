@@ -54,10 +54,11 @@ test('conditional binary writes check revision before payload and never replace 
 });
 
 test('envReadTextFile enforces 64MiB cap; LRU envs, maxOpenReaders, and readerIdleTtlMs bounds hold', async (t) => {
+  // A long idle TTL keeps the slot limit independent of scheduler latency on loaded runners; expiry is exercised separately.
   const { dir, server } = openEnvRpcServer(t, 'helmx-text-readers-bounds-', {
     maxCachedEnvs: 2,
     maxOpenReaders: 2,
-    readerIdleTtlMs: 30,
+    readerIdleTtlMs: 60_000,
   });
 
   await fs.writeFile(path.join(dir, 'huge.txt'), 'x');
@@ -76,9 +77,14 @@ test('envReadTextFile enforces 64MiB cap; LRU envs, maxOpenReaders, and readerId
   const open = () => server.envOpenTextLineReader({ path: 'lines.txt' });
   await Promise.all([rpcValue(open()), rpcValue(open())]);
   assertRpcErr(await open(), 'invalid', /Too many open readers/);
-  await waitFor(() => server.getOpenReaderCount() === 0, { message: 'idle readers expired' });
-  const next = await rpcValue(open());
-  await rpcValue(server.envTextReaderClose(next));
+
+  const { dir: idleDir, server: idleServer } = openEnvRpcServer(t, 'helmx-text-readers-idle-', { readerIdleTtlMs: 30 });
+  await fs.writeFile(path.join(idleDir, 'lines.txt'), 'l1\nl2\n');
+  const openIdle = () => idleServer.envOpenTextLineReader({ path: 'lines.txt' });
+  await rpcValue(openIdle());
+  await waitFor(() => idleServer.getOpenReaderCount() === 0, { message: 'idle readers expired' });
+  const next = await rpcValue(openIdle());
+  await rpcValue(idleServer.envTextReaderClose(next));
 });
 
 
