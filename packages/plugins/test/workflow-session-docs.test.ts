@@ -5,7 +5,7 @@ import { test, vi, beforeEach } from 'vitest'
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { HelmxError, type AgentExecutionInfo, type AgentSpawnRequest, type ConversationSummary, type PluginSessionDocHandle } from '@helmx/protocol'
+import { HelmxError, type AgentExecutionInfo, type AgentSpawnRequest, type ConversationSummary, type HelmxEventFrame, type PluginSessionDocHandle } from '@helmx/protocol'
 import type { PluginHost } from '@helmx/kernel'
 import { workflowPluginFixture } from './helpers/workflow-plugin-fixture.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
@@ -266,6 +266,56 @@ test('独立运行活动和工具关联按已知 ID 读取，投影只在重建�
   projection.beginStopping()
 })
 
+test('延迟投递的运行信号按同一快照过滤，隐藏的活动不占名额，计数覆盖全部可见运行', () => {
+  const active = (i: number): WorkflowRunSummary => ({ id: `wf_${i}`, name: `run ${i}`, status: 'running', createdAt: i, updatedAt: i, carrierConversationId: 1 })
+  const bound = { ...active(0), conversationId: 1 }
+  let signal!: WorkflowRunsSignalDocState
+  const projection = createRunsProjection({
+    ...makeProjectionHandles(), ...projectionConversations([{ ...makeConv(1), pendingAskCount: 1 }]),
+    runsSignalDoc: { get: () => signal, set: value => { signal = value }, update() {}, async flush() {} },
+    listRuns: () => [bound, ...Array.from({ length: 101 }, (_, i) => active(i + 1))], taskNodes: run => run.nodes,
+  })
+  projection.sync()
+  const captured = structuredClone(signal)
+  projection.upsertRun({ ...bound, status: 'completed' })
+  projection.upsertRun({ ...active(51), status: 'completed' })
+  const checks: string[] = []
+  const view = projection.visibleSignal(captured, id => { checks.push(id); return Number(id.slice(3)) <= 51 })
+  assert.deepEqual([view.rev, view.runningCount, view.standaloneRunningCount, view.tone, view.activityItems.length], [captured.rev, 52, 51, 'warn', 50])
+  assert.deepEqual(view.activityItems.map(item => item.id), Array.from({ length: 50 }, (_, i) => `wf_${51 - i}`))
+  assert.equal(new Set(checks).size, checks.length)
+  assert.doesNotMatch(JSON.stringify(view), /wf_101/)
+  assert.equal(projection.visibleSignal(signal, () => true).runningCount, 100)
+  projection.beginStopping()
+})
+
+test('角标按可见运行计算优先级和更新时间，凑满后跳过更早的历史会话', () => {
+  const handles = makeProjectionHandles()
+  const total = MAX_RUN_BADGE_ENTRIES + 20
+  const terminal = (id: number): WorkflowRunSummary => ({ id: `wf_${id}`, name: 'history', status: 'completed', conversationId: id, createdAt: id, updatedAt: id })
+  const projection = createRunsProjection({
+    ...handles, ...projectionConversations(Array.from({ length: total + 1 }, (_, i) => makeConv(i + 1))),
+    listRuns: () => [...Array.from({ length: total }, (_, i) => terminal(i + 1)), { ...terminal(1), id: 'hidden', updatedAt: 999 }], taskNodes: run => run.nodes,
+  })
+  projection.sync()
+  let checks = 0
+  const visible = (id: string) => { checks++; return id !== 'hidden' && id !== `wf_${total}` }
+  const view = projection.visibleBadges(visible).byConversation
+  assert.equal(checks, MAX_RUN_BADGE_ENTRIES + 3)
+  assert.equal(Object.keys(view).length, MAX_RUN_BADGE_ENTRIES)
+  assert.equal(view['1'], undefined)
+  assert.equal(view['20']?.count, 1)
+  projection.upsertRun({ ...terminal(21), id: 'extra', status: 'running' })
+  projection.upsertRun(terminal(total + 1))
+  const next = projection.visibleBadges(visible).byConversation
+  assert.deepEqual([next['21']?.count, next['21']?.tone, next[String(total + 1)]?.count], [2, 'accent', 1])
+  assert.equal(next['20'], undefined)
+  assert.equal(Object.keys(next).length, MAX_RUN_BADGE_ENTRIES)
+  const hiddenRunning = projection.visibleBadges(id => visible(id) && id !== 'extra').byConversation
+  assert.deepEqual(hiddenRunning['21'], { count: 1, tone: 'neutral' })
+  projection.beginStopping()
+})
+
 test('任务分页复用小索引，大索引按请求释放，超限保留完整分页与深链', () => {
   const { runsDoc, badgesDoc, taskScopeDoc } = makeProjectionHandles()
   const runs = Array.from({ length: 300 }, (_, i): WorkflowRunSummary => ({
@@ -296,7 +346,7 @@ test('任务分页复用小索引，大索引按请求释放，超限保留完�
 
 test('真实内核全局流不旁路广播 workflow.updated/settled 的完整输出，内部监听器仍收到终态', async () => {
   const app = await createHelmx({ buildProvider: createPluginBuildProvider(), dataDir: fixture.dataDir, cwd: fixture.dataDir })
-  const frames: unknown[] = []
+  const frames: HelmxEventFrame[] = []
   const settled: unknown[] = []
   const release = app.kernel.events.subscribe((f) => frames.push(f))
   const offSettled = app.kernel.onEvent('workflow.settled', (p) => { settled.push(p) })
@@ -307,12 +357,21 @@ test('真实内核全局流不旁路广播 workflow.updated/settled 的完整输
     assert.match(JSON.stringify(app.kernel.plugins.getPublicSessionDoc('builtin:workflow', 'runs', 1).value), /only-session-projection/)
     assert.match(JSON.stringify(settled), /only-session-projection/)
     assert.doesNotMatch(JSON.stringify(frames), /only-session-projection/)
-    const updates = frames.filter((f) => (f as { event: { type: string } }).event.type === 'workflow.updated')
+    const updates = frames.filter(f => f.event.type === 'workflow.updated')
     assert.ok(updates.length > 0)
     for (const f of updates) {
       assert.deepEqual(Object.keys((f as { event: { payload: { run: Record<string, unknown> } } }).event.payload.run).sort(), ['conversationId', 'id', 'status'])
     }
-    assert.equal(frames.some((f) => (f as { event: { type: string } }).event.type === 'workflow.settled'), false)
+    assert.equal(frames.some(f => f.event.type === 'workflow.settled'), false)
+
+    const { run } = await app.kernel.plugins.invokeAction('builtin:workflow', 'run', {
+      script: `${META('private-name')}return { notify: true, message: 'private-message' }`, standalone: true, notify: 'always', wait: true,
+    }) as { run: WorkflowRunSummary }
+    const notices = frames.filter(f => f.event.type === 'notification' && 'tag' in f.event && f.event.tag === `helmx-wf-run-${run.id}`)
+    assert.equal(notices.length, 2)
+    assert.doesNotMatch(JSON.stringify(notices), /private-name|private-message/)
+    const detail = await app.kernel.plugins.invokeAction('builtin:workflow', 'inspect', { runId: run.id }) as { run: WorkflowRunSummary }
+    assert.deepEqual(detail.run.result, { notify: true, message: 'private-message' })
   } finally {
     release(); offSettled(); await app.close()
   }
@@ -321,6 +380,8 @@ test('真实内核全局流不旁路广播 workflow.updated/settled 的完整输
 test('跨会话隔离、瞬态零持久写入、全局角标字段约束、无写放大及命名空间隔离', async () => {
   await fixture.withHost(async (host) => {
     const badgeBefore = badgeDocEvents().length
+    const captured = host.listPublicDocs().find(doc => doc.pluginId === 'builtin:workflow' && doc.name === 'run-badges')!
+    assert.deepEqual(captured.value, { byConversation: {} })
     await runWf(host, 'conv-one', 'return 1', { conversationId: 1 })
     await runWf(host, 'conv-two', 'return 2', { conversationId: 2 })
     assert.equal(readShard(host, 1).runs.length, 1)
@@ -333,6 +394,7 @@ test('跨会话隔离、瞬态零持久写入、全局角标字段约束、无�
 
     await runWf(host, 'badge2', 'return 2', { conversationId: 1 })
     const badges = readBadges(host)
+    assert.deepEqual(host.projectPublicDoc(captured).value, badges)
     const entry = badges.byConversation['1']!
     assert.equal(entry['count'], 2)
     for (const key of Object.keys(entry)) assert.ok(['count', 'tone', 'footerText'].includes(key), `unexpected badge key: ${key}`)

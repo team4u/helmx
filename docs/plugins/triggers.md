@@ -57,7 +57,7 @@ helmx workflows runs --trigger-kind cron --trigger-id daily-ci --json
 - **并发编辑**。管理页提交编辑时带上打开表单时的 `rev`。如果其他窗口先保存，旧表单会提示重新打开。通过 API 或 CLI 更新时，也可以将列表返回的 `rev` 传给 `expectedRev` 或 `--expected-rev`，版本不匹配会返回 `409 trigger_revision_conflict`。
 - **Webhook 载荷**。默认使用预设参数，签名请求正文只用来触发。设置 `--pass-payload` 后，正文必须是有效 JSON，并按工作流显式声明的 `meta.inputSchema.properties.webhook` 校验后作为 `args.webhook` 传入。预设自身应省略 `webhook` 参数，并提供其余运行所需参数。若 Schema 把 `webhook` 声明为必填项，需提供合法默认值，让预设能独立校验。日期规则的起止字段应独立于 `webhook`。外部请求无需携带节点、目录和其他预设参数。
 - **嵌套工作流**。自动运行时使用 `workflow({ script })` 将子脚本放入授权的定义。
-- **运行通知**。新建时默认「跟随预设」(`inherit`)。如果预设也未指定，则按需通知 (`auto`)。可单独指定 `always`、`auto` 或 `never`，含义见[独立运行通知](workflow.md#独立运行通知)。自动触发均不发送启动通知。成功时可返回 `{ notify: true, message: '检测到异常' }` 请求按需提醒。审批请求始终提醒。静默策略也适用于已确定策略的启动失败。最近错误仍保留在触发器详情里，直接调用方仍收到错误响应。
+- **运行通知**。新建时默认「跟随预设」(`inherit`)。如果预设也未指定，则按需通知 (`auto`)。可单独指定 `always`、`auto` 或 `never`，含义见[独立运行通知](workflow.md#独立运行通知)。自动触发均不发送启动通知。成功时可返回 `{ notify: true }` 请求按需提醒。结果和错误正文请在运行详情中查看。审批请求始终提醒。静默策略也适用于已确定策略的启动失败。最近错误仍保留在触发器详情里，直接调用方仍收到错误响应。
 - **恢复跟随**。更新触发器时省略 `notify` 会保留原设置。执行 `helmx cron update --id daily-ci --notify inherit` 可移除覆盖。修改预设或触发器的通知策略无需重新授权工作流。
 - **运行追踪**。工作流 Webhook 返回 `202` 和 `{ accepted: true, runId }`，表示已启动或已接收过该投递。到工作流运行记录查看最终结果。有效窗口内，同一端点版本、同一投递 ID 返回原运行 ID，Hub 重启后也可查回。不同投递 ID 可以并发。Cron 上一次工作流在途时跳过计划触发并记录原因，「立即触发」会返回在途错误。
 

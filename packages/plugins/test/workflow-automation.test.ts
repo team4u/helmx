@@ -302,7 +302,9 @@ test('plugin publishes only an internal launch capability and tracks concurrent 
   assert.equal((await inspect(mutedFailure.id)).status, 'failed')
   assert.deepEqual((await inspect(alert.id)).trigger, alertSource)
   assert.equal((await inspect(quiet.id)).result, null)
-  assert.match(String(notices(alert.id)[0]?.body), /^Custom message( · .+)?$/)
+  assert.doesNotMatch(JSON.stringify([...notices(alert.id), ...notices(failed.id)]), /Custom message|test failure|Automation/)
+  assert.equal(notices(alert.id)[0]?.view, `screen:builtin:workflow/library?run=${alert.id}`)
+  assert.deepEqual((await inspect(alert.id)).result, { notify: true, message: 'Custom message\nsecond line' })
   assert.equal(notices(failed.id)[0]?.level, 'error')
   assert.equal(notices(always.id)[0]?.level, 'info')
   assert.deepEqual(notices(quiet.id), [])
@@ -343,7 +345,8 @@ test('manual silent runs retain results and errors without a launch notice, unre
   const once = await start({ preset: presetId, wait: true, notify: 'auto' })
   const notices = backend.events.filter(e => e.type === 'notification').map(e => e.payload as NotificationEvent)
   assert.deepEqual(notices.map(n => n.tag), [`helmx-wf-run-${once.id}`])
-  assert.match(String(notices[0]?.body), /^Report ready/)
+  assert.doesNotMatch(JSON.stringify(notices), /Report ready|Saved/)
+  assert.deepEqual(once.result, silent.result)
   const signal = host.getPublicDoc(WORKFLOW_PLUGIN_ID, 'runs-signal').value as WorkflowRunsSignalDocState
   assert.deepEqual(signal.activityItems.map(item => item.id), [once.id])
 })
@@ -371,8 +374,9 @@ test('never mutes settlement while an automated carrier can still request approv
   try {
     await awaiting.promise
     backend.emit('ask.upsert', { id: 'ask-1', conversationId: 99, status: 'pending', title: 'Approve this run' })
-    await waitFor(() => notifications().some(notice => notice.tag === `helmx-wf-run-${id}` && notice.body === 'Approve this run'))
+    await waitFor(() => notifications().some(notice => notice.tag === `helmx-wf-run-${id}`))
   } finally { finish.resolve('done') }
   await waitFor(() => backend.events.some(event => event.type === 'workflow.settled' && (event.payload as WorkflowRunSummary).id === id))
-  assert.deepEqual(notifications().map(notice => notice.body), ['Approve this run'])
+  assert.deepEqual(notifications().map(notice => [notice.level, notice.view]), [['warning', `screen:builtin:workflow/library?run=${id}`]])
+  assert.doesNotMatch(JSON.stringify(notifications()), /Approve this run|Automation/)
 })
