@@ -101,6 +101,23 @@ test('HTTP、Action 和 Host 在分页前过滤会话，树缓存隔离主体、
   await assert.rejects(asAgent(() => kernel.plugins.invokeAction('core:conversations', 'list', { sort: 'id', limit: 1, cursor: page.nextCursor })), { code: 'validation_error' })
 })
 
+test('置顶与普通列表共享同一可见目录修订号，游标仍绑定筛选条件和权限', async t => {
+  const { kernel, first, last, restrict, projectRef, asAgent } = await setup(t)
+  const list = (pinned: boolean, cursor?: string) => asAgent(() => kernel.conversations.listConversationPage({
+    level: 'top', pinned, sort: 'id', limit: 1, withRevision: true, cursor,
+  }))
+  restrict([projectRef])
+  const page = list(false)
+  assert.ok(page.revision && page.nextCursor)
+  assert.equal(list(true).revision, page.revision)
+  assert.throws(() => list(true, page.nextCursor), { code: 'validation_error' })
+  assert.equal(list(false, page.nextCursor).conversations[0]?.id, first.id)
+
+  restrict([conversationResource(last.id)])
+  assert.notEqual(list(false).revision, page.revision)
+  assert.throws(() => list(false, page.nextCursor), { code: 'validation_error' })
+})
+
 test('子会话点授权不会披露父会话、父链或不可见兄弟的统计', async t => {
   const { kernel, first, host, restrict, request, asAgent } = await setup(t)
   const leaf = await kernel.conversations.createConversation({ parentConversationId: first.id, title: 'selected' })
