@@ -7,7 +7,7 @@
 
 .helmx-modal-backdrop {
   position: fixed; inset: 0;
-  background: var(--bg-backdrop);
+  background: var(--bg-modal-backdrop);
   /* Keep modal content below the window controls while dimming the app titlebar. */
   border-top: var(--helmx-window-top) solid transparent;
   display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px;
