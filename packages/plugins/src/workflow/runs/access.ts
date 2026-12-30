@@ -2,7 +2,7 @@ import { delegationOrigins, HelmxError, type HelmxHostApi, type ResourceDelegati
 import { createHash } from 'node:crypto'
 import type { WorkflowRunSummary } from '../../contracts.js'
 import { canonicalJsonStringify, omitUndefined } from '../dsl/boundary.js'
-import type { ActionBinding, WorkflowJournalEntry } from '../dsl/types.js'
+import type { ActionBinding, JournalWriteInput, WorkflowJournalEntry } from '../dsl/types.js'
 import type { ActiveRun, RunDetail } from './types.js'
 import { WORKFLOW_PLUGIN_ID } from '../reference-model.js'
 
@@ -48,11 +48,24 @@ const digest = (value: unknown) => createHash('sha256').update(canonicalJsonStri
 export const receiptKey = (binding: ActionBinding) => digest([binding.runId, binding.pin, binding.target ?? null, binding.disclosure?.digest ?? null])
 export const receiptDigest = (detail: RunDetail) => digest([detail.id, detail.delegation, detail.receiptKeys?.slice().sort()])
 
+function receiptBinding(row: JournalWriteInput): ActionBinding | undefined {
+  if (row.type !== 'action' || !row.ok || typeof row.binding !== 'object') return
+  if (row.binding.manifest.resource || row.binding.disclosure?.reads.length) return row.binding
+}
+
+// Assign once in journal order, oldest run first. Replay filtering must not renumber keys.
+export function indexJournalReceipt(ordinals: Map<string, number>, row: JournalWriteInput): void {
+  const binding = receiptBinding(row)
+  if (!binding) return
+  const key = receiptKey(binding)
+  if (!ordinals.has(key)) ordinals.set(key, ordinals.size)
+}
+
 export function receiptBindings(entries: readonly WorkflowJournalEntry[]): Map<string, ActionBinding> {
   const bindings = new Map<string, ActionBinding>()
   for (const row of entries) {
-    if (row.type !== 'action' || !row.ok || typeof row.binding !== 'object' || (!row.binding.manifest.resource && !row.binding.disclosure?.reads.length)) continue
-    bindings.set(receiptKey(row.binding), row.binding)
+    const binding = receiptBinding(row)
+    if (binding) bindings.set(receiptKey(binding), binding)
   }
   return bindings
 }
@@ -65,8 +78,11 @@ export function rememberReceipt(run: ActiveRun, binding: ActionBinding): void {
   const receipts = run.receipts ??= new Map()
   const key = receiptKey(binding)
   // An in-place replay can retain logs from steps it has not reached yet.
+  if (receipts.has(key)) return
+  const index = run.receiptOrdinals?.get(key)
+  if (index === undefined) throw new HelmxError('workflow_record_corrupt', '已交付动作缺少账本回执', 409)
   receipts.set(key, binding)
-  if (run.detail.receiptKeys?.includes(key)) return
+  run.header.receiptIndexes = [...(run.header.receiptIndexes ?? []), index]
   run.detail.receiptKeys = [...(run.detail.receiptKeys ?? []), key]
   run.header.receiptDigest = receiptDigest(run.detail)
 }
