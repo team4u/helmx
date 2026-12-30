@@ -110,6 +110,7 @@ export async function makeTestToolDeps(
     hubUrl: 'http://127.0.0.1:3202',
     redact: (t) => stash.redact(t),
     artifacts,
+    assertNodeAccess() {},
     envFabric: options.envFabric ?? sharedLocalExecution,
     ...(options.nodeIdOf !== undefined ? { nodeIdOf: options.nodeIdOf } : {}),
   }

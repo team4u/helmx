@@ -87,6 +87,7 @@ test('versioned edit: remote target, identifiers, no-op, invalid or conflicting 
   const { env, calls } = makeRecordingFileEnv({ files })
   let node = 'remote-a'
   const deps = {
+    assertNodeAccess() {},
     nodeIdOf: () => node, envFabric: { envFor: () => env, isOnline: () => true, nodePlatformOf: () => 'linux' },
     redact: (text: string) => text.replaceAll('protected\nvalue', '[REDACTED]'),
   } as unknown as HelmxToolDeps

@@ -76,7 +76,7 @@ function makeNodeManagerFixture(dir: string, opts: { authenticate?: boolean; hea
     envFabric: envFabric.execution,
     nodeControl: envFabric.control,
     nodeCredentials,
-    toolDeps: { envFabric: envFabric.execution, dataDir: dir, defaultCwd: dir, hubUrl: 'http://127.0.0.1:3202', redact: (t) => stash.redact(t), artifacts: {} as never },
+    toolDeps: { assertNodeAccess() {}, envFabric: envFabric.execution, dataDir: dir, defaultCwd: dir, hubUrl: 'http://127.0.0.1:3202', redact: (t) => stash.redact(t), artifacts: {} as never },
     events: { publish: (type, payload) => { published.push({ type, payload }) } },
     nodeUpgradeTimeoutMs: 10_000,
     convOf: () => ({ cwd: dir }),

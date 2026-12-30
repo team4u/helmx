@@ -207,7 +207,8 @@ export class NodeManager {
   resolveExecTarget(req: { nodeId?: string; cwd?: string; conversationId?: number }): { nodeId: string; cwd: string | undefined } {
     return this.remoteExec.resolveExecTarget(req)
   }
-  listNodeDirectories(nodeId: string, opts: { path?: string; includeFiles?: boolean; signal?: AbortSignal } = {}): Promise<NodeDirectoryListing> {
+  async listNodeDirectories(nodeId: string, opts: { path?: string; includeFiles?: boolean; signal?: AbortSignal } = {}): Promise<NodeDirectoryListing> {
+    this.ports.toolDeps.assertNodeAccess(nodeId, 'read')
     return runListNodeDirectories({ envFabric: this.envFabric, defaultCwd: this.ports.toolDeps.defaultCwd, hasNode: (id) => this.hasNode(id) }, nodeId, opts)
   }
 

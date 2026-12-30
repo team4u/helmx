@@ -15,7 +15,7 @@ import { SecretStash } from '../../services/secret-stash.js'
 import { invalidPathText, normalizePathForTarget, targetPlatformForNode } from '../target-platform.js'
 import { throwIfToolAborted, type HelmxToolDeps } from '../tool-deps.js'
 import { toolTextError } from './tool-target.js'
-import { remoteGuardText } from './guards.js'
+import { assertToolEnvTarget, nodeAccessErrorText, remoteGuardText } from './guards.js'
 import { assertCurrentProtection, authorizeReferences, captureToolText, ContentBoundaryError, redactAuthorizedValues, rejectTargetReferences, requireReferenceProtection } from './content-boundary.js'
 import { prepareReferenceCommand } from './shell-references.js'
 
@@ -338,6 +338,8 @@ async function executeProtectedShell(
       throw new ContentBoundaryError('content_protection_changed: review the current policy and retry')
     }
     throwIfToolAborted(abort)
+    // Reference authorization can suspend execution for approval.
+    if (references.length) deps.assertNodeAccess(nodeId, 'run', conversationId)
     const output = new ProtectedShellOutput()
     let result: Awaited<ReturnType<ExecutionEnv['exec']>>
     try {
@@ -392,6 +394,7 @@ async function executeProtectedShell(
     }
   } catch (error) {
     if (bash) throwIfToolAborted(abort)
+    if (nodeAccessErrorText(error)) throw error
     try {
       const output = error instanceof ContentBoundaryError ? error.message : capture(errorMessageOf(error))
       return { ...shellFailure, output, nodeId, cwd: capture(cwd) }
@@ -437,8 +440,10 @@ async function executeShell(
     if (!(error instanceof ContentBoundaryError)) throw error
     return { ...shellFailure, output: error.message, nodeId }
   }
+  deps.assertNodeAccess(nodeId, 'run', conversationId)
   const cwd = normalized.path
   const injected = bash?.env
+  if (bash) assertToolEnvTarget(injected, nodeId, bash.conversationId)
   const shell = injected?.cwd === cwd ? injected : deps.envFabric.envForTarget({
     nodeId, cwd, ...(conversationId !== undefined ? { conversationId } : {}),
   })
@@ -568,9 +573,14 @@ export function createBashTool(deps: HelmxToolDeps): ToolRegistration<typeof bas
       const { ok, exitCode, output, timedOut, nodeId, cwd } = await executeShell(deps, args.command, {
         cwd: agent.cwd, conversationId: api.conversationId, signal: execCtx.abortSignal, timeoutMs,
         tailOutput: { tailLines: BASH_TAIL_MAX_LINES, tailBytes: BASH_TAIL_MAX_BYTES },
-      }, redactAll, api)
+      }, redactAll, api).catch((error: unknown): ShellRunResult => {
+        throwIfToolAborted(execCtx.abortSignal)
+        const message = nodeAccessErrorText(error)
+        if (!message) throw error
+        return { ...shellFailure, output: redactAll(message) }
+      })
       const modelText = exitCode !== null && exitCode !== 0 && !output ? formatBashEmptyNonZeroOutput(exitCode) : output
-      const structured = redactJsonValue({ ok, exitCode, output, timedOut, nodeId, ...(cwd !== undefined ? { cwd } : {}) }, redactAll) as Record<string, JsonValue>
+      const structured = redactJsonValue({ ok, exitCode, output, timedOut, ...(nodeId !== undefined ? { nodeId } : {}), ...(cwd !== undefined ? { cwd } : {}) }, redactAll) as Record<string, JsonValue>
       const { output: _, ...details } = structured
       return { output: [{ type: 'text', text: modelText }], isError: !ok, structuredOutput: structured, details }
     },

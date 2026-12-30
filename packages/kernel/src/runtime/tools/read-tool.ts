@@ -20,6 +20,7 @@ import { containsRedactions, fileRevision, formatEditablePage, paginateRawLines,
 import { assertCurrentProtection, captureFileText, captureToolText, ContentBoundaryError, rejectTargetReferences } from './content-boundary.js'
 import { InvalidUtf8FileError, readStrictFileSnapshot } from './file-env.js'
 import { resolveTargetPath } from './target-path.js'
+import { nodeAccessErrorText } from './guards.js'
 import { fileAccess, resolveToolTarget, toolTextError } from './tool-target.js'
 
 const UNICODE_SPACES_RE = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g
@@ -209,6 +210,7 @@ export function createReadTool(deps: HelmxToolDeps): ToolRegistration<typeof rea
         if (args.editable === true) {
           const editable = await readEditable(env, nodeId, displayPath, statTarget, args, ctx, redact, project)
           assertCurrentProtection(deps, protection)
+          deps.assertNodeAccess(nodeId, 'read', api.conversationId)
           return editable
         }
         let reader: BinaryReader | undefined
@@ -234,6 +236,7 @@ export function createReadTool(deps: HelmxToolDeps): ToolRegistration<typeof rea
         throwIfToolAborted(ctx.abortSignal)
 
         assertCurrentProtection(deps, protection)
+        deps.assertNodeAccess(nodeId, 'read', api.conversationId)
         if (project && !reader && upstream.isError !== true && !upstream.output?.some((b) => b.type === 'image')) {
           return toolTextError('read_failed: content protection requires UTF-8 text or a supported image')
         }
@@ -271,7 +274,7 @@ export function createReadTool(deps: HelmxToolDeps): ToolRegistration<typeof rea
         throwIfToolAborted(ctx.abortSignal)
         if (error instanceof ContentBoundaryError) return toolTextError(`read_failed: ${error.message}`)
         try {
-          return toolTextError(`read_failed: ${redact(errorMessageOf(error))}`)
+          return toolTextError(`read_failed: ${redact(nodeAccessErrorText(error) ?? errorMessageOf(error))}`)
         } catch (captureError) {
           if (!(captureError instanceof ContentBoundaryError)) throw captureError
           return toolTextError(`read_failed: ${captureError.message}`)

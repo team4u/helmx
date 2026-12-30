@@ -74,7 +74,7 @@ test('node_draining semantics: openTunnel 503, remote-env exec pass-through (no 
   } as unknown as ExecutionTargetPort
   const remoteExec = new NodeRemoteExec({
     envFabric,
-    toolDeps: { dataDir: '/tmp/unused', defaultCwd: '/w', hubUrl: 'http://127.0.0.1:3202', redact: (t) => t, artifacts: {} as never, envFabric, nodeIdOf: () => 'drain-exec-node' } as HelmxToolDeps,
+    toolDeps: { assertNodeAccess() {}, dataDir: '/tmp/unused', defaultCwd: '/w', hubUrl: 'http://127.0.0.1:3202', redact: (t) => t, artifacts: {} as never, envFabric, nodeIdOf: () => 'drain-exec-node' } as HelmxToolDeps,
     convOf: () => ({ nodeId: 'drain-exec-node', cwd: '/w' }),
   })
   await assert.rejects(

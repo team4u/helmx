@@ -128,17 +128,17 @@ export function isSpawnConversationInTurn(harness: Harness, childId: number): bo
   return conversationInTurn.get(harness)?.has(childId) ?? false
 }
 
-function assertChildOwnedByHelmx(deps: NativeSpawnDeps, childId: number): void {
-  if (deps.assertChildMutationGuard !== undefined) {
-    deps.assertChildMutationGuard(childId)
-    return
-  }
-  if (deps.getConversation(childId)?.ownedBy === 'human') {
+function assertChildExecutionAllowed(deps: NativeSpawnDeps, childId: number): void {
+  deps.assertChildMutationGuard?.(childId)
+  const child = deps.getConversation(childId)
+  if (!child) throw new HelmxError('not_found', `Child conversation not found: ${childId}`, 404)
+  if (!deps.assertChildMutationGuard && child.ownedBy === 'human') {
     throw new HelmxError('ownership_conflict', `Child conversation ${childId} is currently human-owned; refusing automated subagent mutation`, 409, {
       conversationId: childId,
       currentOwnership: 'human',
     })
   }
+  deps.assertNodeAccess(child.nodeId ?? 'local', 'run', childId)
 }
 
 export function resolveSpawnResumeId(sessions: Pick<NativeSpawnDeps['agentSessions'], 'get'>, ref: string): number | undefined {
@@ -150,7 +150,7 @@ function resolveResumeRef(deps: NativeSpawnDeps, ref: string, parentId: number):
   const candidate = resolveSpawnResumeId(deps.agentSessions, ref)
   if (candidate === undefined) return undefined
   if (deps.getParentOfConversation(candidate) !== parentId) return undefined
-  assertChildOwnedByHelmx(deps, candidate)
+  assertChildExecutionAllowed(deps, candidate)
   return candidate
 }
 
@@ -166,7 +166,7 @@ function resolveReattachRef(deps: NativeSpawnDeps, convId: number, parentId: num
       { conversationId: convId, parentConversationId: parentId },
     )
   }
-  assertChildOwnedByHelmx(deps, convId)
+  assertChildExecutionAllowed(deps, convId)
   return convId
 }
 
@@ -219,7 +219,7 @@ function prepareStructuredSession(deps: NativeSpawnDeps, request: AgentSpawnRequ
 }
 
 function notifyResumeResolved(deps: NativeSpawnDeps, request: AgentSpawnRequest, childId: number, target: { nodeId: string; childCwd: string }): void {
-  assertChildOwnedByHelmx(deps, childId)
+  assertChildExecutionAllowed(deps, childId)
   if (request.parentToolCallId) deps.bindChildToolCall?.(childId, request.parentToolCallId)
   request.onResolved?.({ nodeId: target.nodeId, conversationId: childId, effectiveCwd: target.childCwd })
 }
@@ -261,7 +261,7 @@ async function runNativeReattachTurn(deps: NativeSpawnDeps, request: AgentSpawnR
       parentConversationId: request.parentConversationId,
     })
   }
-  assertChildOwnedByHelmx(deps, childId)
+  assertChildExecutionAllowed(deps, childId)
   const target = { nodeId: existing.nodeId ?? 'local', childCwd: existing.cwd !== '' ? existing.cwd : (request.reattach?.effectiveCwd ?? deps.defaultCwd) }
   const structured = prepareStructuredSession(deps, request)
   const conversation = await getSdkConversation(deps.harness, childId, bg)
@@ -273,7 +273,7 @@ async function runNativeReattachTurn(deps: NativeSpawnDeps, request: AgentSpawnR
     deps.installChildExtension(extension)
     const agent = await conversation.agent(bg)
     if (!agent.extensions.some((ext) => ext.name === STRUCTURED_OUTPUT_EXTENSION_NAME)) {
-      assertChildOwnedByHelmx(deps, childId)
+      assertChildExecutionAllowed(deps, childId)
       await conversation.configure({ extensions: { add: [extension] } }, bg)
     }
   }
@@ -314,7 +314,7 @@ async function runNativeSpawnTurn(deps: NativeSpawnDeps, request: AgentSpawnRequ
 
   let resumeSummary: ConversationSummary | undefined
   if (resume.isResume) {
-    assertChildOwnedByHelmx(deps, resume.childId)
+    assertChildExecutionAllowed(deps, resume.childId)
     const patch: ConversationPatch = {}
     if (request.agentType !== undefined && request.agentType !== resume.existing.profileId) patch.profileId = profileId
     if (request.cwd !== undefined && request.cwd !== resume.existing.cwd) patch.cwd = request.cwd
@@ -346,6 +346,7 @@ async function runNativeSpawnTurn(deps: NativeSpawnDeps, request: AgentSpawnRequ
         return { nodeId: chain.nodeId, childCwd: chain.sourceCwd }
       })()
   deps.assertNodeAvailable?.(target.nodeId)
+  deps.assertNodeAccess(target.nodeId, 'run', request.parentConversationId)
 
   const structured = prepareStructuredSession(deps, request)
   let childId: number
@@ -387,9 +388,11 @@ async function runNativeSpawnTurn(deps: NativeSpawnDeps, request: AgentSpawnRequ
       const anchorEntryId = await (deps.resolveForkAnchor ? deps.resolveForkAnchor(request.parentConversationId) : resolveCleanForkAnchor(deps.harness, request.parentConversationId))
       forkedFrom = { conversationId: request.parentConversationId, ...(Number.isSafeInteger(anchorEntryId) && anchorEntryId > 0 ? { entryId: anchorEntryId } : {}) }
       if (extension) deps.installChildExtension(extension)
+      deps.assertNodeAccess(target.nodeId, 'run', request.parentConversationId)
       conv = await parentConv.fork(asEntryId(anchorEntryId), { ownership: { kind: 'ownerless' }, agent: agentChange }, bg)
     } else {
       if (extension) deps.installChildExtension(extension)
+      deps.assertNodeAccess(target.nodeId, 'run', request.parentConversationId)
       conv = await deps.harness.createConversation({ ownership: { kind: 'ownerless' }, agent: agentChange }, bg)
     }
     childId = Number(conv.id)
@@ -420,7 +423,7 @@ async function runNativeSpawnTurn(deps: NativeSpawnDeps, request: AgentSpawnRequ
   if (resume.isResume && structured) {
     const ext = buildStructuredOutputExtension(structured.sessions)
     deps.installChildExtension(ext)
-    assertChildOwnedByHelmx(deps, childId)
+    assertChildExecutionAllowed(deps, childId)
     await conversation.configure({ extensions: { add: [ext] } }, bg)
   }
   return await runChildTurn(deps, request, conversation, childId, structured, target.childCwd)
@@ -479,7 +482,7 @@ async function submitChildInput(
   opts: { text: string; content: PromptContent; whenBusy: WhenBusy; requestId?: string; attachments?: ConversationAttachmentRef[] },
 ): Promise<Submission> {
   return deps.withChildMutationGate(childId, async () => {
-    const check = () => assertChildOwnedByHelmx(deps, childId)
+    const check = () => assertChildExecutionAllowed(deps, childId)
     check()
     const { submission } = await submitDurableInput({
       harness: deps.harness,
