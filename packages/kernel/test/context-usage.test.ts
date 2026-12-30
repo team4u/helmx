@@ -16,7 +16,6 @@ import {
   assembleContextUsage,
   compactionFailureNoticeOf,
   compactingOf,
-  contextUsageKeyOf,
   estimateContextUsage,
   estimateTokens,
 } from '../src/runtime/context-usage.js'
@@ -121,7 +120,7 @@ describe('estimateContextUsage: parity with pi-agent getContextUsage', () => {
 })
 
 describe('contextUsage assembly, compaction notices & EventHub boundary', () => {
-  it('compactingOf, compactionFailureNoticeOf, assembleContextUsage & contextUsageKeyOf', () => {
+  it('compactingOf, compactionFailureNoticeOf & assembleContextUsage', () => {
     assert.equal(compactingOf(undefined), undefined)
     assert.equal(compactingOf([]), undefined)
     assert.equal(compactingOf([{ taskId: 1, trigger: 'threshold', blocking: true }]), true)
@@ -135,9 +134,6 @@ describe('contextUsage assembly, compaction notices & EventHub boundary', () => 
     assert.deepEqual(assembleContextUsage({ estimate: { tokens: null }, contextWindow: 128_000 }), { tokens: null, contextWindow: 128_000 })
     const full = assembleContextUsage({ estimate: { tokens: 100 }, contextWindow: 1_000, compacting: true })
     assert.deepEqual(full, { tokens: 100, contextWindow: 1_000, compacting: true })
-    const variants = [full, { ...full, tokens: 101 }, { ...full, tokens: null }, { ...full, contextWindow: undefined }, { ...full, compacting: undefined }]
-    assert.equal(new Set(variants.map((v) => contextUsageKeyOf(v))).size, variants.length)
-    assert.equal(contextUsageKeyOf(undefined), '')
   })
 
   it('EventHub accepts valid contextUsage shapes and rejects removed dead fields without advancing seq', () => {

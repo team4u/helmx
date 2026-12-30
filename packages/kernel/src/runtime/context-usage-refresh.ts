@@ -5,7 +5,7 @@ import type { ConversationContextUsage, ConversationSummary } from '@helmx/proto
 import type { LiveStateShape } from './conversation-mirror.js'
 import type { ConvMeta, HelmxStore } from './store.js'
 import { knownContextWindowOf } from './models.js'
-import { assembleContextUsage, compactionLiveKeyOf, compactingOf, contextUsageKeyOf, estimateContextUsage } from './context-usage.js'
+import { assembleContextUsage, compactionLiveKeyOf, compactingOf, estimateContextUsage } from './context-usage.js'
 import { emitDiagnostic, type KernelDiagnosticEmitter } from './diagnostics.js'
 import { getSdkConversation } from './sdk-ids.js'
 
@@ -27,7 +27,6 @@ export interface ContextUsageHost {
 export class ContextUsageRefresh {
   private static readonly MAX_CONCURRENT_REFRESHES = 4
   private readonly cache = new Map<number, ConversationContextUsage>()
-  private readonly keys = new Map<number, string>()
   private readonly entryWatermark = new Map<number, number>()
   private readonly waiters = new Map<number, Array<() => void>>()
   private readonly pending = new Set<number>()
@@ -119,7 +118,6 @@ export class ContextUsageRefresh {
 
   clearConversation(conversationId: number): void {
     this.cache.delete(conversationId)
-    this.keys.delete(conversationId)
     this.dirty.delete(conversationId)
     this.notifyInitial.delete(conversationId)
     this.entryWatermark.delete(conversationId)
@@ -129,7 +127,6 @@ export class ContextUsageRefresh {
   close(): void {
     this.closed = true
     this.cache.clear()
-    this.keys.clear()
     this.dirty.clear()
     this.notifyInitial.clear()
     this.entryWatermark.clear()
@@ -158,12 +155,12 @@ export class ContextUsageRefresh {
       ...(contextWindow !== undefined ? { contextWindow } : {}),
       ...(compacting !== undefined ? { compacting } : {}),
     })
-    const key = contextUsageKeyOf(usage), previousKey = this.keys.get(conversationId)
+    const previous = this.cache.get(conversationId)
     const shouldPublishInitial = this.notifyInitial.delete(conversationId)
-    const usageOnly = this.cache.get(conversationId)?.compacting === usage.compacting
+    const usageOnly = previous?.compacting === usage.compacting
+    if (previous && usageOnly && previous.tokens === usage.tokens && previous.contextWindow === usage.contextWindow) return
     this.cache.set(conversationId, usage)
-    this.keys.set(conversationId, key)
-    if (previousKey === undefined && usageOnly && !shouldPublishInitial) return
-    if (key !== previousKey) this.host.onSummaryChanged(this.host.summaryOf(conversationId), usageOnly)
+    if (!previous && usageOnly && !shouldPublishInitial) return
+    this.host.onSummaryChanged(this.host.summaryOf(conversationId), usageOnly)
   }
 }
