@@ -260,7 +260,13 @@ describe('env composition, Windows Path preservation, anti-WSL shell probe, and 
       root, 'child', join('child', 'grandchild'), '~', pathToFileURL(join(root, 'child')).href,
       'file.txt', join(root, 'missing'), '~/.helmx-env-paths-missing-' + process.pid, 'file:///helmx-env-paths-malformed %',
     ]) {
-      assert.deepEqual(await local.listDir(target, BACKGROUND_CONTEXT), await sdk.listDir(target, BACKGROUND_CONTEXT))
+      const actual = await local.listDir(target, BACKGROUND_CONTEXT)
+      const expected = await sdk.listDir(target, BACKGROUND_CONTEXT)
+      // Other workers can change sizes and timestamps under the real home between scans.
+      if (target === '~' && actual.ok && expected.ok) {
+        const paths = (entries: typeof actual.value) => entries.map(({ name, path, kind }) => [name, path, kind])
+        assert.deepEqual(paths(actual.value), paths(expected.value))
+      } else assert.deepEqual(actual, expected)
       assert.deepEqual(await drain(await local.openDirReader(target, BACKGROUND_CONTEXT)), await drain(await sdk.openDirReader(target, BACKGROUND_CONTEXT)))
     }
 

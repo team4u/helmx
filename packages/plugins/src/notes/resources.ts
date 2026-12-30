@@ -6,8 +6,9 @@ import { bindingChanged, type VaultBinding, type VaultRegistry } from './vault-r
 import { resolveVaultPathShape } from './sources.js'
 
 export const nodeResource = (id: string): ResourceRef => ({ provider: 'core:nodes', kind: 'node', id })
-const coordinates = (binding: VaultBinding) => [binding.nodeId, binding.id, binding.vaultDir, binding.bindingId]
-export const vaultResource = (binding: VaultBinding): ResourceRef => ({
+type VaultCoordinates = Pick<VaultBinding, 'nodeId' | 'id' | 'vaultDir' | 'bindingId'>
+const coordinates = (binding: VaultCoordinates) => [binding.nodeId, binding.id, binding.vaultDir, binding.bindingId]
+export const vaultResource = (binding: VaultCoordinates): ResourceRef => ({
   provider: NOTES_PLUGIN_ID, kind: 'vault', id: JSON.stringify(coordinates(binding)),
 })
 

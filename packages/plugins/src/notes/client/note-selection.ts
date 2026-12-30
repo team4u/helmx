@@ -14,11 +14,11 @@ export function choicePath(choice: NoteSelection) {
 }
 
 export function choiceId(choice: NoteSelection) {
-  return 'kind' in choice ? JSON.stringify([choice.vault, choice.nodeId, choice.vaultPath, choice.folder]) : `note:${choice.reference.id}`
+  return 'kind' in choice ? JSON.stringify([choice.vault, choice.bindingId, choice.nodeId, choice.vaultPath, choice.folder]) : `note:${choice.reference.id}`
 }
 
 export function inVault(choice: NoteSelection, vault: NotesVaultInfo) {
-  if ('kind' in choice) return choice.vault === vault.id && choice.nodeId === vault.nodeId && choice.vaultPath === vault.path
+  if ('kind' in choice) return choice.vault === vault.id && choice.bindingId === vault.bindingId && choice.nodeId === vault.nodeId && choice.vaultPath === vault.path
   const source = readNoteReference(choice.reference)
   return source?.vaultId === vault.id && source.nodeId === vault.nodeId && source.bindingId === vault.bindingId &&
     (choice.vaultPath === undefined || choice.vaultPath === vault.path)
@@ -56,7 +56,7 @@ function compact(text: string, limit: number) {
 }
 
 export function scopeChoice(vault: NotesVaultInfo, vaultLabel: string, folder: string): NoteScopeChoice {
-  return { kind: 'noteScope', vault: vault.id, nodeId: vault.nodeId, vaultPath: vault.path, folder, label: folder ? `${vaultLabel} · ${folder}` : vaultLabel }
+  return { kind: 'noteScope', vault: vault.id, bindingId: vault.bindingId, nodeId: vault.nodeId, vaultPath: vault.path, folder, label: folder ? `${vaultLabel} · ${folder}` : vaultLabel }
 }
 
 // Derive whole-note links from the vault target. Search targets can point at a specific line and revision.

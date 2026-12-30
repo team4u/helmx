@@ -24,7 +24,7 @@ const project: Project = {
     { id: 'doc', name: 'Manual', kind: 'file', nodeId: 'local', path: '/code/manual.txt' },
     { id: 'remote', name: 'Other node', kind: 'file', nodeId: 'remote', path: '/remote.txt' },
     { id: 'note', name: 'Plan', kind: 'reference', reference: note },
-    { id: 'folder', name: 'Design', kind: 'noteScope', vault: 'default', folder: 'Design & UX', nodeId: 'local', vaultPath: '/notes' },
+    { id: 'folder', name: 'Design', kind: 'noteScope', bindingId: 'a'.repeat(32), vault: 'default', folder: 'Design & UX', nodeId: 'local', vaultPath: '/notes' },
   ],
 }
 function setup() {
@@ -34,7 +34,7 @@ function setup() {
     plugins: [makePlugin({ id: note.provider })], docs: { directory },
     nodes: [{ id: 'local', kind: 'local', online: true }, { id: 'remote', kind: 'byom', online: true }],
     onAction: (_, action, input) => {
-      if (action === 'vaults') return { vaults: [{ id: 'default', nodeId: 'local', path: state.path, online: true, exists: true }] }
+      if (action === 'vaults') return { vaults: [{ id: 'default', bindingId: 'a'.repeat(32), nodeId: 'local', path: state.path, online: true, exists: true }] }
       if (action === 'file_conversation') return state.fileSource?.then(conversationId => ({ conversationId })) ?? { conversationId: input.resourceId === 'doc' ? 1 : null }
       throw new Error(`Unexpected action ${action}`)
     } })

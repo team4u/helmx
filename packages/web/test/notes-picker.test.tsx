@@ -39,7 +39,7 @@ function setup(initial: NotesVaultInfo[] = [local, work]) {
     if (action === 'vaults') return state.load ? state.load() : { vaults: state.vaults }
     if (action === 'index') {
       const vault = state.vaults.find(v => v.id === args.vault)!
-      return { vault: vault.id, nodeId: vault.nodeId, vaultDir: vault.path, tree: await state.tree(vault.id) }
+      return { vault: vault.id, bindingId: vault.bindingId, nodeId: vault.nodeId, vaultDir: vault.path, tree: await state.tree(vault.id) }
     }
     if (action === 'search') return { hits: state.hits() }
     throw new Error(`Unexpected Notes action ${action}`)
@@ -173,7 +173,7 @@ test('meta-only default root change and failed refresh keep saving blocked, igno
 })
 
 const scope = (vault: NotesVaultInfo, folder = ''): NoteScopeChoice => ({
-  kind: 'noteScope', vault: vault.id, nodeId: vault.nodeId, vaultPath: vault.path, folder, label: folder ? `${vault.label} · ${folder}` : vault.label,
+  kind: 'noteScope', vault: vault.id, bindingId: vault.bindingId, nodeId: vault.nodeId, vaultPath: vault.path, folder, label: folder ? `${vault.label} · ${folder}` : vault.label,
 })
 const folders: NoteTreeNode[] = [
   { kind: 'dir', name: 'Research', path: 'Research', children: [

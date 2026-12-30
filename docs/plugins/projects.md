@@ -108,7 +108,7 @@ Hub 将 Projects 标记为系统必需。首次启动自动建立唯一的默认
 
 搜索只用于选择命中的笔记，清除搜索再勾选整库或目录。搜索和切换目录保留已选项。资料列表可直接打开对应的笔记库或目录。资料引用绑定库 ID、节点和挂载路径。取消挂载后项目保留引用，重新使用同一 ID 挂载不同位置时，请重新选择。移除项目资料不会删除源文件。
 
-`noteScope` 资料记录 `id`、`name`、`vault`、`nodeId`、`vaultPath` 和 `folder`。用 `helmx notes vaults --json` 查询库的 `id`、`nodeId` 和 `path`，分别填入 `vault`、`nodeId` 和 `vaultPath`。`folder` 为库内相对路径，空字符串表示整库。`read_resource` 默认列出最新目录和笔记，传 `query` 在该范围内检索，传 `path` 读取一篇笔记。路径从库根算起，`query` 和 `path` 互斥。
+`noteScope` 资料记录 `id`、`name`、`vault`、`bindingId`、`nodeId`、`vaultPath` 和 `folder`。用 `helmx notes vaults --json` 查询库的 `id`、`bindingId`、`nodeId` 和 `path`，分别填入 `vault`、`bindingId`、`nodeId` 和 `vaultPath`。在原路径重新挂载也会分配新标识，须重新选择范围。`folder` 为库内相对路径，空字符串表示整库。`read_resource` 默认列出最新目录和笔记，传 `query` 在该范围内检索，传 `path` 读取一篇笔记。路径从库根算起，`query` 和 `path` 互斥。
 
 范围检索最多返回 100 条命中，扫描遵循 Notes 的 2,000 项上限。`nextOffset` 表示当前结果还有下一页。如果没有 `nextOffset` 且 `truncated` 为真，请按 `readMoreHint` 缩小目录或搜索范围。笔记库离线、撤销挂载或切换来源时，读取会返回错误。校验期间暂时无法保存，可以移除失效的选择，保留其他库的勾选。
 

@@ -268,8 +268,8 @@ test('项目引用整库或空目录只保存一个范围，按需列举、搜�
   const notes = <T = unknown>(action: string, input: object) => plugins.invokeAction('builtin:notes', action, input) as Promise<T>
   const path = join(dataDir, 'external')
   await mkdir(join(path, 'review'), { recursive: true })
-  const source = await notes<{ id: string; path: string; nodeId: string }>('add_vault', { id: 'manuals', path })
-  const location = { kind: 'noteScope', nodeId: source.nodeId, vault: source.id, vaultPath: source.path } as const
+  const source = await notes<{ id: string; bindingId: string; path: string; nodeId: string }>('add_vault', { id: 'manuals', path })
+  const location = { kind: 'noteScope', nodeId: source.nodeId, vault: source.id, vaultPath: source.path, bindingId: source.bindingId } as const
   const folder = { ...location, id: 'folder', name: 'Reviews', folder: 'review' }
   const root = { ...location, id: 'root', name: 'Manuals', folder: '' }
   const project = await run<Project>('create', { name: 'Research', resources: [folder] })
@@ -315,6 +315,10 @@ test('项目引用整库或空目录只保存一个范围，按需列举、搜�
   await assertRejectsCode(() => run('update', { projectId: project.id, resources: [folder, { ...folder, id: 'copy', name: 'Duplicate' }] }), 'validation_error')
   await notes('remove_vault', { id: source.id })
   await assertRejectsCode(() => read(), 'not_found', 404)
+  await notes('add_vault', { id: source.id, path })
+  await assertRejectsCode(() => read({ path: 'review/First.md' }), 'vault_changed', 409)
+  await assertRejectsCode(() => run('create', { name: 'Reused location', resources: [folder] }), 'vault_changed', 409)
+  await notes('remove_vault', { id: source.id })
   const replacement = join(dataDir, 'replacement')
   await mkdir(join(replacement, 'review'), { recursive: true })
   await writeFile(join(replacement, 'review', 'First.md'), 'different source')

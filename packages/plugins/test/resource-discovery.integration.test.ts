@@ -180,7 +180,7 @@ async function noteFixture(t: TestContext) {
   const vault = (await notes('vaults', {}) as { vaults: NotesVaultInfo[] }).vaults[0]!
   const path = 'topics/ConfidentialNote.md'
   const [note, root] = noteResourceChain({ ...vault, vaultDir: vault.path }, path)
-  const scope = { id: 'scope', kind: 'noteScope', name: 'ClassifiedScope', folder: 'topics', vault: vault.id, nodeId: vault.nodeId, vaultPath: vault.path }
+  const scope = { id: 'scope', kind: 'noteScope', name: 'ClassifiedScope', folder: 'topics', vault: vault.id, bindingId: vault.bindingId, nodeId: vault.nodeId, vaultPath: vault.path }
   const { id: projectId } = await plugins.invokeAction(projects, 'create', { name: 'Scoped', resources: [scope] }) as Project
   const conversation = await conversations.createConversation({ scope: { pluginId: projects, id: projectId } })
   const dir = join(dataDir, 'resource-access')

@@ -68,7 +68,7 @@ export function assertReferenceReadable(ctx: HelmxPluginContext, { reference }: 
 
 export function assertResourceReadable(ctx: HelmxPluginContext, resource: ProjectResource, conversationId?: number) {
   if (resource.kind === 'reference') return assertReferenceReadable(ctx, resource, conversationId)
-  const chain = resource.kind === 'noteScope' ? requireNotesScopeReader(ctx).resolveAccess(resource) : workspaceReadChain(resource)
+  const chain = resource.kind === 'noteScope' ? [requireNotesScopeReader(ctx).savedVault(resource)] : workspaceReadChain(resource)
   ctx.host.assertResourceAccess(chain, 'read', conversationId)
 }
 
@@ -96,7 +96,7 @@ export function projectView(ctx: HelmxPluginContext, project: Project, conversat
 export function requireNotesScopeReader(ctx: HelmxPluginContext): NotesScopeReader {
   const [reader, other] = ctx.consume<NotesScopeReader>(NOTES_SCOPE_CAPABILITY_ID)
   if (other) throw new HelmxError('reference_provider_unavailable', '笔记范围提供方不唯一', 409)
-  if (!reader || typeof reader.impl.resolveAccess !== 'function') throw new HelmxError('reference_provider_unavailable', '笔记范围授权不可用', 409)
+  if (!reader || typeof reader.impl.savedVault !== 'function' || typeof reader.impl.resolveAccess !== 'function') throw new HelmxError('reference_provider_unavailable', '笔记范围授权不可用', 409)
   return reader.impl
 }
 
@@ -124,7 +124,7 @@ async function validateNoteScopes(ctx: HelmxPluginContext, resources: ProjectRes
     scopes.add(scopeKey)
     // A disconnected source must not prevent unrelated edits to project metadata.
     const old = previous?.resources.find(r => r.id === resource.id)
-    if (old?.kind !== 'noteScope' || old.vault !== vault || old.nodeId !== nodeId || old.vaultPath !== vaultPath || old.folder !== folder) {
+    if (old?.kind !== 'noteScope' || old.vault !== vault || old.bindingId !== resource.bindingId || old.nodeId !== nodeId || old.vaultPath !== vaultPath || old.folder !== folder) {
       const { reader, recheck } = guardScopeRead(ctx, resource, caller)
       await reader.check(resource)
       checks.push(recheck)

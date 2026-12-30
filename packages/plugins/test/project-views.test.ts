@@ -21,7 +21,7 @@ async function fixture(t: TestContext) {
       { id: 'w', kind: 'workspace', name: 'Sources', nodeId: 'local', cwd: '/work' },
       { id: 'f', kind: 'file', name: 'Read me', nodeId: 'local', path: '/work/README.md' },
       { id: 'n', kind: 'reference', name: 'Design', reference: { provider: 'test:docs', kind: 'document', id: 'read', label: 'Design' } },
-      { id: 'manual', kind: 'noteScope', name: 'Guides', vault: 'remote', folder: 'specs/A & B', vaultPath: '/private/root', nodeId: 'remote' },
+      { id: 'manual', kind: 'noteScope', bindingId: 'a'.repeat(32), name: 'Guides', vault: 'remote', folder: 'specs/A & B', vaultPath: '/private/root', nodeId: 'remote' },
       { id: 'us', kind: 'file', name: 'Other', nodeId: 'local', path: '/work-other/README.md' },
       { id: 'remote', kind: 'file', name: 'Elsewhere', nodeId: 'offline', path: '/work/README.md' },
     ],
@@ -52,6 +52,7 @@ async function fixture(t: TestContext) {
       } },
       { id: 'builtin:notes', name: 'Notes', definePlugin(ctx) {
         ctx.provide<NotesScopeReader>(NOTES_SCOPE_CAPABILITY_ID, {
+          savedVault: scope => ({ provider: ctx.pluginId, kind: 'vault', id: scope.vault }),
           resolveAccess: scope => [{ provider: ctx.pluginId, kind: 'vault', id: scope.vault }],
           async check() { assert.fail('Building context must not probe the vault') },
           async read() { assert.fail('Building context must not read the vault') },

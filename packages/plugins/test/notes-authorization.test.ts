@@ -41,7 +41,7 @@ async function fixture(t: TestContext) {
   ])
   const disk = (path: string) => readFile(join(h.vaultDir, path), 'utf8')
   const exists = (path: string) => existsSync(join(h.vaultDir, path))
-  return { ...h, root, note, binary, setPolicy, editor, disk, exists }
+  return { ...h, binding, root, note, binary, setPolicy, editor, disk, exists }
 }
 
 test('Notes checks both parent and allocated name, including collision suffixes and every prepared vault target', async t => {
@@ -68,7 +68,7 @@ test('Notes checks both parent and allocated name, including collision suffixes 
 
 test('Notes scope authorizes a single note independently of the vault catalog and directory', async t => {
   const h = await fixture(t)
-  const scope = { nodeId: 'local', vault: 'default', vaultPath: h.vaultDir, folder: 'docs' }
+  const scope = { nodeId: 'local', vault: 'default', vaultPath: h.vaultDir, bindingId: h.binding.bindingId, folder: 'docs' }
   const reader = h.kernel.plugins.consumeCapability<NotesScopeReader>(NOTES_SCOPE_CAPABILITY_ID)[0]!.impl
   h.setPolicy([{ scope: h.note(source), role: 'Viewer' }])
   assert.deepEqual(reader.resolveAccess(scope, source), [h.note(source), h.root])

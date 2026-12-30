@@ -168,6 +168,7 @@ test('范围资料只同步核验绑定，读取期间改绑或撤权后不交�
   const { kernel, dataDir } = await openMinimalRuntime([createProjectsPlugin(), {
     id: vault.provider, definePlugin(ctx) {
       ctx.provide<NotesScopeReader>(NOTES_SCOPE_CAPABILITY_ID, {
+        savedVault: () => binding,
         resolveAccess: (_, path) => path === undefined ? [binding] : [doc, binding],
         async check() { probes++ },
         async read() { reads++; duringRead(); return { content: 'restricted text', truncated: false } },
@@ -175,7 +176,7 @@ test('范围资料只同步核验绑定，读取期间改绑或撤权后不交�
     },
   }], { t })
   const { plugins } = kernel
-  const location = { kind: 'noteScope', id: 'sources', name: 'Secret folder', folder: 'private', vault: 'docs', nodeId: 'local', vaultPath: dataDir }
+  const location = { kind: 'noteScope', bindingId: 'a'.repeat(32), id: 'sources', name: 'Secret folder', folder: 'private', vault: 'docs', nodeId: 'local', vaultPath: dataDir }
   const { id: projectId } = await plugins.invokeAction(provider, 'create', { name: 'Research', resources: [location] }) as Project
   const dir = join(dataDir, 'resource-access')
   mkdirSync(dir)

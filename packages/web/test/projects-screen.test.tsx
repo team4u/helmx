@@ -138,12 +138,13 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
   let summaries: ProjectSummary[] = [{ projectId: 'alpha', count: 2, running: 0, recent: conversation, waiting: review }]
   let revision = 0
   let libraryVaults = vaults
+  let notesRevision = 1
   const archive = { ...project, id: 'old', name: 'Old project', archivedAt: 4 }
   const standby: unknown[] = []
   const h = createBuiltinHostHarness({ pluginId, locale, conversationId, conversations: seed,
     ...registry(true),
     nodes: [...nodes], profiles: [...profiles], pendingAsks: [makeAsk({ conversationId: 9, title: 'Approval required' })],
-    docs: { directory, 'query-revision': { generation: 'test', revision: 0, base: 0, byProject: {} } }, pluginDocs: { 'builtin:notes/sources': { vaults: vaults.slice(1) }, [`${collaborationId}/revision`]: { revision: 1 } },
+    docs: { directory, 'query-revision': { generation: 'test', revision: 0, base: 0, byProject: {} } }, pluginDocs: { 'builtin:notes/meta': { rev: notesRevision }, [`${collaborationId}/revision`]: { revision: 1 } },
     onAction: (_id, action, args) => {
       if (_id === memoryId) {
         if (action === 'get') return { ...detail, enabled: true, content: 'Saved', topics: [] }
@@ -257,7 +258,7 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
   })
   const setVaults = (next: typeof vaults) => act(async () => {
     libraryVaults = next
-    h.publishDoc('sources', { vaults: next.slice(1) }, note.provider)
+    h.publishDoc('meta', { rev: ++notesRevision }, note.provider)
   })
   const setOnline = (online: boolean) => act(async () => {
     libraryVaults = vaults.map(v => v.id === 'work' ? { ...v, online, exists: online } : v)
@@ -902,16 +903,16 @@ test('a flat remote vault and a directory each consume one live project resource
   const saved = await h.saveResources()
   assert.deepEqual(saved.slice(0, -2), project.resources)
   assert.deepEqual(saved.slice(-2).map(({ id, ...r }) => r), [
-    { kind: 'noteScope', name: 'Work', vault: 'work', folder: '', nodeId: 'build', vaultPath: '/work' },
-    { kind: 'noteScope', name: 'Research', vault: 'default', folder: 'Research', nodeId: 'local', vaultPath: '/notes' },
+    { kind: 'noteScope', name: 'Work', vault: 'work', folder: '', nodeId: 'build', vaultPath: '/work', bindingId: workBinding },
+    { kind: 'noteScope', name: 'Research', vault: 'default', folder: 'Research', nodeId: 'local', vaultPath: '/notes', bindingId: homeBinding },
   ])
   assert.equal(h.logs.actions.filter(a => a.actionId === 'update').length, 1)
 })
 
 test('open a saved folder in Notes, block an unmounted vault, and allow removal without the provider', async () => {
   const h = setup()
-  const saved = { id: 'scope', kind: 'noteScope' as const, name: 'Shared library', vault: 'work', folder: '', nodeId: 'build', vaultPath: '/work' }
-  const dir = { ...saved, id: 'folder', name: 'Design folder', vault: 'default', folder: 'Research/Interviews', nodeId: 'local', vaultPath: '/notes' }
+  const saved = { id: 'scope', kind: 'noteScope' as const, name: 'Shared library', vault: 'work', folder: '', nodeId: 'build', vaultPath: '/work', bindingId: workBinding }
+  const dir = { ...saved, id: 'folder', name: 'Design folder', vault: 'default', folder: 'Research/Interviews', nodeId: 'local', vaultPath: '/notes', bindingId: homeBinding }
   h.state.project = { ...project, resources: [saved, dir] }
   const { container } = await mountPage(detail, h)
   await click(/Design folder/, container)
@@ -921,6 +922,10 @@ test('open a saved folder in Notes, block an unmounted vault, and allow removal 
   await h.setOnline(false)
   assert.match(container.textContent!, /Offline/)
   await h.setOnline(true)
+  await h.setVaults(vaults.map(v => v.id === 'work' ? { ...v, bindingId: 'd'.repeat(32) } : v))
+  assert.match(container.textContent!, /Vault unavailable or changed/)
+  await h.setVaults(vaults)
+  assert.doesNotMatch(container.textContent!, /Vault unavailable or changed/)
   await h.setVaults(vaults.filter(v => v.id !== 'work'))
   assert.match(container.textContent!, /Vault unavailable or changed/)
   await h.enableNotes(false)
@@ -934,12 +939,12 @@ test('an individual note can become a scope and keep its project name and ID', a
   const h = await editMilestones()
   await actClick(labeled(folder))
   const saved = await h.saveResources()
-  assert.deepEqual(saved.at(-1), { kind: 'noteScope', id: 'note', name: 'Milestones', vault: 'default', folder: 'Research', nodeId: 'local', vaultPath: '/notes' })
+  assert.deepEqual(saved.at(-1), { kind: 'noteScope', id: 'note', name: 'Milestones', vault: 'default', folder: 'Research', nodeId: 'local', vaultPath: '/notes', bindingId: homeBinding })
 })
 
 test('editing a stored vault can narrow it to one note without replacing its identity', async () => {
   const h = setup()
-  const saved = { id: 'scope', kind: 'noteScope' as const, name: 'Shared library', vault: 'work', folder: '', nodeId: 'build', vaultPath: '/work' }
+  const saved = { id: 'scope', kind: 'noteScope' as const, name: 'Shared library', vault: 'work', folder: '', nodeId: 'build', vaultPath: '/work', bindingId: workBinding }
   h.state.project = { ...project, resources: [saved] }
   await mountPage(detail, h)
   await actClick(labeled('Edit Shared library'))

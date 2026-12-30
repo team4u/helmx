@@ -106,6 +106,8 @@ export default {
 }
 ```
 
+- Declare `resource: { kind, tick, resolve }` on an action to return a synchronous, target-first ownership chain. The first resource belongs to your plugin. Recheck authorization at the commit point. For location-based resources implement `assertCurrent(resources)` and reject stale bindings. Declare shared methods through `ctx.resourceInterface`. A provider can retain a read-only locator via `ctx.resourceReceipt` after retiring a handler.
+- For stable public actions set `stable: true` and declare `contractVersion` (default 1). Bind the advertised contract when calling via HTTP. Never retry without the pin. Treat a denied receipt as completed work whose result cannot be delivered.
 - **Dynamic discovery & precheck**: `ctx.host.listActions()` returns all enabled plugins' action catalogs (`pluginId` / `id` / `inputSchema` / `outputSchema` / `idempotent`); `ctx.host.prepareAction(pluginId, actionId, input)` performs a side-effect-free precheck.
 - **Event bus**: publish with `await ctx.host.emitEvent('my-plugin:done', payload)`; subscribe via `ctx.host.onEvent` (built-in events in `HostEventMap` carry typed overloads, with a `string` fallback for custom events). `onEvent` returns an unsubscribe function and auto-unsubscribes on plugin disable.
 - **Typed capability registry**: `ctx.provide<T>(capabilityId, impl)`, `ctx.consume<T>(capabilityId)`, and `ctx.onCapabilityChanged(capabilityId, listener)`:

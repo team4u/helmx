@@ -193,6 +193,14 @@ export default {
 - **`cli` 微调**：支持 `cli.command` 覆写命令段、`cli.hidden: true` 隐藏 CLI 入口、`cli.positional`（支持 `readFileInto` 自动把本地文件路径读取为 UTF-8 文本填入目标字段）、`cli.timeoutMs: 0` 禁用超时。
 - **`idempotent: true` 与 `scope`**：只读或可安全重跑动作务必标 `idempotent: true`，工作流据此做前缀缓存与 `resume` 重跑；`scope` 同时约束模型目录、自省与执行（人工 HTTP/CLI 不受 `scope` 限制）。
 
+### 资源操作与历史回执
+
+在 `ctx.action` 的 `resource` 中声明 `kind`、`tick` 和同步 `resolve(input, context)`。返回从目标到所有者的非空 `ResourceRef[]`，首项的 `provider` 必须等于本插件 ID。定位器不做写入。处理器在异步预检后、实际提交前用 `context.assertResourceAccess` 复核。集合操作还需要在分页前逐项过滤，批量修改需要在首笔写入前核实受影响的全部对象。
+
+用 `ctx.resourceInterface({ id, version, methods })` 把必需方法映射到本插件的 Action ID。在操作的 `resource.interface` 中声明 `id`、`version`、`method`。外部接口名以插件 ID 加点开头。其他实现方显式依赖声明者，注册时按同一限定名和类型核对方法的 Schema、操作权限、可见性、只读和幂等声明。
+
+`contractVersion` 默认 1。`stable: true` 仅用于公开动作，HTTP 客户端按[目录引导契约](../cli/reference.md#action-契约-v1)调用。单个限定名同时提供一个执行版本。历史写处理器退出后，原提供方可用 `ctx.resourceReceipt({ contract, kind, resolve, assertCurrent })` 保留只读定位。位置型资源实现同步 `assertCurrent(resources)`，绑定或归属改变时抛错。宿主只给内置账本消费者返回规范链并允许其登记回执。详见[工作流恢复](../workflows/journaling-recovery.md)。
+
 ### `ctx.tool`：模型专用工具与三通道分离
 
 对于无需五端映射的纯粹会话内模型机制，使用 `ctx.tool(spec)`：

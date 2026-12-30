@@ -18,7 +18,7 @@ function readerFor(kernel: KernelRuntime) {
   return provider.impl
 }
 
-const localScope = (vaultPath: string, folder = ''): NotesScope => ({ vault: 'default', folder, nodeId: 'local', vaultPath })
+const localScope = (vaultPath: string, folder = '', bindingId = '1'.repeat(32)): NotesScope => ({ vault: 'default', bindingId, folder, nodeId: 'local', vaultPath })
 
 function localReader(root: string, fsFor: (path: string) => ScopedNodeFs) {
   const binding = { id: 'default', bindingId: '1'.repeat(32), nodeId: 'local', vaultDir: root, label: 'Vault', isDefault: true }
@@ -36,7 +36,7 @@ function localReader(root: string, fsFor: (path: string) => ScopedNodeFs) {
 
 async function openScope(t: TestContext, folder: string, files: Record<string, string>) {
   const h = await openNotesTestVault(t, { files })
-  return { ...h, reader: readerFor(h.kernel), scope: localScope(h.vaultDir, folder) }
+  return { ...h, reader: readerFor(h.kernel), scope: localScope(h.vaultDir, folder, (await h.invoke('vaults')).vaults[0]!.bindingId) }
 }
 
 async function localFiles(t: TestContext, prefix: string, files: Record<string, string>) {
@@ -73,9 +73,9 @@ test('scope lists current folders and titles, searches visible paths and bodies 
     'Team/Node_Modules/Package.md': '标签匹配 ignored', 'Team/assets/Image.md': '标签匹配 asset',
     'Team/vendor/Build.md': '标签匹配 vendor', 'Team/text.txt': '标签匹配 text',
   })
-  const whole = localScope(h.vaultDir)
+  const whole = { ...scope, folder: '' }
   await mkdir(path.join(h.vaultDir, 'Team/empty'))
-  const empty = localScope(h.vaultDir, 'Team/empty')
+  const empty = { ...scope, folder: 'Team/empty' }
   await reader.check(empty)
   assert.deepEqual(await reader.read(empty, {}), { content: '目录\tTeam/empty/', truncated: false })
   assert.match((await reader.read(whole, {})).content, /root\.md/)
@@ -151,11 +151,11 @@ test('default vault rebind cannot reuse indexed content with identical path, siz
   const replacement = await openNotesTestDir(t, 'notes-replacement-', { 'docs/item.md': 'other source' })
   for (const root of [h.vaultDir, replacement]) await utimes(path.join(root, 'docs/item.md'), 1000, 1000)
   const reader = readerFor(h.kernel)
-  const previous = localScope(h.vaultDir, 'docs')
+  const previous = localScope(h.vaultDir, 'docs', (await h.invoke('vaults')).vaults[0]!.bindingId)
   assert.match((await reader.read(previous, { query: 'source' })).content, /first source/)
   await h.kernel.plugins.setConfig(NOTES_PLUGIN_ID, { vaultDir: replacement })
   await assertRejectsCode(() => reader.read(previous, { query: 'source' }), 'vault_changed', 409)
-  const { content: text } = await reader.read(localScope(replacement, 'docs'), { query: 'source' })
+  const { content: text } = await reader.read(localScope(replacement, 'docs', (await h.invoke('vaults')).vaults[0]!.bindingId), { query: 'source' })
   assert.match(text, /other source/)
   assert.doesNotMatch(text, /first source/)
 })
@@ -168,7 +168,7 @@ test('remote scope rechecks node, root, registration and availability on every o
   const { kernel } = await openSimulatedRemoteKernel({ dataDir: path.join(root, 'data'), simFactory: sim.factory, nodeIds: ['win-box'] })
   t.onTestFinished(() => kernel.close())
   const source = await kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'add_vault', { id: 'external', nodeId: 'win-box', path: 'D:\\Docs' }) as NotesVaultInfo
-  const scope: NotesScope = { vault: source.id, nodeId: source.nodeId, vaultPath: source.path, folder: 'specs' }
+  const scope: NotesScope = { vault: source.id, nodeId: source.nodeId, vaultPath: source.path, bindingId: source.bindingId, folder: 'specs' }
   const reader = readerFor(kernel)
   await reader.check(scope)
   assert.equal((await reader.read(scope, { path: 'specs/plan.md' })).content, 'original')
@@ -228,12 +228,12 @@ test('unmount and same-ID remount during canonicalRoot invalidate in-flight read
   const root = await openNotesTestDir(t, 'notes-inflight-', { 'item.md': 'old body' })
   const replacement = await openNotesTestDir(t, 'notes-other-', { 'item.md': 'new body' })
   const reader = readerFor(h.kernel)
-  const scope = { ...localScope(root), vault: 'external' }
   const fabric = h.kernel.envFabric
   const spy = vi.spyOn(fabric, 'scopedFs')
   t.onTestFinished(() => spy.mockRestore())
   for (const mode of ['remove', 'remount', 'same-root', 'check']) {
-    await h.invoke('add_vault', { id: scope.vault, path: root })
+    const { bindingId } = await h.invoke('add_vault', { id: 'external', path: root })
+    const scope = { ...localScope(root), vault: 'external', bindingId }
     const fs = fabric.scopedFs({ nodeId: 'local', rootPath: root })
     const entered = deferred(), resume = deferred()
     const canonicalRoot = fs.canonicalRoot
@@ -260,11 +260,11 @@ test('switching the default during root resolution, enumeration or a final body 
   await h.invoke('index')
   const replacement = await openNotesTestDir(t, 'notes-new-default-')
   const reader = readerFor(h.kernel)
-  const scope = localScope(h.vaultDir)
   const fabric = h.kernel.envFabric
   const spy = vi.spyOn(fabric, 'scopedFs')
   t.onTestFinished(() => spy.mockRestore())
   for (const stage of ['resolve', 'list', 'search', 'note']) {
+    const scope = localScope(h.vaultDir, '', (await h.invoke('vaults')).vaults[0]!.bindingId)
     const fs = fabric.scopedFs({ nodeId: scope.nodeId, rootPath: h.vaultDir })
     const { canonicalRoot, scanTree, readText } = fs
     const switchVault = async <T>(result: T) => {
@@ -308,7 +308,7 @@ test('scope search leaves live change detection to the watcher', async t => {
   t.onTestFinished(close)
   await waitFor(() => frames[0]?.type === 'ready')
   await h.seedFiles({ 'note.md': 'changed text' })
-  const result = await readerFor(h.kernel).read(localScope(h.vaultDir), { query: 'changed' })
+  const result = await readerFor(h.kernel).read(localScope(h.vaultDir, '', (await h.invoke('vaults')).vaults[0]!.bindingId), { query: 'changed' })
   assert.match(result.content, /changed text/)
   notify({ kind: 'paths', paths: ['note.md'] })
   await waitFor(() => frames.some(frame => frame.type === 'changed' && frame.paths.includes('note.md')))

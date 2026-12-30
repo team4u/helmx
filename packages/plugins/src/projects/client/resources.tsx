@@ -3,7 +3,7 @@ import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
   PluginQueryState, ResourceListRow, ResourceEditorDialog, type ResourceEditorDialogProps, isConversationArchived, nodeIssue, usePluginQuery,
   DirectoryPickerModal, WorkspaceSelect, formatErrorMessage,
-  useConversationQuery, useConversationSummaries, useDirectoryMembership, useHostNodes, usePluginAction, usePluginContext, usePluginDoc, usePluginDocState, usePlugins, type UseScreenDialogResult,
+  useConversationQuery, useConversationSummaries, useDirectoryMembership, useHostNodes, usePluginAction, usePluginContext, usePluginDoc, usePlugins, type UseScreenDialogResult,
 } from '@helmx/plugin-client'
 import {
   Badge, Button, Callout, ConfirmDialog, EmptyState, Field, HelmxIcon, IconButton, List, ListRow,
@@ -13,7 +13,7 @@ import type { ProjectSettingsState } from './use-project-settings.ts'
 import type { ProjectFileConversation, ReadResourceResult } from '../context.js'
 import type { Project, ProjectDirectory, ProjectResource } from '../contracts.ts'
 import { isConsultation } from '../visibility.js'
-import type { NoteScopeChoice, NotesSourcesDoc, NotesVaultsResult } from '../../notes/contracts.js'
+import type { NoteScopeChoice, NotesVaultsResult } from '../../notes/contracts.js'
 import { projectSettingsTarget, useProjectLink, useProjectStandby, useText, type Workspace } from './project-model.ts'
 
 type FileResource = Extract<ProjectResource, { kind: 'file' }>
@@ -21,8 +21,8 @@ type ReadableResource = Extract<ProjectResource, { kind: 'file' | 'reference' }>
 type ScopeResource = Extract<ProjectResource, { kind: 'noteScope' }>
 const notesId = 'builtin:notes'
 const scopeLabel = ({ vault, folder }: ScopeResource | NoteScopeChoice) => folder ? `${vault} / ${folder}` : vault
-const scopeChoice = ({ vault, folder, nodeId, vaultPath, name }: ScopeResource): NoteScopeChoice => ({
-  kind: 'noteScope', vault, folder, nodeId, vaultPath, label: name,
+const scopeChoice = ({ vault, bindingId, folder, nodeId, vaultPath, name }: ScopeResource): NoteScopeChoice => ({
+  kind: 'noteScope', vault, bindingId, folder, nodeId, vaultPath, label: name,
 })
 const scopeEditor: ResourceEditorDialogProps<ScopeResource, NoteScopeChoice>['extra'] = {
   is: (item): item is ScopeResource => item.kind === 'noteScope',
@@ -31,7 +31,7 @@ const scopeEditor: ResourceEditorDialogProps<ScopeResource, NoteScopeChoice>['ex
     label: choice.folder.split('/').at(-1) || choice.label, hint: scopeLabel(choice),
     key: JSON.stringify([choice.vault, choice.folder, choice.nodeId, choice.vaultPath]),
   }),
-  resource: ({ kind, vault, folder, nodeId, vaultPath }, fields) => ({ ...fields, kind, vault, folder, nodeId, vaultPath }),
+  resource: ({ kind, vault, bindingId, folder, nodeId, vaultPath }, fields) => ({ ...fields, kind, vault, bindingId, folder, nodeId, vaultPath }),
   pickerProps: disabledScopes => ({ includeScopes: true, disabledScopes }),
 }
 
@@ -159,27 +159,32 @@ function DirectoryRow({ resource, project, edit, quick, onNavigate }: RowOptions
   </>
 }
 
-function ScopeRow({ resource, active, edit, onNavigate }: RowOptions & { resource: ScopeResource; active: boolean }) {
+function ScopeCatalog({ children }: { children: (data?: NotesVaultsResult) => React.ReactNode }) {
+  const rev = usePluginDoc<{ rev: number }>('meta', notesId)?.rev
+  const query = usePluginQuery<NotesVaultsResult>('vaults', {}, { pluginId: notesId, revision: rev })
+  return <>{query.error && <PluginQueryState query={query} />}{children(query.ready ? query.data : undefined)}</>
+}
+
+function ScopeRow({ resource, active, catalog, edit, onNavigate }: RowOptions & { resource: ScopeResource; active: boolean; catalog?: NotesVaultsResult }) {
   const t = useText()
   if (!active) return <ListRow title={resource.name} disabled description={scopeLabel(resource)} actions={edit}
     meta={<Badge tone="warn">{t('Notes is unavailable.', '笔记插件不可用。')}</Badge>} />
-  return <ActiveScopeRow resource={resource} edit={edit} onNavigate={onNavigate} />
+  return <ActiveScopeRow resource={resource} catalog={catalog} edit={edit} onNavigate={onNavigate} />
 }
 
-function ActiveScopeRow({ resource, edit, onNavigate }: RowOptions & { resource: ScopeResource }) {
+function ActiveScopeRow({ resource, catalog, edit, onNavigate }: RowOptions & { resource: ScopeResource; catalog?: NotesVaultsResult }) {
   const t = useText()
   const { notify } = usePluginContext()
   const openLink = useProjectLink()
   const nodes = useHostNodes()
-  const sources = usePluginDocState<NotesSourcesDoc>('sources', notesId)
-  const { vault, nodeId, vaultPath, folder } = resource
-  const source = sources.data?.vaults.find(v => v.id === vault)
+  const { vault, bindingId, nodeId, vaultPath, folder } = resource
+  const source = catalog?.vaults.find(v => v.id === vault)
   const unavailable = t('Vault unavailable or changed', '笔记库不可用或已变更')
-  const changed = vault !== 'default' && sources.data && (!source || source.nodeId !== nodeId || source.path !== vaultPath)
+  const changed = catalog && (source?.bindingId !== bindingId || source.nodeId !== nodeId || source.path !== vaultPath)
   const issue = nodeIssue(nodes, nodeId, t) ?? (changed ? unavailable : undefined)
   const open = usePluginAction<NotesVaultsResult>({ notifyError: true, onSuccess: ({ vaults }) => {
     const current = vaults.find(v => v.id === vault)
-    if (!current?.online || !current.exists || current.nodeId !== nodeId || current.path !== vaultPath) {
+    if (!current?.online || current.bindingId !== bindingId || !current.exists || current.nodeId !== nodeId || current.path !== vaultPath) {
       notify(unavailable, 'warning')
       return
     }
@@ -265,11 +270,12 @@ export function ProjectReferences({ directory, ...props }: ResourceGroupProps & 
     if (absolutePath.test(file.path) && ctx.openWorkspaceFile) setFileToOpen(file)
     else { setFileToOpen(undefined); preview(file) }
   }
-  return <>
+  const active = project.resources.some(r => r.kind === 'noteScope') && plugins.some(p => p.id === notesId && p.enabled)
+  const group = (catalog?: NotesVaultsResult) => <>
     {fileToOpen && <PluginQueryState query={fileSource} />}
     <ResourceGroup {...props} resources={project.resources.filter(r => r.kind !== 'workspace')}>
       {(r, edit) => {
-        if (r.kind === 'noteScope') return <ScopeRow key={r.id} resource={r} active={plugins.some(p => p.id === notesId && p.enabled)} edit={edit} onNavigate={onNavigate} />
+        if (r.kind === 'noteScope') return <ScopeRow key={r.id} resource={r} active={active} catalog={catalog} edit={edit} onNavigate={onNavigate} />
         return <ResourceListRow key={r.id} resource={r} actions={edit} onOpen={() => {
           if (r.kind === 'file') return openFile(r)
           if (!r.reference.target) return preview(r)
@@ -279,6 +285,7 @@ export function ProjectReferences({ directory, ...props }: ResourceGroupProps & 
       }}
     </ResourceGroup>
   </>
+  return active ? <ScopeCatalog>{group}</ScopeCatalog> : group()
 }
 
 export function ProjectQuickResources({ project, onNavigate }: { project: Project; onNavigate?: () => void }) {

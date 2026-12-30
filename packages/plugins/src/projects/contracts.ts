@@ -18,6 +18,7 @@ export const projectResourceSchema = s.union([
   s.object({
     ...resourceFields, kind: s.literal('noteScope'),
     vault: s.string({ pattern: NOTES_VAULT_ID_RE.source, description: 'Notes vault ID from notes.vaults.' }),
+    bindingId: s.string({ pattern: '^[0-9a-f]{32}$', description: 'Current vault binding from notes.vaults.' }),
     folder: s.string({ maxLength: 512, description: 'Vault-relative folder without a trailing slash. Use the empty string for the entire vault.' }),
     nodeId: resourceCoordinate.nodeId, vaultPath: resourceCoordinate.path,
   }),

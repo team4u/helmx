@@ -38,7 +38,7 @@ async function checkNotePath(fs: ScopedNodeFs, path: string, signal?: AbortSigna
 }
 
 function vaultChanged(): never {
-  throw new HelmxError('vault_changed', '笔记库的节点或根目录已更改，请重新选择笔记范围', 409)
+  throw new HelmxError('vault_changed', '笔记库绑定已更改，请重新选择笔记范围', 409)
 }
 
 function searchTerms(query: string): string[] {
@@ -89,21 +89,21 @@ export function createNotesScopeReader(
   registry: Pick<VaultRegistry, 'resolveVaultTarget' | 'resolveVaultBinding'>,
   host: Pick<HelmxHostApi, 'scopedFs' | 'redact' | 'assertResourceAccess'>,
 ): NotesScopeReader {
-  async function binding({ vault, nodeId, vaultPath }: NotesScope, signal?: AbortSignal) {
+  async function binding({ vault, bindingId, nodeId, vaultPath }: NotesScope, signal?: AbortSignal) {
     signal?.throwIfAborted()
     // Resolving also checks that the node hosting the Vault is online.
     const target = await registry.resolveVaultTarget(vault)
     signal?.throwIfAborted()
-    if (target.id !== vault || target.nodeId !== nodeId || target.vaultDir !== vaultPath) vaultChanged()
+    if (target.id !== vault || target.bindingId !== bindingId || target.nodeId !== nodeId || target.vaultDir !== vaultPath) vaultChanged()
     return target
   }
 
-  const resolveAccess: NotesScopeReader['resolveAccess'] = ({ vault, folder, nodeId, vaultPath }, path) => {
+  const resolveAccess: NotesScopeReader['resolveAccess'] = ({ vault, bindingId, folder, nodeId, vaultPath }, path) => {
     if (typeof vault !== 'string' || !NOTES_VAULT_ID_RE.test(vault) || !visible(folder, 'folder')) {
       throw new HelmxError('validation_error', '笔记库 ID 或库内目录无效', 400)
     }
     const target = registry.resolveVaultBinding(vault)
-    if (target.id !== vault || target.nodeId !== nodeId || target.vaultDir !== vaultPath) vaultChanged()
+    if (target.id !== vault || target.bindingId !== bindingId || target.nodeId !== nodeId || target.vaultDir !== vaultPath) vaultChanged()
     if (path === undefined) return [vaultResource(target)]
     if (!visible(path, 'note') || (folder && !path.startsWith(`${folder}/`))) outsideScope()
     return noteResourceChain(target, path)
@@ -123,7 +123,7 @@ export function createNotesScopeReader(
     async function verify() {
       if (await vaultFs.canonicalRoot(signal) !== vaultPath) vaultChanged()
       if (folder && await fs.canonicalRoot(signal) !== rootPath) outsideScope()
-      if ((await binding(scope, signal)).bindingId !== target.bindingId) vaultChanged()
+      await binding(scope, signal)
       host.assertResourceAccess(chain, 'read')
       for (const path of disclosed) check(path)
     }
@@ -174,6 +174,7 @@ export function createNotesScopeReader(
   }
 
   return {
+    savedVault: ({ vault, nodeId, vaultPath, bindingId }) => vaultResource({ id: vault, nodeId, vaultDir: vaultPath, bindingId }),
     resolveAccess,
     async check({ ...scope }, signal) { await resolve(scope, signal) },
     async read({ ...scope }, { query, path, signal }): Promise<NotesScopeReadResult> {
