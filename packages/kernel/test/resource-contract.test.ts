@@ -89,6 +89,23 @@ test('stable calls bind the requested contract, authorized resource and current 
   assert.equal(writes, 1)
 })
 
+test('caller-owned schemas cannot change a registered pin and stale tools cannot dispatch a replacement', async t => {
+  const { host } = await openTestPluginHost(t)
+  let calls = 0
+  const schema = { type: 'object', properties: { value: { type: 'string' } } }
+  const definition = () => makeTestPlugin(provider, ctx => ctx.action(action('write', {
+    inputSchema: schema, stable: true, exposeAsTool: { name: 'doc_write' }, handler: () => { calls++; return {} },
+  })))
+  await host.register(definition())
+  const previous = host.listTools().find(t => t.name === 'doc_write')!.contract!
+  schema.properties.value.type = 'number'
+  assert.deepEqual(pinAction(host.listActions()[0]!), previous)
+  await host.unregister(provider)
+  await host.register(definition())
+  await rejectsCode(host.executeTool('doc_write', { value: 1 }, { conversationId: 1, expectedContract: previous }), 'contract_mismatch', 409)
+  assert.equal(calls, 0)
+})
+
 test('delegation stays narrow across parallel calls, nested plugins, persisted snapshots and query intent', async t => {
   const { host } = await openTestPluginHost(t)
   const gate = createBarrier(t)

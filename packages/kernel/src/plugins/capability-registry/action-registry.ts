@@ -87,6 +87,18 @@ export function parseQualifiedActionId(qualified: string): { pluginId: string; a
   return { pluginId: qualified.slice(0, dot), actionId: qualified.slice(dot + 1) };
 }
 
+// The validator and the published fingerprint must see the same data for the whole registration.
+function snapshot<T>(value: T): T {
+  const freeze = (node: unknown) => {
+    if (!node || typeof node !== 'object' || Object.isFrozen(node)) return;
+    Object.freeze(node);
+    for (const child of Object.values(node)) freeze(child);
+  };
+  const copy = structuredClone(value);
+  freeze(copy);
+  return copy;
+}
+
 const identifier = (v: unknown) => typeof v === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(v);
 
 export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
@@ -197,10 +209,11 @@ export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
     }
     const manifest: RegisteredManifest = {
         pluginId, id: spec.id, description: spec.description,
-        inputSchema: spec.inputSchema, outputSchema: spec.outputSchema,
+        inputSchema: snapshot(spec.inputSchema), outputSchema: snapshot(spec.outputSchema),
         visibility, exposeAsTool: !!tool,
         ...(toolName !== undefined ? { toolName } : {}),
-        ...pickDefinedFields(spec, 'acceptsFiles', 'presentationMetaSchema', 'exposeToPrompt', 'idempotent', 'readOnly', 'scope'),
+        ...pickDefinedFields(spec, 'acceptsFiles', 'presentationMetaSchema', 'exposeToPrompt', 'idempotent', 'readOnly'),
+        ...(spec.scope && { scope: snapshot(spec.scope) }),
         ...prompt,
         ...(spec.cli ? { cli: jsonClone(spec.cli) } : {}),
         ...(resource && { resource }),

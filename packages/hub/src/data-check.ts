@@ -7,11 +7,13 @@ import { DatabaseSync } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
 import { assertHubDataFormats, HUB_DATA_FORMATS, HUB_DATA_FILE, HUB_WRITER_LOCK, readHubGeneration } from '@helmx/env-io'
 import { AccountService, CredentialService, ProviderService, ResourceAccessService } from '@helmx/platform'
+import { PROJECTS_PLUGIN_ID, PROJECT_MEMBERSHIP_DOC, projectMembershipSchema } from '@helmx/plugins/contracts'
+import { compileValidator } from '@helmx/protocol'
 
 // Baseline of the schema created by openHelmxDatabase, independent of whitespace and creation order.
 const SCHEMA_SHA256 = 'df35f9d925e62a6e02583adf26cae6dc799c8653dd4c1cca03b6e3443b0c7ec0'
 
-function inspectDatabase(file: string, immutable: boolean, thorough: boolean) {
+function inspectDatabase(file: string, immutable: boolean, thorough: boolean, marked: boolean) {
   const db = new DatabaseSync(immutable ? `${pathToFileURL(file).href}?immutable=1` : file, { readOnly: true })
   try {
     db.exec('PRAGMA query_only = ON')
@@ -22,6 +24,14 @@ function inspectDatabase(file: string, immutable: boolean, thorough: boolean) {
         db.prepare('PRAGMA user_version').get()?.user_version !== 0 ||
         db.prepare('SELECT version FROM pi_durable_schema WHERE singleton = 1').get()?.version !== HUB_DATA_FORMATS.durable.version) {
       throw new Error('unsupported state.sqlite schema. Cross-format startup and upgrades are unavailable.')
+    }
+    // The required directory may have a different record format under the same SQLite schema.
+    const valid = compileValidator(projectMembershipSchema)
+    const records = db.prepare('SELECT value FROM helmx_plugin_session_docs WHERE plugin_id = ? AND name = ?')
+    if (thorough || !marked) {
+      for (const { value } of records.iterate(PROJECTS_PLUGIN_ID, PROJECT_MEMBERSHIP_DOC)) {
+        if (typeof value !== 'string' || !valid.check(JSON.parse(value))) throw new Error('unsupported project membership format')
+      }
     }
     if (!thorough) return false
     if (db.prepare('PRAGMA quick_check(1)').get()?.quick_check !== 'ok' || db.prepare('PRAGMA foreign_key_check').get()) {
@@ -43,8 +53,9 @@ function inspectDatabase(file: string, immutable: boolean, thorough: boolean) {
 
 async function inspectStorage(dataDir: string, files: string[], thorough: boolean) {
   const file = join(dataDir, 'state.sqlite')
+  const marked = files.includes(HUB_DATA_FILE)
   if (!(await lstat(file)).isFile() || files.includes('state.sqlite-journal')) throw new Error('unsafe state.sqlite or unresolved rollback journal')
-  if (!files.includes('state.sqlite-wal')) return inspectDatabase(file, true, thorough)
+  if (!files.includes('state.sqlite-wal')) return inspectDatabase(file, true, thorough, marked)
   // immutable=1 ignores WAL. A regular read-only SQLite open can write SHM, so let SQLite
   // rebuild its index only in a private copy of the stopped writer's database and WAL.
   if (!(await lstat(`${file}-wal`)).isFile()) throw new Error('unsafe state.sqlite-wal')
@@ -53,7 +64,7 @@ async function inspectStorage(dataDir: string, files: string[], thorough: boolea
     const copy = join(scratch, 'state.sqlite')
     await copyFile(file, copy, constants.COPYFILE_FICLONE)
     await copyFile(`${file}-wal`, `${copy}-wal`, constants.COPYFILE_FICLONE)
-    return inspectDatabase(copy, false, thorough)
+    return inspectDatabase(copy, false, thorough, marked)
   } finally { await rm(scratch, { recursive: true, force: true }) }
 }
 
