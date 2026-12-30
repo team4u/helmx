@@ -26,7 +26,7 @@ export interface PluginSdkRange {
 
 export interface PluginPackagesConfigPort {
   get(): Promise<Record<string, unknown>>
-  updateBy(mutate: (current: Record<string, unknown>) => Record<string, unknown>): Promise<Record<string, unknown>>
+  updateBy(mutate: (current: Record<string, unknown>) => Record<string, unknown>, options?: { beforeRename?: () => void }): Promise<Record<string, unknown>>
 }
 
 export interface PluginRegisterFailedSpec {
@@ -45,10 +45,15 @@ export interface PluginDoctorHost {
 
 export type PluginDoctorHostFactory = (dataDir: string) => PluginDoctorHost
 
+/** Recheck the caller after waiting, before the first mutation. Rollback runs independently. */
+export interface PluginMutationOptions {
+  readonly assertBeforeCommit?: () => void
+}
+
 export interface PluginManagementHost {
-  register(definition: PluginDefinition, options?: { enabled?: boolean; isolateFailure?: boolean; tsRoot?: string }): Promise<void>
+  register(definition: PluginDefinition, options?: PluginMutationOptions & { enabled?: boolean; isolateFailure?: boolean; tsRoot?: string }): Promise<void>
   registerFailed(spec: PluginRegisterFailedSpec): void
-  unregister(pluginId: string, options?: { force?: boolean; skipInUse?: boolean }): Promise<void>
+  unregister(pluginId: string, options?: PluginMutationOptions & { force?: boolean; skipInUse?: boolean }): Promise<void>
   enable(pluginId: string): Promise<void>
   list(): PluginSummary[]
   notifyPluginChanged(pluginId: string): void
@@ -62,12 +67,12 @@ export type PluginDoctorTarget = { dir: string } | { id: string }
 export interface PluginManagementPort {
   load(): Promise<void>
   scan(): Promise<string[]>
-  rescan(): Promise<PluginRescanResult>
-  reload(pluginId: string, options?: { doctor?: boolean }): Promise<PluginReloadResult>
+  rescan(options?: PluginMutationOptions): Promise<PluginRescanResult>
+  reload(pluginId: string, options?: PluginMutationOptions & { doctor?: boolean }): Promise<PluginReloadResult>
   doctor(target: PluginDoctorTarget): Promise<PluginDoctorReport>
-  install(source: string, options?: { enable?: boolean }): Promise<PluginInstallResult>
-  update(pluginId: string, options?: { source?: string }): Promise<PluginUpdateResult>
-  remove(pluginId: string): Promise<PluginRemoveResult>
+  install(source: string, options?: PluginMutationOptions & { enable?: boolean }): Promise<PluginInstallResult>
+  update(pluginId: string, options?: PluginMutationOptions & { source?: string }): Promise<PluginUpdateResult>
+  remove(pluginId: string, options?: PluginMutationOptions): Promise<PluginRemoveResult>
   getRecord(pluginId: string): PluginPackageRecord | undefined
   listRecords(): PluginPackageRecord[]
   findSourceDir(pluginId: string): Promise<string | undefined>

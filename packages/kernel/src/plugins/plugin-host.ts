@@ -50,6 +50,7 @@ import {
   type PluginDefinition,
   type PluginDiagnosticError,
   type PluginManagementHost,
+  type PluginMutationOptions,
   type PluginManifestProjection,
   type PluginPackageRecord,
   type PluginSummary,
@@ -104,7 +105,7 @@ import { holdTask, PluginTaskTracker } from './tracking.js';
 import type { PluginConfigStore, PluginHostOptions, PluginState } from './types.js';
 import { UiRegistry } from './ui-registry.js';
 
-export interface PluginRegisterOptions {
+export interface PluginRegisterOptions extends PluginMutationOptions {
   /** Composition-root policy. Never read from a plugin definition or persisted config. */
   required?: boolean;
   enabled?: boolean;
@@ -233,15 +234,15 @@ export class PluginHost {
     });
   }
 
-  unregister(pluginId: string, options: { force?: boolean; skipInUse?: boolean } = {}): Promise<void> {
+  unregister(pluginId: string, options: PluginMutationOptions & { force?: boolean; skipInUse?: boolean } = {}): Promise<void> {
     return this.enqueue(pluginId, ctx => deactivatePlugin(pluginId, 'unregister', options, ctx));
   }
 
-  enable(pluginId: string): Promise<void> {
-    return this.enqueue(pluginId, ctx => runEnableTransaction(pluginId, ctx));
+  enable(pluginId: string, options: PluginMutationOptions = {}): Promise<void> {
+    return this.enqueue(pluginId, ctx => runEnableTransaction(pluginId, ctx, options.assertBeforeCommit));
   }
 
-  disable(pluginId: string, options: { force?: boolean } = {}): Promise<void> {
+  disable(pluginId: string, options: PluginMutationOptions & { force?: boolean } = {}): Promise<void> {
     return this.enqueue(pluginId, ctx => deactivatePlugin(pluginId, 'disable', options, ctx));
   }
 
@@ -471,8 +472,8 @@ export class PluginHost {
         if (Object.hasOwn(options, 'required') || (typeof definition?.id === 'string' && isBuiltinNamespace(definition.id))) {
           throw new HelmxError('invalid_plugin_definition', 'External registration cannot declare a required or built-in plugin', 400, { pluginId: definition.id });
         }
-        const { enabled, isolateFailure, tsRoot } = options;
-        await this.register(definition, { enabled, isolateFailure, tsRoot });
+        const { enabled, isolateFailure, tsRoot, assertBeforeCommit } = options;
+        await this.register(definition, { enabled, isolateFailure, tsRoot, assertBeforeCommit });
       },
       registerFailed: (spec) => this.registerFailed(spec),
       unregister: (pluginId, options) => this.unregister(pluginId, options),
@@ -956,7 +957,7 @@ export class PluginHost {
     return sourceTree(schema, stored, effective);
   }
 
-  async setConfig(pluginId: string, value: Record<string, unknown>): Promise<void> {
+  async setConfig(pluginId: string, value: Record<string, unknown>, { assertBeforeCommit }: PluginMutationOptions = {}): Promise<void> {
     this.assertNotDisposed();
     requirePlugin(this.plugins, pluginId);
     const store = this.configStore;
@@ -966,7 +967,8 @@ export class PluginHost {
     return this.configWriteMutex.run(pluginId, async () => {
       this.assertNotDisposed();
       const state = requirePlugin(this.plugins, pluginId);
-      await store.set(pluginId, value, state.configSchema ?? SCHEMA_WITHOUT_CONFIG);
+      assertBeforeCommit?.();
+      await store.set(pluginId, value, state.configSchema ?? SCHEMA_WITHOUT_CONFIG, assertBeforeCommit);
       if (!this.disposed && this.plugins.get(pluginId) === state) this.emitPluginChanged(state);
     });
   }

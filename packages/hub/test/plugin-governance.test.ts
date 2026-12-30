@@ -3,14 +3,17 @@
  */
 import { assembleHub } from '../src/app.js'
 import { writeTree, writeExternalPlugin, writeRawPlugin } from './helpers/plugin-files.js'
-import { JsonConfigFile } from '@helmx/env-io'
+import { JsonConfigFile, withFileLock } from '@helmx/env-io'
+import { deferred } from '@helmx/test-kit'
+import { setImmediate } from 'node:timers/promises'
 import { createHubHandler } from '@helmx/hub-http'
 import { PluginHost, type PluginHostBackend } from '@helmx/kernel'
 import { HelmxPluginConfigStore, createPluginHostBackendFixture } from '@helmx/kernel/testing'
 import { CredentialService } from '@helmx/platform'
-import { createPluginBuildProvider } from '@helmx/plugin-build'
+import { createPluginBuildProvider, createPluginManagement } from '@helmx/plugin-build'
 import { HelmxError, s, type ConversationSummary, type PluginDefinition, type PluginSummary, type Profile } from '@helmx/protocol'
 import assert from 'node:assert/strict'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'vitest'
@@ -57,6 +60,173 @@ async function rejectsCode(promise: Promise<unknown>, code: string, status?: num
 
 const hubOptions = (dataDir: string) => ({
   dataDir, cwd: dataDir, externalSkillRoots: [], providers: [makeFauxProvider().provider], model: 'faux/faux-1',
+})
+
+function pluginManager(dataDir: string, plugins: PluginHost) {
+  const setRole = (role: 'Admin' | 'Editor') => writeTree(join(dataDir, 'resource-access'), {
+    'policy.json': JSON.stringify({ version: 1, groups: [], subjects: [{ id: 'agent:1', groups: [], grants: [
+      { scope: { provider: 'core:plugins', kind: 'catalog', id: 'all' }, role },
+    ] }] }),
+  })
+  return {
+    grant: () => setRole('Admin'), revoke: () => setRole('Editor'),
+    invoke: (action: string, input: object) => plugins.invokeAction('core:plugins', action, input, { conversationId: 1 }, { surface: 'run_action' }),
+  }
+}
+
+test('配置写入等待配置或凭据文件锁期间撤销 manage，磁盘与镜像均不变', async t => {
+  const dataDir = useTempDir(t, 'helmx-config-policy-')
+  const id = 'config-policy'
+  const app = await assembleHub(hubOptions(dataDir), [])
+  t.onTestFinished(() => app.close())
+  const { plugins } = app.kernel
+  await plugins.register({ id, definePlugin(ctx) {
+    ctx.configSchema(s.object({ count: s.integer(), key: s.optional(s.string({ 'x-helmx': { secret: true } })) }))
+  } })
+  const actor = pluginManager(dataDir, plugins)
+  const original = { count: 1, key: 'original' }
+  await plugins.setConfig(id, original)
+  for (const [file, values] of [['config.json', { count: 2 }], ['credentials.json', { key: 'changed' }], ['credentials.json', { key: null }]] as const) {
+    actor.grant()
+    const path = join(dataDir, file)
+    const before = readFileSync(path)
+    let pending!: Promise<unknown>
+    await withFileLock(path, async () => {
+      pending = actor.invoke('config_set', { id, values })
+      // Drain the host and store promise queues while the file remains locked.
+      await setImmediate()
+      actor.revoke()
+    })
+    await rejectsCode(pending, 'resource_forbidden', 403)
+    assert.deepEqual(readFileSync(path), before)
+    assert.deepEqual(plugins.getConfig(id), original)
+  }
+})
+
+test('启停排队、占用检查及启动期间撤权均阻止治理提交', async t => {
+  const dataDir = useTempDir(t, 'helmx-toggle-policy-')
+  const id = 'toggle-policy'
+  const app = await assembleHub(hubOptions(dataDir), [])
+  t.onTestFinished(() => app.close())
+  const { plugins } = app.kernel
+  const actor = pluginManager(dataDir, plugins)
+  const stopping = deferred<void>(), release = deferred<void>()
+  let starts = 0, stops = 0
+  let revokeOnStart = false, holdStop = false
+  await plugins.register({ id, definePlugin(ctx) {
+    ctx.service({ id: 'worker',
+      start() { starts++; if (revokeOnStart) actor.revoke() },
+      async stop() { stops++; if (holdStop) { stopping.resolve(); await release.promise } },
+      async inUse() { actor.revoke(); return [] },
+    })
+  } })
+  actor.grant()
+  await rejectsCode(actor.invoke('disable', { id }), 'resource_forbidden', 403)
+  assert.equal(stops, 0)
+  assert.equal(plugins.get(id)?.enabled, true)
+
+  holdStop = true
+  const disabling = plugins.disable(id, { force: true })
+  await stopping.promise
+  actor.grant()
+  const queued = actor.invoke('enable', { id })
+  actor.revoke()
+  release.resolve()
+  await disabling
+  await rejectsCode(queued, 'resource_forbidden', 403)
+  assert.equal(starts, 1)
+  actor.grant()
+  revokeOnStart = true
+  await rejectsCode(actor.invoke('enable', { id }), 'resource_forbidden', 403)
+  assert.equal(stops, 2)
+  assert.equal(plugins.get(id)?.status, 'disabled')
+  const persisted = () => JSON.parse(readFileSync(join(dataDir, 'config.json'), 'utf8')).pluginEnabled[id]
+  assert.equal(persisted(), false)
+
+  actor.grant()
+  revokeOnStart = false
+  const enabling = plugins.enable(id)
+  const forced = actor.invoke('disable', { id, force: true })
+  actor.revoke()
+  await enabling
+  await rejectsCode(forced, 'resource_forbidden', 403)
+  assert.equal(stops, 2)
+  assert.equal(plugins.get(id)?.enabled, true)
+  assert.equal(persisted(), true)
+})
+
+test('外部包预检期间撤权阻止安装、替换、热重载和排队卸载，保留旧实例与安装记录', async t => {
+  const dataDir = useTempDir(t, 'helmx-package-policy-')
+  const id = 'package-policy'
+  const source = (version: string, dir = 'src') => writeExternalPlugin(join(dataDir, dir), id,
+    `export default { id: '${id}', version: '${version}', definePlugin() {} }`, version)
+  let afterDoctor: (() => void) | undefined
+  const app = await assembleHub({ ...hubOptions(dataDir), pluginManagementProvider: options => createPluginManagement({
+    ...options, host: { ...options.host, createDoctorHost(dir) {
+      const host = options.host.createDoctorHost(dir)
+      return { ...host, async register(...args) { await host.register(...args); afterDoctor?.() } }
+    } },
+  }) }, [])
+  t.onTestFinished(() => app.close())
+  const { plugins } = app.kernel
+  const manager = managementOf(app.kernel)
+  const actor = pluginManager(dataDir, plugins)
+  const path = source('1.0.0')
+  actor.grant()
+  afterDoctor = actor.revoke
+  await rejectsCode(actor.invoke('install', { source: path }), 'resource_forbidden', 403)
+  assert.equal(existsSync(join(dataDir, 'installed-plugins', id)), false)
+  assert.equal(plugins.get(id), undefined)
+  assert.equal(manager.getRecord(id), undefined)
+
+  actor.grant()
+  afterDoctor = undefined
+  await actor.invoke('install', { source: path, enable: true })
+  const record = manager.getRecord(id)!
+  const entry = join(record.installPath, 'index.mjs')
+  const before = readFileSync(entry)
+  source('2.0.0')
+  const sameContent = source('1.0.0', 'alternate')
+  for (const [action, input] of [
+    ['install', { source: path }], ['update', { id }], ['update', { id, source: sameContent }], ['reload', { id }],
+  ] as const) {
+    actor.grant()
+    let removal: Promise<unknown> | undefined
+    afterDoctor = () => {
+      if (action === 'update') removal = actor.invoke('remove', { id })
+      actor.revoke()
+    }
+    await rejectsCode(actor.invoke(action, input), 'resource_forbidden', 403)
+    if (action === 'update') {
+      assert.ok(removal)
+      await rejectsCode(removal, 'resource_forbidden', 403)
+    }
+    assert.deepEqual(readFileSync(entry), before)
+    assert.deepEqual(manager.getRecord(id), record)
+    assert.partialDeepStrictEqual(plugins.get(id), { enabled: true, version: '1.0.0' })
+  }
+})
+
+test('重扫切换到宿主队列后仍复核原主体，撤权不留下注册或故障占位', async t => {
+  const dataDir = useTempDir(t, 'helmx-rescan-policy-')
+  const id = 'rescan-policy'
+  const runOnHost = AsyncLocalStorage.snapshot()
+  let onRegister: (() => void) | undefined
+  const app = await assembleHub({ ...hubOptions(dataDir), pluginManagementProvider: options => createPluginManagement({
+    ...options, host: { ...options.host, register(...args) {
+      onRegister?.()
+      return runOnHost(() => options.host.register(...args))
+    } },
+  }) }, [])
+  t.onTestFinished(() => app.close())
+  const { plugins } = app.kernel
+  const actor = pluginManager(dataDir, plugins)
+  writeExternalPlugin(join(dataDir, 'installed-plugins'), id, `export default { id: '${id}', definePlugin() {} }`)
+  actor.grant()
+  onRegister = actor.revoke
+  await rejectsCode(actor.invoke('rescan', {}), 'resource_forbidden', 403)
+  assert.deepEqual(plugins.list(), [])
+  assert.equal(existsSync(join(dataDir, 'plugins', id)), false)
 })
 
 test('配置和外部清单不能改写必需标记，HTTP 和动作不能停用或卸载必需插件', async t => {

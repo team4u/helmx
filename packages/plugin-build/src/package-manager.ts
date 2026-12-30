@@ -12,6 +12,7 @@ import {
   type PluginBuildProvider,
   type PluginInstallResult,
   type PluginManagementHost,
+  type PluginMutationOptions,
   type PluginPackageRecord,
   type PluginPackageSource,
   type PluginRemoveResult,
@@ -81,8 +82,11 @@ export class PluginPackageManager {
   getRecord = (pluginId: string) => this.options.store.getRecord(pluginId);
   listRecords = () => this.options.store.listRecords();
 
-  private enqueue<T>(fn: () => Promise<T>): Promise<T> {
-    const task = this.chain.then(fn, fn);
+  private enqueue<T>({ assertBeforeCommit }: PluginMutationOptions, fn: () => Promise<T>): Promise<T> {
+    const task = this.chain.then(() => {
+      assertBeforeCommit?.();
+      return fn();
+    });
     this.chain = task.catch(() => undefined);
     return task;
   }
@@ -135,7 +139,10 @@ export class PluginPackageManager {
     managed: { source: record.source, installId: record.id, installedVersion: record.version, installedAt: record.updatedAt },
   });
 
-  private async saveAndNotify(pluginId: string, source: PluginPackageSource, installPath: string, summary: PluginSummary, installedAt?: number, fallbackVersion = '') {
+  private async saveAndNotify(
+    pluginId: string, source: PluginPackageSource, installPath: string, summary: PluginSummary,
+    { installedAt, fallbackVersion = '', assertBeforeCommit }: PluginMutationOptions & { installedAt?: number; fallbackVersion?: string } = {},
+  ) {
     const now = Date.now();
     const record = await this.options.store.save({
       pluginId,
@@ -144,7 +151,7 @@ export class PluginPackageManager {
       version: summary.version ?? fallbackVersion,
       installedAt: installedAt ?? now,
       updatedAt: now,
-    });
+    }, assertBeforeCommit);
     this.options.host.notifyPluginChanged(pluginId);
     return { record, summary: this.attachManaged(summary, record) };
   }
@@ -186,7 +193,7 @@ export class PluginPackageManager {
   private async atomicSwapAndCommit<T>(
     stage: StagedPackage,
     target: string,
-    options: { operationLabel: 'reinstall reload' | 'update reload'; restoreOldInstance: boolean },
+    options: PluginMutationOptions & { operationLabel: 'reinstall reload' | 'update reload'; restoreOldInstance: boolean },
     commitTransaction: () => Promise<T>,
   ): Promise<T> {
     const { pluginId, payloadDir, staging } = stage;
@@ -199,7 +206,10 @@ export class PluginPackageManager {
         stage.backupPreserved = false;
       }
     };
-    if (await pathExists(target)) {
+    const exists = await pathExists(target);
+    // The first rename starts the swap. Finish or restore it even if the policy changes later.
+    options.assertBeforeCommit?.();
+    if (exists) {
       await this.renameDir(target, backup);
       stage.backupPreserved = true;
     }
@@ -258,9 +268,9 @@ export class PluginPackageManager {
     }
   }
 
-  async install(source: string, options: { enable?: boolean } = {}): Promise<PluginInstallResult> {
+  async install(source: string, options: PluginMutationOptions & { enable?: boolean } = {}): Promise<PluginInstallResult> {
     const parsed = parsePluginSource(source, this.options.cwd);
-    return this.enqueue(() =>
+    return this.enqueue(options, () =>
       this.withStaging(parsed, undefined, async (stage) => {
         const { payloadDir, pluginId } = stage;
         const existing = this.options.store.getRecord(pluginId);
@@ -268,11 +278,14 @@ export class PluginPackageManager {
           if (parsed.kind === 'local' && existing.source.kind === 'local' && (await canonicalLocalPath(parsed.path)) === (await canonicalLocalPath(existing.source.path))) {
             const isRegistered = this.options.host.list().some((s) => s.id === pluginId);
             if (isRegistered) await this.options.host.assertPluginUpdateIdle(pluginId);
-            return this.atomicSwapAndCommit(stage, existing.installPath, { operationLabel: 'reinstall reload', restoreOldInstance: isRegistered }, async () => {
+            return this.atomicSwapAndCommit(stage, existing.installPath, {
+              operationLabel: 'reinstall reload', restoreOldInstance: isRegistered, assertBeforeCommit: options.assertBeforeCommit,
+            }, async () => {
               let { summary } = isRegistered ? { summary: await this.options.reloadInstalledPlugin(pluginId) } : await this.registerDirectoryDisabled(existing.installPath);
               let enableError: { message: string; code: string } | undefined;
               if (options.enable !== false && !summary.enabled) ({ summary, enableError } = await this.tryEnablePlugin(pluginId, summary));
-              return { ...(await this.saveAndNotify(pluginId, parsed, existing.installPath, summary, existing.installedAt)), ...(enableError ? { enableError } : {}) };
+              const saved = await this.saveAndNotify(pluginId, parsed, existing.installPath, summary, { installedAt: existing.installedAt });
+              return { ...saved, ...(enableError ? { enableError } : {}) };
             });
           }
           throw new HelmxError('plugin_package_already_installed', `plugin ${pluginId} is already installed via package manager (run update or remove before reinstalling)`, 409, { pluginId });
@@ -288,6 +301,7 @@ export class PluginPackageManager {
           throw new HelmxError('plugin_package_target_occupied', `install target directory already exists (untracked leftover; inspect and clean up manually): ${target}`, 409, { pluginId, target });
         }
         await mkdir(dirname(target), { recursive: true });
+        options.assertBeforeCommit?.();
         await this.renameDir(payloadDir, target);
         return await this.registerAndPersistInstall(pluginId, parsed, target, options);
       }),
@@ -353,9 +367,9 @@ export class PluginPackageManager {
     }
   }
 
-  async update(pluginId: string, options: { source?: string } = {}): Promise<PluginUpdateResult> {
+  async update(pluginId: string, options: PluginMutationOptions & { source?: string } = {}): Promise<PluginUpdateResult> {
     const overrideSource = options.source !== undefined ? parsePluginSource(options.source, this.options.cwd) : undefined;
-    return this.enqueue(async () => {
+    return this.enqueue(options, async () => {
       const record = this.options.store.getRecord(pluginId);
       if (!record) throw new HelmxError('unknown_plugin_package', `plugin ${pluginId} has no managed install record (only managed packages can be updated)`, 404, { pluginId });
       const targetSource = overrideSource ?? record.source;
@@ -371,12 +385,17 @@ export class PluginPackageManager {
             if (samePackageSource(record.source, targetSource)) {
               return { record, summary: this.attachManaged(currentSummary, record), changed: false, previousVersion: record.version };
             }
-            return { ...(await this.saveAndNotify(pluginId, targetSource, target, currentSummary, record.installedAt, record.version)), changed: false, previousVersion: record.version };
+            const saved = await this.saveAndNotify(pluginId, targetSource, target, currentSummary, {
+              installedAt: record.installedAt, fallbackVersion: record.version, assertBeforeCommit: options.assertBeforeCommit,
+            });
+            return { ...saved, changed: false, previousVersion: record.version };
           }
         }
 
-        return this.atomicSwapAndCommit(stage, target, { operationLabel: 'update reload', restoreOldInstance: true }, async () => ({
-          ...(await this.saveAndNotify(pluginId, targetSource, target, await this.options.reloadInstalledPlugin(pluginId), record.installedAt)),
+        return this.atomicSwapAndCommit(stage, target, {
+          operationLabel: 'update reload', restoreOldInstance: true, assertBeforeCommit: options.assertBeforeCommit,
+        }, async () => ({
+          ...(await this.saveAndNotify(pluginId, targetSource, target, await this.options.reloadInstalledPlugin(pluginId), { installedAt: record.installedAt })),
           changed: true,
           previousVersion: record.version,
         }));
@@ -384,8 +403,8 @@ export class PluginPackageManager {
     });
   }
 
-  async remove(pluginId: string): Promise<PluginRemoveResult> {
-    return this.enqueue(async () => {
+  async remove(pluginId: string, options: PluginMutationOptions = {}): Promise<PluginRemoveResult> {
+    return this.enqueue(options, async () => {
       if (isReservedPluginNamespace(pluginId)) {
         throw new HelmxError('plugin_locked', `${isCoreNamespace(pluginId) ? 'core capability namespace' : 'built-in plugin'} ${pluginId} cannot be removed`, 403, { pluginId });
       }
@@ -394,7 +413,7 @@ export class PluginPackageManager {
         throw new HelmxError('unknown_plugin_package', `plugin ${pluginId} has no managed install record (delete manually placed plugin directories directly)`, 404, { pluginId });
       }
       const current = this.options.host.list().find((s) => s.id === pluginId);
-      if (current) await this.options.host.unregister(pluginId);
+      if (current) await this.options.host.unregister(pluginId, { assertBeforeCommit: options.assertBeforeCommit });
       await this.options.host.purgePluginPersistentData(pluginId);
       assertInsideDataDir(this.pluginsDir, record.installPath);
       await rm(record.installPath, { recursive: true, force: true });

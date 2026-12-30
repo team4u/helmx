@@ -148,7 +148,7 @@ export interface ConfigStorePort {
   /** Shallow-merge patch or in-lock read-modify-write callback; returns the next persisted value. */
   update(patch: Json | ((current: Json) => Json)): Promise<Json>
   /** In-lock read-modify-write: `mutate` runs synchronously against the freshest disk state. */
-  updateBy(mutate: (current: Json) => Json): Promise<Json>
+  updateBy(mutate: (current: Json) => Json, options?: { beforeRename?: () => void }): Promise<Json>
   /** Invalidate derived caches after external edits/deletes of `config.json`. */
   invalidateCache(): Promise<void>
 }
@@ -158,8 +158,8 @@ export interface PluginSecretStore {
   /** Snapshot of every plugin's secret bucket (`pluginId -> key -> value`); plaintext, in-process callers only. */
   listPluginSecrets(): Promise<Record<string, Record<string, string>>>
   getPluginSecret(pluginId: string, key: string): Promise<string | undefined>
-  setPluginSecret(pluginId: string, key: string, value: string): Promise<void>
-  deletePluginSecret(pluginId: string, key: string): Promise<void>
+  setPluginSecret(pluginId: string, key: string, value: string, assertBeforeCommit?: () => void): Promise<void>
+  deletePluginSecret(pluginId: string, key: string, assertBeforeCommit?: () => void): Promise<void>
   deletePluginSecrets(pluginId: string): Promise<void>
 }
 
