@@ -11,6 +11,18 @@ export function jsonClone<T>(value: T): T {
   return redactJsonValue(value, (s) => s) as T;
 }
 
+/** A declaration can be reused by another host. Freeze only our own copy. */
+export function registrationSnapshot<T>(value: T, clone: (value: T) => T = structuredClone): T {
+  const freeze = (node: unknown) => {
+    if (!node || typeof node !== 'object' || Object.isFrozen(node)) return;
+    Object.freeze(node);
+    for (const child of Object.values(node)) freeze(child);
+  };
+  const copy = clone(value);
+  freeze(copy);
+  return copy;
+}
+
 /** Validates generic plugin resource identifiers (`[A-Za-z0-9._-]+`). */
 export function assertValidId(kind: string, id: string): void {
   if (typeof id !== 'string' || id.length === 0 || !/^[A-Za-z0-9._-]+$/.test(id)) {

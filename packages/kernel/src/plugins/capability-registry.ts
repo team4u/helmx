@@ -43,7 +43,7 @@ import {
 } from './action-validation.js';
 import { assertSchemaCompilable, validatePluginInput, validatePluginOutput } from './schema.js';
 import type { PluginTaskTracker } from './tracking.js';
-import { assertConversationScope, assertValidId, decodeSegmentStrict, jsonClone } from './shared.js';
+import { assertConversationScope, assertValidId, decodeSegmentStrict, jsonClone, registrationSnapshot } from './shared.js';
 import {
   ActionRegistry,
   PluginEntryRegistry,
@@ -195,7 +195,10 @@ class ToolRegistry extends PluginEntryRegistry<ToolEntry> {
     assertConversationScope(pluginId, `Plugin ${pluginId} tool ${spec.name}`, spec.scope);
     actions.assertToolAvailable(pluginId, spec.name, this.entriesOf(pluginId));
     assertSchemaCompilable(spec.inputSchema);
-    this.setEntry(pluginId, spec.name, { pluginId, spec: { ...spec, ...prompt } as PluginToolSpec });
+    const fields = registrationSnapshot({
+      inputSchema: spec.inputSchema, ...pickDefinedFields(spec, 'structuredOutputSchema', 'presentationMetaSchema', 'scope'),
+    });
+    this.setEntry(pluginId, spec.name, { pluginId, spec: { ...spec, ...fields, ...prompt } as PluginToolSpec });
   }
 }
 

@@ -16,7 +16,7 @@ import {
   type PluginActionToolSpec,
 } from '@helmx/protocol';
 import { assertSchemaCompilable } from '../schema.js';
-import { jsonClone } from '../shared.js';
+import { jsonClone, registrationSnapshot } from '../shared.js';
 import {
   assertCliAvailable,
   assertToolAvailable,
@@ -86,18 +86,6 @@ export function parseQualifiedActionId(qualified: string): { pluginId: string; a
     throw new HelmxError('invalid_action_id', `Invalid qualified action id: ${qualified} (expected pluginId.actionId)`, 400, { qualified });
   }
   return { pluginId: qualified.slice(0, dot), actionId: qualified.slice(dot + 1) };
-}
-
-// The validator and the published fingerprint must see the same data for the whole registration.
-function snapshot<T>(value: T): T {
-  const freeze = (node: unknown) => {
-    if (!node || typeof node !== 'object' || Object.isFrozen(node)) return;
-    Object.freeze(node);
-    for (const child of Object.values(node)) freeze(child);
-  };
-  const copy = structuredClone(value);
-  freeze(copy);
-  return copy;
 }
 
 const identifier = (v: unknown) => typeof v === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(v);
@@ -191,9 +179,13 @@ export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
     const cliCommand = resolveActionCliCommand(pluginId, spec.id, visibility, spec.cli);
     if (toolName !== undefined) this.assertToolAvailable(pluginId, toolName, siblingTools, spec.id);
     if (cliCommand) assertCliAvailable(pluginId, spec.id, cliCommand, this.entriesOf(pluginId).values());
+    // Check provider objects before structuredClone can erase invalid schema prototypes.
     assertSchemaCompilable(spec.inputSchema);
     assertSchemaCompilable(spec.outputSchema);
     if (spec.presentationMetaSchema !== undefined) assertSchemaCompilable(spec.presentationMetaSchema);
+    const schemas = registrationSnapshot({
+      inputSchema: spec.inputSchema, outputSchema: spec.outputSchema, ...pickDefinedFields(spec, 'presentationMetaSchema'),
+    });
     const binding = spec.resource;
     let resource: ResourceOperation | undefined;
     if (binding !== undefined) {
@@ -210,13 +202,13 @@ export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
     }
     const manifest: RegisteredManifest = {
         pluginId, id: spec.id, description: spec.description,
-        inputSchema: snapshot(spec.inputSchema), outputSchema: snapshot(spec.outputSchema),
+        ...schemas,
         visibility, exposeAsTool: !!tool,
         ...(toolName !== undefined ? { toolName } : {}),
-        ...pickDefinedFields(spec, 'acceptsFiles', 'presentationMetaSchema', 'exposeToPrompt', 'idempotent', 'readOnly'),
-        ...(spec.scope && { scope: snapshot(spec.scope) }),
+        ...pickDefinedFields(spec, 'acceptsFiles', 'exposeToPrompt', 'idempotent', 'readOnly'),
+        ...(spec.scope && { scope: registrationSnapshot(spec.scope) }),
         ...prompt,
-        ...(spec.cli ? { cli: jsonClone(spec.cli) } : {}),
+        ...(spec.cli ? { cli: registrationSnapshot(spec.cli, jsonClone) } : {}),
         ...(resource && { resource }),
         ...(spec.stable && { stable: true }),
     };

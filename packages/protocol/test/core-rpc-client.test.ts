@@ -97,6 +97,28 @@ describe('createCoreRpcClient (@helmx/protocol/browser)', () => {
     assert.deepEqual(Object.keys(CORE_HTTP_ROUTES).sort(), CORE_OPERATIONS.map(op => op.key).sort())
   })
 
+  test('contract fingerprints ignore schema annotations while preserving fields, defaults and array order', () => {
+    const action = { pluginId: 'test:document', id: 'read', description: 'Read', outputSchema: {} }
+    const inputSchema = {
+      title: 'Read', type: 'object', properties: { title: { description: 'Name', type: 'string' }, description: { type: 'string' } },
+      default: { title: 'Sample' }, required: ['title', 'description'],
+    }
+    const pin = () => pinAction({ ...action, inputSchema })
+    const baseline = pin()
+    assert.equal(inputSchema.properties.title.description, 'Name')
+    inputSchema.title = 'Changed'
+    inputSchema.properties.title.description = 'New name'
+    assert.deepEqual(pin(), baseline)
+    inputSchema.properties.title.type = 'number'
+    assert.notDeepEqual(pin(), baseline)
+    inputSchema.properties.title.type = 'string'
+    inputSchema.default.title = 'Other'
+    assert.notDeepEqual(pin(), baseline)
+    inputSchema.default.title = 'Sample'
+    inputSchema.required.reverse()
+    assert.notDeepEqual(pin(), baseline)
+  })
+
   test('catalog pins are instance-local, survive DTO mutation, and refuse drift or partial refresh', async () => {
     const action = { pluginId: 'core:nodes', id: 'list', description: 'List', inputSchema: {}, outputSchema: {}, stable: true as const }
     const contract = pinAction(action)

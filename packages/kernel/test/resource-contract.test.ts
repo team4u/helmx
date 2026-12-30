@@ -106,6 +106,32 @@ test('caller-owned schemas cannot change a registered pin and stale tools cannot
   assert.equal(calls, 0)
 })
 
+test('two hosts register independent tool schemas, scope and presentation metadata from shared declarations', async t => {
+  const schema = { type: 'object', properties: { value: { type: 'string' } } }
+  const scope = { conversationIds: [1] }
+  const plugin = makeTestPlugin(provider, ctx => {
+    ctx.tool({ name: 'probe', description: 'probe', inputSchema: schema, structuredOutputSchema: schema, presentationMetaSchema: schema, scope,
+      execute: () => ({ output: 'ok' }) })
+    ctx.action(action('describe', { exposeAsTool: true, presentationMetaSchema: schema, cli: { command: ['probe', 'describe'] } }))
+  })
+  const { host: first } = await openTestPluginHost(t)
+  const { host: second } = await openTestPluginHost(t)
+  await first.register(plugin)
+  schema.properties.value.type = 'number'
+  scope.conversationIds[0] = 2
+  await second.register(plugin)
+  for (const [host, id, type] of [[first, 1, 'string'], [second, 2, 'number']] as const) {
+    const tool = host.listTools().find(t => t.name === 'probe')!
+    assert.deepEqual(tool.scope?.conversationIds, [id])
+    for (const view of [tool.inputSchema, tool.structuredOutputSchema, tool.presentationMetaSchema, host.listActions()[0]!.presentationMetaSchema]) {
+      const property = (view as typeof schema).properties.value
+      assert.equal(property.type, type)
+      assert.ok(Object.isFrozen(property))
+    }
+    assert.ok(Object.isFrozen(host.listActions()[0]!.cli!.command))
+  }
+})
+
 test('delegation stays narrow across parallel calls, nested plugins, persisted snapshots and query intent', async t => {
   const { host } = await openTestPluginHost(t)
   const gate = createBarrier(t)
