@@ -41,6 +41,7 @@ export interface RightLayout {
 }
 
 export interface PrimaryOpenIntent {
+  readonly onNavigate?: () => void
   readonly mode?: 'preview' | 'pinned'
   readonly replaceTarget?: ResolvedTarget
   readonly focus?: boolean

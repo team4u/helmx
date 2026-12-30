@@ -716,24 +716,39 @@ test('quick questions from a preview open one level deeper and can be asked agai
   })
 })
 
-test('a command can replace its own preview even when deletion arrives before the response', async () => {
+for (const source of ['command', 'selection', 'response first']) test(`temporary preview replacement survives source removal (${source})`, async () => {
   const h = fixture()
   const gate = deferred<void>()
   h.state.delay = gate.promise
   const temporary = makeConversation(1, { profileId: 'author', ownedBy: 'helmx', tags: ['btw'] })
-  h.port.conversationPane = ({ conversationId }) => conversationId === 1
-    ? <Composer conversation={temporary} prefill={null} /> : <div data-peer={conversationId} />
+  h.setConversationSummary(temporary)
+  h.port.conversationPane = ({ conversationId }) => {
+    if (conversationId !== 1) return <div data-peer={conversationId} />
+    if (deleted) return null
+    return source === 'selection'
+      ? <ConversationSelectionBar conversationId={1} isSplit={false} text="Excerpt" placement="bottom-dock" clear={() => {}} anchorRect={null} />
+      : <Composer conversation={temporary} prefill={null} />
+  }
   const missing = { missing: true } as const
   const summary = h.port.getConversationSummaryState
   let deleted = false
   h.port.getConversationSummaryState = id => deleted && id === 1 ? missing : summary(id)
   const render = () => <ConversationPreview conversationId={1} view="chat" title="Source" onClose={() => assert.fail('lost preview')} />
   await h.withMount(render(), async ({ rerender }) => {
-    await actType(textarea(), 'Replace')
-    await openMenuAndClick(mustQuery(dialog(), '.composer-plus-trigger'), /临时问/)
+    if (source === 'selection') {
+      await click('临时问')
+      await actType(mustQuery(document.body, '.agent-standby-embedded textarea'), 'Replace')
+      await click('提问')
+    } else {
+      await actType(textarea(), 'Replace')
+      await openMenuAndClick(mustQuery(dialog(), '.composer-plus-trigger'), /临时问/)
+    }
     assert.equal(h.logs.actions.length, 1)
-    deleted = true
-    await rerender(render())
+    if (source !== 'response first') {
+      deleted = true
+      await rerender(render())
+      assert.ok(!document.querySelector('.composer-textarea'))
+    }
     await act(async () => gate.resolve())
     assert.ok(dialog().querySelector('[data-peer="53"]'))
     assert.ok(!dialog().querySelector('[aria-label="返回上一层"]'))

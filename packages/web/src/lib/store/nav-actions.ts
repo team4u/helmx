@@ -50,7 +50,7 @@ export interface RightStageCloseOptions { force?: boolean }
 
 interface NavigationCommands {
   /** `highlightEntryId` is sugar for a conversation `entryId` anchor: the highlight jump also lands in the shareable `?entry=` hash. */
-  openTarget(target: string | ResolvedTarget, opts?: { split?: boolean; focus?: boolean; highlightEntryId?: number; history?: 'push' | 'replace'; tabMode?: 'preview' | 'pinned'; replaceTarget?: string | ResolvedTarget }): void
+  openTarget(target: string | ResolvedTarget, opts?: { split?: boolean; focus?: boolean; highlightEntryId?: number; history?: 'push' | 'replace'; tabMode?: 'preview' | 'pinned'; replaceTarget?: string | ResolvedTarget }, onNavigate?: () => void): void
   setFocusedPanel(panel: FocusedPanel): void
   setSidebarCollapsed(collapsed: boolean): void
   toggleSidebarCollapsed(): void
@@ -58,7 +58,7 @@ interface NavigationCommands {
   setWorkbenchOpen(open: boolean): void
   setWorkbenchTab(tab: string): void
   openRightConversation(conversationId: number): void
-  openRightWorkbench(options?: { focus?: boolean; tab?: string; conversationId?: number; params?: Record<string, unknown> }): void
+  openRightWorkbench(options?: { focus?: boolean; tab?: string; conversationId?: number; params?: Record<string, unknown> }, onNavigate?: () => void): void
   collapseRightStage(): void
   expandRightStage(): void
   activateRightTab(key: string): void
@@ -182,7 +182,7 @@ export function createStoreNavActions(
     })
   }
 
-  function navigate(target: ResolvedTarget, opts: Parameters<NavigationCommands['openTarget']>[1], source?: ResolvedTarget, sourceKey?: string) {
+  function navigate(target: ResolvedTarget, opts: Parameters<NavigationCommands['openTarget']>[1], onNavigate?: () => void, source?: ResolvedTarget, sourceKey?: string) {
     if (opts?.history !== undefined) store.pendingHistoryMode = opts.history
     if (target.kind !== 'agent') clearStandbyFocusRequest()
     if (source?.kind === 'agent' && target.kind === 'conversation') {
@@ -190,10 +190,10 @@ export function createStoreNavActions(
       store.requestActions.conversationSummaries.cancelSnapshotVerification(target.conversationId)
     }
     if (!opts?.split) {
-      if (!source && tabs.revealRightDraft(target)) return
-      return tabs.openPrimary(target, { mode: opts?.tabMode, replaceTarget: source, focus: opts?.focus, reveal: opts?.focus !== false })
+      if (!source && tabs.revealRightDraft(target)) return onNavigate?.()
+      return tabs.openPrimary(target, { mode: opts?.tabMode, replaceTarget: source, focus: opts?.focus, reveal: opts?.focus !== false, onNavigate })
     }
-    if (!source && tabs.revealPrimaryDraft(target)) return
+    if (!source && tabs.revealPrimaryDraft(target)) return onNavigate?.()
     const nav = store.getNavSlice()
     const screens = store.getGroupedUi().screens
     const replaceKey = sourceKey ?? (source && locateWorkspaceContent(store.getState(), source).split)
@@ -203,6 +203,7 @@ export function createStoreNavActions(
         const current = store.getNavSlice()
         const stage = replaceKey && !tabs.isRightTabDirty(replaceKey) ? closeRightStageTab(current.rightStage, replaceKey) : current.rightStage
         revealPrimary(current, opts.focus !== false || stage !== current.rightStage, target, stage)
+        onNavigate?.()
       })
     }
     const frame = annotateRightStageFrame<RightStageFrame>(target, screens)
@@ -214,6 +215,7 @@ export function createStoreNavActions(
     const highlightedEntry = conversationEntryHighlight(target)
     const stage = tabs.openRightFrame(nav.rightStage, frame, opts.tabMode, replaceKey)
     showRightStage(stage, opts.focus, highlightedEntry ? { highlightedEntry } : undefined)
+    onNavigate?.()
   }
 
   const publicNavActions: PublicStoreNavActions = {
@@ -234,7 +236,7 @@ export function createStoreNavActions(
       showRightStage(tabs.openRightFrame(nav.rightStage, frame, 'pinned'))
     },
 
-    openRightWorkbench: (opts) => {
+    openRightWorkbench: (opts, onNavigate) => {
       const nav = store.getNavSlice()
       const primaryId = nav.primaryTarget.kind === 'conversation' ? nav.primaryTarget.conversationId : undefined
       const active = nav.rightOpen ? activeRightStageFrame(nav.rightStage) : undefined
@@ -249,6 +251,7 @@ export function createStoreNavActions(
       const nextFrame = opts?.params === undefined ? frame : { ...frame, params }
       const nextParams = params ? { tab: frame.tab, conversationId, params: Object.freeze(params) } : null
       presentFrame(nextFrame, 'pinned', opts?.focus, { workbenchParams: nextParams })
+      onNavigate?.()
     },
 
     activateRightTab: (key) => {
@@ -325,7 +328,7 @@ export function createStoreNavActions(
     focusSearchAnchor: (anchorId) => { const trimmed = anchorId.trim(); if (trimmed) patchNav({ searchFocusAnchor: { anchorId: trimmed, seq: ++searchFocusSeq } }) },
     clearSearchFocusAnchor: () => { if (store.getNavSlice().searchFocusAnchor !== null) patchNav({ searchFocusAnchor: null }) },
 
-    openTarget: (target, opts) => {
+    openTarget: (target, opts, onNavigate) => {
       const convs = store.getLiveState().conversations
       const raw = typeof target === 'string' ? resolveTargetString(target, convs) : target
       const destination = raw?.kind === 'assistant' ? assistantTarget(store.getState()) : raw
@@ -340,10 +343,10 @@ export function createStoreNavActions(
       if (source?.kind === 'screen' && !isDuplicateOfPrimaryTarget(source, anchored, store.getGroupedUi().screens)) {
         const panel = opts?.split ? 'split' : 'primary'
         const key = locateWorkspaceContent(store.getState(), source)[panel]
-        if (!key) return navigate(anchored, opts)
-        return tabs.guardReplacement(panel, key, () => navigate(anchored, opts, source, key))
+        if (!key) return navigate(anchored, opts, onNavigate)
+        return tabs.guardReplacement(panel, key, () => navigate(anchored, opts, onNavigate, source, key))
       }
-      navigate(anchored, opts, source ?? undefined)
+      navigate(anchored, opts, onNavigate, source ?? undefined)
     },
 
     openSpace: (space) => {

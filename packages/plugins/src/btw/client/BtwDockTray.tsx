@@ -8,12 +8,12 @@ import {
   Badge, Button, Callout, Checkbox, DockTrayRow, HelmxIcon, IconButton, Input, ModalDialog, Stack, formatStopwatchMs,
 } from '@helmx/ui'
 import {
-  ConversationActivityLine, MarkdownView, truncateText, useComposerCommand, useConversation, useConversationPreview, useConversationSummaries, usePluginAction, usePluginContext,
+  ConversationActivityLine, MarkdownView, truncateText, useComposerCommand, useConversation, useConversationPreview, useConversationReplacement, useConversationSummaries, usePluginAction, usePluginContext,
   usePluginLocale, usePluginSessionDocState, usePluginTranslator, useSharedNowMs,
 } from '@helmx/plugin-client'
 import { BTW_COPY, btwActionFailedNotice, btwJoinSelectedCountLabel, btwTrayOpenAria, btwTurnLabel, type BtwActionVerb } from './copy.ts'
 import {
-  btwInterruptionHint, btwParentTrayStatusLabel, btwParentTrayStatusLight, deriveBtwTraySnippet, extractBtwConversationId,
+  btwInterruptionHint, btwParentTrayStatusLabel, btwParentTrayStatusLight, deriveBtwTraySnippet, requireBtwConversationId,
   isBtwConversation, parseBtwParentPointer, parseBtwSessionState, parseBtwSlashArgs, resolveBtwCrossProfileId, shouldShowBtwParentTray,
 } from './models.ts'
 import {
@@ -33,6 +33,7 @@ function useBtwCommand(conversationId: number, resumeId?: number, replacing = fa
   const ctx = usePluginContext()
   const zh = usePluginLocale() === 'zh-CN'
   const open = useConversationPreview(ctx.openConversationInSplit)
+  const replace = useConversationReplacement(ctx.openConversationInSplit)
   const active = useRef(false)
   useEffect(() => { active.current = true; return () => { active.current = false } }, [conversationId])
   useComposerCommand(BTW_COMMAND_ID, meta => {
@@ -45,12 +46,10 @@ function useBtwCommand(conversationId: number, resumeId?: number, replacing = fa
     // Only an explicit slash command interprets a leading @profile as a role change.
     const { profileId, ...context } = meta?.draft ?? {}
     const query = meta?.source === 'menu' ? { question: args, profileId } : parseBtwSlashArgs(args)
-    return ctx.callAction(BTW_ACTION_ASK, { ...context, ...query, conversationId, keepOpen: true, wait: false }, { conversationId }).then(result => {
-      const nextId = extractBtwConversationId(result)
-      if (!nextId || nextId === conversationId) throw new Error(zh ? '未收到临时会话编号。' : 'Missing side conversation ID.')
-      // Replacing a temporary conversation deletes this very pane before the response can arrive.
-      if (active.current || replacing) open(nextId)
-    })
+    const destination = ctx.callAction(BTW_ACTION_ASK, { ...context, ...query, conversationId, keepOpen: true, wait: false }, { conversationId })
+      .then(result => requireBtwConversationId(result, conversationId, zh))
+    if (replacing) return replace(destination).then(() => {})
+    return destination.then(id => { if (active.current) open(id) })
   })
 }
 

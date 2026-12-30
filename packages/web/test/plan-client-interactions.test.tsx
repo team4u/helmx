@@ -304,74 +304,71 @@ describe('plan-client-interactions', () => {
 
   test('PlanActiveTray: single quiet line on draft/awaiting states (no duplicated row or second exit), on-demand preview, desktop-only auto-open', async () => {
     const spy = makeSpyCtx({ conversationId: 20 })
-    const origWidth = Object.getOwnPropertyDescriptor(window, 'innerWidth')
-    const setWidth = (w: number) => void Object.defineProperty(window, 'innerWidth', { value: w, configurable: true, writable: true })
-    setWidth(1280)
-    try {
-      await withSessionHost(spy, e(C.PlanActiveTray, { conversation: makeConv(20) }), async ({ host, harness }) => {
-        assert.ok((host.textContent ?? '') === '' && !host.querySelector('.dock-tray'))
-        await act(async () => harness.setDocValue(20, { mode: 'planning', awaitingApproval: false }))
-        assert.ok((host.textContent ?? '') === '' && !host.querySelector('.dock-tray'))
+    const session = planHost({ 20: { mode: 'normal', awaitingApproval: false } })
+    let autoRequests = 0
+    const navigation = { active: false, canCompare: false, toggle() {}, openIfEmpty() { autoRequests++; return false } }
+    session.hostPort.workbenchNavigation = () => ({ getSnapshot: () => navigation, subscribe: () => () => {} })
+    await withSessionHost(spy, e(C.PlanActiveTray, { conversation: makeConv(20) }), async ({ host, harness }) => {
+      assert.ok((host.textContent ?? '') === '' && !host.querySelector('.dock-tray'))
+      await act(async () => harness.setDocValue(20, { mode: 'planning', awaitingApproval: false }))
+      assert.ok((host.textContent ?? '') === '' && !host.querySelector('.dock-tray'))
 
-        await act(async () => harness.setDocValue(20, {
-          mode: 'planning', awaitingApproval: false,
-          draft: makeDraft('Migrate Auth Pipeline', '# Plan\n1. Step one', 2),
-        }))
-        const tray = mustQuery(host, '.dock-tray')
-        assert.equal(tray.classList.contains('dock-tray-warn'), false)
-        for (const re of [/Planning/, /Migrate Auth Pipeline/]) assert.match(tray.textContent ?? '', re)
-        assert.equal(EMOJI_RE.test(tray.textContent ?? ''), false)
-        // Quiet Surface: one line only — the version badge, the duplicated row and the second exit stay out of the tray.
-        assert.doesNotMatch(tray.textContent ?? '', /v2|Exit/)
-        assert.ok(tray.querySelector('.dock-tray-row') === null)
-        assert.ok(host.querySelector('.plan-tray-exit-btn') === null)
-        assert.equal(tray.querySelectorAll('.dock-tray-bar button').length, 2)
-        assert.equal(tray.querySelector('.dock-tray-bar button:nth-of-type(1)')?.getAttribute('aria-expanded'), 'false')
+      await act(async () => harness.setDocValue(20, {
+        mode: 'planning', awaitingApproval: false,
+        draft: makeDraft('Migrate Auth Pipeline', '# Plan\n1. Step one', 2),
+      }))
+      const tray = mustQuery(host, '.dock-tray')
+      assert.equal(tray.classList.contains('dock-tray-warn'), false)
+      for (const re of [/Planning/, /Migrate Auth Pipeline/]) assert.match(tray.textContent ?? '', re)
+      assert.equal(EMOJI_RE.test(tray.textContent ?? ''), false)
+      // Quiet Surface: one line only — the version badge, the duplicated row and the second exit stay out of the tray.
+      assert.doesNotMatch(tray.textContent ?? '', /v2|Exit/)
+      assert.ok(tray.querySelector('.dock-tray-row') === null)
+      assert.ok(host.querySelector('.plan-tray-exit-btn') === null)
+      assert.equal(tray.querySelectorAll('.dock-tray-bar button').length, 2)
+      assert.equal(tray.querySelector('.dock-tray-bar button:nth-of-type(1)')?.getAttribute('aria-expanded'), 'false')
 
-        await actClick(buttonByText(host, 'View plan'))
-        assert.deepEqual(spy.openWorkbenchCalls, [{ panelId: 'plan' }])
+      await actClick(buttonByText(host, 'View plan'))
+      assert.deepEqual(spy.openWorkbenchCalls, [{ panelId: 'plan' }])
 
-        const toggleBtn = mustQuery<HTMLButtonElement>(host, '.dock-tray-bar-toggle')
-        assert.equal(toggleBtn.querySelector('.dock-tray-count')?.textContent, 'Planning · Migrate Auth Pipeline')
-        await actClick(toggleBtn)
-        assert.equal(toggleBtn.getAttribute('aria-expanded'), 'true')
-        assert.equal(host.querySelector('.plan-tray-preview h1')?.textContent, 'Plan')
-        // The summary line keeps the draft title while the preview is open (not only the Markdown's own heading).
-        assert.equal(toggleBtn.querySelector('.dock-tray-count')?.textContent, 'Planning · Migrate Auth Pipeline')
-        assert.equal(toggleBtn.querySelector('.dock-tray-count')?.getAttribute('title'), 'Planning · Migrate Auth Pipeline')
-        assert.ok(host.querySelector('.dock-tray-row') === null)
-        await actClick(toggleBtn)
-        assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false')
-        assert.ok(host.querySelector('.plan-tray-preview') === null)
+      const toggleBtn = mustQuery<HTMLButtonElement>(host, '.dock-tray-bar-toggle')
+      assert.equal(toggleBtn.querySelector('.dock-tray-count')?.textContent, 'Planning · Migrate Auth Pipeline')
+      await actClick(toggleBtn)
+      assert.equal(toggleBtn.getAttribute('aria-expanded'), 'true')
+      assert.equal(host.querySelector('.plan-tray-preview h1')?.textContent, 'Plan')
+      // The summary line keeps the draft title while the preview is open (not only the Markdown's own heading).
+      assert.equal(toggleBtn.querySelector('.dock-tray-count')?.textContent, 'Planning · Migrate Auth Pipeline')
+      assert.equal(toggleBtn.querySelector('.dock-tray-count')?.getAttribute('title'), 'Planning · Migrate Auth Pipeline')
+      assert.ok(host.querySelector('.dock-tray-row') === null)
+      await actClick(toggleBtn)
+      assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false')
+      assert.ok(host.querySelector('.plan-tray-preview') === null)
 
-        await act(async () => harness.setDocValue(20, {
-          mode: 'planning', awaitingApproval: true,
-          draft: makeDraft('Migrate Auth Pipeline', '# Plan\n1. Step one', 3, 1_700_000_000_500),
-        }))
-        assert.equal(tray.classList.contains('dock-tray-warn'), true)
-        assert.match(tray.textContent ?? '', /Awaiting approval/)
-        assert.doesNotMatch(tray.textContent ?? '', /v3/)
-        assert.equal(spy.openWorkbenchCalls.length, 2)
+      await act(async () => harness.setDocValue(20, {
+        mode: 'planning', awaitingApproval: true,
+        draft: makeDraft('Migrate Auth Pipeline', '# Plan\n1. Step one', 3, 1_700_000_000_500),
+      }))
+      assert.equal(tray.classList.contains('dock-tray-warn'), true)
+      assert.match(tray.textContent ?? '', /Awaiting approval/)
+      assert.doesNotMatch(tray.textContent ?? '', /v3/)
+      assert.equal(spy.openWorkbenchCalls.length, 1)
 
-        setWidth(600)
-        await act(async () => harness.setDocValue(20, { mode: 'planning', awaitingApproval: false }))
-        await act(async () => harness.setDocValue(20, { mode: 'planning', awaitingApproval: true }))
-        assert.equal(spy.openWorkbenchCalls.length, 2)
-        assert.equal(spy.actionCalls.length, 0)
+      assert.equal(autoRequests, 1)
+      await act(async () => harness.setDocValue(20, { mode: 'planning', awaitingApproval: false }))
+      await act(async () => harness.setDocValue(20, { mode: 'planning', awaitingApproval: true }))
+      assert.equal(spy.openWorkbenchCalls.length, 1)
+      assert.equal(spy.actionCalls.length, 0)
 
-        await act(async () => harness.setDocValue(20, { mode: 'normal', awaitingApproval: false }))
-        assert.ok(host.querySelector('.plan-tray-exit-btn') === null)
-        assert.ok((host.textContent ?? '') === '' && !host.querySelector('.dock-tray'))
-      }, { harness: planHost({ 20: { mode: 'normal', awaitingApproval: false } }) })
+      await act(async () => harness.setDocValue(20, { mode: 'normal', awaitingApproval: false }))
+      assert.ok(host.querySelector('.plan-tray-exit-btn') === null)
+      assert.ok((host.textContent ?? '') === '' && !host.querySelector('.dock-tray'))
+      assert.equal(autoRequests, 2)
+    }, { harness: session })
 
-      setWidth(1280)
-      const spyInit = makeSpyCtx({ conversationId: 21 })
-      await withSessionHost(spyInit, e(C.PlanActiveTray, { conversation: makeConv(21) }), () => {
-        assert.equal(spyInit.openWorkbenchCalls.length, 0)
-      }, { harness: planHost({ 21: { mode: 'planning', awaitingApproval: true } }) })
-    } finally {
-      if (origWidth) Object.defineProperty(window, 'innerWidth', origWidth)
-    }
+    const spyInit = makeSpyCtx({ conversationId: 21 })
+    await withSessionHost(spyInit, e(C.PlanActiveTray, { conversation: makeConv(21) }), () => {
+      assert.equal(spyInit.openWorkbenchCalls.length, 0)
+    }, { harness: planHost({ 21: { mode: 'planning', awaitingApproval: true } }) })
   })
 
   test('PlanWorkbenchPanel: loading, error+retry, empty, markdown XSS guard, editor/conflict/save, approved artifact, and mode toggle', async () => {

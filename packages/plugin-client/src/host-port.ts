@@ -147,15 +147,15 @@ export interface PluginClientNavigationPort {
     subscribe(listener: () => void): () => void
     getSnapshot(): WorkbenchNavigation
   }
-  /** False means the host rejected the request before navigation. Keep the source open. */
-  openTarget(target: string, options?: { split?: boolean } & OpenScreenOptions): void | boolean
+  /** Run onNavigate only when the destination commits, including after any asynchronous close guards. */
+  openTarget(target: string, options?: { split?: boolean } & OpenScreenOptions, onNavigate?: () => void): void
   closeTarget?(target: string, options?: CloseScreenOptions): void
   /** Returns false when the requested prefill was refused. With onlyIfEmpty, refusal leaves navigation unchanged. */
   openAgentStandby(profileId?: string, options?: OpenAgentStandbyOptions): boolean
-  openConversationInSplit(conversationId: number, entryId?: number, askId?: string): void | boolean
+  openConversationInSplit(conversationId: number, entryId?: number, askId?: string, onNavigate?: () => void): void
   openArtifactPreview(artifactId: string, conversationId?: number, mode?: 'preview' | 'pinned'): void
   openWorkspaceFile?(options: { mode?: 'preview' | 'pinned'; conversationId: number; path: string; startLine?: number; endLine?: number }): Promise<boolean>
-  openWorkbench?(options?: { tab?: string; conversationId?: number; params?: Record<string, unknown> }): void
+  openWorkbench?(options?: { tab?: string; conversationId?: number; params?: Record<string, unknown> }, onNavigate?: () => void): void
   setWorkbenchOpen(open: boolean): void
   setWorkbenchTab(tab: string): void
   notify(message: string, tone: UiNoticeLevel, conversationId?: number, options?: PluginNotifyOptions): void
@@ -273,7 +273,7 @@ export function usePluginClientHost(): PluginClientHostPort {
   return port
 }
 
-export type PreviewConversation = (conversationId: number, entryId?: number, origin?: HTMLElement, options?: { askId?: string }) => void
+export type PreviewConversation = (conversationId: number, entryId?: number, origin?: HTMLElement, options?: { askId?: string; replace?: boolean }) => void
 
 export interface ConversationPreviewTarget {
   conversationId: number
@@ -282,6 +282,14 @@ export interface ConversationPreviewTarget {
 }
 
 export type ReusePreviewTarget = (target: ConversationPreviewTarget, beforeReuse?: () => void) => boolean
+
+/** Stable per visit. The global preview registry changes as workspace panes move. */
+export const PreviewNavigationContext = createContext<{
+  workspace: PluginClientHostPort
+  open: PreviewConversation
+  dismiss: () => void
+  replace: (destination: Promise<number>) => Promise<number>
+} | null>(null)
 
 export const ConversationPreviewContext = createContext<{
   open: PreviewConversation
@@ -299,5 +307,15 @@ export const ConversationPreviewContext = createContext<{
 /** Follow the current preview path. Outside a preview the caller may prefer a workspace destination. */
 export function useConversationPreview(outsidePreview?: PreviewConversation): PreviewConversation {
   const preview = useContext(ConversationPreviewContext)
-  return !preview.dismiss && outsidePreview ? outsidePreview : preview.open
+  return useContext(PreviewNavigationContext)?.open ?? outsidePreview ?? preview.open
+}
+
+/** A command replacing its source must transfer navigation before deletion can unmount its caller. */
+export function useConversationReplacement(outsidePreview: (id: number) => void) {
+  const navigation = useContext(PreviewNavigationContext)
+  return navigation?.replace ?? (async (destination: Promise<number>) => {
+    const id = await destination
+    outsidePreview(id)
+    return id
+  })
 }

@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
-import { ConversationPreviewContext } from '@helmx/plugin-client'
+import { PreviewNavigationContext } from '@helmx/plugin-client'
 import { useStore } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 import { createStore, type StoreApi } from 'zustand/vanilla'
@@ -20,10 +20,9 @@ import { conversationIndex } from './conversation-index.js'
 import type { SessionDocKey } from './session-docs.js'
 import { EMPTY_TREE_WORKSPACES, selectLocationTargets } from './store/zustand-state.js'
 import {
-  isSameResolvedTarget, resolveTargetString, type ActiveModal, type FocusedPanel, type GroupedUiSpecs,
+  resolveTargetString, type ActiveModal, type FocusedPanel, type GroupedUiSpecs,
   type HelmxStoreValue, type ResolvedTarget, type RightStageState, type SearchFocusAnchor, type ToastNotice,
 } from './types.js'
-import { activeRightStageFrame, resolveRightWorkbenchConversationId } from './right-stage-model.js'
 import type { WorkspaceLocationState } from './url-hash-model.js'
 
 export const HelmxExternalStoreContext = createContext<HelmxExternalStore | null>(null)
@@ -79,9 +78,10 @@ export function useStoreActions(): HelmxStoreActions {
 /** Only foreground commands issued by this preview participate in its navigation. */
 export function useOptionalStoreActions(): HelmxStoreActions | null {
   const store = useContext(HelmxExternalStoreContext)
-  const { open, dismiss } = useContext(ConversationPreviewContext)
+  const preview = useContext(PreviewNavigationContext)
   return useMemo<HelmxStoreActions | null>(() => {
-    if (!store || !dismiss) return store?.actions ?? null
+    if (!store || !preview) return store?.actions ?? null
+    const { open, dismiss } = preview
     const { actions } = store
     return {
       ...actions,
@@ -93,23 +93,13 @@ export function useOptionalStoreActions(): HelmxStoreActions | null {
         if (resolved?.kind === 'conversation' && !options?.tabMode && !options?.history && !options?.replaceTarget) {
           return open(resolved.conversationId, options?.highlightEntryId ?? resolved.entryId)
         }
-        // Store commands return void. Reopening the focused target can succeed without changing nav.
-        const before = store.getNavSlice()
-        actions.openTarget(target, options)
-        const nav = store.getNavSlice()
-        const active = nav.focusedPanel === 'split' ? nav.rightTarget : nav.primaryTarget
-        if (resolved && (nav !== before || isSameResolvedTarget(active, resolved))) dismiss()
+        actions.openTarget(target, options, dismiss)
       },
       openRightWorkbench(options) {
-        actions.openRightWorkbench(options)
-        const nav = store.getNavSlice()
-        if (options?.focus === false || !nav.workbenchOpen || nav.focusedPanel !== 'split') return
-        const primaryId = nav.primaryTarget.kind === 'conversation' ? nav.primaryTarget.conversationId : undefined
-        const owner = resolveRightWorkbenchConversationId(activeRightStageFrame(nav.rightStage), primaryId)
-        if (options?.conversationId === undefined || owner === options.conversationId) dismiss()
+        actions.openRightWorkbench(options, options?.focus === false ? undefined : dismiss)
       },
     }
-  }, [store, open, dismiss])
+  }, [store, preview])
 }
 
 export const useHelmxExternalStore = (): HelmxExternalStore | null => useContext(HelmxExternalStoreContext)

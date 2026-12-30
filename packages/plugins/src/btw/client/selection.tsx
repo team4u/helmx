@@ -1,8 +1,8 @@
 import type { ConversationSelectionSlotProps as SelectionProps } from '@helmx/protocol/browser'
 import { useLayoutEffect, useState } from 'react'
-import { useConversation, useConversationLink, usePluginClientHost, usePluginConfig, usePluginContext, usePluginLocale } from '@helmx/plugin-client'
+import { useConversation, useConversationLink, useConversationReplacement, usePluginClientHost, usePluginConfig, usePluginContext, usePluginLocale } from '@helmx/plugin-client'
 import { Callout, ModalDialog, Stack } from '@helmx/ui'
-import { extractBtwConversationId } from './models.ts'
+import { isBtwConversation, requireBtwConversationId } from './models.ts'
 import { BTW_ACTION_ASK } from './types.ts'
 
 export function BtwSelectionActions({ registerActions, ...source }: SelectionProps) {
@@ -24,6 +24,8 @@ function QuestionDialog({ conversationId, text, quotes, expectedScope, sourceIss
   const config = usePluginConfig<{ model?: string }>()
   const open = useConversationLink()
   const [parent] = useState(summary)
+  const replacing = isBtwConversation(parent)
+  const replace = useConversationReplacement(id => open(`conversation:${id}`))
   const issue = sourceIssue || (!parent || !summary ? zh ? '原会话不可用' : 'Source unavailable' : undefined)
   return <Draft initial={parent && { profileId: parent.profileId, text, references: [...quotes] }} action={{
     sourceConversationId: conversationId, label: zh ? '提问' : 'Ask', inheritedEnvironment: true,
@@ -31,14 +33,13 @@ function QuestionDialog({ conversationId, text, quotes, expectedScope, sourceIss
       model: config.model?.trim() || (id === parent?.profileId ? parent.model : undefined),
       thinkingLevel: id === parent?.profileId ? parent.thinkingLevel : undefined,
     }),
-    async submit({ text: question, ...draft }, files) {
+    submit({ text: question, ...draft }, files) {
       // Explicit profile selection keeps a leading @mention in the quoted question literal.
-      const result = await ctx.callAction(BTW_ACTION_ASK, { ...draft, conversationId, expectedScope, question, keepOpen: true, wait: false }, { files })
-      const id = extractBtwConversationId(result)
-      if (!id || id === conversationId) throw new Error(zh ? '未收到临时会话编号。' : 'Missing side conversation ID.')
-      return id
+      const destination = ctx.callAction(BTW_ACTION_ASK, { ...draft, conversationId, expectedScope, question, keepOpen: true, wait: false }, { files })
+        .then(result => requireBtwConversationId(result, conversationId, zh))
+      return replacing ? replace(destination) : destination
     },
-  }} onAccepted={id => { close(true); open(`conversation:${id}`) }}>
+  }} onAccepted={id => { close(true); if (!replacing) open(`conversation:${id}`) }}>
     {(editor, sending) => <ModalDialog open allowFullscreen mobilePreview sheet={mobile} title={label} onClose={() => close()} closeDisabled={sending}>
       <div className="conversation-preview-draft">
         <Stack gap="sm">

@@ -142,7 +142,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
     submitConversationInput: async (conversationId, input) => {
       await pluginsApi.invokeAction('core:conversations', 'send', { conversationId, ...input }, conversationId)
     },
-    openTarget: (target, options) => {
+    openTarget: (target, options, onNavigate) => {
       const link = parseNavigationTarget(target)
       const split = (link?.kind === 'screen' && options?.split === true && options.allowOverlay === true) || resolveSplit(link?.kind === 'conversation'
         ? resolveConversationSplit(store, link.conversationId, options?.split === true)
@@ -153,7 +153,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
         ...(options?.history !== undefined ? { history: options.history } : {}),
         ...(options?.replaceTarget !== undefined ? { replaceTarget: options.replaceTarget } : {}),
       }
-      const open = () => store.actions.openTarget(target, Object.keys(openOpts).length > 0 ? openOpts : undefined)
+      const open = () => store.actions.openTarget(target, Object.keys(openOpts).length > 0 ? openOpts : undefined, onNavigate)
       const id = options?.askId
       const draft = options?.draft
       if (draft) {
@@ -165,7 +165,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
         setRecoverableDraft({ conversationId: link.conversationId, kind: 'prefill', text: draft.text,
           groups, attachments: [], references: draft.references?.map(r => ({ ...r })) })
       }
-      return openWithAsk(store, open, link?.kind === 'conversation' ? link.conversationId : undefined, id)
+      openWithAsk(store, open, link?.kind === 'conversation' ? link.conversationId : undefined, id)
     },
     closeTarget: (target, options) => store.actions.closeTarget(target, options),
     openAgentStandby: (profileId, options) => {
@@ -226,14 +226,16 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
         },
       })
     },
-    openConversationInSplit: (id, entryId, askId) => openWithAsk(store, () => {
-      if (entryId === undefined) store.actions.openRightConversation(id)
-      else store.actions.openTarget({ kind: 'conversation', conversationId: id, entryId }, { split: true })
+    openConversationInSplit: (id, entryId, askId, onNavigate) => openWithAsk(store, () => {
+      if (entryId === undefined) {
+        store.actions.openRightConversation(id)
+        onNavigate?.()
+      } else store.actions.openTarget({ kind: 'conversation', conversationId: id, entryId }, { split: true }, onNavigate)
     }, id, askId),
     openArtifactPreview: (artifactId, conversationId, mode) => store.actions.openArtifactPreview({ artifactId, ...(mode ? { mode } : {}), ...(conversationId !== undefined ? { conversationId } : {}) }),
     openWorkspaceFile: opts => openWorkspaceFileVerified(store, opts),
     workbenchNavigation: createWorkbenchNavigation(store),
-    openWorkbench: (opts) => store.actions.openRightWorkbench(opts),
+    openWorkbench: (opts, onNavigate) => store.actions.openRightWorkbench(opts, onNavigate),
     setWorkbenchOpen: (open) => store.actions.setWorkbenchOpen(open),
     setWorkbenchTab: (tab) => store.actions.setWorkbenchTab(tab),
     notify: (message, tone, conversationId, opts) =>

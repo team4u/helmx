@@ -51,7 +51,7 @@ function setup(loading = false) {
         status: 'known', groupId: members[conversationId] ?? null })) }),
       ensurePluginDoc: async () => undefined,
       retryPluginDoc: async (id, name) => refreshed.push(`${id}/${name}`),
-      openTarget: (target, opts) => { targets.push([target, opts]) },
+      openTarget: (target, opts, onNavigate) => { targets.push([target, opts]); onNavigate?.() },
       invokePluginAction: async (_plugin, action, input, id) => { calls.push([action, input, id]); return {} },
       getSessionDocState: key => members[key.conversationId] ? assigned : unassigned,
     },

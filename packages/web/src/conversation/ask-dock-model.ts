@@ -58,14 +58,17 @@ export function selectAskDockPendingAsks(
   })
 }
 
-export function openWithAsk(store: HelmxExternalStore, open: () => void, conversationId?: number, askId?: string): void | false {
-  if (askId === undefined) return open()
+export function canOpenAsk(store: HelmxExternalStore, conversationId: number | undefined, askId: string): boolean {
   const { pendingAsks } = store.getLiveState()
   const read = (id: number) => store.requestActions.conversationSummaries.getConversationSummaryState(id)?.summary
-  if (conversationId === undefined || !selectAskDockPendingAsks(pendingAsks, read, conversationId).some(ask => ask.id === askId)) {
-    store.actions.pushNotice({ type: 'notification', level: 'warning', title: store.ttInternal('composer.ask.unavailable') })
-    return false
-  }
+  if (conversationId !== undefined && selectAskDockPendingAsks(pendingAsks, read, conversationId).some(ask => ask.id === askId)) return true
+  store.actions.pushNotice({ type: 'notification', level: 'warning', title: store.ttInternal('composer.ask.unavailable') })
+  return false
+}
+
+export function openWithAsk(store: HelmxExternalStore, open: () => void, conversationId?: number, askId?: string) {
+  if (askId === undefined) return open()
+  if (!canOpenAsk(store, conversationId, askId) || conversationId === undefined) return
   store.runInBatch(() => {
     open()
     store.patchNav({ requestedAsk: { conversationId, id: askId } })

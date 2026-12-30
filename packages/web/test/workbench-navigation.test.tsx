@@ -14,7 +14,7 @@ import { applyTransientLiveFrame } from '../src/lib/live-state.js'
 import { formatLocationHash, parseLocationHash } from '../src/lib/url-hash-model.js'
 import { openConversationLink } from '../src/lib/workbench-navigation.js'
 import { ensureHappyDom, mockMatchMedia, resetHappyDom } from './helpers/dom-harness.js'
-import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
+import { deferred, makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
 import { withStoreRoot } from './helpers/host-store.js'
 
 ensureHappyDom()
@@ -335,6 +335,8 @@ test('预览内插件沿当前路径打开会话，明确进入工作区时才�
     assert.equal(page()?.page, '3', 'a late result from a hidden page cannot replace the active page')
     act(() => link('conversation:2'))
     assert.equal(page()?.page, '2')
+    act(() => { fromSource('conversation:4'); original.openWorkbench('board') })
+    assert.equal(page()?.page, '2')
     assert.deepEqual(store.getLocationState(), initial)
     assert.deepEqual(closed, [])
     act(() => link('conversation:3', { tabMode: 'pinned', askId: 'no-longer-pending' }))
@@ -351,7 +353,7 @@ test('预览中的工作区导航保留显式目标，拒绝预填、挂起和�
   const host = createPluginClientHostPort(store)
   const closed: boolean[] = []
   const targets: unknown[] = []
-  host.openTarget = (target, options) => { targets.push([target, options]) }
+  host.openTarget = (target, options, onNavigate) => { targets.push([target, options]); onNavigate?.() }
   host.openAgentStandby = profile => profile === 'accepted'
   let ctx!: ReturnType<typeof usePluginContext>
   host.conversationPane = function Page({ conversationId }) {
@@ -376,6 +378,33 @@ test('预览中的工作区导航保留显式目标，拒绝预填、挂起和�
     assert.equal(saved.openAgentStandby('accepted'), false)
     assert.equal(ctx.openAgentStandby('accepted'), true)
     assert.deepEqual(closed, [true, true])
+  })
+})
+
+test('插件替换标签等待关闭守卫，拒绝后预览保持打开', async () => {
+  const store = makeTestStore(fixture)
+  const host = createPluginClientHostPort(store)
+  const source = `screen:${pluginId}/docs`
+  store.actions.openTarget(source)
+  const key = store.getWorkspaceTabs().strip.activeKey
+  let ctx!: ReturnType<typeof usePluginContext>
+  host.conversationPane = function Page() {
+    ctx = createPluginClientContext(usePluginClientHost(), pluginId, 2)
+    return null
+  }
+  const closed: boolean[] = []
+  await withStoreRoot(store, <PluginClientHostContext.Provider value={host}>
+    <ConversationPreview conversationId={2} title="Source" view="chat" onClose={leaving => closed.push(!!leaving)} />
+  </PluginClientHostContext.Provider>, async () => {
+    act(() => ctx.openScreen('conversation:tag:missing'))
+    for (const accept of [false, true]) {
+      const gate = deferred<boolean>()
+      store.registerWorkspaceTabCloseGuard(key, () => gate.promise, 'primary')
+      act(() => ctx.openScreen('conversation:3', { replaceTarget: source }))
+      assert.deepEqual(closed, [])
+      await act(async () => gate.resolve(accept))
+      assert.deepEqual(closed, accept ? [true] : [])
+    }
   })
 })
 
