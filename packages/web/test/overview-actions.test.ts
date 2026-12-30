@@ -148,6 +148,26 @@ test('ConversationOverview 批量模式：文本选区守卫、选卡/退出、�
   })
 })
 
+test('总览卡片菜单置顶后独立显示，取消置顶后回到进行中', async () => {
+  const store = overviewStore({ primaryTarget: { kind: 'overview' }, conversations: [
+    conv({ id: 1, status: 'working' }), conv({ id: 2, status: 'done', unread: true }),
+  ] })
+  await withFetchJson({ 'PATCH /api/conversations/1': ({ json }: RecordedFetchCall) => {
+    const updated = { ...store.getConversationSummary(1)!, pinned: (json as { pinned: boolean }).pinned }
+    store.updateLive(prev => ({ ...prev, conversations: prev.conversations.map(c => c.id === 1 ? updated : c) }))
+    return updated
+  } }, () => withOverview(store, async ({ container }) => {
+    for (const [action, groups] of [['Pin', ['pinned', 'bucket:unread_done']], ['Unpin', ['bucket:unread_done', 'bucket:running']]] as const) {
+      await openDropdownTrigger(cardById(container, 1)!.querySelector<HTMLButtonElement>('.overview-card-actions button[aria-haspopup="menu"]')!)
+      await actClick(dropdownMenuItems().find(item => item.textContent?.trim() === action)!)
+      await overviewSettle()
+      assert.deepEqual([...container.querySelectorAll('[data-group-key]')].map(el => el.getAttribute('data-group-key')), groups)
+      assert.equal(container.querySelectorAll('.overview-card').length, 2)
+      assert.equal(cardById(container, 1)?.closest('[data-group-key]')?.getAttribute('data-group-key'), action === 'Pin' ? 'pinned' : 'bucket:running')
+    }
+  }))
+})
+
 test('总览跨分组 Shift 选中卡片、标题与复选框，批量置顶与已读按根会话版本提交', async () => {
   const store = overviewStore({ primaryTarget: { kind: 'overview', params: { source: 'all' } }, conversations: [
     conv({ id: 1, status: 'done', unread: true, stateChangeSeq: 11 }),
@@ -167,10 +187,10 @@ test('总览跨分组 Shift 选中卡片、标题与复选框，批量置顶与�
     const group = () => container.querySelector('[data-group-key="bucket:idle"] .overview-group-batch-check')!
     await actClick(group())
     assert.equal(group().getAttribute('aria-label'), 'Deselect group Idle')
-    assert.ok(batchBarBtn(container, 'Archive (2)'))
+    assert.ok(batchBarBtn(container, 'Archive (1)'))
     await actClick(group())
     assert.ok(container.textContent?.includes('0 selected'))
-    await actClick(cardById(container, 1))
+    await actClick(cardById(container, 3))
     await actClick(cardById(container, 2)!.querySelector('.overview-card-open'), { shiftKey: true })
     assert.ok(container.textContent?.includes('3 selected'))
     await actClick(cardById(container, 5)!.querySelector('[role="checkbox"]'), { shiftKey: true })

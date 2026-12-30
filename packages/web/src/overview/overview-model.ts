@@ -373,6 +373,7 @@ export interface ConversationListSection {
 export function overviewGroupFromQuery(group: QueryGroup, t: WebMessageTranslator): OverviewCardGroup | undefined {
   const { key, kind } = group
   if (kind === 'flat' || kind === 'source') return
+  if (kind === 'pinned') return { key, kind, label: t('shell.sidebar.pinnedGroup') }
   if (kind === 'bucket') return statusGroup(key.slice('bucket:'.length) as OverviewCardBucket, t)
   if (kind === 'date') return { key, kind, label: t(DATE_BUCKET_LABEL_KEYS[key.slice('date:'.length) as DateBucket]) }
   if (kind === 'node') {

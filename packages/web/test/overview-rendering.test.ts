@@ -83,10 +83,12 @@ test('固定项目按状态排列，已完成入口只显示该项目的未读�
   const params = { fixed: '1', scope: 'groups:demo:teams/roster/a', source: 'all' }
   const store = overviewStore({
     ...groupDirectoryFixture(), primaryTarget: { kind: 'overview', params },
-    conversations: [conv({ id: 1, status: 'working' }), conv({ id: 2, status: 'done', unread: true }), conv({ id: 4, status: 'done', unread: true })],
+    conversations: [conv({ id: 1, status: 'working' }), conv({ id: 2, status: 'done', unread: true, pinned: true }), conv({ id: 4, status: 'done', unread: true, pinned: true })],
   })
   await withArchiveOverview(store, async ({ container }) => {
-    assert.deepEqual(sectionGroupKeys(container), ['bucket:unread_done', 'bucket:running'])
+    assert.deepEqual(sectionGroupKeys(container), ['pinned', 'bucket:running'])
+    assert.ok(cardsCount(container) === 2 && cardById(container, 4) && !cardById(container, 2))
+    assert.match(statusTab(container, 'Completed')!.textContent!, /1/)
     await actClick(statusTab(container, 'Completed'))
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { ...params, bucket: 'unread_done' } })
     assert.ok(cardsCount(container) === 1 && cardById(container, 4))
@@ -901,7 +903,7 @@ test('普通总览从服务端读取完整计数、小页和冷卡片，滚动�
       'GET /api/conversations/100': makeConversationDetail({ ...done, entries: [makeAssistantEntry('Cold result.', { id: 42 })] }),
     }, () => withQueryOverview(store, async ({ container }) => {
       assert.deepEqual(requests.map(r => [r.groupsOnly, r.groupKey]), [
-        [true, undefined], [undefined, 'bucket:needs_attention'], [undefined, 'bucket:unread_done'], [undefined, 'bucket:idle'],
+        [true, undefined], [undefined, 'bucket:unread_done'], [undefined, 'bucket:needs_attention'], [undefined, 'bucket:idle'],
       ])
       assert.match(container.querySelector('.screen-subtitle')?.textContent ?? '', /55 conversation groups/)
       assert.match(container.querySelector('[data-group-key="bucket:idle"] .screen-section-head')?.textContent ?? '', /53/)

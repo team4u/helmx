@@ -603,6 +603,7 @@ export function ConversationList({ sections, toggleGroup, anchorKey, viewed, isS
         onOpenChange={() => toggleGroup(key)}
         leading={
           automation ? <HelmxIcon name="cpu" size={12} className="overview-section-icon" />
+          : group.kind === 'pinned' ? <HelmxIcon name="pin" size={12} className="overview-section-icon" />
           : group.kind === 'date' ? <HelmxIcon name="clock" size={12} className="overview-section-icon" />
           : group.kind === 'profile' ? <HelmxIcon name="bot" size={12} className="overview-section-icon" />
           : group.kind === 'linked' ? <HelmxIcon name={page?.groupingDirectory?.icon ?? 'layers'} size={12} className="overview-section-icon" />

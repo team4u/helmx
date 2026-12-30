@@ -373,7 +373,8 @@ function treeSearch(query: Query, snapshot: QuerySnapshot) {
   }
 }
 
-const statusGroupKeys = CONVERSATION_TREE_BUCKETS.map(status => `bucket:${status}`)
+// Section order is independent of activity priority and the bucket encoded in each row.
+const statusGroupKeys = ['pinned', 'bucket:unread_done', 'bucket:needs_attention', 'bucket:running', 'bucket:idle']
 
 function treeGrouping(query: Query, { directories: { directories, unavailableDirectories }, redact }: QuerySnapshot) {
   const { groupBy, scope, source, date } = query
@@ -395,6 +396,7 @@ function treeGrouping(query: Query, { directories: { directories, unavailableDir
     if (groupBy === 'node') return { key: `node:${node}`, kind: 'node' }
     if (groupBy === 'project') return { key: project ? `project:${project}` : 'project', kind: 'project' }
     if (groupBy === 'date') return { key: `date:${date!.classify(hit.touchedAt)}`, kind: 'date' }
+    if (root.pinned) return { key: 'pinned', kind: 'pinned' }
     return { key: `bucket:${bucket}`, kind: 'bucket' }
   }
 }

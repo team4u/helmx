@@ -217,9 +217,18 @@ test('服务端决定分组和顺序，Web 展示状态、角色和节点名称'
   const conversations = [conv({ id: 1, status: 'blocked' }), conv({ id: 2, profileId: 'coder', nodeId: 'remote-1', status: 'working' }),
     conv({ id: 3, profileId: 'coder', status: 'done', unread: true }), conv({ id: 4 })]
   assert.deepEqual(queryGroups(conversations, {}), [
-    ['bucket:needs_attention', 'Needs attention', [1]], ['bucket:unread_done', 'Completed', [3]],
+    ['bucket:unread_done', 'Completed', [3]], ['bucket:needs_attention', 'Needs attention', [1]],
     ['bucket:running', 'Running', [2]], ['bucket:idle', 'Idle', [4]],
   ])
+  const mixed = [...conversations, conv({ id: 5, pinned: true }), conv({ id: 6, pinned: true, status: 'done', unread: true })]
+  assert.deepEqual(queryGroups(mixed, {}), [['pinned', 'Pinned', [6, 5]], ...queryGroups(conversations, {})])
+  assert.deepEqual(queryGroups(mixed, { bucket: 'unread_done' }), [['flat', undefined, [6, 3]]])
+  const first = archiveQueryResponse({ limit: 1 }, { conversations: mixed })
+  assert.equal(first.groups[0]?.unreadRootCount, 1)
+  assert.deepEqual(first.page?.rows.map(row => [row.rowId, row.bucket]), [[6, 'unread_done']])
+  assert.ok(first.page?.nextCursor)
+  const next = archiveQueryResponse({ groupKey: 'pinned', after: first.page.nextCursor, rowsRevision: first.rowsRevision, selectionOnly: true }, { conversations: mixed })
+  assert.deepEqual(next.page?.selection?.map(row => row.root?.id), [5])
   assert.deepEqual(queryGroups(conversations, { groupBy: 'profile' }), [['profile:assistant', '个人助理', [1, 4]], ['profile:coder', '编码专员', [3, 2]]])
   assert.deepEqual(queryGroups(conversations, { groupBy: 'node' }), [['node:local', 'Local', [1, 3, 4]], ['node:remote-1', 'remote-1', [2]]])
   assert.deepEqual(queryGroups([], {}), [])
