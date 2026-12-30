@@ -4,6 +4,7 @@
  */
 
 export * from './shared-exports.js'
+export { pinAction } from './action-contract.js'
 export { CONVERSATION_DTO_SCHEMAS, CONVERSATION_READ_OUTPUT_SCHEMAS } from './conversation-schemas.js'
 export { conversationGroupScopeSchema } from './conversation-tree-schemas.js'
 export * from './pipe-process.js'

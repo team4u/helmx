@@ -1,0 +1,49 @@
+import { HelmxError } from './error.js'
+
+/** Opaque within a kind. Ranges, content revisions and display snapshots are not identity. */
+export interface ResourceRef {
+  readonly provider: string
+  readonly kind: string
+  readonly id: string
+}
+
+export const RESOURCE_TICKS = ['read', 'write', 'run', 'send', 'control', 'manage'] as const
+export type ResourceTick = typeof RESOURCE_TICKS[number]
+export interface ResourceAccessPort {
+  readonly revision: number
+  assertAccess(subject: string, chain: readonly ResourceRef[], tick: ResourceTick): void
+}
+
+export function resourceKey(ref: ResourceRef): string {
+  if (!ref || ![ref.provider, ref.kind, ref.id].every(part => typeof part === 'string' && part.length > 0 && part.trim() === part && !/[\x00-\x1f\x7f]/.test(part))) {
+    throw new HelmxError('invalid_resource', 'Invalid resource identity', 400)
+  }
+  return JSON.stringify([ref.provider, ref.kind, ref.id])
+}
+
+export interface ActionPin {
+  readonly pluginId: string
+  readonly actionId: string
+  readonly version: number
+  readonly fingerprint: string
+}
+
+export function assertPin(expected: ActionPin, current: ActionPin): void {
+  if (!expected || !current || expected.pluginId !== current.pluginId || expected.actionId !== current.actionId ||
+      expected.version !== current.version || expected.fingerprint !== current.fingerprint || !Number.isSafeInteger(current.version) ||
+      current.version < 1 || typeof current.fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(current.fingerprint)) {
+    throw new HelmxError('contract_mismatch', 'Action contract does not match the requested version and fingerprint', 409)
+  }
+}
+
+export interface ResourceMethod {
+  readonly id: string
+  readonly version: number
+  readonly method: string
+}
+
+export interface ResourceOperation {
+  readonly kind: string
+  readonly tick: ResourceTick
+  readonly interface?: ResourceMethod
+}

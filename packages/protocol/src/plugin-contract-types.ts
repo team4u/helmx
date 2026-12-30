@@ -73,6 +73,10 @@ export interface PluginDiagnosticError {
 export type PluginActionVisibility = 'public' | 'ui' | 'internal'
 
 export interface ActionManifest extends PluginPromptFields {
+  /** Computed by the registry, never trusted from the caller. */
+  readonly contract?: import('./resource-contract.js').ActionPin
+  readonly stable?: true
+  readonly resource?: import('./resource-contract.js').ResourceOperation
   acceptsFiles?: boolean
   pluginId: string
   id: string

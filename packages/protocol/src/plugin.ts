@@ -38,6 +38,7 @@ import type {
   WhenPendingAsk,
 } from './conversation.js'
 import type { ContextReference } from './context-reference.js'
+import type { ActionPin, ResourceOperation, ResourceRef, ResourceTick } from './resource-contract.js'
 import type { ProcessTokenScope, ScopedProcessTokenHandle } from './core-ops/types.js'
 import type {
   EnvExecRequest,
@@ -167,6 +168,10 @@ interface PluginTurnContext {
 }
 
 export interface PluginActionContext extends PluginTurnContext {
+  readonly expectedContract?: ActionPin
+  /** For prepareAction only. Recheck result disclosure without admitting execution. */
+  readonly readResult?: boolean
+  readonly assertResourceAccess?: (chain: readonly ResourceRef[], tick: ResourceTick) => void
   /** Request-local binary parts. Never persisted in the JSON action input. */
   readonly files?: readonly { name: string; mimeType: string; bytes: Uint8Array }[]
   conversationId?: number
@@ -184,7 +189,11 @@ export interface PluginActionToolSpec<TIn = unknown, TOut = unknown> {
   formatOutput?(input: TIn, output: TOut): string | PluginToolTextBlock[]
 }
 
-export interface PluginActionSpec<TIn, TOut> extends Omit<ActionManifest, 'pluginId' | 'toolName' | 'exposeAsTool'> {
+export interface PluginActionSpec<TIn, TOut> extends Omit<ActionManifest, 'pluginId' | 'toolName' | 'exposeAsTool' | 'contract' | 'resource'> {
+  readonly contractVersion?: number
+  readonly resource?: ResourceOperation & {
+    resolve(input: TIn, context: PluginActionContext): readonly ResourceRef[]
+  }
   exposeAsTool?: boolean | PluginActionToolSpec<NoInfer<TIn>, NoInfer<TOut>>
   /** Also send the projection to authorized MCP clients in the result's _meta field. */
   sharePresentationMetaWithMcp?: boolean
@@ -651,6 +660,7 @@ export interface HelmxHostAgentApi {
 }
 
 export interface HelmxHostActionApi {
+  assertResourceAccess(chain: readonly ResourceRef[], tick: ResourceTick, conversationId?: number): void
   prepareAction(pluginId: string, actionId: string, input: unknown, context?: PluginActionContext): { idempotent: boolean; readOnly: boolean }
   invokeAction(pluginId: string, actionId: string, input: unknown, context?: PluginActionContext): Promise<unknown>
   listActions(): ActionManifest[]
