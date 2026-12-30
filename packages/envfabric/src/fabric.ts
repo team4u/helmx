@@ -7,6 +7,7 @@ import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
 import { createNodePathUsageIo, scanPathUsage, validatePosixScanPath } from '@helmx/env-io'
 import {
   HelmxError,
+  MANUAL_NODE_UPGRADE,
   errorMessageOf,
   isJsonObject,
   omitUndefined,
@@ -201,7 +202,7 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
 
   const isNodeTransportOpen = (nodeId: string): boolean => {
     const conn = registry.get(nodeId)
-    return conn !== undefined && conn.socket.readyState === conn.socket.OPEN
+    return conn !== undefined && conn.protocol.rpcVersion !== null && conn.socket.readyState === conn.socket.OPEN
   }
 
   const execution: ExecutionPort = {
@@ -217,7 +218,7 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
       }
       return createScopedExecutionEnv(base, target, envOptions, cliBinDir === undefined ? {} : { cliBinDir })
     },
-    isOnline: (nodeId) => nodeId === 'local' || registry.get(nodeId) !== undefined,
+    isOnline: (nodeId) => nodeId === 'local' || registry.getNodeEnvRpc(nodeId) !== undefined,
     waitForOnline: async (nodeId, ctx) => nodeId === 'local' || (await registry.waitForNodeOnline(nodeId, ctx)) !== undefined,
     getNodeHubUrl: (nodeId) => (nodeId === 'local' ? undefined : registry.get(nodeId)?.hubUrl),
     nodePlatformOf: (nodeId) => (nodeId === 'local' ? hubPlatform() : registry.get(nodeId)?.platform || undefined),
@@ -280,7 +281,7 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
       const unsupported = (details?: { cause: string }) =>
         new HelmxError('path_usage_not_supported', `node ${nodeId} daemon does not support envPathUsage (outdated version?); cannot verify zero usage and will not fall back to local scan`, 501, { nodeId, ...(details ?? {}) })
       const fn = rpc!.envPathUsage
-      if (!fn) throw unsupported()
+      if (!registry.get(nodeId)?.protocol.capabilities.pathUsage || !fn) throw unsupported()
       let result: RpcResult<NodePathUsage> | undefined
       try {
         result = await fn({ path: expectedPath })
@@ -319,7 +320,7 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
     scanTree: (nodeId, rootPath, opts, signal) =>
       scanNodeTree({
         isOnline: (id) => id === 'local' || isNodeTransportOpen(id),
-        supportsEnvScanTree: (id) => id === 'local' || registry.get(id)?.capabilities?.envScanTree === true,
+        supportsEnvScanTree: (id) => id === 'local' || registry.get(id)?.protocol.capabilities.envScanTree === true,
         nodePlatformOf: execution.nodePlatformOf,
         envFor: execution.envFor,
         getNodeEnvRpc: (id) => registry.getNodeEnvRpc(id),
@@ -340,13 +341,13 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
   }
 
   const notSupported = (nodeId: string, op: 'nodeCheckUpgrade' | 'nodeUpgrade', cause?: string) =>
-    new HelmxError('node_upgrade_not_supported', `node ${nodeId} daemon does not expose ${op} (outdated @helmx/node); upgrade is not supported`, 501, { nodeId, ...(cause !== undefined ? { cause } : {}) })
+    new HelmxError('node_upgrade_not_supported', `node ${nodeId} has no verified ${op} channel. ${MANUAL_NODE_UPGRADE}`, 501, { nodeId, ...(cause !== undefined ? { cause } : {}) })
 
   const requireUpgradeRpc = <K extends 'nodeCheckUpgrade' | 'nodeUpgrade'>(nodeId: string, op: K) => {
     if (nodeId === 'local') throw new HelmxError('cannot_upgrade_local', 'local runs in-process with Hub; upgrade Hub to upgrade local', 400, { nodeId })
     const conn = registry.get(nodeId)
     if (!conn) throw new HelmxError('node_offline', `node ${nodeId} is offline; cannot issue node upgrade operation`, 409, { nodeId })
-    if (conn.capabilities?.upgrades !== true) throw notSupported(nodeId, op)
+    if (conn.protocol.upgradeVersion === null) throw notSupported(nodeId, op)
     const call = conn.rpc[op]
     if (call === undefined) throw notSupported(nodeId, op)
     return { transport: conn.rpc, call }

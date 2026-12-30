@@ -2,7 +2,7 @@
  * End-to-end & unit tests for Hub-side automatic node version-follow (`NodeAutoUpgradeCoordinator`):
  * env flag, Hub-pinned version (no npm latest/downgrade), source_skipped, unknown_mode fail-closed,
  * two-phase boot startup gate, busy gate + bounded poll, backoff/reconnect/exhaustion/retryNow,
- * HelmxError.code classification, upfront upgradeSupport, stability dwell, and dispose().
+ * HelmxError.code classification, negotiated protocol, stability dwell, and dispose().
  */
 import { describe, test, type TestContext } from 'vitest'
 import assert from 'node:assert/strict'
@@ -11,6 +11,7 @@ import { waitFor as kitWaitFor } from '@helmx/test-kit/node'
 import { fixtureNodeRegisterInput, openNodeWsConnection } from '@helmx/test-kit/node-ws'
 import {
   HelmxError,
+  NODE_RPC_OFFER, negotiateNodeProtocol, type NodeProtocol,
   resolveLocalizedText,
   type HelmxEvent,
   type LocalizedText,
@@ -70,7 +71,7 @@ async function connectCandidate(wsUrl: string, nodeId: string, nodeToken: string
   const conn = await openNodeWsConnection(wsUrl, nodeId, {}).catch(() => undefined)
   if (!conn) return
   closers.push(conn.close)
-  const reg = await conn.rpc.register(fixtureNodeRegisterInput({ nodeId, nodeToken, version, installMode: plan.reconnect?.installMode, upgradeAttemptId: attemptId })).catch(() => undefined)
+  const reg = await conn.rpc.register(fixtureNodeRegisterInput(NODE_RPC_OFFER, { nodeId, nodeToken, version, installMode: plan.reconnect?.installMode, upgradeAttemptId: attemptId })).catch(() => undefined)
   if (!reg?.ok || plan.commit === false) return
   await conn.rpc.heartbeat(nodeId, {
     upgradeCommit: plan.commit ?? { attemptId, version, previousVersion: plan.reconnect?.previousVersion ?? '1.0.0', pid: 4321 },
@@ -100,7 +101,7 @@ async function connectFixtureNode(wsUrl: string, nodeId: string, nodeToken: stri
       return p.rpcResult
     },
   })
-  const reg = await conn.rpc.register(fixtureNodeRegisterInput({ nodeId, nodeToken, version, installMode: options.installMode }))
+  const reg = await conn.rpc.register(fixtureNodeRegisterInput(NODE_RPC_OFFER, { nodeId, nodeToken, version, installMode: options.installMode }))
   if (!reg.ok) { conn.close(); throw new Error(`fixture register failed:${reg.reason ?? 'unknown'}`) }
   return {
     nodeId, upgradeCalls, upgradeCallTimes,
@@ -153,6 +154,69 @@ test('resolveAutoUpgradeNodesEnabled: enabled by default; 0/false/off/no disable
   ] as const) {
     assert.equal(resolveAutoUpgradeNodesEnabled(env), expected)
   }
+})
+
+test('offline node renegotiates on every socket: no work, manual recovery or verified upgrade followed by a fresh candidate commit', async t => {
+  const app = await openHubApp(t, { autoUpgradeNodes: true })
+  const nodeId = 'protocol-rejoin'
+  const { token: nodeToken } = await app.kernel.nodes.issueNodeToken(nodeId)
+  const base = fixtureNodeRegisterInput(NODE_RPC_OFFER, { nodeId, nodeToken, version: '0.0.1', installMode: 'release' })
+  const first = await openNodeWsConnection(app.wsUrl, nodeId, {})
+  t.onTestFinished(first.close)
+  assert.ok((await first.rpc.register({ ...base, version: hubVersion() })).ok)
+  assert.equal(app.nodeOf(nodeId)?.online, true)
+  first.close()
+  await app.waitOffline(nodeId)
+  assert.equal(app.nodeOf(nodeId)?.protocol, undefined)
+
+  const incompatible = { ...base, rpcRange: { min: 2, max: 3 } }
+  const work: string[] = []
+  const blocked = () => { work.push('business'); throw new Error('unexpected work') }
+  const handlers = { envExec: blocked, envReadTextFile: blocked, nodeTunnelOpen: blocked, nodePipeOpen: blocked }
+  const denied = await openNodeWsConnection(app.wsUrl, nodeId, {
+    ...handlers, nodeProbeUpgrade: () => ({ version: 1, nonce: 'wrong' }), nodeCheckUpgrade: blocked, nodeUpgrade: blocked,
+  })
+  t.onTestFinished(denied.close)
+  const rejected = await denied.rpc.register(incompatible)
+  assert.ok(rejected.ok)
+  assert.deepEqual([rejected.protocol.rpcVersion, rejected.protocol.upgradeVersion], [null, null])
+  const meta = app.nodeOf(nodeId)!
+  assert.deepEqual([meta.online, meta.autoUpgrade?.status, meta.autoUpgrade?.attempts], [false, 'not_supported', 0])
+  assert.match(meta.protocolDiagnostic!, /manually/)
+  assert.match(meta.autoUpgrade!.reason!, /manually/)
+  await assert.rejects(app.kernel.nodes.checkNodeUpgrade(nodeId), /manually/)
+  await assert.rejects(app.kernel.nodes.upgradeNode(nodeId, { force: true }), /manually/)
+  assert.throws(() => app.kernel.nodes.retryNodeAutoUpgrade(nodeId), /manually/)
+  const noWork = async () => {
+    assert.equal(app.kernel.envFabric.isOnline(nodeId), false)
+    await assert.rejects(app.kernel.nodes.execEnv({ nodeId, cwd: '/repo', command: 'echo blocked' }), { code: 'node_offline' })
+    await assert.rejects(app.kernel.nodes.listNodeDirectories(nodeId), { code: 'node_offline' })
+    await assert.rejects(app.kernel.envFabric.openTunnel(nodeId, { port: 80 }), { code: 'node_protocol_incompatible' })
+    await assert.rejects(app.kernel.envFabric.openPipeProcess(nodeId, { command: 'blocked', cwd: '/repo' }), { code: 'node_protocol_incompatible' })
+    assert.deepEqual(work, [])
+  }
+  await noWork()
+  denied.close()
+  await waitFor(() => !app.nodeOf(nodeId)?.protocol, 5_000, 'diagnostic socket closed')
+
+  const upgrades: NodeUpgradeRpcInput[] = []
+  const recovery = await openNodeWsConnection(app.wsUrl, nodeId, {
+    ...handlers, nodeUpgrade(input: NodeUpgradeRpcInput) { upgrades.push(input); return okPlan().rpcResult },
+  })
+  t.onTestFinished(recovery.close)
+  const accepted = await recovery.rpc.register(incompatible)
+  assert.ok(accepted.ok)
+  assert.deepEqual([accepted.protocol.rpcVersion, accepted.protocol.upgradeVersion], [null, 1])
+  await waitFor(() => upgrades.length === 1, 5_000, 'verified channel upgrade')
+  assert.equal(upgrades[0]!.targetVersion, hubVersion())
+  assert.equal(await recovery.rpc.heartbeat(nodeId), true)
+  await noWork()
+  const closers: Array<() => void> = []
+  t.onTestFinished(() => { for (const close of closers) close() })
+  await connectCandidate(app.wsUrl, nodeId, nodeToken, hubVersion(), upgrades[0]!.attemptId!, okPlan(), closers)
+  await app.waitConverged(nodeId)
+  assert.equal(app.nodeOf(nodeId)?.protocol?.rpcVersion, 1)
+  assert.deepEqual(work, [])
 })
 
 test('auto-upgrade default on (Hub-pinned, no downgrade/equal), opt-out switch, and HELMX_AUTO_UPGRADE_NODES=0', async (t) => {
@@ -430,11 +494,12 @@ describe('node-auto-upgrade (concurrent)', { concurrent: true }, () => {
     ])
   })
 
-  test('NodeAutoUpgradeCoordinator unit state machine: installMode/upgradeSupport gates, error-code classification, target bump, and dwell/probe lifecycle', async (t) => {
+  test('NodeAutoUpgradeCoordinator unit state machine: installMode/protocol gates, error-code classification, target bump, and dwell/probe lifecycle', async (t) => {
     assert.deepEqual([DEFAULT_AUTO_UPGRADE_CONNECT_DWELL_MS, DEFAULT_AUTO_UPGRADE_RECONNECT_DWELL_MS], [45_000, 60_000])
 
-    // 1. installMode & upfront upgradeSupport state transitions + dispose
-    let online: { version?: string; installMode?: NodeInstallMode; upgradeSupport?: { readonly upgrade: boolean } } | undefined = { version: '0.1.0' }
+    // 1. installMode & negotiated protocol state transitions + dispose
+    const protocol = negotiateNodeProtocol(NODE_RPC_OFFER)
+    let online: { version?: string; installMode?: NodeInstallMode; protocol: NodeProtocol } | undefined = { version: '0.1.0', protocol }
     let calls = 0; let changed = 0
     const notifs: Array<{ level: string; title: LocalizedText; view?: string }> = []
     const c1 = createTestCoordinator(t, {
@@ -447,9 +512,9 @@ describe('node-auto-upgrade (concurrent)', { concurrent: true }, () => {
       [{ version: '0.1.0' }, 'unknown_mode', /did not report installMode/],
       [{ version: '0.1.0', installMode: 'custom_unknown' as NodeInstallMode }, 'unknown_mode', /custom_unknown/],
       [{ version: '0.1.0', installMode: 'source' as NodeInstallMode }, 'source_skipped', /source_mode/],
-      [{ version: '0.1.0', installMode: 'release' as NodeInstallMode, upgradeSupport: { upgrade: false } }, 'not_supported', /.+/],
+      [{ version: '0.1.0', installMode: 'release' as NodeInstallMode, protocol: negotiateNodeProtocol({ ...NODE_RPC_OFFER, upgradeRange: null }) }, 'not_supported', /.+/],
     ] as const) {
-      online = node; c1.onNodeOnline('n1')
+      online = { protocol, ...node }; c1.onNodeOnline('n1')
       assert.equal(c1.statusOf('n1')?.status, expectedStatus)
       assert.equal(c1.statusOf('n1')?.nextRetryAt, undefined)
       assert.match(c1.statusOf('n1')?.reason ?? '', reasonRe)
@@ -457,13 +522,13 @@ describe('node-auto-upgrade (concurrent)', { concurrent: true }, () => {
     assert.deepEqual([calls, notifs.length], [0, 0])
     assert.throws(() => c1.retryNow('n1'), (e: unknown) => (e as { code?: string }).code === 'node_upgrade_not_supported')
     const chBefore = changed; c1.onNodeOffline('n1'); c1.onNodeOnline('n1'); assert.equal(changed, chBefore)
-    online = { version: '0.1.5', installMode: 'release', upgradeSupport: { upgrade: true } }
+    online = { version: '0.1.5', installMode: 'release', protocol }
     c1.onNodeOnline('n1')
     await waitFor(() => calls === 1 && c1.statusOf('n1') === undefined, 5_000, 'capable release upgrades')
     c1.dispose(); c1.onNodeOnline('n1'); assert.equal(calls, 1)
 
     // 2. HelmxError.code classification + busy offline cleanup + targetVersion bump clearing exhaustion
-    let target = '0.2.0'; let n2: { version?: string; installMode?: NodeInstallMode } | undefined = { version: '0.1.0', installMode: 'release' }
+    let target = '0.2.0'; let n2: typeof online | undefined = { version: '0.1.0', installMode: 'release', protocol }
     let c2Calls = 0; const logs2: string[] = []; const notifs2: Array<{ view?: string }> = []
     const errSeq: Array<() => Promise<never>> = [
       async () => { throw new HelmxError('node_upgrade_source_mode', 'src', 501) },
@@ -485,7 +550,7 @@ describe('node-auto-upgrade (concurrent)', { concurrent: true }, () => {
     assert.equal(notifs2.length, 1); assert.equal(notifs2[0]?.view, 'nodes:n1')
 
     // Busy-error offline cleanup
-    let n3: { version?: string; installMode?: NodeInstallMode } | undefined = { version: '0.1.0', installMode: 'release' }
+    let n3: typeof online | undefined = { version: '0.1.0', installMode: 'release', protocol }
     let c3Calls = 0
     const c3 = createTestCoordinator(t, {
       getOnlineNode: () => n3, listOnlineNodeIds: () => (n3 ? ['n1'] : []),
@@ -496,7 +561,7 @@ describe('node-auto-upgrade (concurrent)', { concurrent: true }, () => {
     assert.deepEqual([c3.statusOf('n1'), c3Calls], [undefined, 1])
 
     // 3. Stability dwell (DarkWake), sleep disconnects never exhaust, cooldown alignment, exhausted self-healing probe
-    let now = 1_700_000_000_000; let mac: { version?: string; installMode?: NodeInstallMode } | undefined = { version: '0.1.0', installMode: 'release' }
+    let now = 1_700_000_000_000; let mac: typeof online | undefined = { version: '0.1.0', installMode: 'release', protocol }
     let busyReason: string | undefined; let macCalls = 0; let handler: (() => Promise<NodeUpgradeResult>) | undefined
     const macNotifs: unknown[] = []; const macLogs: string[] = []
     const cm = createTestCoordinator(t, {
@@ -510,21 +575,21 @@ describe('node-auto-upgrade (concurrent)', { concurrent: true }, () => {
     cm.onNodeOnline('mac'); await delay(10); mac = undefined; cm.onNodeOffline('mac'); await delay(50)
     assert.deepEqual([macCalls, cm.statusOf('mac')], [0, undefined])
     // node_offline clears without counting attempt
-    mac = { version: '0.1.0', installMode: 'release' }; handler = async () => { throw new HelmxError('node_offline', 'off', 409) }
+    mac = { version: '0.1.0', installMode: 'release', protocol }; handler = async () => { throw new HelmxError('node_offline', 'off', 409) }
     cm.onNodeOnline('mac'); now += 40
     await waitFor(() => macCalls === 1 && cm.statusOf('mac') === undefined, 5_000, 'offline clears')
     // Repeated sleep disconnects never exhaust
     for (let i = 0; i < 3; i++) {
       let rejRun!: () => void
       handler = () => new Promise<NodeUpgradeResult>((_r, rej) => { rejRun = () => rej(new HelmxError('node_upgrade_unconfirmed', 'sleep', 502)) })
-      now += 1_000; mac = { version: '0.1.0', installMode: 'release' }; cm.onNodeOnline('mac'); now += 80
+      now += 1_000; mac = { version: '0.1.0', installMode: 'release', protocol }; cm.onNodeOnline('mac'); now += 80
       await waitFor(() => macCalls === 2 + i, 5_000, `sleep ${i}`)
       mac = undefined; cm.onNodeOffline('mac'); rejRun()
       await waitFor(() => cm.statusOf('mac')?.status === 'failed', 5_000, `sleep fail ${i}`)
       assert.deepEqual([cm.statusOf('mac')?.attempts, cm.statusOf('mac')?.exhausted, macNotifs.length], [0, undefined, 0])
     }
     // Cooldown alignment -> continuous online failures exhaust
-    now += 10_000; mac = { version: '0.1.0', installMode: 'release' }
+    now += 10_000; mac = { version: '0.1.0', installMode: 'release', protocol }
     handler = async () => { throw new HelmxError('node_upgrade_cooldown', 'cd', 409, { retryAfterMs: 60 }) }
     cm.onNodeOnline('mac'); await delay(25); assert.equal(macCalls, 4)
     now += 80; await waitFor(() => macCalls === 5, 5_000, 'cooldown hit')
@@ -534,17 +599,17 @@ describe('node-auto-upgrade (concurrent)', { concurrent: true }, () => {
     assert.deepEqual([cm.statusOf('mac')?.attempts, macNotifs.length], [2, 1])
 
     // Exhausted self-healing probe respects probe cooldown, dwell, busy gate, and recovers silently
-    mac = undefined; cm.onNodeOffline('mac'); now += 100; mac = { version: '0.1.0', installMode: 'release' }; cm.onNodeOnline('mac'); await delay(80)
+    mac = undefined; cm.onNodeOffline('mac'); now += 100; mac = { version: '0.1.0', installMode: 'release', protocol }; cm.onNodeOnline('mac'); await delay(80)
     assert.equal(cm.statusOf('mac')?.exhausted, true)
-    mac = undefined; cm.onNodeOffline('mac'); now += 1_000; mac = { version: '0.1.0', installMode: 'release' }
+    mac = undefined; cm.onNodeOffline('mac'); now += 1_000; mac = { version: '0.1.0', installMode: 'release', protocol }
     const beforeProbe = macCalls; handler = async () => { throw new HelmxError('node_upgrade_failed', 'still broken', 502) }
     cm.onNodeOnline('mac'); now += 80
     await waitFor(() => macCalls === beforeProbe + 1 && cm.statusOf('mac')?.exhausted === true, 5_000, 'failed probe')
     assert.equal(macNotifs.length, 1)
 
-    mac = undefined; cm.onNodeOffline('mac'); now += 1_000; busyReason = 'active turn'; mac = { version: '0.1.0', installMode: 'release' }
+    mac = undefined; cm.onNodeOffline('mac'); now += 1_000; busyReason = 'active turn'; mac = { version: '0.1.0', installMode: 'release', protocol }
     const beforeBusyProbe = macCalls
-    handler = async () => { mac = { version: '0.2.0', installMode: 'release' }; return { ok: true, previousVersion: '0.1.0', targetVersion: '0.2.0', upgraded: true } }
+    handler = async () => { mac = { version: '0.2.0', installMode: 'release', protocol }; return { ok: true, previousVersion: '0.1.0', targetVersion: '0.2.0', upgraded: true } }
     cm.onNodeOnline('mac'); now += 80; await delay(35)
     assert.deepEqual([macCalls, cm.statusOf('mac')?.exhausted], [beforeBusyProbe, true])
     busyReason = undefined

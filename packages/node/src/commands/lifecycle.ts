@@ -1,7 +1,7 @@
 /**
  * Lifecycle commands: `connect`, `start`, `stop`, `restart`, and `status`.
  */
-import { compareStrictSemver, isStrictSemver, omitUndefined, pickDefinedFields } from '@helmx/protocol';
+import { compareStrictSemver, isStrictSemver, nodeProtocolDiagnostic, omitUndefined, pickDefinedFields } from '@helmx/protocol';
 import { readPidRecord, UsageError } from '../cli-context.js';
 import { controlRequest, readCurrentRelease } from '@helmx/env-io';
 import { bindIdentityFromJoinToken, prepareNodeIdentity, readNodeIdentity } from '../daemon/identity.js';
@@ -27,9 +27,10 @@ export async function connectCommand({ io, parsed, dataDir, emit }: CommandConte
   if (parsed.flags.get('once') === true) {
     const handle = await runNodeDaemonHandle({ hubUrl, token }, { dataDir, ...(io.installMode !== undefined ? { installMode: io.installMode } : {}) });
     const ok = await handle.waitUntilRegistered(15_000);
+    const protocol = handle.currentProtocol();
     const reason = ok ? undefined : handle.lastRejectReason();
     await handle.close();
-    if (parsed.json) emit({ ok, nodeId: identity.nodeId, hubUrl, dataDir, registered: ok, ...(reason !== undefined ? { reason } : {}) });
+    if (parsed.json) emit(omitUndefined({ ok, nodeId: identity.nodeId, hubUrl, dataDir, registered: ok, reason, protocol, protocolDiagnostic: protocol && nodeProtocolDiagnostic(protocol) }));
     else if (ok) io.out(`connected and registered: node ${identity.nodeId} -> ${hubUrl}\n`);
     else io.err(`registration failed for node ${identity.nodeId} (${hubUrl})${reason !== undefined ? `: ${reason}` : ': timed out or Hub unreachable'}\n`);
     return ok ? 0 : 1;

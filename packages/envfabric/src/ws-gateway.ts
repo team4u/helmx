@@ -1,5 +1,5 @@
 /** Node gateway: one birpc instance per `/ws/node` connection, shared by control plane and env RPC. */
-import { errorMessageOf } from '@helmx/protocol'
+import { errorMessageOf, nodeRpcAllowed, type NodeProtocol } from '@helmx/protocol'
 import type { Server as HttpServer } from 'node:http'
 import type { WebSocket } from 'ws'
 import { createSocketBirpcEvents } from '@helmx/env-io/internal/ws'
@@ -56,6 +56,9 @@ export function attachNodeWsGateway(server: HttpServer, options: NodeWsGatewayOp
     let callbacks: HubConnectionLocal | undefined
     let registering = false
     let registered = false
+    let protocol: NodeProtocol | undefined
+    let release!: () => void
+    const registrationSent = new Promise<void>(resolve => { release = resolve })
     const registerTimer = setTimeout(() => ws.close(4001, 'register timeout'), registerTimeoutMs)
     registerTimer.unref()
     const writeRejectors = new WeakMap<object, (err: Error) => void>()
@@ -71,7 +74,7 @@ export function attachNodeWsGateway(server: HttpServer, options: NodeWsGatewayOp
 
     const local = {
       async register(input: NodeRegisterInput): Promise<NodeRegisterResult> {
-        if (registering || registered || !input || (routedNodeId !== null && routedNodeId !== input.nodeId)) {
+        if (registering || protocol || !input || (routedNodeId !== null && routedNodeId !== input.nodeId)) {
           ws.close(4003, 'invalid registration')
           return { ok: false, heartbeatMs: 0, reason: 'invalid registration' }
         }
@@ -82,9 +85,8 @@ export function attachNodeWsGateway(server: HttpServer, options: NodeWsGatewayOp
           setTimeout(() => ws.close(4003, 'register rejected'), 10).unref()
           return { ok: false, heartbeatMs: 0, reason: outcome.reason }
         }
-        registered = true
-        clearTimeout(registerTimer)
-        return { ok: true, heartbeatMs: outcome.heartbeatMs ?? registry.heartbeatIntervalMs }
+        protocol = outcome.protocol
+        return { ok: true, heartbeatMs: outcome.heartbeatMs, protocol }
       },
       heartbeat: (nodeId: string, input?: NodeHeartbeatInput) => registry.noteHeartbeat(nodeId, ws, input),
       onEnvWatchEvent: (event: Parameters<HubConnectionLocal['onEnvWatchEvent']>[0]) => callbacks?.onEnvWatchEvent(event),
@@ -93,6 +95,8 @@ export function attachNodeWsGateway(server: HttpServer, options: NodeWsGatewayOp
 
     const rpc = createBirpc<NodeSideFunctions, typeof local>(local, {
       onRequest: async (req, next) => {
+        // Publication can synchronously wake work. Send the negotiated result before the first call.
+        if (!registered && req.m !== 'nodeProbeUpgrade') await registrationSent
         let rejectWrite: ((err: Error) => void) | undefined
         const writeFailed = new Promise<never>((_, reject) => { rejectWrite = reject })
         writeRejectors.set(req, (err) => {
@@ -106,6 +110,11 @@ export function attachNodeWsGateway(server: HttpServer, options: NodeWsGatewayOp
         try { await Promise.race([callPromise, writeFailed]) } finally { rejectWrite = undefined }
       },
       post: (data) => {
+        // birpc events bypass onRequest, so enforce the negotiated set at the write boundary.
+        if (data.t === 'q' && !(registering && data.m === 'nodeProbeUpgrade') &&
+            (!registered || !protocol || !nodeRpcAllowed(protocol, data.m))) {
+          throw new Error(`RPC ${data.m} was not negotiated`)
+        }
         const onWriteErr = typeof data === 'object' && data !== null ? writeRejectors.get(data) : undefined
         if (onWriteErr) writeRejectors.delete(data)
         if (ws.readyState !== ws.OPEN) {
@@ -121,6 +130,11 @@ export function attachNodeWsGateway(server: HttpServer, options: NodeWsGatewayOp
             if (!(sendError instanceof NodeTransportClosedError)) log(`node RPC transport error (async-send): ${formatTransportError(sendError)}`)
             terminateIfClosed()
           })
+          if (protocol && data?.r?.protocol === protocol) {
+            registered = true
+            clearTimeout(registerTimer)
+            release()
+          }
         } catch (err) {
           const sendError = toSendError(err)
           if (onWriteErr) { onWriteErr(sendError); return }
@@ -143,17 +157,23 @@ export function attachNodeWsGateway(server: HttpServer, options: NodeWsGatewayOp
         return false
       },
       serialize: (data) => data,
-      deserialize: (data) => data as never,
+      deserialize: (data) => {
+        if (data?.t === 'q' && data.m === 'register' && !data.i) {
+          ws.close(4003, 'registration requires a reply')
+          throw new Error('registration requires a reply')
+        }
+        return data
+      },
       timeout: 35 * 60 * 1000,
     })
 
-    const cleanup = () => { clearTimeout(registerTimer); rpc.$close() }
+    const cleanup = () => { clearTimeout(registerTimer); rpc.$close(); protocol = undefined; release() }
     ws.once('close', cleanup)
     ws.once('error', () => { cleanup(); ws.terminate() })
   }
 
   return {
-    get onlineCount() { return registry.list().length },
+    get onlineCount() { return registry.list().filter(c => c.protocol.rpcVersion !== null).length },
     close: route.close,
   }
 }

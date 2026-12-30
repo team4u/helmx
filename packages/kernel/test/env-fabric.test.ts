@@ -1,3 +1,4 @@
+import { NODE_RPC_OFFER } from '@helmx/protocol'
 import assert from 'node:assert/strict'
 import { openNodeGateway, connectProbe } from './helpers/node-fixture.js'
 import net from 'node:net'
@@ -168,7 +169,7 @@ describe('EnvFabric node connectivity and remote execution', () => {
     const { rpc: hubRpc, close } = await connectProbe(hub.wsUrl, 'node-rev')
     t.onTestFinished(close)
 
-    const regP = hubRpc.register({ nodeId: 'node-rev', token: TOKEN, hostname: 'revoke-probe', platform: process.platform })
+    const regP = hubRpc.register({ ...NODE_RPC_OFFER, nodeId: 'node-rev', token: TOKEN, hostname: 'revoke-probe', platform: process.platform })
     await withTimeout(authEntered.promise, 5_000, 'auth started')
     hub.fabric.control.disconnect('node-rev')
     allowAuth.resolve(true)

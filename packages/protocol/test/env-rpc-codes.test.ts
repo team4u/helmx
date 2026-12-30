@@ -1,3 +1,4 @@
+import { NODE_RPC_OFFER, isNodeProtocol, isNodeRpcRange, negotiateNodeProtocol, nodeRpcAllowed } from '../src/index.js'
 import { describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import type {
@@ -40,6 +41,30 @@ describe('env-rpc error codes, installMode/autoUpgrade, and tunnel DTO contracts
     assert.deepEqual([drainingError.code, sourceError.code, typeof rpc.envExec], ['node_draining', 'source_mode', 'function'])
   })
 
+  it('selects the highest common version independently and never grants a capability outside the intersection', () => {
+    for (const range of [null, {}, { min: 0, max: 1 }, { min: 2, max: 1 }, { min: 1.5, max: 2 }, { min: 1, max: 2 ** 53 }]) {
+      assert.equal(isNodeRpcRange(range), false)
+    }
+    const peer = { rpcRange: { min: 2, max: 5 }, upgradeRange: { min: 1, max: 4 }, capabilities: { ...NODE_RPC_OFFER.capabilities, envWatch: false } }
+    const local = { rpcRange: { min: 1, max: 3 }, upgradeRange: { min: 4, max: 5 }, capabilities: { ...NODE_RPC_OFFER.capabilities, tunnel: false } }
+    const selected = negotiateNodeProtocol(peer, local)
+    assert.deepEqual([selected.rpcVersion, selected.upgradeVersion], [3, 4])
+    assert.equal(isNodeProtocol(selected, peer, 4), true)
+    assert.equal(isNodeProtocol(selected, peer, null), false)
+    assert.equal(isNodeProtocol({ ...selected, rpcVersion: 6 }, peer, 4), false)
+    assert.equal(isNodeProtocol({ ...selected, capabilities: NODE_RPC_OFFER.capabilities }, peer, 4), false)
+    assert.equal(nodeRpcAllowed(selected, 'envWatchOpen'), false)
+    assert.equal(nodeRpcAllowed(selected, 'nodeTunnelOpen'), false)
+    assert.equal(nodeRpcAllowed(selected, 'envExec'), true)
+    const onlyUpgrade = negotiateNodeProtocol(peer)
+    assert.equal(nodeRpcAllowed(onlyUpgrade, 'envExec'), false)
+    assert.equal(nodeRpcAllowed(onlyUpgrade, 'nodeUpgrade'), true)
+    assert.equal(isNodeProtocol({ ...onlyUpgrade, capabilities: local.capabilities }, peer, 1), false)
+    const onlyBusiness = negotiateNodeProtocol({ ...NODE_RPC_OFFER, upgradeRange: { min: 2, max: 2 } })
+    assert.equal(nodeRpcAllowed(onlyBusiness, 'envExec'), true)
+    assert.equal(nodeRpcAllowed(onlyBusiness, 'nodeCheckUpgrade'), false)
+  })
+
   it('supports optional installMode, autoUpgrade phases, and TCP tunnel DTOs', () => {
     const mode: NodeInstallMode = 'source'
     const phases: readonly NodeAutoUpgradePhase[] = ['pending', 'upgrading', 'failed', 'source_skipped', 'unknown_mode', 'not_supported']
@@ -48,8 +73,8 @@ describe('env-rpc error codes, installMode/autoUpgrade, and tunnel DTO contracts
     const legacyNode: NodeInfo = { id: 'legacy-1', kind: 'byom', online: true }
     const legacySkippedNode: NodeInfo = { id: 'legacy-2', kind: 'byom', online: true, autoUpgrade: unknownModeUpgrade }
     const modernNode: NodeInfo = { id: 'dev-1', kind: 'byom', online: true, installMode: mode, autoUpgrade }
-    const reg: NodeRegisterInput = { nodeId: 'dev-1', token: 'dev-1:s', hostname: 'devbox', platform: 'linux', installMode: mode }
-    const legacyReg: NodeRegisterInput = { nodeId: 'legacy-1', token: 'legacy-1:s', hostname: 'oldbox', platform: 'linux' }
+    const reg: NodeRegisterInput = { ...NODE_RPC_OFFER, nodeId: 'dev-1', token: 'dev-1:s', hostname: 'devbox', platform: 'linux', installMode: mode }
+    const legacyReg: NodeRegisterInput = { ...NODE_RPC_OFFER, nodeId: 'legacy-1', token: 'legacy-1:s', hostname: 'oldbox', platform: 'linux' }
     const tcp: NodeTunnelTarget = { host: '127.0.0.1', port: 8080 }
     const openInput: NodeTunnelOpenInput = { tunnelId: 't-tcp', host: '127.0.0.1', port: 8080 }
 

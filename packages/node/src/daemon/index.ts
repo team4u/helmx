@@ -26,7 +26,7 @@ export interface NodeDaemonOptions {
 }
 
 export interface NodeDaemon extends
-  Pick<DaemonConnectionManager, 'isConnected' | 'lastRejectReason' | 'waitUntilRegistered' | 'close'>,
+  Pick<DaemonConnectionManager, 'isConnected' | 'currentProtocol' | 'lastRejectReason' | 'waitUntilRegistered' | 'close'>,
   Pick<DaemonUpgradeController, 'checkUpgrade' | 'upgrade' | 'confirmUpgrade' | 'isUpgrading'> {
   readonly identity: NodeIdentity;
   readonly hubUrl: string;
@@ -70,6 +70,7 @@ export async function createNodeDaemon(options: NodeDaemonOptions): Promise<Node
     identity,
     hubUrl,
     isConnected: connection.isConnected,
+    currentProtocol: connection.currentProtocol,
     lastRejectReason: connection.lastRejectReason,
     waitUntilRegistered: connection.waitUntilRegistered,
     close: connection.close,

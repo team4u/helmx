@@ -1,4 +1,5 @@
 /** Compute node and remote execution environment RPC protocol (Hub <-> BYOM node, WS + birpc). */
+import { isJsonObject } from './utils.js'
 import type { RequestBody } from './request-schemas.js'
 import type { EnvWatchOpen, EnvWatchHandle, EnvWatchEvent } from './env-watch.js'
 import type { NodeConnectGuide } from './node-connect.js'
@@ -54,15 +55,92 @@ export interface NodeHealthSnapshot {
   diskTotalBytes?: number
 }
 
-/** Capabilities declared by a node daemon at registration (absence = unsupported). */
-export interface NodeCapabilities {
-  upgrades: boolean
-  pipeProcess?: boolean
-  envScanTree?: boolean
-  envWatch?: boolean
+export interface NodeRpcRange {
+  readonly min: number
+  readonly max: number
 }
 
-export type DaemonNodeCapabilities = Readonly<Required<NodeCapabilities>>
+/** Package SemVer is deployment metadata. Neither wire version is inferred from it. */
+export const NODE_RPC_OFFER = Object.freeze({
+  rpcRange: Object.freeze({ min: 1, max: 1 }),
+  upgradeRange: Object.freeze({ min: 1, max: 1 }),
+  capabilities: Object.freeze({ upgrades: true, pipeProcess: true, envScanTree: true, envWatch: true, tunnel: true, pathUsage: true }),
+})
+
+export type NodeCapabilities = { readonly [K in keyof typeof NODE_RPC_OFFER.capabilities]: boolean }
+export interface NodeRpcOffer {
+  readonly rpcRange: NodeRpcRange
+  readonly upgradeRange: NodeRpcRange | null
+  readonly capabilities: NodeCapabilities
+}
+
+export interface NodeProtocol {
+  readonly rpcVersion: number | null
+  readonly upgradeVersion: number | null
+  readonly capabilities: NodeCapabilities
+}
+
+export interface NodeUpgradeProbe {
+  version: number
+  nonce: string
+}
+
+export const MANUAL_NODE_UPGRADE = 'Upgrade @helmx/node manually on the remote host and restart helmx-node.'
+
+export function isNodeRpcRange(value: unknown): value is NodeRpcRange {
+  return isJsonObject(value) && typeof value.min === 'number' && Number.isSafeInteger(value.min) && value.min > 0 &&
+    typeof value.max === 'number' && Number.isSafeInteger(value.max) && value.max >= value.min
+}
+
+export function commonNodeRpcVersion(a: NodeRpcRange, b: NodeRpcRange): number | null {
+  const max = Math.min(a.max, b.max)
+  return max >= Math.max(a.min, b.min) ? max : null
+}
+
+const capabilityKeys = Object.keys(NODE_RPC_OFFER.capabilities) as (keyof NodeCapabilities)[]
+export function isNodeCapabilities(value: unknown): value is NodeCapabilities {
+  return isJsonObject(value) && capabilityKeys.every(key => typeof value[key] === 'boolean')
+}
+
+/** The upgrade intersection remains provisional until the peer answers the per-socket probe. */
+export function negotiateNodeProtocol(peer: NodeRpcOffer, local: NodeRpcOffer = NODE_RPC_OFFER): NodeProtocol {
+  const rpcVersion = commonNodeRpcVersion(peer.rpcRange, local.rpcRange)
+  const upgradeVersion = peer.capabilities.upgrades && local.capabilities.upgrades && peer.upgradeRange && local.upgradeRange
+    ? commonNodeRpcVersion(peer.upgradeRange, local.upgradeRange) : null
+  const capabilities = Object.fromEntries(capabilityKeys.map(key => [key, key === 'upgrades'
+    ? upgradeVersion !== null : rpcVersion !== null && peer.capabilities[key] && local.capabilities[key]])) as NodeCapabilities
+  return Object.freeze({ rpcVersion, upgradeVersion, capabilities: Object.freeze(capabilities) })
+}
+
+export function isNodeProtocol(value: unknown, offer: NodeRpcOffer, probedVersion: number | null): value is NodeProtocol {
+  if (!isJsonObject(value)) return false
+  const { rpcVersion, upgradeVersion, capabilities } = value
+  const within = (v: unknown, range: NodeRpcRange | null) => v === null || (range !== null && typeof v === 'number' && Number.isSafeInteger(v) && v >= range.min && v <= range.max)
+  return within(rpcVersion, offer.rpcRange) && within(upgradeVersion, offer.upgradeRange) &&
+    (upgradeVersion === null || upgradeVersion === probedVersion) && isNodeCapabilities(capabilities) &&
+    capabilities.upgrades === (upgradeVersion !== null) && capabilityKeys.every(key => !capabilities[key] ||
+      (offer.capabilities[key] && (key === 'upgrades' || rpcVersion !== null)))
+}
+
+export function nodeProtocolDiagnostic(protocol: NodeProtocol): string | undefined {
+  if (protocol.rpcVersion === null) return `No common business RPC version. ${protocol.upgradeVersion === null ? MANUAL_NODE_UPGRADE : 'Only the verified upgrade channel is available.'}`
+  if (protocol.upgradeVersion === null) return `No verified upgrade channel. ${MANUAL_NODE_UPGRADE}`
+  return undefined
+}
+
+export function nodeRpcAllowed(protocol: NodeProtocol, method: string): boolean {
+  if (typeof method !== 'string') return false
+  if (method === 'nodeCheckUpgrade' || method === 'nodeUpgrade') return protocol.upgradeVersion !== null
+  if (protocol.rpcVersion === null) return false
+  switch (method) {
+    case 'nodeTunnelOpen': case 'nodeTunnelAbort': return protocol.capabilities.tunnel
+    case 'nodePipeOpen': case 'nodePipeAbort': return protocol.capabilities.pipeProcess
+    case 'envWatchOpen': case 'envWatchStop': return protocol.capabilities.envWatch
+    case 'envScanTree': return protocol.capabilities.envScanTree
+    case 'envPathUsage': return protocol.capabilities.pathUsage
+    default: return method.startsWith('env')
+  }
+}
 
 export interface NodeAutoUpgradeStatus {
   status: NodeAutoUpgradePhase
@@ -93,6 +171,8 @@ export interface NodeInfo {
   id: string
   kind: 'local' | 'byom'
   online: boolean
+  protocol?: NodeProtocol
+  protocolDiagnostic?: string
   hostname?: string
   platform?: string
   version?: string
@@ -149,7 +229,7 @@ export interface NodeConnectInput {
   token: string
 }
 
-export interface NodeRegisterInput {
+export interface NodeRegisterInput extends NodeRpcOffer {
   nodeId: string
   token: string
   hostname: string
@@ -157,13 +237,9 @@ export interface NodeRegisterInput {
   version?: string
   installMode?: NodeInstallMode
   upgradeAttemptId?: string
+  pendingActivation?: true
   hubUrl?: string
   health?: NodeHealthSnapshot
-  capabilities?: NodeCapabilities
-}
-
-export type DaemonNodeRegisterInput = Omit<NodeRegisterInput, 'capabilities'> & {
-  readonly capabilities: DaemonNodeCapabilities
 }
 
 export interface NodeUpgradeCommit {
@@ -178,11 +254,9 @@ export interface NodeHeartbeatInput {
   upgradeCommit?: NodeUpgradeCommit
 }
 
-export interface NodeRegisterResult {
-  ok: boolean
-  heartbeatMs: number
-  reason?: string
-}
+export type NodeRegisterResult =
+  | { ok: true; heartbeatMs: number; protocol: NodeProtocol; reason?: never }
+  | { ok: false; heartbeatMs: 0; reason: string }
 
 export interface EnvExecRequest {
   command: string | string[]
@@ -454,6 +528,7 @@ export interface NodeEnvRpcFunctions {
   envExec(input: EnvExecInput): Rpc<EnvExecOk>
   envAbortExec(execId: string): Promise<void>
   envCleanup(cwd?: string): Promise<void>
+  nodeProbeUpgrade?(input: NodeUpgradeProbe): Promise<NodeUpgradeProbe>
   nodeCheckUpgrade?(input: NodeUpgradeCheckInput): Rpc<NodeUpgradeCheckResult>
   nodeUpgrade?(input: NodeUpgradeRpcInput): Rpc<NodeUpgradeResult>
   nodeTunnelOpen?(input: NodeTunnelOpenInput): Rpc<null>

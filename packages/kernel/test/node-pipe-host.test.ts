@@ -3,7 +3,7 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { RegistrySocket } from './helpers/registry-socket.js'
 import { PassThrough } from 'node:stream'
-import { type OpenPipeProcessInput, type PipeProcessExit, type PipeProcessHandle } from '@helmx/protocol'
+import { NODE_RPC_OFFER, type OpenPipeProcessInput, type PipeProcessExit, type PipeProcessHandle } from '@helmx/protocol'
 import { createEnvFabric } from '@helmx/envfabric'
 import { testRegistryOf } from '@helmx/envfabric/testing'
 import { PluginHost } from '../src/plugins/index.js'
@@ -86,7 +86,7 @@ test('KernelRuntime.describeNodeBusy checks hasBlockingPipes (blocks on blocking
   let pipeId = ''
   const outcome = await registry.register(
     socket.connection,
-    { nodeId: 'busy-node', token: issued.token, hostname: 'h', platform: 'linux', capabilities: { upgrades: true, pipeProcess: true } },
+    { ...NODE_RPC_OFFER, nodeId: 'busy-node', token: issued.token, hostname: 'h', platform: 'linux' },
     () => ({ $close() {}, nodePipeOpen: async (input: { pipeId: string }) => { pipeId = input.pipeId; return { ok: true, value: null } } }) as never,
   )
   assert.equal(outcome.accepted, true)

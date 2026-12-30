@@ -3,7 +3,7 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
-import { HelmxError, type NodeEnvRpcFunctions } from '@helmx/protocol'
+import { NODE_RPC_OFFER, HelmxError, type NodeEnvRpcFunctions } from '@helmx/protocol'
 import type { WebSocket as WsSocket } from 'ws'
 import { NodeRemoteExec } from '../src/runtime/node-manager/remote-exec.js'
 import { createEnvFabric, RemoteExecutionEnv, type NodeRpcResolver } from '@helmx/envfabric'
@@ -26,7 +26,7 @@ test('node_draining semantics: openTunnel 503, remote-env exec pass-through (no 
     })
     const reg = await testRegistryOf(fabric).register(
       socket as unknown as WsSocket,
-      { nodeId: 'drain-node', token: 'drain-node:secret', hostname: 'h', platform: 'linux' },
+      { ...NODE_RPC_OFFER, nodeId: 'drain-node', token: 'drain-node:secret', hostname: 'h', platform: 'linux' },
       () => ({
         $close() {},
         nodeTunnelOpen: async () => ({ ok: false, error: { code: 'node_draining', message: 'daemon is draining (upgrade in progress)' } }),
