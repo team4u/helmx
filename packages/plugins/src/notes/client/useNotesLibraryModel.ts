@@ -158,7 +158,7 @@ function useWorkspaceHost(props: NotesLibraryScreenProps) {
   )
   const allNotes = useMemo(() => index?.notes ?? [], [index])
   return {
-    ...useCommentDrafts(activeVaultId, sourceConversationId(params['sourceConversationId']), protectedInput),
+    ...useCommentDrafts(JSON.stringify([activeVaultId, activeVaultNodeId, activeVaultInfo?.path]), sourceConversationId(params['sourceConversationId']), protectedInput),
     ctx, locale, isSplit, hostTabActive, pinHostTab, closeHostTab, getConversationWorkingSet, previewConversation,
     activeVaultId, folder, selectedPath, anchor, revision, metaRev, sourcesKey, vaults, index, allNotes,
     activeVaultOffline, persistedExpandedDirs, writeExpandedDirs, setPersistedVaultId,

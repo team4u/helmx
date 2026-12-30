@@ -1184,6 +1184,7 @@ export class NotesWorkspaceStore {
         ...vaultActionParam(vaultId), path,
         ...(remove && { deleteOrphanAssets: true }), ...(excludeAssets.length && { excludeAssets }),
       })
+      if (this.host.activeVaultId === vaultId) this.host.removeCommentDrafts(new Set([path]))
       const count = this.evictDeletedAssets(vaultId, result?.deletedAssets)
       const doc = this.getSession(key)?.resources
       if (doc) this.resetEditorResources(doc)
@@ -1276,6 +1277,7 @@ export class NotesWorkspaceStore {
     const deletedPaths = new Set<string>(Array.isArray(res?.deletedNotes) ? res.deletedNotes : [])
     const session = this.state.document
     if (session?.vaultId === targetVaultId && session.path.startsWith(prefix)) deletedPaths.add(session.path)
+    if (this.host.activeVaultId === targetVaultId) this.host.removeCommentDrafts(deletedPaths)
     for (const path of deletedPaths) {
       const key = makeNoteTabKey(targetVaultId, path)
       this.closeHostDocumentByKey(key, { force: true })

@@ -34,7 +34,8 @@ function parseDrafts(raw: unknown): Drafts | undefined {
 
 export function canPersistComments(draft: CommentDraft) {
   return !containsSensitiveCredentialPattern(draft.summary) && !draft.comments.some(({ anchor, comment }) =>
-    containsSensitiveCredentialPattern(comment) || containsSensitiveCredentialPattern(anchor.prefix + anchor.quote + anchor.suffix))
+    containsSensitiveCredentialPattern(comment) || containsSensitiveCredentialPattern(anchor.quote)
+    || containsSensitiveCredentialPattern(anchor.prefix + anchor.quote + anchor.suffix))
 }
 
 export function useCommentDrafts(vault: string, source?: number, protectedInput = false) {
@@ -44,6 +45,13 @@ export function useCommentDrafts(vault: string, source?: number, protectedInput 
     tier: 'local', scopeKey: `vault:${vault}`, parse: parseDrafts, maxBytes: 512 * 1024,
     serialize: drafts => protectedInput ? undefined : Object.fromEntries(Object.entries(drafts).filter(([, draft]) => canPersistComments(draft))),
   })
+  function removeCommentDrafts(paths: ReadonlySet<string>) {
+    set(current => {
+      const next = { ...current }
+      for (const key of Object.keys(next)) if (paths.has(key.slice(key.indexOf(':') + 1))) delete next[key]
+      return next
+    })
+  }
   function moveCommentDraft(from: string, to: string) {
     set(current => {
       let next = current
@@ -70,5 +78,5 @@ export function useCommentDrafts(vault: string, source?: number, protectedInput 
       return next
     })
   }
-  return { protectedInput, commentSource: source, commentDraft: (path: string) => commentDrafts[draftKey(path)], updateCommentDraft, moveCommentDraft }
+  return { protectedInput, commentSource: source, commentDraft: (path: string) => commentDrafts[draftKey(path)], updateCommentDraft, moveCommentDraft, removeCommentDrafts }
 }
