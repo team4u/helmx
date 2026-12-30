@@ -135,6 +135,8 @@ export interface TerminalPipeProvider {
 }
 
 export interface TerminalChannelClient {
+  check?: () => void
+  checkControl?: () => void
   send(data: string | Uint8Array): void
   onMessage(fn: (data: string | Uint8Array) => void): void
   onClose(fn: (code?: number, reason?: string) => void): void

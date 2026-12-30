@@ -51,6 +51,7 @@ export interface TerminalAttachmentSource { bytes: Uint8Array; filename?: string
 
 export async function readAttachmentSource(
   host: Pick<HelmxHostApi, 'readArtifact' | 'scopedFs'>, session: TerminalSession, input: UploadAttachmentInput, context: PluginActionContext,
+  guardSource: (id: number) => void,
 ): Promise<TerminalAttachmentSource> {
   const maxBytes = MAX_TERMINAL_ATTACHMENT_BYTES
   if (input.artifactId !== undefined) {
@@ -60,6 +61,7 @@ export async function readAttachmentSource(
     if (input.conversationId !== undefined && metadata.conversationId !== input.conversationId) {
       throw new HelmxError('artifact_forbidden', 'Attachment does not belong to the specified source conversation', 403)
     }
+    if (metadata.conversationId !== conversationId) guardSource(metadata.conversationId)
     return { bytes, filename: input.filename ?? metadata.name, contentType: metadata.mimeType }
   }
   const source = input.sourcePath
@@ -224,11 +226,13 @@ export class TerminalAttachmentStore {
 
       const relPath = `${relDir}/${filename}`
       const fs = this.#deps.scopedFs({ nodeId: session.nodeId, rootPath })
+      assertSessionStillOpen?.()
       await fs.writeBinary(relPath, bytes, { mkdirParents: true, maxBytes: this.#maxBytes, ...(signal ? { signal } : {}) })
-      const canonRoot = await fs.canonicalRoot(signal)
+      // Keep cleanup coordinates even when authorization changes before canonicalRoot returns.
       if (restricted || session.nodeId !== 'local') {
-        this.#recordTrackedLocation(session.id, { kind: restricted ? 'restricted' : 'remote-cache', nodeId: session.nodeId, rootPath: canonRoot, relDir })
+        this.#recordTrackedLocation(session.id, { kind: restricted ? 'restricted' : 'remote-cache', nodeId: session.nodeId, rootPath, relDir })
       }
+      const canonRoot = await fs.canonicalRoot(signal)
       return { path: joinTargetAbsolutePath(canonRoot, relPath, platform), filename, mime, size: bytes.byteLength, restricted }
     })
   }

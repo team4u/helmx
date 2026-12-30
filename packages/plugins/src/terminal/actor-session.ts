@@ -134,6 +134,7 @@ export interface TerminalActorTiming {
 }
 
 interface ActorInput {
+  check?: () => void
   text?: string | Uint8Array
   enter?: boolean
   keys?: readonly string[]
@@ -603,7 +604,10 @@ export class TerminalActor {
 
   async #sendInputNow(input: ActorInput): Promise<void> {
     const signal = input.signal ? AbortSignal.any([input.signal, this.signal]) : this.signal
-    const assertLive = () => { if (signal.aborted) throw new HelmxError('aborted', 'Terminal send aborted', 499) }
+    const assertLive = () => {
+      if (signal.aborted) throw new HelmxError('aborted', 'Terminal send aborted', 499)
+      input.check?.()
+    }
     const sleepOrAbort = async (ms: number) => {
       if (ms > 0) await abortableSleep(ms, signal)
       assertLive()
@@ -668,18 +672,19 @@ export class TerminalActor {
   #scheduleClientResize(client: ClientAttachment, cols: number, rows: number): void {
     this.#timers.schedule('resize', this.#resizeDebounceMs, () => {
       if (!client.focused || !this.#clients.has(client.id) || this.#disposed || !this.#pipe) return
+      try { client.conn.checkControl?.() } catch { return }
       this.#cols = clampCols(cols)
       this.#rows = clampRows(rows)
       void this.#sendControlCommand(this.#adapter.buildControlResizeCommand(this.#cols, this.#rows)).catch(() => undefined)
     })
   }
 
-  async syncViewport(operation: 'redraw' | 'resync' | { cols: number; rows: number }) {
+  async syncViewport(operation: 'redraw' | 'resync' | { cols: number; rows: number }, check?: () => void) {
     if (!this.#pipe) throw new HelmxError('terminal_not_attached', `Terminal '${this.id}' is detached`, 409)
     if (typeof operation === 'object') {
       this.#timers.cancel('resize')
       await this.#sendControlCommand(this.#adapter.buildControlResizeCommand(operation.cols, operation.rows))
-    } else if (operation === 'redraw') await this.#redrawPane()
+    } else if (operation === 'redraw') await this.#redrawPane(check)
     const meta = this.#applyPaneGeometry(await this.#sendControlCommand(this.#adapter.buildControlHydrationQueryCommand(this.#paneTarget())))
     if (!meta) throw new HelmxError('terminal_metadata_invalid', 'Cannot determine live terminal geometry', 502)
     const result = { cols: meta.cols, rows: meta.rows, alternateScreen: meta.alternateOn }
@@ -689,30 +694,33 @@ export class TerminalActor {
     return { ...result, content: (await this.captureVisibleScreenLines()).join('\n') }
   }
 
-  async #redrawPane(): Promise<void> {
+  async #redrawPane(check?: () => void): Promise<void> {
+    check?.()
     const node = this.#provider.getNodeInfo(this.#session.nodeId)
     if (this.#hasDirectNonShellRoot && this.#panePid !== undefined && node?.online && node.platform !== 'win32') {
       await this.#provider.exec(this.#session.nodeId, 'kill', ['-CONT', String(this.#panePid)], { timeoutMs: 3_000, detachable: true }).catch(() => undefined)
       if (this.#disposed || !this.#pipe) return
     }
+    check?.()
     const cols = this.#cols, rows = this.#rows
     if (cols > 11) await this.#sendControlCommand(this.#adapter.buildControlResizeCommand(cols - 1, rows))
     await this.#sendControlCommand(this.#adapter.buildControlResizeCommand(cols, rows))
   }
 
-  async triggerRedraw(client?: ClientAttachment): Promise<void> {
+  async triggerRedraw(client?: ClientAttachment, check = client?.conn.checkControl): Promise<void> {
     if (!this.#pipe) return
-    await this.#redrawPane()
+    await this.#redrawPane(check)
     if (client && this.#clients.has(client.id)) this.#beginClientHydration(client)
     else this.#rehydrateAllClients()
   }
 
-  async clearScreen(): Promise<{ clearedHistory: boolean; alternateScreen: boolean }> {
+  async clearScreen(check?: () => void): Promise<{ clearedHistory: boolean; alternateScreen: boolean }> {
     if (!this.#pipe) {
       throw new HelmxError('node_offline', `Terminal '${this.#session.id}' control pipe is detached or node '${this.#session.nodeId}' is offline`, 409, { id: this.#session.id, nodeId: this.#session.nodeId })
     }
     await this.refreshMetadata().catch(() => undefined)
-    if (this.#alternateOn) { await this.triggerRedraw(); return { clearedHistory: false, alternateScreen: true } }
+    check?.()
+    if (this.#alternateOn) { await this.triggerRedraw(undefined, check); return { clearedHistory: false, alternateScreen: true } }
     const target = this.#paneTarget()
     if (this.#stateMachine.processState !== 'exited') {
       await this.#sendControlCommand(this.#adapter.buildControlSendNamedKeyCommand(target, 'C-l')).catch(() => undefined)
@@ -720,6 +728,7 @@ export class TerminalActor {
     if (this.#adapter.clearHistoryMode === 'exec') {
       await this.#probe.ensureReady()
       const { adapter, runtimeContext } = this.#probe.backend
+      check?.()
       const res = await this.#provider.exec(
         this.#session.nodeId, runtimeContext.binaryPath,
         adapter.buildClearHistoryArgs(this.#session.ownerId, this.#session.tmuxSessionName),
@@ -733,6 +742,7 @@ export class TerminalActor {
         throw new HelmxError('terminal_clear_failed', `Failed to clear terminal history on node '${this.#session.nodeId}': ${res.stderr.trim() || `exit ${res.exitCode}`}`, 500, { id: this.#session.id, nodeId: this.#session.nodeId })
       }
     } else {
+      check?.()
       await this.#sendControlCommand(this.#adapter.buildControlClearHistoryCommand(target))
     }
     this.#ringBuffer.clear()
@@ -771,9 +781,11 @@ export class TerminalActor {
     const target = this.#paneTarget()
     void (async () => {
       try {
+        client.conn.check?.()
         if (applyClientSize && client.cols !== undefined && client.rows !== undefined && (client.focused || this.#focusedClientCount() === 0)) {
           const tc = clampCols(client.cols), tr = clampRows(client.rows)
           if (tc !== this.#cols || tr !== this.#rows) {
+            client.conn.checkControl?.()
             this.#timers.cancel('resize')
             await this.#sendControlCommand(this.#adapter.buildControlResizeCommand(tc, tr))
             if (!isCurrent()) return
@@ -838,15 +850,18 @@ export class TerminalActor {
 
   #handleClientMessage(client: ClientAttachment, raw: string | Uint8Array): void {
     if (!this.#clients.has(client.id)) return
-    if (raw instanceof Uint8Array) { void this.sendInput({ text: raw, bracketedPaste: false, humanInteraction: true }).catch(() => undefined); return }
+    if (raw instanceof Uint8Array) { void this.sendInput({ text: raw, bracketedPaste: false, humanInteraction: true, check: client.conn.check }).catch(() => undefined); return }
     let msg: TerminalClientControlMessage
     try { msg = JSON.parse(raw) as TerminalClientControlMessage } catch { return }
     if (!msg || typeof msg !== 'object') return
+    if (msg.type === 'resize' || msg.type === 'redraw' || msg.type === 'resync' || msg.type === 'reconnect') {
+      try { client.conn.checkControl?.() } catch { return }
+    }
     switch (msg.type) {
-      case 'data': if (typeof msg.data === 'string') void this.sendInput({ text: msg.data, bracketedPaste: false, humanInteraction: true }).catch(() => undefined); break
+      case 'data': if (typeof msg.data === 'string') void this.sendInput({ text: msg.data, bracketedPaste: false, humanInteraction: true, check: client.conn.check }).catch(() => undefined); break
       case 'keys':
         if (Array.isArray(msg.keys) && msg.keys.length > 0 && msg.keys.length <= MAX_SEND_KEYS && msg.keys.every((k): k is string => typeof k === 'string' && isAllowedNamedKey(k))) {
-          void this.sendInput({ keys: msg.keys, humanInteraction: true }).catch(() => undefined)
+          void this.sendInput({ keys: msg.keys, humanInteraction: true, check: client.conn.check }).catch(() => undefined)
         }
         break
       case 'resize':
