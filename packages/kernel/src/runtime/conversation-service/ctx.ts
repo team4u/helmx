@@ -15,6 +15,7 @@ import {
   type GuardedMutationExpectation,
   type PluginContextResolver,
   type Profile,
+  type ResourceTick,
   type PluginUiContribution, type QuietReplyInputs, type QuietReplySource,
 } from '@helmx/protocol'
 import type { PluginHost } from '../../plugins/plugin-host.js'
@@ -61,6 +62,7 @@ export interface ConversationServiceOptions {
   readonly assertResultReady: (id: number, members: readonly number[]) => void
   readonly hasGroupMembership: (conversationId: number) => boolean
   readonly requiresHostTools: (conversationId: number) => boolean
+  readonly guardConversationAccess: (id: number, ticks: readonly ResourceTick[], expectedGeneration?: number) => () => void
   readonly guardInputScopes: (conversationId: number, meta: Record<string, unknown>) => (() => void) | undefined
   readonly runInputHook: (payload: unknown) => Promise<{ action: string; value?: unknown; reason?: string; result?: unknown } | undefined>
   readonly isClosed: () => boolean
@@ -234,7 +236,12 @@ export function createConversationCtx(o: ConversationServiceOptions) {
       else o.registry.assertModelEnabled(resolved.provider, resolved.modelId)
     },
     async readConversationFile(id: number, path: string, options?: ReadConversationFileOptions): Promise<ConversationFileContent> {
-      return readWorkspaceFile(await ctx.fileAccess(id, path, options))
+      const assertRead = ctx.guardConversationAccess(id, ['read'])
+      const access = await ctx.fileAccess(id, path, options)
+      assertRead()
+      const result = await readWorkspaceFile(access)
+      assertRead()
+      return result
     },
     async fileAccess(id: number, path: string, options?: ReadConversationFileOptions): Promise<ReadWorkspaceFileDeps> {
       if (o.store.getConv(id) === undefined) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)

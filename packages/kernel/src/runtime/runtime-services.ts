@@ -33,6 +33,7 @@ import { AssetReloader } from './asset-reloader.js'
 import { helmxInputText } from './conversation-detail.js'
 import { requireConv } from './conversation-require.js'
 import { ConversationService } from './conversation-service.js'
+import { guardConversationAccess } from './conversation-service/resource-access.js'
 import {
   ConversationTreeQueryCache, conversationTreeBackground, conversationTreeDirectories, indexConversationTreeQuery,
   prepareConversationTreeQuery, readConversationTreeQuery,
@@ -448,6 +449,7 @@ export function assembleRuntimeServices(
       },
       hasGroupMembership: id => runtime.plugins.hasGroupMembership(id),
       requiresHostTools: id => runtime.plugins.requiresHostTools(id),
+      guardConversationAccess: (id, ticks, generation) => guardConversationAccess(pluginHost(), id, ticks, generation),
       guardInputScopes: (id, meta) => runtime.plugins.guardInputScopes(id, meta),
       runInputHook: (payload) => hookBridge.runHookChain('input', payload),
       isClosed,

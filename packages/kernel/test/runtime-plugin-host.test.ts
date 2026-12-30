@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
-import { CONVERSATION_INITIALIZER_CAPABILITY_ID, TOOL_PRESENTATION_META_MAX_BYTES, type ConversationInitializerCapability } from '@helmx/protocol'
+import { CONVERSATION_INITIALIZER_CAPABILITY_ID, CONVERSATION_MEMBERSHIP_CAPABILITY_ID, TOOL_PRESENTATION_META_MAX_BYTES, type ConversationInitializerCapability, type ConversationMembershipCapability } from '@helmx/protocol'
 import { actionToolAlias } from '../src/plugins/index.js'
 import { systemSectionsOf } from '../src/runtime/hook-projection.js'
 import { withResource, fauxToolMsg, assertRejectsCode, useTempDir, waitFor } from './helpers.js'
@@ -438,6 +438,13 @@ describe('real PluginHost integration', () => {
         conversationGroups: { doc: 'directory', membershipDoc: 'member', membershipField: 'group', label: 'Team', groupParam: 'team' },
       })
       ctx.doc('directory', { revision: 0, groups: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] }, { public: true })
+      ctx.provide<ConversationMembershipCapability>(CONVERSATION_MEMBERSHIP_CAPABILITY_ID, {
+        resolveMembership(id) {
+          let root = ctx.host.getConversation(id)
+          while (root.parentConversationId !== undefined) root = ctx.host.getConversation(root.parentConversationId)
+          return { rootConversationId: root.id, generation: 1, owner: { provider: pluginId, kind: 'team', id: members.get(root.id)!.group } }
+        },
+      })
       ctx.provide<ConversationInitializerCapability>(CONVERSATION_INITIALIZER_CAPABILITY_ID, {
         defaultGroupId: 'a',
         resolve({ init, sourceConversationId }) {

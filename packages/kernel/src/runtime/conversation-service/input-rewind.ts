@@ -58,6 +58,7 @@ export interface SubmitInputOptions {
   channel?: ConversationInputChannel
   assertBeforeCommit?: () => void
   expectedStateSeq?: number
+  expectedMembershipGeneration?: number
   readonly onAbort?: 'withdraw' | 'keep'
 }
 
@@ -576,10 +577,19 @@ async function openInputTarget(ctx: ConversationCtx, id: number) {
   return { convMeta, conversation }
 }
 
+export function guardInputAccess(ctx: ConversationCtx, id: number, opts: SubmitInputOptions) {
+  const rewrite = opts.replaceFromEntryId !== undefined
+  return ctx.guardConversationAccess(id, rewrite ? ['control', 'send', 'run'] : ['send', 'run'], opts.expectedMembershipGeneration)
+}
+
 async function preflight(ctx: ConversationCtx, id: number, text: string, opts: SubmitInputOptions, reportPluginId?: string) {
   // Only the host report port supplies this identity. Input origin, metadata and request IDs are not credentials.
-  const assertAccess = () => ctx.management.assertNotExclusive(id, reportPluginId)
-  assertAccess()
+  ctx.management.assertNotExclusive(id, reportPluginId)
+  const assertResource = guardInputAccess(ctx, id, opts)
+  const assertAccess = () => {
+    ctx.management.assertNotExclusive(id, reportPluginId)
+    assertResource()
+  }
   let expectedSeq = opts.expectedStateSeq
   let assertInputScopes: (() => void) | undefined
   let assertReferences: (() => void) | undefined
@@ -603,7 +613,10 @@ async function preflight(ctx: ConversationCtx, id: number, text: string, opts: S
     assertRequestId(requestId)
     const previous = await ctx.harness.commit(tx => tx.submissionByRequest(asConversationId(id), requestId), BACKGROUND_CONTEXT)
     ctx.assertNotDeleting(id)
-    if (previous !== undefined) return { status: 'accepted' as const, submissionId: previous.id }
+    if (previous !== undefined) {
+      assertAccess()
+      return { status: 'accepted' as const, submissionId: previous.id }
+    }
     assertBeforeCommit()
   }
   assertInputSize(id, Buffer.byteLength(text), MAX_INPUT_ENTRY_BYTES)
@@ -820,9 +833,11 @@ export async function continueConversation(
     throw new HelmxError('validation_error', `conversationId must be a positive safe integer (received ${String(id)})`, 400, { conversationId: id })
   }
   ctx.management.assertNotExclusive(id)
+  const assertResource = ctx.guardConversationAccess(id, ['control', 'run'])
   const assertContinueGuards = (): void => {
     ctx.checkGuards(id, opts?.mutationGuard, opts?.assertBeforeCommit)
     ctx.management.assertNotExclusive(id)
+    assertResource()
     assertNoPendingAsks(ctx, id, 'continue')
   }
   const { convMeta, conversation } = await openInputTarget(ctx, id)

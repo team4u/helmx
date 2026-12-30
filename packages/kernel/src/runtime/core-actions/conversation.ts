@@ -27,6 +27,7 @@ export type ConversationCommandsDeps = {
     ConversationService,
     | 'listConversationPage'
     | 'getConversation'
+    | 'guardConversationRead'
     | 'getConversationDetail'
     | 'getConversationEntry'
     | 'readQueuedInput'
@@ -76,6 +77,12 @@ export function createConversationCommands(
   plugins: Pick<PluginHost, 'assertConversationGroupScope'>,
 ): CoreOperationCommands<typeof CONVERSATION_CORE_OPERATIONS> {
   const { conversations } = deps
+  const read = async <T>(id: number, load: () => MaybePromise<T>) => {
+    const assertRead = conversations.guardConversationRead(id)
+    const result = await load()
+    assertRead()
+    return result
+  }
   const mutate = <T>(
     prepare: (body: Record<string, unknown>) => T,
     run: (id: number, value: T, access: MutationAccess, caller: CoreOperationCaller) => MaybePromise<unknown>,
@@ -140,13 +147,13 @@ export function createConversationCommands(
 
     'conversations.get': (input) => {
       const { conversationId, view = 'compact', ...page } = input
-      if (view === 'summary') return conversations.getConversation(conversationId)
-      return conversations.getConversationDetail(conversationId, { ...omitUndefined(page), view })
+      return read(conversationId, () => view === 'summary' ? conversations.getConversation(conversationId)
+        : conversations.getConversationDetail(conversationId, { ...omitUndefined(page), view }))
     },
 
-    'conversations.entry': (input) => conversations.getConversationEntry(input.conversationId, input.entryId),
+    'conversations.entry': ({ conversationId, entryId }) => read(conversationId, () => conversations.getConversationEntry(conversationId, entryId)),
 
-    'conversations.queued_input': async (input) => (await conversations.readQueuedInput(input.conversationId, input.submissionId)) ?? null,
+    'conversations.queued_input': ({ conversationId, submissionId }) => read(conversationId, async () => (await conversations.readQueuedInput(conversationId, submissionId)) ?? null),
 
     'conversations.grep': (options, caller) => {
       const query = options.conversationIds === undefined && caller.conversationId !== undefined
@@ -210,9 +217,9 @@ export function createConversationCommands(
       return conversations.deleteConversations(ids, caller.conversationId, expectedArchived, expectedSubtrees, assertScope)
     },
 
-    'conversations.artifacts_list': async (input) => {
-      const artifacts = await deps.artifacts.list(input.conversationId)
+    'conversations.artifacts_list': ({ conversationId }) => read(conversationId, async () => {
+      const artifacts = await deps.artifacts.list(conversationId)
       return artifacts.map(({ path: _path, ...metadata }) => metadata)
-    },
+    }),
   }
 }

@@ -56,7 +56,7 @@ async function fixture(t: TestContext) {
     plugins: [
       { id: COLLABORATION_PLUGIN_ID, definePlugin: registerConversationQueries },
       { id: pluginId, definePlugin(ctx) {
-        registerProjectArtifacts(ctx, { members: () => members, require(id) {
+        registerProjectArtifacts(ctx, { members: () => members, membership: () => ({ projectId: project.id, joinedAt: 1, generation: 1 }), require(id) {
           if (id !== project.id) throw new HelmxError('project_not_found', 'not found', 404)
           return project
         } })
