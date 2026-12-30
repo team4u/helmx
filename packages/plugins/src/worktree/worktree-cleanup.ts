@@ -179,6 +179,7 @@ async function checkRegisteredBranch(deps: WorktreeAllocatorDeps, record: Manage
 
 async function deleteBranchAgainstAuthority(deps: WorktreeAllocatorDeps, record: ManagedWorktreeRecord, authority: RepoAuthority, input: CleanupInput) {
   const { unmergedCommits } = await checkRegisteredBranch(deps, record, authority, input)
+  input.assertBeforeRemove?.()
   return deleteManagedBranch(deps, record.nodeId, authority.mainPath, record.branch, input.force === true || unmergedCommits === 0, input.signal)
 }
 
@@ -255,6 +256,7 @@ async function forceClearMissingRegistration(
     const fresh = store.requireById(record.id)
     if (fresh.status === 'removed') return cleanupResult(record, { removed: false, branchDeleted: fresh.branchDeleted === true })
     assertWorktreeUnoccupied(deps, store, redact, fresh, input.expectedHold)
+    input.assertBeforeRemove?.()
     const pruned = await pruneWorktreeRegistrations(deps, fresh.nodeId, authority.mainPath, input.signal)
     const branch = input.deleteBranch && !fresh.branchDeleted
       ? await deleteBranchAgainstAuthority(deps, fresh, authority, input)
@@ -352,9 +354,11 @@ export async function cleanupWorktree(
         }
       }
 
+      input.assertBeforeRemove?.()
       await deps.releaseIdleHolders?.(fresh.nodeId, fresh.path, fresh.conversationId, input.signal)
       const usageCheck = await assertPathUnusedByProcesses(deps, redact, fresh, { allowUnverifiedUsage: input.allowUnverifiedUsage, signal: input.signal })
 
+      input.assertBeforeRemove?.()
       const remove = await gitExec(deps, fresh.nodeId, locked.mainPath, ['worktree', 'remove', ...(input.force === true ? ['--force'] : []), fresh.path], input.signal)
       if (!remove.ok) {
         throw new HelmxError('worktree_remove_failed', `移除 worktree '${fresh.path}'（节点 ${fresh.nodeId}）失败：\n${remove.output.trim()}`, 502, {

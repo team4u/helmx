@@ -7,6 +7,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { FileError, type Result } from '@earendil-works/pi-durable/env'
 import { errorMessageOf } from '../shared-helpers.js'
 import { matchesConversationEnvironment } from '../conversation-state.js'
+import { guardWorktree, node, worktrees } from './access.js'
 import { WorktreeAllocator, type ManagedWorktreeRecord } from './worktree.js'
 import { WorktreeStore, type WorktreeLeaseRecord } from './worktree-store.js'
 import { normalizePathValue, probeLinkedWorktree, type WorktreeExecOptions, type WorktreeExecResult } from './worktree-git.js'
@@ -136,11 +137,17 @@ export class WorktreeIsolation {
     input: Omit<Parameters<WorktreeAllocator['cleanup']>[0], 'signal'>,
     signal?: AbortSignal,
   ): Promise<Awaited<ReturnType<WorktreeAllocator['cleanup']>>> {
-    const record = this.allocator.findActive(input)
-    if (record !== undefined && (record.hold === undefined || (record.hold.pluginId === input.expectedHold?.pluginId && record.hold.holdId === input.expectedHold.holdId))) {
+    const record = this.store.resolveRecord(input, 'cleanup')
+    const check = guardWorktree(this.deps.host, record, 'manage', 'write')
+    if (record.status === 'active' && (record.hold === undefined || (record.hold.pluginId === input.expectedHold?.pluginId && record.hold.holdId === input.expectedHold.holdId))) {
       this.store.assertNoUnknownExecution(record.nodeId, record.path)
     }
-    return this.allocator.cleanup({ ...input, signal })
+    return this.allocator.cleanup({ ...input, signal, assertBeforeRemove: () => {
+      check()
+      if (this.store.requireById(record.id).conversationId !== record.conversationId) {
+        throw new HelmxError('resource_changed', '工作树的会话绑定已变更', 409)
+      }
+    } })
   }
 
   private async allocateBound(
@@ -170,6 +177,8 @@ export class WorktreeIsolation {
     assertOptionalNonBlank(input.requestCwd, 'requestCwd')
     assertOptionalBoolean(input.fork, 'fork')
 
+    const parent = this.deps.host.guardConversationAccess(input.parentConversationId, 'read')
+    const child = input.conversationId === undefined ? undefined : this.deps.host.guardConversationAccess(input.conversationId, 'write')
     const holdIdentity = pickDefinedFields(input, 'parentConversationId', 'conversationId', 'executionId')
     this.store.prepareHold(input.hold, holdIdentity)
     const target = await this.deps.host.resolveSpawnTarget({
@@ -177,8 +186,13 @@ export class WorktreeIsolation {
       ...pickDefinedFields(input, 'profileId', 'requestNodeId', 'requestCwd', 'fork'),
     })
 
+    this.deps.host.assertResourceAccess([node(target.nodeId)], 'write')
     const record = await this.allocateBound(
-      { nodeId: target.nodeId, sourceCwd: target.sourceCwd, parentConversationId: input.parentConversationId, signal },
+      { nodeId: target.nodeId, sourceCwd: target.sourceCwd, parentConversationId: input.parentConversationId, signal,
+        assertBeforeAdd: id => {
+          parent(); child?.()
+          guardWorktree(this.deps.host, { id, nodeId: target.nodeId }, 'manage', 'write')
+        } },
       (allocated) => {
         if (input.conversationId !== undefined) this.allocator.bindConversation(allocated.path, allocated.nodeId, input.conversationId)
         if (input.executionId !== undefined) this.allocator.bindExecution(allocated.path, allocated.nodeId, input.executionId, input.parentConversationId)
@@ -189,6 +203,8 @@ export class WorktreeIsolation {
   }
 
   async releaseWorktreeHold(input: { worktreeId: string; pluginId: string; holdId: string }): Promise<{ released: boolean }> {
+    const record = this.store.findById(input.worktreeId)
+    if (record) guardWorktree(this.deps.host, record, 'manage')
     const released = this.allocator.releaseHold(input.worktreeId, input.pluginId, input.holdId)
     if (released) await this.store.flush()
     return { released }
@@ -200,6 +216,8 @@ export class WorktreeIsolation {
 
   async resolveAttachment(conversationId: number, nodeId: string, cwd: string) {
     const tree = this.activeAt(nodeId, cwd)
+    const conversation = this.deps.host.guardConversationAccess(conversationId, 'read')
+    const check = tree && guardWorktree(this.deps.host, tree, 'read')
     const probe = await probeLinkedWorktree(this.execGit.bind(this), nodeId, cwd)
     if (tree?.conversationId === conversationId && tree.parentConversationId === conversationId && tree.attachOrigin?.nodeId === nodeId) {
       // A binding can outlive a replaced directory or a nested repository.
@@ -209,23 +227,30 @@ export class WorktreeIsolation {
       }
       const source = await probeLinkedWorktree(this.execGit.bind(this), nodeId, tree.attachOrigin.cwd)
       if (source.kind === 'unknown' || source.mainPath !== repoRoot) throw new HelmxError('worktree_mismatch', '原工作目录所属仓库已变更', 409)
+      conversation(); check?.()
       return {
         origin: { cwd: tree.attachOrigin.cwd, repoRoot },
-        isCurrent: () => this.store.findById(tree.id) === tree,
+        isCurrent: () => { conversation(); check?.(); return this.store.findById(tree.id) === tree },
       }
     }
     if (probe.kind === 'unknown') return
-    return { origin: { cwd, repoRoot: probe.mainPath }, isCurrent: () => this.activeAt(nodeId, cwd) === tree }
+    conversation(); check?.()
+    return { origin: { cwd, repoRoot: probe.mainPath }, isCurrent: () => { conversation(); check?.(); return this.activeAt(nodeId, cwd) === tree } }
   }
 
   async resolveWorktree(conversationId: number, signal?: AbortSignal) {
     const { nodeId = 'local', cwd } = this.deps.host.getConversation(conversationId)
+    const conversation = this.deps.host.guardConversationAccess(conversationId, 'read')
+    this.deps.host.assertResourceAccess([node(nodeId)], 'read')
     const location = { conversationId, nodeId, cwd }
     // A binding can outlive a cwd change. A retained path can also be reused by another repository.
     const record = this.activeAt(nodeId, cwd)
+    const check = record && guardWorktree(this.deps.host, record, 'read')
     if (record?.conversationId === conversationId && normalizePathValue(record.path) === normalizePathValue(cwd)) return { ...location, kind: 'managed' as const }
     if (!this.deps.host.isNodeOnline(nodeId)) throw new HelmxError('node_offline', `节点 ${nodeId} 离线，无法识别 Git 工作树`, 409)
     const probe = await probeLinkedWorktree(this.execGit.bind(this), nodeId, cwd, signal)
+    conversation(); check?.()
+    this.deps.host.assertResourceAccess([node(nodeId)], 'read')
     if (probe.kind !== 'linked') return { ...location, kind: probe.kind }
     const managed = record && normalizePathValue(record.path) === probe.root && normalizePathValue(record.repoRoot) === probe.mainPath
     return { ...location, kind: managed ? 'managed' as const : 'linked' as const }
@@ -236,6 +261,8 @@ export class WorktreeIsolation {
     return this.conversationQueue.run(conversationId, async () => {
       const conv = this.deps.host.getConversation(conversationId)
       const previous = { nodeId: conv.nodeId ?? 'local', cwd: conv.cwd }
+      const conversation = this.deps.host.guardConversationAccess(conversationId, 'write')
+      this.deps.host.assertResourceAccess([node(previous.nodeId)], 'write')
       if (conv.profileId !== undefined && (await this.deps.host.getProfile(conv.profileId))?.restrictToCwd === true) {
         throw new HelmxError(
           'path_outside_workspace',
@@ -255,7 +282,9 @@ export class WorktreeIsolation {
 
       const existing = this.store.findAttachable(conversationId)
       if (existing !== undefined) {
+        const check = guardWorktree(this.deps.host, existing, 'write', 'write')
         const { onWorktree } = await this.allocator.verifyForAttach(existing, previous, signal)
+        conversation(); check()
         const current = this.deps.host.getConversation(conversationId)
         if (!matchesConversationEnvironment(current, { ...previous, profileId: conv.profileId })) {
           throw new HelmxError('conversation_state_conflict', `会话 ${conversationId} 的执行环境在工作树校验期间已变更，请重试`, 409)
@@ -266,16 +295,24 @@ export class WorktreeIsolation {
         return { ...toWorktreeCoords(existing), reused: true, switched: !onWorktree, previous }
       }
 
+      this.deps.host.assertResourceAccess([worktrees], 'write')
       const record = await this.allocateBound(
-        { nodeId: previous.nodeId, sourceCwd: conv.cwd, parentConversationId: conversationId, rejectDirtySource: true, attachOrigin: previous, signal },
+        { nodeId: previous.nodeId, sourceCwd: conv.cwd, parentConversationId: conversationId, rejectDirtySource: true, attachOrigin: previous, signal,
+          assertBeforeAdd: id => {
+            conversation()
+            guardWorktree(this.deps.host, { id, nodeId: previous.nodeId }, 'write', 'write')
+          } },
         (allocated) => { this.allocator.bindConversation(allocated.path, allocated.nodeId, conversationId) },
       )
       try {
+        conversation()
         await this.deps.host.updateConversation(conversationId, { nodeId: record.nodeId, cwd: record.path })
       } catch (error) {
         this.allocator.unbindConversation(record.id)
         try {
-          await this.cleanup({ worktreeId: record.id }, signal)
+          // Roll back only the fresh allocation, even when its creator cannot manage other trees.
+          this.store.assertNoUnknownExecution(record.nodeId, record.path)
+          await this.allocator.cleanup({ worktreeId: record.id, signal })
         } catch (cleanupError) {
           throw new HelmxError(
             'worktree_attach_failed',
@@ -298,6 +335,8 @@ export class WorktreeIsolation {
     return this.conversationQueue.run(conversationId, async () => {
       const record = this.store.getForConversation(conversationId)
       if (record === undefined) throw new HelmxError('not_found', `会话 ${conversationId} 未绑定受管工作树，没有可 detach 的工作树`, 404, { conversationId })
+      this.deps.host.guardConversationAccess(conversationId, 'write')
+      guardWorktree(this.deps.host, record, input.cleanup ? 'manage' : 'write', input.cleanup ? 'write' : 'read')
       if (record.attachOrigin === undefined) {
         throw new HelmxError(
           'worktree_not_attached',

@@ -118,6 +118,9 @@ export function makeFakeSwarmCtx(opts: FakeSwarmCtxOptions = {}) {
     hook: { onInput: () => {}, onBeforeTurn: () => {}, onAgentSpawn: () => {}, onTurnSettled: () => {}, ...opts.hook },
     host: {
       isClosing: false,
+      guardConversationAccess: () => () => {}, assertResourceAccess: () => {},
+      captureDelegation: () => ({ subjects: [`plugin:${SWARM_PLUGIN_ID}`], query: false }),
+      withDelegation: <T>(_limit: unknown, operation: () => T) => operation(),
       redact: (txt: string) => txt,
       manageConversation: () => () => {},
       visitConversations: (o: ConversationVisit) => visitTestConversations(convs.values() as Iterable<ConversationSummary>, o),
@@ -267,6 +270,7 @@ export function makeHealingHarness(
   const healing = createMemberHealing({
     ctx: fakeCtx, getCoordinator: () => fakeCoordinator, isAlive: () => true,
     getGroup: fakeCoordinator.groups.getGroup, scanPosts: fakeCoordinator.groups.scanPosts,
+    delegation: () => fakeCtx.host.captureDelegation(),
     countPausedWakeups: fakeCoordinator.groups.countPausedWakeups,
     updateGroupMeta: fakeCoordinator.groups.updateGroupMeta,
     updateMember: async (...args) => {

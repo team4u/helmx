@@ -28,6 +28,7 @@ export interface WorktreeAllocatorDeps extends WorktreeNodePorts {
 }
 
 export interface AllocateInput {
+  assertBeforeAdd?: (id: string) => void
   nodeId: string
   sourceCwd: string
   parentConversationId: number
@@ -45,6 +46,7 @@ export interface AllocateInput {
 export type WorktreeCoordinates = Omit<AcquireWorktreeResult, 'baseCommit'>
 
 export interface CleanupInput extends WorktreeRecordSelector {
+  assertBeforeRemove?: () => void
   mergedInto?: string
   deleteBranch?: boolean
   force?: boolean

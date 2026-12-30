@@ -4,6 +4,9 @@
 import { HelmxError, NODE_ID_PATTERN, SCHEMA_PRIMITIVES, s, type HelmxPluginContext, type Infer, type PluginActionContext, type Schema } from '@helmx/protocol'
 import { WORKTREE_PLUGIN_ID } from '../contracts.js'
 import { GIT_DIFF_COMMIT_ENTRY_SCHEMA, GIT_DIFF_FILE_ENTRY_SCHEMA, GIT_DIFF_FILE_RESULT_SCHEMA, GIT_DIFF_SUMMARY_SCHEMA } from '../git-diff/git-diff-schemas.js'
+import { actionResource, canAccess, fixedResource } from '../resource-access.js'
+import { guardWorktree, worktrees } from './access.js'
+import type { WorktreeRecordSelector } from './worktree-store.js'
 import type { CleanupResult } from './worktree.js'
 import type { WorktreeIsolation } from './isolation.js'
 import type { AttachCurrentResult, DetachCurrentResult } from './isolation-types.js'
@@ -186,8 +189,22 @@ function requireCurrentConversation(context: PluginActionContext, actionId: stri
 }
 
 export function registerWorktreeActions(ctx: HelmxPluginContext, { isolation }: WorktreeActionDeps): void {
+  const cleanupSelector = (input: WorktreeRecordSelector, context: PluginActionContext) =>
+    input.worktreeId === undefined && input.path === undefined && input.conversationId === undefined
+      ? { ...input, conversationId: context.conversationId } : input
+  const inspectResource = actionResource<WorktreeRecordSelector>(WORKTREE_PLUGIN_ID, 'worktree', 'read',
+    input => input.worktreeId || isolation.store.resolveRecord(input, 'inspect').id, [worktrees])
+  const manageResource = actionResource<WorktreeRecordSelector>(WORKTREE_PLUGIN_ID, 'worktree', 'manage',
+    (input, context) => input.worktreeId || isolation.store.resolveRecord(cleanupSelector(input, context), 'cleanup').id, [worktrees])
+  async function inspect<T>(input: WorktreeRecordSelector, load: () => Promise<T>) {
+    const check = guardWorktree(ctx.host, isolation.store.resolveRecord(input, 'inspect'), 'read')
+    const result = await load()
+    check()
+    return result
+  }
+
   ctx.action<Infer<typeof CLEANUP_WORKTREE_INPUT_SCHEMA>, CleanupResult>({
-    id: 'cleanup_worktree',
+    id: 'cleanup_worktree', resource: manageResource,
     description: 'Clean up a helmx-managed Git worktree by worktreeId, conversationId, or path (defaults to current conversation). Refuses uncommitted/unmerged changes unless force: true; pass deleteBranch: true to delete its branch.',
     inputSchema: CLEANUP_WORKTREE_INPUT_SCHEMA,
     outputSchema: CLEANUP_WORKTREE_OUTPUT_SCHEMA,
@@ -201,13 +218,12 @@ export function registerWorktreeActions(ctx: HelmxPluginContext, { isolation }: 
       ...(r.prune !== undefined ? { pruneRan: r.prune.ran, pruneOk: r.prune.ok } : {}),
     }),
     async handler(input, context) {
-      const hasExplicit = input.worktreeId !== undefined || input.path !== undefined || input.conversationId !== undefined
-      const conversationId = input.conversationId ?? (hasExplicit ? undefined : context.conversationId)
-      return isolation.cleanup({ ...input, conversationId }, context.signal)
+      return isolation.cleanup(cleanupSelector(input, context), context.signal)
     },
   })
 
   ctx.action<Infer<typeof SCHEMA_PRIMITIVES.emptyObject>, AttachCurrentResult>({
+    // The binding can be created or removed by these actions. Authorize it inside the conversation lock.
     id: 'worktree_attach_current',
     description: 'Give THIS conversation its own managed Git worktree (branch helmx/spawn-<id> from repo HEAD) and switch the session working directory to it in place: subsequent read/write/edit/bash calls and the next model request run inside that worktree, and <worktree_context> is injected every turn. Idempotent: calling it again reuses the bound worktree. Refuses dirty source repos (commit or stash first), restrictToCwd profiles, offline nodes and non-Git directories with diagnostics. Do not delegate just to obtain a worktree.',
     inputSchema: SCHEMA_PRIMITIVES.emptyObject,
@@ -231,6 +247,10 @@ export function registerWorktreeActions(ctx: HelmxPluginContext, { isolation }: 
 
   ctx.action<Infer<typeof SCHEMA_PRIMITIVES.emptyObject>, WorktreeLocation>({
     id: 'resolve_worktree',
+    resource: actionResource(WORKTREE_PLUGIN_ID, 'worktree', 'read', (_input, context) => {
+      const { nodeId = 'local', cwd } = ctx.host.getConversation(requireCurrentConversation(context, 'resolve_worktree'))
+      return isolation.activeAt(nodeId, cwd)?.id ?? `${nodeId}:${cwd}`
+    }, [worktrees]),
     readOnly: true,
     description: 'Check the current conversation directory for an active registration or a linked Git worktree',
     exposeToPrompt: false,
@@ -248,11 +268,11 @@ export function registerWorktreeActions(ctx: HelmxPluginContext, { isolation }: 
     inputSchema: SCHEMA_PRIMITIVES.emptyObject,
     outputSchema: s.object({ worktrees: s.array(s.anyObject()) }),
     cli: { command: ['worktrees', 'list'], description: 'List managed Git worktree registrations' },
-    handler: async () => ({ worktrees: isolation.allocator.list() }),
+    handler: () => ({ worktrees: isolation.allocator.list().filter(record => canAccess(() => { guardWorktree(ctx.host, record, 'read') })) }),
   })
 
   ctx.action<Infer<typeof INSPECT_WORKTREE_INPUT_SCHEMA>, Awaited<ReturnType<WorktreeIsolation['allocator']['inspect']>>>({
-    id: 'inspect_worktree',
+    id: 'inspect_worktree', resource: inspectResource,
     description: 'Read-only structured inspection of one managed Git worktree: registration metadata plus lightweight git file summary and commit list on the target node (never runs full-repo diff)',
     exposeToPrompt: false,
     idempotent: true,
@@ -269,23 +289,23 @@ export function registerWorktreeActions(ctx: HelmxPluginContext, { isolation }: 
           throw new HelmxError('conversation_scope_violation', '受限子会话只能由持有锁的插件检视本会话绑定的工作树', 403)
         }
       }
-      return isolation.allocator.inspect(input, context.signal)
+      return inspect(input, () => isolation.allocator.inspect(input, context.signal))
     },
   })
 
   ctx.action<Infer<typeof INSPECT_WORKTREE_FILE_INPUT_SCHEMA>, Awaited<ReturnType<WorktreeIsolation['allocator']['inspectFile']>>>({
-    id: 'inspect_worktree_file',
+    id: 'inspect_worktree_file', resource: inspectResource,
     description: 'Read-only single-file diff or bounded untracked file preview for one managed Git worktree',
     exposeToPrompt: false,
     idempotent: true,
     inputSchema: INSPECT_WORKTREE_FILE_INPUT_SCHEMA,
     outputSchema: GIT_DIFF_FILE_RESULT_SCHEMA,
     cli: { command: ['worktrees', 'file'], description: 'Read-only single-file diff or bounded untracked preview inside a managed Git worktree', positional: [{ field: 'worktreeId', required: true }] },
-    handler: (input, context) => isolation.allocator.inspectFile(input, context.signal),
+    handler: (input, context) => inspect(input, () => isolation.allocator.inspectFile(input, context.signal)),
   })
 
   ctx.action<Infer<typeof ACQUIRE_WORKTREE_INPUT_SCHEMA>, Infer<typeof ACQUIRE_WORKTREE_OUTPUT_SCHEMA>>({
-    id: 'acquire_worktree',
+    id: 'acquire_worktree', resource: fixedResource(WORKTREE_PLUGIN_ID, 'worktrees', 'manage'),
     description: 'Allocate a managed Git worktree for a worker conversation and attach a durable plugin hold owned by the calling plugin',
     visibility: 'internal',
     inputSchema: ACQUIRE_WORKTREE_INPUT_SCHEMA,
@@ -301,7 +321,7 @@ export function registerWorktreeActions(ctx: HelmxPluginContext, { isolation }: 
     force: s.optional(s.boolean()), allowUnverifiedUsage: s.optional(s.boolean()),
   })
   ctx.action<Infer<typeof cleanupHeld>, CleanupResult>({
-    id: 'cleanup_held_worktree', visibility: 'internal',
+    id: 'cleanup_held_worktree', resource: manageResource, visibility: 'internal',
     description: 'Remove a managed checkout and branch under the calling plugin’s exact hold.',
     inputSchema: cleanupHeld, outputSchema: CLEANUP_WORKTREE_OUTPUT_SCHEMA,
     handler: ({ holdId, ...options }, context) => isolation.cleanup({
@@ -310,7 +330,7 @@ export function registerWorktreeActions(ctx: HelmxPluginContext, { isolation }: 
   })
 
   ctx.action<Infer<typeof RELEASE_WORKTREE_HOLD_INPUT_SCHEMA>, { released: boolean }>({
-    id: 'release_worktree_hold',
+    id: 'release_worktree_hold', resource: manageResource,
     description: 'Release a durable plugin hold owned by the calling plugin on a managed Git worktree',
     visibility: 'internal',
     inputSchema: RELEASE_WORKTREE_HOLD_INPUT_SCHEMA,

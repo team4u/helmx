@@ -9,6 +9,7 @@ import {
   type CollabGroupRuntime, type GroupMemberState, type MemberLiveSnapshot, type MemberRuntimeKey,
   type SwarmCoordinator,
 } from './contracts.js'
+import { guardMember, postReader, readableMember } from './access.js'
 import { isWorkerBusy } from './actions-group.js'
 import { findMemberBrief, synthesizeBoardView } from './board-router.js'
 import { assertPostParticipants, createBoardBatch, replayDeliveryEffects, type DeliveryEffects } from './board-write.js'
@@ -112,6 +113,7 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
       for (const id of ids) {
         const archived = groupCatalog().findMember(current, id)
         if (archived?.archivedFailureTaskId === undefined) continue
+        guardMember(ctx.host, current.id, archived, 'manage', 'write')
         const summary = coord.readConversationOrUndefined(id)
         if (summary?.status !== 'error' || summary.failureTaskId !== archived.archivedFailureTaskId ||
           summary.parentConversationId !== current.coordinatorConversationId || summary.ownedBy !== 'helmx') continue
@@ -132,6 +134,7 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
     const validId = assertGroupId(groupId)
     const bytes = postAdmissionBytes(draft) + (draft.worktreeSnapshot ? Buffer.byteLength(JSON.stringify(draft.worktreeSnapshot)) : 0)
     const result = await withGroup(validId, async (current, save) => {
+      draft.assertBeforeCommit?.()
       if (draft.idempotencyKey !== undefined) {
         const post = findPostByKey(validId, draft.idempotencyKey)
         if (post) return { group: current, post, effects: replayDeliveryEffects(current, post) }
@@ -148,6 +151,7 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
   const healing = createMemberHealing({
     ctx, getCoordinator, isAlive, logDiagnostic,
     getGroup, scanPosts, countPausedWakeups, updateGroupMeta, updateMember, appendPost,
+    delegation: (groupId, seq) => board().delegation(groupId, seq),
     reportLockPath: (id) => lockKey(id, 'report'),
     wakeupLockPath: (id, name) => lockKey(id, `wakeup-${name}`),
     resolveMemberLive, getBusyActiveMemberNames,
@@ -371,11 +375,17 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
       const validId = assertGroupId(groupId)
       const group = getGroup(validId)
       if (!group) throw groupNotFoundError(validId)
+      const visible = (m: GroupMemberState) => readableMember(ctx.host, group.id, m)
       const archive = groupCatalog().page(group, archivedBefore)
+      const retainedWorktrees = group.retainedWorktrees?.filter(tree => {
+        const member = findMember(group, tree.memberName)
+        return member && visible(member)
+      })
       const view = synthesizeBoardView({
         isBusy: (member, status) => isWorkerBusy(getCoordinator(), member, status, group.id),
-        group, posts: group.status === 'active' ? projectPosts(group, 'status') : [],
-        archivedMembers: archive.members, nextArchivedBefore: archive.next,
+        group: { ...group, members: group.members.filter(visible), retainedWorktrees },
+        posts: group.status === 'active' ? projectPosts(group, 'status').filter(postReader(ctx.host, group, findMember)) : [],
+        archivedMembers: archive.members.filter(visible), nextArchivedBefore: archive.next,
         maxWorkersPerGroup: getCoordinator().getConfig().maxWorkersPerGroup, resolveMemberLive,
       })
       for (const member of view.members) {
@@ -425,6 +435,7 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
 
     async updateGroup(groupId, patch) {
       await updateGroupMeta(groupId, (draft) => {
+        patch.assertBeforeCommit?.()
         if (draft.status !== 'active') throw groupClosedError(draft.id, '已结单，无法修改')
         if (patch.title !== undefined) {
           const title = patch.title.trim()
@@ -444,6 +455,7 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
       const validId = assertGroupId(groupId), wake = options?.wake !== false
       assertBoardBodySize(briefPrompt)
       const added = await withGroup(validId, async (current, save) => {
+        options?.assertBeforeCommit?.()
         const existing = findMember(current, memberInit.name)
         if (existing && memberInit.dispatchKey !== undefined && existing.dispatchKey === redact(memberInit.dispatchKey)) {
           const post = findMemberBrief(scanPosts, current, existing)

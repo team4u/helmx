@@ -13,6 +13,7 @@ import {
 import { worktreeExecutionMeta, type WorktreeExecutionDescriptor } from '../contracts.js'
 import { errorMessageOf } from '../shared-helpers.js'
 import type { ManagedWorktreeRecord, WorktreeAllocator } from './worktree.js'
+import { guardWorktree, node, worktrees } from './access.js'
 import type { WorktreeStore } from './worktree-store.js'
 import type { WorktreeIsolationDeps } from './isolation-types.js'
 
@@ -100,6 +101,9 @@ export async function spawnWithWorktree(
   if (request.nodeId !== undefined && !isValidNodeId(request.nodeId)) {
     throw new HelmxError('validation_error', `nodeId must match ${NODE_ID_PATTERN} (received ${String(request.nodeId)})`, 400, { nodeId: request.nodeId })
   }
+  const { host } = ctx.deps
+  const parent = host.guardConversationAccess(request.parentConversationId, 'run')
+  host.assertResourceAccess([worktrees], 'write')
   const explicitProfileId = request.agentType || undefined
   const target = await ctx.deps.host.resolveSpawnTarget({
     parentConversationId: request.parentConversationId,
@@ -110,7 +114,12 @@ export async function spawnWithWorktree(
     ...(request.cwd !== undefined ? { requestCwd: request.cwd } : {}),
   })
 
+  host.assertResourceAccess([node(target.nodeId)], 'write')
   const { record, leaseToken } = await ctx.allocator.allocatePending({
+    assertBeforeAdd: id => {
+      parent()
+      guardWorktree(host, { id, nodeId: target.nodeId }, 'write', 'write')
+    },
     nodeId: target.nodeId, sourceCwd: target.sourceCwd,
     parentConversationId: request.parentConversationId, signal: request.signal,
   })
@@ -134,6 +143,7 @@ export async function continueWithWorktree(
   const subjectLabel = target.kind === 'execution' ? `外部执行 ${target.executionId}` : '子会话'
   const { fresh, leaseToken } = await store.withWorktreeLock(record.id, async () => {
     const fresh = store.requireById(record.id)
+    const check = guardWorktree(ctx.deps.host, fresh, 'run', 'run')
     if (fresh.status === 'removed') {
       throw new HelmxError('worktree_missing', `${subjectLabel}绑定的隔离 worktree '${fresh.path}' 已被清理（branch: ${fresh.branch}）`, 409)
     }
@@ -154,6 +164,7 @@ export async function continueWithWorktree(
       : { token: await store.openPendingLease(coords), previous: undefined }
     try {
       await ctx.allocator.verifyForResume(fresh, reattach ? undefined : request.cwd, request.signal)
+      check()
       return { fresh, leaseToken: token }
     } catch (error) {
       await (previous ? store.restoreLease(token, previous) : store.settleLease(token, false, true)).catch(() => {})

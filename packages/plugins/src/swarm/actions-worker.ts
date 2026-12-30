@@ -19,6 +19,8 @@ import {
   createSwarmDispatchGuard, isWorkerBusy, resolveCoordinatorGroup,
   type DispatchWorkerResult, type SwarmDispatchGuard,
 } from './actions-group.js'
+import { node, worktrees } from '../worktree/access.js'
+import { guardGroup, guardMember, memberChain } from './access.js'
 import { computeActiveStallWatermark } from './board-stall.js'
 import { findMemberBrief } from './board-router.js'
 import {
@@ -128,6 +130,7 @@ export function createWorkerHandlers(
   ): Promise<DispatchWorkerResult> => {
     if (typeof input.prompt !== 'string' || !input.prompt.trim()) throw new HelmxError('validation_error', 'dispatch_worker 需要 prompt（非空文本）', 400, {})
     const group = resolveCoordinatorGroup(groups, input.groupId, conversationId, true, callerPrincipal)
+    const checkGroup = guardGroup(ctx.host, group, 'run', 'run')
     const spawnParent = assertCanDispatch(ctx, group.coordinatorConversationId, conversationId, upstream)
     if (conversationId !== undefined && conversationId !== group.coordinatorConversationId) {
       const { profileId } = ctx.host.getConversation(conversationId)
@@ -137,11 +140,11 @@ export function createWorkerHandlers(
     }
     const memberName = assertMemberName(input.name)
     const admissionBytes = postAdmissionBytes({ body: input.prompt, to: [memberName], idempotencyKey })
-    return groups.admitPost(group.id, admissionBytes, () => dispatchAdmittedWorker(input, group, memberName, managementSender(group, conversationId), signal, idempotencyKey, source, spawnParent))
+    return groups.admitPost(group.id, admissionBytes, () => dispatchAdmittedWorker(input, group, checkGroup, memberName, managementSender(group, conversationId), signal, idempotencyKey, source, spawnParent))
   }
 
   const dispatchAdmittedWorker = async (
-    input: DispatchInput, group: CollabGroupRecord, memberName: string, from: string, signal?: AbortSignal, idempotencyKey?: string, source?: ExecutionSource, spawnParent?: SpawnParent,
+    input: DispatchInput, group: CollabGroupRecord, checkGroup: () => void, memberName: string, from: string, signal?: AbortSignal, idempotencyKey?: string, source?: ExecutionSource, spawnParent?: SpawnParent,
   ): Promise<DispatchWorkerResult> => {
     const access: WorkerAccess = input.access ?? 'readwrite'
     if (access !== 'readwrite' && access !== 'readonly') throw new HelmxError('validation_error', `access 非法（期望 readwrite | readonly，收到：${String(access)}）`, 400, {})
@@ -151,6 +154,9 @@ export function createWorkerHandlers(
     const wake = input.wake ?? true
     if (input.forkEntryId !== undefined && input.forkFrom === undefined) throw new HelmxError('validation_error', '指定 forkEntryId 时必须同时指定 forkFrom', 400, {})
 
+    const checkMember = () => ctx.host.assertResourceAccess(memberChain(group.id, memberName), 'run')
+    checkMember()
+    let checkSource: (() => void) | undefined
     let sourceConvId: number | undefined
     if (input.forkFrom !== undefined) {
       const token = input.forkFrom.trim()
@@ -158,10 +164,12 @@ export function createWorkerHandlers(
       else {
         const peer = groups.findMember(group, token.startsWith('@') ? token.slice(1) : token)
         if (!peer) throw swarmError('swarm_unknown_target', `forkFrom 目标成员 '${token}' 不存在`, 404, { groupId: group.id, forkFrom: token })
+        checkSource = guardMember(ctx.host, group.id, peer, 'read')
         sourceConvId = peer.conversationId
       }
     }
 
+    const check = () => { checkGroup(); checkMember(); checkSource?.() }
     const sourceSummary = sourceConvId !== undefined ? readConversationOrUndefined(sourceConvId) : undefined
     const coordSummary = readConversationOrUndefined(group.coordinatorConversationId)
     let targetProfile = sourceSummary?.profileId ?? coordSummary?.profileId ?? DEFAULT_PROFILE_ID
@@ -180,11 +188,13 @@ export function createWorkerHandlers(
 
     // Serialize admission only. The shared dispatch promise must not hold the group queue.
     const { result } = await enqueueDispatch(`group:${group.id}`, async () => {
+      check()
       const fresh = groups.getGroup(group.id)
       if (!fresh || fresh.status !== 'active' || dispatchGuard.isClosing(group.id)) throw groupClosedError(group.id, '已不可用或已结单')
       const existing = groups.findMember(fresh, memberName)
       if (existing) {
         if (idempotencyKey && existing.dispatchKey === ctx.host.redact(idempotencyKey)) {
+          guardMember(ctx.host, fresh.id, existing, 'read')
           const briefPost = findMemberBrief(groups.scanPosts, fresh, existing)
           return {
             result: {
@@ -200,7 +210,8 @@ export function createWorkerHandlers(
         throw swarmError('swarm_member_conflict', `协作组 '${fresh.id}' 中成员名 '${memberName}' 已被占用`, 409, { groupId: fresh.id, name: memberName })
       }
       assertIndependentBrief(ctx, fresh.coordinatorConversationId, source, input.prompt)
-      const run = () => track(`dispatch-worker:${fresh.id}:${memberName}`, () => recruit(fresh))
+      const delegation = ctx.host.captureDelegation()
+      const run = () => track(`dispatch-worker:${fresh.id}:${memberName}`, () => ctx.host.withDelegation(delegation, () => recruit(fresh)))
       return { result: dispatchGuard.start(fresh, memberName, idempotencyKey, getConfig, run, source, ctx.host.redact(input.prompt.trim())) }
     })
     return result
@@ -243,6 +254,15 @@ export function createWorkerHandlers(
         }
 
         let finalNodeId = resolvedTarget.nodeId, finalCwd = resolvedTarget.sourceCwd
+        const checkTarget = () => {
+          check()
+          ctx.host.assertResourceAccess([node(finalNodeId)], 'run')
+          if (isolation === 'worktree') {
+            ctx.host.assertResourceAccess([worktrees], 'manage')
+            ctx.host.assertResourceAccess([node(finalNodeId)], 'write')
+          }
+        }
+        checkTarget()
         if (finalNodeId !== 'local' && !ctx.host.nodeIpc.isOnline(finalNodeId)) {
           throw swarmError('node_offline', `目标节点 '${finalNodeId}' 离线或未注册，无法派工`, 409, { nodeId: finalNodeId })
         }
@@ -255,6 +275,7 @@ export function createWorkerHandlers(
 
         const now = Date.now()
         const workerTitle = (input.title?.trim() || `[${title}] @${memberName}`).slice(0, 80)
+        checkTarget()
         const created = sourceConvId !== undefined
           ? await ctx.host.forkConversation(sourceConvId, {
               ...(input.forkEntryId !== undefined ? { entryId: input.forkEntryId } : {}),
@@ -266,6 +287,8 @@ export function createWorkerHandlers(
               ownedBy: 'helmx', ...(model ? { model } : {}),
             })
         createdId = created.id
+        const worker = ctx.host.guardConversationAccess(created.id, wake ? 'run' : 'read')
+        checkTarget()
 
         if (sourceConvId !== undefined || effort !== undefined) {
           await ctx.host.updateConversation(created.id, {
@@ -275,6 +298,7 @@ export function createWorkerHandlers(
         }
 
         if (isolation === 'worktree') {
+          checkTarget(); worker()
           const wt = (await ctx.host.invokeAction(
             WORKTREE_PLUGIN_ID, 'acquire_worktree',
             {
@@ -284,6 +308,7 @@ export function createWorkerHandlers(
             signal ? { signal } : undefined,
           )) as AcquireWorktreeResult
           acquiredWorktreeId = wt.worktreeId; finalCwd = wt.path; finalNodeId = wt.nodeId
+          checkTarget(); worker()
           await ctx.host.updateConversation(created.id, { cwd: wt.path, nodeId: wt.nodeId })
         }
 
@@ -301,7 +326,10 @@ export function createWorkerHandlers(
             ...(sourceConvId !== undefined ? { forked: true } : {}),
             lifecycle: 'active', ...(source && { source }), ...(idempotencyKey ? { dispatchKey: idempotencyKey } : {}), createdAt: now,
           },
-          input.prompt, { wake, from },
+          input.prompt, { wake, from, assertBeforeCommit() {
+            checkTarget(); worker()
+            if (wake) ctx.host.guardConversationAccess(created.id, 'send')
+          } },
         )
 
         return {
@@ -314,8 +342,7 @@ export function createWorkerHandlers(
       } catch (err) {
         if (createdId !== undefined) {
           reportError(`协作组 ${groupId} 成员 @${memberName} (#${createdId}) 派工失败，执行回滚`, err)
-          const freshConv = readConversationOrUndefined(createdId)
-          if (freshConv) await setConversationTags(ctx, freshConv, ARCHIVED_WORKER_TAG, [WORKER_TAG]).catch(() => {})
+          await ensureArchivedTag(createdId).catch(error => reportError('派工回滚时归档成员失败', error))
         }
         if (acquiredWorktreeId) {
           try { await cleanupManagedWorktree(ctx, acquiredWorktreeId, memberHoldId(groupId, memberName)) }
@@ -332,7 +359,9 @@ export function createWorkerHandlers(
   const abortWorker = async (input: WorkerIdInput, conversationId: number | undefined, signal?: AbortSignal, callerPrincipal?: string): Promise<AbortWorkerResult> => {
     const { group, member, workerConversationId } = managedWorker(input, conversationId, callerPrincipal)
     assertOtherWorker(conversationId, workerConversationId)
+    const check = guardMember(ctx.host, group.id, member, 'control')
     const { attempt, settled } = await abortAndWaitForWorkerSettled(ctx, coordinator, group.id, member, signal)
+    check()
     const freshGroup = groups.getGroup(group.id)
     const freshMember = freshGroup?.members.find((m) => m.name === member.name)
     const pausedWakeupCount = attempt.aborted && freshGroup && freshMember ? groups.countPausedWakeups(freshGroup, freshMember) : 0
@@ -349,6 +378,9 @@ export function createWorkerHandlers(
 
     const { group, member, workerConversationId } = managedWorker(input, conversationId, callerPrincipal)
     if (restart) assertOtherWorker(conversationId, workerConversationId)
+    const control = guardMember(ctx.host, group.id, member, 'control', 'write')
+    const wake = prompt !== undefined || restart ? guardMember(ctx.host, group.id, member, 'run') : undefined
+    const check = () => { control(); wake?.() }
     if (prompt !== undefined) assertBoardBodySize(prompt)
     const admissionBytes = postAdmissionBytes({ body: prompt ?? '', to: [member.name], idempotencyKey })
     return groups.admitPost(group.id, admissionBytes, async () => {
@@ -369,6 +401,7 @@ export function createWorkerHandlers(
       const resolvedTargetModel = await resolveEffectiveWorkerModel(ctx, requestedModel)
       await assertModelMcpReady(ctx, resolvedTargetModel?.canonicalModel ?? requestedModel, summary.nodeId || member.nodeId || 'local')
 
+      check()
       const busy = isWorkerBusy(coordinator, member, summary.status, group.id) || (summary.pendingAskCount ?? 0) > 0
       let appliedMode: SwitchModelResult['appliedMode'] = busy ? 'live' : 'idle'
       if (restart && busy) {
@@ -383,6 +416,7 @@ export function createWorkerHandlers(
         appliedMode = 'restarted'
       }
 
+      check()
       const updated = await switchChildModel(ctx.host, workerConversationId, requestedModel, effort, appliedMode)
       const nextThinkingLevel = updated.thinkingLevel
       const effectiveBrief = prompt ?? (appliedMode === 'restarted'
@@ -390,7 +424,7 @@ export function createWorkerHandlers(
         : undefined)
       if (effectiveBrief) {
         const post = await groups.appendPost(group.id, {
-          from: managementSender(group, conversationId), to: [member.name], resolvedTargets: [member.name],
+          assertBeforeCommit: check, from: managementSender(group, conversationId), to: [member.name], resolvedTargets: [member.name],
           wake: true, kind: 'brief', refs: [], body: effectiveBrief, ...(idempotencyKey ? { idempotencyKey } : {}),
         })
         return makeRes(updated, appliedMode, post.seq)
@@ -405,7 +439,9 @@ export function createWorkerHandlers(
     if (callerPrincipal && conversationId !== undefined && group.coordinatorConversationId !== conversationId && !group.members.some((m) => m.conversationId === conversationId && m.lifecycle === 'active')) {
       throw swarmError('conversation_scope_violation', `当前会话 #${conversationId} 无权检视协作组 '${group.id}' 成员`, 403, { conversationId, groupId: group.id })
     }
+    const check = guardMember(ctx.host, group.id, member, 'read')
     const [detail, artifacts] = await Promise.all([ctx.host.getConversationDetail(workerConversationId, { limit: 20 }), ctx.host.listArtifacts(workerConversationId)])
+    check()
     return {
       conversationId: detail.id, groupId: group.id, name: member.name, ...(member.worktreeId ? { worktreeId: member.worktreeId } : {}),
       title: detail.title, profileId: detail.profileId, status: detail.status, doing: detail.doing ?? null, completionSeq: detail.completionSeq,
@@ -420,6 +456,7 @@ export function createWorkerHandlers(
     const capacityOf = (groupId: string) => buildWorkerCapacity(groups.getGroup(groupId)?.members, getConfig().maxWorkersPerGroup)
     const { group, member, workerConversationId } = managedWorker(input, conversationId, callerPrincipal)
     assertOtherWorker(conversationId, workerConversationId)
+    const check = guardMember(ctx.host, group.id, member, 'manage', 'write')
     const idFields = { workerConversationId, name: member.name }
     const finishArchived = async () => {
       await ensureArchivedTag(workerConversationId)
@@ -430,6 +467,7 @@ export function createWorkerHandlers(
     assertNotBusy(group.id, member, readConversationOrUndefined(member.conversationId), `成员 @${member.name} (${memberDisplayRef(member)}) 当前正在运行或结算，拒绝归档（请先 abort_worker 或等待结束）`)
 
     return enqueueDispatch(`group:${group.id}`, async () => {
+      check()
       const freshMember = groups.getGroup(group.id)?.members.find((m) => m.name === member.name)
       if (!freshMember || freshMember.lifecycle === 'archived') return finishArchived()
       assertNotBusy(group.id, freshMember, readConversationOrUndefined(freshMember.conversationId), `成员 @${freshMember.name} (${memberDisplayRef(freshMember)}) 已进入运行，拒绝归档`)
@@ -445,6 +483,7 @@ export function createWorkerHandlers(
         )
       }
       if (wt) {
+        check()
         const settled = await settleMemberWorktree(ctx, group.id, wt, {
           keepWorktree: input.keepWorktree === true, force: input.force === true, allowUnverifiedUsage: input.allowUnverifiedUsage === true, signal,
         })
@@ -452,6 +491,7 @@ export function createWorkerHandlers(
       }
 
       await groups.updateGroupMeta(group.id, (draft) => {
+        check()
         const preActive = draft.members.filter((m) => m.lifecycle === 'active')
         const matchedWatermark = draft.lastStallWatermark !== undefined && draft.lastStallWatermark === computeActiveStallWatermark(draft.headSeq, preActive, readConversationOrUndefined)
         const target = draft.members.find((m) => m.name === freshMember.name)
@@ -481,5 +521,5 @@ export function createWorkerHandlers(
     })
   }
 
-  return { dispatchWorker, abortWorker, switchWorkerModel, inspectWorker, archiveWorker }
+  return { dispatchWorker, abortWorker, switchWorkerModel, inspectWorker, archiveWorker, resolveTargetWorker }
 }

@@ -160,6 +160,7 @@ export class WorktreeAllocator {
         this.store.assertMetadataSecretFree({ parentWorktreeId }, { nodeId, parentConversationId: input.parentConversationId })
       }
       await reserve?.(worktreePath)
+      input.assertBeforeAdd?.(`${nodeId}:${worktreePath}`)
       const add = await gitExec(this.deps, nodeId, authority.mainPath, ['worktree', 'add', '-b', branch, worktreePath, baseCommit], signal)
       if (!add.ok) {
         throw new HelmxError('worktree_failed', `在仓库 ${authority.mainPath}（节点 ${nodeId}）创建 worktree ${worktreePath} 失败：\n${add.output.trim()}`, 502, {
