@@ -6,7 +6,7 @@
  */
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, readdirSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { mkdir, readFile, rmdir, symlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -148,6 +148,61 @@ async function openHydratedWs(env: HubHttpTestEnv, scope: Record<string, unknown
   await waitWsHydrated(c)
   return c
 }
+
+test('Terminal 的 HTTP 附件和 WS 从签票到连接、收发帧均按用户的当前资源授权检查', async t => {
+  if (IS_WIN32_HOST || !TMUX_AVAILABLE) t.skip('requires POSIX tmux')
+  const env = await openHubTestEnv({ transport: 'http', builtinFactories: [createTerminalPlugin] })
+  const sockets: ConnectedWs[] = []
+  const owners: string[] = []
+  t.onTestFinished(async () => {
+    for (const socket of sockets) socket.close()
+    try { await env.close() } finally { await cleanupTestTmuxServers(owners) }
+  })
+  const { kernel, dataDir } = env
+  const { item } = await termAction<{ item: TerminalViewItem }>(kernel, 'create', { nodeId: 'local', cwd: dataDir, command: '/bin/sh' })
+  owners.push(ownerSocketName(item.ownerId))
+  const scope = { terminalId: item.id }
+  const dir = join(dataDir, 'resource-access')
+  mkdirSync(dir)
+  const policy = (role: string, denyNode = false) => writeFileSync(join(dir, 'policy.json'), JSON.stringify({
+    version: 1, groups: [], subjects: [{ id: 'user:owner', groups: [], grants: [
+      { scope: { provider: 'core:hub', kind: 'hub', id: 'local' }, role: 'Admin' },
+      { scope: { provider: TERMINAL_PLUGIN_ID, kind: 'terminal', id: item.id }, role },
+      ...(denyNode ? [{ scope: { provider: 'core:nodes', kind: 'node', id: 'local' }, role: 'None' }] : []),
+    ] }],
+  }))
+  const upload = () => env.call('POST', `/api${channelPath}/routes/terminals/${item.id}/attachments?name=doc.txt`, undefined, { rawBody: 'example' })
+  policy('Viewer')
+  assert.equal((await requestTicket(env, scope)).status, 403)
+  assert.equal((await upload()).status, 403)
+  policy('Editor')
+  assert.equal((await upload()).status, 201)
+  const ticket = await requestTicket(env, scope)
+  assert.equal(ticket.status, 200)
+  policy('Editor', true)
+  assert.equal((await upload()).status, 403)
+  const stale = await connectTerminalWs(env.hubUrl, ticket.body.ticket)
+  sockets.push(stale)
+  assert.deepEqual(await stale.closedPromise, { code: 4003, reason: 'resource_forbidden' })
+  assert.equal(stale.binaryChunks.length, 0)
+  policy('Editor')
+  const input = await openHydratedWs(env, scope, sockets)
+  input.sendJson({ type: 'data', data: 'echo WS_ALLOWED\r' })
+  await waitFor(() => input.allOutputText().includes('WS_ALLOWED'))
+  policy('None')
+  input.sendJson({ type: 'data', data: 'echo WS_REVOKED\r' })
+  assert.equal((await input.closedPromise).code, 4003)
+  policy('Editor')
+  const output = await openHydratedWs(env, scope, sockets)
+  policy('Editor', true)
+  await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'send', { id: item.id, text: 'echo WS_PRIVATE', enter: true }, {},
+    { surface: 'plugin', callerPluginId: 'builtin:terminal' })
+  assert.equal((await output.closedPromise).code, 4003)
+  assert.doesNotMatch(output.allOutputText(), /WS_PRIVATE/)
+  policy('Editor')
+  assert.doesNotMatch((await termAction<TerminalReadResult>(kernel, 'read', { id: item.id })).content, /WS_REVOKED/)
+  await termAction(kernel, 'close', { id: item.id })
+})
 
 async function waitTerminalItem(kernel: HubHttpTestEnv['kernel'], id: string, pred: (i: TerminalViewItem) => boolean, message: string, timeoutMs = 15_000): Promise<TerminalViewItem> {
   let found!: TerminalViewItem

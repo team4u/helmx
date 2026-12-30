@@ -895,15 +895,10 @@ export class TerminalStateMachine {
 export type TerminalSummarySourceItem = Pick<TerminalSummaryEntry, 'id' | 'title' | 'subtitle' | 'processState' | 'signalKind' | 'unreadAttention' | 'attachedClients'> & Pick<TerminalDetailedRuntime, 'exitCode'>
 
 export function projectTerminalSummary(items: ReadonlyArray<TerminalSummarySourceItem>): TerminalSummaryDoc {
-  let attentionCount = 0, hasError = false, hasNeedsAttention = false, hasWorking = false
-  const terminals: TerminalSummaryEntry[] = items.map((item) => {
+  return summarizeTerminals(items.map((item) => {
     const status = resolveTerminalStatus(item)
     const { tone: statusTone, label } = TERMINAL_STATUS[status]
     const statusLabel = status === 'offline' ? TERMINAL_OFFLINE_DETAIL : label
-    if (statusTone === 'failed') { hasError = true; attentionCount += 1 }
-    else if (statusTone === 'blocked') { hasNeedsAttention = true; attentionCount += 1 }
-    else if (statusTone === 'done') attentionCount += 1
-    else if (statusTone === 'working') hasWorking = true
     const title = item.title?.trim()
     const subtitle = item.subtitle?.trim()
     return {
@@ -912,7 +907,17 @@ export function projectTerminalSummary(items: ReadonlyArray<TerminalSummarySourc
       unreadAttention: item.unreadAttention, attachedClients: item.attachedClients,
       statusTone, ...(statusTone !== null ? { statusLabel } : {}),
     }
-  })
+  }))
+}
+
+export function summarizeTerminals(terminals: TerminalSummaryEntry[]): TerminalSummaryDoc {
+  let attentionCount = 0, hasError = false, hasNeedsAttention = false, hasWorking = false
+  for (const { statusTone } of terminals) {
+    if (statusTone === 'failed') { hasError = true; attentionCount += 1 }
+    else if (statusTone === 'blocked') { hasNeedsAttention = true; attentionCount += 1 }
+    else if (statusTone === 'done') attentionCount += 1
+    else if (statusTone === 'working') hasWorking = true
+  }
   const attentionTone: TerminalAttentionTone = hasError ? 'error' : hasNeedsAttention ? 'warn' : attentionCount > 0 ? 'ok' : hasWorking ? 'accent' : 'neutral'
   return { attentionCount, attentionTone, hasWorking, terminals }
 }

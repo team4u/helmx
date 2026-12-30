@@ -509,6 +509,7 @@ export function applyPreferencesSave(
 // ---------------------------------------------------------------------------
 
 export interface TerminalScopeGuardContext {
+  access?: import('./access.js').TerminalAccess
   restricted: boolean
   conversationNodeId?: string
   conversationCwd?: string

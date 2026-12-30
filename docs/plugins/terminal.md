@@ -129,6 +129,27 @@ helmx terminal workspaces --limit 20 --json
 - **平台边界（按目标节点能力门控，零硬编码拦截）**：`probe_node` 按目标节点 `node.platform` 路由后端并返回 `capabilities.backend`（`'tmux' | 'psmux'`）与 `status`（`'ready' | 'missing' | 'incompatible' | 'error'`），仅在 `ready` 时允许创建；POSIX 节点缺 `tmux >= 3.0` 报 `409 terminal_tmux_unavailable`，Windows 节点缺合格 `psmux` 报 `409 terminal_psmux_unavailable`，仅不支持架构（非 `x64` / `arm64`）才报 `400 terminal_platform_unsupported`。任意平台的浏览器与 Hub 连接任意平台的远端节点均正常可用。
 - **`probe_node` 返回契约**：`capabilities` 除 `platform` / `supported` / `backend` / `status` / `available` / `version` / `installedBinaries` / `probedAt` / `errorCode` / `errorMessage` 与各项 `supports*` 能力位外，Windows 节点额外返回 `arch`（`x64` / `arm64`，经 `PROCESSOR_ARCHITEW6432` 识别真实系统架构）、`buildCommit` / `buildDate`（`psmux -V` 括号内字段）、`defaultShell`（实际解析到的 PowerShell 绝对路径）、`managedBinDir`（`<nodeDataDir>\terminal\bin`）与 `installHint`（后端缺失 / 不兼容时的可执行安装指引，含推荐落盘路径）。前端在 `status !== 'ready'` 时禁用创建按钮、展示阻断原因，并提供「让助理安装」（经 `ctx.openAgentStandby(defaultProfileId, { split: true, nodeId, cwd, appendText, dedupeToken })` 一键打开绑定该节点的待命对话并预填结构化指引）与「复制安装指引」两个快捷动作。
 
+#### 资源授权与撤权
+
+[本机策略](../guides/resource-access.md)按当前调用者和上游委托生效。下表中的实例、预设、偏好与终端节点入口均使用 `provider: builtin:terminal`。计算节点另用 `core:nodes` 的 `node`，ID 为实际节点 ID。实例授权和计算节点授权都必须满足。
+
+| 操作 | Terminal 资源与权限 | 计算节点权限 |
+| --- | --- | --- |
+| 读取、等待、搜索、补全、引用、解析工作区 | `terminal/<终端 ID>` 的 `read` | `read` |
+| 输入、交互通道 | 实例 `send` | `run` |
+| 重启、关闭、清屏、调整尺寸、重绘、重新同步 | 实例 `control` | `run` |
+| 改名、标为已读 | 实例 `write` | `read` |
+| 上传附件 | 实例 `write` | `write`，远端缓存初始化还要 `run` |
+| 创建、探测 | `node/<节点 ID>` 的 `run`，可继承计算节点授权 | `run` |
+| 复制 | 源实例和终端节点入口的 `run` | `run` |
+| 读取和管理预设 | `preset/<预设 ID>` 的 `read` 和 `manage` 分别控制读取和变更 | 模型列表检查 `read`，`agy` 探测检查 `run` |
+| 读取和修改快捷宏、工具栏 | `preferences/all` 的 `read` 和 `manage` 分别控制读取和变更 | 无 |
+
+- 创建和复制还需读取所选预设和新实例。按 `requestId` 命中已有实例时，检查实际返回的实例和节点。关闭前记录授权目标，删除记录后仍按原 ID 与节点复核读取权。已落盘的关闭意图和未提交进程的回收由插件负责，节点离线时保留关闭墓碑。
+- `list`、补全、搜索、最近工作区与批量操作先过滤再计数或截断。项目工作区另查项目、节点和工作区读取权。文件清单和附件来源按 `core:workspace` 的目录、相对文件链检查，缓存命中也复核。产物读取遵循宿主的来源会话与分叉规则。上传在写入前再次核对会话归属、实例和节点。
+- `sessions`、`summary`、`presets` 和 `preferences` 按读取者投影。角标与工作状态只统计可见终端。隐藏的内置预设不会因浏览器加载默认目录而重新出现。
+- WS 签票与连接均检查当前权限。带初始尺寸的票还要求 `control`。连接按签票委托复核输入、控制消息和输出帧，撤权后在下一次检查时以 `4003` 关闭。等待、延迟输入、引用提交和异步结果交付同样复核。撤权无法追回已送达的数据或撤销节点已经执行的命令。
+
 ### 4. 证据化三轴状态引擎与数据面脱敏
 
 - **`processState`**：`'starting' | 'running' | 'exited' | 'offline' | 'error'`。
@@ -155,9 +176,9 @@ helmx terminal workspaces --limit 20 --json
 | `restart` | `helmx terminal restart --id <id> [--expected-generation <n>]` | 否 | 重启已退出终端并递增 `generation`（支持 CAS；沿用私有存储的 `command`/`args`/`env` 与 `model`） |
 | `rename` | `helmx terminal rename --id <id> --title <str>` | 否 | 修改终端标题（`1..120` 可打印字符） |
 | `close` | `helmx terminal close --id <id>` | 否 | 销毁远端 `tmux` / `psmux` 会话并移除记录；仅在确认远端会话已不存在或 `kill-session` 成功后才删除，节点离线或未确认时保留 `closing` 墓碑由 `reconcile` 重试（`tombstoned: true`） |
-| `presets_list` | `helmx terminal presets` | 是 | 列出全部生效的内置与自定义 Preset（公开投影不含 `command`/`args`/`env`） |
-| `preset_save` | `helmx terminal preset-save --id <id> --name <name>` | 否 | 新增或覆写声明式 CLI Preset（支持 `statusStrategy`、`blockedPatterns`、`workingPatterns`、`modelFlag`、`defaultModel`、`models`、`env`，保存后策略即时热更新到运行中终端）；`command`/`args`/`env` 私有存储且不回显，已存在预设省略即保留原值；非受限会话平权可写，`Profile.restrictToCwd` 受限会话报 `403 path_outside_workspace` |
-| `preset_delete` | `helmx terminal preset-delete --id <id>` | 否 | 删除自定义 Preset 或重置内置 Preset 覆写；非受限会话平权可写，`Profile.restrictToCwd` 受限会话报 `403 path_outside_workspace` |
+| `presets_list` | `helmx terminal presets` | 是 | 列出可读的内置与自定义 Preset（公开投影不含 `command`/`args`/`env`） |
+| `preset_save` | `helmx terminal preset-save --id <id> --name <name>` | 否 | 新增或覆写声明式 CLI Preset（支持 `statusStrategy`、`blockedPatterns`、`workingPatterns`、`modelFlag`、`defaultModel`、`models`、`env`，保存后策略即时热更新到运行中终端）；`command`/`args`/`env` 私有存储且不回显，已存在预设省略即保留原值；非受限会话取得预设管理权后可写，`Profile.restrictToCwd` 受限会话报 `403 path_outside_workspace` |
+| `preset_delete` | `helmx terminal preset-delete --id <id>` | 否 | 删除自定义 Preset 或重置内置 Preset 覆写；非受限会话取得预设管理权后可写，`Profile.restrictToCwd` 受限会话报 `403 path_outside_workspace` |
 | `preset_models` | `helmx terminal preset-models --preset-id <id> [--node-id <id>] [--refresh]` | 是 | 列出指定 Preset 的静态推荐模型与节点实时 CLI 探测模型（`agy models`，120s 缓存） |
 | `list_workspace_files` | `helmx terminal workspace-files --id <id> [--query <q>] [--limit <n>]` | 是 | 检索终端工作目录内的文件候选（驱动 `SendBox` `@` 补全，受 `restrictToCwd` 守卫） |
 | `complete_terminals` | `helmx terminal complete` | 是 | 返回 `@` 补全器结构化 `ContextReference` 候选项 |
