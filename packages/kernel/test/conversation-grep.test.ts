@@ -22,7 +22,7 @@ function scanFixture(records: Array<{ id: number; kind: string; data?: object }>
     },
   })
   const run = (options: Partial<ConversationGrepOptions>, signal?: AbortSignal) =>
-    grepConversationEntries({ conversationIds: [1], ...options }, load, (text) => text, signal)
+    grepConversationEntries({ conversationIds: [1], ...options }, load, (text) => text, () => true, signal)
   return { requests, run }
 }
 
@@ -120,7 +120,7 @@ test('grep cancels while waiting on an SDK read', async () => {
       readStarted.resolve()
       return blocked.promise
     },
-  }), (text) => text, controller.signal)
+  }), (text) => text, () => true, controller.signal)
   await readStarted.promise
   controller.abort()
   await assert.rejects(request, { name: 'AbortError' })

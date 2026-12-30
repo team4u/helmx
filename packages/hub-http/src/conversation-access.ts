@@ -3,7 +3,6 @@ import type { AskCommandsDeps, EventStreamFrame, PluginHost } from '@helmx/kerne
 import {
   conversationResource,
   HelmxError,
-  type ConversationTreeQueryResult,
   type HelmxEventFrame,
   type HelmxSnapshot,
   type HelmxTransientLiveDeltaFrame,
@@ -18,27 +17,6 @@ export function assertHubRead(ctx: RouteContext, plugins: Pick<PluginHost, 'asse
 
 export function assertReadable(ctx: RouteContext, ids: Iterable<number>) {
   for (const id of new Set(ids)) ctx.assertConversationAccess(id, 'read')
-}
-
-// A page is already ranked and counted. Refuse it as a whole if a projected conversation is inaccessible.
-export function* treeConversationIds({ page }: ConversationTreeQueryResult) {
-  if (!page) return
-  for (const item of page.selection ?? []) {
-    yield item.rowId
-    if (item.root) yield item.root.id
-  }
-  for (const row of page.rows) {
-    yield row.rowId
-    yield row.root.id
-    yield row.representative.id
-    yield row.targetConversationId
-    if (row.childMatch) yield row.childMatch.id
-    if (row.activeSource) yield row.activeSource.id
-    if (row.activeSourceId !== undefined) yield row.activeSourceId
-    if (row.waitingConversationId !== undefined) yield row.waitingConversationId
-    for (const ancestor of row.ancestorPath) yield ancestor.id
-    yield* row.attentionIds ?? []
-  }
 }
 
 const decoder = new TextDecoder()

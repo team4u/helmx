@@ -16,6 +16,7 @@ import {
   ARCHIVED_TAG,
   assertSchemaCompilable,
   CONTENT_PROTECTION_CAPABILITY_ID,
+  conversationResource,
   CORE_CLI_COMMAND_PATHS,
   HelmxError,
   MAX_CONVERSATION_LIST_FUZZY_QUERY_LENGTH,
@@ -1133,6 +1134,14 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.equal((await call(action, { input }, restricted.token)).status, 403)
     assert.equal((await call(path, input, k.processToken)).status, 403)
     const agent = k.processTokenForScope({ nodeId: 'local', conversationId: 1 })
+    const ungranted = await call(action, { input }, allowed.token)
+    assert.equal(ungranted.status, 200)
+    assert.equal((await ungranted.json() as ConversationTreeQueryResult).counts.all, 0)
+    const directory = join(k.dataDir, 'resource-access')
+    mkdirSync(directory, { recursive: true })
+    writeFileSync(join(directory, 'policy.json'), JSON.stringify({ version: 1, groups: [], subjects: [
+      { id: 'service:query-allowed', groups: [], grants: [{ scope: conversationResource(conversation.id), role: 'Viewer' }] },
+    ] }))
     for (const response of [await call(path, input, token), await call(path, input, agent), await call(action, { input }, allowed.token)]) {
       const result = await response.json() as ConversationTreeQueryResult
       assert.equal(response.status, 200, JSON.stringify(result))

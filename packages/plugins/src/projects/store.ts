@@ -210,7 +210,7 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
     ctx.host.assertResourceAccess([source], 'manage')
     if (!roots.length) return
     ctx.host.assertResourceAccess([destination], 'manage')
-    const { ids } = collectTrees(ctx, roots)
+    const { ids } = collectTrees(ctx, { complete: roots })
     for (const [id, { sourceId }] of registrations) {
       if (ids.has(id)) busy(id)
       if (sourceId !== undefined && ids.has(sourceId)) busy(sourceId)

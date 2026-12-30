@@ -18,6 +18,8 @@ import {
   type ArtifactMetadata,
   type ConversationBulkDeleteRequest,
   type ConversationBulkDeleteResponse,
+  type ConversationGrepOptions,
+  type ConversationGrepResponse,
   type ConversationInit,
   type ConversationInputAdmission,
   type ConversationListFilter,
@@ -45,9 +47,11 @@ import * as lifecycle from './conversation-service/profile-lifecycle.js'
 import type { SearchOptions } from './fts-search.js'
 import { assertConversationExpectedStateSeq, normalizeConversationSearchInput } from './guards/conversation-guards.js'
 import type { ResolvedModelRef } from './models.js'
+import { grepConversationEntries } from './conversation-grep.js'
 import { requireSdkConversation } from './sdk-ids.js'
 import type { ReadonlyConvMeta } from './store/conversation-repo.js'
 import type { ConversationTreeSource } from './conversation-tree-query.js'
+import { requireCompleteInventory, type ConversationVisibility } from './conversation-visibility.js'
 import type { ConversationListPosition } from './store.js'
 import type { ConversationFileContent, ConversationFileReadScope } from './workspace-files.js'
 
@@ -78,7 +82,6 @@ export class ConversationService {
   private readonly ctx: ConversationCtx
   private readonly detailOps: ConversationDetailService
   private readonly pendingCreations = new Set<Promise<ConversationSummary>>()
-  grepConversation
   getConversationEntry
   getConversationDetail
   commitChildRegistration
@@ -111,7 +114,6 @@ export class ConversationService {
       activeRunFirstEntryId: (id) => options.tracker.activeRunFirstEntryId(id),
       ensureContextUsage: (id) => options.tracker.ensureContextUsage(id),
     })
-    this.grepConversation = this.detailOps.grepConversation.bind(this.detailOps)
     this.getConversationEntry = this.detailOps.getConversationEntry.bind(this.detailOps)
     this.getConversationDetail = this.detailOps.getConversationDetail.bind(this.detailOps)
   }
@@ -238,15 +240,17 @@ export class ConversationService {
   onActivityBusyEntered(listener: () => void): () => void { return this.ctx.tracker.onActivityBusyEntered(listener) }
 
   private *matchingConversationMetas(
+    view: ConversationVisibility,
     { sort = 'id', conversationIds, ...filter }: ConversationListQuery = {}, after?: ConversationListPosition,
   ) {
     const queryTerms = filter.q?.trim() ? splitSearchTerms(filter.q.trim()).map((t) => t.toLowerCase()) : undefined
     const cwdPrefix = filter.cwd?.trim() ? filter.cwd.trim().replace(/[\\/]+$/, '') || filter.cwd.trim() : undefined
-    for (const s of this.ctx.store.scanConvs(sort, after, conversationIds)) {
+    const ids = view.unrestricted ? conversationIds : conversationIds?.filter(id => this.ctx.store.getConv(id) && view.canRead(id))
+    for (const s of this.ctx.store.scanConvs(sort, after, ids)) {
       if (filter.profileId && s.profileId !== filter.profileId) continue
       if (filter.tag && !s.tags.includes(filter.tag)) continue
       if (filter.ownedBy && filter.ownedBy !== 'all' && (s.ownedBy ?? 'human') !== filter.ownedBy) continue
-      if (filter.parentConversationId !== undefined && s.parentConversationId !== filter.parentConversationId) continue
+      if (filter.parentConversationId !== undefined && (s.parentConversationId !== filter.parentConversationId || !view.canRead(s.parentConversationId))) continue
       if (filter.level === 'top' && s.parentConversationId !== undefined) continue
       if (filter.pinned !== undefined && Boolean(s.pinned) !== filter.pinned) continue
       if (filter.nodeId && (s.nodeId || 'local') !== filter.nodeId) continue
@@ -255,43 +259,91 @@ export class ConversationService {
         if (convCwd !== cwdPrefix && !convCwd.startsWith(`${cwdPrefix}/`) && !convCwd.startsWith(`${cwdPrefix}\\`)) continue
       }
       if (queryTerms?.length && !matchesConversationListQuery(s, queryTerms, filter.fuzzy === true)) continue
+      if (!ids && !view.canRead(s.id)) continue
       if (filter.status && this.ctx.tracker.summaryOf(s.id).status !== filter.status) continue
       yield s
     }
   }
 
+  private visibleSummary(id: number, view: ConversationVisibility) {
+    const summary = this.ctx.summaryWithOwnership(id)
+    if (view.unrestricted) return summary
+    const result = { ...summary }
+    if (result.parentConversationId !== undefined && !view.canRead(result.parentConversationId)) {
+      delete result.parentConversationId
+      delete result.parentToolCallId
+    }
+    const source = result.forkedFrom?.conversationId
+    if (source !== undefined && (!this.ctx.store.getConv(source) || !view.canRead(source))) delete result.forkedFrom
+    return result
+  }
+
   listConversations(filter?: ConversationListFilter): ConversationSummary[] {
+    const view = this.ctx.conversationVisibility()
     const rows: ConversationSummary[] = []
     const limit = filter?.limit ?? Infinity
     if (limit <= 0) return rows
-    for (const { id } of this.matchingConversationMetas(filter)) {
-      rows.push(this.ctx.summaryWithOwnership(id))
+    for (const { id } of this.matchingConversationMetas(view, filter)) {
+      rows.push(this.visibleSummary(id, view))
       if (rows.length >= limit) break
     }
+    view.assertCurrent()
     return rows
   }
 
   visitConversations(options: ConversationVisit): void {
+    const view = 'requireComplete' in options && options.requireComplete
+      ? requireCompleteInventory(this.ctx.conversationVisibility) : this.ctx.conversationVisibility()
     if ('parent' in options) {
+      const roots = options.requireCompleteTrees
+      const tree = roots && new Set(roots)
+      if (tree) {
+        for (const id of tree) {
+          if (!view.canRead(id)) throw new HelmxError('resource_forbidden', 'Operation requires a complete conversation tree', 403)
+          for (const child of this.ctx.store.conversationChildren(id) ?? []) tree.add(child)
+        }
+      }
       for (const { id, parentConversationId } of this.ctx.store.scanConversationParents()) {
+        if (tree && !tree.has(parentConversationId)) continue
+        if (!view.canRead(id) || !view.canRead(parentConversationId)) continue
+        view.assertCurrent()
         if (options.parent(id, parentConversationId) === false) break
       }
+      view.assertCurrent()
       return
     }
-    for (const row of this.matchingConversationMetas(options, options.after)) {
-      const { id, parentConversationId, parentToolCallId, ownedBy, tags, title, profileId, cwd, createdAt, updatedAt } = row
+    for (const row of this.matchingConversationMetas(view, options, options.after)) {
+      const { id, ownedBy, tags, title, profileId, cwd, createdAt, updatedAt } = row
+      const parentConversationId = row.parentConversationId !== undefined && view.canRead(row.parentConversationId) ? row.parentConversationId : undefined
+      const parentToolCallId = parentConversationId === undefined ? undefined : row.parentToolCallId
+      view.assertCurrent()
       if (options.visit({ id, parentConversationId, parentToolCallId, ownedBy, tags: [...tags], title, profileId, cwd, createdAt, updatedAt }) === false) break
     }
+    view.assertCurrent()
   }
 
-  conversationTreeSource(): ConversationTreeSource {
+  conversationTreeSource(view: ConversationVisibility): ConversationTreeSource {
     const { store, tracker, runtimeModelOverrides, summaryWithOwnership } = this.ctx
-    return {
+    const hasActivity: ConversationTreeSource['hasActivity'] = meta => tracker.hasSnapshotActivity(meta) || runtimeModelOverrides.has(meta.id)
+    if (view.unrestricted) return {
       get ordered() { return store.scanConvsByRecency() },
-      parents: store.scanConversationParents(),
-      meta: id => store.getConv(id),
-      read: summaryWithOwnership,
-      hasActivity: meta => tracker.hasSnapshotActivity(meta) || runtimeModelOverrides.has(meta.id),
+      parents: store.scanConversationParents(), meta: id => store.getConv(id), read: summaryWithOwnership, hasActivity,
+    }
+    const visible = new Set<number>()
+    for (const { id } of store.scanConvs('id')) if (view.canRead(id)) visible.add(id)
+    const project = (row: ReadonlyConvMeta) => row.parentConversationId !== undefined && !visible.has(row.parentConversationId)
+      ? { ...row, parentConversationId: undefined } : row
+    function* ordered() {
+      for (const row of store.scanConvsByRecency()) if (visible.has(row.id)) yield project(row)
+    }
+    function* parents() {
+      for (const row of store.scanConversationParents()) if (visible.has(row.id) && visible.has(row.parentConversationId)) yield row
+    }
+    return {
+      get ordered() { return ordered() },
+      parents: parents(),
+      meta: id => visible.has(id) ? project(store.getConv(id)!) : undefined,
+      read: id => this.visibleSummary(id, view), hasActivity,
     }
   }
 
@@ -311,9 +363,10 @@ export class ConversationService {
   }
 
   listConversationPage({ limit = DEFAULT_CONVERSATION_LIST_LIMIT, cursor, withWatermark, withRevision, ...filter }: ConversationListQuery): ConversationListPage {
+    const view = this.ctx.conversationVisibility()
     const appliedFilter = { ...filter, sort: filter.sort ?? 'updatedAt', level: filter.level ?? 'all', ownedBy: filter.ownedBy ?? 'all' } as const
     const orderedFilters = Object.entries(appliedFilter).sort(([a], [b]) => a.localeCompare(b))
-    const scope = createHash('sha256').update(JSON.stringify(orderedFilters)).digest('base64url')
+    const scope = createHash('sha256').update(JSON.stringify([orderedFilters, view.key])).digest('base64url')
     let after: ConversationListPosition | undefined
     if (cursor !== undefined) {
       const match = /^([\w-]{43})\.(\d{1,16})\.(\d{1,16})$/.exec(cursor)
@@ -326,13 +379,14 @@ export class ConversationService {
 
     const conversations: ConversationSummary[] = []
     let hasMore = false
-    for (const { id } of this.matchingConversationMetas(appliedFilter, after)) {
+    for (const { id } of this.matchingConversationMetas(view, appliedFilter, after)) {
       if (conversations.length >= limit) {
         hasMore = true
         break
       }
-      conversations.push(this.ctx.summaryWithOwnership(id))
+      conversations.push(this.visibleSummary(id, view))
     }
+    view.assertCurrent()
     const last = conversations.at(-1)
     // Sample the metadata revision and watermark in the same turn as the synchronous scan.
     const { events, store } = this.ctx
@@ -340,7 +394,7 @@ export class ConversationService {
       conversations,
       ...(hasMore && last !== undefined ? { nextCursor: `${scope}.${last[appliedFilter.sort]}.${last.id}` } : {}),
       ...(withWatermark ? { watermark: { bootId: events.bootId, seq: events.seq } } : {}),
-      ...(withRevision ? { revision: `${events.bootId}:${store.conversationQueryRevision}` } : {}),
+      ...(withRevision ? { revision: `${events.bootId}:${store.conversationQueryRevision}:${scope}` } : {}),
     }
   }
 
@@ -368,7 +422,7 @@ export class ConversationService {
   getConversationSubmission = this.operation(submissions.getConversationSubmission)
   readQueuedInput = this.operation(submissions.readQueuedInput)
 
-  async rebuildFts(listIds: () => Array<{ id: number; title: string }> = () => this.listConversations().map((c) => ({ id: c.id, title: c.title }))): Promise<void> {
+  async rebuildFts(listIds: () => Array<{ id: number; title: string }> = () => Array.from(this.ctx.store.scanConvs('id'), ({ id, title }) => ({ id, title }))): Promise<void> {
     this.ctx.assertWritable()
     return this.detailOps.rebuildFts(listIds)
   }
@@ -542,9 +596,34 @@ export class ConversationService {
     } while (this.ctx.tracker.hasLiveWork(id))
   }
   async getLastAssistantText(id: number): Promise<string> { return (await this.ctx.tracker.getLastAssistantText(id)) ?? '' }
+  async grepConversation(options: ConversationGrepOptions, signal?: AbortSignal): Promise<ConversationGrepResponse> {
+    const view = this.ctx.conversationVisibility()
+    const canRead = (id: number) => view.unrestricted || Boolean(this.ctx.store.getConv(id)) && view.canRead(id)
+    const result = await grepConversationEntries(options, async (id, context) => {
+      this.getConversation(id)
+      return requireSdkConversation(this.ctx.harness, id, context)
+    }, text => this.ctx.stash.redact(text), canRead, signal)
+    view.assertCurrent()
+    return result
+  }
+
   async search(query: string, options?: SearchOptions) {
     const normalized = normalizeConversationSearchInput(query, options)
-    return this.ctx.store.search(normalized.query, normalized.options)
+    const view = this.ctx.conversationVisibility()
+    let scope = normalized.options
+    if (!view.unrestricted) {
+      // Keep single-conversation searches uncapped. SQL applies the allowed IDs before ranking and OFFSET.
+      if (scope?.conversationId !== undefined) {
+        if (!this.ctx.store.getConv(scope.conversationId) || !view.canRead(scope.conversationId)) return { hits: [], hasMore: false }
+      } else {
+        const conversationIds: number[] = []
+        for (const { id } of this.ctx.store.scanConvs('id', undefined, scope?.conversationIds)) if (view.canRead(id)) conversationIds.push(id)
+        scope = { ...scope, conversationIds }
+      }
+    }
+    const result = await this.ctx.store.search(normalized.query, scope)
+    view.assertCurrent()
+    return result
   }
   watchConversationFile = this.operation(watchConversationFile)
   completeConversationText = this.operation(submissions.completeConversationText)

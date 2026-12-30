@@ -579,9 +579,13 @@ export interface HumanChannelHandle {
 }
 
 export type ConversationVisit = {
+  /** Refuse a partial subtree before delivering any edges for a move or deletion. */
+  requireCompleteTrees?: readonly number[]
   /** Execution edges only, descending by child ID. */
   parent(id: number, parentConversationId: number): false | void
 } | (Pick<ConversationListFilter, 'sort' | 'level' | 'profileId' | 'ownedBy' | 'tag' | 'parentConversationId'> & {
+  /** A retention or reconciliation scan must not confuse hidden records with missing ones. */
+  requireComplete?: true
   /** Exclusive position in descending (sort value, id) order. */
   after?: { value: number; id: number }
   visit(row: Pick<ConversationSummary, 'id' | 'parentConversationId' | 'parentToolCallId' | 'ownedBy' | 'tags' | 'title' | 'profileId' | 'cwd' | 'createdAt' | 'updatedAt'>): false | void

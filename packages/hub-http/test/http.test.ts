@@ -151,7 +151,7 @@ beforeAll(async () => {
     setHubUrl: (url: string) => setHubUrlCalls.push(url),
     conversations: {
       alignProfileConversations: async () => {},
-      listConversations: () => [...conversations.values()],
+      listConversations: filter => [...conversations.values()].filter(c => !filter?.profileId || c.profileId === filter.profileId).slice(0, filter?.limit),
       getConversation: requireConv,
       listConversationPage(f?: { profileId?: string; tag?: string; status?: string; ownedBy?: string; parentConversationId?: number; level?: string }) {
         return { conversations: [...conversations.values()].filter((c) =>

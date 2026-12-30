@@ -29,6 +29,7 @@ import type {
   PromptTemplate,
   ProviderConfig,
   ResourceAccessPort,
+  ResourceRef,
   SkillBundleAsset,
   SkillScanIssue,
   SkillSummary,
@@ -321,7 +322,14 @@ export interface StorageEncryptionPort {
 /** Narrow platform capabilities the kernel consumes; assembled once by the composition root's factory and
  *  handed to specific consumers at assembly time (never exposed as a runtime-wide lookup surface). */
 export interface PlatformServices {
-  readonly resourceAccess: ResourceAccessPort
+  readonly resourceAccess: ResourceAccessPort & {
+    /** One immutable policy for a collection scan. Check revision again before delivery. */
+    readView(subjects: readonly string[]): {
+      readonly revision: number
+      readonly unrestricted: boolean
+      canRead(chain: readonly ResourceRef[]): boolean
+    }
+  }
   readonly encryption: StorageEncryptionPort
   readonly profiles: ProfileCatalogPort
   readonly templates: TemplateStorePort

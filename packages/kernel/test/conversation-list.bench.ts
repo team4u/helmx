@@ -63,7 +63,7 @@ if (process.argv.includes('--runtime')) {
     try {
       let builds = 0, frames = 0, bytes = 0
       const source = app.conversations.conversationTreeSource.bind(app.conversations)
-      app.conversations.conversationTreeSource = () => { builds++; return source() }
+      app.conversations.conversationTreeSource = view => { builds++; return source(view) }
       const release = app.events.subscribe(frame => {
         if (frame.event.type !== 'conversation.upsert') return
         frames++

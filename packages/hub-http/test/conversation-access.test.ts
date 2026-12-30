@@ -74,7 +74,7 @@ test('HTTP derives the caller from verified credentials, including the scoped ac
   } finally { grant.dispose() }
 })
 
-test('reads recheck the resolved conversation after I/O and refuse a mixed page without exposing a partial result', async t => {
+test('reads recheck the resolved conversation after I/O', async t => {
   const { bind, get, deny, artifacts } = await fixture(t)
   const bytes = new TextEncoder().encode('sensitive')
   const artifact = await artifacts.writeUploaded(3, { name: 'private.txt', bytes })
@@ -85,11 +85,9 @@ test('reads recheck the resolved conversation after I/O and refuse a mixed page 
       deny(id)
       return { name: 'secret', mimeType: 'text/plain', bytes, resolvedPath: '/secret', insideCwd: true }
     },
-    listConversationPage: () => ({ conversations: [makeSummary(1), makeSummary(3)] }),
-    search: async () => ({ hits: [{ conversationId: 3, snippet: 'sensitive' }], hasMore: false }),
   } })
   for (const path of ['conversations/2', 'conversations/4/files/content?path=file&inline=1',
-    `artifacts/${artifact.id}/content?inline=1&conversationId=1`, `artifacts/${artifact.id}/content`, 'conversations', 'search?q=x']) {
+    `artifacts/${artifact.id}/content?inline=1&conversationId=1`, `artifacts/${artifact.id}/content`]) {
     const response = await handle(get(path))
     assert.equal(response.headers.get('content-disposition'), null)
     await expectHttpError(response, 403, 'resource_forbidden', path)
@@ -97,35 +95,13 @@ test('reads recheck the resolved conversation after I/O and refuse a mixed page 
   assert.equal(read.mock.calls.length, 1)
 })
 
-test('a point grant cannot open global SSE or read aggregate counts even when no rows are projected', async t => {
-  const { bind, get, grant, token, hub } = await fixture(t)
+test('a point grant cannot open global SSE', async t => {
+  const { bind, get, grant, hub } = await fixture(t)
   grant([{ scope: conversationResource(2), role: 'Viewer' }])
   const handle = bind({ conversations: { getConversation: id => makeSummary(id) } })
   assert.equal((await handle(get('conversations/2?view=summary'))).status, 200)
   await expectHttpError(await handle(get('events')), 403, 'resource_forbidden')
   assert.equal(hub.subscriberCount, 0)
-  await expectHttpError(await handle(hubRequest('POST', '/api/conversations/query', {
-    token, body: { groupsOnly: true },
-  })), 403, 'resource_forbidden')
-})
-
-test('list, grep and search reject explicit targets before loading and query checks selected row IDs', async t => {
-  const { bind, get, token, deny } = await fixture(t)
-  deny(2)
-  const unexpected = () => assert.fail('read started without access')
-  const handle = bind({
-    conversations: { listConversationPage: unexpected, grepConversation: unexpected, search: unexpected },
-    queryConversationTrees: async () => ({
-      bootId: 'test', seq: 0, rowsRevision: 'test', groups: [], coverage: { activity: 'native', unavailableDirectories: [] },
-      counts: { all: 1, needs_attention: 0, running: 0, unread_done: 0, idle: 1, archived: 0 },
-      page: { groupKey: 'all', startIndex: 0, rows: [], selection: [{ rowId: 2, bucket: 'idle', descendantCount: 0 }] },
-    }),
-  })
-  for (const request of [
-    get('conversations?conversationIds=[1,2]'), get('search?q=test&conversationId=2'),
-    hubRequest('POST', '/api/conversations/grep', { token, body: { conversationIds: [1, 2], pattern: 'test' } }),
-    hubRequest('POST', '/api/conversations/query', { token, body: { groupKey: 'all', selectionOnly: true } }),
-  ]) await expectHttpError(await handle(request), 403, 'resource_forbidden', request.url)
 })
 
 test('uploads recheck send under the artifact write lock even without an expected group', async t => {

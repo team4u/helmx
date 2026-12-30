@@ -82,7 +82,7 @@ export async function pruneIsolatedRuns(
   const sourceTag = triggerSourceTag(triggerKind, triggerId)
   let keep = Math.max(0, options?.reserveSlotForActive ? keepLast - 1 : keepLast)
   const toDelete: number[] = []
-  host.visitConversations({ tag: sourceTag, ownedBy: 'helmx', level: 'top', sort: 'createdAt', visit({ id, tags }) {
+  host.visitConversations({ tag: sourceTag, ownedBy: 'helmx', level: 'top', sort: 'createdAt', requireComplete: true, visit({ id, tags }) {
     if (id === options?.excludeConversationId || !tags.includes(TRIGGER_ISOLATED_TAG) || tags.includes(TRIGGER_DEDICATED_TAG)) return
     const { status, pendingAskCount, parentConversationId, ownedBy } = host.getConversation(id)
     if (parentConversationId !== undefined || ownedBy !== 'helmx' || status === 'working' || status === 'blocked' || status === 'error' || pendingAskCount !== 0) return

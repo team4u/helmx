@@ -141,6 +141,18 @@ export class ResourceAccessService implements ResourceAccessPort {
     return this.generation
   }
 
+  readView(subjects: readonly string[]) {
+    this.refresh()
+    const policy = this.policy
+    const actors = [...new Set(subjects)]
+    if (!actors.length) throw new HelmxError('resource_forbidden', 'Missing invocation identity', 403)
+    return {
+      revision: this.generation,
+      unrestricted: actors.every(subject => !policy.has(subject) && trusted(subject)),
+      canRead: (chain: readonly ResourceRef[]) => actors.every(subject => allowed(policy, subject, chain, 'read')),
+    }
+  }
+
   assertAccess(subject: string, chain: readonly ResourceRef[], tick: ResourceTick): void {
     this.refresh()
     if (!allowed(this.policy, subject, chain, tick)) {

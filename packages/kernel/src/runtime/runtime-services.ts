@@ -34,6 +34,7 @@ import { AssetReloader } from './asset-reloader.js'
 import { helmxInputText } from './conversation-detail.js'
 import { requireConv } from './conversation-require.js'
 import { ConversationService } from './conversation-service.js'
+import { conversationVisibility } from './conversation-visibility.js'
 import { guardConversationAccess } from './conversation-service/resource-access.js'
 import {
   ConversationTreeQueryCache, conversationTreeBackground, conversationTreeDirectories, indexConversationTreeQuery,
@@ -451,6 +452,7 @@ export function assembleRuntimeServices(
       },
       hasGroupMembership: id => runtime.plugins.hasGroupMembership(id),
       requiresHostTools: id => runtime.plugins.requiresHostTools(id),
+      conversationVisibility: () => conversationVisibility(pluginHost(), init.platform.resourceAccess),
       guardConversationAccess: (id, ticks, generation) => guardConversationAccess(pluginHost(), id, ticks, generation),
       guardInputScopes: (id, meta) => runtime.plugins.guardInputScopes(id, meta),
       runInputHook: (payload) => hookBridge.runHookChain('input', payload),
@@ -552,7 +554,9 @@ export function assembleRuntimeServices(
     const prepared = prepareConversationTreeQuery(input, events.bootId, Date.now())
     const cache = prepared.bucket === 'archived' ? archiveQueries : activeQueries
     const plugins = pluginHost()
+    const visibility = conversationVisibility(plugins, init.platform.resourceAccess)
     const revision = () => JSON.stringify([
+      visibility.key,
       store.conversationQueryRevision, store.askQueryRevision, conversationActivityRevision, pluginPrefixEpoch, profilesSvc.mutationEpoch,
       plugins.conversationProjectionRevision, stashService.redactionRevision, plugins.activePluginIds(),
     ])
@@ -565,13 +569,26 @@ export function assembleRuntimeServices(
       index = cache.get(prepared, revision())
       if (index) break
       const activePlugins = new Set(plugins.activePluginIds())
+      visibility.assertCurrent()
       const directories = conversationTreeDirectories(plugins, input.locale ?? 'en', redact)
+      const source = conversations.conversationTreeSource(visibility)
+      if (!visibility.unrestricted) {
+        // Shared directory documents can name groups belonging only to invisible roots.
+        for (const directory of directories.directories.values()) {
+          const included = new Set()
+          for (const root of source.ordered) {
+            if (root.parentConversationId === undefined) included.add(directory.byConversation.get(root.id))
+          }
+          for (const [id, group] of directory.groups) if (!included.has(group)) directory.groups.delete(id)
+        }
+      }
       const pluginBackground = conversationTreeBackground(plugins)
       const pendingAskConversationIds = new Set(asks.listAsks('pending').map(ask => ask.conversationId))
       index = indexConversationTreeQuery(prepared, {
-        conversations: conversations.conversationTreeSource(), profiles, activePlugins, directories,
+        conversations: source, profiles, activePlugins, directories,
         pendingAskConversationIds, pluginBackground, redact,
       })
+      visibility.assertCurrent()
       cache.set(prepared.digest, index)
     }
     if (!index) throw new HelmxError('conversation_query_catalog_changed', 'The profile or plugin catalog changed during the query', 409)
@@ -579,15 +596,20 @@ export function assembleRuntimeServices(
     const visited = new Map<number, ConversationSummary | undefined>()
     const read = (id: number) => {
       if (!visited.has(id)) {
-        try { visited.set(id, conversations.getConversation(id)) }
-        catch (error) {
+        try {
+          const summary = conversations.getConversation(id)
+          const parent = summary.parentConversationId
+          visited.set(id, parent !== undefined && !visibility.canRead(parent) ? { ...summary, parentConversationId: undefined } : summary)
+        } catch (error) {
           if (!(error instanceof HelmxError && error.code === 'not_found')) throw error
           visited.set(id, undefined)
         }
       }
       return visited.get(id)
     }
-    return readConversationTreeQuery(input, prepared, index, { bootId: events.bootId, seq: events.seq, read, redact })
+    const result = readConversationTreeQuery(input, prepared, index, { bootId: events.bootId, seq: events.seq, read, redact })
+    visibility.assertCurrent()
+    return result
   }
 
   return {
