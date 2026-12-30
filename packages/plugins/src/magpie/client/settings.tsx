@@ -6,7 +6,7 @@ import './styles.css'
 import { useState, type ReactNode } from 'react'
 import type { ModelProviderDetailSlotProps } from '@helmx/protocol/browser'
 import { Badge, Button, Callout, EmptyState, formatTime, HelmxIcon, KvGrid, List, ListRow, LoadingState, ScreenSection, Stack } from '@helmx/ui'
-import { usePluginAction, usePluginConfig, usePluginDoc, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
+import { usePluginAction, usePluginConfig, usePluginDoc, usePluginLocale, usePluginQuery, usePluginTranslator } from '@helmx/plugin-client'
 import { boolLabel, parseStatus, quotaRowRemainingText, quotaRowTone, type MagpieStatusView } from './models.ts'
 import { resolveRefreshIntervalSec, resolveShowQuotaStatus } from './quota-model.ts'
 import { noteMagpieManualRefresh } from './auto-refresh.ts'
@@ -73,7 +73,7 @@ function QuotaList({ quotas }: { quotas: MagpieStatusView['quotas'] }): ReactNod
 export function MagpieSettingsPanel(): ReactNode {
   const [refreshed, setRefreshed] = useState(false)
   const t = usePluginTranslator()
-  const doc = usePluginDoc<MagpieStatusView>('status')
+  const { data: doc, error } = usePluginQuery<MagpieStatusView>('status', {}, { revision: usePluginDoc<{ rev: number }>('meta')?.rev })
   const config = usePluginConfig()
   const status = parseStatus(doc)
   const showQuotaStatus = resolveShowQuotaStatus(config)
@@ -93,7 +93,7 @@ export function MagpieSettingsPanel(): ReactNode {
       >
         {refreshAction.error !== undefined && <Callout tone="err"><span role="alert">{refreshAction.error}</span></Callout>}
         {refreshed && <Callout tone="ok"><span role="status">{t(C.refreshedNotice)}</span></Callout>}
-        {doc === undefined ? <LoadingState label={t(C.loading)} /> : <StatusSummary status={status} refreshIntervalSec={refreshIntervalSec} />}
+        {error ? <Callout tone="err"><span role="alert">{error}</span></Callout> : doc === undefined ? <LoadingState label={t(C.loading)} /> : <StatusSummary status={status} refreshIntervalSec={refreshIntervalSec} />}
         <div>
           <Button variant="secondary" size="sm" icon="refresh-cw" pending={refreshAction.pending} onClick={() => { setRefreshed(false); void refreshAction.run('refresh', {}) }}>
             {refreshAction.pending ? t(C.refreshing) : t(C.refresh)}

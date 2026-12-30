@@ -74,8 +74,14 @@ helmx magpie quota --model magpie/anthropic/claude-sonnet-4-6 --json
 | `showQuotaStatus` | `boolean` | `true` | 是否在输入框状态栏与供应商详情面板展示配额；关闭后立即隐藏并停止前台配额轮询 |
 | `refreshIntervalSec` | `integer` (`0..3600`) | `5` | 前台使用 Magpie 模型时自动刷新间隔秒数；设为 `0` 关闭自动轮询，保存后即时生效 |
 
-- **公开瞬态文档**：`ctx.doc('status', ..., { public: true, durable: false })` 仅驻留内存，不落盘敏感信息，支持前端实时订阅。
+- **实时状态**。`status` 是私有内存文档。公开的 `meta` 只含修订号 `rev`。输入框和供应商详情收到更新后调用 `status` 重新获取有权查看的快照。
 - **停用语义**：停用后 `magpie` Provider 注销（`magpie/*` 模型从目录移除），3 个动作、CLI 命令、受管技能 `magpie`、供应商抽屉面板与输入框配额入口即时消失；持久模型缓存保留，重新启用后按当前网关 root 恢复。`service.stop` 会中止所有在途网关 HTTP 请求并停止写入文档。
+
+## 资源授权
+
+[本机策略](../guides/resource-access.md)用 `provider=builtin:magpie`、`kind=gateway`、`id=all` 表示本插件当前配置的网关。`status` 和 `quota` 需要 `read`，按模型查询只改变配额匹配范围。`refresh` 包括 `onlyIfChanged` 轮询，需要 `manage` 才能更新共享模型目录。
+
+启动探测和回合结束后的后台配额读取也受限。回合结束时会核对该会话 Agent 的网关读取权。网络请求返回后，插件在发布模型、更新状态和返回结果前重新核对相应权限及网关快照。
 
 ## 源码与测试入口
 

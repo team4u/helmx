@@ -16,6 +16,7 @@ interface MagpieCatalogChange { gateway: MagpieGatewayRef; ok: boolean; idle?: b
 
 interface MagpieProviderOptions {
   gateway(): MagpieGatewayRef
+  checkRefresh(): void
   fetchImpl: typeof fetch
   onCatalogChange?(change: MagpieCatalogChange): void
 }
@@ -45,7 +46,7 @@ function requestParams(
   }
 }
 
-export function createMagpieProvider({ gateway, fetchImpl, onCatalogChange }: MagpieProviderOptions): MagpieProviderHandle {
+export function createMagpieProvider({ gateway, fetchImpl, checkRefresh, onCatalogChange }: MagpieProviderOptions): MagpieProviderHandle {
   let models: PiMagpieModel[] = []
   let syncedGateway: MagpieGatewayRef | undefined
   let lastIdleProbeError: { root: string; error: string } | undefined
@@ -77,6 +78,7 @@ export function createMagpieProvider({ gateway, fetchImpl, onCatalogChange }: Ma
     getAllModels: () => models.filter((m) => servedByRoot(m, gateway().root)),
     async refreshModels(context: RefreshModelsContext): Promise<void> {
       const gw = gateway()
+      if (context.allowNetwork) checkRefresh()
       if (context.stored) {
         const restored = (context.stored.models as readonly PiMagpieModel[]).filter(
           (m) => m?.provider === MAGPIE_PROVIDER_ID && isModelType(m, 'chat') && servedByRoot(m, gw.root),
@@ -87,6 +89,7 @@ export function createMagpieProvider({ gateway, fetchImpl, onCatalogChange }: Ma
       }
       if (!context.allowNetwork || context.signal.aborted) return
 
+      checkRefresh()
       let entries: MagpieModelEntry[]
       const primed = prefetchedCatalog
       prefetchedCatalog = undefined
@@ -95,6 +98,7 @@ export function createMagpieProvider({ gateway, fetchImpl, onCatalogChange }: Ma
           ? primed.entries
           : await fetchCatalog(gw.root, gw.token, context.signal, fetchImpl)
       } catch (error) {
+        checkRefresh()
         assertCurrentGateway(gw)
         const message = errorMessageOf(error)
         const cachedCount = models.filter((m) => servedByRoot(m, gw.root)).length
@@ -108,11 +112,13 @@ export function createMagpieProvider({ gateway, fetchImpl, onCatalogChange }: Ma
         throw error
       }
       if (context.signal.aborted) return
+      checkRefresh()
       const next = toPiModels(entries, gw.root)
       assertCurrentGateway(gw)
       const published = await context.publish({
         persist: { models: next, checkedAt: Date.now() },
         update: () => {
+          checkRefresh()
           if (!isCurrentGateway(gw)) return
           models = next
           syncedGateway = gw
@@ -120,6 +126,7 @@ export function createMagpieProvider({ gateway, fetchImpl, onCatalogChange }: Ma
         },
       })
       if (!published) return
+      checkRefresh()
       assertCurrentGateway(gw)
       onCatalogChange?.({ gateway: gw, ok: true, modelCount: next.length })
     },
