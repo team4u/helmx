@@ -280,12 +280,20 @@ export const EDIT_INPUT_SCHEMA = s.object({
   expectedSha256: CAS_SHA_OPT,
 })
 
-export const EDIT_OUTPUT_SCHEMA = s.extend(VAULT_TARGET_OUT, {
-  ...FILE_SHA_STAT_PROPS,
-  revision: REVISION_OPT,
+export const CREATE_PRESENTATION_SCHEMA = s.extend(VAULT_NODE_PATH_OUT, {
+  openInWorkbench: s.boolean(),
+})
+
+const EDIT_RECEIPT_FIELDS = {
   replaced: s.boolean({ description: 'Whether the edit changed the persisted note' }),
   diff: TOOL_EDIT_DIFF_SCHEMA,
   hints: s.optional(s.array(s.string(), { maxItems: 3, description: 'Warnings about whitespace or Unicode changes in the diff' })),
+}
+export const EDIT_PRESENTATION_SCHEMA = s.extend(VAULT_NODE_PATH_OUT, EDIT_RECEIPT_FIELDS)
+export const EDIT_OUTPUT_SCHEMA = s.extend(VAULT_TARGET_OUT, {
+  ...FILE_SHA_STAT_PROPS,
+  ...EDIT_RECEIPT_FIELDS,
+  revision: REVISION_OPT,
   totalLines: s.integer({ minimum: 0, description: 'Total number of lines in the updated note file' }),
   appliedEdits: s.integer({ minimum: 1, description: 'Number of planned replacements or append operations' }),
 })
@@ -304,6 +312,7 @@ export const SAVE_OUTPUT_SCHEMA = s.extend(VAULT_TARGET_OUT, {
 
 export const CREATE_INPUT_SCHEMA = s.object({
   ...VAULT_OPT,
+  openInWorkbench: s.optional(s.boolean({ description: 'Request a workbench preview only when the user explicitly asks to open or display the new note. Omit for ordinary saves.' })),
   folder: FOLDER_OPT,
   title: s.optional(s.string({ description: 'Optional initial note filename title (without .md extension)' })),
   content: s.optional(s.string({ description: 'Optional initial standard Markdown content' })),

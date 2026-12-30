@@ -31,7 +31,7 @@ import { ConversationPaneError, ConversationPaneLoading } from './conversation-p
 import { ConversationTitleGroup } from './conversation-pane/ConversationTitleGroup.js'
 import { useConversationPaneActions, useConversationPaneOutline, useConversationPaneTimeline } from './conversation-pane/pane-hooks.js'
 import { ConversationTimeline } from './ConversationTimeline.js'
-import { ConversationVisibilityContext } from './conversation-visibility-context.js'
+import { ConversationVisibilityContext, useToolScreenReveal } from './conversation-visibility-context.js'
 import { hasDialogueEntry } from './entry-window-model.js'
 import { useTimelineView } from './use-timeline-view.js'
 import { selectEmptyPinnedStarters, type PromptTemplateModelPreset } from './prompt-templates-model.js'
@@ -48,7 +48,6 @@ export interface ConversationPaneProps {
 }
 
 export function ConversationPane({ conversationId, initialEntryId, initialAskId, onAskSelect, isSplit, staged = true }: ConversationPaneProps) {
-  const visibility = useMemo(() => ({ conversationId, staged }), [conversationId, staged])
   const detail = useConversationDetail(conversationId)
   const summary = useConversationSummary(conversationId)
   const parentConversationId = summary?.parentConversationId ?? detail?.parentConversationId
@@ -97,6 +96,8 @@ export function ConversationPane({ conversationId, initialEntryId, initialAskId,
   const outline = useConversationPaneOutline(conversationId, view, hasEarlierHistory, conversation?.status)
   const actions = useConversationPaneActions(conversationId, conversation)
   const ready = detail !== undefined
+  const revealScreen = useToolScreenReveal(conversationId, ready && staged && !isSplit && !tailTrimmed)
+  const visibility = useMemo(() => ({ conversationId, staged, revealScreen }), [conversationId, staged, revealScreen])
   const positioned = useRef<string | null>(null)
   const [entryError, setEntryError] = useState<'missing' | 'unavailable'>()
   useEffect(() => {

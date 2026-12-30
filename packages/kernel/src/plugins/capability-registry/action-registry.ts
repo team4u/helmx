@@ -40,6 +40,7 @@ export interface ActionCallerIdentity {
 export interface ActionEntry {
   manifest: RegisteredManifest;
   tool?: Pick<PluginActionToolSpec, 'description' | 'replay' | 'formatOutput'>;
+  sharePresentationMetaWithMcp?: boolean;
   projectPresentationMeta?: PluginActionSpec<unknown, unknown>['projectPresentationMeta'];
   handler: PluginActionSpec<unknown, unknown>['handler'];
 }
@@ -107,6 +108,7 @@ export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
         ...(spec.cli ? { cli: jsonClone(spec.cli) } : {}),
       },
       tool: tool && pickDefinedFields(tool, 'description', 'replay', 'formatOutput'),
+      sharePresentationMetaWithMcp: spec.sharePresentationMetaWithMcp,
       projectPresentationMeta: spec.projectPresentationMeta,
       handler: spec.handler,
     });

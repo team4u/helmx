@@ -17,7 +17,7 @@ for (const scenario of [
   {
     Header: ConversationCaptureMenuItem, pluginId: 'builtin:notes', action: 'capture_conversation', label: '沉淀到笔记',
     result: { title: '记录', path: 'inbox/log.md', target: 'screen:builtin:notes/library?path=inbox%2Flog.md' },
-    success: ['已沉淀到笔记：记录 (inbox/log.md)', 'success', { view: 'screen:builtin:notes/library?path=inbox%2Flog.md' }],
+    success: ['已沉淀到笔记：记录 (inbox/log.md)', 'success', { view: 'screen:builtin:notes/library?path=inbox%2Flog.md&sourceConversationId=42' }],
   },
   {
     Header: ConversationTitleMenuItem, pluginId: 'builtin:title', action: 'generate', label: '整理会话标题',

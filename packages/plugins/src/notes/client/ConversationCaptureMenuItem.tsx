@@ -1,6 +1,7 @@
 import { useLayoutEffect } from 'react'
 import type { ConversationHeaderSlotProps, LocalizedText } from '@helmx/protocol/browser'
 import { usePluginContext } from '@helmx/plugin-client'
+import { withNoteSource } from '../navigation.js'
 import { useNoteCreation } from './use-note-creation.ts'
 
 const CAPTURE_MENU_COPY = {
@@ -22,7 +23,7 @@ export function ConversationCaptureMenuItem({ conversation, menuOpen, registerMe
       label: t(pending ? CAPTURE_MENU_COPY.capturing : CAPTURE_MENU_COPY.label),
       onSelect: () => void run(
         () => callAction('capture_conversation', { conversationId }, { conversationId }),
-        (note, message) => notify(message, 'success', note.target ? { view: note.target } : undefined),
+        (note, message) => notify(message, 'success', note.target ? { view: withNoteSource(note.target, conversationId) } : undefined),
         message => notify(message, 'error'),
       ),
     }])

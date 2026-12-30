@@ -22,7 +22,7 @@ import {
 } from '../lib/store-context.js'
 import { LazyMount } from '../ui/LazyMount.js'
 import { CodeBlockRenderer } from './CodeBlockRenderer.js'
-import { resolveScreenTargetMeta } from './context-references.js'
+import { conversationScreenRoute, resolveScreenTargetMeta } from './context-references.js'
 import { useConversationReference } from './use-conversation-reference.js'
 import { useConversationVisibility } from './conversation-visibility-context.js'
 import { HtmlArtifactCard, type HtmlArtifactItem } from './HtmlArtifactCard.js'
@@ -561,7 +561,8 @@ function MarkdownAnchor({ localHref, onActivate, children, ...props }: Omit<Comp
   )
 }
 
-function HelmxTargetLink({ target, rawHref, inline, onLinkClickRef, children }: {
+function HelmxTargetLink({ target, rawHref, conversationId, inline, onLinkClickRef, children }: {
+  conversationId?: number
   target: NonArtifactNavTarget; rawHref: string; inline: boolean; onLinkClickRef: RefObject<MarkdownViewProps['onLinkClick']>; children: ReactNode
 }): ReactNode {
   const conversation = useConversationReference()
@@ -587,11 +588,12 @@ function HelmxTargetLink({ target, rawHref, inline, onLinkClickRef, children }: 
     )
   }
   const linkClass = inline ? 'helmx-prose-link helmx-target-link' : 'attachment-chip helmx-target-link'
+  const route = conversationScreenRoute(rawHref, conversationId, groupedUi)
   const dispatchOpen = (event: MouseEvent<HTMLElement>) => {
-    conversation.open(rawHref, event.currentTarget, event.metaKey || event.ctrlKey)
+    conversation.open(route, event.currentTarget, event.metaKey || event.ctrlKey)
   }
   const title = t('conv.attachment.clickToOpenTarget', { target: rawHref })
-  const hashHref = formatNavigationTargetHash(target)
+  const hashHref = formatNavigationTargetHash(route)
   if (hashHref === null) {
     return (
       <button type="button" className={linkClass} title={title} onClick={dispatchOpen}>
@@ -707,7 +709,7 @@ export const MarkdownView = memo(function MarkdownView({
         }
         if (desc.kind === 'navTarget') {
           const inline = isInlineNavigationLink?.(desc.rawHref) === true
-          const link = <HelmxTargetLink target={desc.target} rawHref={desc.rawHref} inline={inline} onLinkClickRef={onLinkClickRef}>{children}</HelmxTargetLink>
+          const link = <HelmxTargetLink conversationId={conversationId} target={desc.target} rawHref={desc.rawHref} inline={inline} onLinkClickRef={onLinkClickRef}>{children}</HelmxTargetLink>
           return renderLink(link, inline)
         }
         if (desc.kind === 'workspaceFile') return renderLink(<WorkspaceMarkdownLink key={JSON.stringify(desc.fileRef)} fileRef={desc.fileRef}>{children}</WorkspaceMarkdownLink>)

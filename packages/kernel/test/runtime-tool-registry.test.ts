@@ -62,6 +62,7 @@ const makeFakeHost = (overrides: Partial<PluginHostToolTarget> = {}): PluginHost
   executeTool: async () => { throw new Error('not implemented') },
   listTools: () => [],
   listActions: () => [],
+  getActionPresentation: () => undefined,
   ...overrides,
 })
 

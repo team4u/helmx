@@ -10,6 +10,7 @@ import { hasToolTiming, isCommand, toolLinePresentation } from './tool-line.js'
 import { ToolElapsed } from './ToolElapsed.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { ToolExpandedBody } from './ToolExpandedBody.js'
+import { useConversationVisibility } from './conversation-visibility-context.js'
 import { buildToolViewProps } from './timeline-plugins.js'
 import type { ToolTrace } from './timeline-model.js'
 import {
@@ -86,6 +87,8 @@ function ToolRow({ tool, placement, conversationId, activity, onOpenDetail }: Tr
   const { t, locale } = useWebLocale()
   const { badge: model, ...line } = toolLinePresentation(tool, locale, activity ? 'compact' : 'full')
   const rowFailed = line.error
+  const pane = useConversationVisibility()
+  const reveal = pane?.conversationId === conversationId && pane.staged ? pane.revealScreen : undefined
   const toolView = activity === 'compact' ? undefined : toolRowView(tool)
   const isAskUserRow = tool.toolName === 'ask_user'
   const askMeta = useMemo(() => (isAskUserRow ? parseAskUserToolMeta(tool.presentationMeta) : undefined), [isAskUserRow, tool.presentationMeta])
@@ -142,13 +145,16 @@ function ToolRow({ tool, placement, conversationId, activity, onOpenDetail }: Tr
       trailing={elapsed}
     />
   )
+  const resultEntryId = tool.resultEntryId ?? tool.traceEntryId
+  const revealScreen = reveal && toolView && resultEntryId && tool.status === 'done' && !rowFailed && tool.presentationMeta
+    ? (target: string) => reveal(resultEntryId, toolView.pluginId, target) : undefined
   const view = toolView ? (
     <PluginUiView
       pluginId={toolView.pluginId}
       spec={toolView.spec}
       conversationId={conversationId}
       label={t('conv.tool.viewLabel', { name: tool.toolName })}
-      slotProps={{ ...buildToolViewProps(tool, conversationId), ...(replaceRow ? { detail } : {}) }}
+      slotProps={{ ...buildToolViewProps(tool, conversationId), revealScreen, ...(replaceRow ? { detail } : {}) }}
       errorContent={replaceRow ? hostRow : undefined}
     />
   ) : null

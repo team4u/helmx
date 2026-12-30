@@ -25,7 +25,7 @@ export type {
 export { readMarkdownDocumentHeadings, slugifyMarkdownHeading } from './markdown-document.js'
 export type { MarkdownDocumentHeading } from './markdown-document.js'
 
-export { selectionReference, selectionSizeIssue, isSchemaTimezoneValue, readSchemaValuePath, schemaFormErrorsFrom, schemaValuePath } from '@helmx/protocol/browser'
+export { validateEditToolResult, selectionReference, selectionSizeIssue, isSchemaTimezoneValue, readSchemaValuePath, schemaFormErrorsFrom, schemaValuePath } from '@helmx/protocol/browser'
 export {
   asRecord, formatErrorMessage, getBoundedCacheEntry, isNonNegInt, isPosInt, isRecord, pad2, parseStrictArray,
   putBoundedCacheEntry, readEnumValue, readNonEmptyString, readString, readTrimmedString,

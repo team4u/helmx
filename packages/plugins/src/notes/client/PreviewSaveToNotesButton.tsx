@@ -10,6 +10,7 @@ import {
 } from '@helmx/ui'
 import { usePluginContext, usePluginQuery } from '@helmx/plugin-client'
 
+import { withNoteSource } from '../navigation.js'
 import { useNoteCreation, type CreatedNote } from './use-note-creation.ts'
 import type { NotesVaultInfo } from './models.ts'
 
@@ -90,7 +91,7 @@ function SaveNote({ source, markdown, loaded, textExceeded, onImported, onFeedba
       <Button
         variant="secondary" size="sm" icon={<HelmxIcon name="check" size={12} />}
         data-notes-preview-open="true" title={openLabel} aria-label={openLabel}
-        onClick={() => ctx.openScreen(saved.target!)}
+        onClick={() => ctx.openScreen(withNoteSource(saved.target!, source.conversationId))}
       >
         <span className="pane-action-label">{openLabel}</span>
       </Button>

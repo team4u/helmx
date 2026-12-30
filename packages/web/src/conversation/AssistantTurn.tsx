@@ -178,7 +178,9 @@ export const AssistantTurnView = memo(function AssistantTurnView({
               </PopoverRoot>
             ) : null}
             {showHoverBar ? (
-              <TimelineMessageActions kind="reply" menu={menu} copyText={copyText}
+              <TimelineMessageActions key={`${conversation.id}:${lastText?.entryId ?? turn.key}`} kind="reply" menu={menu} copyText={copyText}
+                answerConversationId={presentation.answerState === 'complete' && !answer.some(block =>
+                  block.kind === 'text' && block.response.truncated && (!block.entryId || !expanded?.has(block.entryId))) ? conversation.id : undefined}
                 trailing={isLatestTurn && !turn.replySource && onRegenerate ? {
                   icon: 'rotate-cw', label: t('conv.turn.regenerate'), pending: regenerating,
                   run: () => {

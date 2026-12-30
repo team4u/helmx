@@ -4,6 +4,8 @@
 import { createHash } from 'node:crypto'
 import {
   omitUndefined,
+  assertBoundedPresentationMeta,
+  MCP_META_TOOL_NAME, MCP_PRESENTATION_META_KEY, sanitizeMcpBaseToolName,
   isJsonObject,
   redactJsonValue,
   validateEditToolResult,
@@ -523,6 +525,20 @@ function resolveGenericToolName(raw: AcpRawToolCallState, redact: (s: string) =>
   return 'tool'
 }
 
+// Only accept the MCP side channel on the matching call. Display text can be truncated or controlled by a document.
+function mcpPresentation(output: unknown, toolName: string, input: Record<string, unknown> | undefined, redact: (text: string) => string) {
+  if (!isJsonObject(output) || output.isError || !isJsonObject(output._meta)) return
+  const receipt = output._meta[MCP_PRESENTATION_META_KEY]
+  if (!isJsonObject(receipt) || typeof receipt.actionId !== 'string' || !isJsonObject(receipt.details)) return
+  const [pluginId, id, extra] = receipt.actionId.split('.')
+  if (!pluginId || !id || extra !== undefined) return
+  const name = toolName.replace(/^mcp__helmx__/, '')
+  if (name === MCP_META_TOOL_NAME) {
+    if (input?.actionId !== receipt.actionId || input.describe || input.discover) return
+  } else if (name !== sanitizeMcpBaseToolName({ pluginId, id })) return
+  return assertBoundedPresentationMeta(receipt.details, { redact, label: toolName })
+}
+
 function timingFields(
   raw: AcpRawToolCallState,
   status: 'running' | 'done' | 'error',
@@ -704,5 +720,13 @@ export function normalizeAcpToolCallSteps(
   } else if (redactedTitle !== undefined && redactedTitle !== toolName) {
     normalizedInput = { title: redactedTitle }
   }
-  return [makeStep(toolName, normalizedInput, resultText)]
+  let meta: Record<string, unknown> | undefined
+  try {
+    if (status === 'done') meta = mcpPresentation(raw.rawOutput, toolName, inputObj, redact)
+  } catch (error) {
+    // Invalid display data must not abort a turn whose action already completed.
+    const reason = error instanceof Error ? error.message : String(error)
+    return [makeStep(toolName, normalizedInput, clampResult(`[Invalid MCP presentation: ${reason}]\n${resultText ?? ''}`))]
+  }
+  return [makeStep(toolName, normalizedInput, resultText, meta)]
 }

@@ -281,6 +281,7 @@ test('CapabilityRegistry: CRUD, scope, presentationMetaSchema, visibility matrix
 
   for (const [id, extra, code, status] of [
     ['ne_s', { presentationMetaSchema: metaSchema }, 'invalid_action_spec', 400],
+    ['ui_meta', { visibility: 'ui', presentationMetaSchema: metaSchema, projectPresentationMeta: project }, 'invalid_action_spec', 400],
     ['ne_p', { projectPresentationMeta: project }, 'invalid_action_spec', 400],
     ['ms', { exposeAsTool: true, projectPresentationMeta: project }, 'invalid_action_spec', 400],
     ['bp', { exposeAsTool: true, presentationMetaSchema: metaSchema, projectPresentationMeta: 'nope' as never }, 'invalid_action_spec', 400],

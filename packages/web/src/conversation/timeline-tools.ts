@@ -65,14 +65,14 @@ export class TurnTools {
     })
   }
 
-  external(step: ExternalTurnToolStep, taskId?: number) {
+  external(step: ExternalTurnToolStep, taskId?: number, traceEntryId?: number) {
     if (!nonEmptyString(step.callId) || !nonEmptyString(step.toolName)) return
     const isError = step.isError === true || step.status === 'error'
     const status = step.status === 'running' ? 'running' : isError ? 'error' : 'done'
     const startedAt = readPositiveTs(step.startedAt)
     const endedAt = readPositiveTs(step.endedAt)
     this.record({
-      source: 'external', taskId, callId: step.callId, toolName: step.toolName, input: step.input,
+      source: 'external', taskId, traceEntryId, callId: step.callId, toolName: step.toolName, input: step.input,
       startedAt, endedAt, durationMs: nonNegativeFinite(step.durationMs), status, isError,
       resultText: typeof step.resultText === 'string' ? step.resultText : undefined,
       presentationMeta: isPlainObject(step.presentationMeta) ? step.presentationMeta : undefined,
@@ -166,6 +166,7 @@ export class TurnTools {
     if (fact.presentationMeta) tool.presentationMeta = fact.presentationMeta
     if (fact.resultTruncation) tool.resultTruncation = fact.resultTruncation
     if (fact.resultEntryId !== undefined) tool.resultEntryId = fact.resultEntryId
+    if (fact.traceEntryId !== undefined) tool.traceEntryId = fact.traceEntryId
     if (endedAt !== undefined) tool.endedAt = endedAt
     if (durationMs !== undefined) tool.durationMs = durationMs
     else if (source === 'external' && status !== 'running' && endedAt !== undefined && tool.startedAt !== undefined && endedAt >= tool.startedAt) {

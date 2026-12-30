@@ -251,7 +251,7 @@ test('public actions, Vault CRUD/CAS/redaction/symlinks, config fallback, and HT
   await assertRejectsCode(() => h.invoke('delete', { path: 'topics/escape.md' }), 'notes_path_escape', 403)
   assert.deepEqual(await h.invoke('delete', { path: 'inbox/2026-04/20260410-0900-older.md' }), { path: 'inbox/2026-04/20260410-0900-older.md', deleted: true, deletedAssets: [], retainedAssets: [] })
 
-  const created = await h.invoke('create', { folder: 'topics/notes', title: 'Design Draft: v1', content: `Body ${secret}` })
+  const created = await h.invoke('create', { folder: 'topics/notes', title: 'Design Draft: v1', content: `Body ${secret}`, openInWorkbench: true })
   assert.ok(created.path === 'topics/notes/Design Draft- v1.md' && !created.content.startsWith('---') && !created.content.includes(secret))
   const vaultFs = h.kernel.envFabric.scopedFs({ nodeId: 'local', rootPath: h.vaultDir })
   const directDeps = { redact: (s: string) => s, now: () => new Date(2026, 11, 4, 9, 30, 0) }
@@ -398,6 +398,10 @@ test('multi-vault, restrictToCwd, complete_notes, Phase 2 Knowledge Hub (FTS5/ba
 
   // UI contributions, complete_notes, FTS5, backlinks, #L slice, capture, Git history
   const ui = h.kernel.plugins.getManifest(NOTES_PLUGIN_ID).ui
+  assert.deepEqual(ui.filter(u => u.surface === 'tool.view').map(u => [u.spec.actionId, u.spec.placement, u.spec.detailClient]), [
+    ['create', 'record', { module: 'NoteToolView.tsx', export: 'NoteCreateDetail' }],
+    ['edit', 'record', { module: 'NoteToolView.tsx', export: 'NoteEditDetail' }],
+  ])
   const command = ui.find(u => u.surface === 'commandPalette' && u.spec.id === 'capture-conversation')?.spec
   assert.deepEqual([command?.slash, command?.actionId, command?.argField, command?.surfaces], ['capture', 'capture_conversation', 'hint', ['conversation']])
   const capture = ui.find(u => u.surface === 'plugin.slot' && u.spec.id === 'notes-capture-menu-item')?.spec
@@ -405,6 +409,7 @@ test('multi-vault, restrictToCwd, complete_notes, Phase 2 Knowledge Hub (FTS5/ba
   assert.deepEqual(capture?.client, { module: 'ConversationCaptureMenuItem.tsx', export: 'ConversationCaptureMenuItem' })
   assert.equal(ui.find(u => u.surface === 'plugin.slot' && u.spec.id === 'notes-preview-save-button')?.spec.target, PREVIEW_TOOLBAR_SLOT)
   const library = ui.find(u => u.surface === 'screen' && u.spec.id === 'library')!.spec
+  assert.equal(library.includeSourceConversationId, true)
   assert.deepEqual(library['workspaceTabs'], { keyParams: ['vault', 'path'], requiredKeyParams: ['path'], defaultKeyParams: { vault: NOTES_DEFAULT_VAULT_ID }, itemIcon: 'file-text', titleParam: 'path' })
 
   assert.deepEqual((await h.invoke('complete_notes', { query: 'Work Architecture' })).items.map((i) => i.id), ['work-docs:README.md'])
@@ -680,6 +685,28 @@ test('nested Git history, onTurnSettled index reconciliation and agent_turn capt
   rtAt.faux.setResponses([fauxAssistantMessage(JSON.stringify({ title: 'Guard note', summaryBody: 'Explicit LLM capture.' }))])
   assert.equal(((await rtAt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'capture_conversation', { conversationId: atConv.id, model: 'faux/faux-1' })) as CaptureConversationResult).title, 'Guard note')
   assert.equal(acpCalls, 0)
+})
+
+test('run_action keeps the actual created path and applied edit diff in UI metadata after a long note spills', async t => {
+  const h = await openNotesTestVault(t, { files: { 'topics/Report.md': 'existing' } })
+  const conv = await h.kernel.conversations.createConversation({ profileId: 'assistant' })
+  const path = 'topics/Report 2.md'
+  const content = 'Before\n' + 'line\n'.repeat(18000)
+  h.faux.setResponses([
+    fauxToolMsg('run_action', { actionId: 'builtin:notes.create', input: { title: 'Report', folder: 'topics', content, openInWorkbench: true } }),
+    fauxToolMsg('run_action', { actionId: 'builtin:notes.edit', input: { path, oldText: 'Before', newText: 'After' } }),
+    fauxAssistantMessage('Done'),
+  ])
+  await h.kernel.conversations.submitInput(conv.id, 'Write and edit the report')
+  await h.kernel.conversations.waitForIdle(conv.id)
+  const { entries } = await h.kernel.conversations.getConversationDetail(conv.id, { view: 'dialogue', turns: 1 })
+  const receipts = entries.filter(entry => entry.kind === 'pi.tool-result').map(entry => entry.model?.[0] as { details?: Partial<EditNoteResult>; content?: unknown })
+  assert.equal(receipts.length, 2)
+  assert.deepEqual(receipts[0]?.details, { vault: 'default', nodeId: 'local', path, openInWorkbench: true })
+  assert.ok(JSON.stringify(receipts[0]?.content).length < content.length)
+  const edit = receipts[1]?.details
+  assert.deepEqual([edit?.path, edit?.replaced, edit?.diff?.addedLines, edit?.diff?.removedLines], [path, true, 1, 1])
+  assert.deepEqual(edit?.diff?.rows.filter(r => r.kind !== 'context').map(r => r.text), ['Before', 'After'])
 })
 
 test('Notes editable read and line edits share a bounded, canonical snapshot across actions', async (t) => {

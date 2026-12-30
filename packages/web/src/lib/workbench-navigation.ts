@@ -45,6 +45,20 @@ export function canCompareConversations(state: HelmxZustandState, inline = isInl
   return inline && !nav.rightMaximized && !nav.rightLocked && !nav.activeModal && !rightStageDirty(state)
 }
 
+/** Automatic reveals must leave the current conversation, its drafts and existing workbench untouched. */
+export function canRevealInEmptyWorkbench(store: HelmxExternalStore, conversationId: number): boolean {
+  const state = store.getState()
+  const { nav } = state
+  if (nav.primaryTarget.kind !== 'conversation' || nav.primaryTarget.conversationId !== conversationId ||
+    nav.restoredRightStage || nav.rightStage.tabs.length || store.isDisposed() || !store.getAuthenticated() ||
+    !canCompareConversations(state) || hasAnyOpenOverlay(nav.activeModal, false)) return false
+  const conversation = store.getConversationSummary(conversationId) ?? store.getConversationDetail(conversationId)
+  const dirty = getComposerDirtySummary()
+  const { strip } = store.getWorkspaceTabs()
+  return !!conversation && !isConversationArchived(conversation) && !dirty.hasUnscopedDirty && !dirty.conversationIds.includes(conversationId)
+    && !strip.tabs.some(item => item.key === strip.activeKey && item.dirty)
+}
+
 /** Reuse the editor holding the draft even if it now prevents opening new comparisons. */
 export function resolveConversationSplit(store: HelmxExternalStore, conversationId: number, preferSplit: boolean): boolean {
   const panel = store.getConversationDraftPanel(conversationId)
@@ -103,14 +117,7 @@ function workbenchSnapshot(store: HelmxExternalStore, { pluginId, tab, conversat
   }
 
   function openIfEmpty(): boolean {
-    const { primary, canCompare, nav } = read()
-    if (tab === undefined || !primary || !canCompare || conversationId === undefined || nav.restoredRightStage || nav.rightStage.tabs.length
-      || store.isDisposed() || !store.getAuthenticated() || hasAnyOpenOverlay(nav.activeModal, false)) return false
-    const conversation = store.getConversationSummary(conversationId) ?? store.getConversationDetail(conversationId)
-    const dirty = getComposerDirtySummary()
-    const { strip } = store.getWorkspaceTabs()
-    if (!conversation || isConversationArchived(conversation) || dirty.hasUnscopedDirty || dirty.conversationIds.includes(conversationId)
-      || strip.tabs.some(item => item.key === strip.activeKey && item.dirty)) return false
+    if (tab === undefined || isSplit || conversationId === undefined || !canRevealInEmptyWorkbench(store, conversationId)) return false
     if (!availableWorkbenchTabIds(store, conversationId).includes(tab)) return false
     store.actions.openRightWorkbench({ tab, conversationId, focus: false })
     return read().active

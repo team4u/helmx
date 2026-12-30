@@ -8,13 +8,12 @@ import {
 } from '@helmx/protocol'
 import type { PluginHost } from '../plugins/index.js'
 import { compactActionSignature } from './action-prompts.js'
-import { actionToolResult, type ActionToolResultOptions } from './tools/tool-result-contract.js'
+import { actionToolResult } from './tools/tool-result-contract.js'
 import { toolTextError } from './tools/tool-target.js'
 
-type ActionHost = Pick<PluginHost, 'invokeAction' | 'listActions'> & Partial<Pick<PluginHost, 'prepareAction' | 'consumeCapability'>>
+type ActionHost = Pick<PluginHost, 'invokeAction' | 'listActions' | 'getActionPresentation'> & Partial<Pick<PluginHost, 'prepareAction' | 'consumeCapability'>>
 interface ActionToolDeps {
   getPluginHost(): ActionHost | undefined
-  actionPresentation(qualifiedId: string): ActionToolResultOptions | undefined
   getConversation(id: number): ConversationSummary
   redact(text: string): string
 }
@@ -77,7 +76,7 @@ const runActionParameters = obj({
 })
 
 /** `run_action` meta-tool: discover (`discover`), inspect (`describe`), or invoke plugin/core actions on demand. */
-export function createRunActionTool({ getPluginHost, getConversation, redact, actionPresentation }: ActionToolDeps): ToolRegistration<typeof runActionParameters> {
+export function createRunActionTool({ getPluginHost, getConversation, redact }: ActionToolDeps): ToolRegistration<typeof runActionParameters> {
   return defineTool({
     name: 'run_action',
     description:
@@ -137,7 +136,7 @@ export function createRunActionTool({ getPluginHost, getConversation, redact, ac
           }
         }
         // Capture the projection before the call. A plugin can reload as soon as the action settles.
-        const presentation = actionPresentation(qualified)
+        const presentation = host.getActionPresentation(pluginId, actionId)
         const result = await host.invokeAction(pluginId, actionId, input, caller, { surface: 'run_action' })
         return actionToolResult(result, input, redact, presentation) as ToolExecutionResult
       } catch (error) {
