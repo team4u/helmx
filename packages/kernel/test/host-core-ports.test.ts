@@ -486,10 +486,13 @@ describe('host public mechanism suite', () => {
     assert.ok(publish)
     assert.equal(settled[0]?.quiet, undefined)
     assert.equal(settled[0]?.assistantText, 'requested final')
-    assert.equal(settled[0]?.conversation.touchedAt, replyAt)
     assert.equal(settled[0]?.inputs[0]?.quiet, true)
     assert.partialDeepStrictEqual(host.getConversation(id), { status: 'done', unread: true })
     const { entries } = await host.getConversationDetail(id)
+    // 交流时间取公开答复的结束时刻（时间戳 + 事件流实测时长）；实测时长随负载非确定，不固定等于回复时间戳。
+    const reply = entries.at(-1)!.model?.find(m => (m as { role?: string } | null)?.role === 'assistant') as { timestamp: number; durationMs?: number } | undefined
+    assert.ok(reply)
+    assert.equal(settled[0]?.conversation.touchedAt, replyAt + (reply.durationMs ?? 0))
     assert.deepEqual(entries.filter(e => e.kind === 'pi.assistant').map(e => e.quiet), [true, true, undefined])
     const answerId = entries.at(-1)!.id
     assert.deepEqual((await host.getConversationDetail(id, { view: 'dialogue' })).entries.map(e => [e.id, e.readingTurnId, e.replySource]), [

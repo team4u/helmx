@@ -1,7 +1,7 @@
 /** Repository-local exclusion. The callback must check its CAS entry under the lease:
  * only the artifact, never the disappearance of a lease, proves success. */
 import { hash, randomUUID } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -42,12 +42,24 @@ function removeOwner(dir, owner) {
   }
 }
 
+// Windows keeps a directory that a concurrent release is still deleting in "delete pending" state: opening it
+// fails with EPERM until the last handle closes, instead of ENOENT. Callers treat such a flight as still
+// occupied and retry on their own backoff; a persistent EPERM is reported as the error it is.
+function vanishing(dir) {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    if (!existsSync(dir)) return true;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+  }
+  return false;
+}
+
 function occupied(dir) {
   let owner;
   try {
     [owner] = readdirSync(dir);
   } catch (error) {
     if (error.code === 'ENOENT') return false;
+    if (error.code === 'EPERM' && vanishing(dir)) return true;
     throw error;
   }
   if (owner) {
