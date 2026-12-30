@@ -8,6 +8,7 @@ const MAX_ITEM_BYTES = 3 * 1024 * 1024
 /** The first frame always carries the watermark. Overflow lists are sent in bounded parts. */
 export function* snapshotFrames(
   name: 'snapshot' | 'resumed', snapshot: HelmxSnapshot | HelmxResumedFrame, redact: (text: string) => string,
+  checks?: readonly (() => boolean)[],
 ): Generator<EventStreamFrame> {
   const header = { ...snapshot } as Record<string, unknown>
   for (const key of EVENT_SNAPSHOT_LISTS) {
@@ -17,6 +18,15 @@ export function* snapshotFrames(
   let segment = safeHeader
   let segmentBytes = Buffer.byteLength(JSON.stringify(safeHeader))
   let split = false
+  let docIndex = 0
+  const emit = (payload: Record<string, unknown>) => {
+    const frame = serializeEventFrame(split ? 'snapshot.part' : name, payload)
+    if (!checks || !Array.isArray(payload.pluginDocs) || !payload.pluginDocs.length) return frame
+    const start = docIndex
+    docIndex += payload.pluginDocs.length
+    const segmentChecks = checks.slice(start, docIndex)
+    return { ...frame, documentsCurrent: () => segmentChecks.every(check => check()) }
+  }
   const lists = snapshot as unknown as Partial<Record<(typeof EVENT_SNAPSHOT_LISTS)[number], unknown[]>>
   for (const key of EVENT_SNAPSHOT_LISTS) {
     for (const item of lists[key] ?? []) {
@@ -26,7 +36,7 @@ export function* snapshotFrames(
         throw new HelmxError('event_snapshot_item_too_large', `An SSE snapshot item in ${key} exceeds the frame budget`, 413, { key, maxBytes: MAX_ITEM_BYTES, bytes })
       }
       if (segmentBytes > 0 && segmentBytes + bytes > BATCH_BYTES) {
-        yield serializeEventFrame(split ? 'snapshot.part' : name, split ? segment : { ...segment, more: true })
+        yield emit(split ? segment : { ...segment, more: true })
         split = true
         segment = { seq: snapshot.seq }
         segmentBytes = 0
@@ -36,6 +46,6 @@ export function* snapshotFrames(
       segmentBytes += bytes
     }
   }
-  yield serializeEventFrame(split ? 'snapshot.part' : name, segment)
+  yield emit(segment)
   if (split) yield serializeEventFrame('snapshot.end', { seq: snapshot.seq })
 }

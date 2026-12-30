@@ -544,6 +544,7 @@ async function defineAndActivate(
       new HelmxError('plugin_enable_failed', `Failed to enable plugin ${pluginId}: ${errorMessageOf(err)}`, 500, { pluginId, ...(rollbackError ? { rollbackError } : {}) });
   }
   ctx.emitPluginChanged(state);
+  if (state.enabled) ctx.docRegistry.publishPendingDocs(pluginId);
 }
 
 async function collectPluginInUse(pluginId: string, state: PluginState, ctx: PluginLifecycleContext): Promise<PluginInUseItem[]> {

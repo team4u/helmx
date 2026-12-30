@@ -22,8 +22,6 @@ async function fixture(t: CleanupRegistrar) {
   const services = createHttpServices(dataDir)
   const process = services.processTokens.createProcessToken()
   const token = process.tokenForScope({ nodeId: 'local', conversationId: 7 })
-  const { hub, snapshotValue } = makeEventHub({ bootId: 'test' })
-  const sessionDocEvents = new SessionDocEventHub()
   const plugins = new PluginHost({
     dataDir, docs: new MemoryDocStore(), sessionDocs: new MemorySessionDocStore(),
     host: {
@@ -31,6 +29,9 @@ async function fixture(t: CleanupRegistrar) {
       getConversation: id => makeSummary(id), emitEvent() {},
     },
   })
+  const captureDocument = plugins.capturePublicDoc.bind(plugins)
+  const { hub, snapshotValue } = makeEventHub({ bootId: 'test', captureDocument })
+  const sessionDocEvents = new SessionDocEventHub(captureDocument)
   t.onTestFinished(async () => { process.dispose(); hub.close(); sessionDocEvents.close(); await plugins.dispose() })
   await plugins.register({ id: 'test:access', definePlugin(ctx) {
     ctx.sessionDoc('progress', { text: 'private' }, { public: true })
@@ -197,6 +198,35 @@ test('public documents project at delivery for each subscriber, including replay
     for (let i = 0; i < 2; i++) assert.match(await readSseBlock(owner), /private/)
     assert.deepEqual(plugins.getPublicDoc(pluginId, 'index').value, items)
   } finally { await Promise.all([agent, owner, one, many, replay].map(reader => reader.cancel())) }
+})
+
+test('lazy snapshot parts and session frames retain the registrations sampled before reload', async t => {
+  const { bind, get, plugins, snapshotValue, sessionDocEvents } = await fixture(t)
+  const id = 'test:access'
+  await plugins.register({ id: 'test:large', definePlugin(ctx) {
+    for (const name of ['one', 'two']) ctx.doc(name, 'x'.repeat(280_000), { public: true, project: () => name })
+  } })
+  await plugins.register({ id: 'test:tail', definePlugin(ctx) {
+    ctx.doc('last', 'old snapshot', { public: true, project: () => 'hidden' })
+  } })
+  snapshotValue.pluginDocs = plugins.listPublicDocs()
+  const handle = bind()
+  const open = async (path: string) => (await handle(get(path))).body!.getReader()
+  const global = await open('events')
+  const single = await open('plugins/test:access/docs/progress/events?conversationId=1')
+  const mux = await open('session-docs/events?sub=test:access/progress/1')
+  assert.match(await readSseBlock(single), /event: snapshot/)
+  sessionDocEvents.dispatch({ doc: { pluginId: id, name: 'progress', conversationId: 1, value: 'old update' } })
+  const project = vi.fn((value: string) => value)
+  await plugins.unregister(id)
+  await plugins.unregister('test:tail')
+  await plugins.register({ id, definePlugin(ctx) { ctx.sessionDoc('progress', '', { public: true, project }) } })
+  await plugins.register({ id: 'test:tail', definePlugin(ctx) { ctx.doc('last', '', { public: true, project }) } })
+  assert.match(await readSseBlock(global), /event: snapshot\n/)
+  for (const name of ['one', 'two']) assert.ok((await readSseBlock(global)).includes(`"value":"${name}"`))
+  for (const reader of [global, single, mux]) await assert.rejects(reader.read(), isHelmxErr('plugin_doc_stale', 409))
+  assert.equal(project.mock.calls.length, 0)
+  assert.equal(sessionDocEvents.subscriberCount, 0)
 })
 
 test('dedicated and multiplex session documents check all subscriptions before sampling and again at delivery', async t => {

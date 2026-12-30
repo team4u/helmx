@@ -8,10 +8,16 @@
  * Web `ReadableStream`, so the kernel never encodes transport concerns.
  */
 
+import type { PublicPluginDoc } from '@helmx/protocol'
+
+export type CaptureDocument = (doc: PublicPluginDoc) => () => boolean
+
 /** Wire-neutral frame: event name plus UTF-8 JSON payload bytes serialized once (ring replay and every subscriber share the same bytes). */
 export interface EventStreamFrame {
   readonly name: string
   readonly data: Uint8Array
+  /** Process-local guard for the registrations sampled with this frame's documents. */
+  readonly documentsCurrent?: () => boolean
   /** Optional latest-value coalescing key: while the transport sink is backpressured, a newer frame with the same key supersedes the unsent frame in place. */
   readonly coalesceKey?: string
 }

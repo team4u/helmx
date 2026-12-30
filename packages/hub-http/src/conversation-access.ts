@@ -27,6 +27,10 @@ export function projectDocuments(plugins: Pick<PluginHost, 'projectPublicDoc'>) 
   return AsyncLocalStorage.bind((frame: EventStreamFrame): EventStreamFrame => {
     if (!['snapshot', 'snapshot.part', 'session_doc', 'plugin.doc.updated', 'plugin.session_doc.updated'].includes(frame.name)) return frame
     const body: { pluginDocs?: PublicPluginDoc[]; doc?: PublicPluginDoc; event?: { doc: PublicPluginDoc } } = JSON.parse(decoder.decode(frame.data))
+    if (!body.pluginDocs?.length && !body.doc && !body.event?.doc) return frame
+    if (!frame.documentsCurrent?.()) {
+      throw new HelmxError('plugin_doc_stale', 'Document registration changed during streaming. Reconnect to resynchronize.', 409)
+    }
     let changed = false
     const project = (doc: PublicPluginDoc) => {
       const next = plugins.projectPublicDoc(doc)

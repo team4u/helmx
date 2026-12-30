@@ -763,7 +763,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     await postErr(k, 'conversations', 'query', { scope: `groups:${unreadable}/private/` }, 409, 'conversation_directory_unavailable')
   })
 
-  async function openScopedConversations(t: CleanupRegistrar) {
+  async function openScopedConversations(t: CleanupRegistrar, project?: (value: { group: string } | null, id?: number) => { group: string } | null) {
     const k = await openTestRuntime(t, { fauxOptions: { models: [{ id: 'faux-1' }, { id: 'faux-2' }] } })
     const pluginId = 'ext:session-directory'
     const name = 'directory'
@@ -774,7 +774,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     let move!: (id: number, groupId?: string) => void
     await k.plugins.register(makeTestPlugin(pluginId, ctx => {
       ctx.doc(name, { revision: 1, groups: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] }, { public: true })
-      const member = ctx.sessionDoc<{ group: string } | null>('members', null, { public: true })
+      const member = ctx.sessionDoc<{ group: string } | null>('members', null, { public: true, project })
       move = (id, group) => { if (group) member.set(id, { group }); else member.delete(id) }
       ctx.ui.sidebarItem({ id: name, label: 'Directory', target: `screen:${pluginId}/directory`, conversationGroups: {
         doc: name, membershipDoc: 'members', membershipField: 'group', groupParam: 'group', label: 'Group',
@@ -842,6 +842,25 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.equal(response.status, 201)
     const uploaded = await response.json() as { id: string }
     assert.deepEqual([...await k.artifacts.readBuffer(uploaded.id)], [255, 0, 1])
+  })
+
+  it('projects batch memberships per root while scope checks keep the authoritative group', async t => {
+    let visibleId: number
+    const { k, pluginId, name, first, root, child, move, scope } = await openScopedConversations(t,
+      (value, id) => value && id === visibleId ? { group: 'visible' } : null)
+    visibleId = first.id
+    move(first.id, 'b')
+    move(root.id, 'a')
+    const input = { pluginId, name, conversationIds: [first.id, root.id, child.id] }
+    const expected = { items: [
+      { conversationId: first.id, status: 'known', groupId: 'visible' },
+      { conversationId: root.id, status: 'known', groupId: null },
+      { conversationId: child.id, status: 'child' },
+    ] }
+    assert.deepEqual(await expectApi(k, 'POST', '/api/plugins/group-memberships', input), expected)
+    assert.deepEqual(await postOk(k, 'plugins', 'group_memberships', input), expected)
+    assert.equal(k.plugins.conversationGroupMembershipReader(pluginId, name)?.(root.id), 'a')
+    await expectApi(k, 'PATCH', `/api/conversations/${root.id}`, { model: 'faux/faux-2', expectedScope: scope })
   })
 
   it('reads session-backed memberships by ID and rechecks group scope at mutation admission', async t => {
