@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import {
   HelmxError, RESOURCE_TICKS, resourceKey,
-  type ResourceRef, type ResourceTick, type ResourceAccessPort,
+  type ResourceRef, type ResourceTick, type ResourceAccessPort, type ResourceDelegation,
 } from '@helmx/protocol'
 import type { ActionCallerIdentity } from './capability-registry/action-registry.js'
 
@@ -18,23 +18,43 @@ export class InvocationScope {
   private readonly calls = new AsyncLocalStorage<Invocation>()
   constructor(private readonly access: ResourceAccessPort) {}
 
+  capture(pluginId: string): ResourceDelegation {
+    const scope = this.calls.getStore()
+    const subjects = new Set(scope?.subjects)
+    subjects.add(`plugin:${pluginId}`)
+    return { subjects: [...subjects], query: scope?.query ?? false,
+      ...(scope?.allowActions && { allowActions: [...scope.allowActions] }),
+      ...(scope?.principal && { principal: scope.principal }),
+      ...(scope?.conversationId !== undefined && { conversationId: scope.conversationId }) }
+  }
+
   permits(pluginId: string, actionId: string): boolean {
     const allowed = this.calls.getStore()?.allowActions
     return !allowed || allowed.has(`${pluginId}.${actionId}`)
   }
 
-  run<T>(caller: ActionCallerIdentity, conversationId: number | undefined, operation: (caller: ActionCallerIdentity, conversationId?: number) => T): T {
+  run<T>(caller: ActionCallerIdentity, conversationId: number | undefined, operation: (caller: ActionCallerIdentity, conversationId?: number) => T, ceiling?: ResourceDelegation): T {
     const parent = this.calls.getStore()
-    const principal = parent?.principal ?? caller.callerPrincipal
+    const principal = parent?.principal ?? caller.callerPrincipal ?? ceiling?.principal
+    if (ceiling !== undefined && (!ceiling || caller.surface !== 'plugin' || !Array.isArray(ceiling.subjects) || !ceiling.subjects.length ||
+        !ceiling.subjects.every(s => typeof s === 'string' && s.length > 0) || typeof ceiling.query !== 'boolean' ||
+        (ceiling.allowActions !== undefined && (!Array.isArray(ceiling.allowActions) || !ceiling.allowActions.every(a => typeof a === 'string'))) ||
+        (ceiling.conversationId !== undefined && (!Number.isSafeInteger(ceiling.conversationId) || ceiling.conversationId < 1)) ||
+        (ceiling.principal !== undefined && (typeof ceiling.principal !== 'string' || !ceiling.principal || principal !== ceiling.principal)))) {
+      throw new HelmxError('resource_forbidden', 'Invalid or conflicting delegation', 403)
+    }
     const subjects = new Set(parent?.subjects)
-    const scopeId = parent?.allowActions ? parent.conversationId : conversationId ?? parent?.conversationId
+    for (const subject of ceiling?.subjects ?? []) subjects.add(subject)
+    const scopeId = parent?.allowActions ? parent.conversationId : ceiling?.allowActions ? ceiling.conversationId : conversationId ?? parent?.conversationId ?? ceiling?.conversationId
     if (caller.surface === 'plugin' && caller.callerPluginId) subjects.add(`plugin:${caller.callerPluginId}`)
     if (caller.surface === 'http' && caller.authKind !== 'process' && !parent) subjects.add('user:owner')
     if (conversationId !== undefined && caller.authKind !== 'user') subjects.add(`agent:${conversationId}`)
     if (caller.authKind === 'process' && principal) subjects.add(principal.startsWith('plugin:') ? principal : `service:${principal}`)
-    const query = parent?.query === true || caller.intent === 'query'
-    const allowActions = caller.allowActions === undefined ? parent?.allowActions
-      : new Set(caller.allowActions.filter(id => !parent?.allowActions || parent.allowActions.has(id)))
+    const query = parent?.query === true || caller.intent === 'query' || ceiling?.query === true
+    let allowActions = parent?.allowActions
+    for (const limit of [caller.allowActions, ceiling?.allowActions]) {
+      if (limit) allowActions = new Set(limit.filter(id => !allowActions || allowActions.has(id)))
+    }
     const effective = { ...caller, callerPrincipal: principal, ...(query && { intent: 'query' as const }) }
     return this.calls.run({ subjects: [...subjects], allowActions, principal, conversationId: scopeId, query }, () => operation(effective, scopeId))
   }

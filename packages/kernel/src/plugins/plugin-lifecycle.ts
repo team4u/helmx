@@ -377,6 +377,7 @@ function checkActivation(state: PluginState, ctx: PluginLifecycleContext, bindin
   const pluginId = state.definition.id, activeIds = getActiveEnabledPluginIds(ctx.plugins);
   ctx.uiRegistry.assertCrossPluginUnique(pluginId, activeIds);
   ctx.capabilityRegistry.assertCrossPluginUnique(pluginId, activeIds);
+  ctx.capabilityRegistry.assertInterfaceBindings(pluginId, state.dependencies);
   if (!bindings) return;
   assertUiCompleterActionBindings(pluginId, ctx.uiRegistry, ctx.capabilityRegistry, ctx.plugins, true);
   assertDependenciesSatisfied(ctx.plugins, pluginId, state.dependencies);

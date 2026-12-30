@@ -38,7 +38,7 @@ import type {
   WhenPendingAsk,
 } from './conversation.js'
 import type { ContextReference } from './context-reference.js'
-import type { ActionPin, ResourceOperation, ResourceRef, ResourceTick } from './resource-contract.js'
+import type { ActionPin, ResourceDelegation, ResourceOperation, ResourceRef, ResourceTick } from './resource-contract.js'
 import type { ProcessTokenScope, ScopedProcessTokenHandle } from './core-ops/types.js'
 import type {
   EnvExecRequest,
@@ -169,6 +169,10 @@ interface PluginTurnContext {
 
 export interface PluginActionContext extends PluginTurnContext {
   readonly expectedContract?: ActionPin
+  readonly expectedTarget?: string
+  readonly delegation?: ResourceDelegation
+  /** Trusted journal sink. This hook records a completed action before checking result disclosure. */
+  readonly onCommitted?: (result: unknown) => Promise<void>
   /** For prepareAction only. Recheck result disclosure without admitting execution. */
   readonly readResult?: boolean
   readonly assertResourceAccess?: (chain: readonly ResourceRef[], tick: ResourceTick) => void
@@ -660,8 +664,9 @@ export interface HelmxHostAgentApi {
 }
 
 export interface HelmxHostActionApi {
+  captureDelegation(): ResourceDelegation
   assertResourceAccess(chain: readonly ResourceRef[], tick: ResourceTick, conversationId?: number): void
-  prepareAction(pluginId: string, actionId: string, input: unknown, context?: PluginActionContext): { idempotent: boolean; readOnly: boolean }
+  prepareAction(pluginId: string, actionId: string, input: unknown, context?: PluginActionContext): { idempotent: boolean; readOnly: boolean; target?: string }
   invokeAction(pluginId: string, actionId: string, input: unknown, context?: PluginActionContext): Promise<unknown>
   listActions(): ActionManifest[]
   /** Presence only, even while the owner is inactive. Undefined if durable session storage is unavailable. */
@@ -726,6 +731,13 @@ export interface HelmxHostApi
     HelmxHostAssetApi,
     HelmxHostEnvApi {}
 
+/** A domain owns one interface version. Its local Action declarations define each required method. */
+export interface ResourceInterfaceSpec {
+  readonly id: string
+  readonly version: number
+  readonly methods: Readonly<Record<string, string>>
+}
+
 export interface HelmxPluginContext<TConfig = Record<string, unknown>> {
   readonly pluginId: string
   readonly dataDir: string
@@ -733,6 +745,7 @@ export interface HelmxPluginContext<TConfig = Record<string, unknown>> {
   configSchema(schema: JsonSchema | TSchema): void
   hook: PluginHookRegistry
   action<TIn, TOut>(spec: PluginActionSpec<TIn, TOut>): void
+  resourceInterface(spec: ResourceInterfaceSpec): void
   tool<TIn>(spec: PluginToolSpec<TIn>): void
   route(spec: PluginRouteSpec): void
   channel<TScope = unknown>(spec: PluginChannelSpec<TScope>): void

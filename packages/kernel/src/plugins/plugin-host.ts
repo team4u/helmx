@@ -824,12 +824,12 @@ export class PluginHost {
     if (policy) assertActionPolicy(policy, binding ?? input, input.conversationId, qualifiedId);
   }
 
-  prepareAction(pluginId: string, actionId: string, input: unknown, context: PluginActionContext = {}, caller: ActionCallerIdentity = { surface: 'http' }): { idempotent: boolean; readOnly: boolean } {
+  prepareAction(pluginId: string, actionId: string, input: unknown, context: PluginActionContext = {}, caller: ActionCallerIdentity = { surface: 'http' }): { idempotent: boolean; readOnly: boolean; target?: string } {
     this.assertNotDisposed();
     return this.invocation.run(caller, context.conversationId, (identity, conversationId) => {
       this.invocation.assertAction(pluginId, actionId);
       return this.capabilityRegistry.prepareAction(pluginId, actionId, input, { ...context, conversationId }, { ...this.capabilityExecOpts(), caller: identity });
-    });
+    }, context.delegation);
   }
 
   private turnContext(conversationId?: number) {
@@ -849,7 +849,7 @@ export class PluginHost {
       this.invocation.assertAction(pluginId, actionId);
       const stamped = { ...context, conversationId, ...this.turnContext(modelCall ? conversationId : undefined) };
       return this.capabilityRegistry.invokeAction(pluginId, actionId, input, stamped, { ...this.capabilityExecOpts(), caller: identity });
-    });
+    }, context.delegation);
   }
 
   executeTool(name: string, input: unknown, context: PluginToolContext): Promise<unknown> {
@@ -997,6 +997,7 @@ export class PluginHost {
         },
         backend: this.options.host, tracker: this.tracker, options: this.options,
         list: () => this.list(), listUi: () => this.listUi(), listActions: () => this.listActions(),
+        captureDelegation: () => this.invocation.capture(pluginId),
         assertResourceAccess: (chain, tick, id) => this.invocation.run(caller, id, () => this.assertResourceAccess(chain, tick, id)),
         invokeAction: (t, a, i, c) => this.invokeAction(t, a, i, c, caller),
         prepareAction: (t, a, i, c) => this.prepareAction(t, a, i, c, caller),

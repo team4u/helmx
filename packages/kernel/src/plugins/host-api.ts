@@ -58,8 +58,9 @@ export interface HostApiDependencies {
   listUi(): PluginUiContribution[];
   listActions(): ActionManifest[];
   assertResourceAccess: HelmxHostApi['assertResourceAccess'];
+  captureDelegation: HelmxHostApi['captureDelegation'];
   invokeAction(targetPluginId: string, actionId: string, input: unknown, context?: PluginActionContext): Promise<unknown>;
-  prepareAction(targetPluginId: string, actionId: string, input: unknown, context?: PluginActionContext): { idempotent: boolean; readOnly: boolean };
+  prepareAction(targetPluginId: string, actionId: string, input: unknown, context?: PluginActionContext): { idempotent: boolean; readOnly: boolean; target?: string };
   assertContextUsable(what: string): void;
 }
 
@@ -485,8 +486,11 @@ export function wrapHostApi(state: PluginState, deps: HostApiDependencies): Helm
     },
     invokeAction: async (targetPluginId: string, actionId: string, input: unknown, context?: PluginActionContext) => {
       guard('host.invokeAction');
+      const sink = context?.onCommitted;
+      if (sink && !isBuiltinNamespace(pluginId)) throw new HelmxError('forbidden', 'Only built-in services may record action receipts', 403);
+      const call = sink ? { ...context, onCommitted: (value: unknown) => sink(deps.options.redactText ? redactJsonValue(value, deps.options.redactText) : value) } : context;
       const raw = await deps.tracker.withTask(pluginId, `host.invokeAction:${targetPluginId}.${actionId}`, () =>
-        Promise.resolve(deps.invokeAction(targetPluginId, actionId, input, context)),
+        Promise.resolve(deps.invokeAction(targetPluginId, actionId, input, call)),
       );
       return deps.options.redactText ? redactJsonValue(raw, deps.options.redactText) : raw;
     },
@@ -496,6 +500,7 @@ export function wrapHostApi(state: PluginState, deps: HostApiDependencies): Helm
       return store && store.get(owner, name, conversationId) !== undefined;
     },
     listActions: () => { guard('host.listActions'); return deps.listActions(); },
+    captureDelegation: () => { guard('host.captureDelegation'); return deps.captureDelegation(); },
     assertResourceAccess: (...[chain, tick, conversationId]: Parameters<HelmxHostApi['assertResourceAccess']>) => {
       guard('host.assertResourceAccess');
       deps.assertResourceAccess(chain, tick, conversationId);

@@ -21,6 +21,15 @@ export function resourceKey(ref: ResourceRef): string {
   return JSON.stringify([ref.provider, ref.kind, ref.id])
 }
 
+/** Durable ceiling for trusted scheduled work. No credential or previously computed allow decision. */
+export interface ResourceDelegation {
+  readonly subjects: readonly string[]
+  readonly allowActions?: readonly string[]
+  readonly conversationId?: number
+  readonly principal?: string
+  readonly query: boolean
+}
+
 export interface ActionPin {
   readonly pluginId: string
   readonly actionId: string

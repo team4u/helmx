@@ -120,6 +120,7 @@ export function createPluginContext(options: CreatePluginContextOptions): HelmxP
       onTurnSettled: (fn, o) => addHook('turn_settled', fn, o),
     },
     action: (spec) => { assertOpen(`declare action ${spec.id}`); capabilityRegistry.registerAction(pluginId, spec); },
+    resourceInterface: spec => { assertOpen('declare resource interface'); capabilityRegistry.registerInterface(pluginId, spec); },
     tool: (spec) => { assertOpen(`declare tool ${spec.name}`); capabilityRegistry.registerTool(pluginId, spec); },
     route: (spec) => { assertOpen(`declare route ${spec.path}`); capabilityRegistry.registerRoute(pluginId, spec); },
     channel: (spec) => { assertOpen(`declare channel ${(spec as { id?: unknown })?.id ?? '<unknown>'}`); channelRegistry.registerChannel(pluginId, spec); },

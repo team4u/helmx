@@ -1,7 +1,10 @@
+import { createHash } from 'node:crypto';
 import {
   pickDefinedFields,
+  isBuiltinNamespace,
   assertPin,
   resourceKey,
+  type ResourceInterfaceSpec,
   type ResourceRef,
   type ResourceTick,
   FORBIDDEN_JSON_KEY_SET,
@@ -249,6 +252,8 @@ export class CapabilityRegistry {
   private readonly routes = new RouteRegistry();
   private cachedUnscopedTools?: { activeKey: string; list: CapabilityDescriptor[] };
 
+  registerInterface(pluginId: string, spec: ResourceInterfaceSpec): void { this.actions.registerInterface(pluginId, spec); }
+  assertInterfaceBindings(pluginId: string, dependencies: readonly string[]): void { this.actions.assertInterfaceBindings(pluginId, dependencies); }
   registerAction<TIn, TOut>(pluginId: string, spec: PluginActionSpec<TIn, TOut>): void {
     this.actions.register(pluginId, spec, this.tools.entriesOf(pluginId));
     this.cachedUnscopedTools = undefined;
@@ -309,8 +314,9 @@ export class CapabilityRegistry {
 
   prepareAction(
     pluginId: string, actionId: string, input: unknown, context: PluginActionContext, options: ActionChecks,
-  ): { idempotent: boolean; readOnly: boolean } {
-    return this.admitAction(pluginId, actionId, input, context, options).flags;
+  ): { idempotent: boolean; readOnly: boolean; target?: string } {
+    const { flags, target } = this.admitAction(pluginId, actionId, input, context, options);
+    return target ? { ...flags, target } : flags;
   }
 
   private admitAction(
@@ -353,7 +359,11 @@ export class CapabilityRegistry {
       const policy = options.toolPolicy?.(context.conversationId);
       if (policy) assertActionPolicy(policy, entry.manifest, context.conversationId, `${pluginId}.${actionId}`);
     }
+    if (context.onCommitted !== undefined && (caller.surface !== 'plugin' || !caller.callerPluginId || !isBuiltinNamespace(caller.callerPluginId) || typeof context.onCommitted !== 'function')) {
+      throw new HelmxError('forbidden', 'A receipt requires a trusted journal sink', 403);
+    }
     const binding = entry.manifest.resource;
+    let target: string | undefined;
     const resolve = entry.resolve;
     let recheck: (() => void) | undefined;
     if (binding && resolve) {
@@ -364,6 +374,7 @@ export class CapabilityRegistry {
         throw new HelmxError('invalid_resource', `Invalid target for ${pluginId}.${actionId}`, 400);
       }
       const keys = chain.map(resourceKey);
+      target = createHash('sha256').update(JSON.stringify(keys)).digest('hex');
       authorize(chain, context.readResult ? 'read' : binding.tick);
       recheck = () => {
         const current = resolve(input, context);
@@ -373,7 +384,10 @@ export class CapabilityRegistry {
         authorize(current, 'read');
       };
     }
-    return { entry, caller, flags, recheck };
+    if (context.expectedTarget !== undefined && context.expectedTarget !== target) {
+      throw new HelmxError('resource_changed', 'Resource target no longer matches the prepared action', 409);
+    }
+    return { entry, caller, flags, recheck, target };
   }
 
   async invokeAction(
@@ -396,10 +410,14 @@ export class CapabilityRegistry {
       ...(caller.surface === 'tool' && nonBlank(context.callId) ? { callId: context.callId } : {}),
     };
     const handler = entry.handler;
-    const raw = await options.tracker.withTask(pluginId, `action:${pluginId}.${actionId}`, () => Promise.resolve(handler(input, effectiveContext)));
-    recheck?.();
-    validatePluginOutput(pluginId, actionId, entry.manifest.outputSchema, raw);
-    return jsonClone(raw);
+    return options.tracker.withTask(pluginId, `action:${pluginId}.${actionId}`, async () => {
+      const raw = await handler(input, effectiveContext);
+      validatePluginOutput(pluginId, actionId, entry.manifest.outputSchema, raw);
+      const result = jsonClone(raw);
+      if (context.onCommitted) await context.onCommitted(jsonClone(result));
+      recheck?.();
+      return result;
+    });
   }
 
   async executeTool(name: string, input: unknown, context: PluginToolContext, options: CapabilityExecutionOptions): Promise<unknown> {

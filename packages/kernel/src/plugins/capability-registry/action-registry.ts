@@ -4,6 +4,9 @@ import {
   pinAction,
   RESOURCE_TICKS,
   type ResourceOperation,
+  type ResourceInterfaceSpec,
+  isPlainObject,
+  isBuiltinNamespace,
   HelmxError,
   stripBuiltinNamespace,
   type ActionManifest,
@@ -80,7 +83,63 @@ export function parseQualifiedActionId(qualified: string): { pluginId: string; a
   return { pluginId: qualified.slice(0, dot), actionId: qualified.slice(dot + 1) };
 }
 
+const identifier = (v: unknown) => typeof v === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(v);
+
 export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
+  private readonly interfaces = new Map<string, ResourceInterfaceSpec & { owner: string }>();
+
+  registerInterface(owner: string, spec: ResourceInterfaceSpec): void {
+    if (!spec || !identifier(spec.id) || !Number.isSafeInteger(spec.version) || spec.version < 1 ||
+        !isPlainObject(spec.methods) || !Object.keys(spec.methods).length ||
+        !Object.entries(spec.methods).every(([method, id]) => identifier(method) && identifier(id)) ||
+        !(spec.id.startsWith(`${owner}.`) || (isBuiltinNamespace(owner) && spec.id.startsWith('helmx.')))) {
+      throw new HelmxError('invalid_resource_interface', `Invalid interface declaration from ${owner}`, 400);
+    }
+    const key = `${spec.id}@${spec.version}`;
+    if (this.interfaces.has(key)) throw new HelmxError('duplicate_resource_interface', `Interface ${key} already registered`, 409);
+    this.interfaces.set(key, { owner, id: spec.id, version: spec.version, methods: { ...spec.methods } });
+  }
+
+  override removePlugin(pluginId: string): void {
+    for (const [key, spec] of this.interfaces) if (spec.owner === pluginId) this.interfaces.delete(key);
+    super.removePlugin(pluginId);
+  }
+
+  assertInterfaceBindings(pluginId: string, dependencies: readonly string[]): void {
+    const declared = new Map<string, Set<string>>();
+    const fail = (key: string): never => { throw new HelmxError('contract_mismatch', `Invalid or incomplete ${key} binding in ${pluginId}`, 409); };
+    for (const [key, spec] of this.interfaces) {
+      if (spec.owner !== pluginId) continue;
+      for (const [name, id] of Object.entries(spec.methods)) {
+        const method = this.get(pluginId, id)?.manifest.resource?.interface;
+        if (!method || method.method !== name || method.id !== spec.id || method.version !== spec.version) fail(key);
+      }
+    }
+    for (const { manifest } of this.entriesOf(pluginId).values()) {
+      const binding = manifest.resource;
+      const method = binding?.interface;
+      if (!method || !binding) continue;
+      const key = `${method.id}@${method.version}`;
+      const spec = this.interfaces.get(key);
+      if (!spec || (spec.owner !== pluginId && !dependencies.includes(spec.owner))) return fail(key);
+      const id = Object.hasOwn(spec.methods, method.method) && spec.methods[method.method];
+      const canonical = id && this.get(spec.owner, id)?.manifest;
+      if (!canonical || manifest.visibility !== 'public' || canonical.visibility !== 'public') return fail(key);
+      // Compare wire contracts under the same name. Local action names and resource kinds may differ.
+      if (canonical !== manifest && pinAction({ ...manifest, pluginId: spec.owner, id: canonical.id,
+        resource: { ...binding, kind: canonical.resource!.kind } }, canonical.contract!.version).fingerprint !== canonical.contract!.fingerprint) fail(key);
+      const group = `${key}/${binding.kind}`;
+      const methods = declared.get(group) ?? new Set<string>();
+      if (methods.has(method.method)) fail(key);
+      methods.add(method.method);
+      declared.set(group, methods);
+    }
+    for (const [group, methods] of declared) {
+      const spec = this.interfaces.get(group.split('/')[0]!)!;
+      if (methods.size !== Object.keys(spec.methods).length) fail(group);
+    }
+  }
+
   register<TIn, TOut>(
     pluginId: string,
     spec: PluginActionSpec<TIn, TOut>,
@@ -105,7 +164,6 @@ export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
     let resource: ResourceOperation | undefined;
     if (binding !== undefined) {
       const method = binding?.interface;
-      const identifier = (v: unknown) => typeof v === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(v);
       if (!binding || !identifier(binding.kind) || !RESOURCE_TICKS.includes(binding.tick) || typeof binding.resolve !== 'function' ||
           (method !== undefined && (!method || !identifier(method.id) || !identifier(method.method) || !Number.isSafeInteger(method.version) || method.version < 1))) {
         throw new HelmxError('invalid_action_spec', `Invalid resource binding for ${pluginId}.${spec.id}`, 400);
