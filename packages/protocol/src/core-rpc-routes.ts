@@ -68,6 +68,7 @@ type SendInput = ConvMutation & Pick<ConversationInput, 'text' | 'meta' | 'whenB
   wait?: boolean
   requestId?: string
   verifyOnly?: boolean
+  expectedMembershipGeneration?: number
   attachments?: string[]
   model?: string
   thinkingLevel?: '' | ModelThinkingLevel

@@ -21,11 +21,26 @@ const searchInput = s.object({
   offset: s.optional(s.integer({ minimum: 0, maximum: 10000 })), limit: s.optional(s.integer({ minimum: 1, maximum: 100 })),
 })
 
-type MemberStore = Pick<ProjectStore, 'require' | 'members'>
+type MemberStore = Pick<ProjectStore, 'require' | 'members' | 'membership'>
 
-export function projectRoots(ctx: HelmxPluginContext, store: MemberStore, projectId: string) {
+/** An in-flight page can include counts from roots that no longer appear on the page. */
+export function guardProjectRoots(ctx: HelmxPluginContext, store: MemberStore, projectId: string) {
   store.require(projectId)
-  return store.members(projectId).filter(id => !isConsultation(ctx.host.getConversation(id)))
+  let initial: Map<number, number> | undefined
+  return () => {
+    const roots = store.members(projectId).filter(id => !isConsultation(ctx.host.getConversation(id)))
+    const current = new Map<number, number>()
+    for (const id of roots) {
+      const membership = store.membership(id)
+      if (membership?.projectId !== projectId || (initial && initial.get(id) !== membership.generation)) {
+        throw new HelmxError('project_membership_changed', '项目成员已变更，请重新查询', 409)
+      }
+      current.set(id, membership.generation)
+    }
+    if (initial && initial.size !== current.size) throw new HelmxError('project_membership_changed', '项目成员已变更，请重新查询', 409)
+    initial ??= current
+    return roots
+  }
 }
 
 export function registerProjectQueries(ctx: HelmxPluginContext, store: ActivityStore): void {
@@ -59,10 +74,12 @@ export function registerProjectQueries(ctx: HelmxPluginContext, store: ActivityS
     id: 'search', description: 'Search project conversations and their execution descendants for original messages. Use entry IDs to verify decisions.',
     idempotent: true, readOnly: true, exposeToPrompt: false, inputSchema: searchInput, outputSchema: CONVERSATION_READ_OUTPUT_SCHEMAS.search,
     async handler({ projectId, q, ...pageOptions }) {
-      const { ids } = collectTrees(ctx, projectRoots(ctx, store, projectId))
+      const roots = guardProjectRoots(ctx, store, projectId)
+      const { ids } = collectTrees(ctx, roots())
       if (!ids.size) return { hits: [], hasMore: false }
       const opts = { ...pageOptions, conversationIds: [...ids] }
       const result = await ctx.host.searchConversations(q, opts)
+      roots()
       if (result.hits.some((hit) => !ids.has(hit.conversationId) || store.resolve(hit.conversationId)?.id !== projectId)) {
         throw new HelmxError('project_membership_changed', '项目成员已变更，请重新搜索', 409)
       }

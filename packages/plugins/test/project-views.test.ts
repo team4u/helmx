@@ -31,7 +31,7 @@ async function fixture(t: TestContext) {
     require: () => project, list: () => [project],
     members: (_projectId: string, rootId?: number) => memberIds.filter(id => rootId === undefined || id === rootId),
     resolve: (id: number) => id <= 5 ? project : undefined,
-    membership: () => ({ projectId: project.id, joinedAt: 1 }),
+    membership: () => ({ projectId: project.id, joinedAt: 1, generation: 1 }),
   }
   let projects!: HelmxPluginContext
   const queries: unknown[] = []

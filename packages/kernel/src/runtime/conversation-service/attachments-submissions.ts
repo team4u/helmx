@@ -254,6 +254,7 @@ export async function waitForInput(
     throw new HelmxError('validation_error', `invalid submissionId: ${submissionId}`, 400)
   }
   requireConv(ctx.store, id)
+  const assertRead = ctx.guardConversationAccess(id, ['read'])
   const waitContext = signal === undefined ? BACKGROUND_CONTEXT : withAbortSignal(signal, BACKGROUND_CONTEXT)
   const abortedErr = (): HelmxError =>
     new HelmxError('aborted', `waiting for result of submission ${submissionId} in conversation ${id} was cancelled`, 499, {
@@ -301,6 +302,7 @@ export async function waitForInput(
   if (raw === undefined) {
     throw new HelmxError('not_found', `answer entry missing: ${settled.answer}`, 502, { conversationId: id, submissionId })
   }
+  assertRead()
   const entry = toConversationEntry(raw)
   return { status: 'completed', conversationId: id, submissionId, entryId: Number(entry.id), text: ctx.stash.redact(assistantTextOfModel(entry.model)) }
 }
@@ -426,12 +428,17 @@ export async function abortConversation(
   id: number,
   opts?: { assertBeforeCommit?: () => void },
 ): Promise<void> {
+  if (ctx.isDeleting(id)) return
+  const assertControl = ctx.guardConversationAccess(id, ['control'])
+  const check = () => {
+    opts?.assertBeforeCommit?.()
+    assertControl()
+  }
   const run = async (): Promise<void> => {
     if (ctx.isDeleting(id)) return
-    opts?.assertBeforeCommit?.()
-    return abortLiveConversation(ctx, id, opts?.assertBeforeCommit !== undefined, () => opts?.assertBeforeCommit?.())
+    check()
+    return abortLiveConversation(ctx, id, opts?.assertBeforeCommit !== undefined, check)
   }
-  if (ctx.isDeleting(id)) return
   return opts?.assertBeforeCommit !== undefined ? ctx.withMutationGate(id, run) : run()
 }
 
@@ -441,6 +448,11 @@ export async function abortConversationGuarded(
   guard: GuardedMutationExpectation,
 ): Promise<void> {
   if (ctx.isDeleting(id)) return
+  const assertControl = ctx.guardConversationAccess(id, ['control'])
+  const check = () => {
+    ctx.assertMutationGuard(id, guard)
+    assertControl()
+  }
   return ctx.withMutationGate(id, async () => {
     if (ctx.isDeleting(id)) return
     if (!ctx.isStarted()) {
@@ -451,14 +463,14 @@ export async function abortConversationGuarded(
         for (const task of inspection.tasks) {
           if (Number(task.record.conversationId) !== id) continue
           matched = true
-          ctx.assertMutationGuard(id, guard)
+          check()
           await ctx.harness.abortTask(task.record.id, BACKGROUND_CONTEXT)
         }
-        if (!matched) ctx.assertMutationGuard(id, guard)
+        if (!matched) check()
         return
       }
     }
-    return abortLiveConversation(ctx, id, true, () => ctx.assertMutationGuard(id, guard))
+    return abortLiveConversation(ctx, id, true, check)
   })
 }
 
