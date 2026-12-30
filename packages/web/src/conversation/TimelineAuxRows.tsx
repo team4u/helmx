@@ -11,7 +11,7 @@ import { conversationsApi } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
 import { formatDurationMs, formatFullTimestamp } from '../lib/format.js'
 import { PaneShortcutContext } from '../lib/pane-shortcuts.js'
-import { useHelmxExternalStore } from '../lib/store-context.js'
+import { useOptionalStoreActions } from '../lib/store-context.js'
 import type { HelmxShortcutDetail } from '../shell/shortcuts-model.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { MarkdownView } from './MarkdownView.js'
@@ -176,7 +176,7 @@ export interface TurnErrorNoticeProps {
 
 export function TurnErrorNotice({ failure, conversation, editTarget, onRequestEdit, onContinueTurn, onClearTurnError }: TurnErrorNoticeProps) {
   const { t } = useWebLocale()
-  const store = useHelmxExternalStore()
+  const actions = useOptionalStoreActions()
   const [busyAction, setBusyAction] = useState<'retry' | 'ignore' | 'compact' | null>(null)
   const inFlightRef = useRef(false)
   const rootRef = useRef<HTMLDivElement | null>(null)
@@ -193,9 +193,9 @@ export function TurnErrorNotice({ failure, conversation, editTarget, onRequestEd
   const handleCompactContext = async (): Promise<void> => {
     try {
       await conversationsApi.compact(conversation.id, undefined, { expectedStateSeq: conversation.stateChangeSeq })
-      store?.pushNotice({ type: 'notification', level: 'info', title: t('conv.turnFailed.compactSubmitted'), target: { kind: 'conversation', conversationId: conversation.id } })
+      actions?.pushNotice({ type: 'notification', level: 'info', title: t('conv.turnFailed.compactSubmitted'), target: { kind: 'conversation', conversationId: conversation.id } })
     } catch (err) {
-      store?.pushNotice({ type: 'notification', level: 'error', title: t('conv.context.compactionFailed'), body: errorText(err), target: { kind: 'conversation', conversationId: conversation.id } })
+      actions?.pushNotice({ type: 'notification', level: 'error', title: t('conv.context.compactionFailed'), body: errorText(err), target: { kind: 'conversation', conversationId: conversation.id } })
     }
   }
 
@@ -208,10 +208,10 @@ export function TurnErrorNotice({ failure, conversation, editTarget, onRequestEd
 
   const suggested = diagnosis.suggestedAction
   let suggestedButton: ReactNode = null
-  if (suggested?.kind === 'open_models' && store !== null) {
-    suggestedButton = <Button variant="ghost" size="xs" icon="sliders" disabled={anyBusy} onClick={() => store.actions.openTarget({ kind: 'models' })}>{t('conv.turnFailed.actionCheckModels')}</Button>
-  } else if (suggested?.kind === 'inspect_node' && store !== null) {
-    suggestedButton = <Button variant="ghost" size="xs" icon="server" disabled={anyBusy} onClick={() => store.actions.openTarget({ kind: 'nodes', nodeId: suggested.nodeId })}>{t('conv.turnFailed.actionInspectNode')}</Button>
+  if (suggested?.kind === 'open_models' && actions !== null) {
+    suggestedButton = <Button variant="ghost" size="xs" icon="sliders" disabled={anyBusy} onClick={() => actions.openTarget({ kind: 'models' })}>{t('conv.turnFailed.actionCheckModels')}</Button>
+  } else if (suggested?.kind === 'inspect_node' && actions !== null) {
+    suggestedButton = <Button variant="ghost" size="xs" icon="server" disabled={anyBusy} onClick={() => actions.openTarget({ kind: 'nodes', nodeId: suggested.nodeId })}>{t('conv.turnFailed.actionInspectNode')}</Button>
   } else if (suggested?.kind === 'compact_context') {
     suggestedButton = <Button variant="ghost" size="xs" icon="archive" pending={busyAction === 'compact'} disabled={busyAction === 'retry' || busyAction === 'ignore'} onClick={() => runGuarded('compact', handleCompactContext)}>{t('conv.context.compact')}</Button>
   } else if (suggested?.kind === 'switch_model') {
