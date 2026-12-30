@@ -5,14 +5,14 @@ import { createHost, defineFacet, evolve, local, method, obj, opt, int, str, boo
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { HelmxError, s, type ActionManifest } from '@helmx/protocol'
 import { test, vi } from 'vitest'
-import { NOTES_DEFAULT_VAULT_ID, NOTES_PLUGIN_ID, type NotesVaultInfo } from '../src/notes/contracts.js'
+import { NOTES_DEFAULT_VAULT_ID, NOTES_PLUGIN_ID, NOTES_SOURCES_DOC, type NotesSourcesDoc, type NotesVaultInfo } from '../src/notes/contracts.js'
 import { normalizeNoteRelPath } from '../src/notes/vault-path.js'
 import { createProjectsPlugin, PROJECTS_PLUGIN_ID } from '../src/projects.js'
 import type { CurrentProject } from '../src/projects/actions.js'
 import type { Project } from '../src/projects/contracts.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
 import { openNotesTestDir, openNotesTestVault } from './helpers/notes-test-harness.js'
-import { assertRejectsCode } from './helpers/plugin-test-env.js'
+import { assertRejectsCode, deferred } from './helpers/plugin-test-env.js'
 import { assertPin, pinAction, resourceKey, ResourcePolicy, type ResourceRef } from './helpers/resource-prototype.js'
 
 type VaultRuntime = Awaited<ReturnType<typeof openNotesTestVault>>
@@ -39,6 +39,14 @@ function bindDocument(h: VaultRuntime, policy: ResourcePolicy, vault: NotesVault
   const check = (id: keyof typeof pins) => {
     policy.check(`agent:${conversationId}`, [ref, root], id === 'save' ? 'write' : 'read')
     assertPin(pins[id], pinAction(resolveAction(h, id)))
+    // An earlier vaults() snapshot may already be stale after an asynchronous filesystem probe.
+    if (!vault.isDefault) {
+      const sources = h.kernel.plugins.getPublicDoc(NOTES_PLUGIN_ID, NOTES_SOURCES_DOC).value as NotesSourcesDoc
+      const current = sources.vaults.find(v => v.id === vault.id)
+      if (current?.nodeId !== vault.nodeId || current.path !== vault.path) {
+        throw new HelmxError('resource_changed', 'Vault binding changed', 409)
+      }
+    }
   }
   async function target(id: keyof typeof pins) {
     check(id)
@@ -149,6 +157,44 @@ test('Notes: moving the same vault ID to another root invalidates a grant even f
   assert.equal((await other.read({})).content, 'other')
   await h.kernel.plugins.disable(NOTES_PLUGIN_ID, { force: true })
   await assertRejectsCode(() => other.read({}), 'provider_unavailable', 409)
+})
+
+test('Notes: a rebind after discovery cannot redirect an in-flight read or a conditional save with identical content', async t => {
+  const h = await openNotesTestVault(t)
+  const files = { [file]: 'same content' }
+  const before = await openNotesTestDir(t, 'notes-first-', files)
+  const after = await openNotesTestDir(t, 'notes-second-', files)
+  const vault = await h.invoke('add_vault', { id: 'shared', path: before })
+  const policy = new ResourcePolicy()
+  const doc = bindDocument(h, policy, vault, file)
+  policy.grant(subject, doc.ref, 'editor')
+  const { revision } = await doc.read({})
+  const checked = deferred(), release = deferred()
+  let snapshots = 0
+  const original = h.kernel.plugins.invokeAction.bind(h.kernel.plugins)
+  const spy = vi.spyOn(h.kernel.plugins, 'invokeAction').mockImplementation(async (...args) => {
+    const result = await original(...args)
+    if (args[0] === NOTES_PLUGIN_ID && args[1] === 'vaults') {
+      if (++snapshots === 2) checked.resolve()
+      await release.promise
+    }
+    return result
+  })
+  const read = doc.read({})
+  const write = doc.save({ content: 'must not commit', revision })
+  try {
+    await Promise.race([checked.promise, read.then(() => assert.fail('Read completed before rebind')), write.then(() => assert.fail('Save completed before rebind'))])
+    await h.invoke('remove_vault', { id: vault.id })
+    await h.invoke('add_vault', { id: vault.id, path: after })
+    release.resolve()
+    await Promise.all([assertRejectsCode(() => read, 'resource_changed', 409), assertRejectsCode(() => write, 'resource_changed', 409)])
+    assert.ok(!spy.mock.calls.some(([, id]) => id === 'read_text' || id === 'save'))
+    for (const path of [before, after]) assert.equal(await readFile(join(path, file), 'utf8'), files[file])
+  } finally {
+    release.resolve()
+    await Promise.allSettled([read, write])
+    spy.mockRestore()
+  }
 })
 
 test('Conversation → Workflow → Notes: project run permission and note access are independent', async t => {

@@ -4,7 +4,7 @@ import { CORE_CONVERSATION_REF_PROVIDER, HelmxError, type PluginDefinition } fro
 import { test } from 'vitest'
 import { createProjectsPlugin, PROJECTS_PLUGIN_ID } from '../src/projects.js'
 import {
-  PROJECT_CONTEXT_CAPABILITY_ID, type Project, type ProjectContextCapability,
+  PROJECT_CONTEXT_CAPABILITY_ID, PROJECT_DIRECTORY_DOC, type Project, type ProjectContextCapability, type ProjectDirectory,
 } from '../src/projects/contracts.js'
 import { assertRejectsCode, deferred, openMinimalRuntime, type CleanupRegistrar } from './helpers/plugin-test-env.js'
 import { ResourcePolicy, type ResourceRef, type Tick } from './helpers/resource-prototype.js'
@@ -20,7 +20,9 @@ async function openTree(t: CleanupRegistrar, ...plugins: PluginDefinition[]) {
   const root = await conversations.createConversation({ scope: { pluginId: PROJECTS_PLUGIN_ID, id: a.id } })
   const child = await conversations.createConversation({ parentConversationId: root.id })
   const { id } = await conversations.createConversation({ parentConversationId: child.id, ownedBy: 'helmx' })
-  const move = () => projects('move', { conversationId: root.id, fromProjectId: a.id, projectId: b.id })
+  const move = (from = a, to = b) => projects('move', { conversationId: root.id, fromProjectId: from.id, projectId: to.id })
+  // The directory revision catches A → B → A even for moves made in the same millisecond.
+  const revision = () => (kernel.plugins.getPublicDoc(PROJECTS_PLUGIN_ID, PROJECT_DIRECTORY_DOC).value as ProjectDirectory).revision
   const owner = () => {
     const provider = kernel.plugins.consumeCapability<ProjectContextCapability>(PROJECT_CONTEXT_CAPABILITY_ID)
       .find(p => p.pluginId === PROJECTS_PLUGIN_ID)
@@ -35,12 +37,13 @@ async function openTree(t: CleanupRegistrar, ...plugins: PluginDefinition[]) {
   // Test-only delegation. Projects resolves the full parent chain again inside the synchronous admission guard.
   function delivery(sender: string, requestId: string, ceiling?: readonly Tick[]) {
     const boundProject = owner()
+    const boundRevision = revision()
     const assertBeforeCommit = () => {
       const current = owner()
       const chain = [target, projectRef(current)]
       policy.check(sender, chain, 'send', ceiling)
       policy.check(executor, chain, 'run', ceiling)
-      if (current !== boundProject) throw new HelmxError('project_membership_conflict', 'Delivery target moved', 409)
+      if (current !== boundProject || revision() !== boundRevision) throw new HelmxError('project_membership_conflict', 'Delivery target moved', 409)
     }
     const submit = () => conversations.submitInput(id, 'Review the proposal', { origin: 'agent', requestId, assertBeforeCommit })
     return { assertBeforeCommit, submit }
@@ -77,6 +80,20 @@ test('根会话移项后，孙会话按新项目授权，旧发送句柄即使�
   assert.equal((await delivery(sender, 'after-move').submit()).status, 'accepted')
   await conversations.waitForIdle(id)
   assert.equal(await conversations.getLastAssistantText(id), 'Reviewed in B')
+})
+
+test('根会话移出又移回同一项目后，旧提交仍然失效', async t => {
+  const { a, b, policy, executor, delivery, owner, move, snapshot } = await openTree(t)
+  for (const actor of ['user:author', executor]) policy.grant(actor, projectRef(a.id), 'participant')
+  const old = delivery('user:author', 'round-trip')
+  old.assertBeforeCommit()
+  await move()
+  await move(b, a)
+  assert.equal(owner(), a.id)
+  const before = snapshot()
+  await assertRejectsCode(old.submit, 'project_membership_conflict', 409)
+  assert.deepEqual(snapshot(), before)
+  delivery('user:author', 'fresh').assertBeforeCommit()
 })
 
 test('孙会话输入钩子执行中阻止根会话移项，预检后撤权阻止提交且不产生持久输入', async t => {

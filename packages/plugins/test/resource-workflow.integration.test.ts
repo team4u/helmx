@@ -30,13 +30,14 @@ interface CounterDetail extends RunDetail {
 async function experiment(t: CleanupRegistrar) {
   const dataDir = createTempDir(t, 'helmx-resource-wf-')
   const journalPath = join(dataDir, 'runs', `${run.id}.jsonl`)
+  const receipt = join(dataDir, 'counter-receipt.json')
   const policy = new ResourcePolicy()
   for (const actor of actors) {
     policy.grant(actor, target, 'editor')
     policy.grant(actor, run, 'participant')
   }
   const calls = { engine: 0, prepare: 0, handler: 0 }
-  const open = (drift = false) => {
+  const open = (binding: 'original' | 'drift' | 'absent' = 'original') => {
     const plugin: PluginDefinition = {
       id: target.provider, name: 'Counter',
       definePlugin(ctx) {
@@ -44,28 +45,32 @@ async function experiment(t: CleanupRegistrar) {
           id: 'increment', description: 'Increment the selected counter', idempotent: false,
           inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false },
           outputSchema: {
-            type: 'object', properties: { count: { type: 'integer', minimum: drift ? 0 : 1 } },
+            type: 'object', properties: { count: { type: 'integer', minimum: binding === 'drift' ? 0 : 1 } },
             required: ['count'], additionalProperties: false,
           },
-          handler: () => ({ count: ++calls.handler }),
+          handler: () => {
+            // The provider owns its receipt independently of whether the DSL receives a result.
+            const result = { count: ++calls.handler }
+            writeFileSync(receipt, JSON.stringify(result), { flag: 'wx' })
+            return result
+          },
         })
       },
     }
-    return openWorkflowRuntime({ t, dataDir, autoStart: true, extraPlugins: [plugin] })
+    return openWorkflowRuntime({ t, dataDir, autoStart: true, extraPlugins: binding === 'absent' ? [] : [plugin] })
   }
   let runtime = await open()
-  const reopen = async (drift = false) => {
+  const reopen = async (binding?: Parameters<typeof open>[0]) => {
     await runtime.close()
-    runtime = await open(drift)
+    runtime = await open(binding)
   }
-  function manifest() {
-    const active = runtime.kernel.plugins.listActions().find(m => m.pluginId === target.provider && m.id === 'increment')
-    if (!active) throw new HelmxError('contract_mismatch', 'Pinned action unavailable', 409)
-    return active
-  }
-  function check(detail: CounterDetail, tick: Tick) {
-    for (const actor of actors) policy.check(actor, [detail.target], tick, detail.ceiling)
-    assertPin(detail.pin, pinAction(manifest()))
+  const manifest = () => runtime.kernel.plugins.listActions().find(m => m.pluginId === target.provider && m.id === 'increment')
+  const original = manifest()!
+  function checkDelivery(detail: CounterDetail) {
+    for (const actor of actors) {
+      policy.check(actor, [run], 'read')
+      policy.check(actor, [detail.target], 'read', detail.ceiling)
+    }
   }
   function host(detail: CounterDetail): WorkflowHost {
     const { pluginId, actionId } = detail.pin
@@ -74,7 +79,13 @@ async function experiment(t: CleanupRegistrar) {
       if (id !== operation || actionJournalKey(id, args) !== expectedKey) {
         throw new HelmxError('request_conflict', 'Operation or input changed', 409)
       }
-      check(detail, 'write')
+      for (const actor of actors) {
+        policy.check(actor, [run], 'run')
+        policy.check(actor, [detail.target], 'write', detail.ceiling)
+      }
+      const active = manifest()
+      if (!active) throw new HelmxError('contract_mismatch', 'Pinned action unavailable', 409)
+      assertPin(detail.pin, pinAction(active))
     }
     return {
       async spawnAgent() { throw new Error('Unexpected agent') },
@@ -88,14 +99,14 @@ async function experiment(t: CleanupRegistrar) {
       async invokeAction(id, args, { signal }) {
         admit(id, args)
         const result = await runtime.kernel.plugins.invokeAction(pluginId, actionId, args, { signal }, caller)
+        checkDelivery(detail)
         return { pluginId, actionId, result }
       },
     }
   }
 
-  async function start(options: { ceiling?: Tick[]; afterIntent?: () => void; loseTerminal?: boolean } = {}) {
+  async function start(options: { ceiling?: Tick[]; afterIntent?: () => void; loseTerminal?: boolean; suspendAfterWrite?: boolean } = {}) {
     for (const actor of actors) policy.check(actor, [run], 'run')
-    const original = manifest()
     const detail: CounterDetail = {
       id: run.id, script, target, ceiling: options.ceiling ?? ['read', 'write'], manifest: original, pin: pinAction(original),
     }
@@ -118,7 +129,7 @@ async function experiment(t: CleanupRegistrar) {
             if (row.type === 'action_started') {
               intentWritten = true
               options.afterIntent?.()
-            } else if (row.ok) suspend.abort() // 终态已落盘，worker 尚未收到返回值。
+            } else if (row.ok && options.suspendAfterWrite !== false) suspend.abort() // 终态已落盘，worker 尚未收到返回值。
           },
         },
       })
@@ -148,13 +159,13 @@ async function experiment(t: CleanupRegistrar) {
     if (entries.length !== 2 || intent?.type !== 'action_started' || terminal?.type !== 'action' || !terminal.ok) {
       throw new HelmxError('request_conflict', 'Expected exactly one completed counter receipt', 409)
     }
-    check(detail, 'read')
+    checkDelivery(detail)
     assertPin(detail.pin, pinAction(detail.manifest))
     validateOrThrow(detail.manifest.outputSchema, terminal.result, 'Invalid pinned output', 'contract_mismatch', 409)
     calls.engine++
     return runWorkflow({ runId: run.id, script: verdict.script, host: host(detail), journal: { entries, inPlaceResume: true } })
   }
-  return { calls, journalPath, policy, start, reopen, resume }
+  return { calls, journalPath, receipt, policy, start, reopen, resume }
 }
 
 test('撤写保读后重开运行时，原位回放只交付一次计数结果，同一运行禁止改换目标', async t => {
@@ -175,7 +186,7 @@ test('撤写保读后重开运行时，原位回放只交付一次计数结果�
   assert.equal(readFileSync(wf.journalPath, 'utf8'), before)
 })
 
-test('撤销资源读取权或同版契约漂移时，恢复器不向 DSL 交付账本，不派发新写入', async t => {
+test('撤销资源读取权时停止交付，恢复读取权后按原契约读取，绝不运行漂移的写入处理器', async t => {
   const wf = await experiment(t)
   assert.equal((await wf.start()).status, 'killed')
   const before = readFileSync(wf.journalPath, 'utf8')
@@ -183,17 +194,53 @@ test('撤销资源读取权或同版契约漂移时，恢复器不向 DSL 交付
   await wf.reopen()
   await assertRejectsCode(wf.resume, 'resource_forbidden', 403)
   wf.policy.grant('owner', target, 'editor')
-  await wf.reopen(true)
-  await assertRejectsCode(wf.resume, 'contract_mismatch', 409)
-  assert.deepEqual(wf.calls, { engine: 1, prepare: 1, handler: 1 })
+  await wf.reopen('drift')
+  assert.deepEqual((await wf.resume()).value, { delivered: 1 })
+  assert.deepEqual(wf.calls, { engine: 2, prepare: 1, handler: 1 })
   assert.equal(readFileSync(wf.journalPath, 'utf8'), before)
 })
 
-test('重启后仍受原委托上限约束，只有写入委托时不能交付已持久化的计数', async t => {
+test('计数器写入插件缺席时，凭原契约与独立可核实的读取权交付已完成结果', async t => {
   const wf = await experiment(t)
-  assert.equal((await wf.start({ ceiling: ['write'] })).status, 'killed')
+  assert.equal((await wf.start()).status, 'killed')
+  await wf.reopen('absent')
+  const replay = await wf.resume()
+  assert.equal(replay.status, 'completed', replay.error)
+  assert.deepEqual(replay.value, { delivered: 1 })
+  assert.deepEqual(wf.calls, { engine: 2, prepare: 1, handler: 1 })
+})
+
+test('固定契约后同版本输出定义漂移，新的写入在意图落盘前即被拒绝', async t => {
+  const wf = await experiment(t)
+  await wf.reopen('drift')
+  const result = await wf.start()
+  assert.equal(result.status, 'failed')
+  assert.match(result.error ?? '', /Resource action contract changed/)
+  assert.equal(readJournal(wf.journalPath).entries.some(e => e.type === 'action_started'), false)
+  assert.deepEqual(wf.calls, { engine: 1, prepare: 1, handler: 0 })
+})
+
+test('读写授权齐全时首次执行直接交付与提供方回执匹配的结果', async t => {
+  const wf = await experiment(t)
+  const result = await wf.start({ suspendAfterWrite: false })
+  assert.equal(result.status, 'completed', result.error)
+  assert.deepEqual(result.value, { delivered: 1 })
+  assert.deepEqual(result.nodes[0]?.output, JSON.parse(readFileSync(wf.receipt, 'utf8')))
+  assert.deepEqual(wf.calls, { engine: 1, prepare: 1, handler: 1 })
+})
+
+test('仅写委托首次调用可以提交但不得向脚本和节点交付结果，重开后不能盲目重发', async t => {
+  const wf = await experiment(t)
+  const result = await wf.start({ ceiling: ['write'], suspendAfterWrite: false })
+  assert.equal(result.status, 'failed')
+  assert.match(result.error ?? '', /Resource operation denied/)
+  assert.equal(result.value, undefined)
+  assert.equal(result.nodes.length, 1)
+  assert.equal(result.nodes[0]?.output, undefined)
   await wf.reopen()
-  await assertRejectsCode(wf.resume, 'resource_forbidden', 403)
+  assert.deepEqual(JSON.parse(readFileSync(wf.receipt, 'utf8')), { count: 1 })
+  // The existing journal cannot express committed-but-undeliverable separately from a failed action.
+  await assertRejectsCode(wf.resume, 'workflow_action_uncertain', 409)
   assert.deepEqual(wf.calls, { engine: 1, prepare: 1, handler: 1 })
 })
 
@@ -219,6 +266,7 @@ test('脚本声明幂等不能提升重试权限，真实写入后终态落盘�
   await wf.reopen()
   const journal = readJournal(wf.journalPath)
   assert.equal(journal.actionUncertain, true)
+  assert.deepEqual(JSON.parse(readFileSync(wf.receipt, 'utf8')), { count: 1 })
   assert.deepEqual(journal.entries.map(e => e.type), ['action_started'])
   await assertRejectsCode(wf.resume, 'workflow_action_uncertain', 409)
   assert.deepEqual(readJournal(wf.journalPath), journal)
