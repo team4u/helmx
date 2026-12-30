@@ -11,8 +11,7 @@ import {
 import { nextPluginGeneration, registerPluginTsRoot, type BackendTsTransformFn } from '@helmx/env-io';
 import { describeError } from './client-paths.js';
 import { installedPluginDirectories } from './installed-plugins-dir.js';
-import { importPluginDefinition, normalizeDefinition, resolvePluginEntry, type ExternalPluginHost } from './external-loader.js';
-import { readManifestMeta } from './plugin-manifest.js';
+import { failedPluginMeta, importPluginDefinition, normalizeDefinition, type ExternalPluginHost } from './external-loader.js';
 
 export interface ExternalPluginScanOptions {
   dataDir: string;
@@ -21,14 +20,9 @@ export interface ExternalPluginScanOptions {
 }
 
 function resolveFailedPluginId(dirPath: string, dirName: string, existingIds: Set<string>) {
-  const meta = readManifestMeta(dirPath);
-  const manifestId = meta['id'];
-  if (typeof manifestId === 'string' && /^[A-Za-z0-9_-]+$/.test(manifestId) && !existingIds.has(manifestId)) {
-    return { id: manifestId, meta };
-  }
-  const safe = dirName.replace(/[^A-Za-z0-9_-]/g, '_') || 'external';
-  let id = safe;
-  for (let n = 1; existingIds.has(id); n += 1) id = `${safe}-${dirName.length}-${n}`;
+  const { id: declaredId, safeName, meta } = failedPluginMeta(dirPath, dirName);
+  let id = existingIds.has(declaredId) ? safeName : declaredId;
+  for (let n = 1; existingIds.has(id); n += 1) id = `${safeName}-${dirName.length}-${n}`;
   return { id, meta };
 }
 
@@ -63,18 +57,20 @@ async function visitExternalPluginDirs(
   const transform: BackendTsTransformFn | undefined = buildProvider?.transformBackendTs;
   const registered: string[] = [];
   let skipped = 0;
-  const existingIds = new Set((await plugins.list()).map((s) => s.id));
+  const summaries = await plugins.list();
+  const existingIds = new Set(summaries.map((s) => s.id));
+  // Failed entries have no executable identity, and their manifest ID can differ from the directory name.
+  const failedDirs = new Set(summaries.filter(s => s.error?.stage === 'scan').map(s => s.error?.details?.['dirPath']));
   for (const { name, dir: dirPath } of installedPluginDirectories(dataDir)) {
-    if (incremental && existingIds.has(name)) {
+    if (incremental && (existingIds.has(name) || failedDirs.has(dirPath))) {
       skipped += 1;
       continue;
     }
     const releaseTsRoot = registerPluginTsRoot(dirPath, { transform });
     try {
-      const entryPath = await resolvePluginEntry(dirPath);
-      let definition = await importPluginDefinition(dirPath, entryPath);
+      let definition = await importPluginDefinition(dirPath);
       if (existingIds.has(definition.id)) {
-        definition = await importPluginDefinition(dirPath, entryPath, { generation: nextPluginGeneration(dirPath) });
+        definition = await importPluginDefinition(dirPath, undefined, { generation: nextPluginGeneration(dirPath) });
       }
       if (existingIds.has(definition.id)) {
         if (incremental) {

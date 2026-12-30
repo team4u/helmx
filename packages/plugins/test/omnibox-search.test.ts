@@ -44,7 +44,8 @@ async function openTestApp() {
   const handler = createHubHandler(app.kernel)
   const cred = app.kernel.processTokens.createProcessToken()
   const fetchJson = async <T>(p: string, params: Record<string, string>) => {
-    const res = await handler(new Request(`http://127.0.0.1:3202${p}?${new URLSearchParams(params)}`, { headers: { authorization: `Bearer ${cred.token}` } }))
+    const token = cred.tokenForScope({ nodeId: 'local', conversationId: 1 })
+    const res = await handler(new Request(`http://127.0.0.1:3202${p}?${new URLSearchParams(params)}`, { headers: { authorization: `Bearer ${token}` } }))
     assert.equal(res.status, 200)
     return (await res.json()) as T
   }

@@ -2,6 +2,7 @@
  * End-to-end DOM tests for prompt template `autoSend` across `Composer` and `AgentStandbyPane`.
  */
 import './helpers/register-happy-dom.js'
+import { workspaceFileRef } from '@helmx/protocol/browser'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test, vi } from 'vitest'
 import { act, createElement as e } from 'react'
@@ -152,7 +153,7 @@ describe('prompt template autoSend', () => {
     const draftKey = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
 
     await withApiStubs(conversationsApi, { create, submitInput: submit }, async () => {
-      updateStandbyDraft(draftKey, { references: [{ provider: 'core:workspace', id: 'README.md', label: 'README.md' }] })
+      updateStandbyDraft(draftKey, { references: [{ ...workspaceFileRef({ cwd: '/repo' }, 'README.md'), label: 'README.md' }] })
       for (const models of [pickerModels, []]) {
         if (!models.length) resetStandbyDrafts()
         const store = makeTestStore({ locale: 'en', profiles: [profile], models, primaryTarget: { kind: 'agent', profileId: 'assistant' } })
@@ -165,7 +166,7 @@ describe('prompt template autoSend', () => {
             assert.notEqual(submits[0]?.[2]?.requestId, create.mock.calls[0]?.[1]?.requestId)
             assert.deepEqual(submits[0]?.slice(0, 2), [901, {
               text: 'Say hello right now.', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'high',
-              references: [{ provider: 'core:workspace', id: 'README.md', label: 'README.md' }],
+              references: [{ ...workspaceFileRef({ cwd: '/repo' }, 'README.md'), label: 'README.md' }],
             }])
           } else {
             await Promise.resolve()

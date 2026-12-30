@@ -30,6 +30,7 @@ async function startHubWithFakeNode(
   const peer = await connectRawBirpcNode(t, hub.wsUrl, {
     nodeId: 'node-old',
     secret: 'secret',
+    capabilities: { pathUsage: envPathUsage !== undefined },
     ...(options && 'platform' in options ? { platform: options.platform } : {}),
     ...(envPathUsage !== undefined ? { handlers: { envPathUsage: envPathUsage as never } } : {}),
   })
@@ -73,8 +74,8 @@ test('real daemon: envPathUsage scans on the node side via WS RPC', async (t) =>
   assert.equal(after.processes.some((p) => p.pid === holder.pid), false)
 })
 
-describe('legacy daemon / offline node / argument validation (fails explicitly without local fallback)', () => {
-  it('legacy daemon lacking envPathUsage returns 501; unregistered node throws 409', async (t) => {
+describe('daemon without pathUsage / offline node / argument validation (fails explicitly without local fallback)', () => {
+  it('unnegotiated pathUsage returns 501; unregistered node throws 409', async (t) => {
     const hub = await startHubWithFakeNode(t, undefined)
     await assert.rejects(() => hub.fabric.execution.inspectPathUsage('node-old', '/wt'), isHelmx('path_usage_not_supported', 501))
     const fabric = createTestFabric(t)

@@ -4,6 +4,7 @@ import { hasControlChar } from '../shared-helpers.js'
 import { NOTES_MAX_FILE_BYTES, NOTES_MAX_SCAN_FILES, NOTES_VAULT_ID_RE } from './contracts.js'
 import { deriveFilenameTitle, RESERVED_FOLDER_SEGMENTS } from './text-primitives.js'
 import type { NotesScope, NotesScopeReader, NotesScopeReadResult } from './scope-contract.js'
+import { canReadNote, noteResourceChain } from './resources.js'
 import { resolveVaultPathShape } from './sources.js'
 import { FS_CONCURRENT_READS, mapScopedFsNoteError, mapVaultFiles } from './vault.js'
 import { normalizeNoteFolderRelPath, normalizeNoteRelPath } from './vault-path.js'
@@ -86,7 +87,7 @@ async function scan(fs: ScopedNodeFs, prefix: string, signal?: AbortSignal) {
 
 export function createNotesScopeReader(
   registry: Pick<VaultRegistry, 'resolveVaultTarget'>,
-  host: Pick<HelmxHostApi, 'scopedFs' | 'redact'>,
+  host: Pick<HelmxHostApi, 'scopedFs' | 'redact' | 'assertResourceAccess'>,
 ): NotesScopeReader {
   async function binding({ vault, nodeId, vaultPath }: NotesScope, signal?: AbortSignal) {
     signal?.throwIfAborted()
@@ -94,7 +95,7 @@ export function createNotesScopeReader(
     const target = await registry.resolveVaultTarget(vault)
     signal?.throwIfAborted()
     if (target.id !== vault || target.nodeId !== nodeId || target.vaultDir !== vaultPath) vaultChanged()
-    return target.fs
+    return target
   }
 
   async function resolve(scope: NotesScope, signal?: AbortSignal) {
@@ -102,23 +103,35 @@ export function createNotesScopeReader(
     if (typeof vault !== 'string' || !NOTES_VAULT_ID_RE.test(vault) || !visible(folder, 'folder')) {
       throw new HelmxError('validation_error', '笔记库 ID 或库内目录无效', 400)
     }
-    const vaultFs = await binding(scope, signal)
+    const target = await binding(scope, signal)
+    const vaultFs = target.fs
+    const disclosed = new Set<string>()
+    const check = (path: string) => host.assertResourceAccess(noteResourceChain(target, path), 'read')
     const rules = pathRulesForShape(resolveVaultPathShape(nodeId, vaultPath))
     const rootPath = rules.join(vaultPath, folder)
     const fs = folder ? host.scopedFs({ nodeId, rootPath }) : vaultFs
     async function verify() {
       if (await vaultFs.canonicalRoot(signal) !== vaultPath) vaultChanged()
       if (folder && await fs.canonicalRoot(signal) !== rootPath) outsideScope()
-      await binding(scope, signal)
+      if ((await binding(scope, signal)).bindingId !== target.bindingId) vaultChanged()
+      for (const path of disclosed) check(path)
     }
     await verify()
     // A symlink can replace a regular file after enumeration. Check the actual read snapshot.
     async function readText(path: string) {
+      const relative = folder ? `${folder}/${path}` : path
+      check(relative)
+      disclosed.add(relative)
       const read = await fs.readText(path, { maxBytes: NOTES_MAX_FILE_BYTES, signal }).catch(err => mapScopedFsNoteError(err, path))
       if (read.canonicalPath !== rules.join(rootPath, path)) outsideScope()
       return host.redact(read.content)
     }
-    return { fs, readText, verify }
+    const readable = (path: string) => {
+      if (!canReadNote(host, target, path)) return false
+      disclosed.add(path)
+      return true
+    }
+    return { fs, readText, readable, verify }
   }
 
   async function search(
@@ -156,7 +169,7 @@ export function createNotesScopeReader(
       if (query !== undefined && path !== undefined) throw new HelmxError('validation_error', 'query 与 path 不能同时使用', 400)
       const needles = query === undefined ? undefined : searchTerms(query)
       const prefix = scope.folder ? `${scope.folder}/` : ''
-      const { fs, readText, verify } = await resolve(scope, signal)
+      const { fs, readText, readable, verify } = await resolve(scope, signal)
       let content: string
       let hints: string[] = []
       if (path !== undefined) {
@@ -168,6 +181,7 @@ export function createNotesScopeReader(
         content = NO_MATCHES
       } else {
         const tree = await scan(fs, prefix, signal)
+        tree.notes = tree.notes.filter(readable)
         hints = tree.hints
         const lines: string[] = []
         if (needles) {

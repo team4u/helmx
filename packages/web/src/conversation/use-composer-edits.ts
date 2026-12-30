@@ -41,7 +41,7 @@ export function useComposerEdits(
     if (merged.changed) patch({ references: merged.references }, 'stage')
   })
   const stageReference = useStableCallback((ref: ContextReference) => stageReferences([ref]))
-  const removeReference = useStableCallback((ref: Pick<ContextReference, 'provider' | 'id'>) => {
+  const removeReference = useStableCallback((ref: ContextReference) => {
     const current = read().references
     const references = removeContextReference(current, ref)
     if (references.length !== current.length) patch({ references }, 'remove')

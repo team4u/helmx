@@ -5,7 +5,7 @@
 import {
   contextReferenceKey,
   omitUndefined,
-  pickDefinedFields,
+  isContextReference,
   MAX_CONTEXT_REFERENCES_PER_INPUT, isJsonObject, isPlainObject,
   type ContextReference, type ConversationInput, type ConversationInputChannel,
   type ConversationLive, type HubActivityCounts, type InputOrigin, type QueuedConversationInput, type QuietReplyGuard, type WhenBusy,
@@ -227,14 +227,12 @@ export function normalizeContextReferences(raw: unknown): ContextReference[] | u
   for (const item of raw) {
     if (out.length >= MAX_CONTEXT_REFERENCES_PER_INPUT) break
     if (contextReferenceViolation(item) !== null) continue
-    const ref = item as ContextReference
+    if (!isContextReference(item)) continue
+    const ref = item
     const key = contextReferenceKey(ref)
     if (seen.has(key)) continue
     seen.add(key)
-    out.push({
-      provider: ref.provider, id: ref.id, label: ref.label,
-      ...pickDefinedFields(ref, 'hint', 'icon', 'target', 'quote'),
-    })
+    out.push(structuredClone(ref))
   }
   return out.length > 0 ? out : undefined
 }

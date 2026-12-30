@@ -6,7 +6,7 @@ import { mapScopedFsNoteError, splitNoteLines } from './vault.js'
 import { normalizeNoteRelPath } from './vault-path.js'
 
 interface EditVaultNoteInternalResult extends Omit<EditNoteResult, 'vault' | 'nodeId' | 'target'> { content: string }
-interface EditVaultNoteWithFsDeps { redact: (text: string) => string; signal?: AbortSignal }
+interface EditVaultNoteWithFsDeps { redact: (text: string) => string; signal?: AbortSignal; assertBeforeCommit: () => void }
 
 function appendToNoteBody(rawContent: string, appendText: string): string {
   const hasBom = rawContent.startsWith('\uFEFF')
@@ -58,9 +58,9 @@ function editResult(
 export async function editVaultNoteWithFs(
   fs: ScopedNodeFs,
   input: EditNoteInput,
-  { redact, signal }: EditVaultNoteWithFsDeps,
+  { redact, signal, assertBeforeCommit }: EditVaultNoteWithFsDeps,
 ): Promise<EditVaultNoteInternalResult> {
-  const { path, vault: _vault, append, expectedSha256, revision, edits, ...fields } = input
+  const { path, vault: _vault, expectedBindingId: _binding, append, expectedSha256, revision, edits, ...fields } = input
   const relPath = normalizeNoteRelPath(path)
   if (expectedSha256 !== undefined && (typeof expectedSha256 !== 'string' || !expectedSha256.trim())) {
     throw new HelmxError('validation_error', 'expectedSha256 must be a non-empty string', 400)
@@ -77,7 +77,10 @@ export async function editVaultNoteWithFs(
           ...(parsed.error.editIndex !== undefined ? { editIndex: parsed.error.editIndex } : {}),
         })
       }
-      const edited = await fs.editText(relPath, parsed.operations, { ...opts, transformContent: redact })
+      const edited = await fs.editText(relPath, parsed.operations, { ...opts, transformContent(content) {
+        assertBeforeCommit()
+        return redact(content)
+      } })
       return editResult(fs, relPath, edited, edited.diff, edited.totalReplacements, redact)
     }
     if (edits !== undefined || Object.values(fields).some((field) => field !== undefined)) {
@@ -93,6 +96,7 @@ export async function editVaultNoteWithFs(
       if (size > NOTES_MAX_FILE_BYTES) {
         throw new HelmxError('notes_file_too_large', `Edited note exceeds the ${NOTES_MAX_FILE_BYTES}-byte limit`, 413, { path: relPath, size, maxBytes: NOTES_MAX_FILE_BYTES })
       }
+      assertBeforeCommit()
       const safe = redact(next)
       diff = computeTextEditDiff(content, safe, redact, { maxDetailsBytes: SCOPED_EDIT_DIFF_MAX_BYTES })
       return safe

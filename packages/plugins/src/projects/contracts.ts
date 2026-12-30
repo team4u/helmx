@@ -31,7 +31,8 @@ export const projectSchema = s.object({
   ...projectFields, resources: s.array(projectResourceSchema, { maxItems: RESOURCE_MAX_ITEMS }), id: projectIdSchema,
   archivedAt: s.optional(s.number()), createdAt: s.number(), updatedAt: s.number(),
 })
-export const membershipSchema = s.object({ projectId: projectIdSchema, joinedAt: s.number() })
+export const membershipGenerationSchema = s.integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })
+export const membershipSchema = s.object({ projectId: projectIdSchema, joinedAt: s.number(), generation: membershipGenerationSchema })
 export type ProjectResource = Infer<typeof projectResourceSchema>
 export type Project = Infer<typeof projectSchema>
 export type ProjectMembership = Infer<typeof membershipSchema>

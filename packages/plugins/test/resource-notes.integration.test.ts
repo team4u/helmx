@@ -3,26 +3,36 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createHost, defineFacet, evolve, local, method, obj, opt, int, str, bool } from '@earendil-works/chord'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import { HelmxError, s, type ActionManifest } from '@helmx/protocol'
+import { atomicWriteFileSync } from '@helmx/env-io'
+import type { ResourceAccessPolicy } from '@helmx/platform'
+import { assertPin, HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, HelmxError, pinAction, resourceKey, s, type ActionManifest, type PluginContextResolver } from '@helmx/protocol'
 import { test, vi } from 'vitest'
-import { NOTES_DEFAULT_VAULT_ID, NOTES_PLUGIN_ID, NOTES_SOURCES_DOC, type NotesSourcesDoc, type NotesVaultInfo } from '../src/notes/contracts.js'
+import { NOTES_DEFAULT_VAULT_ID, NOTES_PLUGIN_ID, type NotesVaultInfo } from '../src/notes/contracts.js'
+import { noteResourceChain } from '../src/notes/resources.js'
 import { normalizeNoteRelPath } from '../src/notes/vault-path.js'
 import { createProjectsPlugin, PROJECTS_PLUGIN_ID } from '../src/projects.js'
 import type { CurrentProject } from '../src/projects/actions.js'
 import type { Project } from '../src/projects/contracts.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
+import { STABLE_ACTIONS } from '../src/contracts.js'
 import { openNotesTestDir, openNotesTestVault } from './helpers/notes-test-harness.js'
 import { assertRejectsCode, deferred } from './helpers/plugin-test-env.js'
-import { assertPin, pinAction, resourceKey, ResourcePolicy, type ResourceRef } from './helpers/resource-prototype.js'
 
 type VaultRuntime = Awaited<ReturnType<typeof openNotesTestVault>>
 const subject = 'agent:1'
 const file = 'topics/design.md'
 
+type Grant = ResourceAccessPolicy['subjects'][number]['grants'][number]
+const nodeRead: Grant = { scope: { provider: 'core:nodes', kind: 'node', id: 'local' }, role: 'Viewer' }
+const nodeEdit: Grant = { ...nodeRead, role: 'Editor' }
+function grant(h: VaultRuntime, id: string, grants: Grant[], groups: ResourceAccessPolicy['groups'] = []) {
+  const policy: ResourceAccessPolicy = { version: 1, subjects: [{ id, grants, groups: groups.map(g => g.id) }], groups }
+  atomicWriteFileSync(join(h.dataDir, 'resource-access', 'policy.json'), JSON.stringify(policy))
+}
+
 function locate(vault: NotesVaultInfo, relativePath: string) {
   const path = normalizeNoteRelPath(relativePath)
-  const root = { provider: NOTES_PLUGIN_ID, kind: 'vault', id: JSON.stringify([vault.nodeId, vault.id, vault.path]) }
-  const ref: ResourceRef = { provider: NOTES_PLUGIN_ID, kind: 'note', id: JSON.stringify([root.id, path]) }
+  const [ref, root] = noteResourceChain({ ...vault, vaultDir: vault.path }, path)
   return { ref, root, path }
 }
 
@@ -33,47 +43,28 @@ function resolveAction(h: VaultRuntime, id: string): ActionManifest {
 }
 
 // Keep the provider projection separate from the Chord contract. A document consumer never chooses a second target.
-function bindDocument(h: VaultRuntime, policy: ResourcePolicy, vault: NotesVaultInfo, relativePath: string, conversationId = 1) {
-  const { ref, root, path } = locate(vault, relativePath)
+function bindDocument(h: VaultRuntime, vault: NotesVaultInfo, relativePath: string, conversationId = 1) {
+  const { ref, path } = locate(vault, relativePath)
   const pins = { read_text: pinAction(resolveAction(h, 'read_text')), save: pinAction(resolveAction(h, 'save')) }
   const check = (id: keyof typeof pins) => {
-    policy.check(`agent:${conversationId}`, [ref, root], id === 'save' ? 'write' : 'read')
     assertPin(pins[id], pinAction(resolveAction(h, id)))
-    // An earlier vaults() snapshot may already be stale after an asynchronous filesystem probe.
-    if (!vault.isDefault) {
-      const sources = h.kernel.plugins.getPublicDoc(NOTES_PLUGIN_ID, NOTES_SOURCES_DOC).value as NotesSourcesDoc
-      const current = sources.vaults.find(v => v.id === vault.id)
-      if (current?.nodeId !== vault.nodeId || current.path !== vault.path) {
-        throw new HelmxError('resource_changed', 'Vault binding changed', 409)
-      }
-    }
   }
-  async function target(id: keyof typeof pins) {
-    check(id)
-    const current = (await h.invoke('vaults')).vaults.find(v => v.id === vault.id)
-    if (!current || resourceKey(locate(current, path).ref) !== resourceKey(ref)) {
-      throw new HelmxError('resource_changed', 'Vault binding changed', 409)
-    }
-    return { vault: vault.id, path }
-  }
+  const target = { vault: vault.id, path, expectedBindingId: vault.bindingId }
   return {
     ref,
     async read(range: { offset?: number; limit?: number }) {
-      const input = { ...await target('read_text'), offset: range.offset, limit: range.limit }
+      const input = { ...target, offset: range.offset, limit: range.limit }
       check('read_text')
       const result = await h.invoke('read_text', input,
-        { conversationId }, { surface: 'run_action', intent: 'query' })
-      check('read_text')
+        { conversationId, expectedContract: pins.read_text }, { surface: 'run_action', intent: 'query' })
       return { content: result.content, revision: result.sha256, hasMore: result.hasMore,
-        start: result.startLine, end: result.endLine, ...(result.hasMore && { nextOffset: result.endLine + 1 }) }
+        start: result.startLine, end: result.endLine, nextOffset: result.nextOffset }
     },
     async save({ content, revision }: { content: string; revision: string }) {
-      if (!/^[a-f0-9]{64}$/.test(revision)) throw new HelmxError('invalid_revision', 'Revision required', 400)
-      const input = { ...await target('save'), content, expectedSha256: revision }
+      const input = { ...target, content, expectedSha256: revision }
       check('save')
       const result = await h.invoke('save', input,
-        { conversationId }, { surface: 'run_action' })
-      check('read_text')
+        { conversationId, expectedContract: pins.save }, { surface: 'run_action' })
       return result.sha256
     },
   }
@@ -91,9 +82,10 @@ const editable = evolve(text, e => e.addMethod('save', obj({ content: str(), rev
 test('DocumentText: Chord v1 and v2 use the same Notes actions, including pagination, conditional writes and live revocation', async t => {
   const h = await openNotesTestVault(t, { files: { [file]: 'first\nsecond\nthird' } })
   const vault = (await h.invoke('vaults')).vaults.find(v => v.id === NOTES_DEFAULT_VAULT_ID)!
-  const policy = new ResourcePolicy()
-  const doc = bindDocument(h, policy, vault, file)
-  policy.grant(subject, doc.ref, 'editor')
+  const doc = bindDocument(h, vault, file)
+  grant(h, subject, [{ scope: doc.ref, role: 'Editor' }])
+  await assertRejectsCode(() => doc.read({}), 'resource_forbidden', 403)
+  grant(h, subject, [nodeEdit, { scope: doc.ref, role: 'Editor' }])
   const invoke = vi.spyOn(h.kernel.plugins, 'invokeAction')
   const calls = (id: string) => invoke.mock.calls.filter(([plugin, action]) => plugin === NOTES_PLUGIN_ID && action === id).length
   const ctx = BACKGROUND_CONTEXT
@@ -125,13 +117,13 @@ test('DocumentText: Chord v1 and v2 use the same Notes actions, including pagina
       assert.equal(calls('save'), 1)
       assert.deepEqual(errors, [])
       await assertRejectsCode(() => doc.save({ content: 'stale', revision: first.revision }), 'conflict', 409)
-      policy.grant(subject, doc.ref, 'viewer')
+      grant(h, subject, [{ scope: doc.ref, role: 'Viewer' }])
       await assertRejectsCode(() => doc.save({ content: 'denied', revision }), 'resource_forbidden', 403)
-      assert.equal(calls('save'), 2)
+      assert.equal(calls('save'), 3)
       assert.equal(await readFile(join(h.vaultDir, file), 'utf8'), 'new content')
-      policy.grant(subject, doc.ref, 'none')
+      grant(h, subject, [])
       await assert.rejects(reader.read({}, ctx), /Resource operation denied/)
-      assert.equal(calls('read_text'), 3)
+      assert.equal(calls('read_text'), 4)
     } finally { reader.release(); editor.release() }
   } finally { invoke.mockRestore(); await host.close(ctx) }
 })
@@ -141,64 +133,167 @@ test('Notes: moving the same vault ID to another root invalidates a grant even f
   const oldPath = await openNotesTestDir(t, 'notes-original-', { [file]: 'original' })
   const newPath = await openNotesTestDir(t, 'notes-new-', { [file]: 'other' })
   const before = await h.invoke('add_vault', { id: 'team', path: oldPath })
-  const policy = new ResourcePolicy()
-  const doc = bindDocument(h, policy, before, file)
-  policy.grant(subject, locate(before, file).root, 'editor')
+  const doc = bindDocument(h, before, file)
+  grant(h, subject, [nodeRead, { scope: locate(before, file).root, role: 'Editor' }])
   const { revision } = await doc.read({})
   await h.invoke('remove_vault', { id: before.id })
   const after = await h.invoke('add_vault', { id: before.id, path: newPath })
-  const other = bindDocument(h, policy, after, file)
+  const other = bindDocument(h, after, file)
   assert.notEqual(resourceKey(doc.ref), resourceKey(other.ref))
   await assertRejectsCode(() => doc.read({}), 'resource_changed', 409)
   await assertRejectsCode(() => doc.save({ content: 'wrong', revision }), 'resource_changed', 409)
   await assertRejectsCode(() => other.read({}), 'resource_forbidden', 403)
   assert.equal(await readFile(join(newPath, file), 'utf8'), 'other')
-  policy.grant(subject, other.ref, 'viewer')
+  grant(h, subject, [nodeRead, { scope: other.ref, role: 'Viewer' }])
   assert.equal((await other.read({})).content, 'other')
   await h.kernel.plugins.disable(NOTES_PLUGIN_ID, { force: true })
   await assertRejectsCode(() => other.read({}), 'provider_unavailable', 409)
 })
 
-test('Notes: a rebind after discovery cannot redirect an in-flight read or a conditional save with identical content', async t => {
+test('Notes publishes distinct document methods, keeps range out of identity and rejects stale pages and blind saves', async t => {
+  const h = await openNotesTestVault(t, { files: { [file]: 'one\ntwo\nthree' } })
+  const vault = (await h.invoke('vaults')).vaults[0]!
+  const { plugins } = h.kernel
+  const read = resolveAction(h, 'read_text')
+  const save = resolveAction(h, 'save')
+  assert.deepEqual(read.resource, { kind: 'note', tick: 'read', interface: { id: 'helmx.document-text', version: 1, method: 'read' } })
+  assert.deepEqual(save.resource, { kind: 'note', tick: 'write', interface: { id: 'helmx.document-edit', version: 1, method: 'save' } })
+  assert.equal(resolveAction(h, 'read').resource?.interface, undefined)
+  assert.equal(read.readOnly, true)
+  assert.equal(save.idempotent, false)
+  const access = vi.spyOn(plugins, 'assertResourceAccess')
+  t.onTestFinished(() => access.mockRestore())
+  const rev = h.readRev()
+  const first = await h.invoke('read_text', { path: ` ${file} `, limit: 1 }, {}, { surface: 'http', intent: 'query' })
+  assert.equal(h.readRev(), rev)
+  assert.equal(first.backlinks, undefined)
+  assert.equal(first.nextOffset, 2)
+  const page = { vault: vault.id, path: file, offset: first.nextOffset, expectedSha256: first.sha256, expectedBindingId: first.bindingId }
+  assert.equal((await h.invoke('read_text', page)).content, 'two\nthree')
+  const { ref, root } = locate(vault, file)
+  assert.ok(access.mock.calls.some(([chain]) => chain[0]?.provider === NOTES_PLUGIN_ID))
+  assert.ok(access.mock.calls.some(([chain]) => chain[0]?.provider === 'core:nodes'))
+  for (const [chain, tick] of access.mock.calls) {
+    assert.deepEqual(chain, chain[0]?.provider === 'core:nodes' ? [nodeRead.scope] : [ref, root])
+    assert.equal(tick, 'read')
+  }
+  await assert.rejects(h.invoke('read', { path: file }, {}, { surface: 'http', intent: 'query' }), { code: 'action_not_read_only' })
+  for (const expectedSha256 of [undefined, 'invalid']) {
+    await assert.rejects(h.invoke('save', { path: file, content: 'blind', expectedSha256 }), { status: 400 })
+  }
+  assert.equal(await readFile(join(h.vaultDir, file), 'utf8'), 'one\ntwo\nthree')
+  await h.seedFiles({ [file]: 'changed\ntwo\nthree' })
+  await assert.rejects(h.invoke('read_text', page), { code: 'notes_stale_reference' })
+  await assert.rejects(h.invoke('save', { path: file, content: 'stale', expectedSha256: first.sha256 }), { code: 'conflict' })
+  assert.equal(await readFile(join(h.vaultDir, file), 'utf8'), 'changed\ntwo\nthree')
+})
+
+test('Notes applies the same per-note visibility before pagination, completion, previews and backlinks', async t => {
+  const privatePath = 'topics/private.md'
+  const h = await openNotesTestVault(t, { files: {
+    [file]: '# Public\nshared', [privatePath]: '# Private\nshared [secret](design.md)',
+  } })
+  const vault = (await h.invoke('vaults')).vaults[0]!
+  const { root } = locate(vault, file)
+  const { ref } = locate(vault, privatePath)
+  const context = { conversationId: 1 }
+  grant(h, subject, [nodeRead, { scope: root, role: 'Viewer' }, { scope: ref, role: 'None' }])
+  await assert.rejects(h.invoke('read_text', { path: privatePath }, context), { code: 'resource_forbidden' })
+  const note = await h.invoke('read', { path: file }, context)
+  assert.deepEqual(note.backlinks, [])
+  const index = await h.invoke('index', {}, context)
+  assert.deepEqual(index.notes.map(n => n.path), [file])
+  assert.ok(!JSON.stringify(index.tree).includes('private.md'))
+  for (const query of ['', 'shared']) {
+    const page = await h.invoke('search', { query, limit: 1 }, context)
+    assert.deepEqual(page.hits.map(hit => hit.path), [file])
+    assert.equal(page.hasMore, false)
+    assert.deepEqual((await h.invoke('complete_notes', { query }, context)).items.map(item => item.id), [file])
+  }
+})
+
+test('Notes vault bindings persist across restart and label changes, but never survive a same-path remount', async t => {
+  const dataDir = await openNotesTestDir(t, 'notes-binding-')
+  const path = await openNotesTestDir(t, 'notes-external-', { [file]: 'unchanged' })
+  const h = await openNotesTestVault(t, { dataDir })
+  const { id, bindingId } = await h.invoke('add_vault', { id: 'shared', path })
+  const catalog = (await h.invoke('vaults')).vaults
+  assert.equal((await h.invoke('update_vault', { id, label: 'Display' })).bindingId, bindingId)
+  await h.close()
+  const next = await openNotesTestVault(t, { dataDir })
+  assert.deepEqual((await next.invoke('vaults')).vaults.map(v => v.bindingId), catalog.map(v => v.bindingId))
+  const target = { vault: id, path: file, expectedBindingId: bindingId }
+  const { sha256 } = await next.invoke('read_text', target)
+  const reference = (await next.invoke('complete_notes', { query: 'unchanged' })).items[0]!.reference!
+  const resolver = next.kernel.plugins.consumeCapability<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID)
+    .find(entry => entry.pluginId === NOTES_PLUGIN_ID)!.impl
+  const conversation = await next.kernel.conversations.createConversation({})
+  const resolve = () => resolver.resolve({ purpose: 'input', reference, conversation, maxBytes: 1024 })
+  assert.equal((await resolve()).content, 'unchanged')
+  resolver.assertBeforeCommit!({ reference, conversationId: conversation.id })
+  const save = { ...target, expectedSha256: sha256, content: 'stale' }
+  const unbound = { vault: id, path: file, expectedSha256: sha256, content: 'stale' }
+  const { target: expectedTarget } = next.kernel.plugins.prepareAction(NOTES_PLUGIN_ID, 'save', unbound)
+  assert.ok(expectedTarget)
+  assert.equal(next.kernel.plugins.prepareAction(NOTES_PLUGIN_ID, 'read_text', { path: file, vault: id, limit: 1 }).target, expectedTarget)
+  await next.invoke('remove_vault', { id })
+  const current = await next.invoke('add_vault', { id, path })
+  assert.notEqual(current.bindingId, bindingId)
+  assert.throws(() => resolver.assertBeforeCommit!({ reference, conversationId: conversation.id }), { code: 'resource_changed' })
+  await assert.rejects(resolve(), { code: 'resource_changed' })
+  await assert.rejects(next.invoke('read_text', target), { code: 'resource_changed' })
+  await assert.rejects(next.invoke('save', save), { code: 'resource_changed' })
+  await assert.rejects(next.invoke('save', unbound, { expectedTarget }), { code: 'resource_changed' })
+  await assert.rejects(next.invoke('read_text', { vault: id, path: file }, { expectedTarget }), { code: 'resource_changed' })
+  assert.equal(await readFile(join(path, file), 'utf8'), 'unchanged')
+})
+
+for (const change of ['remount', 'redirect', 'revoke'] as const) test(`Notes ${change} after dispatch blocks delivery and locked commit`, async t => {
   const h = await openNotesTestVault(t)
   const files = { [file]: 'same content' }
   const before = await openNotesTestDir(t, 'notes-first-', files)
-  const after = await openNotesTestDir(t, 'notes-second-', files)
-  const vault = await h.invoke('add_vault', { id: 'shared', path: before })
-  const policy = new ResourcePolicy()
-  const doc = bindDocument(h, policy, vault, file)
-  policy.grant(subject, doc.ref, 'editor')
-  const { revision } = await doc.read({})
-  const checked = deferred(), release = deferred()
-  let snapshots = 0
-  const original = h.kernel.plugins.invokeAction.bind(h.kernel.plugins)
-  const spy = vi.spyOn(h.kernel.plugins, 'invokeAction').mockImplementation(async (...args) => {
-    const result = await original(...args)
-    if (args[0] === NOTES_PLUGIN_ID && args[1] === 'vaults') {
-      if (++snapshots === 2) checked.resolve()
-      await release.promise
-    }
+  const after = change === 'redirect' ? await openNotesTestDir(t, 'notes-second-', files) : before
+  const { id } = await h.invoke('add_vault', { id: 'shared', path: before })
+  const target = { vault: id, path: file }
+  const { sha256 } = await h.invoke('read_text', target)
+  const reading = deferred(), writing = deferred(), resume = deferred()
+  const fabric = h.kernel.envFabric
+  const fs = fabric.scopedFs({ nodeId: 'local', rootPath: before })
+  const { readText, updateTextCas } = fs
+  fs.readText = async (...args) => {
+    const result = await readText(...args)
+    reading.resolve()
+    await resume.promise
     return result
-  })
-  const read = doc.read({})
-  const write = doc.save({ content: 'must not commit', revision })
+  }
+  fs.updateTextCas = (path, updater, opts) => updateTextCas(path, async snapshot => {
+    writing.resolve()
+    await resume.promise
+    return updater(snapshot)
+  }, opts)
+  const spy = vi.spyOn(fabric, 'scopedFs').mockReturnValueOnce(fs).mockReturnValueOnce(fs)
+  const read = h.invoke('read_text', target)
+  const write = h.invoke('save', { ...target, content: 'must not commit', expectedSha256: sha256 })
   try {
-    await Promise.race([checked.promise, read.then(() => assert.fail('Read completed before rebind')), write.then(() => assert.fail('Save completed before rebind'))])
-    await h.invoke('remove_vault', { id: vault.id })
-    await h.invoke('add_vault', { id: vault.id, path: after })
-    release.resolve()
-    await Promise.all([assertRejectsCode(() => read, 'resource_changed', 409), assertRejectsCode(() => write, 'resource_changed', 409)])
-    assert.ok(!spy.mock.calls.some(([, id]) => id === 'read_text' || id === 'save'))
+    await Promise.race([Promise.all([reading.promise, writing.promise]), read.then(() => assert.fail('Read returned early')), write.then(() => assert.fail('Write returned early'))])
+    if (change === 'revoke') {
+      grant(h, 'user:owner', [])
+    } else {
+      await h.invoke('remove_vault', { id })
+      await h.invoke('add_vault', { id, path: after })
+    }
+    resume.resolve()
+    const code = change === 'revoke' ? 'resource_forbidden' : 'resource_changed'
+    await Promise.all([assert.rejects(read, { code }), assert.rejects(write, { code })])
     for (const path of [before, after]) assert.equal(await readFile(join(path, file), 'utf8'), files[file])
   } finally {
-    release.resolve()
+    resume.resolve()
     await Promise.allSettled([read, write])
     spy.mockRestore()
   }
 })
 
 test('Conversation → Workflow → Notes: project run permission and note access are independent', async t => {
-  const policy = new ResourcePolicy()
   const seen: number[] = []
   const h: VaultRuntime = await openNotesTestVault(t, {
     files: { [file]: 'private text' },
@@ -212,8 +307,8 @@ test('Conversation → Workflow → Notes: project run permission and note acces
             assert.ok(conversationId)
             seen.push(conversationId)
             const { project } = await ctx.host.invokeAction(PROJECTS_PLUGIN_ID, 'current', { conversationId }) as CurrentProject
-            policy.check(`agent:${conversationId}`, [{ provider: PROJECTS_PLUGIN_ID, kind: 'project', id: project.id }], 'run')
-            const doc = bindDocument(h, policy, vault, file, conversationId)
+            ctx.host.assertResourceAccess([{ provider: PROJECTS_PLUGIN_ID, kind: 'project', id: project.id }], 'run', conversationId)
+            const doc = bindDocument(h, vault, file, conversationId)
             return { content: (await doc.read({})).content }
           },
         })
@@ -231,20 +326,23 @@ test('Conversation → Workflow → Notes: project run permission and note acces
     return await action.withMeta('test:documents.read', {})`
   const launch = async () => {
     const { project: current } = await plugins.invokeAction(PROJECTS_PLUGIN_ID, 'current', { conversationId: conversation.id }) as CurrentProject
-    policy.check(agent, [{ ...project, id: current.id }], 'run')
+    plugins.assertResourceAccess([{ ...project, id: current.id }], 'run', conversation.id)
     const { run } = await plugins.invokeAction('builtin:workflow', 'run', {
       conversationId: conversation.id, script, wait: true,
     }) as { run: { result: { ok: boolean; output: unknown; error?: string } } }
     return run.result
   }
-  policy.grant(agent, project, 'participant')
+  const runs = { provider: 'builtin:workflow', kind: 'runs', id: 'all' }
+  grant(h, agent, [nodeRead, { scope: project, role: 'Participant' }])
+  await assertRejectsCode(launch, 'resource_forbidden', 403)
+  grant(h, agent, [nodeRead, { scope: project, role: 'Participant' }, { scope: runs, role: 'Participant' }])
   const denied = await launch()
   assert.equal(denied.ok, false)
   assert.match(denied.error!, /Resource operation denied/)
   assert.ok(!JSON.stringify(denied).includes('private text'))
-  policy.grant(agent, ref, 'viewer')
+  grant(h, agent, [nodeRead, { scope: project, role: 'Participant' }, { scope: runs, role: 'Participant' }, { scope: ref, role: 'Viewer' }])
   assert.deepEqual((await launch()).output, { content: 'private text' })
-  policy.grant(agent, project, 'viewer')
+  grant(h, agent, [nodeRead, { scope: project, role: 'Viewer' }, { scope: runs, role: 'Participant' }, { scope: ref, role: 'Viewer' }])
   await assertRejectsCode(launch, 'resource_forbidden', 403)
   assert.deepEqual(seen, [conversation.id, conversation.id])
 })
@@ -253,26 +351,51 @@ test('Notes: group grants combine only at the closest scope and an explicit deni
   const h = await openNotesTestVault(t)
   const vault = (await h.invoke('vaults')).vaults.find(v => v.id === NOTES_DEFAULT_VAULT_ID)!
   const { ref, root } = locate(vault, file)
-  const policy = new ResourcePolicy()
-  const teams = ['group:readers', 'group:writers']
-  const edit = () => policy.check(subject, [ref, root], 'write', undefined, teams)
+  const edit = () => h.kernel.plugins.prepareAction(NOTES_PLUGIN_ID, 'edit', { path: file, append: 'new' }, { conversationId: 1 })
   const denied = { code: 'resource_forbidden' }
+  grant(h, subject, [])
   assert.throws(edit, denied)
-  policy.grant(teams[0]!, root, 'viewer')
-  policy.grant(teams[1]!, root, 'editor')
+  const teams: ResourceAccessPolicy['groups'] = [
+    { id: 'group:readers', grants: [{ scope: root, role: 'Viewer' }] },
+    { id: 'group:writers', grants: [{ scope: root, role: 'Editor' }] },
+  ]
+  grant(h, subject, [], teams)
   edit()
-  policy.grant(subject, root, 'viewer')
+  grant(h, subject, [{ scope: root, role: 'Viewer' }], teams)
   assert.throws(edit, denied)
-  policy.grant(subject, ref, 'editor')
+  grant(h, subject, [{ scope: ref, role: 'Editor' }], teams)
   edit()
-  policy.grant(teams[0]!, root, 'none')
+  teams[0]!.grants[0]!.role = 'None'
+  grant(h, subject, [{ scope: ref, role: 'Editor' }], teams)
   assert.throws(edit, denied)
 })
 
+test('Notes writes once and delivers a trusted receipt before the host rechecks revoked read access', async t => {
+  const h = await openNotesTestVault(t, { files: { [file]: 'original' } })
+  const { sha256 } = await h.invoke('read_text', { path: file })
+  const receipts: unknown[] = []
+  const fs = h.kernel.envFabric.scopedFs({ nodeId: 'local', rootPath: h.vaultDir })
+  const update = fs.updateTextCas
+  fs.updateTextCas = async (...args) => {
+    const result = await update(...args)
+    grant(h, 'plugin:builtin:workflow', [])
+    return result
+  }
+  const spy = vi.spyOn(h.kernel.envFabric, 'scopedFs').mockReturnValueOnce(fs)
+  t.onTestFinished(() => spy.mockRestore())
+  await assert.rejects(h.invoke('save', { path: file, content: 'committed', expectedSha256: sha256 }, {
+    async onCommitted(result) { receipts.push(result) },
+  }, { surface: 'plugin', callerPluginId: 'builtin:workflow' }), { code: 'resource_forbidden' })
+  assert.equal(receipts.length, 1)
+  assert.equal((receipts[0] as { content: string }).content, 'committed')
+  assert.equal(await readFile(join(h.vaultDir, file), 'utf8'), 'committed')
+})
 test('Notes: stable Action identity ignores key order and display metadata but binds the body and operation semantics', async t => {
   const h = await openNotesTestVault(t)
   const manifest = resolveAction(h, 'read_text')
   const original = pinAction(manifest)
+  assert.deepEqual(h.kernel.plugins.listActions().filter(m => m.stable).map(m => m.contract), STABLE_ACTIONS)
+  await assert.rejects(h.invoke('read_text', { path: file }, {}, { surface: 'http', authKind: 'user' }), { code: 'contract_required' })
   const reordered = Object.fromEntries(Object.entries(manifest.inputSchema).reverse())
   reordered.description = 'New annotation'
   assertPin(original, pinAction({ ...manifest, inputSchema: reordered, description: 'New wording' }))

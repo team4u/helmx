@@ -168,7 +168,7 @@ test('项目、全局和指定查询共享四态顺序、分页和预览', async
       } },
       { id: PROJECTS_PLUGIN_ID, definePlugin(ctx) {
         registerProjectQueries(ctx, {
-          members: () => ids, membership: () => ({ projectId: project.id, joinedAt: 1 }),
+          members: () => ids, membership: () => ({ projectId: project.id, joinedAt: 1, generation: 1 }),
           require: () => project, resolve: () => project, list: () => [project],
         })
       } },
@@ -209,7 +209,7 @@ test('projects request only their own reports and keep serving activity after co
       } },
       { id: PROJECTS_PLUGIN_ID, definePlugin(ctx) {
         registerProjectQueries(ctx, {
-          members: () => [1], membership: () => ({ projectId: project.id, joinedAt: 1 }),
+          members: () => [1], membership: () => ({ projectId: project.id, joinedAt: 1, generation: 1 }),
           require: () => project, resolve: () => project, list: () => [project],
         })
       } },
@@ -221,7 +221,7 @@ test('projects request only their own reports and keep serving activity after co
   const page = await query('activity')
   assert.deepEqual(await query('conversations'), page)
   const item = page.items[0]!
-  assert.deepEqual(item.membership, { projectId: project.id, joinedAt: 1 })
+  assert.deepEqual(item.membership, { projectId: project.id, joinedAt: 1, generation: 1 })
   assert.equal(item.report?.summary, 'alpha')
   assert.equal(item.bucket, 'running')
   assert.equal(item.conversation.doing, undefined)

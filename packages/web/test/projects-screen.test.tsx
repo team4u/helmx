@@ -69,7 +69,7 @@ const select = async (index: number, option: string, root: ParentNode = dialog()
   assert.ok(match, `Missing ${option} in ${options.map(el => el.textContent).join(', ')}`)
   await actClick(match)
 }
-const note = { provider: 'builtin:notes', id: 'work:plan.md', label: 'Roadmap', hint: 'Work / plan.md', target: 'screen:builtin:notes/library?vault=work&path=plan.md' }
+const note = { provider: 'builtin:notes', kind: 'note', id: 'work:plan.md', label: 'Roadmap', hint: 'Work / plan.md', target: 'screen:builtin:notes/library?vault=work&path=plan.md' }
 const vaults = [
   { id: 'default', label: 'Personal', path: '/notes', nodeId: 'local', isDefault: true, online: true, exists: true },
   { id: 'work', label: 'Work', path: '/work', nodeId: 'build', isDefault: false, online: true, exists: true },
@@ -105,7 +105,7 @@ const project: Project = {
 }
 const conversation = makeConversation(1, { title: 'Design', nodeId: 'build', updatedAt: 55 })
 const review = makeConversation(2, { title: 'Check tests', status: 'blocked', pendingAskCount: 1, nodeId: 'build', updatedAt: 54 })
-const member = { projectId: 'alpha', joinedAt: 1 }
+const member = { projectId: 'alpha', joinedAt: 1, generation: 1 }
 const item = (c: typeof conversation, bucket: ProjectActivityItem['bucket']): ProjectActivityItem => ({
   conversation: c, bucket, targetConversationId: c.id, membership: member, executions: [],
 })
@@ -171,7 +171,7 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
           return result
         }
         case 'create': return { ...project, name: args.name }
-        case 'current': return state.assigned ? { project: state.project, membership: member } : { project: null, membership: null }
+        case 'current': return state.assigned ? { project: state.project, membership: member, membershipGeneration: member.generation } : { project: null, membership: null }
         case 'move': state.assigned = true; return {}
         case 'messages': {
           const rows = args.conversationId === 4 ? [
@@ -231,7 +231,7 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project, memory
   h.port.getSessionDocState = ({ conversationId }) => {
     const projectId = members[conversationId] ?? null
     if (!states.has(projectId)) states.set(projectId, { hasValue: true, connected: true, deleted: false,
-      value: projectId ? { projectId, joinedAt: 1 } : null })
+      value: projectId ? { ...member, projectId } : null })
     return states.get(projectId)!
   }
   h.port.subscribeSessionDoc = (_key, listener) => { membershipListeners.add(listener); return () => membershipListeners.delete(listener) }
@@ -755,7 +755,7 @@ test('resource links use the right node, preserve note targets, expose memory, a
 
 test('references without navigation targets use an explicit member and explain an unavailable provider or project context', async () => {
   const h = setup('en', { ...project, resources: [{ id: 'ref', kind: 'reference', name: 'Spec', reference: {
-    provider: note.provider, id: note.id, label: note.label,
+    provider: note.provider, kind: note.kind, id: note.id, label: note.label,
   } }] })
   const { container } = await mountPage(detail, h)
   await click(/Spec/)
@@ -773,7 +773,7 @@ test('references without navigation targets use an explicit member and explain a
 
 test('reference discovery pages into automated project members and verifies a cold selection before reading', async () => {
   const h = setup('en', { ...project, resources: [{ id: 'ref', kind: 'reference', name: 'Spec', reference: {
-    provider: note.provider, id: note.id, label: note.label,
+    provider: note.provider, kind: note.kind, id: note.id, label: note.label,
   } }] })
   const cold = makeConversation(42, { title: 'Automated review', ownedBy: 'helmx' })
   const consult = makeConversation(43, { title: 'Private consultation', ownedBy: 'helmx', tags: ['consult'] })
@@ -1575,7 +1575,7 @@ test('project activity ranks pending requests across roots before newer errors a
 })
 
 const projectReference: ContextReference = {
-  provider: pluginId, id: project.id, label: 'Earlier Alpha label',
+  provider: pluginId, kind: 'project', id: project.id, label: 'Earlier Alpha label',
   target: 'screen:builtin:projects/projects?projectId=alpha',
 }
 

@@ -64,7 +64,7 @@ test('doctor: client plugin rejects without provider and passes with it; JS-only
 
   const clientDir = join(dataDir, 'installed-plugins', 'port-client')
   mkdirSync(join(clientDir, 'client'), { recursive: true })
-  writeFileSync(join(clientDir, 'plugin.json'), JSON.stringify({ id: 'port-client', main: 'index.mjs', clientRoot: './client' }))
+  writeFileSync(join(clientDir, 'plugin.json'), JSON.stringify({ sdk: { min: 1, max: 1 }, id: 'port-client', main: 'index.mjs', clientRoot: './client' }))
   writeFileSync(
     join(clientDir, 'index.mjs'),
     `export default { id: 'port-client', name: 'Port Client', definePlugin(ctx) { ctx.ui.screen({ id: 's1', title: 'S', client: { module: 'index.tsx', export: 'X' } }) } }\n`,
@@ -78,7 +78,7 @@ test('doctor: client plugin rejects without provider and passes with it; JS-only
 
   const jsDir = join(dataDir, 'installed-plugins', 'port-js')
   mkdirSync(jsDir, { recursive: true })
-  writeFileSync(join(jsDir, 'plugin.json'), JSON.stringify({ id: 'port-js', main: 'index.mjs' }))
+  writeFileSync(join(jsDir, 'plugin.json'), JSON.stringify({ sdk: { min: 1, max: 1 }, id: 'port-js', main: 'index.mjs' }))
   writeFileSync(
     join(jsDir, 'index.mjs'),
     `export default { id: 'port-js', name: 'Port JS', definePlugin(ctx) { ctx.action({ id: 'a', description: 'A', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: () => ({}) }) } }\n`,

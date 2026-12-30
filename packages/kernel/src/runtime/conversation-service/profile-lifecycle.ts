@@ -176,6 +176,7 @@ const isMetadataOnlyPatch = (p: ConversationPatch): boolean =>
 
 function guardChildTarget(ctx: ConversationCtx, parent: ConvMeta, init: ConversationInit) {
   const validateScope = ctx.guardInputScopes(parent.id, {})
+  const assertParent = ctx.guardConversationAccess(parent.id, ['write'])
   const target = { parentNodeId: parent.nodeId, parentCwd: parent.cwd, requestNodeId: init.nodeId, requestCwd: init.cwd }
   const explicit = init.nodeId !== undefined || init.cwd !== undefined
   // Editing restrictToCwd does not change the parent conversation's profile ID.
@@ -195,6 +196,7 @@ function guardChildTarget(ctx: ConversationCtx, parent: ConvMeta, init: Conversa
         throw new HelmxError('parent_configuration_changed', `Parent conversation ${parent.id} changed during child creation`, 409, { parentConversationId: parent.id })
       }
       validateScope?.()
+      assertParent()
     },
   }
 }
@@ -338,7 +340,8 @@ export function updateConversationConfiguration(
       entry: 'conversation.update',
     })
     const conversation = await requireSdkConversation(ctx.harness, id)
-    const previous = profile?.managedByPlugin ? await ctx.harness.snapshot(AgentDoc, conversation.id, BACKGROUND_CONTEXT) : undefined
+    const previous = assertBeforeCommit || profile?.managedByPlugin
+      ? await ctx.harness.snapshot(AgentDoc, conversation.id, BACKGROUND_CONTEXT) : undefined
     ctx.checkGuards(id, guard, assertBeforeCommit)
     if (profile) ctx.assertProfileActive(profile)
     await conversation.configure(
@@ -350,7 +353,7 @@ export function updateConversationConfiguration(
       checkRead()
       if (profile) ctx.assertProfileActive(profile)
     } catch (error) {
-      // The owner can stop while configure is committing. Restore only the fields this switch wrote.
+      // Authorization or the profile owner can change during configure. Restore only the fields this switch wrote.
       if (previous) await conversation.configure({
         ...(effectivePatchCwd !== undefined ? { cwd: previous.cwd ?? null } : {}),
         model: previous.model ?? null, thinkingLevel: previous.thinkingLevel ?? null,
@@ -509,6 +512,7 @@ interface DeletionOptions {
 
 async function reserveDeletionSubtree(ctx: ConversationCtx, id: number, options: DeletionOptions) {
   const { guard, allowActive, assertBeforeCommit, assertScope, callerId, expectedSubtree } = options
+  const assertRoot = ctx.guardConversationAccess(id, ['manage'])
   for (;;) {
     ctx.assertNotDeleting(id)
     const candidate = collectConversationSubtree(ctx, id)
@@ -526,6 +530,8 @@ async function reserveDeletionSubtree(ctx: ConversationCtx, id: number, options:
       for (const nodeId of current) ctx.assertNotDeleting(nodeId)
       const membershipRoot = assertScope?.()
       assertBeforeCommit?.()
+      assertRoot()
+      const checks = new Map(current.map(nodeId => [nodeId, nodeId === id ? assertRoot : ctx.guardConversationAccess(nodeId, ['manage'])]))
       for (const nodeId of current) ctx.management.assertDeletable(nodeId, id)
       if (guard !== undefined) {
         ctx.assertMutationGuard(id, guard)
@@ -547,7 +553,7 @@ async function reserveDeletionSubtree(ctx: ConversationCtx, id: number, options:
         }
       }
       const release = ctx.reserveDeletion(current, guard === undefined ? 'unguarded' : 'guarded', membershipRoot)
-      return { retry: false as const, subtree: current, release }
+      return { retry: false as const, subtree: current, checks, release }
     })
     if (!outcome.retry) return outcome
   }
@@ -607,7 +613,7 @@ async function deleteOneConversation(ctx: ConversationCtx, id: number, assertGua
 }
 
 export async function deleteConversation(ctx: ConversationCtx, id: number, options: DeletionOptions, settled?: Set<number>): Promise<void> {
-  const { subtree, release } = await reserveDeletionSubtree(ctx, id, options)
+  const { subtree, checks, release } = await reserveDeletionSubtree(ctx, id, options)
   const { guard } = options
   try {
     for (const target of subtree) {
@@ -619,7 +625,8 @@ export async function deleteConversation(ctx: ConversationCtx, id: number, optio
         })
         check()
       }
-      await deleteOneConversation(ctx, target, check)
+      const assertManage = checks.get(target)!
+      await deleteOneConversation(ctx, target, () => { check?.(); assertManage() })
       settled?.add(target)
     }
   } finally { release() }
@@ -738,6 +745,8 @@ export async function forkConversation(
   }
   ctx.assertNotDeleting(id)
   const sourceMeta = requireConv(ctx.store, id)
+  const assertSource = ctx.guardConversationAccess(id, ['read'])
+  const assertParent = explicitParentId === undefined ? undefined : ctx.guardConversationAccess(explicitParentId, ['write'])
   using _binding = ctx.profiles.reserveBinding(sourceMeta.profileId)
   const profile = await requireProfile(ctx, sourceMeta.profileId)
   ctx.assertProfileActive(profile)
@@ -763,6 +772,8 @@ export async function forkConversation(
   } else {
     entryId = await resolveCleanForkAnchor(ctx.harness, id)
   }
+  assertSource()
+  assertParent?.()
   const plan = explicitParentId === undefined ? ctx.initializeConversation({}, id) : undefined
   const forked = await sourceConv.fork(
     asEntryId(entryId),
@@ -773,6 +784,8 @@ export async function forkConversation(
   const baseTitle = sourceMeta.title !== '' ? sourceMeta.title : `conversation ${id}`
   const title = opts?.title !== undefined && opts.title.trim() !== '' ? ctx.stash.redact(opts.title.trim()) : `${baseTitle} (fork)`
   await ctx.commitChildRegistration(explicitParentId, newId, profile, () => {
+    assertSource()
+    assertParent?.()
     ctx.recordForkSource(newId, id, entryId)
     return ctx.store.registerConv(buildFreshConvMeta({
       id: newId, title: ctx.capture(undefined, title), profileId: sourceMeta.profileId, tags: [], parentConversationId: explicitParentId,

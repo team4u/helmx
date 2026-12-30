@@ -70,7 +70,7 @@ type PreviewNavigation = { position: PreviewPosition } | { line: number }
 
 export function previewKey(doc: DocumentTarget): string {
   const key = rightStageFrameKey(doc)
-  return JSON.stringify(doc.kind === 'file' ? [key, doc.startLine, doc.endLine] : [key, doc.conversationId])
+  return JSON.stringify(doc.kind === 'file' ? [key, doc.startLine, doc.endLine, doc.binding, doc.expectedRevision] : [key, doc.conversationId])
 }
 
 export function previewSurfaceKey(doc: DocumentTarget, owner?: string): string {

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { act, createElement as e } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { ACTION_CATALOG_HEADERS } from '@helmx/protocol/browser'
 import type { ModelProvidersRefreshResult, ModelProviderSummary, ProviderConfig } from '@helmx/protocol'
 import { actClick, actType, buttonByText, waitForCondition } from './helpers/dom-harness.js'
 import { jsonOk, withApiStubs, withFetchStub } from './helpers/fetch-stub.js'
@@ -23,7 +24,7 @@ import { deferred } from './helpers/fixtures.js'
 const enT = createWebTranslator('en')
 const zhT = createWebTranslator('zh-CN')
 const DEFAULT_PROVIDERS = buildDefaultProviders(enT)
-const ASSET_ARRAY_PATHS = new Set(['/api/credentials', '/api/skills', '/api/profiles', '/api/models', '/api/providers', '/api/actions'])
+const ASSET_ARRAY_PATHS = new Set(['/api/credentials', '/api/skills', '/api/profiles', '/api/models', '/api/providers'])
 
 
 const withModelCenter = (...[element, overrides, run]: Parameters<typeof withTestStore<void>>) =>
@@ -242,6 +243,7 @@ test('ModelCenter: GlobalDefaultsPanel saves compactionModel/ThinkingLevel; cust
   await withFetchStub(
     async (input, init) => {
       const path = String(input)
+      if (path === '/api/actions') return jsonOk([], { headers: ACTION_CATALOG_HEADERS })
       if (path === '/api/models/providers' || ASSET_ARRAY_PATHS.has(path)) return jsonOk([])
       if (path === '/api/models/default' && init?.method === 'PUT') {
         const body = JSON.parse(String(init.body)) as Record<string, unknown>
@@ -285,6 +287,7 @@ test('ModelCenter: GlobalDefaultsPanel saves compactionModel/ThinkingLevel; cust
         if (rejectGatewaySave) return jsonOk({ error: { code: 'invalid_provider', message: 'Gateway endpoint rejected' } }, 400)
       }
       if (path === '/api/models/providers') { mountFetches.add(path); return jsonOk([]) }
+      if (path === '/api/actions') return jsonOk([], { headers: ACTION_CATALOG_HEADERS })
       if (ASSET_ARRAY_PATHS.has(path)) return jsonOk([])
       if (path === '/api/models/default') return jsonOk({})
       return jsonOk({ ok: true })
@@ -451,6 +454,7 @@ test('ModelCenter(isSplit=true):「配置插件」与「全局默认」跳转保
   await withFetchStub(
     async (input) => {
       const path = String(input)
+      if (path === '/api/actions') return jsonOk([], { headers: ACTION_CATALOG_HEADERS })
       if (path === '/api/models/providers' || ASSET_ARRAY_PATHS.has(path)) return jsonOk([])
       if (path === '/api/models/default') return jsonOk({})
       return jsonOk({ ok: true })

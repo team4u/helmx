@@ -142,6 +142,29 @@ test('multipart drafts deliver files only to the admitted peer and keep retries 
   assert.deepEqual(await names(source.id), [])
 })
 
+test('项目移出再移回后，旧 SessionDoc 订阅不能交付尚未读取的子会话快照', async () => {
+  const { kernel } = fixture
+  const projects = (action: string, input: object) => kernel.plugins.invokeAction('builtin:projects', action, input)
+  const { id } = await projects('create', { name: 'SessionDoc target' }) as { id: string }
+  const root = await kernel.conversations.createConversation({ title: 'Parent' })
+  const child = await kernel.conversations.createConversation({ parentConversationId: root.id })
+  const pluginId = 'boundary:membership'
+  await kernel.plugins.register({ id: pluginId, definePlugin(ctx) { ctx.sessionDoc('progress', { value: 1 }, { public: true }) } })
+  const token = kernel.processTokenForScope({ nodeId: 'local', conversationId: child.id })
+  const open = () => createHubHandler(kernel)(new Request(`http://localhost/api/plugins/${pluginId}/docs/progress/events?conversationId=${child.id}`, {
+    headers: { authorization: `Bearer ${token}` },
+  }))
+  const previous = await open()
+  try {
+    assert.equal(previous.status, 200)
+    await projects('move', { conversationId: root.id, fromProjectId: 'personal', projectId: id })
+    await projects('move', { conversationId: root.id, fromProjectId: id, projectId: 'personal' })
+    await assert.rejects(previous.body!.getReader().read(), { code: 'project_membership_conflict' })
+    const fresh = (await open()).body!.getReader()
+    try { assert.equal((await fresh.read()).done, false) } finally { await fresh.cancel() }
+  } finally { await kernel.plugins.disable(pluginId) }
+})
+
 test('真实组合：关闭时停止插件服务并结束 SSE；SecretStash 直接/流式脱敏；插件配置隐藏动态机密并掩码声明机密', async (t) => {
   // 1. SecretStash
   const stash = new SecretStash()
@@ -178,7 +201,7 @@ test('真实组合：关闭时停止插件服务并结束 SSE；SecretStash 直�
   // 3. Shutdown stops services & ends SSE
   let stopped = false
   await fixture.kernel.plugins.register({ id: 'boundary:service', definePlugin(ctx) { ctx.service({ id: 'service', start() {}, stop() { stopped = true } }) } })
-  const reader = (await handleApi(new Request('http://localhost/api/events'), fixture.kernel)).body!.getReader()
+  const reader = (await handleApi(new Request('http://localhost/api/events'), fixture.kernel, undefined, { authKind: 'user' })).body!.getReader()
   assert.equal((await reader.read()).done, false)
   await fixture.app.close()
   assert.equal(stopped, true)

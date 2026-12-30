@@ -462,7 +462,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
       coordCaptured.length = 0
 
       const submitRef = (convId: number, text: string, id: string, label: string, extra?: { icon: string; target: string }) =>
-        kernel.conversations.submitInput(convId, text, { references: [{ provider: SWARM_PLUGIN_ID, id, label, ...extra }] })
+        kernel.conversations.submitInput(convId, text, { references: [{ provider: SWARM_PLUGIN_ID, kind: 'member', id, label, ...extra }] })
 
       await submitRef(coordId, '请复查单元测试覆盖率', 'member:coder', '@coder', { icon: 'bot', target: `conversation:${coder.workerConversationId}` })
       await env.waitIdle(coordId)

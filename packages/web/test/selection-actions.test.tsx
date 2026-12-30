@@ -1,11 +1,12 @@
 import './helpers/register-happy-dom.js'
+import { workspaceFileRef } from '@helmx/protocol/browser'
 import assert from 'node:assert/strict'
 import { act, type ComponentProps, type ComponentType } from 'react'
 import { afterEach, beforeAll, beforeEach, test } from 'vitest'
 import { selectionReference, type ConversationTreeQuery } from '@helmx/protocol/browser'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, MobilePreviewBar, MobilePreviewProvider } from '@helmx/ui'
 import { useComposerAttachments } from '../src/conversation/use-composer-attachments.js'
-import { createPluginClientContext, PluginClientContext } from '@helmx/plugin-client'
+import { ConversationPreview, createPluginClientContext, PluginClientContext } from '@helmx/plugin-client'
 import { installStandbyFetch, resetStandbyHarness, standbyState } from './helpers/standby-app-harness.js'
 import {
   getStandbyDraft, standbyDirtyDraftKeys, standbyDraftKey, updateStandbyDraft,
@@ -42,7 +43,7 @@ beforeAll(async () => {
 beforeEach(() => resetHappyDom())
 afterEach(() => resetStandbyHarness())
 const conversation = makeConversation(1, { profileId: 'author' })
-const reference = { provider: collaboration, id: 'source', label: 'Plan' }
+const reference = { provider: collaboration, kind: 'discussion', id: 'source', label: 'Plan' }
 const dialog = () => mustQuery<HTMLElement>(document.body, '[role="dialog"]')
 const textarea = () => mustQuery<HTMLTextAreaElement>(dialog(), 'textarea')
 const close = () => actClick(mustQuery(dialog(), '[aria-label="关闭"],[aria-label="Close"]'))
@@ -668,7 +669,7 @@ test('a removed selection stays removed across destination changes and is absent
 
 test('draft actions keep the question and file excerpt separate, with independent removals', async () => {
   const h = fixture()
-  const ref = selectionReference('  /clear @reader  ', { provider: 'core:workspace', id: 'src/a.ts#L1', label: 'a.ts:1' }, 1)
+  const ref = selectionReference('  /clear @reader  ', { ...workspaceFileRef({ cwd: '/repo' }, 'src/a.ts'), range: { startLine: 1 }, expectedRevision: 'a'.repeat(64), label: 'a.ts:1' }, 1)
   await h.withMount(<DraftMenu conversationId={1} isSplit={false} text="My question" references={[ref]} />, async ({ container }) => {
     await openMenuAndClick(mustQuery(container, '.composer-plus-trigger'), '单独讨论')
     assert.equal(textarea().value, 'My question')
@@ -687,6 +688,41 @@ test('oversized selections report the limit in the bar without opening a partial
     assert.match(mustQuery(container, '[role="alert"]').textContent!, /24 KiB/)
     assert.ok(!container.querySelector('[data-selection-action]'))
     assert.deepEqual(h.logs.actions, [])
+  })
+})
+
+test('quick questions from a preview open one level deeper and can be asked again after returning', async () => {
+  const h = fixture()
+  h.port.conversationPane = ({ conversationId }) => conversationId === 1
+    ? <Composer conversation={conversation} prefill={null} /> : <div data-peer={conversationId} />
+  await h.withMount(<ConversationPreview conversationId={1} view="chat" title="Source" onClose={() => assert.fail('lost preview')} />, async () => {
+    const source = textarea()
+    for (const question of ['First', 'Second']) {
+      await actType(source, question)
+      await openMenuAndClick(mustQuery(dialog(), '.composer-plus-trigger'), /临时问/)
+      assert.deepEqual(h.logs.splitScreens, [])
+      assert.ok(dialog().querySelector('[data-peer="53"]'))
+      await actClick(mustQuery(dialog(), '[aria-label="返回上一层"]'))
+      assert.ok(textarea() === source)
+      assert.equal(source.value, '')
+    }
+    assert.deepEqual(h.logs.actions.map(a => a.input.question), ['First', 'Second'])
+  })
+})
+
+test('asking about selected text returns from the question editor into the same preview', async () => {
+  const h = fixture()
+  h.port.conversationPane = ({ conversationId }) => conversationId === 1
+    ? <ConversationSelectionBar conversationId={1} isSplit={false} text="Excerpt" placement="bottom-dock" clear={() => {}} anchorRect={null} />
+    : <div data-peer={conversationId} />
+  await h.withMount(<ConversationPreview conversationId={1} view="chat" title="Source" onClose={() => assert.fail('lost preview')} />, async () => {
+    await click('临时问')
+    await actType(mustQuery(document.body, '.agent-standby-embedded textarea'), 'Explain')
+    await click('提问')
+    assert.ok(dialog().querySelector('[data-peer="53"]'))
+    assert.deepEqual(h.logs.splitScreens, [])
+    await actClick(mustQuery(dialog(), '[aria-label="返回上一层"]'))
+    assert.ok(dialog().querySelector('[data-selection-action]'))
   })
 })
 

@@ -69,7 +69,7 @@ test('sidebar promotes pinned and active trees and orders idle roots by last int
   assert.equal(ws.singleMatchId, undefined)
 })
 
-test('最近八条和同状态置顶按交流、创建、编号降序，搜索合并沿用同一顺序，总览顺序不变', () => {
+test('侧栏、搜索合并和总览按交流、创建、编号降序，最近只展示八条', () => {
   const roots = Array.from({ length: 10 }, (_, i) => conv({ id: i + 1, createdAt: 100 + i, touchedAt: 200 - i, updatedAt: 300 + i }))
   const pinned = [
     conv({ id: 11, pinned: true, touchedAt: 30_000, updatedAt: 30_000 }),
@@ -84,7 +84,7 @@ test('最近八条和同状态置顶按交流、创建、编号降序，搜索�
   const pinnedOrder = [15, 11, 14, 13, 12]
   assert.deepEqual(ids(liveCards(conversations)), [pinnedOrder, [1, 2, 3, 4, 5, 6, 7, 8]])
   const { page, seq, bootId } = archiveQueryResponse({ bucket: 'idle', rootsOnly: true }, { conversations: roots })
-  assert.deepEqual(page!.rows.map(row => row.rowId), [10, 9, 8, 7, 6, 5, 4, 3, 2, 1])
+  assert.deepEqual(page!.rows.map(row => row.rowId), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
   const recent = archiveQueryResponse({ recentIdle: true, limit: 8 }, { conversations })
   assert.deepEqual(recent.page!.rows.map(row => row.rowId), [1, 2, 3, 4, 5, 6, 7, 8])
   const latest = { ...roots[9]!, touchedAt: 250, stateChangeSeq: 2 }
@@ -94,6 +94,20 @@ test('最近八条和同状态置顶按交流、创建、编号降序，搜索�
   assert.deepEqual(merged.map(card => card.root.id), [10, 1, 2, 3, 4, 5, 6, 7, 8, 9])
   assert.deepEqual(ids(merged), [[10, 1, 2, 3, 4, 5, 6, 7]])
   assert.deepEqual(ids(merged, '会话'), [[10, 1, 2, 3, 4, 5, 6, 7, 8, 9]])
+})
+
+test('侧栏和总览各状态组按最近交流倒序，技术更新不影响组内位置', () => {
+  const conversations = (['blocked', 'working', 'done', 'idle'] as const).flatMap((status, i) => [
+    conv({ id: i * 2 + 1, status, unread: status === 'done', createdAt: 1, touchedAt: 30, updatedAt: 30 }),
+    conv({ id: i * 2 + 2, status, unread: status === 'done', createdAt: 2, touchedAt: 20, updatedAt: 40 }),
+  ])
+  const sidebar = buildSidebarGroupedWorkingSet({ cards: liveCards(conversations), t: enT })
+  assert.equal(sidebar.groups.length, 4)
+  for (const group of sidebar.groups) {
+    const { page } = archiveQueryResponse({ groupKey: group.key }, { conversations })
+    assert.deepEqual(group.cards.map(card => card.root.touchedAt), [30, 20])
+    assert.deepEqual(page!.rows.map(row => row.rowId), group.cards.map(card => card.root.id))
+  }
 })
 
 test('sidebar keeps server root matches while refreshing live display fields and tree activity', () => {

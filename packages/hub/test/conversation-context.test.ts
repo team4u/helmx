@@ -5,7 +5,7 @@ import { fauxToolMsg } from '@helmx/kernel/testing'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { FileNotFoundError } from '@helmx/env-io'
 import type { HubConnectionLocal, NodeMetadata } from '@helmx/envfabric'
-import { HelmxError, type PluginDefinition } from '@helmx/protocol'
+import { NODE_RPC_OFFER, HelmxError, type PluginDefinition } from '@helmx/protocol'
 import { openNodeWsConnection } from '@helmx/test-kit/node-ws'
 import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test } from 'vitest'
@@ -31,7 +31,7 @@ beforeAll(async () => {
       onEnvExecOutput: () => undefined, onEnvWatchEvent: () => undefined,
     })
     nodeClosers.push(conn.close)
-    const outcome = await conn.rpc.register({ nodeId: id, token, hostname: 'fake', platform: plat })
+    const outcome = await conn.rpc.register({ ...NODE_RPC_OFFER, nodeId: id, token, hostname: 'fake', platform: plat })
     assert.ok(outcome.ok, JSON.stringify(outcome))
   }
 })

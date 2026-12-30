@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'vitest'
 import { createBirpc } from 'birpc'
 import type { WebSocket as WsSocket } from 'ws'
-import { HelmxError } from '@helmx/protocol'
+import { NODE_RPC_OFFER, HelmxError } from '@helmx/protocol'
 import { deferred } from '@helmx/test-kit'
 import { NodeRegistry, type HubConnectionLocal, type NodeSideFunctions } from '../src/index.js'
 import { testRegistryOf } from '../src/testing.js'
@@ -24,12 +24,12 @@ const tunnelOk: TunnelOpenFn = () => Promise.resolve({ ok: true, value: null })
 
 function wireBirpcPair(hubLocal: Record<string, unknown>, nodeLocal: Record<string, unknown>, json: boolean) {
   let toNode: (d: unknown) => void = () => undefined, toHub: (d: unknown) => void = () => undefined, frames = 0
-  const post = (to: (d: unknown) => void) => (d: unknown) => { frames += 1; to(json ? JSON.parse(JSON.stringify(d)) : d) }
+  const post = (to: (d: unknown) => void) => (d: unknown) => { frames += 1; to(json ? JSON.stringify(d) : d) }
   const listen = (set: (fn: (d: unknown) => void) => void) => (cb: (d: unknown) => void) => { set((raw) => cb(json ? JSON.parse(String(raw)) : raw)) }
   const opts = (postFn: (d: unknown) => void, onFn: (cb: (d: unknown) => void) => void) =>
     ({ post: postFn, on: onFn, serialize: (d: unknown) => d, deserialize: (d: unknown) => d as never, timeout: 5_000 }) as never
   const hubRpc = createBirpc<NodeSideFunctions, HubConnectionLocal>(hubLocal as never, opts(post((d) => toNode(d)), listen((fn) => { toHub = fn })))
-  createBirpc(nodeLocal as never, opts(post((d) => toHub(d)), listen((fn) => { toNode = fn })))
+  createBirpc({ nodeProbeUpgrade: (probe: unknown) => probe, ...nodeLocal } as never, opts(post((d) => toHub(d)), listen((fn) => { toNode = fn })))
   return { hubRpc, sentFrames: () => frames }
 }
 
@@ -191,25 +191,25 @@ test('NodeControlPort: capability comes from registration declaration, never bir
     nodeUpgrade: async (input: unknown) => { upgradeCalls.push(['upgrade', input]); return { ok: true, value: { ok: true, previousVersion: '1.2.3', targetVersion: '1.3.0', upgraded: false } } },
   }, false)
   const capableSocket = new FakeSocket()
-  assert.equal((await registry.register(capableSocket as unknown as WsSocket, { nodeId: 'meta-node', token: 'meta-node:secret', hostname: 'meta-host', platform: 'linux', version: '1.2.3', installMode: 'release', health, capabilities: { upgrades: true } }, () => capable.hubRpc as never)).accepted, true)
+  assert.equal((await registry.register(capableSocket as unknown as WsSocket, { ...NODE_RPC_OFFER, nodeId: 'meta-node', token: 'meta-node:secret', hostname: 'meta-host', platform: 'linux', version: '1.2.3', installMode: 'release', health }, () => capable.hubRpc as never)).accepted, true)
 
   const legacy = wireBirpcPair({}, {}, false)
-  await registry.register(new FakeSocket() as unknown as WsSocket, { nodeId: 'legacy-node', token: 'legacy-node:secret', hostname: 'legacy-host', platform: 'linux' }, () => legacy.hubRpc as never)
+  await registry.register(new FakeSocket() as unknown as WsSocket, { ...NODE_RPC_OFFER, nodeId: 'legacy-node', token: 'legacy-node:secret', upgradeRange: null, hostname: 'legacy-host', platform: 'linux' }, () => legacy.hubRpc as never)
   assert.equal(legacy.hubRpc.nodeUpgrade !== undefined, true)
 
   const declaredMissing = wireBirpcPair({}, {}, false)
-  await registry.register(new FakeSocket() as unknown as WsSocket, { nodeId: 'declared-missing', token: 'declared-missing:secret', hostname: 'h', platform: 'linux', capabilities: { upgrades: true } }, () => declaredMissing.hubRpc as never)
+  await registry.register(new FakeSocket() as unknown as WsSocket, { ...NODE_RPC_OFFER, nodeId: 'declared-missing', token: 'declared-missing:secret', hostname: 'h', platform: 'linux' }, () => declaredMissing.hubRpc as never)
   const declaredMissingJson = wireBirpcPair({}, {}, true)
-  await registry.register(new FakeSocket() as unknown as WsSocket, { nodeId: 'declared-missing-json', token: 'declared-missing-json:secret', hostname: 'h', platform: 'linux', capabilities: { upgrades: true } }, () => declaredMissingJson.hubRpc as never)
+  await registry.register(new FakeSocket() as unknown as WsSocket, { ...NODE_RPC_OFFER, nodeId: 'declared-missing-json', token: 'declared-missing-json:secret', hostname: 'h', platform: 'linux' }, () => declaredMissingJson.hubRpc as never)
 
-  const badCap = await registry.register(new FakeSocket() as unknown as WsSocket, { nodeId: 'bad-cap', token: 'bad-cap:secret', hostname: 'h', platform: 'linux', capabilities: { upgrades: 'yes' } as never }, () => ({ $close() {} }) as never)
-  assert.equal(badCap.accepted, false); assert.equal(badCap.reason, 'invalid capabilities')
+  const badCap = await registry.register(new FakeSocket() as unknown as WsSocket, { ...NODE_RPC_OFFER, nodeId: 'bad-cap', token: 'bad-cap:secret', hostname: 'h', platform: 'linux', capabilities: { upgrades: 'yes' } as never }, () => ({ $close() {} }) as never)
+  assert.equal(badCap.accepted, false); assert.match(badCap.reason!, /invalid capabilities/)
 
   const meta = fabric.control.get('meta-node')!
-  assert.ok(meta && !('rpc' in meta) && !('socket' in meta) && Object.isFrozen(meta) && Object.isFrozen(meta.health) && Object.isFrozen(meta.health?.loadAvg) && Object.isFrozen(meta.upgradeSupport))
-  assert.deepEqual(meta.upgradeSupport, { check: true, upgrade: true })
+  assert.ok(meta && !('rpc' in meta) && !('socket' in meta) && Object.isFrozen(meta) && Object.isFrozen(meta.health) && Object.isFrozen(meta.health?.loadAvg) && Object.isFrozen(meta.protocol) && Object.isFrozen(meta.protocol.capabilities))
+  assert.equal(meta.protocol.upgradeVersion, 1)
   assert.equal(meta.version, '1.2.3'); assert.equal(meta.installMode, 'release')
-  assert.deepEqual(fabric.control.get('legacy-node')?.upgradeSupport, { check: false, upgrade: false })
+  assert.equal(fabric.control.get('legacy-node')?.protocol.upgradeVersion, null)
   assert.deepEqual(fabric.control.list().map((m) => m.nodeId).sort(), ['declared-missing', 'declared-missing-json', 'legacy-node', 'meta-node'])
   for (const m of fabric.control.list()) assert.ok(Object.isFrozen(m) && !('rpc' in m) && !('socket' in m))
 

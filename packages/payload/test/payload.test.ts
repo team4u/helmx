@@ -7,6 +7,10 @@ import { test, type TestContext } from 'vitest';
 import assert from 'node:assert/strict';
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { createServer } from 'node:net';
+import { DatabaseSync } from 'node:sqlite';
+import { deleteCurrentRelease, HUB_DATA_FORMATS, readCurrentRelease, readHubControlRecord, readHubGeneration, writeCurrentRelease } from '@helmx/env-io';
+import { writeUpdateReady } from '@helmx/env-io/hub-payload';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { createMermaidPlugin } from '@helmx/plugins/mermaid';
@@ -25,7 +29,7 @@ const EXCLUDED_SERVER_DEPS = [
 ];
 
 const EXPECTED_MANIFEST_KEYS = [
-  'cli', 'cliPackageJson', 'launcher', 'changelog', 'rootPackageJson', 'updateHandoff', 'webIndex',
+  'cli', 'cliPackageJson', 'launcher', 'hubDataCheck', 'changelog', 'rootPackageJson', 'updateHandoff', 'webIndex',
   ...['envFabric', 'envIo', 'hub', 'hubHttp', 'kernel', 'platform', 'pluginBuild', 'plugins', 'protocol']
     .flatMap(key => [key, `${key}Archive`, `${key}PackageJson`]),
 ].sort();
@@ -89,6 +93,7 @@ test('payload manifest contract: formatVersion/version/entries/checksums all hol
   const [manifest, distPkg] = [H.readJson<H.PayloadManifest>(path.join(H.stagingDir, 'manifest.json')), H.readJson(path.join(H.stagingDir, 'package.json'))];
   assert.deepEqual({ formatVersion: manifest.formatVersion, version: manifest.version, name: manifest.name }, { formatVersion: 1, version: distPkg.version, name: distPkg.name });
   assert.match(manifest.nodeEngines, /^>=/);
+  assert.deepEqual(manifest.dataFormats, HUB_DATA_FORMATS);
   const keys = Object.keys(manifest.entries).sort();
   assert.deepEqual(Object.keys(manifest.entryChecksums).sort(), keys);
   for (const [key, rel] of Object.entries(manifest.entries)) {
@@ -177,6 +182,118 @@ test('start.mjs check: tampered checksum or manifest path escape exits explicitl
     assert.match(res.stderr, expectedStderr);
     assert.doesNotMatch(res.stderr, /file missing or unreadable/);
   }
+});
+
+test('offline payload: real CLI, Hub, read-only WAL check, handoff and failure after a committed write', { timeout: 180_000 }, async t => {
+  const outside = H.makeTestTempDir(t, 'hx-switch-');
+  const root = path.join(outside, 'program');
+  const dataDir = path.join(outside, 'data');
+  const port = await H.freePort();
+  const env = H.envWithoutNodePath({
+    HELMX_HUB_INSTALL_ROOT: root, HELMX_DATA_DIR: dataDir, HELMX_CWD: outside, HELMX_HUB_UPDATE_INTERVAL_MS: '0',
+    HELMX_HOST: '127.0.0.1', HELMX_PORT: String(port), HELMX_HUB_URL: `http://127.0.0.1:${port}`,
+  });
+  for (const name of ['HELMX_VERSION_OVERRIDE', 'HELMX_TOKEN', 'HELMX_ENCRYPTION_KEY_FILE']) delete env[name];
+  const cli = (...args: string[]) => H.spawnNode([path.join(H.CLI.dir, H.CLI.entry), ...args], { cwd: outside, env });
+  const phase = () => H.readJson<{ phase: string }>(path.join(root, 'hub-switch.json')).phase;
+  const first = await H.cachePayload(root, '1.0.0');
+  const second = await H.cachePayload(root, '1.0.1');
+  const probe = () => H.spawnNode([second.entryPath, 'check-data'], { cwd: outside, env });
+  assert.equal((await probe()).status, 0);
+  assert.equal(existsSync(dataDir), false);
+  try {
+    await writeCurrentRelease(root, { version: first.version, entries: { entryPath: first.entryPath }, updatedAt: new Date().toISOString() });
+    const unstamped = await H.spawnNode([first.entryPath, 'start'], { cwd: outside, env });
+    assert.equal(unstamped.status, 1);
+    assert.match(unstamped.stderr, /managed Hub requires a committed switch/);
+    assert.equal(existsSync(path.join(dataDir, 'state.sqlite')), false);
+    await deleteCurrentRelease(root);
+    const installed = await cli('update', '--version', first.version);
+    assert.equal(installed.status, 0, installed.stderr);
+    const generation = await readHubGeneration(dataDir);
+    assert.ok(generation);
+    assert.equal(phase(), 'started');
+    const handoff = async () => {
+      const control = await readHubControlRecord(dataDir);
+      assert.ok(control);
+      await writeUpdateReady(root, { ...second, tag: 'latest', stagedAt: new Date().toISOString() });
+      return H.spawnNode([path.join(first.releaseDir, 'update-handoff.mjs')], { cwd: outside, env: {
+        ...env, HELMX_HANDOFF_ROOT: root, HELMX_HANDOFF_DATA_DIR: dataDir, HELMX_HANDOFF_TARGET: second.version,
+        HELMX_HANDOFF_ENTRY: second.entryPath, HELMX_HANDOFF_RELEASE_DIR: second.releaseDir, HELMX_HANDOFF_GRACE_MS: '0',
+        HELMX_HANDOFF_CONTROL_ENDPOINT: control.endpoint, HELMX_HANDOFF_CONTROL_INSTANCE_ID: control.instanceId,
+      } });
+    };
+    const manifestPath = path.join(second.releaseDir, 'manifest.json');
+    const manifest = H.readJson<H.PayloadManifest>(manifestPath);
+    writeFileSync(manifestPath, JSON.stringify({ ...manifest, dataFormats: { ...manifest.dataFormats, ledger: { version: 2 } } }));
+    const originalPid = (await readHubControlRecord(dataDir))!.pid;
+    assert.match((await handoff()).stderr, /unsupported Hub data formats/);
+    assert.equal((await readHubControlRecord(dataDir))?.pid, originalPid);
+    writeFileSync(manifestPath, JSON.stringify({ ...manifest, entryChecksums: { ...manifest.entryChecksums, hubDataCheck: '0'.repeat(64) } }));
+    const aborted = await handoff();
+    assert.equal(aborted.status, 1);
+    assert.match(aborted.stderr, /Previous Hub 1\.0\.0 restarted after verification/);
+    assert.equal(phase(), 'aborted');
+    assert.equal((await readCurrentRelease(root))?.version, first.version);
+    assert.equal((await readHubControlRecord(dataDir))?.version, first.version);
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+    const switched = await handoff();
+    assert.equal(switched.status, 0, switched.stderr);
+    assert.equal((await readHubControlRecord(dataDir))?.version, second.version);
+    assert.equal(await readHubGeneration(dataDir), generation);
+    const stopped = await cli('stop');
+    assert.equal(stopped.status, 0, stopped.stderr);
+
+    const snapshot = () => readdirSync(dataDir).sort().map(name => {
+      const file = path.join(dataDir, name);
+      return [name, lstatSync(file).isFile() ? H.sha256(file) : null];
+    });
+    const plugin = path.join(dataDir, 'installed-plugins', 'write-proof');
+    mkdirSync(plugin);
+    writeFileSync(path.join(plugin, 'plugin.json'), JSON.stringify({ id: 'write-proof', main: 'index.mjs' }));
+    writeFileSync(path.join(plugin, 'index.mjs'), `import { readFileSync } from 'node:fs'
+export default { id: 'write-proof', async definePlugin(ctx) {
+  const journal = JSON.parse(readFileSync(${JSON.stringify(path.join(root, 'hub-switch.json'))}, 'utf8'))
+  const proof = ctx.doc('proof', { attempts: [] })
+  proof.update(({ attempts }) => ({ attempts: [...attempts, [journal.phase, journal.target.version]] }))
+  await proof.flush()
+} }`);
+    const before = snapshot();
+    const checked = await probe();
+    assert.equal(checked.status, 0, checked.stderr);
+    assert.deepEqual(snapshot(), before);
+    const db = new DatabaseSync(path.join(dataDir, 'state.sqlite'));
+    try {
+      db.exec('PRAGMA wal_autocheckpoint = 0; PRAGMA user_version = 99');
+      const withWal = snapshot();
+      const invalid = await probe();
+      assert.equal(invalid.status, 1);
+      assert.match(invalid.stderr, /unsupported state.sqlite schema/);
+      assert.deepEqual(snapshot(), withWal);
+      db.exec('PRAGMA user_version = 0');
+    } finally { db.close(); }
+
+    const third = await H.cachePayload(root, '1.0.2');
+    const occupied = createServer();
+    await new Promise<void>((resolve, reject) => occupied.once('error', reject).listen(port, '127.0.0.1', resolve));
+    try {
+      const failed = await cli('update', '--version', third.version);
+      assert.notEqual(failed.status, 0);
+      assert.match(failed.stderr, /committed, startup failed/);
+      assert.equal(H.readJson(path.join(dataDir, 'hub-version.json')).version, third.version);
+      assert.equal(phase(), 'start_failed');
+      assert.equal((await readCurrentRelease(root))?.version, third.version);
+      assert.equal(await readHubControlRecord(dataDir), null);
+      const stale = await H.spawnNode([second.entryPath, 'start'], { cwd: outside, env: { ...env, HELMX_HUB_INSTALL_ROOT: undefined } });
+      assert.match(stale.stderr, /does not match the committed release/);
+      assert.equal(H.readJson(path.join(dataDir, 'hub-version.json')).version, third.version);
+      const stored = new DatabaseSync(path.join(dataDir, 'state.sqlite'), { readOnly: true });
+      try {
+        const proofs = stored.prepare("SELECT value FROM helmx_plugin_docs WHERE plugin_id = '__global' AND name = 'write-proof:proof'").all();
+        assert.deepEqual(proofs.map(row => JSON.parse(String(row.value))), [{ attempts: [['committed', third.version]] }]);
+      } finally { stored.close(); }
+    } finally { occupied.close(); }
+  } finally { await cli('stop'); }
 });
 
 // Stable CLI (dist-cli) and Node daemon (dist-node) publishable artifacts
@@ -436,7 +553,7 @@ test('cli golden sequence: installed helmx updates from a real payload tarball, 
 
     const pluginDir = path.join(outsideRoot, 'client-fixture');
     mkdirSync(pluginDir);
-    writeFileSync(path.join(pluginDir, 'plugin.json'), JSON.stringify({ id: 'client-fixture', clientRoot: '.' }));
+    writeFileSync(path.join(pluginDir, 'plugin.json'), JSON.stringify({ sdk: { min: 1, max: 1 }, id: 'client-fixture', clientRoot: '.' }));
     writeFileSync(path.join(pluginDir, 'client.tsx'), 'export function Panel() { return null }\n');
     const compiled = await runCli(['plugins', 'build', pluginDir, '--module', 'client.tsx', '--json']);
     assert.deepEqual(JSON.parse(compiled.stdout).manifest.modules['client.tsx'].exports, ['Panel']);

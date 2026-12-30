@@ -87,8 +87,8 @@
 | `helmx conversations get [id]` | 支持 `--current` 和 `--json`。`--view summary` 只读摘要。默认 `compact` 每页 30 条，省略思考和供应商元数据。`full` 返回展示条目。两者支持 `--limit <1-500>` 或 `--turns <1-50>`。`--view dialogue` 按问答读取正文、卡片和过程摘要，`--view outline` 返回问题与回答首句，可加 `--q <文本>` 跨历史检索。两者按 `--turns <1-50>` 翻页。`--view process` 必须提供 `--from-entry-id <id> --through-entry-id <id>` 两个包含端点，支持 `--limit <1-500>`。各历史视图用 `--around-entry-id <id>` 定位，或用 `--cursor` 传入 `nextCursor` 向前翻、`newerCursor` 向后翻 |
 | `helmx conversations entry [id] <entryId>` | `--current`。按条目 ID 读取单条完整未截断记录 |
 | `helmx conversations grep [id...]` | `--current`、`--pattern <text>`、`--roles <json>`、`--tool-name <name>`、`--tool-phase <call\|result>`、`--tool-call-id <id>`、`--is-error`、`--after-reset-only`、`--limit <1-100>`、`--cursor <str>`。`--current` 默认只查最近一次 `/clear` 之后的记录，传 `--after-reset-only=false` 可查更早记录。显式传入会话 ID 时默认搜索全部可见历史。在最多 20 个会话中查找脱敏的可见条目。文本按字面匹配，支持单独筛选工具调用或结果 |
-| `helmx conversations file [id] <path>` | `--current`、`--output <path>`、`--expected-resolved-path <absolute-path>`。指定预期路径时，节点上的实际绝对路径必须与其一致，否则在打开前返回 `409 file_changed`。读取会话绑定工作区文件（二进制文件未带 `--output` 会拒绝输出提示传 `--output`） |
-| `helmx conversations file-watch [id] <path>` | `--current`。订阅会话文件变化，按行输出 `ready`、`change`、`overflow` 或 `error`。建立订阅或收到变化后用 `conversations file` 重读当前文件，Ctrl+C 结束订阅。 |
+| `helmx conversations file [id] <path>` | `--current`、`--output <path>`、`--expected-workspace <binding>`、`--expected-resolved-path <absolute-path>`。读取和监听均可指定原工作区绑定。节点或目录变化时拒绝读取。指定预期路径时，节点上的实际绝对路径必须与其一致，否则在打开前返回 `409 file_changed`。读取会话绑定工作区文件（二进制文件未带 `--output` 会拒绝输出提示传 `--output`） |
+| `helmx conversations file-watch [id] <path>` | `--current`、`--expected-workspace <binding>`。订阅会话文件变化，按行输出 `ready`、`change`、`overflow` 或 `error`。建立订阅或收到变化后用 `conversations file` 重读当前文件，Ctrl+C 结束订阅。 |
 | `helmx conversations create` | `--request-id <uuid>`、`--title <t>`、`--profile-id <id>`、`--project <id> [--workspace <id>]`、`--node <nodeId>`、`--cwd <dir>`、`--model <provider/model>`、`--tags <csv\|json>`、`--parent-conversation-id <id>`、`--owned-by <human\|helmx>` |
 | `helmx conversations update [id]` | `--current`、`--expected-scope <scope>`、`--title <t>`、`--model <m\|null>`、`--thinking <level\|null>`、`--profile-id <id>`、`--node <nodeId>`、`--cwd <dir>`、`--tags <csv\|json>`、`--pinned[=bool]`、`--unread[=bool]`、`--clear-error[=bool]`（至少需提供一项更新字段；`--clear-error` 确认已知晓该会话最近一次回合失败，侧栏状态灯与待关注摘要不再报错，下次失败重新出现，`=false` 恢复报错） |
 | `helmx conversations runtime-model [id]` | `--current`、`--model <provider/model\|tier/<id>\|null>`、`--thinking <level>`、`--reset-on-run-end`。设置临时模型覆写，`--model null` 恢复持久配置。存在待回答问题时，设置覆写会返回 `409 ask_pending` |
@@ -114,6 +114,7 @@
 - 显式传 `groupKey` 时返回指定组的卡片和组计数。省略 `groupKey` 时返回目录首片和首组卡片，传 `anchorRowId` 则返回锚点所在组的卡片。锚点必须匹配当前条件，否则返回 `404 not_found`。`counts` 忽略当前标签选择，按其余条件统计各标签，`all` 统计未归档行。归档只收录人类归属的顶层树，归档计数忽略 `source`。
 - `options` 以当前目录范围内的根为基数，包含活跃和归档的 Profile、节点、工作目录及来源数量，供切换筛选。工作目录分组用 `groupBy: "project"`，未指定工作目录的组键为 `project`。插件目录分组用公开注册的 `groupBy: "groups:<pluginId>/<doc>"`。`query --project <path>` 按工作目录筛选。按项目筛选用 `--scope groups:builtin:projects/directory/<项目 ID>`，省略范围可跨项目查询。所需公开目录不可读时返回 `409 conversation_directory_unavailable`。
 - 批选时传 `selectionOnly: true` 和 `groupKey`。可配合 `after`、`before`、`limit`、`rowsRevision`，不能同时传 `groupsOnly`、`recentIdle` 或 `anchorRowId`（含 CLI `--current`）。`page.rows` 为空数组，`page.selection` 按卡片顺序保留每个命中位置，返回 `rowId`、`bucket`、`descendantCount` 和可用的 `subtreeRevision`。仅直接命中且没有父会话的根含 `root`，其中有 `id`、`ownedBy`、`status`、`pinned`、`unread`、`tags` 和 `stateChangeSeq`。子会话命中仍占一个位置，批量写入时只取含 `root` 的项。全程使用 `rootsOnly: true` 可排除子命中。
+- 同组根会话按状态排列，同状态下置顶优先，再按 `touchedAt`、`createdAt`、`id` 依次降序排列。归档忽略置顶标记。搜索命中的子会话按根会话聚集，同一根下活动中的子会话优先，再按最近交流时间排序。
 - 卡片与批选页共用 `startIndex` 和不透明游标。保持 `groupKey` 和筛选条件，将 `page.nextCursor` 传给 `after`，或将 `page.previousCursor` 传给 `before`。游标自动校验全局 `rowsRevision`。读取各组首屏或批量校验时可显式传 `rowsRevision`（CLI `--rows-revision`）。任何组的成员、排序键或 Hub 启动代次变化都会返回 `409 conversation_query_rows_changed`，请重新读取目录和所需页。仅卡片内容变化时可继续翻页。日期分组请传浏览器的 `timeZone`，默认使用 UTC，跨日时重新读取。读取期间 Profile 或插件目录持续变更会返回 `409 conversation_query_catalog_changed`，客户端可重试。
 - `coverage.activity` 为 `native`，按 `needs_attention`、`unread_done`、`running`、`idle` 的顺序聚合整棵执行树。`running` 包含静默运行、原生压缩和公开工作台徽标声明的后台活动。`archived` 单独查询。只可标记已完成的结果为已读，执行树已变化且无法标记时返回 `409 conversation_result_not_ready`。`viewedConversationIds` 可传当前打开的会话 ID。`coverage.unavailableDirectories` 列出不可用的目录。
 - 首次查询遍历候选并计算分组计数。会话总览查询在预算内复用分组索引，滚动续页只读取当前页涉及的摘要。会话、角色和声明的公开文档发生相关变化时重新计算。`bootId` 与 `seq` 标记返回时的事件水位。
@@ -273,6 +274,28 @@ helmx env exec --node gpu-1 --cwd /srv/project --timeout 300000 --stream -- pnpm
 ## 八、动态插件命令（`GET /api/actions`）
 
 除上述核心命令外，任何**已启用**且未标注 `visibility: 'ui' | 'internal'` 或 `cli.hidden: true` 的插件 `ctx.action`，均会在调用非静态核心命令时动态拉取 `/api/actions` 并映射为 `helmx <组> <子命令>`。所有顶层 `inputSchema.properties` 自动转换为 `--kebab-case` 标志，也可使用通用参数 `--input '<json>'` 与 `--current`。单个坏清单触发边界校验失败时仅隔离自身输出警告，不影响核心与其余插件命令。
+
+### Action 契约 v1
+
+`helmx actions list --json` 返回当前身份可见的目录。`contract` 含 `pluginId`、`actionId`、`version` 和 `fingerprint`。`stable: true` 表示调用时必须绑定契约。动态 CLI 在同一客户端上发现并调用动作，按所选清单重新计算指纹，给已公布契约的动作发送版本和指纹。契约校验失败时命令退出，`--json` 在 stderr 保留错误码，不会去掉请求头重试。
+
+v1 适用于 `POST /api/actions/:pluginId/:actionId`，包括通过该路径调用的 `core:*`。专用 Core HTTP 路由、静态 CLI 和 `CoreRpcClient.call` 尚未声明稳定契约。专用 Core 操作收到 Action 契约头会拒绝请求。需要绑定时，请使用目录中提供的通用 Action 入口。
+
+- 直接使用 HTTP 时，先用 `@helmx/protocol/browser` 导出的 `ACTION_CATALOG_HEADERS` 请求 `GET /api/actions`，核对响应中同名的两个头。该引导契约固定为版本 `1`、指纹 `c4a614f705e6babfbc2d1745f15979dacdb22be82fb08dbf9edd5b1a69229dd6`。
+- 调用时用目标动作的 `contract` 设置 `X-Helmx-Action-Version` 和 `X-Helmx-Action-Fingerprint`。动作版本为目录声明的正安全整数，独立于目录版本。指纹为 64 位小写十六进制字符串。JSON、multipart 和 `?intent=query` 都使用这两个头。开发期未标为稳定的动作仍可省略两个头。
+- 只传一个头、重复传头或格式错误返回 `400 validation_error`。稳定动作缺少绑定返回 `409 contract_required`。版本或指纹不匹配返回 `409 contract_mismatch`。受限进程转调白名单外的动作返回 `403 process_token_action_forbidden`。
+
+SDK 用 `listActions()` 核对引导契约，在客户端实例中固定目录公布的契约。后续刷新不能覆盖已有指纹。已有独立保存的 `ActionPin` 时，可在 `invokeAction` 第五个参数传 `{ expectedContract: pin }`。以下示例使用同一个实例发现并调用动作。
+
+```ts
+const rpc = createCoreRpcClient({ baseUrl, getToken })
+const actions = await rpc.listActions()
+const target = actions.find(a => a.pluginId === 'core:nodes' && a.id === 'list')
+if (!target?.contract) throw new Error('core:nodes.list 未公布契约')
+const nodes = await rpc.invokeAction(target.pluginId, target.id, {})
+```
+
+### 动态命令参数
 
 `--current` 把 `HELMX_CONVERSATION_ID` 作为调用上下文传给 Hub。声明 `cli.currentConversation: true` 的动作还会把该值填入 `input.conversationId`，此时不能再显式传 `conversationId`。
 

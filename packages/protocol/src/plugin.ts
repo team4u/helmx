@@ -738,6 +738,13 @@ export interface ResourceInterfaceSpec {
   readonly methods: Readonly<Record<string, string>>
 }
 
+/** Explicitly retain the locator for a journaled contract without exposing its old action. */
+export interface ResourceReceiptSpec {
+  readonly contract: ActionPin
+  readonly kind: string
+  resolve(input: unknown, context: PluginActionContext): readonly ResourceRef[]
+}
+
 export interface HelmxPluginContext<TConfig = Record<string, unknown>> {
   readonly pluginId: string
   readonly dataDir: string
@@ -746,6 +753,7 @@ export interface HelmxPluginContext<TConfig = Record<string, unknown>> {
   hook: PluginHookRegistry
   action<TIn, TOut>(spec: PluginActionSpec<TIn, TOut>): void
   resourceInterface(spec: ResourceInterfaceSpec): void
+  resourceReceipt(spec: ResourceReceiptSpec): void
   tool<TIn>(spec: PluginToolSpec<TIn>): void
   route(spec: PluginRouteSpec): void
   channel<TScope = unknown>(spec: PluginChannelSpec<TScope>): void

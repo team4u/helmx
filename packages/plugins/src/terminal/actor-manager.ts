@@ -851,7 +851,7 @@ export class TerminalManager {
       items: matched.slice(0, limit).map((item) => ({
         id: item.id, label: item.title, insertText: '', hint: `${item.nodeId} · ${item.cwd} · ${item.processState}`, icon: 'terminal',
         reference: {
-          provider: TERMINAL_PLUGIN_ID, id: item.id, label: item.title, hint: `${item.nodeId} · ${item.cwd}`, icon: 'terminal',
+          provider: TERMINAL_PLUGIN_ID, kind: 'terminal', id: item.id, label: item.title, hint: `${item.nodeId} · ${item.cwd}`, icon: 'terminal',
           target: `screen:${TERMINAL_PLUGIN_ID}/${TERMINAL_SCREEN_ID}?id=${encodeURIComponent(item.id)}`,
         },
       })),

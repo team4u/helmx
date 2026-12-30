@@ -164,6 +164,11 @@ describe('HelmxStore durability layer (real SQLite)', () => {
     store.upsertConv(conv(5, { createdAt: 400, updatedAt: 100 }))
     const ids = (sort: ConversationListSort, after?: ConversationListPosition) =>
       Array.from(store.scanConvs(sort, after), (meta) => meta.id)
+    const recent = () => Array.from(store.scanConvsByRecency(), meta => meta.id)
+    assert.deepEqual(recent(), [5, 3, 8, 12])
+    store.setConversationTouch(12, 400, 1)
+    store.setConversationTouch(8, 700, 1)
+    assert.deepEqual(recent(), [8, 5, 3, 12])
     const updatedCursor = { value: 500, id: 12 }
     assert.deepEqual(ids('id'), [12, 8, 5, 3])
     assert.deepEqual(ids('createdAt'), [5, 3, 8, 12])
@@ -179,6 +184,7 @@ describe('HelmxStore durability layer (real SQLite)', () => {
     store.upsertConv(conv(3, { createdAt: 400, updatedAt: 300 }))
     store.advancePendingAskState(5)
     store.deleteConv(12)
+    assert.deepEqual(recent(), [8, 5, 3])
     assert.deepEqual(ids('id', { value: 12, id: 12 }), [8, 5, 3])
     assert.deepEqual(ids('createdAt'), [5, 3, 8])
     assert.deepEqual(ids('updatedAt'), [5, 8, 3])
@@ -190,6 +196,7 @@ describe('HelmxStore durability layer (real SQLite)', () => {
     for (const sort of ['id', 'createdAt', 'updatedAt'] as const) {
       assert.deepEqual(Array.from(restored.scanConvs(sort), (meta) => meta.id), ids(sort))
     }
+    assert.deepEqual(Array.from(restored.scanConvsByRecency(), meta => meta.id), [8, 5, 3])
     assert.deepEqual(Array.from(restored.scanConvs('updatedAt', updatedCursor), (meta) => meta.id), [8, 3])
     assert.ok(restored.getConv(8)?.pinned && restored.isDeleted(12))
   })

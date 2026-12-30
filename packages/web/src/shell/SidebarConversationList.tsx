@@ -44,7 +44,7 @@ import {
   SIDEBAR_RECENT_LIMIT,
   buildConversationTreeItemModel,
   buildSidebarGroupedWorkingSet,
-  compareSidebarCards,
+  compareOverviewCards,
   limitOverviewSearch,
   projectViewedOverviewCards,
   type OverviewCard,
@@ -641,11 +641,11 @@ export function SidebarConversationList({ store, viewedConversationIds, onNaviga
     const cards = projectViewedOverviewCards(mergeSidebarSearchCards({
       liveCards: allCards, retained: retainedById,
       result: remoteSearch.result, includeRoot, background, t,
-    }), effectiveViewedIds, compareSidebarCards)
+    }), effectiveViewedIds)
     if (!remoteSearch.recent) return cards
     const byRoot = new Map(allCards.map(card => [card.root.id, card]))
     for (const card of cards) byRoot.set(card.root.id, card)
-    return [...byRoot.values()].sort(compareSidebarCards)
+    return [...byRoot.values()].sort(compareOverviewCards)
   }, [remoteSearch.result, remoteSearch.recent, searchActive, allCards, retainedById,
     includeRoot, background, t, effectiveViewedIds])
   const hasChoice = populatedDirectories.some(d => hasProjectChoice(d.groups))

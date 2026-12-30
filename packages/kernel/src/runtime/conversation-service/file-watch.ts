@@ -9,6 +9,7 @@ export interface FileWatchOptions extends ReadConversationFileOptions {
 }
 
 export async function watchConversationFile(ctx: ConversationCtx, id: number, path: string, options: FileWatchOptions): Promise<void> {
+  const assertRead = ctx.guardConversationAccess(id, ['read'])
   const lifetime = new AbortController()
   const signal = AbortSignal.any([options.signal, lifetime.signal])
   const profileId = ctx.store.getConv(id)?.profileId
@@ -17,6 +18,7 @@ export async function watchConversationFile(ctx: ConversationCtx, id: number, pa
   const { nodeId, cwd } = access
   const { resolvedPath, targets } = await inspectWorkspaceFile(access)
   const assertCurrent = () => {
+    assertRead()
     const conversation = ctx.store.getConv(id)
     if (!conversation || conversation.profileId !== profileId || conversation.cwd !== cwd || conversation.nodeId !== nodeId) {
       throw new HelmxError('workspace_changed', 'Conversation workspace changed or was deleted', 409)

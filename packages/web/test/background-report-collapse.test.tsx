@@ -234,7 +234,7 @@ test('超限排队预览按 submissionId 读取完整内容后再渲染卡片与
   conversationsApi.getQueuedInput = (async (id, submissionId) => {
     calls.push({ id, submissionId })
     if (submissionId === 91) return { conversationId: id, submissionId, mode: 'steer', input: { id: 'big-card', text: '完整卡片正文', origin: 'agent', createdAt: 5, meta: { renderer: 'ext:full-report', title: '完整卡片标题' } } }
-    if (submissionId === 92) return { conversationId: id, submissionId, mode: 'followUp', input: { id: 'big-human', text: '完整人类长文', origin: 'human', createdAt: 6, references: [{ provider: 'files', id: 'f1', label: 'notes.md' }] } }
+    if (submissionId === 92) return { conversationId: id, submissionId, mode: 'followUp', input: { id: 'big-human', text: '完整人类长文', origin: 'human', createdAt: 6, references: [{ provider: 'files', kind: 'document', id: 'f1', label: 'notes.md' }] } }
     return null
   }) as typeof conversationsApi.getQueuedInput
   try {

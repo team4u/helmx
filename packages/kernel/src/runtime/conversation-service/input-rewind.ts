@@ -58,6 +58,7 @@ export interface SubmitInputOptions {
   channel?: ConversationInputChannel
   assertBeforeCommit?: () => void
   expectedStateSeq?: number
+  expectedMembershipGeneration?: number
   readonly onAbort?: 'withdraw' | 'keep'
 }
 
@@ -576,10 +577,19 @@ async function openInputTarget(ctx: ConversationCtx, id: number) {
   return { convMeta, conversation }
 }
 
+export function guardInputAccess(ctx: ConversationCtx, id: number, opts: SubmitInputOptions) {
+  const needsControl = opts.replaceFromEntryId !== undefined || opts.modelScope === 'session'
+  return ctx.guardConversationAccess(id, needsControl ? ['control', 'send', 'run'] : ['send', 'run'], opts.expectedMembershipGeneration)
+}
+
 async function preflight(ctx: ConversationCtx, id: number, text: string, opts: SubmitInputOptions, reportPluginId?: string) {
   // Only the host report port supplies this identity. Input origin, metadata and request IDs are not credentials.
-  const assertAccess = () => ctx.management.assertNotExclusive(id, reportPluginId)
-  assertAccess()
+  ctx.management.assertNotExclusive(id, reportPluginId)
+  const assertResource = guardInputAccess(ctx, id, opts)
+  const assertAccess = () => {
+    ctx.management.assertNotExclusive(id, reportPluginId)
+    assertResource()
+  }
   let expectedSeq = opts.expectedStateSeq
   let assertInputScopes: (() => void) | undefined
   let assertReferences: (() => void) | undefined
@@ -603,7 +613,10 @@ async function preflight(ctx: ConversationCtx, id: number, text: string, opts: S
     assertRequestId(requestId)
     const previous = await ctx.harness.commit(tx => tx.submissionByRequest(asConversationId(id), requestId), BACKGROUND_CONTEXT)
     ctx.assertNotDeleting(id)
-    if (previous !== undefined) return { status: 'accepted' as const, submissionId: previous.id }
+    if (previous !== undefined) {
+      assertAccess()
+      return { status: 'accepted' as const, submissionId: previous.id }
+    }
     assertBeforeCommit()
   }
   assertInputSize(id, Buffer.byteLength(text), MAX_INPUT_ENTRY_BYTES)
@@ -640,18 +653,25 @@ async function preflight(ctx: ConversationCtx, id: number, text: string, opts: S
 
   const { skillBlock, userBody } = await expandLeadingSkills(ctx, id, input.origin, input.text, assertPostIoGuards)
   let referencesBlock: string | undefined
+  let verifyRevisions: (() => Promise<void>) | undefined
   if (prepared.references?.length) {
     const resolved = await resolveContextReferencesBlock({
       references: prepared.references,
       conversation: ctx.summaryWithOwnership(id),
-      readWorkspaceFile: (rawPath, signal) => ctx.readConversationFile(id, rawPath, { scope: 'workspace', ...(signal !== undefined ? { signal } : {}) }),
-      getConversationSummary: (cid) => { requireConv(ctx.store, cid); return ctx.summaryWithOwnership(cid) },
+      assertWorkspaceBinding: (binding, path) => ctx.assertWorkspaceBinding(id, binding, path),
+      readWorkspaceFile: (rawPath, expectedWorkspace, signal) => ctx.readConversationFile(id, rawPath, { scope: 'workspace', expectedWorkspace, signal }),
+      getConversationSummary: (cid) => {
+        requireConv(ctx.store, cid)
+        ctx.assertConversationRead(cid, id)
+        return ctx.summaryWithOwnership(cid)
+      },
       listConversationArtifacts: (cid) => ctx.artifactsSvc.list(cid),
       resolvePluginContextResolver: ctx.resolvePluginContextResolver,
       redact: (t) => ctx.capture(id, t),
     })
     referencesBlock = resolved.block
     assertReferences = resolved.assertBeforeCommit
+    verifyRevisions = resolved.verifyRevisions
     assertPostIoGuards()
   }
 
@@ -678,7 +698,7 @@ async function preflight(ctx: ConversationCtx, id: number, text: string, opts: S
   }
   return {
     status: 'ready' as const, conversation, input, content, change, replaceFromEntryId, check,
-    assertBeforeCommit, advance, get guard() { return guard },
+    assertBeforeCommit, verifyRevisions, advance, get guard() { return guard },
     gateRewrite: idleRewrite || change !== undefined,
     lockAsks: change !== undefined || (replaceFromEntryId === undefined && opts.preserveRejectPolicies && rejectAsk),
     supersede: !change && guard === undefined && !rejectAsk && input.origin === 'human' && input.whenBusy !== 'reject',
@@ -689,6 +709,11 @@ type Admission = Extract<Awaited<ReturnType<typeof preflight>>, { status: 'ready
 
 async function commitInput(ctx: ConversationCtx, id: number, opts: SubmitInputOptions, plan: Admission): Promise<ConversationSubmissionAccepted> {
   const { conversation, input, content, change, replaceFromEntryId, check } = plan
+  if (plan.verifyRevisions) {
+    check()
+    await plan.verifyRevisions()
+    check()
+  }
   const admit = async (oneTurnModel?: DurableInputSubmitOptions['oneTurnModel']) => {
     const { submissionId, isolated } = await submitDurableInput({
       harness: ctx.harness, conversation, conversationId: id, tracker: ctx.tracker, input, content, oneTurnModel,
@@ -820,9 +845,11 @@ export async function continueConversation(
     throw new HelmxError('validation_error', `conversationId must be a positive safe integer (received ${String(id)})`, 400, { conversationId: id })
   }
   ctx.management.assertNotExclusive(id)
+  const assertResource = ctx.guardConversationAccess(id, ['control', 'run'])
   const assertContinueGuards = (): void => {
     ctx.checkGuards(id, opts?.mutationGuard, opts?.assertBeforeCommit)
     ctx.management.assertNotExclusive(id)
+    assertResource()
     assertNoPendingAsks(ctx, id, 'continue')
   }
   const { convMeta, conversation } = await openInputTarget(ctx, id)

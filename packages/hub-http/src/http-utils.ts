@@ -5,6 +5,8 @@
 import { promisify } from 'node:util'
 import { gzip as gzipCallback, gzipSync } from 'node:zlib'
 import {
+  ACTION_FINGERPRINT_HEADER,
+  ACTION_VERSION_HEADER,
   BodyError,
   HelmxError,
   readBody,
@@ -13,6 +15,7 @@ import {
   type CoreOperationProcessAuth,
   type PluginRouteMethod,
   type ProcessTokenScope,
+  type ResourceTick,
 } from '@helmx/protocol'
 import { stripUndefinedProperties, ValidationError } from '@helmx/kernel'
 import type { ProcessAuthActionMeta } from './process-auth.js'
@@ -38,6 +41,8 @@ export interface RouteContext {
   readonly authKind?: 'user' | 'process'
   readonly processScope?: ProcessTokenScope
   readonly assertProcessAuth?: (policy: CoreOperationProcessAuth, action: ProcessAuthActionMeta) => Promise<void>
+  readonly assertConversationAccess: (id: number, tick: ResourceTick) => void
+  readonly guardConversationRead: (id: number) => () => void
   readonly sse: SseTransportOptions
 }
 
@@ -76,6 +81,18 @@ export function errorToResponse(redactor: JsonRedactor | undefined, redactText: 
 
 export const describeError = (error: unknown): string =>
   error instanceof Error ? `${error.name}: ${error.message}\n${error.stack ?? ''}` : String(error)
+
+export function readActionContractHeaders(headers: Headers) {
+  const raw = headers.get(ACTION_VERSION_HEADER)
+  const fingerprint = headers.get(ACTION_FINGERPRINT_HEADER)
+  if (raw === null && fingerprint === null) return undefined
+  // Fetch folds duplicate request headers with commas. Neither field permits a list.
+  if (raw === null || fingerprint === null || !/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(Number(raw)) || !/^[a-f0-9]{64}$/.test(fingerprint)) {
+    throw new ValidationError(`Expected one ${ACTION_VERSION_HEADER} and one ${ACTION_FINGERPRINT_HEADER}`)
+  }
+  const version = Number(raw)
+  return { version, fingerprint }
+}
 
 export function bearerToken(request: Request): string | undefined {
   const header = request.headers.get('authorization')
@@ -124,7 +141,7 @@ function corsHeaders(origin: string | null): Record<string, string> {
   return origin === null ? {} : {
     'access-control-allow-origin': origin,
     'access-control-allow-methods': 'GET,POST,PUT,PATCH,DELETE,HEAD,OPTIONS',
-    'access-control-allow-headers': 'authorization,content-type,x-artifact-filename,x-artifact-mime-type,x-helmx-file-scope',
+    'access-control-allow-headers': `authorization,content-type,x-artifact-filename,x-artifact-mime-type,x-helmx-file-scope,${ACTION_VERSION_HEADER},${ACTION_FINGERPRINT_HEADER}`,
     'access-control-max-age': '600',
     vary: 'Origin',
   }
@@ -142,6 +159,9 @@ export function withCors(response: Response, origin: string | null): Response {
   if (Object.keys(headers).length === 0) return response
   for (const [k, v] of Object.entries(headers)) if (k !== 'vary') response.headers.set(k, v)
   appendHeaderToken(response.headers, 'access-control-expose-headers', 'X-Helmx-Plugin-Route')
+  for (const name of [ACTION_VERSION_HEADER, ACTION_FINGERPRINT_HEADER]) {
+    if (response.headers.has(name)) appendHeaderToken(response.headers, 'access-control-expose-headers', name)
+  }
   appendHeaderToken(response.headers, 'vary', 'Origin')
   return response
 }

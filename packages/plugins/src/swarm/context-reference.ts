@@ -56,7 +56,7 @@ export function buildSwarmMemberCompletionItem(input: {
   target: string
   redact?: (text: string) => string
 }): SwarmMemberCompletionItem {
-  return buildMentionCompletion({ ...input, provider: SWARM_PLUGIN_ID, prefix: SWARM_MEMBER_REF_PREFIX })
+  return buildMentionCompletion({ ...input, provider: SWARM_PLUGIN_ID, kind: 'member', prefix: SWARM_MEMBER_REF_PREFIX })
 }
 
 function describeMemberStatus(
@@ -107,6 +107,7 @@ export function resolveSwarmMemberContextReference(options: {
     )
   }
 
+  if (reference.kind !== 'member' || reference.range || reference.expectedRevision) throw new HelmxError('validation_error', 'Invalid swarm member reference', 400)
   const target = parseSwarmMemberReferenceId(reference.id)
   const participant = coordinator.groups.findGroupByParticipant(conversation.id)
   if (!participant) {

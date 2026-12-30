@@ -2,6 +2,7 @@
  * Behavior-parity regression tests for HTTP JSON Schema (AJV) body/query validation,
  * UTF-16 code-unit length caps, thin-dispatch routing parity, and CoreOperationRouter/RPC CAS parity.
  */
+import { workspaceFileRef } from '@helmx/protocol/browser'
 import assert from 'node:assert/strict'
 import { it, test } from 'vitest'
 import { CONVERSATION_CORE_OPERATIONS, HelmxError, REQUEST_SCHEMAS, validateProfileInput, type CoreOperationSpec } from '@helmx/protocol'
@@ -64,14 +65,14 @@ test('conversation input/fork/withdraw/promote/reset/asks validation & passthrou
       {
         text: '',
         references: [
-          { provider: 'core:workspace', id: 'src/a.ts#L1-L5', label: 'a.ts', hint: 'src' },
-          { provider: 'core:workspace', id: 'src/a.ts#L1-L5', label: 'dup ignored' },
-          { provider: 'builtin:notes', id: 'topics/overview.md', label: 'Overview', icon: 'file-text' },
+          { ...workspaceFileRef({ cwd: '/repo' }, 'src/a.ts'), range: { startLine: 1, endLine: 5 }, expectedRevision: 'a'.repeat(64), label: 'a.ts', hint: 'src' },
+          { ...workspaceFileRef({ cwd: '/repo' }, 'src/a.ts'), range: { startLine: 1, endLine: 5 }, expectedRevision: 'a'.repeat(64), label: 'dup ignored' },
+          { provider: 'builtin:notes', kind: 'note', id: 'topics/overview.md', label: 'Overview', icon: 'file-text' },
         ],
       },
       [1, '', { references: [
-        { provider: 'core:workspace', id: 'src/a.ts#L1-L5', label: 'a.ts', hint: 'src' },
-        { provider: 'builtin:notes', id: 'topics/overview.md', label: 'Overview', icon: 'file-text' },
+        { ...workspaceFileRef({ cwd: '/repo' }, 'src/a.ts'), range: { startLine: 1, endLine: 5 }, expectedRevision: 'a'.repeat(64), label: 'a.ts', hint: 'src' },
+        { provider: 'builtin:notes', kind: 'note', id: 'topics/overview.md', label: 'Overview', icon: 'file-text' },
       ] }],
     ],
     [{ text: 'hello', references: [] }, [1, 'hello', {}]],
@@ -80,9 +81,9 @@ test('conversation input/fork/withdraw/promote/reset/asks validation & passthrou
     {}, { text: 1 }, { text: 'x', whenBusy: 'nope' }, { text: 'x', whenPendingAsk: 'answer' },
     { text: 'x', whenPendingAsk: null }, { text: 'x', origin: 'robot' }, { text: 'x', meta: [1] },
     { text: 'x', meta: 'str' }, { text: 'x', attachments: 'a' }, { text: 'x', attachments: ['bad id!'] },
-    { text: 'x', references: 'not-array' }, { text: 'x', references: [{ provider: '', id: 'a', label: 'A' }] },
-    { text: 'x', references: [{ provider: 'core:workspace', id: 'a', label: 'line1\nline2' }] },
-    { text: 'x', references: Array.from({ length: 21 }, (_, idx) => ({ provider: 'core:workspace', id: `f-${idx}.ts`, label: `f-${idx}.ts` })) },
+    { text: 'x', references: 'not-array' }, { text: 'x', references: [{ provider: '', kind: 'document', id: 'a', label: 'A' }] },
+    { text: 'x', references: [{ ...workspaceFileRef({ cwd: '/repo' }, 'a'), label: 'line1\nline2' }] },
+    { text: 'x', references: Array.from({ length: 21 }, (_, idx) => ({ ...workspaceFileRef({ cwd: '/repo' }, `f-${idx}.ts`), label: `f-${idx}.ts` })) },
     { text: 'x', replaceFromEntryId: 2 ** 60 }, { text: 'x', replaceFromEntryId: 0 }, { text: 'x', unknown: 1 },
   ])
   assert.deepEqual(ports.conversations.submitInput.mock.calls, inputCases.map(([, expected]) => expected))
@@ -473,7 +474,9 @@ function dispatchArgs(method: string, path: string, body?: unknown) {
   const url = new URL(request.url)
   const segments = url.pathname.split('/').filter(Boolean)
   if (segments[0] === 'api') segments.shift()
-  return { request, method, segments, url, sse: { maxPendingBytes: DEFAULT_MAX_PENDING_BYTES, keepaliveMs: DEFAULT_KEEPALIVE_MS } }
+  const unexpected = () => assert.fail('unexpected conversation access')
+  return { request, method, segments, url, assertConversationAccess: unexpected, guardConversationRead: unexpected,
+    sse: { maxPendingBytes: DEFAULT_MAX_PENDING_BYTES, keepaliveMs: DEFAULT_KEEPALIVE_MS } }
 }
 
 test('core-operation-router: per-route pathParams/validators, query aliases, pre-merge bodySchema, and raw ctx', async () => {

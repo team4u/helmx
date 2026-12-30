@@ -934,7 +934,7 @@ export const PLUGIN_CLIENT_SHARED_EXPORTS = [
   'PluginSlot', 'PluginScope', 'MarkdownView', 'MarkdownText', 'CodeBlockView', 'ConversationActivityLine', 'ConversationPreview', 'GroupActivity', 'GroupComposer', 'ToolCallDetails', 'PresentedCard', 'CardLayoutPreview',
   'formatNavigationTargetHash', 'parseNavigationTarget', 'parseMarkdownAst', 'readMarkdownDocumentHeadings', 'slugifyMarkdownHeading',
   'newConversationRequestId', 'containsSensitiveCredentialPattern', 'isPluginSummaryActive', 'CONTEXT_REF_MAX_TOTAL_BYTES', 'MAX_CONTEXT_REFERENCES_PER_INPUT',
-  'validateEditToolResult', 'selectionReference', 'selectionSizeIssue', 'isRecord', 'asRecord', 'parseStrictArray', 'isPosInt', 'isNonNegInt',
+  'validateEditToolResult', 'workspaceFileRef', 'selectionReference', 'selectionSizeIssue', 'isRecord', 'asRecord', 'parseStrictArray', 'isPosInt', 'isNonNegInt',
   'readString', 'readNonEmptyString', 'readTrimmedString', 'readTrimmedStrings', 'readEnumValue',
   'formatErrorMessage', 'utf8ByteLength', 'truncateText', 'pad2',
   'getBoundedCacheEntry', 'putBoundedCacheEntry',

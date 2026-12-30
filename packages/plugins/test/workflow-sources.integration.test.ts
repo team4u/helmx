@@ -6,7 +6,7 @@ import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { createEnvFabric, type EnvFabric } from '@helmx/envfabric'
 import { testRegistryOf, withLocalSkillHome } from '@helmx/envfabric/testing'
 import type { KernelRuntime, EnvFabricFactory } from '@helmx/kernel'
-import { HelmxError, type BoundedFileReadResult, type NodeEnvRpcFunctions, type RpcResult, type ScopedFileReadOptions } from '@helmx/protocol'
+import { HelmxError, NODE_RPC_OFFER, type BoundedFileReadResult, type NodeEnvRpcFunctions, type RpcResult, type ScopedFileReadOptions } from '@helmx/protocol'
 import { WORKFLOW_PLUGIN_ID, type WorkflowRunSummary, type WorkflowSaveResult } from '../src/contracts.js'
 import { createSkillKitsPlugin, type SkillKitsStatusResponse } from '../src/skill-kits.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
@@ -95,7 +95,7 @@ async function registerVirtualRemoteNode(
   assert.ok(fabric, 'kernel did not create its EnvFabric')
   const reg = await testRegistryOf(fabric).register(
     fakeSocket as never,
-    { nodeId, token: issued.token, hostname: `${nodeId}.test`, platform: 'linux' },
+    { ...NODE_RPC_OFFER, nodeId, token: issued.token, hostname: `${nodeId}.test`, platform: 'linux' },
     () => ({
       envAbsolutePath: async ({ path, cwd }) => ({ ok: true, value: resPath(path, cwd) }),
       envCanonicalPath: async (r: { path: string; cwd?: string }) => { const p = resPath(r.path, r.cwd); return files.has(p) || computeDirs().has(p) ? { ok: true as const, value: p } : notFound(p) },

@@ -21,6 +21,7 @@
  * which reuses a verified `dist/` snapshot instead of re-running the full-program emit. File mtimes
  * are never consulted: git checkouts and worktree creation reset them wholesale.
  */
+import { PLUGIN_SDK_VERSION } from '@helmx/protocol';
 import { createHash } from 'node:crypto';
 import {
   existsSync,
@@ -960,8 +961,7 @@ function formatPackageDeclarations(pkgName, declarations) {
 /** Builds the complete deterministic SDK types bundle object. */
 export function buildSdkTypesBundle(options = {}) {
   const repoRoot = path.resolve(options.repoRoot ?? defaultRepoRoot);
-  const cliPkg = JSON.parse(readFileSync(path.join(repoRoot, 'packages/cli/package.json'), 'utf8'));
-  const sdkVersion = typeof cliPkg.version === 'string' && cliPkg.version.length > 0 ? cliPkg.version : '0.0.0';
+  const sdkVersion = String(PLUGIN_SDK_VERSION);
 
   const protocol = options.fromSource ? emitPackageDeclarations(repoRoot, 'protocol') : collectProtocolDeclarations(repoRoot);
   const sourceInputs = options.fromSource ? { protocol } : {};

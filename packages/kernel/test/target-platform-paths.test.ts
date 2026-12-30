@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
-import { HelmxError, type NodeRegisterInput } from '@helmx/protocol'
+import { NODE_RPC_OFFER, HelmxError, type NodeRegisterInput } from '@helmx/protocol'
 import { createEnvFabric } from '@helmx/envfabric'
 import type { ExecutionTargetPort } from '@helmx/kernel'
 import { createReadTool, createEditTool, createWriteTool, resolveTargetPath, runShell } from '../src/runtime/tools.js'
@@ -197,8 +197,8 @@ describe('NodeManager.resolveExecTarget & live WS EnvFabric.nodePlatformOf', () 
     }
 
     try {
-      const winWs = await registerFakeNode({ nodeId: 'fake-win', token: TOKEN, hostname: 'h1', platform: 'win32' })
-      const posixWs = await registerFakeNode({ nodeId: 'fake-posix', token: TOKEN, hostname: 'h2', platform: 'linux' })
+      const winWs = await registerFakeNode({ ...NODE_RPC_OFFER, nodeId: 'fake-win', token: TOKEN, hostname: 'h1', platform: 'win32' })
+      const posixWs = await registerFakeNode({ ...NODE_RPC_OFFER, nodeId: 'fake-posix', token: TOKEN, hostname: 'h2', platform: 'linux' })
       try {
         assert.equal(fabric.execution.nodePlatformOf('fake-win'), 'win32')
         assert.equal(fabric.execution.nodePlatformOf('fake-posix'), 'linux')

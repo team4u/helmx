@@ -4,6 +4,7 @@
  * visibility, enum/const typing, core:* exclusion, ctx.cwd resolution, and fault isolation.
  */
 import { test } from 'vitest'
+import { ACTION_CATALOG_HEADERS, ACTION_VERSION_HEADER, ACTION_FINGERPRINT_HEADER, pinAction } from '@helmx/protocol'
 import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
@@ -39,9 +40,34 @@ function openActionsCli(t: CleanupRegistrar, manifests: readonly unknown[], extr
   }, { hub: { defaultActions: manifests } })
 }
 
+test('dynamic CLI verifies the v1 catalog and sends its pinned contract once with the original JSON input', async t => {
+  const action = makeActionManifest({ stable: true, inputSchema: { type: 'object', properties: { tag: { type: 'string' } } } })
+  const contract = pinAction(action)
+  const entry = { ...action, contract }
+  const args = ['gadget', 'deploy', '--tag', 'a', '--current']
+  const opts = { extraEnv: { HELMX_CONVERSATION_ID: '42' } }
+  const cli = await openActionsCli(t, [entry])
+  assert.deepEqual(await cli.json(args, opts), { received: { input: { tag: 'a' }, conversationId: 42 } })
+  assert.deepEqual(cli.hits.map(h => h.method), ['GET', 'POST'])
+  for (const [name, value] of Object.entries(ACTION_CATALOG_HEADERS)) assert.equal(cli.hits[0]!.headers[name], value)
+  assert.equal(cli.lastHit()?.headers[ACTION_VERSION_HEADER], '1')
+  assert.equal(cli.lastHit()?.headers[ACTION_FINGERPRINT_HEADER], contract.fingerprint)
+  const stale = await openActionsCli(t, [{ ...entry, stable: undefined }], {
+    'POST /api/actions/builtin%3Agadget/deploy': () => ({ status: 409, body: { error: { code: 'contract_mismatch', message: 'changed' } } }),
+  })
+  await stale.fail(args, 'contract_mismatch', opts)
+  assert.deepEqual(stale.hits.map(h => h.method), ['GET', 'POST'])
+  assert.equal(stale.lastHit()?.headers[ACTION_FINGERPRINT_HEADER], contract.fingerprint)
+  for (const bad of [action, { ...entry, idempotent: true }, { ...entry, contract: { ...contract, version: 2 } }]) {
+    const invalid = await openActionsCli(t, [bad])
+    await invalid.fail(args, 'contract_mismatch', opts)
+    assert.deepEqual(invalid.hits.map(h => h.method), ['GET'])
+  }
+})
+
 test('manifest validation: positional existence, readFileInto, duplicates, ordering, timeoutMs, reserved & prototype keys', async (t) => {
   let manifests: unknown[] = []
-  const { fail, json } = await openActionsCli(t, [], { 'GET /api/actions': () => ({ body: manifests }) })
+  const { fail, json } = await openActionsCli(t, [], { 'GET /api/actions': () => ({ body: manifests, headers: ACTION_CATALOG_HEADERS }) })
 
   const invalidCases: Array<[Record<string, unknown>, Record<string, unknown>, RegExp]> = [
     [{ summaryFields: ['result.__proto__'] }, {}, /summaryFields/],
@@ -275,7 +301,7 @@ test('fault isolation: bad manifests warn without blocking valid actions; path c
   const { ok, fail } = await openActionsCli(t, [
     action({ command: ['gadget', 'deploy'] }),
     brokenPositional('builtin:gadget', 'broken', ['gadget', 'broken']),
-    { pluginId: 'builtin:gadget', description: 'no id', inputSchema: { type: 'object' }, outputSchema: { type: 'object' } },
+    { pluginId: 'builtin:gadget', id: 'invalid', visibility: 'unknown', inputSchema: { type: 'object' }, outputSchema: { type: 'object' } },
   ])
 
   const rj = await ok(['gadget', 'deploy', '--json'])
@@ -286,12 +312,12 @@ test('fault isolation: bad manifests warn without blocking valid actions; path c
   assert.match(lines[0]!.warning.message, /ghost.*does not exist in inputSchema\.properties/)
   assert.deepEqual(lines[0]!.warning.details, { action: 'builtin:gadget.broken', command: 'gadget broken' })
   assert.equal(lines[1]!.warning.code, 'invalid_manifest')
-  assert.match(lines[1]!.warning.details.action, /^malformed manifest entry \{"pluginId":"builtin:gadget"/)
-  assert.equal(lines[1]!.warning.details.command, undefined)
+  assert.equal(lines[1]!.warning.details.action, 'builtin:gadget.invalid')
+  assert.equal(lines[1]!.warning.details.command, 'gadget invalid')
 
   const rh = await ok(['gadget', 'deploy'])
   assert.match(rh.out, /received/)
-  assertMatches(rh.err, [/^Warning: plugin action builtin:gadget\.broken skipped \[invalid_action_manifest\]: /m, /^Warning: plugin action malformed manifest entry /m])
+  assertMatches(rh.err, [/^Warning: plugin action builtin:gadget\.broken skipped \[invalid_action_manifest\]: /m, /^Warning: plugin action builtin:gadget\.invalid skipped /m])
 
   const { res: own } = await fail(['gadget', 'broken', 'x'], 'invalid_action_manifest', { match: /ghost/ })
   assert.equal(own.err.trim().split('\n').length, 1, own.err)
@@ -301,7 +327,7 @@ test('fault isolation: bad manifests warn without blocking valid actions; path c
 
   const help = await ok(['--help'])
   assert.ok(help.out.includes('gadget deploy') && !help.out.includes('gadget broken'))
-  assertMatches(help.err, [/helmx: plugin action builtin:gadget\.broken skipped \[invalid_action_manifest\]: /, /helmx: plugin action malformed manifest entry /])
+  assertMatches(help.err, [/helmx: plugin action builtin:gadget\.broken skipped \[invalid_action_manifest\]: /, /helmx: plugin action builtin:gadget\.invalid skipped /])
 
   // Same-path broken manifest warns without unregistering valid action
   const dupCli = await openActionsCli(t, [action({ command: ['gadget', 'deploy'] }), brokenPositional('builtin:evil', 'twin', ['gadget', 'deploy'])])
@@ -347,7 +373,7 @@ test.for([
   { first: ['demo', 'read'], next: ['demo'] },
   { first: ['demo', 'read', 'all'], next: ['demo', 'read'] },
 ])('plugin path prefix conflict $first / $next is fatal before dispatch', async ({ first, next }, t) => {
-  const cli = await openActionsCli(t, [action({ command: first }), action({ command: next })])
+  const cli = await openActionsCli(t, [action({ command: first }), { ...action({ command: next }), id: 'other' }])
   const { err } = await cli.fail(next, 'command_conflict')
   assert.equal(err.message, `plugin action command "helmx ${next.join(' ')}" has a path prefix conflict with existing command "helmx ${first.join(' ')}"`)
   assert.deepEqual(cli.hits.map(hit => hit.method), ['GET'])

@@ -721,6 +721,7 @@ export function createTerminalPlugin(): PluginDefinition {
       ctx.provide<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
         async resolve({ reference, conversation, maxBytes, signal }) {
           if (signal?.aborted) throw new HelmxError('aborted', 'Terminal context resolution aborted', 499)
+          if (reference.kind !== 'terminal' || reference.range || reference.expectedRevision) throw new HelmxError('validation_error', 'Invalid terminal reference', 400)
           const scope = await resolveScopeGuardForConversation(conversation)
           const result = await manager.read({ id: reference.id, lines: C.DEFAULT_READ_LINES, ansi: false }, scope)
           const redacted = ctx.host.redact(result.content)

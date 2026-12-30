@@ -36,14 +36,14 @@ export const PLUGIN_SRC = (id: string, version = '0.1.0'): string =>
 
 export function writeLocalPlugin(parent: string, id: string, version = '0.1.0'): string {
   const dir = join(parent, id)
-  writeJson(join(dir, 'plugin.json'), { id, version, main: 'index.mjs' })
+  writeJson(join(dir, 'plugin.json'), { sdk: { min: 1, max: 1 }, id, version, main: 'index.mjs' })
   writeFileSync(join(dir, 'index.mjs'), PLUGIN_SRC(id, version))
   return dir
 }
 
 export function writeMinimalTsPlugin(parentDir: string, id: string, extraFiles: Record<string, string> = {}): string {
   const dir = join(parentDir, id)
-  writeJson(join(dir, 'plugin.json'), { id, main: 'index.ts' })
+  writeJson(join(dir, 'plugin.json'), { sdk: { min: 1, max: 1 }, id, main: 'index.ts' })
   writeFiles(dir, { 'index.ts': `export default { id: '${id}', definePlugin() {} }\n`, ...extraFiles })
   return dir
 }

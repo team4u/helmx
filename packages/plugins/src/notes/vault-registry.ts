@@ -1,6 +1,7 @@
 /**
  * Default + external Notes Vault registry and managed `notes` profile bootstrap.
  */
+import { randomBytes } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import {
@@ -30,24 +31,34 @@ export interface VaultRegistryDeps {
   readonly dataDir: string
   readonly host: VaultRegistryHost
   readonly sourcesDoc: PluginDocHandle<NotesSourcesDoc>
+  readonly defaultBinding: PluginDocHandle<DefaultVaultBinding | null>
   readonly getConfig: () => NotesPluginConfig
 }
-export interface ResolvedVaultTarget {
-  id: string; label: string; nodeId: string; vaultDir: string; isDefault: boolean; fs: ScopedNodeFs
+
+export const newBindingId = () => randomBytes(16).toString('hex')
+export interface DefaultVaultBinding { nodeId: string; vaultDir: string; bindingId: string }
+export interface VaultBinding extends DefaultVaultBinding { id: string; label: string; isDefault: boolean }
+export interface ResolvedVaultTarget extends VaultBinding { fs: ScopedNodeFs }
+
+export function bindingChanged(): never {
+  throw new HelmxError('resource_changed', 'Notes Vault binding changed. Select the note again.', 409)
 }
+
 export interface VaultRegistry {
   isNodeOnline(nodeId: string): boolean
   assertNodeOnline(nodeId: string): void
   verifyNodeRegisteredAndOnline(nodeId: string): void
   resolveDefaultVaultCoordinates(): Promise<{ nodeId: string; vaultDir: string }>
   ensureDefaultVaultSubdirsIfOnline(nodeId: string, vaultDir: string, signal?: AbortSignal): Promise<void>
-  resolveVaultTarget(rawVault?: string): Promise<ResolvedVaultTarget>
+  refreshDefaultBinding(): void
+  resolveVaultBinding(rawVault?: string, expectedBindingId?: string): VaultBinding
+  resolveVaultTarget(rawVault?: string, expectedBindingId?: string): Promise<ResolvedVaultTarget>
   probeVaultExistsWhenOnline(nodeId: string, vaultDir: string, signal?: AbortSignal): Promise<{ online: boolean; exists: boolean }>
   listAllVaults(signal?: AbortSignal): Promise<NotesVaultInfo[]>
 }
 
 export function createVaultRegistry(deps: VaultRegistryDeps): VaultRegistry {
-  const { dataDir, host, sourcesDoc, getConfig } = deps
+  const { dataDir, host, sourcesDoc, defaultBinding, getConfig } = deps
   const findExternalVault = (vaultId: string): NotesVaultSource | undefined =>
     readVaultSources(sourcesDoc.get()).find((v) => v.id === vaultId)
   const isNodeOnline = (nodeId: string): boolean => nodeId === 'local' || host.nodeIpc.isOnline(nodeId)
@@ -70,7 +81,7 @@ export function createVaultRegistry(deps: VaultRegistryDeps): VaultRegistry {
     assertNodeOnline(nodeId)
   }
 
-  const resolveDefaultVaultCoordinates = async (): Promise<{ nodeId: string; vaultDir: string }> => {
+  const defaultCoordinates = (): { nodeId: string; vaultDir: string } => {
     const { vaultNodeId: nodeId = 'local', vaultDir } = getConfig()
     const configured = vaultDir?.trim()
     if (!configured) {
@@ -80,6 +91,37 @@ export function createVaultRegistry(deps: VaultRegistryDeps): VaultRegistry {
     }
     const platform = nodeId === 'local' ? process.platform : host.nodeIpc.nodePlatform?.(nodeId)
     return { nodeId, vaultDir: validateAbsoluteDirPathForNode(configured, nodeId, platform).normalizedPath }
+  }
+
+  const resolveDefaultVaultCoordinates = async () => defaultCoordinates()
+  // A read-only action must never allocate an identity. Rotate on activation and config events only.
+  const refreshDefaultBinding = () => {
+    const current = defaultBinding.get()
+    let coordinates: ReturnType<typeof defaultCoordinates>
+    try { coordinates = defaultCoordinates() } catch (error) {
+      if (!(error instanceof HelmxError && error.code === 'validation_error')) throw error
+      // Keep the registration unusable until a valid configuration is supplied. Resolution reports the validation error.
+      if (current) defaultBinding.set(null)
+      return
+    }
+    const { nodeId, vaultDir } = coordinates
+    if (current?.nodeId !== nodeId || current.vaultDir !== vaultDir) {
+      defaultBinding.set({ nodeId, vaultDir, bindingId: newBindingId() })
+    }
+  }
+  const resolveVaultBinding = (rawVault?: string, expectedBindingId?: string): VaultBinding => {
+    const id = normalizeVaultIdParam(rawVault)
+    if (id === NOTES_DEFAULT_VAULT_ID) {
+      const { nodeId, vaultDir } = defaultCoordinates()
+      const current = defaultBinding.get()
+      if (!current || !/^[0-9a-f]{32}$/.test(current.bindingId) || current.nodeId !== nodeId || current.vaultDir !== vaultDir ||
+          (expectedBindingId !== undefined && expectedBindingId !== current.bindingId)) bindingChanged()
+      return { ...current, id, label: DEFAULT_VAULT_LABEL, isDefault: true }
+    }
+    const ext = findExternalVault(id)
+    if (expectedBindingId !== undefined && expectedBindingId !== ext?.bindingId) bindingChanged()
+    if (!ext) throw new HelmxError('not_found', `Notes Vault '${id}' is not registered`, 404, { vault: id })
+    return { id, label: ext.label, nodeId: ext.nodeId, vaultDir: ext.path, bindingId: ext.bindingId, isDefault: false }
   }
 
   const ensureLocalVaultSubdirs = async (vaultDir: string): Promise<void> => {
@@ -110,7 +152,7 @@ export function createVaultRegistry(deps: VaultRegistryDeps): VaultRegistry {
   }
 
   const buildVaultInfo = async (
-    entry: { id: string; label: string; nodeId: string; path: string; isDefault: boolean },
+    entry: NotesVaultSource & { isDefault: boolean },
     signal?: AbortSignal,
   ): Promise<NotesVaultInfo> => ({ ...entry, ...(await probeVaultExistsWhenOnline(entry.nodeId, entry.path, signal)) })
 
@@ -120,24 +162,19 @@ export function createVaultRegistry(deps: VaultRegistryDeps): VaultRegistry {
     verifyNodeRegisteredAndOnline,
     resolveDefaultVaultCoordinates,
     ensureDefaultVaultSubdirsIfOnline,
-    async resolveVaultTarget(rawVault) {
-      const vaultId = normalizeVaultIdParam(rawVault)
-      if (vaultId === NOTES_DEFAULT_VAULT_ID) {
-        const { nodeId, vaultDir } = await resolveDefaultVaultCoordinates()
-        assertNodeOnline(nodeId)
-        return { id: NOTES_DEFAULT_VAULT_ID, label: DEFAULT_VAULT_LABEL, nodeId, vaultDir, isDefault: true, fs: host.scopedFs({ nodeId, rootPath: vaultDir }) }
-      }
-      const ext = findExternalVault(vaultId)
-      if (!ext) throw new HelmxError('not_found', `Notes Vault '${vaultId}' is not registered`, 404, { vault: vaultId })
-      assertNodeOnline(ext.nodeId)
-      return { id: ext.id, label: ext.label, nodeId: ext.nodeId, vaultDir: ext.path, isDefault: false, fs: host.scopedFs({ nodeId: ext.nodeId, rootPath: ext.path }) }
+    refreshDefaultBinding,
+    resolveVaultBinding,
+    async resolveVaultTarget(rawVault, expectedBindingId) {
+      const binding = resolveVaultBinding(rawVault, expectedBindingId)
+      assertNodeOnline(binding.nodeId)
+      return { ...binding, fs: host.scopedFs({ nodeId: binding.nodeId, rootPath: binding.vaultDir }) }
     },
     probeVaultExistsWhenOnline,
     async listAllVaults(signal) {
-      const { nodeId: defaultNodeId, vaultDir: defaultPath } = await resolveDefaultVaultCoordinates()
+      const { vaultDir: path, ...primary } = resolveVaultBinding()
       const entries = [
-        { id: NOTES_DEFAULT_VAULT_ID, label: DEFAULT_VAULT_LABEL, nodeId: defaultNodeId, path: defaultPath, isDefault: true },
-        ...readVaultSources(sourcesDoc.get()).map((s) => ({ id: s.id, label: s.label, nodeId: s.nodeId, path: s.path, isDefault: false })),
+        { ...primary, path },
+        ...readVaultSources(sourcesDoc.get()).map(s => ({ ...s, isDefault: false })),
       ]
       return Promise.all(entries.map((entry) => buildVaultInfo(entry, signal)))
     },

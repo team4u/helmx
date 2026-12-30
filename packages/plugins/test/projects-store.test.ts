@@ -19,7 +19,7 @@ import {
 
 const workspace = { kind: 'workspace', id: 'ws', name: 'Repo', cwd: '/repo', nodeId: 'local' }
 const file = { kind: 'file', id: 'doc', name: 'Readme', path: 'D:\\repo\\README.md', nodeId: 'windows' }
-const reference = { kind: 'reference', id: 'note', name: 'Plan', reference: { provider: 'builtin:notes', id: '1', label: 'Note' } }
+const reference = { kind: 'reference', id: 'note', name: 'Plan', reference: { provider: 'builtin:notes', kind: 'note', id: '1', label: 'Note' } }
 
 const fromDefault = { fromProjectId: DEFAULT_PROJECT_ID }
 const personal = { id: DEFAULT_PROJECT_ID, label: '个人空间' }
@@ -28,7 +28,7 @@ function withMemberships(t: Parameters<typeof openPluginHostHarness>[0], options
   const sessionDocs = options.sessionDocs ?? new MemorySessionDocStore()
   if (!options.sessionDocs) {
     for (const c of options.seedConversations ?? []) {
-      if (c.parentConversationId === undefined) sessionDocs.setParsed(pluginId, PROJECT_MEMBERSHIP_DOC, c.id, { projectId: DEFAULT_PROJECT_ID, joinedAt: 1 })
+      if (c.parentConversationId === undefined) sessionDocs.setParsed(pluginId, PROJECT_MEMBERSHIP_DOC, c.id, { projectId: DEFAULT_PROJECT_ID, joinedAt: 1, generation: 1 })
     }
   }
   return openPluginHostHarness(t, { ...options, sessionDocs })
@@ -77,7 +77,7 @@ for (const [count, oldBytes] of [[1_000, 58_108], [10_000, 580_108], [36_155, 2_
     const group = { id: 'p'.repeat(36), label: 'Project' }
     const startId = 1_000_000_000_000_000
     const ids = Array.from({ length: count }, (_, i) => startId + i)
-    for (const id of ids) sessionDocs.put(pluginId, PROJECT_MEMBERSHIP_DOC, id, JSON.stringify({ projectId: group.id, joinedAt: 1 }))
+    for (const id of ids) sessionDocs.put(pluginId, PROJECT_MEMBERSHIP_DOC, id, JSON.stringify({ projectId: group.id, joinedAt: 1, generation: 1 }))
     const last = ids.at(-1)!
     const kv = new MemoryKvStore()
     kv.setParsed(pluginId, 'projects', group.id, { id: group.id, name: group.label, createdAt: 1, updatedAt: 1, resources: [] })
@@ -154,7 +154,7 @@ test('projects actions are public, query safe and expose only the three context 
   assert.deepEqual(new Set(provider.impl.list()), new Set([project, home]))
   assert.deepEqual(await h.act('get', { projectId: project.id }), project)
   assert.deepEqual(await h.act('list', {}), { projects: provider.impl.list() })
-  assert.deepEqual(await h.act('current', {}, { conversationId: 1 }), { project: home, membership: h.membership(1) })
+  assert.deepEqual(await h.act('current', {}, { conversationId: 1 }), { project: home, membership: h.membership(1), membershipGeneration: 1 })
   assert.equal(h.directory().revision, revision)
   await assertRejectsCode(() => h.act('current', {}), 'validation_error')
 })
@@ -451,6 +451,7 @@ test('fork initialization follows execution ancestry, preserves source placement
   settleFork(false)
   assert.equal(h.directory().revision, before)
   await move()
+  assert.throws(() => initial.reserve(8), { code: 'project_membership_conflict' })
   await assertRejectsCode(remove, 'project_conversation_busy', 409)
   settleCreate(false)
   await remove()
@@ -465,8 +466,9 @@ test('only roots move, descendants resolve dynamically, independent forks and un
   assert.deepEqual(h.membership(1), joined)
   assert.deepEqual(h.store.members(a.id), [1])
   assert.deepEqual(h.membership(4), null)
-  assert.deepEqual(await h.act('current', { conversationId: 4 }), { project: a, membership: null })
-  assert.deepEqual(await h.act('current', { conversationId: 1 }, { conversationId: 5 }), { project: a, membership: joined })
+  assert.equal(joined.generation, 2)
+  assert.deepEqual(await h.act('current', { conversationId: 4 }), { project: a, membership: null, membershipGeneration: 2 })
+  assert.deepEqual(await h.act('current', { conversationId: 1 }, { conversationId: 5 }), { project: a, membership: joined, membershipGeneration: 2 })
   await assertRejectsCode(() => h.act('current', { conversationId: 99 }), 'not_found', 404)
   assert.equal(h.store.resolve(5)?.id, DEFAULT_PROJECT_ID)
   assert.equal(h.store.resolve(99), undefined)
@@ -603,8 +605,8 @@ test('an interrupted transfer keeps remaining members resolvable and blocked unt
 })
 
 test('startup diagnoses missing, invalid, dangling and child memberships without repairing them', async t => {
-  const valid = { projectId: DEFAULT_PROJECT_ID, joinedAt: 1 }
-  for (const record of [undefined, { projectId: DEFAULT_PROJECT_ID }, { ...valid, projectId: 'missing' }, valid]) {
+  const valid = { projectId: DEFAULT_PROJECT_ID, joinedAt: 1, generation: 1 }
+  for (const record of [undefined, { projectId: DEFAULT_PROJECT_ID, joinedAt: 1 }, { ...valid, generation: 0 }, { ...valid, projectId: 'missing' }, valid]) {
     const sessionDocs = new MemorySessionDocStore()
     if (record) sessionDocs.setParsed(pluginId, PROJECT_MEMBERSHIP_DOC, 1, record)
     if (record === valid) sessionDocs.setParsed(pluginId, PROJECT_MEMBERSHIP_DOC, 3, valid)

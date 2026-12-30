@@ -151,7 +151,11 @@ async function workFixture(t: TestContext, mode: 'existing' | 'attached' | 'isol
     text: 'Review the release', requestId: 'review',
     ...(existing ? { targetConversationId: existing.id } : { cwd, model: 'faux/faux-1', thinkingLevel: 'low' }),
     ...(mode === 'isolated' && { isolation: 'worktree' }),
-  }, { conversationId: source.id }) as MessageReceipt
+  }, { conversationId: source.id }, mode === 'isolated' ? {
+    surface: 'http', authKind: 'process', callerPrincipal: 'plugin:test:worker',
+    allowActions: plugins.listActions().filter(a => [WORKTREE_PLUGIN_ID, COLLABORATION_PLUGIN_ID, PROJECTS_PLUGIN_ID].includes(a.pluginId)).map(a => `${a.pluginId}.${a.id}`),
+  } : undefined) as MessageReceipt
+  assert.equal(conversations.getConversation(source.id).cwd, cwd)
   await conversations.waitForIdle(id)
   const current = () => conversations.getConversation(id)
   const detach = async () => {

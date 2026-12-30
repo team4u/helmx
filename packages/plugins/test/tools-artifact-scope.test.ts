@@ -26,6 +26,7 @@ async function makeDeps(dir: string, extra: Partial<HelmxToolDeps> = {}): Promis
   await ensureDataDir(dir)
   const stash = new SecretStash()
   const deps: HelmxToolDeps = {
+    assertNodeAccess() {},
     dataDir: dir, defaultCwd: dir, hubUrl: 'http://127.0.0.1:3202', redact: (t) => stash.redact(t),
     artifacts: new ArtifactService(dir, new InMemoryArtifactRepository(), stash), envFabric: localExecution, ...extra,
   }

@@ -2,10 +2,10 @@
 import { pickDefinedFields, compareStrictSemver, isStrictSemver, type HubActivityCounts } from '@helmx/protocol'
 import {
   commitAndSwitchHubRelease, isBlockedVersionActive, readBlockedRelease, readCurrentRelease,
-  hubLogPath, resolveBlockedCooldownMs, withUpdateLock,
+  resolveBlockedCooldownMs, withUpdateLock, assertHubSwitch,
   readHubPidRecord, type LaunchConfig,
 } from '@helmx/env-io'
-import { defaultHubUpdateCore, stageHubRelease, type HubUpdateCore } from '@helmx/env-io/hub-payload'
+import { assertInstallIsolation, defaultHubUpdateCore, stageHubRelease, type HubUpdateCore } from '@helmx/env-io/hub-payload'
 import { defaultHubDataDir, launchConfig } from './layout.js'
 import { isAliveOf, UsageError, type LauncherIo } from './io.js'
 import { startHubLocked, stopHubGracefulLocked, withLifecycleLock } from './process.js'
@@ -71,19 +71,22 @@ export async function performHubUpdate(options: PerformUpdateOptions): Promise<U
     const current = await readCurrentRelease(root)
     const previousVersion = current?.version ?? null
     const unchanged = { previousVersion, targetVersion, changed: false, restarted: false, started: false }
+    const config = await launchConfig(root, io.env, options.launchFlags)
+    const dataDir = config.dataDir ?? defaultHubDataDir(io.env)
+    assertInstallIsolation(root, dataDir, io.env)
+    await assertHubSwitch(root, current, dataDir)
     if (previousVersion === targetVersion && options.force !== true) return unchanged
     if (previousVersion !== null && compareStrictSemver(targetVersion, previousVersion) < 0 && options.force !== true) {
       throw new UsageError(`target version ${targetVersion} is older than current ${previousVersion}; pass --force to downgrade deliberately`, 'downgrade_rejected')
     }
 
-    const config = await launchConfig(root, io.env, options.launchFlags)
     const staged = await stageHubRelease({
       env: io.env,
       core,
       root,
       version: targetVersion,
       pkgName: options.pkgName,
-      dataDir: config.dataDir ?? defaultHubDataDir(io.env),
+      dataDir,
       ...pickDefinedFields(options, 'registryUrl', 'tarballPath', 'fetchFn', 'payloadCheckTimeoutMs'),
       ...(options.force ? { force: true } : {}),
     })
@@ -100,7 +103,10 @@ export async function performHubUpdate(options: PerformUpdateOptions): Promise<U
           return { ...unchanged, deferred: { reason: 'hub_busy', counts: gate.counts } }
         }
       }
-      if (wasRunning) await stopHubGracefulLocked(root, io, pickDefinedFields(options, 'stopTimeoutMs', 'fetchFn'))
+      const effective = await launchConfig(root, io.env, options.launchFlags)
+      if ((effective.dataDir ?? defaultHubDataDir(io.env)) !== dataDir || (wasRunning && (pidRecord.dataDir ?? defaultHubDataDir(io.env)) !== dataDir)) {
+        throw new UsageError('Hub data directory changed during staging or differs from the running Hub', 'hub_data_directory_mismatch')
+      }
 
       const { started } = await commitAndSwitchHubRelease({
         root,
@@ -108,18 +114,16 @@ export async function performHubUpdate(options: PerformUpdateOptions): Promise<U
         targetEntryPath: staged.entryPath,
         previousRecord: current,
         shouldStart: wasRunning || options.startIfNotRunning === true,
-        restartPreviousOnRollback: wasRunning,
-        logPathHint: hubLogPath(root),
+        env: io.env, dataDir, checkTimeoutMs: options.payloadCheckTimeoutMs,
+        stopPrevious: wasRunning ? async () => {
+          await stopHubGracefulLocked(root, io, pickDefinedFields(options, 'stopTimeoutMs', 'fetchFn'))
+        } : undefined,
         startRelease: ({ phase }) => startHubLocked(root, io, {
-          flags: options.launchFlags,
+          flags: { ...effective, dataDir },
           healthTimeoutMs: phase === 'rollback' ? options.rollbackHealthTimeoutMs ?? options.healthTimeoutMs : options.healthTimeoutMs,
           ...pickDefinedFields(options, 'pollMs', 'fetchFn'),
         }),
-        formatRestored: (oldStart, prev) => `rolled back to ${prev.version} (pid ${oldStart.pid}, ${oldStart.url})`,
-        onStartError: (healthError) =>
-          healthError instanceof UsageError && healthError.code === 'hub_already_running'
-            ? new UsageError(`current.json was committed to ${targetVersion}, but another hub instance was started concurrently and was not restarted by this update; stop or restart it manually when convenient`, 'update_race_with_start')
-            : 'rollback',
+        onLog: message => io.err(`${message}\n`),
       })
       if (!started) return { ...unchanged, changed: true }
       return { previousVersion, targetVersion, changed: true, restarted: wasRunning, started: !wasRunning, pid: started.pid, url: started.url }

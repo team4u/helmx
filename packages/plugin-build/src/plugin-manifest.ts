@@ -4,7 +4,7 @@
  */
 import { lstatSync, readFileSync, statSync, type Stats } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
-import { HelmxError, PREBUILT_CLIENT_DIR_NAME, type PluginClientNpmRoot } from '@helmx/protocol';
+import { HelmxError, isPlainObject, PLUGIN_SDK_VERSION, PREBUILT_CLIENT_DIR_NAME, type PluginClientNpmRoot, type PluginSdkRange } from '@helmx/protocol';
 import {
   assertContainedInPluginDir,
   assertPluginEntryRegularFile,
@@ -31,7 +31,6 @@ export interface InspectPluginDirManifestOptions {
   readonly ioErrorStatus?: number;
   readonly manifestErrorCode?: ManifestErrorCode;
   readonly manifestErrorStatus?: number;
-  readonly readPackageJson?: 'always' | 'when-no-plugin-json';
   readonly allowNonObjectPackageJson?: boolean;
 }
 
@@ -197,7 +196,7 @@ export function inspectPluginDirManifest(dirPath: string, options: InspectPlugin
   }
   const dir: ManifestDirContext = { dirLabel, dirAbs, dirReal };
   const pluginJson = readOptionalManifestJson(dir, 'plugin.json', policy).obj;
-  const pkgResult = options.readPackageJson === 'when-no-plugin-json' && pluginJson ? {} : readOptionalManifestJson(dir, 'package.json', policy);
+  const pkgResult = readOptionalManifestJson(dir, 'package.json', policy);
   const helmxRaw = pkgResult.obj?.['helmx'];
   if (helmxRaw !== undefined && (typeof helmxRaw !== 'object' || helmxRaw === null || Array.isArray(helmxRaw))) {
     throw new HelmxError(policy.manifestErrorCode, `External plugin ${dir.dirLabel} package.json helmx field must be an object`, policy.manifestErrorStatus, {
@@ -214,6 +213,35 @@ export function inspectPluginDirManifest(dirPath: string, options: InspectPlugin
     ...(pkgResult.nonObject ? { packageJsonNonObject: true } : {}),
     ...(helmxRaw ? { helmxField: helmxRaw as Record<string, unknown> } : {}),
   };
+}
+
+/** Preserve SDK diagnostics through source lookup and reload, including invalid manifest ranges. */
+export class PluginSdkError extends HelmxError {}
+
+export function requirePluginSdk(m: InspectedPluginDirManifest): PluginSdkRange {
+  const manifest = m.pluginJson ?? m.helmxField;
+  if (!manifest) {
+    throw new HelmxError('plugin_manifest_missing', `External plugin ${m.dirLabel} is missing an explicit manifest (requires plugin.json or package.json#helmx with "main" and "sdk")`, 400, {
+      [m.dirDetailKey]: m.dirLabel,
+    });
+  }
+  const source = m.pluginJson ? 'plugin.json' : 'package.json#helmx';
+  const details = { [m.dirDetailKey]: m.dirLabel, source, field: 'sdk', hostSdkVersion: PLUGIN_SDK_VERSION };
+  const sdk = manifest['sdk'];
+  const invalid = (reason: string) => new PluginSdkError(m.manifestErrorCode, `External plugin ${m.dirLabel} ${source}.sdk ${reason} (host SDK v${PLUGIN_SDK_VERSION})`, 400, details);
+  if (m.pluginJson && m.helmxField?.['sdk'] !== undefined) throw invalid('must be declared only in plugin.json when it supplies main');
+  if (!isPlainObject(sdk)) throw invalid('must declare an inclusive range { min, max }');
+  const { min, max } = sdk;
+  if (Object.keys(sdk).length !== 2 || typeof min !== 'number' || typeof max !== 'number' ||
+      !Number.isSafeInteger(min) || !Number.isSafeInteger(max) || min < 1 || max < min) {
+    throw invalid('requires exactly two positive safe integers with min <= max');
+  }
+  if (PLUGIN_SDK_VERSION < min || PLUGIN_SDK_VERSION > max) {
+    throw new PluginSdkError('plugin_sdk_incompatible',
+      `External plugin ${m.dirLabel} requires SDK v${min}..v${max}, host provides v${PLUGIN_SDK_VERSION}. Install a compatible plugin or host release.`,
+      422, { ...details, sdk: { min, max } });
+  }
+  return { min, max };
 }
 
 function readStrictStringFrom(m: InspectedPluginDirManifest, obj: Record<string, unknown> | undefined, src: string, field: string): string | undefined {
@@ -279,15 +307,19 @@ export function readLoaderManifestLists(m: InspectedPluginDirManifest): { readon
 }
 
 export function resolvePluginEntryFromManifest(inspected: InspectedPluginDirManifest, options: ResolvePluginEntryOptions = {}): string {
+  return resolvePluginManifest(inspected, options).entryPath;
+}
+
+export function resolvePluginManifest(inspected: InspectedPluginDirManifest, options: ResolvePluginEntryOptions = {}) {
+  const sdk = requirePluginSdk(inspected);
+  return { sdk, entryPath: resolveEntryPath(inspected, options) };
+}
+
+function resolveEntryPath(inspected: InspectedPluginDirManifest, options: ResolvePluginEntryOptions): string {
   const { dirLabel, dirAbs, dirReal, pluginJson, helmxField } = inspected;
   const dirKey = options.dirDetailKey ?? inspected.dirDetailKey;
   const resolveEntry = (spec: string, label: string) => assertPluginEntryRegularFile(dirLabel, dirAbs, dirReal, spec, label, options);
 
-  if (!pluginJson && !helmxField) {
-    throw new HelmxError('plugin_manifest_missing', `External plugin ${dirLabel} is missing an explicit manifest (requires plugin.json or package.json#helmx with "main")`, 400, {
-      [dirKey]: dirLabel,
-    });
-  }
   if (pluginJson) {
     const rawMain = pluginJson['main'];
     if (typeof rawMain !== 'string' || !rawMain) {
@@ -389,6 +421,7 @@ export function resolvePluginClientBuildPlan(
     manifestErrorStatus: 400,
     allowNonObjectPackageJson: false,
   });
+  if (manifest.pluginJson || manifest.helmxField) requirePluginSdk(manifest);
   const rawId = manifest.pluginJson?.['id'] ?? manifest.helmxField?.['id'] ?? manifest.packageJson?.['name'];
   const pluginId = typeof rawId === 'string' && rawId.trim() ? rawId.trim() : basename(dirAbs);
 

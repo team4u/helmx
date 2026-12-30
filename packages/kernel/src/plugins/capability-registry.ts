@@ -5,6 +5,7 @@ import {
   assertPin,
   resourceKey,
   type ResourceInterfaceSpec,
+  type ResourceReceiptSpec,
   type ResourceRef,
   type ResourceTick,
   FORBIDDEN_JSON_KEY_SET,
@@ -56,6 +57,7 @@ export {
 } from './capability-registry/action-registry.js';
 
 export interface CapabilityDescriptor extends PluginManifestTool {
+  readonly contract?: ActionManifest['contract'];
   projectPresentationMeta?: (input: unknown, output: unknown) => Record<string, unknown> | undefined;
   formatOutput?: (input: unknown, output: unknown) => string | PluginToolTextBlock[];
   sourcePluginId: string;
@@ -76,6 +78,7 @@ export interface CapabilityExecutionOptions {
   getConversation: (id: number) => ConversationSummary;
   tracker: PluginTaskTracker;
   isPluginRegistered: (pluginId: string) => boolean;
+  isCoreOperation?: (pluginId: string) => boolean;
   caller?: ActionCallerIdentity;
   assertResourceAccess?: (chain: readonly ResourceRef[], tick: ResourceTick) => void;
   toolPolicy?: (conversationId: number) => ConversationToolPolicy | undefined;
@@ -102,7 +105,7 @@ function toolDescriptor(pluginId: string, { spec }: ToolEntry): CapabilityDescri
 
 function actionDescriptor({ manifest, tool, projectPresentationMeta }: ActionEntry, name: string): CapabilityDescriptor {
   return {
-    name, description: tool?.description ?? manifest.description,
+    name, description: tool?.description ?? manifest.description, contract: manifest.contract,
     inputSchema: manifest.inputSchema, structuredOutputSchema: manifest.outputSchema,
     ...pickDefinedFields(manifest, 'presentationMetaSchema'),
     ...(projectPresentationMeta ? { projectPresentationMeta } : {}),
@@ -110,6 +113,13 @@ function actionDescriptor({ manifest, tool, projectPresentationMeta }: ActionEnt
     ...clonePromptAndScope(manifest),
     sourcePluginId: manifest.pluginId, sourceKind: 'action', qualifiedId: `${manifest.pluginId}.${manifest.id}`,
   };
+}
+
+function resourceTarget(chain: readonly ResourceRef[], pluginId: string, kind: string) {
+  if (!Array.isArray(chain) || chain[0]?.provider !== pluginId || chain[0].kind !== kind) {
+    throw new HelmxError('invalid_resource', `Invalid ${kind} target for ${pluginId}`, 400);
+  }
+  return createHash('sha256').update(JSON.stringify(chain.map(resourceKey))).digest('hex');
 }
 
 function actionFlags(manifest: ActionManifest) {
@@ -252,6 +262,7 @@ export class CapabilityRegistry {
   private readonly routes = new RouteRegistry();
   private cachedUnscopedTools?: { activeKey: string; list: CapabilityDescriptor[] };
 
+  registerReceipt(pluginId: string, spec: ResourceReceiptSpec): void { this.actions.registerReceipt(pluginId, spec); }
   registerInterface(pluginId: string, spec: ResourceInterfaceSpec): void { this.actions.registerInterface(pluginId, spec); }
   assertInterfaceBindings(pluginId: string, dependencies: readonly string[]): void { this.actions.assertInterfaceBindings(pluginId, dependencies); }
   registerAction<TIn, TOut>(pluginId: string, spec: PluginActionSpec<TIn, TOut>): void {
@@ -315,6 +326,21 @@ export class CapabilityRegistry {
   prepareAction(
     pluginId: string, actionId: string, input: unknown, context: PluginActionContext, options: ActionChecks,
   ): { idempotent: boolean; readOnly: boolean; target?: string } {
+    const pin = context.expectedContract;
+    if (context.readResult && pin && options.caller?.surface === 'plugin') {
+      const retained = this.actions.receipt(pluginId, pin.fingerprint);
+      if (retained) {
+        options.assertActive(pluginId);
+        assertPin(pin, retained.contract);
+        if (pin.actionId !== actionId) throw new HelmxError('contract_mismatch', 'Receipt action identity mismatch', 409);
+        if (!options.assertResourceAccess) throw new HelmxError('platform_unavailable', 'Missing resource access port', 503);
+        const chain = retained.resolve(input, context);
+        const target = resourceTarget(chain, pluginId, retained.kind);
+        options.assertResourceAccess(chain, 'read');
+        if (context.expectedTarget !== target) throw new HelmxError('resource_changed', 'Receipt target changed', 409);
+        return { idempotent: false, readOnly: true, target };
+      }
+    }
     const { flags, target } = this.admitAction(pluginId, actionId, input, context, options);
     return target ? { ...flags, target } : flags;
   }
@@ -328,7 +354,7 @@ export class CapabilityRegistry {
     const caller: ActionCallerIdentity = options.caller ?? { surface: 'http' };
     this.actions.assertInvocableBy(entry, caller);
     if (context.expectedContract !== undefined) assertPin(context.expectedContract, entry.manifest.contract!);
-    if (entry.manifest.stable && caller.surface === 'http' && caller.authKind && context.expectedContract === undefined) {
+    if (entry.manifest.stable && (caller.authKind || caller.surface === 'run_action' || caller.surface === 'tool') && context.expectedContract === undefined) {
       throw new HelmxError('contract_required', 'A stable action requires a bound version and fingerprint', 409);
     }
     if (context.files?.length && entry.manifest.acceptsFiles !== true) {
@@ -348,6 +374,9 @@ export class CapabilityRegistry {
         403,
         { pluginId, actionId, intent: 'query' },
       );
+    }
+    if (caller.surface === 'plugin' && caller.originConversationId !== undefined && caller.originConversationId !== context.conversationId) {
+      options.assertConversationActionGuard?.({ conversationId: caller.originConversationId, pluginId, actionId, idempotent: flags.idempotent, surface: 'plugin' });
     }
     if ((caller.surface === 'plugin' || caller.authKind === 'process') && context.conversationId !== undefined && options.assertConversationActionGuard !== undefined) {
       options.assertConversationActionGuard({
@@ -370,15 +399,11 @@ export class CapabilityRegistry {
       const authorize = options.assertResourceAccess;
       if (!authorize) throw new HelmxError('platform_unavailable', 'Missing resource access port', 503);
       const chain = resolve(input, context);
-      if (!Array.isArray(chain) || chain[0]?.provider !== pluginId || chain[0].kind !== binding.kind) {
-        throw new HelmxError('invalid_resource', `Invalid target for ${pluginId}.${actionId}`, 400);
-      }
-      const keys = chain.map(resourceKey);
-      target = createHash('sha256').update(JSON.stringify(keys)).digest('hex');
+      target = resourceTarget(chain, pluginId, binding.kind);
       authorize(chain, context.readResult ? 'read' : binding.tick);
       recheck = () => {
         const current = resolve(input, context);
-        if (current.length !== keys.length || current.some((ref, i) => resourceKey(ref) !== keys[i])) {
+        if (resourceTarget(current, pluginId, binding.kind) !== target) {
           throw new HelmxError('resource_changed', 'Resource binding changed during execution', 409);
         }
         authorize(current, 'read');
@@ -401,9 +426,12 @@ export class CapabilityRegistry {
   private async executeAction(entry: ActionEntry, caller: ActionCallerIdentity, input: unknown, context: PluginActionContext, options: ActionExecution, recheck?: () => void): Promise<unknown> {
     const { pluginId, id: actionId } = entry.manifest;
     const nonBlank = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
+    // Core commands take their target from input. Their caller id drives self-mutation and self-approval guards.
+    const originalCaller = caller.surface === 'plugin' && caller.originConversationId !== undefined && options.isCoreOperation?.(pluginId);
     const effectiveContext: PluginActionContext = {
       ...(options.assertResourceAccess && { assertResourceAccess: options.assertResourceAccess }),
       ...pickDefinedFields(context, 'conversationId', 'signal', 'files', 'turnInputs', 'turnReferences', 'publishTurnReply'),
+      ...(originalCaller && { conversationId: caller.originConversationId }),
       ...(caller.authKind !== undefined ? { authKind: caller.authKind } : {}),
       ...(nonBlank(caller.callerPrincipal) ? { callerPrincipal: caller.callerPrincipal } : {}),
       ...(caller.surface === 'plugin' && nonBlank(caller.callerPluginId) ? { callerPluginId: caller.callerPluginId } : {}),
@@ -420,10 +448,11 @@ export class CapabilityRegistry {
     });
   }
 
-  async executeTool(name: string, input: unknown, context: PluginToolContext, options: CapabilityExecutionOptions): Promise<unknown> {
+  async executeTool(name: string, input: unknown, context: PluginToolContext & Pick<PluginActionContext, 'expectedContract'>, options: CapabilityExecutionOptions): Promise<unknown> {
     const found = this.resolveTool(name, options);
     if (!found) throw new HelmxError('unknown_tool', `Tool is not registered: ${name}`, 404, { name });
     if ('spec' in found) {
+      if (context.expectedContract) throw new HelmxError('contract_mismatch', 'The bound action tool has been replaced', 409);
       const { pluginId, spec } = found;
       options.assertActive(pluginId);
       assertScopeAllows(pluginId, `Tool ${name}`, spec.scope, context.conversationId, options.getConversation);

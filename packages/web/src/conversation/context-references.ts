@@ -1,6 +1,7 @@
 /** Unified `@` Context References helpers (pure functions, zero React/DOM deps). */
 import {
-  CORE_SELECTION_REF_PROVIDER, contextReferenceKey, isPlainObject, CONTEXT_REF_MAX_TOTAL_BYTES,
+  contextReferenceKey, isContextReference, isAbsoluteTargetPath, workspaceFileAddress, workspaceBinding, CONTEXT_REF_MAX_TOTAL_BYTES,
+  selectionSizeIssue,
   CORE_CONVERSATION_REF_PROVIDER, CORE_WORKSPACE_REF_PROVIDER, MAX_CONTEXT_REFERENCES_PER_INPUT,
   isPluginSummaryActive, parseNavigationTarget,
   type ContextReference, type ParsedNavigationTarget, type PluginSummary,
@@ -10,50 +11,29 @@ import { resolveTargetString, type GroupedUiSpecs } from '../lib/types.js'
 
 export { CORE_WORKSPACE_REF_PROVIDER, MAX_CONTEXT_REFERENCES_PER_INPUT }
 export type { ContextReference }
-export interface ParsedWorkspaceReferenceTarget { readonly path: string; readonly startLine?: number; readonly endLine?: number }
-
-const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
-const WORKSPACE_LINE_SUFFIX_RE = /#L(\d+)(?:-L?(\d+))?$/i
+export interface ParsedWorkspaceReferenceTarget { readonly path: string; readonly binding: string; readonly startLine?: number; readonly endLine?: number; readonly expectedRevision?: string }
 
 export { contextReferenceKey }
 
-function readField(v: unknown, maxLen: number, required: boolean): { ok: true; value?: string } | { ok: false } {
-  if (v === undefined) return required ? { ok: false } : { ok: true }
-  if (typeof v !== 'string' || CONTROL_CHAR_RE.test(v)) return { ok: false }
-  const t = v.trim()
-  if (t.length > maxLen) return { ok: false }
-  if (t === '') return required ? { ok: false } : { ok: true }
-  return { ok: true, value: t }
+export function normalizeContextReference(raw: unknown): ContextReference | null {
+  return isContextReference(raw) ? structuredClone(raw) : null
 }
 
-export function normalizeContextReference(raw: unknown): ContextReference | null {
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null
-  const r = raw as Record<string, unknown>
-  const provider = readField(r['provider'], 128, true)
-  const id = readField(r['id'], 1024, true)
-  const label = readField(r['label'], 256, true)
-  const hint = readField(r['hint'], 512, false)
-  const icon = readField(r['icon'], 64, false)
-  const target = readField(r['target'], 512, false)
-  if (!provider.ok || !id.ok || !label.ok || !hint.ok || !icon.ok || !target.ok) return null
-  let quote: ContextReference['quote']
-  const q = r['quote']
-  if (provider.value === CORE_SELECTION_REF_PROVIDER) {
-    if (!isPlainObject(q) || typeof q.text !== 'string' || !q.text.trim()) return null
-    const source = readField(q.sourceProvider, 128, false)
-    if (!source.ok || (q.conversationId !== undefined && (typeof q.conversationId !== 'number' || !Number.isSafeInteger(q.conversationId) || q.conversationId < 1))) return null
-    quote = { text: q.text, ...(source.value && { sourceProvider: source.value }), ...(q.conversationId && { conversationId: q.conversationId }) }
-  } else if (q !== undefined) return null
-  return {
-    ...(quote && { quote }),
-    provider: provider.value!, id: id.value!, label: label.value!,
-    ...(hint.value !== undefined ? { hint: hint.value } : {}),
-    ...(icon.value !== undefined ? { icon: icon.value } : {}),
-    ...(target.value !== undefined ? { target: target.value } : {}),
-  }
+export function workspaceReferencesChanged(refs: readonly ContextReference[], environment: { nodeId: string; cwd?: string }): boolean {
+  return refs.some(ref => {
+    if (ref.provider !== CORE_WORKSPACE_REF_PROVIDER) return false
+    const source = workspaceFileAddress(ref)
+    if (!source || source.nodeId !== environment.nodeId) return true
+    return !!environment.cwd && (!isAbsoluteTargetPath(environment.cwd) || source.binding !== workspaceBinding({ nodeId: environment.nodeId, cwd: environment.cwd }))
+  })
 }
 
 export function quoteMergeIssue(merge: ReturnType<typeof mergeContextReferences>, locale: string): string | undefined {
+  if (merge.invalid) return locale === 'zh-CN' ? '引用无效，请重新选择。' : 'Invalid reference. Reselect the source.'
+  for (const ref of merge.references) {
+    const issue = selectionSizeIssue(ref, locale)
+    if (issue) return issue
+  }
   if (merge.overflow) return locale === 'zh-CN' ? '引用过多，请先移除部分引用。' : 'Too many references. Remove some first.'
   const size = merge.references.reduce((bytes, ref) => bytes + (ref.quote ? new TextEncoder().encode(ref.quote.text).length : 0), 0)
   if (size > CONTEXT_REF_MAX_TOTAL_BYTES) return locale === 'zh-CN' ? '选区总计超过 64 KiB，请先移除部分引用。' : 'Selections exceed 64 KiB in total. Remove some first.'
@@ -61,48 +41,41 @@ export function quoteMergeIssue(merge: ReturnType<typeof mergeContextReferences>
 
 export function mergeContextReferences(
   existing: ReadonlyArray<ContextReference>, incoming: ReadonlyArray<ContextReference>, max: number = MAX_CONTEXT_REFERENCES_PER_INPUT,
-): { references: ContextReference[]; changed: boolean; overflow?: boolean } {
+): { references: ContextReference[]; changed: boolean; overflow?: boolean; invalid?: boolean } {
   const cap = Math.max(0, Math.trunc(max))
-  const next: ContextReference[] = [], seen = new Set<string>()
-  let overflow = false
+  const next: ContextReference[] = [], seen = new Map<string, number>()
+  let overflow = false, invalid = false
   const add = (list: ReadonlyArray<ContextReference>): boolean => {
     let added = false
     for (const raw of list) {
       const item = normalizeContextReference(raw)
-      if (item === null) continue
+      if (item === null) { invalid = true; continue }
       const key = contextReferenceKey(item)
-      if (seen.has(key)) continue
+      const index = seen.get(key)
+      if (index !== undefined) {
+        if (list === incoming && !item.quote && item.expectedRevision && item.expectedRevision !== next[index]!.expectedRevision) {
+          next[index] = item
+          added = true
+        }
+        continue
+      }
       if (next.length >= cap) { overflow = true; break }
-      seen.add(key); next.push(item); added = true
+      seen.set(key, next.length); next.push(item); added = true
     }
     return added
   }
   add(existing)
   const changed = add(incoming)
-  return { references: next, changed, ...(overflow ? { overflow } : {}) }
+  return { references: next, changed, ...(overflow ? { overflow } : {}), ...(invalid ? { invalid } : {}) }
 }
 
-export const removeContextReference = (existing: ReadonlyArray<ContextReference>, target: Pick<ContextReference, 'provider' | 'id'>): ContextReference[] => {
+export const removeContextReference = (existing: ReadonlyArray<ContextReference>, target: ContextReference): ContextReference[] => {
   const targetKey = contextReferenceKey(target)
   return existing.filter((item) => contextReferenceKey(item) !== targetKey)
 }
 
-export const contextReferenceTooltip = (ref: Pick<ContextReference, 'id' | 'label' | 'hint'>): string =>
-  ref.hint ? `${ref.label} — ${ref.hint}` : ref.id
-
-export function parseWorkspaceReferenceTarget(refId: string): ParsedWorkspaceReferenceTarget | null {
-  const trimmed = typeof refId === 'string' ? refId.trim() : ''
-  if (trimmed === '' || CONTROL_CHAR_RE.test(trimmed)) return null
-  const match = WORKSPACE_LINE_SUFFIX_RE.exec(trimmed)
-  if (match === null) return { path: trimmed }
-  const path = trimmed.slice(0, match.index).trim()
-  if (path === '') return null
-  const startLine = Number(match[1])
-  if (!Number.isSafeInteger(startLine) || startLine <= 0) return { path }
-  if (match[2] === undefined) return { path, startLine }
-  const endLine = Number(match[2])
-  return Number.isSafeInteger(endLine) && endLine >= startLine ? { path, startLine, endLine } : { path, startLine }
-}
+export const contextReferenceTooltip = (ref: ContextReference): string =>
+  ref.hint ? `${ref.label} — ${ref.hint}` : workspaceFileAddress(ref)?.path ?? ref.id
 
 type TargetAvailability = 'available' | 'pending' | 'unavailable'
 const pluginAvailability = (pluginId: string, plugins?: ReadonlyArray<PluginSummary>): TargetAvailability =>
@@ -143,13 +116,15 @@ export type ResolvedContextReferenceAction =
   | { kind: 'static' }
 
 export function resolveContextReferenceAction(
-  ref: Pick<ContextReference, 'provider' | 'id' | 'target'>,
+  ref: Pick<ContextReference, 'provider' | 'kind' | 'id' | 'target' | 'range' | 'expectedRevision'>,
   plugins?: ReadonlyArray<PluginSummary>,
   groupedUi?: Pick<GroupedUiSpecs, 'screens' | 'sidebarItems' | 'workbenchPanels'>,
 ): ResolvedContextReferenceAction {
   if (ref.provider === CORE_WORKSPACE_REF_PROVIDER) {
-    const file = parseWorkspaceReferenceTarget(ref.id)
-    return file !== null ? { kind: 'workspace', file } : { kind: 'static' }
+    const address = workspaceFileAddress(ref)
+    if (!address) return { kind: 'static' }
+    return { kind: 'workspace', file: { path: address.path, binding: address.binding, ...ref.range,
+      ...(ref.expectedRevision && { expectedRevision: ref.expectedRevision }) } }
   }
   let targetStr = ref.target?.trim() || undefined
   if (targetStr === undefined && ref.provider === CORE_CONVERSATION_REF_PROVIDER && /^\d+$/.test(ref.id.trim())) targetStr = `conversation:${ref.id.trim()}`
@@ -158,11 +133,6 @@ export function resolveContextReferenceAction(
 
   const parsed = parseNavigationTarget(targetStr)
   if (parsed?.kind === 'artifact') return { kind: 'artifact', artifactId: parsed.artifactId }
-  if (parsed === null && targetStr.startsWith('artifact:')) {
-    const withLine = parseWorkspaceReferenceTarget(targetStr.slice('artifact:'.length))
-    const reParsed = withLine !== null ? parseNavigationTarget(`artifact:${withLine.path}`) : null
-    if (reParsed?.kind === 'artifact') return { kind: 'artifact', artifactId: reParsed.artifactId }
-  }
   if (parsed?.kind === 'screen') return { kind: 'target', target: targetStr, availability: resolveScreenTargetMeta(parsed, plugins, groupedUi).availability }
   if (targetStr.startsWith('screen:')) return { kind: 'static' }
   if (targetStr.startsWith('plugin:')) {

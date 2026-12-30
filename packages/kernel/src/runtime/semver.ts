@@ -1,6 +1,7 @@
 import {
   errorMessageOf,
   HelmxError,
+  MANUAL_NODE_UPGRADE,
   isStrictSemver as isStrictSemverShared,
   stripSemverVPrefix,
   type NodeUpgradeCheckResult,
@@ -62,7 +63,7 @@ export function rpcFailureToHelmxError(nodeId: string, action: string, error: { 
   if (error.code === 'source_mode') {
     return new HelmxError('node_upgrade_source_mode', `Node ${nodeId} runs in source/link mode (source_mode) and cannot self-upgrade from npm (${error.message})`, 501, { nodeId, installMode: 'source', reason: 'source_mode', nodeError: error })
   }
-  if (error.code === 'not_supported') return new HelmxError('node_upgrade_not_supported', `Node ${nodeId} does not support ${action} (${error.message})`, 501, { nodeId, nodeError: error })
+  if (error.code === 'not_supported') return new HelmxError('node_upgrade_not_supported', `Node ${nodeId} does not support ${action} (${error.message}). ${MANUAL_NODE_UPGRADE}`, 501, { nodeId, nodeError: error })
   return new HelmxError('node_upgrade_failed', `Node ${nodeId} ${action} failed (${error.code}): ${error.message}`, 502, { nodeId, nodeError: error })
 }
 

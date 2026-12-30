@@ -438,6 +438,7 @@ export const conversationMessages = defineMessages({
   'conv.workspaceFile.loading': ['Loading file…', '正在加载文件…'],
   'conv.workspaceFile.loadFailed': ['File failed to load: {message}', '文件加载失败：{message}'],
   'conv.workspaceFile.openFailed': ['Cannot open file', '无法打开文件'],
+  'conv.workspaceFile.reselect': ['The file changed. Reopen it and reselect the lines.', '文件已变化，请重新打开并选择行范围。'],
   'conv.workspaceFile.contextChanged': ['The workspace changed. Reopen the file to load the current version.', '执行环境已变化，请重新打开文件。'],
   'conv.workspaceFile.notFound': ['File not found', '找不到文件'],
   'conv.workspaceFile.unresolvedLink': ['Cannot resolve file path', '无法解析文件路径'],

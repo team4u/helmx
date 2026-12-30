@@ -1,14 +1,16 @@
-import { s, type HelmxPluginContext, type Infer, type PluginActionSpec, type Schema } from '@helmx/protocol'
+import { conversationResource, s, type HelmxPluginContext, type Infer, type PluginActionSpec, type Schema } from '@helmx/protocol'
 import { resolveConversationTarget } from '../shared-helpers.js'
 import {
-  membershipSchema, projectConversationIdSchema, projectFields, projectIdSchema, projectSchema,
+  membershipGenerationSchema, membershipSchema, projectConversationIdSchema, projectFields, projectIdSchema, projectSchema,
   type Project, type ProjectMembership,
 } from './contracts.js'
 import type { ProjectStore } from './store.js'
 import { projectSummarySchema, readProjectSummaries, registerProjectMoveCandidates } from './conversation-catalog.js'
 
 const project = { projectId: projectIdSchema }
-const move = s.object({ ...project, conversationId: projectConversationIdSchema, fromProjectId: projectIdSchema })
+const move = s.object({ ...project, conversationId: projectConversationIdSchema, fromProjectId: projectIdSchema,
+  expectedMembershipGeneration: s.optional(membershipGenerationSchema),
+})
 const byId = s.object(project)
 const create = s.object(projectFields)
 const update = s.object({
@@ -24,7 +26,7 @@ const list = s.object({
   includeArchived: s.optional(s.boolean()),
   includeActivity: s.optional(s.boolean({ description: 'Count all root conversations (including archived and automated ones), and include the most recent conversation and approval per project.' })),
 })
-const currentResult = s.object({ project: projectSchema, membership: s.nullable(membershipSchema) })
+const currentResult = s.object({ project: projectSchema, membership: s.nullable(membershipSchema), membershipGeneration: membershipGenerationSchema })
 const listResult = s.object({ projects: s.array(projectSchema), summaries: s.optional(s.array(projectSummarySchema)) })
 export type CurrentProject = Infer<typeof currentResult>
 export type ProjectListResult = Infer<typeof listResult>
@@ -60,12 +62,18 @@ export function registerProjectActions(ctx: HelmxPluginContext, store: ProjectSt
     })
   read('get', 'Read a project by ID, including resources and instructions.', byId, projectSchema,
     ({ projectId }) => store.require(projectId))
-  read('current', 'Resolve the project for a conversation or --current. Only top-level conversations have explicit membership.',
+  read('current', 'Resolve the project for a conversation or --current. membershipGeneration follows the root, including for children. Only roots have explicit membership.',
     current, currentResult, ({ conversationId }, context) => {
       const id = resolveConversationTarget(conversationId, context)
       const conversation = ctx.host.getConversation(id)
       const record = store.resolveMembership(conversation)
-      return { project: store.require(record.projectId), membership: conversation.parentConversationId === undefined ? record : null }
+      const project = { provider: ctx.pluginId, kind: 'project', id: record.projectId }
+      ctx.host.assertResourceAccess([conversationResource(id), project], 'read')
+      ctx.host.assertResourceAccess([project], 'read')
+      return {
+        project: store.require(record.projectId), membershipGeneration: record.generation,
+        membership: conversation.parentConversationId === undefined ? record : null,
+      }
     })
   write('create', 'Create a project with a unique name and client-assigned resource IDs.', create, projectSchema, manage.create)
   write('update', 'Edit a project. Use expectedUpdatedAt to guard edits, null to clear optional fields and a full array to replace resources.', update, projectSchema, manage.update)
@@ -75,5 +83,5 @@ export function registerProjectActions(ctx: HelmxPluginContext, store: ProjectSt
     await manage.remove(input.projectId)
     return { deleted: true }
   })
-  write('move', 'Move a top-level conversation and its searchable history. Specify its current fromProjectId and destination projectId.', move, membershipSchema, manage.move)
+  write('move', 'Move a top-level conversation and its searchable history. Specify fromProjectId and destination projectId. Pass expectedMembershipGeneration from current to detect intervening moves.', move, membershipSchema, manage.move)
 }

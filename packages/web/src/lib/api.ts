@@ -3,7 +3,6 @@ import {
   parsePositiveSafeInt,
   CoreRpcError,
   createCoreRpcClient,
-  type ActionManifest,
   type ArtifactMetadata,
   type AuthStatus,
   type ConversationDetail,
@@ -117,11 +116,16 @@ export const authApi = {
 // Conversations & Artifacts
 export type WorkspaceFileReadScope = 'workspace' | 'node'
 
+export function workspaceFileQuery(path: string, binding?: string) {
+  return `path=${encodeURIComponent(path)}` + (binding === undefined ? '' : `&expectedWorkspace=${encodeURIComponent(binding)}`)
+}
+
 export interface WorkspaceFileFetchResult {
   readonly blob: Blob
   readonly resolvedPath?: string
   readonly insideCwd?: boolean
   readonly workspacePath?: string
+  readonly revision?: string
 }
 
 function decodeOptionalHeaderPath(value: string | null): string | undefined {
@@ -200,13 +204,13 @@ export const conversationsApi = {
   async fetchWorkspaceFile(
     conversationId: number,
     path: string,
-    opts?: { inline?: boolean; scope?: WorkspaceFileReadScope; signal?: AbortSignal; expectedResolvedPath?: string },
+    opts?: { inline?: boolean; scope?: WorkspaceFileReadScope; signal?: AbortSignal; expectedResolvedPath?: string; binding?: string },
   ): Promise<WorkspaceFileFetchResult> {
     const inline = opts?.inline !== false
     const guard = opts?.expectedResolvedPath === undefined ? '' : `&expectedResolvedPath=${encodeURIComponent(opts.expectedResolvedPath)}`
     const res = await coreRpc.requestRaw(
       'GET',
-      `/api/conversations/${conversationId}/files/content?path=${encodeURIComponent(path)}${inline ? '&inline=1' : ''}${guard}`,
+      `/api/conversations/${conversationId}/files/content?${workspaceFileQuery(path, opts?.binding)}${inline ? '&inline=1' : ''}${guard}`,
       omitUndefined({ headers: opts?.scope === 'node' ? { 'X-Helmx-File-Scope': 'node' } : undefined, signal: opts?.signal }),
     )
     const insideRaw = res.headers.get('x-helmx-inside-cwd')
@@ -214,6 +218,7 @@ export const conversationsApi = {
       blob: await res.blob(),
       ...omitUndefined({
         resolvedPath: decodeOptionalHeaderPath(res.headers.get('x-helmx-resolved-path')),
+        revision: res.headers.get('x-helmx-file-revision') ?? undefined,
         workspacePath: decodeOptionalHeaderPath(res.headers.get('x-helmx-workspace-path')),
         insideCwd: insideRaw === '1' ? true : insideRaw === '0' ? false : undefined,
       }),
@@ -222,8 +227,8 @@ export const conversationsApi = {
   async fetchWorkspaceFileBlob(conversationId: number, path: string, inline = true, signal?: AbortSignal, scope: WorkspaceFileReadScope = 'workspace'): Promise<Blob> {
     return (await this.fetchWorkspaceFile(conversationId, path, { inline, scope, ...(signal ? { signal } : {}) })).blob
   },
-  async downloadWorkspaceFileToBrowser(conversationId: number, path: string, filename: string): Promise<void> {
-    triggerBlobDownload(await this.fetchWorkspaceFileBlob(conversationId, path, false, undefined, 'node'), filename)
+  async downloadWorkspaceFileToBrowser(conversationId: number, path: string, filename: string, binding?: string): Promise<void> {
+    triggerBlobDownload((await this.fetchWorkspaceFile(conversationId, path, { inline: false, scope: binding ? 'workspace' : 'node', binding })).blob, filename)
   },
 }
 
@@ -406,7 +411,7 @@ export const pluginsApi = {
   install: (source: string, enable?: boolean) => coreRpc.call('plugins.install', { source, ...(enable ? { enable: true } : {}) }),
   update: (id: string, opts?: { source?: string }) => coreRpc.call('plugins.update', { id, ...omitUndefined({ source: opts?.source }) }),
   remove: (id: string) => coreRpc.call('plugins.remove', { id }),
-  listActions: (opts?: { signal?: AbortSignal }) => coreRpc.request<ActionManifest[]>('GET', '/api/actions', undefined, opts),
+  listActions: (opts?: { signal?: AbortSignal }) => coreRpc.listActions(opts),
   invokeAction: <T = unknown>(pluginId: string, actionId: string, input: unknown, conversationId?: number, opts?: CoreRpcInvokeActionOptions) =>
     coreRpc.invokeAction<T>(pluginId, actionId, input, conversationId, opts),
 }

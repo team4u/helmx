@@ -233,7 +233,7 @@ describe('plugin-client-css compiler tests', { concurrent: true }, () => {
     writeJson(join(standalonePluginDir, 'plugin.json'), {
       id: 'standalone-npm-css',
       version: '1.0.0',
-      main: 'index.mjs',
+      sdk: { min: 1, max: 1 }, main: 'index.mjs',
       clientRoot: './client',
       clientDependencies: ['@scope/css-pkg'],
     })

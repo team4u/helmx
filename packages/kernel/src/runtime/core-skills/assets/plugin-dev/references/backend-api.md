@@ -37,7 +37,7 @@ helmx plugins build /absolute/path/to/my-plugin --bundle /absolute/path/to/my-pl
 
 ## Plugin layout, lifecycle & managed installs
 
-Prefer `helmx plugins init <name>` to scaffold `plugin.json`, `index.ts`, `client/index.tsx`, `tsconfig.json`, and offline `.helmx/types/`; or hand-place `plugin.json` (`{ "id": "my-plugin", "main": "index.ts", "clientRoot": "./client" }`) or a conventional entry (`index.ts` / `index.mjs` / `index.js`). Runtime data lives separately in `ctx.dataDir` (`<dataDir>/plugins/<id>/`).
+Prefer `helmx plugins init <name>` to scaffold `plugin.json`, `index.ts`, `client/index.tsx`, `tsconfig.json`, and offline `.helmx/types/`; or declare `plugin.json` (`{ "id": "my-plugin", "main": "index.ts", "sdk": { "min": 1, "max": 1 }, "clientRoot": "./client" }`). The host checks the inclusive SDK range before loading the entry. A package without `plugin.json` must declare the same fields in `package.json#helmx`. Runtime data lives separately in `ctx.dataDir` (`<dataDir>/plugins/<id>/`).
 
 Minimal backend entry (`index.ts`; host transpiles TS along its dependency closure):
 

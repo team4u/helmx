@@ -54,7 +54,7 @@ test('项目与同名角色分组，手选多个项目按 ID 解析最新摘要�
   const [second] = await complete(beta.id)
   assert.ok(first?.reference && second?.reference)
   assert.deepEqual(first.reference, {
-    provider, id: projectId, label: 'assistant', icon: 'folder',
+    provider, kind: 'project', id: projectId, label: 'assistant', icon: 'folder',
     target: `screen:builtin:projects/projects?projectId=${projectId}`,
   })
   assert.equal(first.insertText, '')

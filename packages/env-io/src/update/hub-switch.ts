@@ -1,7 +1,7 @@
 /**
  * Shared Hub release-switch and lifecycle primitives (tar-free): `hub.pid`/`launch.json` records,
  * `Helmx Hub: <url>` readiness gating, detached release spawning, verified control-channel shutdown,
- * and atomic commit -> start -> rollback -> blocked transaction.
+ * and lifecycle locking paths.
  */
 import { requiredText, stateObject } from './records.js';
 import { errorMessageOf as msgOf, omitUndefined, pickDefinedFields } from '@helmx/protocol';
@@ -15,7 +15,7 @@ import { controlRequest, CONTROL_STOP_TIMEOUT_MS, readHubControlRecord } from '.
 import { killChildProcessTree, killProcessTree } from '../node-shell-config-io.js';
 import { isProcessAlive, readLogFrom, readLogTailBounded, readProcessPpid, readProcessStartTime, waitForPidExit } from '../process-utils.js';
 import { assertStrictSemver } from './semver.js';
-import { clearBlockedRelease, deleteCurrentRelease, readStateJson, requireReleaseEntry, writeBlockedRelease, writeCurrentRelease, type CurrentReleaseRecord } from './state.js';
+import { readStateJson } from './state.js';
 
 const LOG_TAIL_LINES = 40;
 const EXIT_DETAIL_WAIT_MS = 1_000;
@@ -395,72 +395,4 @@ export async function stopHubViaControlChannel(options: StopHubViaControlOptions
     escalated = true;
   }
   return { stopped: true, pid: targetPid, escalated };
-}
-
-export interface CommitHubSwitchOptions<TStarted> {
-  root: string;
-  targetVersion: string;
-  targetEntryPath: string;
-  previousRecord: CurrentReleaseRecord | null;
-  shouldStart: boolean;
-  restartPreviousOnRollback: boolean;
-  startRelease: (release: { version: string; entryPath: string; record: CurrentReleaseRecord; phase: 'target' | 'rollback' }) => Promise<TStarted>;
-  onStartError?: (error: unknown) => Promise<'rollback' | 'keep_committed' | Error> | 'rollback' | 'keep_committed' | Error;
-  formatRestored?: (started: TStarted, previous: CurrentReleaseRecord) => string;
-  blockedReasonPrefix?: string;
-  logPathHint?: string;
-  onLog?: (message: string) => void;
-}
-
-export async function commitAndSwitchHubRelease<TStarted>(
-  options: CommitHubSwitchOptions<TStarted>,
-): Promise<{ started: TStarted | undefined }> {
-  const { root, targetVersion, targetEntryPath, previousRecord } = options;
-  const nextRecord: CurrentReleaseRecord = { version: targetVersion, updatedAt: new Date().toISOString(), entries: { entryPath: targetEntryPath } };
-  await writeCurrentRelease(root, nextRecord);
-  options.onLog?.(`committed current.json -> ${targetVersion}`);
-  if (!options.shouldStart) {
-    await clearBlockedRelease(root);
-    return { started: undefined };
-  }
-
-  let started: TStarted;
-  try {
-    started = await options.startRelease({ version: targetVersion, entryPath: targetEntryPath, record: nextRecord, phase: 'target' });
-  } catch (startError) {
-    if (options.onStartError !== undefined) {
-      const action = await options.onStartError(startError);
-      if (action !== 'rollback') {
-        try { await clearBlockedRelease(root); } catch (e) { options.onLog?.(`warning: failed to clear update-blocked.json after keeping ${targetVersion}: ${msgOf(e)}`); }
-        throw action === 'keep_committed' ? startError : action;
-      }
-    }
-    const reason = msgOf(startError);
-    options.onLog?.(`target ${targetVersion} failed to become ready: ${reason}`);
-    const rollbackNotes: string[] = [`candidate ${targetVersion} failed to become ready: ${reason}`];
-    if (previousRecord !== null) await writeCurrentRelease(root, previousRecord);
-    else await deleteCurrentRelease(root);
-
-    if (options.restartPreviousOnRollback && previousRecord !== null) {
-      try {
-        const restored = await options.startRelease({
-          version: previousRecord.version, entryPath: requireReleaseEntry(previousRecord, 'entryPath'), record: previousRecord, phase: 'rollback',
-        });
-        const note = options.formatRestored ? options.formatRestored(restored, previousRecord) : `rolled back to ${previousRecord.version}`;
-        rollbackNotes.push(note);
-        options.onLog?.(note);
-      } catch (rollbackError) {
-        const note = `ROLLBACK INCOMPLETE: previous release ${previousRecord.version} failed to restart: ${msgOf(rollbackError)} (current.json restored to ${previousRecord.version}; start it manually after investigating ${options.logPathHint ?? hubLogPath(root)})`;
-        rollbackNotes.push(note);
-        options.onLog?.(note);
-      }
-    }
-    await writeBlockedRelease(root, {
-      version: targetVersion, reason: `${options.blockedReasonPrefix ?? 'candidate readiness failed'}: ${reason.slice(0, 500)}`, at: new Date().toISOString(),
-    });
-    throw new Error(rollbackNotes.join('\n'));
-  }
-
-  try { await clearBlockedRelease(root); } catch (e) { options.onLog?.(`warning: hub ${targetVersion} started, but failed to clear update-blocked.json: ${msgOf(e)}`); }
-  return { started };
 }

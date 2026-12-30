@@ -30,7 +30,7 @@ async function setup(t: TestContext, onBrief?: () => Promise<void>) {
   const call = <T = unknown>(id: string, input: object, conversationId = assistant) => plugins.invokeAction(collaboration, id, input, { conversationId }, { surface: 'http', authKind: 'user' }) as Promise<T>
   async function ask(id: number, text: string, answer: string, recipients: number[] = []) {
     faux.setResponses([fauxAssistantMessage(answer)])
-    await conversations.submitInput(id, text, { references: recipients.map(id => ({ provider: 'core:conversation', id: String(id), label: `#${id}` })) })
+    await conversations.submitInput(id, text, { references: recipients.map(id => ({ provider: 'core:conversation', kind: 'conversation', id: String(id), label: `#${id}` })) })
     await conversations.waitForIdle(id)
     return (await conversations.getConversationDetail(id)).entries.findLast(e => e.kind === 'helmx.input')!.id
   }
@@ -150,16 +150,23 @@ test('项目通知默认插话，重试复用原始回执', async t => {
 })
 
 test('项目成员按事件向指定助手汇报一次，禁止转发 agent 输入或重复改投', async t => {
-  const { assistant, member, conversations, ask, call, faux, plugins } = await setup(t)
+  const { assistant, member, conversations, ask, call, faux, plugins, dataDir } = await setup(t)
   const next = (await conversations.createConversation({ title: 'New recipient' })).id
   const { conversationId: id, scope } = await member('Studio')
   const sourceEntryId = await ask(id, 'Notify my assistant when the export fails', 'The export failed', [assistant])
   const brief = (source = id, entry = sourceEntryId) => call<{ submissionId: number; replayed: boolean }>('brief_assistant', {
     assistantConversationId: assistant, scope, summary: 'Export failed', sourceEntryId: entry,
   }, source)
-  await assertRejectsCode(() => plugins.invokeAction(collaboration, 'brief_assistant', {
+  const fromProcess = () => plugins.invokeAction(collaboration, 'brief_assistant', {
     assistantConversationId: assistant, scope, sourceEntryId, summary: 'Export failed',
-  }, { conversationId: id }, { surface: 'http', authKind: 'process', callerPrincipal: 'acp' }), 'brief_source_invalid')
+  }, { conversationId: id }, { surface: 'http', authKind: 'process', callerPrincipal: 'acp' })
+  await assertRejectsCode(fromProcess, 'resource_forbidden', 403)
+  const directory = join(dataDir, 'resource-access')
+  await mkdir(directory, { recursive: true })
+  await writeFile(join(directory, 'policy.json'), JSON.stringify({ version: 1, groups: [], subjects: [{
+    id: 'service:acp', groups: [], grants: [{ scope: { provider: 'core:hub', kind: 'hub', id: 'local' }, role: 'Viewer' }],
+  }] }))
+  await assertRejectsCode(fromProcess, 'brief_source_invalid')
   await assertRejectsCode(() => call('brief_assistant', {
     assistantConversationId: next, scope, sourceEntryId, summary: 'Export failed',
   }, id), 'brief_route_changed')

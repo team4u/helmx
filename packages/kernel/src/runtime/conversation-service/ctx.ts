@@ -5,7 +5,7 @@
 import type { Harness, Storage } from '@earendil-works/pi-durable'
 import { createKeyedMutex } from '@helmx/env-io'
 import {
-  errorMessageOf,
+  boundWorkspaceFileRef, errorMessageOf, isWorkspaceBinding, workspaceBinding, workspaceRootRef, type ResourceRef,
   HelmxError,
   MODEL_TIER_PREFIX,
   parseModelTierRef,
@@ -15,6 +15,7 @@ import {
   type GuardedMutationExpectation,
   type PluginContextResolver,
   type Profile,
+  type ResourceTick,
   type PluginUiContribution, type QuietReplyInputs, type QuietReplySource,
 } from '@helmx/protocol'
 import type { PluginHost } from '../../plugins/plugin-host.js'
@@ -61,6 +62,7 @@ export interface ConversationServiceOptions {
   readonly assertResultReady: (id: number, members: readonly number[]) => void
   readonly hasGroupMembership: (conversationId: number) => boolean
   readonly requiresHostTools: (conversationId: number) => boolean
+  readonly guardConversationAccess: (id: number, ticks: readonly ResourceTick[], expectedGeneration?: number) => () => void
   readonly guardInputScopes: (conversationId: number, meta: Record<string, unknown>) => (() => void) | undefined
   readonly runInputHook: (payload: unknown) => Promise<{ action: string; value?: unknown; reason?: string; result?: unknown } | undefined>
   readonly isClosed: () => boolean
@@ -73,12 +75,15 @@ export interface ConversationServiceOptions {
   readonly assertWritable: () => void
   readonly envFabric: ExecutionTargetPort
   readonly resolveForkCwd?: (input: { sourceConversationId: number; nodeId: string; cwd: string }) => string | undefined
+  readonly assertWorkspaceRead: (chain: readonly ResourceRef[], id: number) => void
+  readonly assertConversationRead: (targetId: number, id: number) => void
   readonly resolvePluginContextResolver?: (provider: string) => PluginContextResolver | undefined
 }
 
 export interface ReadConversationFileOptions {
   readonly scope?: ConversationFileReadScope
   readonly expectedResolvedPath?: string
+  readonly expectedWorkspace?: string
   readonly authKind?: 'user' | 'process'
   readonly signal?: AbortSignal
 }
@@ -233,11 +238,27 @@ export function createConversationCtx(o: ConversationServiceOptions) {
       if (resolved.tierId !== undefined) o.registry.assertModelEnabled(MODEL_TIER_PREFIX, resolved.tierId)
       else o.registry.assertModelEnabled(resolved.provider, resolved.modelId)
     },
+    assertWorkspaceBinding(id: number, binding: string, path?: string) {
+      if (!isWorkspaceBinding(binding)) throw new HelmxError('validation_error', 'Invalid workspace binding', 400)
+      if (path !== undefined) o.assertWorkspaceRead([boundWorkspaceFileRef(binding, path), workspaceRootRef(binding)], id)
+      const nodeId = binding.split(':')[0]!
+      if (nodeId !== 'local' && !o.envFabric.isOnline(nodeId)) throw new HelmxError('node_offline', `Node ${nodeId} is offline`, 409, { nodeId })
+      const current = o.store.getConv(id)
+      if (!current || workspaceBinding(current) !== binding) throw new HelmxError('workspace_changed', 'Workspace changed. Reselect the file.', 409)
+    },
     async readConversationFile(id: number, path: string, options?: ReadConversationFileOptions): Promise<ConversationFileContent> {
-      return readWorkspaceFile(await ctx.fileAccess(id, path, options))
+      const assertRead = ctx.guardConversationAccess(id, ['read'])
+      const access = await ctx.fileAccess(id, path, options)
+      assertRead()
+      const result = await readWorkspaceFile(access)
+      assertRead()
+      if (result.workspacePath) access.assertWorkspacePath?.(result.workspacePath)
+      else if (options?.expectedWorkspace !== undefined) ctx.assertWorkspaceBinding(id, options.expectedWorkspace)
+      return result
     },
     async fileAccess(id: number, path: string, options?: ReadConversationFileOptions): Promise<ReadWorkspaceFileDeps> {
       if (o.store.getConv(id) === undefined) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
+      if (options?.expectedWorkspace !== undefined) ctx.assertWorkspaceBinding(id, options.expectedWorkspace, options.scope === 'node' ? undefined : path)
       const summary = ctx.summaryWithOwnership(id)
       let effectiveScope: ConversationFileReadScope = options?.scope ?? 'workspace'
       if (effectiveScope === 'node' && options?.authKind === 'process') {
@@ -257,6 +278,7 @@ export function createConversationCtx(o: ConversationServiceOptions) {
         cwd: summary.cwd,
         rawPath: path,
         scope: effectiveScope,
+        assertWorkspacePath: (relative: string) => ctx.assertWorkspaceBinding(id, workspaceBinding(summary), relative),
         ...(options?.expectedResolvedPath !== undefined ? { expectedResolvedPath: options.expectedResolvedPath } : {}),
         envFabric: o.envFabric,
         redact: (text) => o.stash.redact(text),

@@ -53,7 +53,7 @@ export type OmniboxIntent =
   | { type: 'workbench'; tab: string; conversationId?: number; params?: Record<string, unknown> }
   | { type: 'run'; run: () => void; skipCloseAutoFocus?: boolean }
   | { type: 'preview'; pluginId: string; spec: CommandSpec }
-  | { type: 'workspace-file'; conversationId: number; path: string; startLine?: number; endLine?: number }
+  | { type: 'workspace-file'; binding?: string; conversationId: number; path: string; startLine?: number; endLine?: number }
   | OmniboxPluginActionIntent
 
 export interface OmniboxSecondaryAction { label: string; icon?: string; intent: OmniboxIntent }

@@ -49,9 +49,8 @@ export function registerBrief(ctx: HelmxPluginContext) {
         if (!isJsonObject(data.meta) || data.meta.replyToConversationId !== target) throw changed()
       } else {
         const references = Array.isArray(data.references) ? data.references : []
-        const addresses = references.filter(ref => isJsonObject(ref) && ref.provider === CORE_CONVERSATION_REF_PROVIDER)
-        if (addresses.length !== 1 || !isJsonObject(addresses[0]) || typeof addresses[0].id !== 'string' ||
-          addresses[0].id.trim().replace(/^#/, '') !== String(target)) throw changed()
+        const addresses = references.filter(ref => isJsonObject(ref) && ref.provider === CORE_CONVERSATION_REF_PROVIDER && ref.kind === 'conversation')
+        if (addresses.length !== 1 || !isJsonObject(addresses[0]) || addresses[0].id !== String(target)) throw changed()
       }
       const requestId = `collaboration:brief:${keyOf(scope.pluginId, scope.id, source, sourceEntryId)}`
       return provider.exclusive(async () => {

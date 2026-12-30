@@ -300,6 +300,9 @@ test('modal 深链：artifact-preview、workspace-file、skill-preview 与非法
     conv(7, { activeModal: { kind: 'file', conversationId: 7, path: 'C:\\Users\\me\\config.toml' } }),
   ]
   for (const s of fileStates) assert.deepEqual(roundtrip(s), s)
+  const bound = { kind: 'file' as const, conversationId: 7, path: 'notes.md#L5', startLine: 2, binding: `node:${'a'.repeat(64)}`, expectedRevision: 'b'.repeat(64) }
+  for (const state of [conv(7, { activeModal: bound }), conv(7, { rightFrame: bound })]) assert.deepEqual(roundtrip(state), state)
+  assert.equal(parseLocationHash('#/c/7?modal=file&conv=7&path=README.md&binding=invalid').activeModal, null)
   for (const bad of [
     '#/c/7?modal=file&path=README.md', '#/c/7?modal=file&conv=0&path=README.md', '#/c/7?modal=file&conv=7',
     '#/c/7?modal=file&conv=7&path=../../etc/passwd', '#/c/7?modal=file&conv=7&path=/', '#/c/7?modal=file&conv=7&path=~', '#/c/7?modal=file&conv=7&path=.',

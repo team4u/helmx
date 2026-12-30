@@ -8,3 +8,5 @@ export * from './process-runner.js';
 export * from './staging.js';
 export * from './upgrade.js';
 export * from './hub-switch.js';
+export * from './hub-data.js';
+export * from './hub-transaction.js';

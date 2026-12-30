@@ -1,6 +1,6 @@
 /** Local offline SDK type snapshot sync (`helmx plugins types [dir]`). */
 import { isOutsideBase, swapDirectoryAtomically } from '@helmx/env-io'
-import { isPlainObject } from '@helmx/protocol'
+import { isPlainObject, PLUGIN_SDK_VERSION } from '@helmx/protocol'
 import { randomUUID } from 'node:crypto'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
@@ -39,7 +39,7 @@ const isSafeRelPosix = (rel: string): boolean =>
   rel.length > 0 && !rel.startsWith('/') && !rel.includes('\\') && !rel.includes('\0') && rel.split('/').every((s) => s.length > 0 && s !== '.' && s !== '..')
 
 function validateSdkTypesBundle(raw: unknown): SdkTypesBundle {
-  if (!isPlainObject(raw) || raw['formatVersion'] !== 2 || typeof raw['sdkVersion'] !== 'string' || !isPlainObject(raw['files'])) {
+  if (!isPlainObject(raw) || raw['formatVersion'] !== 2 || raw['sdkVersion'] !== String(PLUGIN_SDK_VERSION) || !isPlainObject(raw['files'])) {
     throw new CliError('embedded SDK types bundle is corrupt or unsupported', 'sdk_types_corrupt')
   }
   const files: Record<string, string> = {}

@@ -141,7 +141,7 @@ flowchart LR
 
 `CONVERSATION_SELECTION_SLOT` 将可编辑正文 `text` 与选区引用 `quotes` 分开传递。`surface: selection` 的划词操作留空正文。`surface: draft` 在输入框「＋」中展示插件登记的操作，传入已有的正文和原文引用。`retained` 标明仍留在来源中的附件、资源引用与模型设置。插件可用 `@helmx/plugin-client` 的 `selectionReference` 和 `selectionSizeIssue` 创建并检查引用。`core:selection` 随消息保存选中时的文本。来源地址只用于回看，模型直接收到原文，不重新读取整份资源。每段按 UTF-8 限 24 KiB，与其他引用共享 64 KiB 预算。提供方可设置 `requireFullContent`，剩余预算无法容纳必要的上下文时拒绝发送。
 
-插件通过 `ctx.ui.composerCompleter` 声明补全分组，候选的 `reference` 字段携带 `ContextReference`。宿主随普通消息提交引用，通过 `helmx.context-resolver` 能力向相应提供方请求内容。`provider` 使用插件 ID，`id` 使用提供方稳定的资源标识。`PluginContextResolverInput.purpose` 区分随消息解析的 `input` 和按需查阅已保存指针的 `resource`。查阅资料时不得推断用户本轮点名或授权。解析器可以返回 `readMoreHint`，为超过 `maxBytes` 的内容提供按需读取入口。
+插件通过 `ctx.ui.composerCompleter` 声明补全分组，候选的 `reference` 字段携带 `ContextReference`。宿主随普通消息提交引用，通过 `helmx.context-resolver` 能力向相应提供方请求内容。`provider`、`kind`、`id` 构成 `ResourceRef`。提供方负责校验类型和规范 ID。消息另存 `label`、`hint`、`icon`、`target`、`range: { startLine, endLine? }` 和 `expectedRevision`。相同资源按行范围去重。冻结选区使用 `selectionReference`，保留原文、来源类型和回看地址，发送时无需读取来源。`PluginContextResolverInput.purpose` 区分随消息解析的 `input` 和按需查阅已保存指针的 `resource`。查阅资料时不得推断用户本轮点名或授权。解析器可以返回 `readMoreHint`，为超过 `maxBytes` 的内容提供按需读取入口。
 
 ```ts
 ctx.ui.composerCompleter({

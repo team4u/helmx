@@ -9,7 +9,7 @@ import {
   useArrowItemNavigation, type LocalizedText, type SelectOption,
 } from '@helmx/ui'
 import type { ContextReference } from '@helmx/protocol/browser'
-import { selectionReference, selectionSizeIssue, usePluginContext, usePluginLocale } from '@helmx/plugin-client'
+import { workspaceFileRef, selectionReference, selectionSizeIssue, usePluginContext, usePluginLocale } from '@helmx/plugin-client'
 import { CHG_COPY, chgCommitsAheadBadge, chgSummaryText, chgUnmergedBadge, chgUnpushedBadge, chgUntrackedBadge } from './copy.ts'
 import { DiffViewer, type DiffTextSelection } from './DiffViewer.tsx'
 import { firstDiffStartLine, joinRepoFilePath, resolveCwdRelativeFilePath, splitFilePath, type ChangesTargetSelection } from './diff-model.ts'
@@ -42,12 +42,12 @@ export interface ChangesInspectorStageProps {
   stageRef?: RefObject<HTMLDivElement | null>
 }
 
-function buildWorkspaceContextRef(path: string, startLine?: number, endLine?: number): ContextReference {
+function buildWorkspaceContextRef(workspace: NonNullable<ChangesInspectorModel['referenceWorkspace']>, path: string, startLine?: number, endLine?: number): ContextReference {
   const cleanPath = path.trim()
   const multi = startLine !== undefined && endLine !== undefined && endLine !== startLine
   const rangeSuffix = startLine !== undefined ? (multi ? `#L${startLine}-L${endLine}` : `#L${startLine}`) : ''
   const lineText = startLine !== undefined ? (multi ? `L${startLine}-${endLine}` : `L${startLine}`) : undefined
-  return { provider: 'core:workspace', id: `${cleanPath}${rangeSuffix}`, label: lineText ? `${cleanPath}:${lineText}` : cleanPath, target: `workspace:${cleanPath}${rangeSuffix}` }
+  return { ...workspaceFileRef(workspace, cleanPath), ...(startLine && { range: { startLine, ...(multi && { endLine }) } }), label: lineText ? `${cleanPath}:${lineText}` : cleanPath, target: `workspace:${cleanPath}${rangeSuffix}` }
 }
 
 function ChangesSummaryBadges({ model, onLocateTurn }: { model: ChangesInspectorModel; onLocateTurn?: (turnEntryId: number) => void }): ReactNode {
@@ -152,7 +152,7 @@ export function ChangesInspectorStage({
         ctx.openScreen(`conversation:${scopedConversationId}`, { draft: { text: '', references: payload.references } })
         return
       }
-      const fallbackText = payload.insertText ?? payload.references?.map((r) => `@${r.id}`).join(' ') ?? ''
+      const fallbackText = payload.insertText ?? payload.references?.map((r) => `@${r.label}`).join(' ') ?? ''
       if (fallbackText !== '') {
         void copyToClipboard(fallbackText).then((ok) => {
           ctx.notify(t(ok ? CHG_COPY.referenceCopied : CHG_COPY.referenceCopyFailed), ok ? 'success' : 'error')
@@ -169,7 +169,7 @@ export function ChangesInspectorStage({
   }
 
   const resolveFileWorkspaceRefPath = (file: { path: string; status: string }): string | undefined => {
-    if (activeSelection?.kind !== 'workspace' || activeSelection.conversationId === undefined || file.status === 'D') return undefined
+    if (!model.referenceWorkspace || activeSelection?.kind !== 'workspace' || activeSelection.conversationId === undefined || file.status === 'D') return undefined
     if (isTurnScope) return selectedTurnGroup?.fileOutsideCwd.has(file.path) ? undefined : file.path
     return currentWorkspace?.isGitRepo ? resolveCwdRelativeFilePath({ repoRoot: currentWorkspace.repoRoot, cwd: currentWorkspace.cwd, repoRelativePath: file.path }) : undefined
   }
@@ -178,14 +178,14 @@ export function ChangesInspectorStage({
 
   const handleReferenceSelectedFile = (): void => {
     if (selectedFileEntry === undefined || scopedConversationId === undefined) return
-    if (selectedWorkspaceRefPath !== undefined) { dispatchHostInsert({ references: [buildWorkspaceContextRef(selectedWorkspaceRefPath)] }); return }
+    if (selectedWorkspaceRefPath !== undefined) { dispatchHostInsert({ references: [buildWorkspaceContextRef(model.referenceWorkspace!, selectedWorkspaceRefPath)] }); return }
     dispatchHostInsert({ insertText: `\`${fullPath}\`` })
   }
 
   const handleAskDiffSelection = (sel: DiffTextSelection): void => {
     if (selectedFileEntry === undefined || scopedConversationId === undefined) return
     const source = selectedWorkspaceRefPath === undefined ? { id: selectedFileEntry.path, label: selectedFileEntry.path }
-      : buildWorkspaceContextRef(selectedWorkspaceRefPath, sel.startLine, sel.endLine)
+      : buildWorkspaceContextRef(model.referenceWorkspace!, selectedWorkspaceRefPath, sel.startLine, sel.endLine)
     const ref = selectionReference(sel.text, { ...source, label: `Diff · ${source.label}` }, scopedConversationId)
     const issue = selectionSizeIssue(ref, locale)
     if (issue) { ctx.notify(issue, 'error'); return }
@@ -299,7 +299,7 @@ export function ChangesInspectorStage({
                 const onDragStart = (ev: DragEvent<HTMLButtonElement>): void => {
                   if (refPath === undefined || ev.dataTransfer === null) return
                   ev.dataTransfer.effectAllowed = 'copy'
-                  ev.dataTransfer.setData(HELMX_CONTEXT_REF_MIME, JSON.stringify([buildWorkspaceContextRef(refPath)]))
+                  ev.dataTransfer.setData(HELMX_CONTEXT_REF_MIME, JSON.stringify([buildWorkspaceContextRef(model.referenceWorkspace!, refPath)]))
                   ev.dataTransfer.setData('text/plain', refPath)
                 }
                 return (

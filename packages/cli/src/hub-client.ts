@@ -1,5 +1,8 @@
 /** Hub HTTP client: the CLI's sole network boundary, composed over `@helmx/protocol`'s `createCoreRpcClient`. */
-import { errorMessageOf, createCoreRpcClient, CoreRpcError, type ApiErrorBody, type ArtifactMetadata, type CoreHttpRouteDescriptor } from '@helmx/protocol'
+import {
+  assertPin, errorMessageOf, createCoreRpcClient, CoreRpcError, HelmxError, pinAction,
+  type ActionManifest, type ApiErrorBody, type ArtifactMetadata, type CoreHttpRouteDescriptor,
+} from '@helmx/protocol'
 import { CliError } from './errors.js'
 import type { Io } from './options.js'
 
@@ -79,7 +82,8 @@ export class HubClient {
     where: string,
     opts: { timeoutMs?: number; callerSignal?: AbortSignal; connectTimeoutLabel?: string } = {},
   ): never {
-    if (err instanceof CoreRpcError) throw this.wrapHttpError(err.status, err.code, err.message, err.details)
+    if (err instanceof CoreRpcError || err instanceof HelmxError) throw this.wrapHttpError(err.status, err.code, err.message, err.details)
+    if (err instanceof SyntaxError) throw new CliError(`Hub returned non-JSON response (${where})`, 'invalid_response')
     if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
       if (opts.connectTimeoutLabel) {
         if (opts.callerSignal?.aborted) throw new CliError('cancelled', 'aborted')
@@ -205,6 +209,28 @@ export class HubClient {
   post = <T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> => this.request<T>('POST', path, { body: body ?? {}, signal })
   put = <T>(path: string, body?: unknown): Promise<T> => this.request<T>('PUT', path, { body: body ?? {} })
   delete = <T>(path: string): Promise<T> => this.request<T>('DELETE', path)
+
+  async listActions(): Promise<ActionManifest[]> {
+    const headers = this.authHeaders()
+    try {
+      return await this.rpc.listActions({ headers, signal: this.signalFor(undefined) })
+    } catch (err) {
+      return this.classifyFetchError(err, 'GET /api/actions')
+    }
+  }
+
+  async invokeAction(action: ActionManifest, input: unknown, conversationId?: number, timeoutMs?: number): Promise<unknown> {
+    const headers = this.authHeaders()
+    const { pluginId, id, contract } = action
+    try {
+      if (contract) assertPin(contract, pinAction(action))
+      return await this.rpc.invokeAction(pluginId, id, input, conversationId, {
+        headers, signal: this.signalFor(timeoutMs), expectedContract: contract,
+      })
+    } catch (err) {
+      return this.classifyFetchError(err, `POST /api/actions/${pluginId}/${id}`, { timeoutMs })
+    }
+  }
 
   raw(path: string, signal?: AbortSignal): Promise<Response> {
     return this.fetchRaw('GET', path, { headers: this.authHeaders(), signal: this.signalFor(undefined, signal) })

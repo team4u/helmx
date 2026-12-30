@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -28,6 +28,7 @@ export const ARCHIVED_PKGS = [
 
 export interface PayloadManifest {
   formatVersion: number; name: string; version: string; builtAt: string;
+  dataFormats: typeof import('@helmx/env-io').HUB_DATA_FORMATS;
   nodeEngines: string; entries: Record<string, string>; entryChecksums: Record<string, string>;
 }
 
@@ -125,6 +126,40 @@ export function manifestEntryBytes(rel: string): Buffer {
   if (!rel.startsWith(prefix)) return readFileSync(path.join(stagingDir, rel));
   const [pkg, ...parts] = rel.slice(prefix.length).split('/');
   return tarMemberBytes(path.join(stagingDir, `${pkg}.tgz`), `package/${parts.join('/')}`);
+}
+
+/** Install the actual runtime archives offline. Only external dependencies come from the workspace. */
+export async function cachePayload(root: string, version: string) {
+  const releaseDir = path.join(root, 'releases', version, 'offline');
+  cpSync(stagingDir, releaseDir, { recursive: true });
+  const modules = path.join(releaseDir, 'node_modules');
+  const manifestPath = path.join(releaseDir, 'manifest.json');
+  const manifest = readJson<PayloadManifest>(manifestPath);
+  const rootPackage = readJson(path.join(releaseDir, 'package.json'));
+  for (const pkg of ARCHIVED_PKGS) {
+    await extractTar(path.join(releaseDir, `${pkg}.tgz`), path.join(modules, '@helmx', pkg), root);
+  }
+  for (const [name, pin] of Object.entries(rootPackage.dependencies)) {
+    if (name.startsWith('@helmx/')) continue;
+    const dest = path.join(modules, name);
+    const origin = ARCHIVED_PKGS.map(pkg => path.join(repoRoot, 'packages', pkg, 'node_modules', name))
+      .find(dir => existsSync(dir) && readJson(path.join(dir, 'package.json')).version === pin);
+    assert.ok(origin, `missing ${name}@${pin}`);
+    mkdirSync(path.dirname(dest), { recursive: true });
+    symlinkSync(realpathSync(origin), dest, 'junction');
+  }
+  // Exercise version transitions with identical executable code and distinct release identities.
+  for (const key of ['rootPackageJson', 'kernelPackageJson']) {
+    const file = path.join(releaseDir, manifest.entries[key]!);
+    writeFileSync(file, JSON.stringify({ ...readJson(file), version }));
+    manifest.entryChecksums[key] = sha256(file);
+  }
+  writeFileSync(manifestPath, JSON.stringify({ ...manifest, version }));
+  const entryPath = path.join(releaseDir, 'start.mjs');
+  writeFileSync(path.join(path.dirname(releaseDir), '.complete'), JSON.stringify({
+    version, candidateDir: releaseDir, entries: { entryPath }, completedAt: new Date().toISOString(), origin: 'extractor',
+  }));
+  return { version, releaseDir, entryPath };
 }
 
 export async function packArtifact(srcDir: string, outsideRoot: string) {

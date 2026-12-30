@@ -3,6 +3,7 @@
  * helmx:shortcut focus/picker, StandbyEnvBar, references, openAgentStandby, and @ completion.
  */
 import './helpers/register-happy-dom.js'
+import { workspaceFileRef } from '@helmx/protocol/browser'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
 import { act, createElement as e, useState } from 'react'
@@ -447,8 +448,8 @@ describe('standby-pane UX', () => {
 
   test('references chips, empty-body split send replacing only the original draft, and @ completion reference capsule', async () => {
     const splitKey = keyOf('split', 'assistant')
-    const overviewRef = { provider: 'core:workspace', id: 'topics/overview.md', label: 'Vault Overview', hint: 'topics/overview.md', icon: 'file-text' }
-    const linkedRef = { provider: 'plugin:docs', id: 'topics/linked.md', label: 'Linked Guide', hint: 'Docs · topics/linked.md', icon: 'book-open', target: 'screen:plugin:docs/view?path=topics%2Flinked.md' }
+    const overviewRef = { ...workspaceFileRef({ cwd: '/repo' }, 'topics/overview.md'), label: 'Vault Overview', hint: 'topics/overview.md', icon: 'file-text' }
+    const linkedRef = { provider: 'plugin:docs', kind: 'document', id: 'topics/linked.md', label: 'Linked Guide', hint: 'Docs · topics/linked.md', icon: 'book-open', target: 'screen:plugin:docs/view?path=topics%2Flinked.md' }
     updateStandbyDraft(splitKey, { references: [overviewRef, linkedRef] })
 
     const previewCalls: Array<{ target: unknown; opts: unknown }> = []
@@ -498,7 +499,7 @@ describe('standby-pane UX', () => {
     cleanup()
 
     // @ completion reference capsule
-    const noteRef = { provider: 'plugin:docs', id: 'topics/overview.md', label: 'Vault Overview', hint: 'Docs · topics/overview.md', icon: 'file-text', target: 'screen:plugin:docs/library?path=topics%2Foverview.md' }
+    const noteRef = { provider: 'plugin:docs', kind: 'document', id: 'topics/overview.md', label: 'Vault Overview', hint: 'Docs · topics/overview.md', icon: 'file-text', target: 'screen:plugin:docs/library?path=topics%2Foverview.md' }
     const cRoot = await mountStandby(makeStandbyStore({
       uiContributions: [{ pluginId: 'plugin:docs', surface: 'composer.completer', spec: { id: 'doc-refs', label: { en: 'Docs', 'zh-CN': '文档库' }, trigger: '@', priority: 80, source: { kind: 'doc', name: 'refs', itemsField: 'items' } } }],
       pluginDocs: { 'plugin:docs/refs': { items: [{ id: 'topics/overview.md', label: 'Vault Overview', insertText: '', hint: 'Docs · topics/overview.md', icon: 'file-text', reference: noteRef }] } },
@@ -519,13 +520,13 @@ describe('standby-pane UX', () => {
     const search = q<HTMLInputElement>('[data-testid="primary-search"]', mounted.host)!
     search.focus()
 
-    await act(async () => { port.openAgentStandby('coder', { split: true, references: [{ provider: 'core:workspace', id: 'topics/overview.md', label: 'Vault Overview' }] }) })
+    await act(async () => { port.openAgentStandby('coder', { split: true, references: [{ ...workspaceFileRef({ cwd: '/repo' }, 'topics/overview.md'), label: 'Vault Overview' }] }) })
     assert.equal(store.getFocusedPanel(), 'split')
     const splitPm = await waitForComposerEditor(q('[data-helmx-panel="split"]', mounted.host)!)
     await expectFocus(splitPm)
 
     await act(async () => { store.actions.setFocusedPanel('primary'); search.focus() })
-    await act(async () => { port.openAgentStandby('coder', { split: true, references: [{ provider: 'core:workspace', id: 'topics/linked.md', label: 'Linked Note' }] }) })
+    await act(async () => { port.openAgentStandby('coder', { split: true, references: [{ ...workspaceFileRef({ cwd: '/repo' }, 'topics/linked.md'), label: 'Linked Note' }] }) })
     assert.equal(store.getFocusedPanel(), 'split')
     await expectFocus(splitPm)
 

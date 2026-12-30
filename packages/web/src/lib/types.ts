@@ -50,7 +50,7 @@ export type ResolvedTarget =
 
 export type DocumentTarget =
   | { kind: 'artifact'; artifactId: string; conversationId?: number }
-  | { kind: 'file'; conversationId: number; path: string; startLine?: number; endLine?: number }
+  | { kind: 'file'; conversationId: number; path: string; startLine?: number; endLine?: number; binding?: string; expectedRevision?: string }
 
 export function isDocumentTarget(target: ActiveModal | RightStageFrame): target is DocumentTarget {
   return target?.kind === 'file' || target?.kind === 'artifact'

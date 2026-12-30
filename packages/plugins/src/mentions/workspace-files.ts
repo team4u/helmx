@@ -1,7 +1,7 @@
 /** Workspace file scanning, short-lived caching, and query ranking for `builtin:mentions`. */
 import {
   errorMessageOf,
-  CORE_WORKSPACE_REF_PROVIDER,
+  CORE_WORKSPACE_REF_PROVIDER, workspaceFileRef, isWorkspaceRelativePath, targetPathShape, type WorkspaceLocation,
   HelmxError,
   cwdNotFoundError,
   type ComposerCompletionItem,
@@ -14,10 +14,8 @@ export const WORKSPACE_FILES_MAX_SCAN = 2500
 export const WORKSPACE_FILES_MAX_RESULTS = 30
 export const WORKSPACE_FILES_CACHE_TTL_MS = 3000
 const WORKSPACE_CACHE_MAX_ENTRIES = 64
-const MAX_REF_ID_LENGTH = 1024
 const MAX_REF_LABEL_LENGTH = 256
 const MAX_REF_HINT_LENGTH = 512
-const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
 const ENV_SCAN_TREE_CAPABILITY = 'envScanTree'
 
 export const IGNORED_WORKSPACE_DIRS: ReadonlySet<string> = new Set([
@@ -35,7 +33,7 @@ export const posixBasename = (relPath: string): string => { const i = relPath.la
 export const workspaceFileIcon = (relPath: string): 'file-text' | 'file-code' => (TEXT_FILE_EXT_RE.test(posixBasename(relPath)) ? 'file-text' : 'file-code')
 
 export function isValidWorkspaceRelPath(relPath: string): boolean {
-  if (relPath.length === 0 || relPath.length > MAX_REF_ID_LENGTH || relPath !== relPath.trim() || CONTROL_CHAR_RE.test(relPath)) return false
+  if (!isWorkspaceRelativePath(relPath)) return false
   const base = posixBasename(relPath)
   return base.length > 0 && base.length <= MAX_REF_LABEL_LENGTH && base === base.trim()
 }
@@ -46,12 +44,13 @@ export interface WorkspaceFileCompletionItem extends ComposerCompletionItem {
   reference: ContextReference & { provider: typeof CORE_WORKSPACE_REF_PROVIDER; hint: string; icon: 'file-text' | 'file-code' }
 }
 
-export function toWorkspaceFileCompletionItem(relPath: string): WorkspaceFileCompletionItem {
+export function toWorkspaceFileCompletionItem(relPath: string, location: WorkspaceLocation): WorkspaceFileCompletionItem {
+  const ref = workspaceFileRef(location, relPath)
   const id = normalizeWorkspaceRelPath(relPath)
   const label = posixBasename(id)
   const hint = id.length <= MAX_REF_HINT_LENGTH ? id : `...${id.slice(-(MAX_REF_HINT_LENGTH - 3))}`
   const icon = workspaceFileIcon(id)
-  return { id, label, insertText: '', hint, icon, reference: { provider: CORE_WORKSPACE_REF_PROVIDER, id, label, hint, icon } }
+  return { id, label, insertText: '', hint, icon, reference: { ...ref, label, hint, icon } }
 }
 
 const depthOf = (relPath: string): number => {
@@ -167,8 +166,8 @@ export async function scanWorkspaceFiles(
   const files: string[] = []
   for (const entry of scanned.entries) {
     if (files.length >= maxFiles) break
-    const relPath = normalizeWorkspaceRelPath(entry.relPath)
-    if (relPath !== '' && isValidWorkspaceRelPath(relPath)) files.push(relPath)
+    const relPath = targetPathShape(cwd) === 'win32' ? entry.relPath.replaceAll('\\', '/') : entry.relPath
+    if (isValidWorkspaceRelPath(relPath)) files.push(relPath)
   }
   return files
 }

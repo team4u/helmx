@@ -1,6 +1,6 @@
 /** builtin:mentions: unified `@` completion (roles, workspace files, conversations & artifacts) and context-reference resolution plugin. */
 import {
-  CORE_CONVERSATION_REF_PROVIDER,
+  CORE_CONVERSATION_REF_PROVIDER, boundWorkspaceFileRef, workspaceBinding, workspaceRootRef,
   CONVERSATION_TOOL_POLICY_CAPABILITY_ID, resolveConversationToolPolicy, type ConversationToolPolicyCapability,
   HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
   HelmxError,
@@ -31,7 +31,6 @@ import {
   type ProfileCatalogEntry, type RoleDispatchTool,
 } from './mentions/catalog.js'
 import {
-  PROFILE_REF_PREFIX,
   resolveProfileContextReference,
   toProfileCompletionItem,
 } from './mentions/profiles.js'
@@ -90,7 +89,7 @@ function createMentionsRuntimeHelpers(ctx: HelmxPluginContext) {
 
 const identity = { id: s.string(), label: s.string() }
 const display = { hint: s.string(), icon: s.string() }
-const plainRefSchema = s.object({ provider: s.string(), ...identity, ...display })
+const plainRefSchema = s.object({ provider: s.string(), kind: s.string(), ...identity, ...display })
 const targetedRefSchema = s.extend(plainRefSchema, { target: s.string() })
 const output = <T>(reference: Schema<T>) => s.object({ items: s.array(s.object({
   ...identity, insertText: s.string(), ...display, reference,
@@ -206,9 +205,11 @@ export function createMentionsPlugin(): PluginDefinition {
           return { items: [] }
         }
         const target = ctx.host.getConversation(convId)
-        const targetNodeId = target.nodeId?.trim() || 'local'
-        const targetCwd = target.cwd.trim()
-        if (targetCwd === '') return { items: [] }
+        const targetNodeId = target.nodeId ?? 'local'
+        const targetCwd = target.cwd
+        const binding = workspaceBinding(target)
+        const root = workspaceRootRef(binding)
+        ctx.host.assertResourceAccess([root], 'read', convId)
         if (targetNodeId !== 'local' && !ctx.host.nodeIpc.isOnline(targetNodeId)) {
           throw new HelmxError('node_offline', `Target node '${targetNodeId}' is offline; cannot list workspace files`, 409, { nodeId: targetNodeId })
         }
@@ -222,7 +223,19 @@ export function createMentionsPlugin(): PluginDefinition {
           )
           workspaceCache.set(targetNodeId, targetCwd, files)
         }
-        return { items: rankWorkspaceFiles(files, input.query ?? '', WORKSPACE_FILES_MAX_RESULTS).map(toWorkspaceFileCompletionItem) }
+        if (binding !== workspaceBinding(ctx.host.getConversation(convId))) throw new HelmxError('workspace_changed', 'Workspace changed. Search again.', 409)
+        ctx.host.assertResourceAccess([root], 'read', convId)
+        const items = []
+        for (const path of rankWorkspaceFiles(files, input.query ?? '', files.length)) {
+          try { ctx.host.assertResourceAccess([boundWorkspaceFileRef(binding, path), root], 'read', convId) }
+          catch (error) {
+            if (error instanceof HelmxError && error.code === 'resource_forbidden') continue
+            throw error
+          }
+          items.push(toWorkspaceFileCompletionItem(path, target))
+          if (items.length >= WORKSPACE_FILES_MAX_RESULTS) break
+        }
+        return { items }
       })
 
       completion({
@@ -253,7 +266,7 @@ export function createMentionsPlugin(): PluginDefinition {
           const hint = redact(`@${safeProfileId}`)
           items.push({
             id: idStr, label, insertText: '', hint, icon: 'message-square',
-            reference: { provider: CORE_CONVERSATION_REF_PROVIDER, id: idStr, label, hint, icon: 'message-square', target: `conversation:${conv.id}` },
+            reference: { provider: CORE_CONVERSATION_REF_PROVIDER, kind: 'conversation', id: idStr, label, hint, icon: 'message-square', target: `conversation:${conv.id}` },
           })
           if (items.length >= maxItems) break
         }
@@ -289,8 +302,7 @@ export function createMentionsPlugin(): PluginDefinition {
       ctx.provide<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
         resolve(request) {
           const { reference } = request
-          const refId = typeof reference.id === 'string' ? reference.id.trim() : ''
-          if (refId.startsWith(PROFILE_REF_PREFIX)) {
+          if (reference.kind === 'profile' && !reference.range && !reference.expectedRevision) {
             const providers = ctx.consume<ConversationToolPolicyCapability>(CONVERSATION_TOOL_POLICY_CAPABILITY_ID)
             return resolveProfileContextReference({
               ...request, toolPolicy: resolveConversationToolPolicy(providers, request.conversation.id),
@@ -303,6 +315,7 @@ export function createMentionsPlugin(): PluginDefinition {
               },
             })
           }
+          if (reference.kind !== 'artifact' || reference.expectedRevision) throw new HelmxError('validation_error', 'Invalid mention reference', 400)
           return resolveArtifactContextReference({
             ...request,
             host: {

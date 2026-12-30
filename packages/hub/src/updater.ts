@@ -11,6 +11,9 @@ import path from 'node:path'
 import process from 'node:process'
 import {
   assertDistTag,
+  assertHubCandidate,
+  assertHubSwitch,
+  requireReleaseEntry,
   isBlockedVersionActive,
   isStrictSemver,
   readBlockedRelease,
@@ -151,7 +154,7 @@ export function startHubUpdater(options: HubUpdaterOptions): HubUpdaterHandle | 
         registryUrl: config.registryUrl, tag: config.channel,
         ...(options.fetchFn !== undefined ? { fetchFn: options.fetchFn } : {}),
       })
-      if (latest === current.version || isBlockedVersionActive(blocked, latest, new Date(), cooldownMs) || ready?.version === latest) {
+      if (compareStrictSemver(latest, current.version) <= 0 || isBlockedVersionActive(blocked, latest, new Date(), cooldownMs) || ready?.version === latest) {
         state.lastError = null
         return
       }
@@ -190,14 +193,23 @@ async function defaultSpawnHandoff(
   paths: { root: string; dataDir: string },
 ): Promise<{ pid: number }> {
   if (!control) throw new Error('the running Hub exposes no control channel; apply requires a Hub started through the payload launcher')
-  const child = spawn(process.execPath, [path.resolve(ready.releaseDir, 'update-handoff.mjs')], {
+  const current = await readCurrentRelease(paths.root)
+  await assertHubSwitch(paths.root, current, paths.dataDir)
+  if (!current || compareStrictSemver(ready.version, current.version) <= 0) throw new Error('staged Hub must be newer than current.json')
+  const entry = path.resolve(ready.releaseDir, ready.entryPath)
+  if (entry !== path.resolve(ready.releaseDir, 'start.mjs')) throw new Error('invalid staged Hub entry')
+  await assertHubCandidate(entry, ready.version)
+  // The running release owns the commit boundary, even if the staged handoff uses a different protocol.
+  const handoff = path.join(path.dirname(requireReleaseEntry(current, 'entryPath')), 'update-handoff.mjs')
+  await fsp.access(handoff)
+  const child = spawn(process.execPath, [handoff], {
     detached: true,
     stdio: 'ignore',
     env: {
       ...process.env,
       HELMX_HANDOFF_ROOT: paths.root,
       HELMX_HANDOFF_TARGET: ready.version,
-      HELMX_HANDOFF_ENTRY: path.resolve(ready.releaseDir, ready.entryPath),
+      HELMX_HANDOFF_ENTRY: entry,
       HELMX_HANDOFF_RELEASE_DIR: ready.releaseDir,
       HELMX_HANDOFF_DATA_DIR: paths.dataDir,
       HELMX_HANDOFF_CONTROL_ENDPOINT: control.endpoint,

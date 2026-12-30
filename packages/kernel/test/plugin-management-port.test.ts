@@ -15,7 +15,7 @@ import { openRuntime, openTestRuntime } from './helpers/runtime-fixture.js'
 function writeLocalPlugin(parent: string, id: string, version = '1.0.0'): string {
   const dir = join(parent, id)
   mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, 'plugin.json'), JSON.stringify({ id, version, main: 'index.mjs' }, null, 2))
+  writeFileSync(join(dir, 'plugin.json'), JSON.stringify({ sdk: { min: 1, max: 1 }, id, version, main: 'index.mjs' }, null, 2))
   writeFileSync(
     join(dir, 'index.mjs'),
     `export default { id: '${id}', version: '${version}', definePlugin(ctx) { ctx.action({ id: 'ping', description: 'probe', inputSchema: { type: 'object', additionalProperties: false }, outputSchema: { type: 'object', properties: { pong: { type: 'boolean' } }, required: ['pong'], additionalProperties: false }, handler: () => ({ pong: true }) }) } }\n`,

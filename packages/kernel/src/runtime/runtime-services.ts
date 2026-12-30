@@ -27,12 +27,14 @@ import {
 import { join } from 'node:path'
 import type { ConfigStorePort } from '../platform-ports.js'
 import { ArtifactService as SvcArtifactService, SecretStash } from '../services/index.js'
+import { nodeResource } from '../shared/node-resource.js'
 import { ProcessTokenAuthority } from '../shared/process-token-authority.js'
 import { AskService } from './asks.js'
 import { AssetReloader } from './asset-reloader.js'
 import { helmxInputText } from './conversation-detail.js'
 import { requireConv } from './conversation-require.js'
 import { ConversationService } from './conversation-service.js'
+import { guardConversationAccess } from './conversation-service/resource-access.js'
 import {
   ConversationTreeQueryCache, conversationTreeBackground, conversationTreeDirectories, indexConversationTreeQuery,
   prepareConversationTreeQuery, readConversationTreeQuery,
@@ -230,6 +232,7 @@ export function assembleRuntimeServices(
     processToken: (scope) => (scope !== undefined ? runtime.processTokenForScope(scope) : runtime.processToken),
     artifacts: artifactsSvc,
     envFabric,
+    assertNodeAccess: (nodeId, tick, id) => pluginHost().assertResourceAccess([nodeResource(nodeId)], tick, id),
     nodeIdOf: (id) => store.getConv(id)?.nodeId ?? 'local',
     restrictToCwdOf: async (id) => {
       const meta = store.getConv(id)
@@ -448,6 +451,7 @@ export function assembleRuntimeServices(
       },
       hasGroupMembership: id => runtime.plugins.hasGroupMembership(id),
       requiresHostTools: id => runtime.plugins.requiresHostTools(id),
+      guardConversationAccess: (id, ticks, generation) => guardConversationAccess(pluginHost(), id, ticks, generation),
       guardInputScopes: (id, meta) => runtime.plugins.guardInputScopes(id, meta),
       runInputHook: (payload) => hookBridge.runHookChain('input', payload),
       isClosed,
@@ -485,6 +489,8 @@ export function assembleRuntimeServices(
         }
         return undefined
       },
+      assertWorkspaceRead: (chain, id) => runtime.plugins.assertResourceAccess(chain, 'read', id),
+      assertConversationRead: (targetId, id) => runtime.plugins.assertConversationAccess(targetId, 'read', id),
       resolvePluginContextResolver: (provider) =>
         runtime.plugins?.consumeCapability<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID).find((e) => e.pluginId === provider)?.impl,
     }),
@@ -503,6 +509,8 @@ export function assembleRuntimeServices(
       envFabric,
       models,
       hookBridge,
+      withParentInvocation: (id, run, callerPluginId) => pluginHost().withInvocation(
+        callerPluginId ? { surface: 'plugin', callerPluginId } : { surface: 'tool' }, id, run),
       stashService,
       assertWritable,
       updateConversation: (id, patch) => conversations.updateConversation(id, patch),

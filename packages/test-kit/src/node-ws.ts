@@ -13,7 +13,7 @@
 import process from 'node:process'
 import { createBirpc, type BirpcReturn } from 'birpc'
 import { WebSocket } from 'ws'
-import type { NodeHeartbeatInput, NodeInstallMode, NodeRegisterInput, NodeRegisterResult } from '@helmx/protocol'
+import type { NodeHeartbeatInput, NodeInstallMode, NodeRegisterInput, NodeRegisterResult, NodeRpcOffer, NodeUpgradeProbe } from '@helmx/protocol'
 
 /** Functions the Hub exposes to a node over `/ws/node`; the node calls them through birpc. */
 export interface NodeGatewayRpc {
@@ -21,12 +21,8 @@ export interface NodeGatewayRpc {
   heartbeat(nodeId: string, input?: NodeHeartbeatInput): Promise<boolean>
 }
 
-/**
- * Register payload of the fixture daemon: upgrade-capable (the capability must be declared;
- * proxy presence is never a capability signal), reporting the host platform, announcing
- * `installMode` / `upgradeAttemptId` only when given (older daemons omit them).
- */
-export function fixtureNodeRegisterInput(input: {
+/** The test supplies the wire offer and the upgrade attempt, if this is a candidate. */
+export function fixtureNodeRegisterInput(offer: NodeRpcOffer, input: {
   nodeId: string
   nodeToken: string
   version: string
@@ -39,9 +35,11 @@ export function fixtureNodeRegisterInput(input: {
     hostname: 'upgrade-fixture',
     platform: process.platform,
     version: input.version,
-    capabilities: { upgrades: true },
+    rpcRange: offer.rpcRange,
+    upgradeRange: offer.upgradeRange,
+    capabilities: offer.capabilities,
     ...(input.installMode !== undefined ? { installMode: input.installMode } : {}),
-    ...(input.upgradeAttemptId !== undefined ? { upgradeAttemptId: input.upgradeAttemptId } : {}),
+    ...(input.upgradeAttemptId !== undefined ? { upgradeAttemptId: input.upgradeAttemptId, pendingActivation: true } : {}),
   }
 }
 
@@ -70,7 +68,7 @@ export async function openNodeWsConnection<TLocal extends object>(
     ws.once('open', () => resolve())
     ws.once('error', reject)
   })
-  const rpc = createBirpc<NodeGatewayRpc, TLocal>(local, {
+  const rpc = createBirpc<NodeGatewayRpc, TLocal>({ nodeProbeUpgrade: (probe: NodeUpgradeProbe) => probe, ...local }, {
     post: (data) => {
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(data))
     },

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import type { ConversationSummary } from '@helmx/protocol'
+import { workspaceBinding, type ConversationSummary } from '@helmx/protocol'
 import { deferred } from '@helmx/test-kit'
 import { ModalDialog, MobilePreviewBar, MobilePreviewProvider } from '@helmx/ui'
 import type { ActiveModal } from '../src/lib/types.js'
@@ -99,6 +99,31 @@ describe('MarkdownView workspace file links and inline images', () => {
         assert.deepEqual(opened, [])
         assert.equal(store.getNotices().length, 1)
       }, () => pending.promise)
+    } finally { store.dispose() }
+  })
+
+  test('bound previews retain the original workspace and revision across navigation and stop on a node switch', async () => {
+    const { openWorkspaceFileVerified } = await import('../src/conversation/preview-blob-hooks.js')
+    const source = conv(11, '/repo', { nodeId: 'north' })
+    const { store, opened } = makeStoreWithSpy([source])
+    const file = { conversationId: 11, path: 'same.md#L1', binding: workspaceBinding(source), startLine: 2, expectedRevision: '1'.repeat(64) }
+    try {
+      await withObjectUrlShim(() => withFilePreviewFetch(async calls => {
+        assert.equal(await openWorkspaceFileVerified(store, { ...file, expectedRevision: '2'.repeat(64) }), false)
+        assert.equal(opened.length, 0)
+        assert.ok(await openWorkspaceFileVerified(store, file))
+        assert.deepEqual(store.getNavSlice().activeModal, { kind: 'file', ...file })
+        await withMountedRoot(previewModalEl(store, { ...file, inline: true, onClose() {} }), async () => {
+          await flush()
+          assert.ok(calls.every(({ url, scope }) => !scope && new URL(url, 'https://example.org').searchParams.get('expectedWorkspace') === file.binding))
+          const count = calls.length
+          await act(async () => store.updateLive(state => ({ ...state, conversations: [{ ...source, nodeId: 'south' }] })))
+          await flush()
+          assert.equal(await openWorkspaceFileVerified(store, file), false)
+          assert.equal(calls.length, count)
+          assert.doesNotMatch(document.body.textContent!, /original content/)
+        })
+      }, () => new Response('original content', { headers: { 'x-helmx-file-revision': file.expectedRevision, 'content-type': 'text/plain' } })))
     } finally { store.dispose() }
   })
 

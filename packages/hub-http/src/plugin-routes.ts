@@ -4,11 +4,16 @@
  * plus `/api/actions` manifest listing and invocation.
  */
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib'
-import { errorMessageOf, HelmxError, isPluginSummaryActive, omitUndefined, redactJsonValue, type ActionManifest, type PluginActionContext, type PluginManagementPort } from '@helmx/protocol'
+import {
+  ACTION_CATALOG_HEADERS, ACTION_FINGERPRINT_HEADER, assertPin, errorMessageOf, HelmxError,
+  isPluginSummaryActive, omitUndefined, redactJsonValue,
+  type ActionManifest, type PluginActionContext, type PluginManagementPort,
+} from '@helmx/protocol'
 import { MAX_ARTIFACT_BYTES, parseActionInvokeBody, parseActionInvokeIntent, requireIdParam, ValidationError, type PluginHost, type SecretStash, type SessionDocEventHub } from '@helmx/kernel'
 import { CORE_OPERATION_BY_ACTION, coreIsIdempotent } from './core-operation-router.js'
 import {
   DEFAULT_MAX_BODY_BYTES,
+  readActionContractHeaders,
   readBinaryBodyWithLimit,
   compressGzip,
   decodeSegment,
@@ -114,10 +119,15 @@ export async function handleActionsDomain(ctx: RouteContext, kernel: Pick<Plugin
   const { method, segments } = ctx
   const [, second, third, fourth] = segments
   if (second === undefined && method === 'GET') {
+    const requested = readActionContractHeaders(ctx.request.headers)
+    if (requested && (requested.version !== 1 || requested.fingerprint !== ACTION_CATALOG_HEADERS[ACTION_FINGERPRINT_HEADER])) {
+      throw new HelmxError('contract_mismatch', 'Action catalog fingerprint mismatch', 409)
+    }
     const actions = await kernel.plugins.listActions()
     const scoped = ctx.authKind === 'process' && isScopedProcessToken(ctx.processScope)
-    return jsonOk(redactor, actions.filter(action =>
-      (scoped ? action.visibility === 'public' : action.visibility !== 'internal') && canDiscoverAction(ctx, kernel, action)))
+    const visible = actions.filter(action =>
+      (scoped ? action.visibility === 'public' : action.visibility !== 'internal') && canDiscoverAction(ctx, kernel, action))
+    return jsonOk(redactor, visible, { headers: ACTION_CATALOG_HEADERS })
   }
   const pluginId = requireIdParam(second ?? '', 'pluginId')
   const actionId = requireIdParam(third ?? '', 'actionId')
@@ -158,13 +168,16 @@ export async function handleActionsDomain(ctx: RouteContext, kernel: Pick<Plugin
  * the conversation field even when its grant deliberately omits a conversation. */
 export function invokeHttpAction(
   ctx: RouteContext, plugins: Pick<PluginRoutesHost, 'invokeAction'>, pluginId: string, actionId: string,
-  input: unknown, bodyConversationId?: number, intent?: 'query', files?: PluginActionContext['files'],
+  input: unknown, bodyConversationId?: number, intent?: 'query', files?: PluginActionContext['files'], selected?: ActionManifest['contract'],
 ) {
+  const pair = readActionContractHeaders(ctx.request.headers)
+  const expectedContract = pair ? { pluginId, actionId, ...pair } : selected
+  if (selected && expectedContract) assertPin(expectedContract, selected)
   const scope = ctx.authKind === 'process' ? ctx.processScope : undefined
   const conversationId = isScopedProcessToken(scope) ? scope.conversationId : scope?.conversationId ?? bodyConversationId
   return plugins.invokeAction(pluginId, actionId, input,
-    omitUndefined({ conversationId, signal: ctx.request.signal, files }),
-    omitUndefined({ surface: 'http' as const, authKind: ctx.authKind, callerPrincipal: scope?.principal, intent }),
+    omitUndefined({ conversationId, signal: ctx.request.signal, files, expectedContract }),
+    omitUndefined({ surface: 'http' as const, authKind: ctx.authKind, callerPrincipal: scope?.principal, allowActions: scope?.allowActions, intent }),
   )
 }
 

@@ -79,7 +79,7 @@ function setupRegistry(opts: {
   const sharedRegistry = { install(ext: Extension) { installed.push(ext) } }
   const registry = new RuntimeToolRegistry({
     registry: sharedRegistry,
-    toolDeps: { envFabric: sharedExecution, dataDir: '/mem/test', defaultCwd: '/mem/test', hubUrl: 'http://127.0.0.1:3202', redact, artifacts: makeFakeArtifacts(), ...opts.toolDeps },
+    toolDeps: { assertNodeAccess() {}, envFabric: sharedExecution, dataDir: '/mem/test', defaultCwd: '/mem/test', hubUrl: 'http://127.0.0.1:3202', redact, artifacts: makeFakeArtifacts(), ...opts.toolDeps },
     getPluginHost: () => opts.host,
     isArtifactAuthorized: () => true,
     redact,
@@ -798,6 +798,7 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', () => {
       },
       invokeAction: async (p, a, input, ctx, caller) => {
         invokeCount += 1
+        assert.deepEqual(ctx?.expectedContract, cap.listActions([p]).find(m => m.id === a)?.contract)
         return cap.invokeAction(p, a, input, ctx ?? {}, { ...execOpts, ...(caller !== undefined ? { caller } : {}) })
       },
       executeTool: (n, i, c) => cap.executeTool(n, i, c, execOpts),

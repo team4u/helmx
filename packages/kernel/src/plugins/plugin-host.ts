@@ -781,7 +781,13 @@ export class PluginHost {
       .filter(p => p.pluginId === owner.pluginId);
     if (matches.length !== 1) throw new HelmxError('conversation_directory_unavailable', 'Missing or ambiguous membership provider', 409);
     const provider = matches[0]!.impl;
-    return { ...provider.resolveMembership(id), provider };
+    // Parent traversal must use the internal projection: the public summary is itself authorized here.
+    const rootConversationId = this.conversationRoot(id);
+    const record = provider.resolveRootMembership(rootConversationId);
+    if (record?.owner?.provider !== owner.pluginId || !Number.isSafeInteger(record.generation) || record.generation < 1) {
+      throw new HelmxError('invalid_conversation_membership', `Invalid membership for conversation #${id}`, 500);
+    }
+    return { ...record, rootConversationId, provider };
   }
 
   assertConversationAccess(id: number, tick: ResourceTick, conversationId?: number): void {
@@ -803,6 +809,7 @@ export class PluginHost {
         if (!this.coreOwnerIds.has(pluginId)) assertActive(requirePlugin(this.plugins, pluginId));
       },
       getConversation: (id: number) => this.options.host.getConversation(id),
+      isCoreOperation: (id: string) => this.coreOwnerIds.has(id),
       tracker: this.tracker,
       assertResourceAccess: (chain: readonly ResourceRef[], tick: ResourceTick) => this.assertResourceAccess(chain, tick),
       isPluginRegistered: (pluginId: string) => this.plugins.has(pluginId) || this.coreOwnerIds.has(pluginId),
@@ -852,7 +859,7 @@ export class PluginHost {
     }, context.delegation);
   }
 
-  executeTool(name: string, input: unknown, context: PluginToolContext): Promise<unknown> {
+  executeTool(name: string, input: unknown, context: PluginToolContext & Pick<PluginActionContext, 'expectedContract'>): Promise<unknown> {
     this.assertNotDisposed();
     const stamped = { ...context, ...this.turnContext(context.conversationId) };
     return this.invocation.run({ surface: 'tool' }, context.conversationId, () =>
@@ -998,6 +1005,7 @@ export class PluginHost {
         backend: this.options.host, tracker: this.tracker, options: this.options,
         list: () => this.list(), listUi: () => this.listUi(), listActions: () => this.listActions(),
         captureDelegation: () => this.invocation.capture(pluginId),
+        assertConversationRead: id => this.invocation.run(caller, undefined, () => this.assertConversationAccess(id, 'read')),
         assertResourceAccess: (chain, tick, id, limit) => this.invocation.run(caller, id, () => this.assertResourceAccess(chain, tick, id), limit),
         invokeAction: (t, a, i, c) => this.invokeAction(t, a, i, c, caller),
         prepareAction: (t, a, i, c) => this.prepareAction(t, a, i, c, caller),

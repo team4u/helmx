@@ -41,7 +41,7 @@ const ACTIONS_LIST_COMMAND: CommandSpec = {
   description: 'List registered plugin actions (GET /api/actions)',
   async run(ctx: CommandContext) {
     assertNoExtraPositionals(ctx.positionals, 0)
-    const list = await (await ctx.hub()).get<ActionManifest[]>('/api/actions')
+    const list = await (await ctx.hub()).listActions()
     if (ctx.json) printResult(ctx, list)
     else renderActionsTable(ctx, list)
   },

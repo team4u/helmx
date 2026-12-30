@@ -85,6 +85,7 @@ export class HelmxStore {
   scanConvs(sort: ConversationListSort, after?: ConversationListPosition, conversationIds?: readonly number[]) {
     return this.convRepo.scan(sort, after, conversationIds)
   }
+  scanConvsByRecency() { return this.convRepo.scanByRecency() }
   scanConversationParents(): Iterable<{ id: number; parentConversationId: number }> { return this.convRepo.scanParents() }
   conversationChildren(id: number) { return this.convRepo.childrenOf(id) }
   getConv(id: number): ConvMeta | undefined { return this.convRepo.get(id) }

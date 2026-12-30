@@ -35,7 +35,6 @@ import { DEFAULT_NOTES_STARTERS, DEFAULT_NOTES_SYSTEM_MD } from '../src/notes/de
 import { createNotesPlugin } from '../src/notes.js'
 import { createPlanPlugin } from '../src/plan.js'
 import { NotesSearchIndex, resolveNotesIndexDbPath } from '../src/notes/search-index.js'
-import { editVaultNoteWithFs } from '../src/notes/edit.js'
 import { extractRawMarkdownHeadings, formatRemainingSectionsOutline } from '../src/notes/markdown-headings.js'
 import { createVaultNoteWithFs, saveVaultNoteWithFs } from '../src/notes/vault.js'
 import { normalizeNoteFolderRelPath, normalizeNoteRelPath } from '../src/notes/vault-path.js'
@@ -247,19 +246,19 @@ test('public actions, Vault CRUD/CAS/redaction/symlinks, config fallback, and HT
   await assertRejectsCode(() => h.invoke('save', { path: 'inbox/2026-04/20260412-1100-newer.md', content: 'stale', expectedSha256: '0'.repeat(64) }), 'conflict', 409)
   const saved = await h.invoke('save', { path: 'inbox/2026-04/20260412-1100-newer.md', content: `含机密 ${secret}\n`, expectedSha256: readRes.sha256 })
   assert.ok(saved.sha256 !== readRes.sha256 && !(await readFile(path.join(h.vaultDir, 'inbox/2026-04/20260412-1100-newer.md'), 'utf-8')).includes(secret) && h.readRev() === rev0 + 1)
-  await assertRejectsCode(() => h.invoke('save', { path: 'topics/escape.md', content: 'x' }), 'notes_path_escape', 403)
+  await assertRejectsCode(() => h.invoke('save', { path: 'topics/escape.md', content: 'x', expectedSha256: readRes.sha256 }), 'notes_path_escape', 403)
   await assertRejectsCode(() => h.invoke('delete', { path: 'topics/escape.md' }), 'notes_path_escape', 403)
   assert.deepEqual(await h.invoke('delete', { path: 'inbox/2026-04/20260410-0900-older.md' }), { path: 'inbox/2026-04/20260410-0900-older.md', deleted: true, deletedAssets: [], retainedAssets: [] })
 
   const created = await h.invoke('create', { folder: 'topics/notes', title: 'Design Draft: v1', content: `Body ${secret}`, openInWorkbench: true })
   assert.ok(created.path === 'topics/notes/Design Draft- v1.md' && !created.content.startsWith('---') && !created.content.includes(secret))
   const vaultFs = h.kernel.envFabric.scopedFs({ nodeId: 'local', rootPath: h.vaultDir })
-  const directDeps = { redact: (s: string) => s, now: () => new Date(2026, 11, 4, 9, 30, 0) }
+  const directDeps = { assertBeforeCommit: () => assert.fail('Invalid save reached commit'), redact: (s: string) => s, now: () => new Date(2026, 11, 4, 9, 30, 0) }
   const c1 = await createVaultNoteWithFs(vaultFs, { folder: 'projects', title: 'Same Title' }, directDeps)
   const c2 = await createVaultNoteWithFs(vaultFs, { folder: 'projects', title: 'Same Title' }, directDeps)
   assert.deepEqual([c1.path, c2.path], ['projects/Same Title.md', 'projects/Same Title 2.md'])
   await assertRejectsCode(() => saveVaultNoteWithFs(vaultFs, { path: c1.path, content: 'x', expectedSha256: '0'.repeat(64) }, directDeps), 'conflict', 409)
-  await assertRejectsCode(() => saveVaultNoteWithFs(h.kernel.envFabric.scopedFs({ nodeId: 'local', rootPath: path.join(h.dataDir, 'missing') }), { path: 'topics/new.md', content: '# x' }, directDeps), 'not_found', 404)
+  await assertRejectsCode(() => saveVaultNoteWithFs(h.kernel.envFabric.scopedFs({ nodeId: 'local', rootPath: path.join(h.dataDir, 'missing') }), { path: 'topics/new.md', content: '# x', expectedSha256: c1.sha256 }, directDeps), 'not_found', 404)
   await symlink(outsideDir, path.join(h.vaultDir, 'escape-dir'))
   for (const [folder, code, st] of [['../escape', 'validation_error', 400], ['.git', 'validation_error', 400], ['escape-dir', 'notes_path_escape', 403]] as const) {
     await assertRejectsCode(() => h.invoke('create', { folder }), code, st)
@@ -321,8 +320,10 @@ test('public actions, Vault CRUD/CAS/redaction/symlinks, config fallback, and HT
   const importSrc = path.join(outsideDir, 'diagram-copy.png')
   const solo = await h.invoke('import_asset', { sourcePath: importSrc, filename: 'solo.png', notePath: 'topics/spec.md' })
   assert.ok((await h.invoke('list_assets')).assets.some((a) => a.path === solo.path))
-  await h.invoke('save', { path: 'topics/spec.md', content: `${buildRelativeAssetMarkdownLink('topics/spec.md', uploaded.path, 'S', true)}\n${solo.markdownLink}\n` })
-  await h.invoke('save', { path: 'topics/other.md', content: `![S](<../${uploaded.path}>)\n` })
+  const spec = await h.invoke('create', { folder: 'topics', title: 'spec' })
+  const other = await h.invoke('create', { folder: 'topics', title: 'other' })
+  await h.invoke('save', { path: spec.path, expectedSha256: spec.sha256, content: `${buildRelativeAssetMarkdownLink('topics/spec.md', uploaded.path, 'S', true)}\n${solo.markdownLink}\n` })
+  await h.invoke('save', { path: other.path, expectedSha256: other.sha256, content: `![S](<../${uploaded.path}>)\n` })
   await assertRejectsCode(() => h.invoke('delete_asset', { path: solo.path }), 'notes_asset_in_use', 409)
   const delSpec = await h.invoke('delete', { path: 'topics/spec.md', deleteOrphanAssets: true })
   assert.deepEqual(delSpec.deletedAssets, [solo.path])
@@ -381,7 +382,7 @@ test('multi-vault, restrictToCwd, complete_notes, Phase 2 Knowledge Hub (FTS5/ba
 
   const rootNote = await h.invoke('create', { vault: 'work-docs', title: 'Root Note', content: 'At root.' })
   const upExt = (await (await http.request(`?vault=work-docs&name=c.png&notePath=${encodeURIComponent(rootNote.path)}`, PNG_1X1_BYTES)).json()) as WriteVaultAssetResult
-  await h.invoke('save', { vault: 'work-docs', path: rootNote.path, content: `![K](./images/photo.png)\n${upExt.markdownLink}\n` })
+  await h.invoke('save', { vault: 'work-docs', path: rootNote.path, expectedSha256: rootNote.sha256, content: `![K](./images/photo.png)\n${upExt.markdownLink}\n` })
   const delExt = await h.invoke('delete', { vault: 'work-docs', path: rootNote.path, deleteOrphanAssets: true })
   assert.deepEqual(delExt.deletedAssets, [upExt.path])
   assert.equal(existsSync(path.join(workDir, 'images/photo.png')), true)
@@ -510,10 +511,11 @@ test('search hits carry raw hit lines with anchor/revision targets, backlinks ke
 
   // @note#section: sections of the best matching note, filtered by the suffix, as #Lx-Ly references whose target has the anchor and the read revision.
   const archSha = await readSha('topics/arch/core.md')
+  const { bindingId } = await h.invoke('read_text', { path: 'topics/arch/core.md' })
   const items = (query: string) => h.invoke('complete_notes', { query })
   assert.deepEqual((await items('core#')).items.map((i) => [i.label, i.id, i.reference?.label, i.reference?.target]), [
-    ['Core', 'topics/arch/core.md#L3-L9', 'core#Core', `screen:builtin:notes/library?path=topics%2Farch%2Fcore.md&anchor=L3-L9&revision=${archSha}`],
-    ['缓存', 'topics/arch/core.md#L7-L9', 'core#缓存', `screen:builtin:notes/library?path=topics%2Farch%2Fcore.md&anchor=L7-L9&revision=${archSha}`],
+    ['Core', 'topics/arch/core.md#L3-L9', 'core#Core', `screen:builtin:notes/library?path=topics%2Farch%2Fcore.md&anchor=L3-L9&revision=${archSha}&binding=${bindingId}`],
+    ['缓存', 'topics/arch/core.md#L7-L9', 'core#缓存', `screen:builtin:notes/library?path=topics%2Farch%2Fcore.md&anchor=L7-L9&revision=${archSha}&binding=${bindingId}`],
   ])
   assert.deepEqual((await items('core#缓')).items.map((i) => i.reference?.hint), ['topics/arch/core.md#L7-L9'])
   assert.deepEqual([(await items('core#zzz')).items.length, (await items('#')).items.length, (await items('no-such-note#')).items.length], [0, 0, 0])
@@ -868,10 +870,9 @@ test('read pagination, @ context truncation/outline, grep, edit + Plan Mode guar
   await assertRejectsCode(() => h.invoke('edit', { path: 'topics/swap.md', oldText: 'Beta', newText: 'x'.repeat(NOTES_MAX_FILE_BYTES + 64) }), 'notes_file_too_large', 413)
   await assertRejectsCode(() => h.invoke('edit', { path: 'topics/editable.md', append: 'x', expectedSha256: '0'.repeat(64) }), 'conflict', 409)
 
-  const realFs = h.kernel.envFabric.scopedFs({ nodeId: 'local', rootPath: h.vaultDir })
   await Promise.all([
-    editVaultNoteWithFs(realFs, { path: 'topics/concurrent.md', oldText: 'Slot A: init', newText: 'Slot A: done' }, { redact: (s) => s }),
-    editVaultNoteWithFs(realFs, { path: 'topics/concurrent.md', oldText: 'Slot B: init', newText: 'Slot B: done' }, { redact: (s) => s }),
+    h.invoke('edit', { path: 'topics/concurrent.md', oldText: 'Slot A: init', newText: 'Slot A: done' }),
+    h.invoke('edit', { path: 'topics/concurrent.md', oldText: 'Slot B: init', newText: 'Slot B: done' }),
   ])
   const concDisk = await readFile(path.join(h.vaultDir, 'topics/concurrent.md'), 'utf-8')
   assert.ok(concDisk.includes('Slot A: done') && concDisk.includes('Slot B: done'))

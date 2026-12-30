@@ -6,6 +6,7 @@ import { HelmxError, isValidProfileId, pickDefinedFields, type HelmxHostAssetSou
 import { join } from 'node:path'
 import type { PluginSecretStore } from '../platform-ports.js'
 import type { PluginDocStore, PluginHostBackend, PluginKvStore, PluginSessionDocStore } from '../plugins/index.js'
+import { createConversationReader } from './conversation-service/resource-access.js'
 import type { RuntimeHostBackendSource } from './runtime-types.js'
 import type { HelmxStore } from './store.js'
 import { profileDirectoryHelper } from './target-cwd.js'
@@ -41,6 +42,7 @@ function assetSourcesPort(runtime: RuntimeHostBackendSource): HelmxHostAssetSour
 
 export function createPluginHostBackend(runtime: RuntimeHostBackendSource, pluginSecrets: PluginSecretStore, resourceAccess: PluginHostBackend['resourceAccess']): PluginHostBackend {
   const { conversations, asks, models, envFabric, agentSpawn, ownership } = runtime
+  const read = createConversationReader(conversations)
   return {
     resourceAccess,
     isClosing: () => runtime.isClosing,
@@ -75,9 +77,12 @@ export function createPluginHostBackend(runtime: RuntimeHostBackendSource, plugi
     visitConversations: (options) => conversations.visitConversations(options),
     searchConversations: (query, options) => conversations.search(query, options),
     getConversation: (id) => conversations.getConversation(id),
-    isConversationBusy: (id) => conversations.deletingModeOf(id) !== undefined || conversations.isConversationBusy(id),
-    getConversationDetail: (id, options) => conversations.getConversationDetail(id, options),
-    getConversationSubmission: (id, requestId) => conversations.getConversationSubmission(id, requestId),
+    isConversationBusy: (id) => {
+      conversations.guardConversationRead(id)
+      return conversations.deletingModeOf(id) !== undefined || conversations.isConversationBusy(id)
+    },
+    getConversationDetail: (id, options) => read(id, () => conversations.getConversationDetail(id, options)),
+    getConversationSubmission: (id, requestId) => read(id, () => conversations.getConversationSubmission(id, requestId)),
     updateConversation: (id, patch) => conversations.updateConversation(id, patch),
     updateConversationGuarded: (id, patch, guard) => conversations.updateConversationGuarded(id, patch, guard),
     setConversationRuntimeModel: (id, target) => conversations.setConversationRuntimeModel(id, target),
@@ -86,7 +91,10 @@ export function createPluginHostBackend(runtime: RuntimeHostBackendSource, plugi
     deleteConversationGuarded: (id, guard, opts) => conversations.deleteConversationGuarded(id, guard, opts),
     resetConversationGuarded: (id, opts, guard) => conversations.resetConversationGuarded(id, opts, guard),
     compactConversationGuarded: (id, opts, guard) => conversations.compactConversationGuarded(id, opts, guard),
-    getConversationOwnership: (id) => ownership.getOwnership(id),
+    getConversationOwnership: (id) => {
+      conversations.guardConversationRead(id)
+      return ownership.getOwnership(id)
+    },
     manageConversation: (id, pluginId, options) => ownership.manage(id, pluginId, options),
     markConversationOwnership: (id, owner) => ownership.markOwnership(id, owner),
 
@@ -130,7 +138,7 @@ export function createPluginHostBackend(runtime: RuntimeHostBackendSource, plugi
       delete: (pluginId, key) => pluginSecrets.deletePluginSecret(pluginId, key),
       addRedaction: (value) => runtime.stash.addRedaction(value),
     },
-    listArtifacts: (conversationId) => Promise.resolve(runtime.artifacts.list(conversationId)),
+    listArtifacts: (id) => read(id, () => runtime.artifacts.list(id)),
     createArtifact: (conversationId, input) => conversations.createArtifact(conversationId, input),
     readArtifact: (conversationId, artifactId, options) => conversations.readAuthorizedArtifact(conversationId, artifactId, options),
     assetSources: assetSourcesPort(runtime),

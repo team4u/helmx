@@ -418,9 +418,17 @@ test('plugins build: prebuilt dist-client, --out/--module, clientDependencies, c
   assert.ok(entry.exports.includes('SamplePanel'))
   assert.ok(existsSync(path.join(b1.outDir, entry.entryFile)) && existsSync(path.join(b1.outDir, `${entry.entryFile}.gz`)))
 
+  const future = JSON.stringify({ sdk: { min: 2, max: 3 }, id: 'built-pl', main: 'index.ts', clientRoot: './client' })
+  await fsp.writeFile(path.join(pluginDir, 'plugin.json'), future)
+  await fail(['plugins', 'build', pluginDir], 'plugin_sdk_incompatible')
+  await fail(['plugins', 'build', pluginDir, '--bundle', path.join(dataDir, 'future')], 'plugin_sdk_incompatible')
+  await ok(['plugins', 'types', pluginDir])
+  assert.equal(await fsp.readFile(path.join(pluginDir, 'plugin.json'), 'utf8'), future)
+  assert.ok(existsSync(path.join(b1.outDir, entry.entryFile)))
+
   // --out + --module + clientDependencies
   await writeFakeDep(pluginDir, 'tiny-cli-dep', 'export const tag = "bundled-dep-tag"\n')
-  await fsp.writeFile(path.join(pluginDir, 'plugin.json'), JSON.stringify({ id: 'built-pl', main: 'index.ts', clientRoot: './client', clientDependencies: ['tiny-cli-dep'] }))
+  await fsp.writeFile(path.join(pluginDir, 'plugin.json'), JSON.stringify({ sdk: { min: 1, max: 1 }, id: 'built-pl', main: 'index.ts', clientRoot: './client', clientDependencies: ['tiny-cli-dep'] }))
   await fsp.writeFile(path.join(pluginDir, 'client', 'index.tsx'), "import { tag } from 'tiny-cli-dep'\nexport function SamplePanel() { return tag }\n")
   const customOut = path.join(dataDir, 'custom-out')
   assert.ok((await ok(['plugins', 'build', '--dir', pluginDir, '--out', customOut, '--module', 'index.tsx'])).out.includes('Built 1 client module(s) for built-pl'))
@@ -428,7 +436,7 @@ test('plugins build: prebuilt dist-client, --out/--module, clientDependencies, c
   assert.match(await fsp.readFile(path.join(customOut, m2.modules['index.tsx']!.entryFile), 'utf8'), /bundled-dep-tag/)
 
   // Lenient manifest policy + blank clientDependencies
-  await fsp.writeFile(path.join(pluginDir, 'plugin.json'), JSON.stringify({ id: 'built-pl', main: 'index.ts', clientRoot: '', clientDist: 2, clientDependencies: [' tiny-cli-dep ', 'tiny-cli-dep'] }))
+  await fsp.writeFile(path.join(pluginDir, 'plugin.json'), JSON.stringify({ sdk: { min: 1, max: 1 }, id: 'built-pl', main: 'index.ts', clientRoot: '', clientDist: 2, clientDependencies: [' tiny-cli-dep ', 'tiny-cli-dep'] }))
   const overrideOut = path.join(dataDir, 'override-out')
   const b2b = await json<{ outDir: string; manifest: { modules: Record<string, { entryFile: string }> } }>(['plugins', 'build', '--dir', pluginDir, '--out', overrideOut])
   assert.equal(b2b.outDir, overrideOut)
@@ -436,24 +444,24 @@ test('plugins build: prebuilt dist-client, --out/--module, clientDependencies, c
 
   const blankDepsDir = path.join(dataDir, 'blank-deps-pl')
   await fsp.mkdir(blankDepsDir, { recursive: true })
-  await fsp.writeFile(path.join(blankDepsDir, 'plugin.json'), JSON.stringify({ id: 'blank-deps-pl', clientDependencies: ['   '] }))
+  await fsp.writeFile(path.join(blankDepsDir, 'plugin.json'), JSON.stringify({ sdk: { min: 1, max: 1 }, id: 'blank-deps-pl', clientDependencies: ['   '] }))
   await fail(['plugins', 'build', blankDepsDir, '--out', blankDepsDir], 'invalid_plugin_definition')
   await fail(['plugins', 'build', blankDepsDir], 'invalid_plugin_manifest')
 
   // Containment & outDir guards
-  await fsp.writeFile(path.join(pluginDir, 'plugin.json'), JSON.stringify({ id: 'built-pl', main: 'index.ts', clientRoot: './client', clientDependencies: ['tiny-cli-dep'] }))
+  await fsp.writeFile(path.join(pluginDir, 'plugin.json'), JSON.stringify({ sdk: { min: 1, max: 1 }, id: 'built-pl', main: 'index.ts', clientRoot: './client', clientDependencies: ['tiny-cli-dep'] }))
   await fail(['plugins', 'build', path.join(dataDir, 'does-not-exist')], 'client_root_invalid')
 
   const escDir = path.join(dataDir, 'escape-pl')
   await fsp.mkdir(escDir, { recursive: true })
-  await fsp.writeFile(path.join(escDir, 'plugin.json'), JSON.stringify({ id: 'escape-pl', clientRoot: '../outside' }))
+  await fsp.writeFile(path.join(escDir, 'plugin.json'), JSON.stringify({ sdk: { min: 1, max: 1 }, id: 'escape-pl', clientRoot: '../outside' }))
   await fail(['plugins', 'build', escDir], 'invalid_plugin_definition')
 
   const linkedPlugin = path.join(dataDir, 'linked-client-pl')
   const outsideClient = path.join(dataDir, 'outside-client')
   await fsp.mkdir(linkedPlugin, { recursive: true })
   await fsp.mkdir(outsideClient, { recursive: true })
-  await fsp.writeFile(path.join(linkedPlugin, 'plugin.json'), JSON.stringify({ id: 'linked-client-pl' }))
+  await fsp.writeFile(path.join(linkedPlugin, 'plugin.json'), JSON.stringify({ sdk: { min: 1, max: 1 }, id: 'linked-client-pl' }))
   await fsp.writeFile(path.join(outsideClient, 'index.tsx'), 'export const x = 1\n')
   await fsp.symlink(outsideClient, path.join(linkedPlugin, 'client'), 'junction')
   await fail(['plugins', 'build', linkedPlugin], 'invalid_plugin_definition', { match: /clientRoot symlink escapes plugin directory/ })
@@ -467,7 +475,7 @@ test('plugins build: prebuilt dist-client, --out/--module, clientDependencies, c
   const fileParent = path.join(dataDir, 'file-parent-pl')
   await fsp.mkdir(fileParent, { recursive: true })
   await fsp.writeFile(path.join(fileParent, 'blocker'), 'not a dir\n')
-  await fsp.writeFile(path.join(fileParent, 'plugin.json'), JSON.stringify({ id: 'file-parent-pl', clientRoot: './blocker/sub' }))
+  await fsp.writeFile(path.join(fileParent, 'plugin.json'), JSON.stringify({ sdk: { min: 1, max: 1 }, id: 'file-parent-pl', clientRoot: './blocker/sub' }))
   await fail(['plugins', 'build', fileParent], 'invalid_plugin_definition', { match: /parent is not a directory/ })
 
   // --bundle standalone build + mutual exclusion + 4-stage doctor failure
@@ -475,7 +483,7 @@ test('plugins build: prebuilt dist-client, --out/--module, clientDependencies, c
   await fsp.mkdir(path.join(bundleSrc, 'client'), { recursive: true })
   await writeFakeDep(bundleSrc, 'tiny-back-helper', 'export const formatTag = (v) => `standalone:${v}`\n', { type: 'module' })
   await writeFakeDep(bundleSrc, 'tiny-ui-helper', 'export const uiMarker = "standalone-ui-marker"\n', { type: 'module' })
-  await fsp.writeFile(path.join(bundleSrc, 'plugin.json'), JSON.stringify({ id: 'bundle-demo', name: 'Bundle Demo', version: '0.3.0', main: 'index.ts', clientRoot: './client', clientDependencies: ['tiny-ui-helper'] }))
+  await fsp.writeFile(path.join(bundleSrc, 'plugin.json'), JSON.stringify({ sdk: { min: 1, max: 1 }, id: 'bundle-demo', name: 'Bundle Demo', version: '0.3.0', main: 'index.ts', clientRoot: './client', clientDependencies: ['tiny-ui-helper'] }))
   await fsp.writeFile(path.join(bundleSrc, 'package.json'), JSON.stringify({ name: 'bundle-demo', version: '0.3.0', dependencies: { 'tiny-back-helper': '^1.0.0', 'tiny-ui-helper': '^1.0.0' } }))
   await fsp.writeFile(path.join(bundleSrc, 'index.ts'), `import type { PluginDefinition } from '@helmx/protocol'
 import { formatTag } from 'tiny-back-helper'
@@ -503,7 +511,7 @@ export default {
 
   const brokenDir = path.join(dataDir, 'broken-export-pl')
   await fsp.mkdir(path.join(brokenDir, 'client'), { recursive: true })
-  await fsp.writeFile(path.join(brokenDir, 'plugin.json'), JSON.stringify({ id: 'broken-export-pl', main: 'index.ts', clientRoot: './client' }))
+  await fsp.writeFile(path.join(brokenDir, 'plugin.json'), JSON.stringify({ sdk: { min: 1, max: 1 }, id: 'broken-export-pl', main: 'index.ts', clientRoot: './client' }))
   await fsp.writeFile(path.join(brokenDir, 'index.ts'), "export default { id: 'broken-export-pl', definePlugin(ctx: any) { ctx.ui.workbenchPanel({ id: 'p', label: 'P', client: { module: 'index.tsx', export: 'MissingExport' } }) } }\n")
   await fsp.writeFile(path.join(brokenDir, 'client', 'index.tsx'), 'export function WrongName() { return null }\n')
   const brokenOut = path.join(dataDir, 'broken-out')
@@ -517,7 +525,8 @@ test('plugins types: sync, JSONC tsconfig detection, symlink guards, atomic roll
   await fsp.mkdir(path.join(pluginDir, '.helmx', 'types', 'stale-dir'), { recursive: true })
   await fsp.writeFile(path.join(pluginDir, '.helmx', 'types', 'stale-dir', 'old.d.ts'), 'export {}\n')
 
-  const b1 = await json<{ dir: string; typesDir: string; filesWritten: number; tsconfigStatus: string; recommendedCompilerOptions: { paths: Record<string, string[]> } }>(['plugins', 'types', pluginDir])
+  const b1 = await json<{ dir: string; typesDir: string; sdkVersion: string; filesWritten: number; tsconfigStatus: string; recommendedCompilerOptions: { paths: Record<string, string[]> } }>(['plugins', 'types', pluginDir])
+  assert.equal(b1.sdkVersion, '1')
   assert.equal(b1.dir, pluginDir)
   assert.equal(b1.typesDir, path.join(pluginDir, '.helmx', 'types'))
   assert.ok(b1.filesWritten >= 10)

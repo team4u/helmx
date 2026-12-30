@@ -27,7 +27,7 @@ function readReferenceLocation(reference: ContextReference) {
   const rawRevision = range ? params?.['revision'] : undefined
   const revision = validateNoteRevision(rawRevision)
   if (rawRevision !== undefined && revision === undefined) return null
-  return { vaultId, relPath, range, revision }
+  return { vaultId, relPath, range, revision, bindingId: params?.['binding'] }
 }
 
 export function NoteReferencePreview({ reference, onClose, onOpenInWorkbench }: ReferencePreviewSlotProps): ReactNode {
@@ -38,6 +38,7 @@ export function NoteReferencePreview({ reference, onClose, onOpenInWorkbench }: 
   const range = location?.range
   const query = usePluginQuery<NoteReadResult>('read_text', location ? {
     ...vaultActionParam(location.vaultId), path: location.relPath,
+    ...(location.bindingId !== undefined && { expectedBindingId: location.bindingId }),
     ...(range && { offset: range.line, limit: range.endLine - range.line + 1 }),
   } : {}, { enabled: location !== null, revision: location?.revision })
   const images = useMemo(() => new VaultAssetBlobCache(fetchRoute, { maxIdleEntries: 0 }), [fetchRoute])

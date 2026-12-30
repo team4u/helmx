@@ -117,7 +117,7 @@ function editingWorkspace(t: TestContext, action: (id: string, input: Record<str
   const store = new NotesWorkspaceStore(host(path))
   t.onTestFinished(() => { store.dispose(); resetNotesCacheForTests() })
   const key = makeNoteTabKey('work', path)
-  const note = { path, title: 'one', vault: 'work', nodeId: 'local', target: key, content: 'base', sha256: 'v1',
+  const note = { path, title: 'one', vault: 'work', nodeId: 'local', bindingId: '1'.repeat(32), target: key, content: 'base', sha256: 'v1',
     totalLines: 1, startLine: 1, endLine: 1, hasMore: false, modifiedAt: 1, size: 4 }
   const select = (selectedPath: string) => {
     store.syncHost(host(selectedPath))
@@ -133,6 +133,7 @@ test('closing after undo during a save writes the restored content against the a
   const saves: unknown[] = []
   const { store, key, note } = editingWorkspace(t, async (id, input) => {
     assert.equal(id, 'save')
+    assert.equal(input.expectedBindingId, note.bindingId)
     saves.push([input.content, input.expectedSha256])
     return saves.length === 1 ? first.promise : { ...note, content: input.content, sha256: 'v3' }
   })

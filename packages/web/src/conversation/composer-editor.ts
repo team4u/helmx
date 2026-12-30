@@ -14,7 +14,6 @@ import {
 } from './composer-model.js'
 import type { ComposerDraftScope, PersistedSessionDraft } from './composer-persistence.js'
 import { createDraftInvalidationCheck, getRecoverableDraft, setRecoverableDraft, type RecoverableComposerDraft } from './composer-recovery.js'
-import { contextReferenceKey } from './context-references.js'
 import type { ConversationDirtySink } from './conversation-window-model.js'
 import type { EditRequestTarget } from './timeline-input.js'
 
@@ -72,7 +71,7 @@ export function sameComposerDraft(a: ComposerDraft, b: ComposerDraft): boolean {
     sameComposerGroups(a.groups ?? [], b.groups ?? []) && sameJsonValue(a.commandOwner, b.commandOwner) &&
     sameJsonValue(a.templateSession, b.templateSession) && sameNextTurnOverride(a.modelOverride, b.modelOverride) &&
     a.attachments.length === b.attachments.length && a.attachments.every((file, i) => file.artifactId === b.attachments[i]!.artifactId) &&
-    a.references.length === b.references.length && a.references.every((ref, i) => contextReferenceKey(ref) === contextReferenceKey(b.references[i]!)))
+    sameJsonValue(a.references, b.references))
 }
 
 export function recoveredDraft({ entryId, kind: _kind, conversationId: _id, ...draft }: RecoverableComposerDraft): ComposerDraft {
@@ -168,12 +167,11 @@ function createEditor(
     replace: (draft: ComposerDraft) => edit.patch(draft, 'replace'),
     settleCommand(before: ComposerDraft, revision: symbol) {
       const live = read().draft
-      const sentRefs = new Set(before.references.map(contextReferenceKey))
       return edit.patch({
         ...(textRevision(live) === revision && { text: '', templateSession: undefined }),
         ...(live.modelOverride === before.modelOverride && { modelOverride: undefined }),
         attachments: live.attachments.filter(file => !before.attachments.includes(file)),
-        references: live.references.filter(ref => !sentRefs.has(contextReferenceKey(ref))),
+        references: live.references.filter(ref => !before.references.some(sent => sameJsonValue(ref, sent))),
       })
     },
   }

@@ -1,5 +1,6 @@
 import type { DeleteFolderResult, NoteRenameResult, RenameFolderResult } from '../contracts.js'
 import type { ActionInput, ActionOutput, NoteAction } from '../actions.js'
+import { withNoteBinding } from '../navigation.js'
 import { splitNoteLines } from '../text-primitives.js'
 import type { MouseEvent } from 'react'
 import type { ContextReference, ConversationListPage, ConversationListQuery } from '@helmx/protocol/browser'
@@ -626,7 +627,7 @@ export class NotesWorkspaceStore {
     try {
       const result = await this.call('save', {
         ...vaultActionParam(vaultId), path: note.path, content: draftContent,
-        ...(expectedSha256 !== undefined ? { expectedSha256 } : {}),
+        expectedSha256, expectedBindingId: note.bindingId,
       })
       const latest = this.currentVersion(session)
       if (!latest) return false
@@ -1345,7 +1346,8 @@ export class NotesWorkspaceStore {
       }
       const { rev, shortRev } = restore
       const content = restore.content ?? (await this.call('revision', { ...target, rev })).content
-      await this.call('save', { ...target, content, ...(note?.sha256 !== undefined && { expectedSha256: note.sha256 }) })
+      if (!note) throw new Error(this.host.locale === 'zh-CN' ? '恢复版本前请先读取当前笔记。' : 'Read the current note before restoring a revision.')
+      await this.call('save', { ...target, content, expectedSha256: note.sha256, expectedBindingId: note.bindingId })
       if (!this.mounted) return
       this.host.ctx.notify(notesHistoryRestoredNotice(shortRev ?? rev.slice(0, 7), this.host.locale), 'success')
       this.refreshVaultIndex(vaultId)
@@ -1378,6 +1380,8 @@ export class NotesWorkspaceStore {
     const label = (title ?? '').replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s{2,}/g, ' ').trim().slice(0, 256) || getNoteBasenameTitle(relPath)
     const vaultLabel = this.vaultLabel(vaultId)
     const suffix = anchor ? `#${anchor}` : ''
+    const target = buildClientNoteDeepLinkTarget(relPath, vaultId, anchor, validateNoteRevision(revision))
+    const bindingId = this.getSession(makeNoteTabKey(vaultId, relPath))?.note?.bindingId
     const baseHint = vaultId === NOTES_DEFAULT_VAULT_ID ? relPath : `${vaultLabel} · ${relPath}`
     return {
       provider: NOTES_PLUGIN_ID,
@@ -1385,7 +1389,7 @@ export class NotesWorkspaceStore {
       label: anchor ? `${label} (${anchor})` : label,
       hint: baseHint + suffix,
       icon: 'file-text',
-      target: buildClientNoteDeepLinkTarget(relPath, vaultId, anchor, validateNoteRevision(revision)),
+      target: bindingId ? withNoteBinding(target, bindingId) : target,
     }
   }
 

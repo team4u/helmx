@@ -1,6 +1,18 @@
 /** Zero-dependency browser-safe typed Core RPC client driven by `CORE_HTTP_ROUTES`. */
 import { CORE_HTTP_ROUTES, type CoreHttpRouteDescriptor, type CoreHttpRouteKey, type CoreRpcContract } from './core-rpc-routes.js'
 import { MAX_CONVERSATION_BULK_DELETE_IDS, type ConversationBulkDeleteResponse } from './http.js'
+import { HelmxError } from './error.js'
+import type { ActionManifest } from './plugin-contract-types.js'
+import { assertPin, type ActionPin } from './resource-contract.js'
+
+export const ACTION_VERSION_HEADER = 'x-helmx-action-version'
+export const ACTION_FINGERPRINT_HEADER = 'x-helmx-action-fingerprint'
+// SHA-256 of the frozen bootstrap description (UTF-8, no newline):
+// GET /api/actions v1 -> ActionManifest[] {pluginId:string,id:string,stable?:true,contract?:{pluginId:string,actionId:string,version:positiveSafeInteger,fingerprint:sha256}}
+export const ACTION_CATALOG_HEADERS = Object.freeze({
+  [ACTION_VERSION_HEADER]: '1',
+  [ACTION_FINGERPRINT_HEADER]: 'c4a614f705e6babfbc2d1745f15979dacdb22be82fb08dbf9edd5b1a69229dd6',
+})
 
 export class CoreRpcError extends Error {
   readonly code: string
@@ -39,6 +51,8 @@ export interface CoreRpcCallOptions {
 
 /** Invocation intent: `'query'` narrows the call to server-trusted `readOnly` actions (see `CallActionOptions`). */
 export interface CoreRpcInvokeActionOptions extends CoreRpcCallOptions {
+  /** A caller-pinned contract must agree with any binding already discovered by this client. */
+  readonly expectedContract?: ActionPin
   readonly files?: readonly File[]
   readonly intent?: 'query'
 }
@@ -120,7 +134,21 @@ async function parseError(res: Response): Promise<CoreRpcError> {
   return new CoreRpcError(`http_${res.status}`, `Request failed (${res.status} ${res.statusText})`, res.status)
 }
 
+function checkedActionPin(pluginId: string, actionId: string, pin: ActionPin, previous?: ActionPin): ActionPin {
+  const current = { pluginId, actionId, version: pin?.version, fingerprint: pin?.fingerprint }
+  try {
+    assertPin(pin, current)
+    if (previous) assertPin(previous, current)
+  } catch (error) {
+    if (error instanceof HelmxError) throw new CoreRpcError(error.code, error.message, error.status, { pluginId, actionId })
+    throw error
+  }
+  return current
+}
+
 export interface CoreRpcClient {
+  /** Verify the v1 catalog and bind advertised contracts for subsequent calls on this instance. */
+  listActions(opts?: CoreRpcCallOptions): Promise<ActionManifest[]>
   call<K extends CoreHttpRouteKey>(key: K, ...args: CallArgs<K>): Promise<CoreRpcOutput<K>>
   request<T>(method: CoreHttpRouteDescriptor['method'], path: string, body?: unknown, opts?: CoreRpcCallOptions): Promise<T>
   requestRaw(method: CoreHttpRouteDescriptor['method'], path: string, opts?: CoreRpcCallOptions & { body?: BodyInit }): Promise<Response>
@@ -162,7 +190,49 @@ export function createCoreRpcClient<TSnapshot extends CoreRpcAuthSnapshot = Core
     return (await res.json()) as T
   }
 
+  const bindings = new Map<string, ActionPin>()
+  const actionKey = (pluginId: string, actionId: string) => JSON.stringify([pluginId, actionId])
+  const withContract = (opts: CoreRpcCallOptions | undefined, pair: Readonly<Record<string, string>>) => {
+    for (const source of [options.defaultHeaders, opts?.headers]) {
+      for (const name of Object.keys(source ?? {})) {
+        if (Object.hasOwn(pair, name.toLowerCase())) throw new CoreRpcError('contract_mismatch', `Cannot override ${name}`, 409)
+      }
+    }
+    return { ...opts, headers: { ...opts?.headers, ...pair } }
+  }
+
   return {
+    async listActions(opts) {
+      const res = await requestRaw('GET', '/api/actions', withContract(opts, ACTION_CATALOG_HEADERS))
+      if (Object.entries(ACTION_CATALOG_HEADERS).some(([name, value]) => res.headers.get(name) !== value)) {
+        throw new CoreRpcError('contract_mismatch', 'Action catalog does not match the v1 bootstrap contract', 409)
+      }
+      const entries: ActionManifest[] = await res.json().catch((err: unknown) => {
+        if (err instanceof SyntaxError) throw new CoreRpcError('invalid_response', 'GET /api/actions returned invalid JSON', 502)
+        throw err
+      })
+      if (!Array.isArray(entries)) throw new CoreRpcError('invalid_response', 'GET /api/actions response must be an array', 502)
+      const next = new Map<string, ActionPin | undefined>()
+      for (const action of entries) {
+        const { pluginId, id, contract, stable } = action ?? {}
+        const key = actionKey(pluginId, id)
+        const previous = bindings.get(key)
+        if (typeof pluginId !== 'string' || !pluginId.trim() || typeof id !== 'string' || !id.trim() || next.has(key)) {
+          throw new CoreRpcError('contract_mismatch', 'Invalid or duplicate Action identity', 409)
+        }
+        if (contract === undefined && stable === undefined && !previous) {
+          next.set(key, undefined)
+          continue
+        }
+        if (!contract || (stable !== undefined && stable !== true)) {
+          throw new CoreRpcError('contract_mismatch', 'Invalid or duplicate Action contract', 409, { pluginId, actionId: id })
+        }
+        next.set(key, checkedActionPin(pluginId, id, contract, previous))
+      }
+      // Commit only after the whole catalog passes. A refresh cannot silently replace a pin.
+      for (const [key, pin] of next) if (pin) bindings.set(key, pin)
+      return entries
+    },
     async call<K extends CoreHttpRouteKey>(key: K, ...args: CallArgs<K>): Promise<CoreRpcOutput<K>> {
       const [input, opts] = args as [Record<string, unknown> | undefined, CoreRpcCallOptions | undefined]
       const { method, path, body } = buildCoreHttpRequestTarget(CORE_HTTP_ROUTES[key], input ?? {})
@@ -170,15 +240,21 @@ export function createCoreRpcClient<TSnapshot extends CoreRpcAuthSnapshot = Core
     },
     request,
     requestRaw,
-    invokeAction<T = unknown>(pluginId: string, actionId: string, input?: unknown, conversationId?: number, opts?: CoreRpcInvokeActionOptions): Promise<T> {
+    async invokeAction<T = unknown>(pluginId: string, actionId: string, input: unknown = {}, conversationId?: number, opts?: CoreRpcInvokeActionOptions): Promise<T> {
+      const bound = bindings.get(actionKey(pluginId, actionId))
+      const pin = opts?.expectedContract === undefined ? bound : checkedActionPin(pluginId, actionId, opts.expectedContract, bound)
+      const callOptions = pin ? withContract(opts, {
+        [ACTION_VERSION_HEADER]: String(pin.version), [ACTION_FINGERPRINT_HEADER]: pin.fingerprint,
+      }) : opts
       const path = `/api/actions/${encodeURIComponent(pluginId)}/${encodeURIComponent(actionId)}`
       const url = opts?.intent === 'query' ? `${path}?intent=query` : path
-      const envelope = { input: input ?? {}, ...(conversationId !== undefined ? { conversationId } : {}) }
-      if (!opts?.files?.length) return request<T>('POST', url, envelope, opts)
+      // A pinned schema may distinguish an explicit JSON null from an empty object.
+      const envelope = { input: pin ? input : input ?? {}, ...(conversationId !== undefined ? { conversationId } : {}) }
+      if (!opts?.files?.length) return request<T>('POST', url, envelope, callOptions)
       const body = new FormData()
       body.append('action', JSON.stringify(envelope))
       for (const file of opts.files) body.append('file', file)
-      return requestRaw('POST', url, { ...opts, body }).then(res => res.json() as Promise<T>)
+      return requestRaw('POST', url, { ...callOptions, body }).then(res => res.json() as Promise<T>)
     },
   }
 }

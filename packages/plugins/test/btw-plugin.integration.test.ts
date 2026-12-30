@@ -4,6 +4,7 @@
  * multi-turn Plan Mode guard, stop + disable cleanup, cross-profile `/btw @reviewer` & selective join,
  * and Hub restart hydration (idle, in-flight resume, expired/keepOpen:false reap, force-disable orphan cleanup).
  */
+import { workspaceFileRef } from '@helmx/protocol/browser'
 import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -362,7 +363,7 @@ test('local Plan Mode in a cross-profile side thread cannot advertise or execute
   }])
   const id = (await askBtw(kernel, parent.id, 'Inspect', {
     profileId: 'policy-peer', keepOpen: true,
-    references: [{ provider: 'builtin:mentions', id: `profile:${parent.profileId}`, label: `@${parent.profileId}` }],
+    references: [{ provider: 'builtin:mentions', kind: 'profile', id: `profile:${parent.profileId}`, label: `@${parent.profileId}` }],
   })).btwConversationId!
   assert.match(mention, /Dispatch is unavailable in this conversation/)
   assert.doesNotMatch(mention, /collaboration_send|swarm_dispatch_worker|SubagentWorkflow/)
@@ -379,7 +380,7 @@ test('draft uploads and references reach the side conversation, and first-turn o
   const { conversations, artifacts } = kernel
   const parent = await conversations.createConversation({ title: 'Draft source' })
   const upload = await artifacts.writeUploaded(parent.id, { name: 'draft.txt', bytes: Buffer.from('draft contents') })
-  const references = [{ provider: 'core:workspace', id: 'sample-note.txt', label: 'Sample note' }]
+  const references = [{ ...workspaceFileRef(parent, 'sample-note.txt'), label: 'Sample note' }]
   await env.saveProfile({ id: 'draft-peer', model: 'faux/faux-alt' })
   faux.setResponses([fauxAssistantMessage('Parent ready.')])
   await seedTurn(kernel, parent.id, 'Baseline')

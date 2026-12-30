@@ -152,7 +152,7 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
       for (const source of input.sources) {
         const id = source.sourceConversationId
         if (source.targetConversationId !== target || linked.has(routeKey(source)) || !getConversationOrUndefined(host, id)) continue
-        if (!refs.some(ref => isJsonObject(ref) && ref.provider === ctx.pluginId
+        if (!refs.some(ref => isJsonObject(ref) && ref.provider === ctx.pluginId && ref.kind === 'discussion'
           && ref.id === discussionReferenceId(source) && ref.target === discussionTarget(id, source))) continue
         const { recipientId: _, ...link } = source
         added.push({ ...link, createdAt: input.createdAt, receipts: {} })

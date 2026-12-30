@@ -16,7 +16,7 @@ import type { DiscussionDestination } from '../src/collaboration/discussion.js'
 import { createCollaborationPlugin, COLLABORATION_PLUGIN_ID as collaboration } from '../src/collaboration.js'
 import { createProjectsPlugin } from '../src/projects.js'
 import type { CurrentProject } from '../src/projects/actions.js'
-import { assertRejectsCode, createGitTemplate, deferred, openMinimalRuntime, useTempDir, waitFor } from './helpers/plugin-test-env.js'
+import { assertRejectsCode, cleanupWorktreeLikeUser, createGitTemplate, deferred, hubProcessScanSupported, openMinimalRuntime, useTempDir, waitFor } from './helpers/plugin-test-env.js'
 
 const projectScope = (id: string) => ({ pluginId, id })
 const toDefault = (fromProjectId: string, conversationId: number) => ({ fromProjectId, projectId: DEFAULT_PROJECT_ID, conversationId })
@@ -162,10 +162,15 @@ test('真实 Worktree 委托创建独立顶层会话，重试仍只向发起方�
   assert.equal(data.origin, 'agent')
   assert.equal(data.meta.renderer, 'collaboration:message')
   assert.match(data.text, /Verified release/)
+  // detach 的内联清理在不支持进程占用扫描的节点上按产品契约显式 fail-closed（cleanupRefused），再像真实用户一样显式承担风险清理。
   const detached = await plugins.invokeAction(WORKTREE_PLUGIN_ID, 'worktree_detach_current', {
     cleanup: true, deleteBranch: true,
-  }, { conversationId: peerId }) as { worktreeRetained: boolean }
-  assert.equal(detached.worktreeRetained, false)
+  }, { conversationId: peerId }) as { worktreeId: string; worktreeRetained: boolean; cleanupRefused?: { code: string } }
+  if (hubProcessScanSupported(kernel)) assert.equal(detached.worktreeRetained, false)
+  else {
+    assert.deepEqual([detached.worktreeRetained, detached.cleanupRefused?.code], [true, 'worktree_usage_unverifiable'])
+    assert.equal((await cleanupWorktreeLikeUser(kernel, { worktreeId: detached.worktreeId, deleteBranch: true })).removed, true)
+  }
 })
 
 test('排队消息可停止等待并撤回，撤回后不开始新回合，输入钩子重入写入明确拒绝', async t => {

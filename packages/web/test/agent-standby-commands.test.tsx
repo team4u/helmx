@@ -167,7 +167,7 @@ describe('agent-standby-commands', () => {
     const store = await mountStandbyPane(alphaTarget)
     const alphaKey = draftIdOf(store.getPrimaryTarget())
     const input = textarea()
-    const references = [{ provider: 'core:conversation', id: '1', label: 'Context' }, { provider, id: '1/team/alpha', label: 'Source', target: 'conversation:1' }]
+    const references = [{ provider: 'core:conversation', kind: 'conversation', id: '1', label: 'Context' }, { provider, kind: 'document', id: '1/team/alpha', label: 'Source', target: 'conversation:1' }]
     typeText(input, 'Discuss')
     act(() => { updateStandbyDraft(alphaKey, { references }) })
     const enable = (enabled: boolean) => act(() => store.updateLive(s => ({ ...s, plugins: s.plugins.map(p => p.id === provider ? { ...p, enabled } : p) })))
@@ -693,7 +693,7 @@ describe('agent-standby-commands', () => {
 
   test('draft-state @/#/:/plan completers & useComposerCommand draftMeta toggle', async () => {
     patchCompletionQueryDebounceMs(5)
-    const coderRef = { provider: 'builtin:mentions', id: 'profile:coder', label: '@coder · 编码专员', hint: '编码协作', icon: 'bot', target: 'agent:coder' }
+    const coderRef = { provider: 'builtin:mentions', kind: 'profile', id: 'profile:coder', label: '@coder · 编码专员', hint: '编码协作', icon: 'bot', target: 'agent:coder' }
     function PlanProbe(props: ComposerToolbarSlotProps) {
       const armed = (props.draftMeta?.['builtin:plan'] as { mode?: unknown } | undefined)?.mode === 'planning'
       useComposerCommand('toggle-plan', () => { if (!props.disabled) props.setDraftMeta?.('builtin:plan', armed ? undefined : { mode: 'planning' }) })

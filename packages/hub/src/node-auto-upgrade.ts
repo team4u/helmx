@@ -12,6 +12,8 @@ import {
   type LocalizedText,
   type NodeAutoUpgradePhase,
   type NodeAutoUpgradeStatus,
+  MANUAL_NODE_UPGRADE,
+  type NodeProtocol,
   type NodeInstallMode,
   type NodeUpgradeResult,
 } from '@helmx/protocol'
@@ -48,7 +50,7 @@ export interface NodeAutoUpgradeRetryPolicy {
 interface OnlineNode {
   version?: string
   installMode?: NodeInstallMode
-  upgradeSupport?: { readonly upgrade: boolean }
+  protocol: NodeProtocol
 }
 
 export interface NodeAutoUpgradeDeps {
@@ -72,12 +74,12 @@ type SkipStatus = 'source_skipped' | 'unknown_mode' | 'not_supported'
 type UpgradeEligibility = { status: 'invalid_version' } | { status: 'eligible' | 'current' | SkipStatus; version: string }
 
 function upgradeEligibility(node: OnlineNode, targetVersion: string): UpgradeEligibility {
-  const { version, installMode, upgradeSupport } = node
+  const { version, installMode, protocol } = node
   if (!version || !isStrictSemver(version)) return { status: 'invalid_version' }
-  if (compareStrictSemver(version, targetVersion) >= 0) return { status: 'current', version }
+  if (compareStrictSemver(version, targetVersion) >= 0) return { status: protocol.rpcVersion === null ? 'not_supported' : 'current', version }
   if (installMode === 'source') return { status: 'source_skipped', version }
   if (installMode !== 'release') return { status: 'unknown_mode', version }
-  if (upgradeSupport?.upgrade === false) return { status: 'not_supported', version }
+  if (protocol.upgradeVersion === null) return { status: 'not_supported', version }
   return { status: 'eligible', version }
 }
 type EvalTrigger = 'connect' | 'hub_ready' | 'timer' | 'manual_retry'
@@ -216,7 +218,7 @@ export class NodeAutoUpgradeCoordinator {
       throw err('node_auto_upgrade_not_eligible', `node ${nodeId} has installMode=${String(conn.installMode ?? 'unknown')}; manual upgrade is required once`, 409, { installMode: conn.installMode })
     }
     if (eligibility.status === 'not_supported') {
-      throw err('node_upgrade_not_supported', `node ${nodeId} does not support upgrades (outdated @helmx/node)`, 501)
+      throw err('node_upgrade_not_supported', `node ${nodeId} cannot upgrade automatically with the negotiated protocol. ${MANUAL_NODE_UPGRADE}`, 501)
     }
     const existing = this.#entries.get(nodeId)
     if (existing && existing.targetVersion !== targetVersion) this.#drop(nodeId)
@@ -391,11 +393,11 @@ export class NodeAutoUpgradeCoordinator {
     if (eligibility.status === 'unknown_mode') {
       const detail = conn.installMode === undefined ? 'did not report installMode' : `reported unknown installMode (${String(conn.installMode)})`
       return this.#recordSkip(nodeId, targetVersion, version, 'unknown_mode',
-        `unknown_mode: legacy node ${nodeId} (${version}) ${detail} (Hub ${targetVersion}); auto-upgrade skipped — restart or upgrade helmx-node manually once`)
+        `unknown_mode: node ${nodeId} (${version}) ${detail} (Hub ${targetVersion}); auto-upgrade skipped — restart or upgrade helmx-node manually once`)
     }
     if (eligibility.status === 'not_supported') {
       return this.#recordSkip(nodeId, targetVersion, version, 'not_supported',
-        `node ${nodeId} does not support upgrades (outdated @helmx/node)`, true)
+        `node ${nodeId} cannot upgrade automatically with the negotiated protocol. ${MANUAL_NODE_UPGRADE}`, true)
     }
 
     const cur = this.#entries.get(nodeId)
@@ -488,7 +490,7 @@ export class NodeAutoUpgradeCoordinator {
       }
 
       const latestConn = this.#deps.getOnlineNode(nodeId)
-      if (latestConn?.version && isStrictSemver(latestConn.version) && compareStrictSemver(latestConn.version, targetVersion) >= 0) {
+      if (latestConn?.version && latestConn.protocol.rpcVersion !== null && isStrictSemver(latestConn.version) && compareStrictSemver(latestConn.version, targetVersion) >= 0) {
         this.#drop(nodeId)
         return this.#emit(nodeId, `status=converged version=${latestConn.version} target=${targetVersion}`)
       }

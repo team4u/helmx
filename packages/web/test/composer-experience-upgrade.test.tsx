@@ -2,6 +2,7 @@
  * Behavior tests for Direction-5 & Mobile Input Composer upgrades.
  */
 import './helpers/register-happy-dom.js'
+import { workspaceFileRef } from '@helmx/protocol/browser'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
 import { act, createElement as e } from 'react'
@@ -104,7 +105,7 @@ describe('composer experience upgrades', () => {
       // Valid ContextReference + ancestor/self artifacts (server metadata wins over spoofed client name)
       await act(async () => {
         box.dispatchEvent(makeDropEvent({
-          [HELMX_CONTEXT_REF_MIME]: JSON.stringify({ provider: 'builtin:mentions', id: 'artifact:art-ref-1#L1-L5', label: 'design.md', target: 'artifact:art-ref-1#L1-L5' }),
+          [HELMX_CONTEXT_REF_MIME]: JSON.stringify({ provider: 'builtin:mentions', kind: 'artifact', id: '10/art-ref-1', range: { startLine: 1, endLine: 5 }, label: 'design.md', target: 'artifact:art-ref-1' }),
           [HELMX_ARTIFACT_DRAG_MIME]: JSON.stringify([
             { artifactId: 'art-parent', name: 'spoofed.pdf', mimeType: 'text/plain', size: 1, conversationId: 10 },
             { artifactId: 'art-self', name: 'chart.png', mimeType: 'image/png', size: 2048, conversationId: 11 },
@@ -197,7 +198,7 @@ describe('composer experience upgrades', () => {
   })
 
   test('local history rejects credential quotes and server history recalls masked content as delivered', () => {
-    const references = [{ provider: 'core:selection', id: 'quote', label: 'Quote', quote: { text: 'password=' + 'example-value' } }]
+    const references = [{ provider: 'core:selection', kind: 'text', id: 'quote', label: 'Quote', quote: { text: 'password=' + 'example-value' } }]
     assert.deepEqual(pushSessionInputHistory([], 'Inspect this quote', references), [])
     assert.deepEqual(parsePersistedInputHistory([{ text: 'Inspect this quote', references }]), [])
 
@@ -289,7 +290,7 @@ describe('composer experience upgrades', () => {
     const prefix = 'x'.repeat(MAX_HISTORY_TEXT_CHARS)
     const entries = [1, 2].map(id => ({
       id, kind: 'helmx.input' as const, createdAt: id,
-      data: { text: prefix + id, origin: 'human', references: [{ provider: 'test:files', id: `f${id}`, label: `File ${id}` }] },
+      data: { text: prefix + id, origin: 'human', references: [{ provider: 'test:files', kind: 'file', id: `f${id}`, label: `File ${id}` }] },
     }))
     const [first, second] = entries.map(entry => entry.data)
     const one = pushSessionInputHistory([], first!.text, first!.references, 1)
@@ -336,14 +337,14 @@ describe('composer experience upgrades', () => {
     ] as const) assert.equal(containsSensitiveCredentialPattern(text), sensitive)
     assert.deepEqual(pushSessionInputHistory([], 'use api_key=' + 'example-value'), [])
 
-    const entry = { id: 21, kind: 'helmx.input', createdAt: 1000, data: { id: 'in-21', text: 'prior prompt from timeline', origin: 'human', references: [{ provider: 'core:workspace', id: 'src/app.ts', label: 'app.ts' }] } } as unknown as ConversationDetail['entries'][number]
-    const merged = buildMergedInputHistory(pushSessionInputHistory([], 'session submitted prompt', [{ provider: 'core:conversation', id: '4', label: '#4 Ref' }]), [entry, { id: 22, kind: 'helmx.input', createdAt: 1100, data: { text: 'auto', origin: 'trigger' } } as unknown as ConversationDetail['entries'][number]])
+    const entry = { id: 21, kind: 'helmx.input', createdAt: 1000, data: { id: 'in-21', text: 'prior prompt from timeline', origin: 'human', references: [{ ...workspaceFileRef({ cwd: '/repo' }, 'src/app.ts'), label: 'app.ts' }] } } as unknown as ConversationDetail['entries'][number]
+    const merged = buildMergedInputHistory(pushSessionInputHistory([], 'session submitted prompt', [{ provider: 'core:conversation', kind: 'conversation', id: '4', label: '#4 Ref' }]), [entry, { id: 22, kind: 'helmx.input', createdAt: 1100, data: { text: 'auto', origin: 'trigger' } } as unknown as ConversationDetail['entries'][number]])
     assert.deepEqual(merged.map((i) => i.text), ['session submitted prompt', 'prior prompt from timeline'])
 
-    assert.deepEqual(resolveContextReferenceAction({ provider: 'builtin:mentions', id: 'artifact:art-x', target: 'artifact:art-x#L10-L20' }), { kind: 'artifact', artifactId: 'art-x' })
-    assert.deepEqual(resolveContextReferenceAction({ provider: 'plugin:notes', id: 'n1', target: 'screen:builtin:notes/library' }, undefined, { screens: [], sidebarItems: [], workbenchPanels: [] }), { kind: 'target', target: 'screen:builtin:notes/library', availability: 'pending' })
-    assert.deepEqual(resolveContextReferenceAction({ provider: 'plugin:notes', id: 'n1', target: 'screen:builtin:notes/library' }, [], { screens: [], sidebarItems: [], workbenchPanels: [] }), { kind: 'target', target: 'screen:builtin:notes/library', availability: 'unavailable' })
-    assert.deepEqual(resolveContextReferenceAction({ provider: 'plugin:notes', id: 'n1', target: 'screen:builtin:notes/library' }, [makePlugin({ id: 'builtin:notes' })], { screens: [], sidebarItems: [], workbenchPanels: [] }), { kind: 'target', target: 'screen:builtin:notes/library', availability: 'unavailable' })
+    assert.deepEqual(resolveContextReferenceAction({ provider: 'builtin:mentions', kind: 'artifact', id: '10/art-x', range: { startLine: 10, endLine: 20 }, target: 'artifact:art-x' }), { kind: 'artifact', artifactId: 'art-x' })
+    assert.deepEqual(resolveContextReferenceAction({ provider: 'plugin:notes', kind: 'note', id: 'n1', target: 'screen:builtin:notes/library' }, undefined, { screens: [], sidebarItems: [], workbenchPanels: [] }), { kind: 'target', target: 'screen:builtin:notes/library', availability: 'pending' })
+    assert.deepEqual(resolveContextReferenceAction({ provider: 'plugin:notes', kind: 'note', id: 'n1', target: 'screen:builtin:notes/library' }, [], { screens: [], sidebarItems: [], workbenchPanels: [] }), { kind: 'target', target: 'screen:builtin:notes/library', availability: 'unavailable' })
+    assert.deepEqual(resolveContextReferenceAction({ provider: 'plugin:notes', kind: 'note', id: 'n1', target: 'screen:builtin:notes/library' }, [makePlugin({ id: 'builtin:notes' })], { screens: [], sidebarItems: [], workbenchPanels: [] }), { kind: 'target', target: 'screen:builtin:notes/library', availability: 'unavailable' })
 
     // Session draft recovery, credential checks, history recall, and scope eviction.
     const [convA, convB, convC] = [makeConv(81), makeConv(82), makeConv(83)]

@@ -3,6 +3,7 @@ import { freemem, hostname, loadavg, totalmem, uptime } from 'node:os'
 import {
   HelmxError,
   buildNodeConnectGuide,
+  nodeProtocolDiagnostic,
   pickDefinedFields,
   resolveDefaultHubUrl,
   type EnvExecRequest,
@@ -46,7 +47,8 @@ function projectByomNodeInfo(
 ): NodeInfo {
   const healthExpired = conn?.health !== undefined && conn.healthReceivedAt !== undefined && healthTtlMs !== undefined && Date.now() - conn.healthReceivedAt > healthTtlMs
   return {
-    id: nodeId, kind: 'byom', online: conn !== undefined,
+    id: nodeId, kind: 'byom', online: conn !== undefined && conn.protocol.rpcVersion !== null,
+    ...(conn && { protocol: conn.protocol, protocolDiagnostic: nodeProtocolDiagnostic(conn.protocol) }),
     ...(conn && pickDefinedFields(conn, 'hostname', 'platform', 'version', 'installMode', 'hubUrl', 'connectedAt', 'lastSeenAt')),
     ...(conn?.health !== undefined && !healthExpired ? { health: conn.health } : {}),
     ...(autoUpgrade !== undefined ? { autoUpgrade } : {}),
@@ -116,7 +118,7 @@ export class NodeManager {
   }
 
   private nodeCredentialChanged(nodeId: string): void {
-    const wasOnline = this.envFabric.isOnline(nodeId)
+    const wasOnline = this.ports.nodeControl.get(nodeId) !== undefined
     this.ports.nodeControl.disconnect(nodeId)
     if (!wasOnline || !this.eventsBound) {
       this.ports.events.publish('node.changed', { type: 'node.changed', node: this.byomNodeInfo(nodeId, undefined) })
@@ -205,7 +207,8 @@ export class NodeManager {
   resolveExecTarget(req: { nodeId?: string; cwd?: string; conversationId?: number }): { nodeId: string; cwd: string | undefined } {
     return this.remoteExec.resolveExecTarget(req)
   }
-  listNodeDirectories(nodeId: string, opts: { path?: string; includeFiles?: boolean; signal?: AbortSignal } = {}): Promise<NodeDirectoryListing> {
+  async listNodeDirectories(nodeId: string, opts: { path?: string; includeFiles?: boolean; signal?: AbortSignal } = {}): Promise<NodeDirectoryListing> {
+    this.ports.toolDeps.assertNodeAccess(nodeId, 'read')
     return runListNodeDirectories({ envFabric: this.envFabric, defaultCwd: this.ports.toolDeps.defaultCwd, hasNode: (id) => this.hasNode(id) }, nodeId, opts)
   }
 

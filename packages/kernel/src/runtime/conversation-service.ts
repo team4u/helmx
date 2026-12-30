@@ -40,7 +40,7 @@ import * as submissions from './conversation-service/attachments-submissions.js'
 import { createConversationCtx, type ConversationCtx, type ConversationServiceOptions, type ReadConversationFileOptions } from './conversation-service/ctx.js'
 import { watchConversationFile } from './conversation-service/file-watch.js'
 import { assertGuardShape } from './conversation-service/guarded-mutations.js'
-import { continueConversation, submitAgentReport, submitInput, type SubmitInputOptions } from './conversation-service/input-rewind.js'
+import { continueConversation, guardInputAccess, submitAgentReport, submitInput, type SubmitInputOptions } from './conversation-service/input-rewind.js'
 import * as lifecycle from './conversation-service/profile-lifecycle.js'
 import type { SearchOptions } from './fts-search.js'
 import { assertConversationExpectedStateSeq, normalizeConversationSearchInput } from './guards/conversation-guards.js'
@@ -123,9 +123,11 @@ export class ConversationService {
   // Attach to external writes only. Settlement and model restoration also use the lifecycle helpers.
   private mutationCheck(id: number, check?: () => void) {
     this.ctx.management.assertNotExclusive(id)
+    const assertResource = this.ctx.guardConversationAccess(id, ['control'])
     return () => {
       check?.()
       this.ctx.management.assertNotExclusive(id)
+      assertResource()
     }
   }
 
@@ -285,7 +287,7 @@ export class ConversationService {
   conversationTreeSource(): ConversationTreeSource {
     const { store, tracker, runtimeModelOverrides, summaryWithOwnership } = this.ctx
     return {
-      get ordered() { return store.scanConvs('createdAt') },
+      get ordered() { return store.scanConvsByRecency() },
       parents: store.scanConversationParents(),
       meta: id => store.getConv(id),
       read: summaryWithOwnership,
@@ -352,6 +354,10 @@ export class ConversationService {
       if (runtimeModelOverrides.has(conversation.id)) tempOverrideCount++
     }
     return { sessionOverrideCount, tempOverrideCount }
+  }
+
+  guardConversationRead(id: number) {
+    return this.ctx.guardConversationAccess(id, ['read'])
   }
 
   getConversation(id: number): ConversationSummary {
@@ -462,18 +468,25 @@ export class ConversationService {
   buildAttachmentBlock = submissions.buildAttachmentBlock
   buildAttachmentContent = this.operation(submissions.buildAttachmentContent)
 
-  submitInput = this.operation((ctx, id: number, text: string, options: SubmitInputOptions & { clientRequestId?: string; verifyOnly?: boolean } = {}) => {
+  submitInput = this.operation(async (ctx, id: number, text: string, options: SubmitInputOptions & { clientRequestId?: string; verifyOnly?: boolean } = {}) => {
     const { clientRequestId, verifyOnly, ...opts } = options
     if (verifyOnly && !clientRequestId) throw new HelmxError('validation_error', 'verifyOnly requires clientRequestId', 400)
     if (clientRequestId === undefined) return submitInput(ctx, id, text, opts)
-    return ctx.store.conversationRequests.run<ConversationInputAdmission>({
+    // Pin before the request ledger yields. A replay can skip admission entirely.
+    const assertResource = guardInputAccess(ctx, id, opts)
+    const result = await ctx.store.conversationRequests.run<ConversationInputAdmission>({
       operation: 'send', requestId: clientRequestId, verifyOnly, conversationId: id, payload: { id, text, ...opts },
-      execute: requestId => submitInput(ctx, id, text, { ...opts, requestId }),
+      execute: requestId => {
+        assertResource()
+        return submitInput(ctx, id, text, { ...opts, requestId })
+      },
       recover: async (conversationId, requestId) => {
         const previous = await submissions.getConversationSubmission(ctx, conversationId, requestId)
         return previous && { status: 'accepted', submissionId: previous.id }
       },
     })
+    assertResource()
+    return result
   })
   async deliverAgentReport(id: number, text: string, opts: HelmxAgentReportOptions, pluginId?: string): Promise<ConversationInputAdmission> {
     this.ctx.assertWritable()
