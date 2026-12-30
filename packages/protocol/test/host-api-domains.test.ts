@@ -38,7 +38,7 @@ type SliceOwnership = [
     | 'getConversationOwnership' | 'manageConversation' | 'markConversationOwnership'>,
   Equal<keyof HelmxHostAskApi, 'createAsk' | 'cancelAsk'>,
   Equal<keyof HelmxHostAgentApi, 'spawnAgent' | 'runGate' | 'execEnv' | 'resolveSpawnTarget' | 'listActiveSpawnExecutions'>,
-  Equal<keyof HelmxHostActionApi, 'prepareAction' | 'invokeAction' | 'listActions' | 'listPlugins' | 'listUi' | 'hasStoredSessionDoc'>,
+  Equal<keyof HelmxHostActionApi, 'captureDelegation' | 'assertResourceAccess' | 'prepareAction' | 'invokeAction' | 'listActions' | 'listPlugins' | 'listUi' | 'hasStoredSessionDoc'>,
   Equal<keyof HelmxHostAssetApi, 'profiles' | 'skills' | 'secrets' | 'listArtifacts' | 'createArtifact' | 'readArtifact' | 'assetSources'>,
   Equal<keyof HelmxHostEnvApi,
     | 'nodeIpc' | 'openTunnel' | 'openPipeProcess' | 'executionEnv' | 'withFileLock'
