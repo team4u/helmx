@@ -453,6 +453,7 @@ export function createWorkflowPlugin(): PluginDefinition {
       ctx.provide<PluginSearchProvider>(
         HELMX_SEARCH_CAPABILITY_ID,
         createWorkflowSearchProvider({
+          assertResourceAccess: ctx.host.assertResourceAccess,
           listPresets: () => workflows.listPresets(),
           listDefinitions: () => workflows.list(),
           listRuns: () => workflows.listRuns(),

@@ -1,8 +1,9 @@
 /**
- * Dynamic Omnibox `helmx.search` provider for `builtin:workflow` (zero disk I/O at query time).
+ * Dynamic Omnibox `helmx.search` provider for `builtin:workflow`.
  */
 import {
   isPlainObject,
+  type HelmxHostApi,
   type PluginSearchItem,
   type PluginSearchItemActionConfirm,
   type PluginSearchProvider,
@@ -11,6 +12,9 @@ import {
 } from '@helmx/protocol'
 import { WORKFLOW_PLUGIN_ID, type SavedWorkflowSummary, type WorkflowPresetView, type WorkflowRunSummary } from '../contracts.js'
 import { compactOneLine, descendingSuggestScore, normalizeSearchLimit, scoreSearchFields, type SearchableTextFields } from '../search-utils.js'
+import { workflowDefinitionRef } from './reference-model.js'
+import { canAccessWorkflow } from './references.js'
+import { canReadRun } from './runs/access.js'
 import { REDACTED_VALUE_MARKER } from './runs/index.js'
 import { compactObj } from './runs/run-repository.js'
 
@@ -24,7 +28,7 @@ const MAX_RUN_PROGRESS_INDEXED = 12
 const MAX_TOKEN_CHARS = 80
 const LIB_BREADCRUMB = { en: 'Workflow Library', 'zh-CN': '工作流库' } as const
 
-export interface WorkflowSearchDeps {
+export interface WorkflowSearchDeps extends Pick<HelmxHostApi, 'assertResourceAccess'> {
   listPresets(): WorkflowPresetView[]
   listDefinitions(): SavedWorkflowSummary[]
   listRuns(): WorkflowRunSummary[]
@@ -111,7 +115,7 @@ function searchRunAction(input: { name: string } | { preset: string }, confirm?:
   })
 }
 
-function toPresetSearchItem(preset: WorkflowPresetView, score: number, redact: (text: string) => string): PluginSearchItem {
+function toPresetSearchItem(preset: WorkflowPresetView, score: number, redact: (text: string) => string, canRun: boolean): PluginSearchItem {
   const subtitle = compactOneLine(redact(preset.description ?? [preset.workflowName, preset.nodeId, preset.cwd].filter(Boolean).join(' · ')))
   const badge =
     preset.health.status !== 'ok'
@@ -133,7 +137,7 @@ function toPresetSearchItem(preset: WorkflowPresetView, score: number, redact: (
     badge,
     target: `screen:${WORKFLOW_PLUGIN_ID}/library?preset=${encodeURIComponent(preset.id)}`,
     secondaryAction:
-      preset.health.status === 'ok'
+      canRun && preset.health.status === 'ok'
         ? searchRunAction({ preset: preset.id }, preset.confirmBeforeRun === true ? buildPresetConfirm(preset, redact) : undefined)
         : undefined,
     score,
@@ -264,8 +268,27 @@ function candidateTieBreaker(item: SearchCandidate): string {
   return `2:${String(Math.max(0, 9_999_999_999_999 - item.run.createdAt)).padStart(13, '0')}:${item.run.id}`
 }
 
-const collectWorkflowRuns = (listRuns: () => WorkflowRunSummary[]): WorkflowRunSummary[] =>
-  listRuns().filter((r) => r.kind !== 'subagent').slice(0, MAX_SEARCHED_RUNS)
+// Presets and run snapshots can expose a hidden definition even when the definition row is absent.
+function visibleLibrary(deps: WorkflowSearchDeps, conversationId?: number) {
+  const definition = (name: string, tick: 'read' | 'run' = 'read') => canAccessWorkflow(deps, workflowDefinitionRef(name), conversationId, tick)
+  const preset = (id: string, tick: 'read' | 'run' = 'read') =>
+    canAccessWorkflow(deps, { provider: WORKFLOW_PLUGIN_ID, kind: 'preset', id }, conversationId, tick)
+  const runs: WorkflowRunSummary[] = []
+  for (const run of deps.listRuns()) {
+    if (run.kind === 'subagent' || !canReadRun(deps, run.id, conversationId) ||
+        (run.savedName !== undefined && !definition(run.savedName)) ||
+        (run.presetId !== undefined && !preset(run.presetId))) continue
+    runs.push(run)
+    if (runs.length === MAX_SEARCHED_RUNS) break
+  }
+  const presets = deps.listPresets().filter(p => preset(p.id) && definition(p.workflowName))
+    .map(p => p.lastRun && !canReadRun(deps, p.lastRun.id, conversationId) ? { ...p, lastRun: undefined } : p)
+  const saved = deps.listDefinitions().filter(w => definition(w.name))
+    .map(w => w.canRunWithoutArgs && !definition(w.name, 'run') ? { ...w, canRunWithoutArgs: false } : w)
+  const presetItem = (p: WorkflowPresetView, score: number) => toPresetSearchItem(p, score, deps.redact,
+    preset(p.id, 'run') && definition(p.workflowName, 'run'))
+  return { runs, presets, saved, presetItem }
+}
 
 export function createWorkflowSearchProvider(deps: WorkflowSearchDeps): PluginSearchProvider {
   return {
@@ -276,13 +299,13 @@ export function createWorkflowSearchProvider(deps: WorkflowSearchDeps): PluginSe
       const normalizedQuery = input.query.replace(/\s+/g, ' ').trim().toLowerCase()
       if (maxResults === 0 || normalizedQuery === '') return []
 
-      const workflowRuns = collectWorkflowRuns(() => deps.listRuns())
+      const { runs, presets, saved, presetItem } = visibleLibrary(deps, input.conversationId)
       if (signal.aborted) return []
 
       const candidates: SearchCandidate[] = [
-        ...deps.listPresets().map((preset) => ({ kind: 'preset' as const, preset })),
-        ...deps.listDefinitions().map((wf) => ({ kind: 'workflow' as const, wf })),
-        ...workflowRuns.map((run) => ({ kind: 'run' as const, run })),
+        ...presets.map((preset) => ({ kind: 'preset' as const, preset })),
+        ...saved.map((wf) => ({ kind: 'workflow' as const, wf })),
+        ...runs.map((run) => ({ kind: 'run' as const, run })),
       ]
 
       const matched: Array<{ item: SearchCandidate; score: number; key: string; matchedByRunId: boolean }> = []
@@ -327,7 +350,7 @@ export function createWorkflowSearchProvider(deps: WorkflowSearchDeps): PluginSe
         }
         results.push(
           entry.item.kind === 'preset'
-            ? toPresetSearchItem(entry.item.preset, entry.score, deps.redact)
+            ? presetItem(entry.item.preset, entry.score)
             : entry.item.kind === 'workflow'
               ? toWorkflowSearchItem(entry.item.wf, entry.score, deps.redact)
               : toRunSearchItem(entry.item.run, entry.score, deps.redact),
@@ -339,9 +362,8 @@ export function createWorkflowSearchProvider(deps: WorkflowSearchDeps): PluginSe
       if (signal.aborted) return []
       const maxResults = normalizeSearchLimit(input.limit)
       if (maxResults === 0) return []
-      const presets = deps.listPresets()
-      const saved = [...deps.listDefinitions()].sort((a, b) => a.name.localeCompare(b.name))
-      const runs = collectWorkflowRuns(() => deps.listRuns())
+      const { runs, presets, saved, presetItem } = visibleLibrary(deps, input.conversationId)
+      saved.sort((a, b) => a.name.localeCompare(b.name))
       if (signal.aborted) return []
 
       const attentionRuns = runs.filter(isAttentionRun)
@@ -373,11 +395,11 @@ export function createWorkflowSearchProvider(deps: WorkflowSearchDeps): PluginSe
       if (input.surface.params?.['tab'] === 'runs') {
         for (const run of attentionRuns) if (signal.aborted || !pushRun(run)) break
         pushCollapsedSettled()
-        pushList(presets, (p, s) => toPresetSearchItem(p, s, deps.redact))
+        pushList(presets, presetItem)
         pushList(saved, (w, s) => toWorkflowSearchItem(w, s, deps.redact))
       } else {
         for (const run of attentionRuns.slice(0, MAX_SUGGEST_ACTIVE_RUNS_ON_DEFS)) if (signal.aborted || !pushRun(run)) break
-        pushList(presets, (p, s) => toPresetSearchItem(p, s, deps.redact))
+        pushList(presets, presetItem)
         pushList(saved, (w, s) => toWorkflowSearchItem(w, s, deps.redact))
         pushCollapsedSettled()
       }
