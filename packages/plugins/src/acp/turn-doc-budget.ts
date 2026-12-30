@@ -22,7 +22,7 @@ const TIER2_MAX_FALLBACK_KEYS = 6
 const TIER3_LABEL_CHARS = 256
 
 const SCALAR_INPUT_KEEP_KEYS = new Set(['path', 'title', 'cwd', 'offset', 'limit'])
-const SCALAR_META_KEEP_KEYS = new Set(['path', 'nodeId', 'replaced', 'bytesWritten', 'exitCode', 'timedOut', 'ok', 'artifactId', 'mimeType', 'size'])
+const SCALAR_META_KEEP_KEYS = new Set(['path', 'nodeId', 'vault', 'replaced', 'bytesWritten', 'exitCode', 'timedOut', 'ok', 'artifactId', 'mimeType', 'size'])
 
 type CompactionTier = 1 | 2 | 3
 

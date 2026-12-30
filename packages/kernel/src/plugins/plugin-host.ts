@@ -338,6 +338,11 @@ export class PluginHost {
     return this.capabilityRegistry.listTools(getActiveEnabledPluginIds(this.plugins), conversation, conversation && this.toolPolicy(conversation.id));
   }
   listRoutes(): PluginRouteEntry[] { this.assertNotDisposed(); return this.capabilityRegistry.listRoutes(getActiveEnabledPluginIds(this.plugins)); }
+  getActionPresentation(pluginId: string, actionId: string) {
+    this.assertNotDisposed();
+    const state = this.plugins.get(pluginId);
+    if (this.coreOwnerIds.has(pluginId) || (state && isPluginStateActive(state))) return this.capabilityRegistry.getActionPresentation(pluginId, actionId);
+  }
   listActions(conversationId?: number): ActionManifest[] {
     this.assertNotDisposed();
     const activeIds = getActiveEnabledPluginIds(this.plugins);

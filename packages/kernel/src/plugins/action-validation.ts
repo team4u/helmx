@@ -167,8 +167,11 @@ export function validateActionVisibilityAndMeta<TIn, TOut>(
       throw new HelmxError('validation_error', `${prefix} readOnly: true requires idempotent: true (a read-only action is always safe to replay)`, 400);
     }
   }
-  if (!exposeAsToolEnabled && (spec.presentationMetaSchema !== undefined || spec.projectPresentationMeta !== undefined)) {
-    failSpec(`${prefix} may only declare presentationMetaSchema/projectPresentationMeta when exposeAsTool is enabled`);
+  if (!exposeAsToolEnabled && spec.presentationMetaSchema !== undefined && (visibility !== 'public' || spec.projectPresentationMeta === undefined)) {
+    failSpec(`${prefix} run_action presentationMetaSchema requires a public action with projectPresentationMeta`);
+  }
+  if (spec.sharePresentationMetaWithMcp !== undefined && (typeof spec.sharePresentationMetaWithMcp !== 'boolean' || !spec.projectPresentationMeta)) {
+    failSpec(`${prefix} sharePresentationMetaWithMcp requires a boolean and projectPresentationMeta`);
   }
   if (spec.presentationMetaSchema !== undefined && !isJsonObject(spec.presentationMetaSchema)) failSpec(`${prefix} presentationMetaSchema must be a JSON Schema object`);
   if (spec.projectPresentationMeta !== undefined) {

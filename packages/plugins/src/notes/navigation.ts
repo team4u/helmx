@@ -22,6 +22,12 @@ export function buildNoteTarget(path: string, vaultId: string = NOTES_DEFAULT_VA
   return `${vault}${vaultId === NOTES_DEFAULT_VAULT_ID ? '?' : '&'}path=${encodeURIComponent(path)}${anchor ? `&anchor=${encodeURIComponent(anchor)}` : ''}${revision ? `&revision=${encodeURIComponent(revision)}` : ''}`
 }
 
+/** Attach provenance to a freshly built document link without changing its vault/path identity. */
+export function withNoteSource(target: string, conversationId?: number): string {
+  return conversationId !== undefined && Number.isSafeInteger(conversationId) && conversationId > 0
+    ? `${target}&sourceConversationId=${conversationId}` : target
+}
+
 export function readNoteTargetParams(target: string): URLSearchParams | null {
   if (!target.startsWith(NOTES_DOCUMENT_PREFIX)) return null
   return new URLSearchParams(target.slice(NOTES_DOCUMENT_PREFIX.length).split('#', 1)[0])

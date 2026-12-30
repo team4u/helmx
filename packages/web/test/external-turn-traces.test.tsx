@@ -77,6 +77,7 @@ describe('external turn traces: settled & live splicing, parsing, source resolut
     assert.deepEqual(toolIdsOf(turn), ['ext-call-a', 'ext-call-b'])
     assert.ok(turn.segments[1]?.kind === 'tool')
     assert.equal(turn.segments[1].tool.artifactRef, 'art_patch_1')
+    assert.deepEqual([turn.segments[1].tool.traceEntryId, turn.segments[1].tool.resultEntryId], [10, undefined])
 
     const touched = extractTurnTouchedFiles(turn, { conversationId: 7, conversationCwd: '/srv/repo' })
     assert.deepEqual(touched.map((f) => [f.path, f.addedLines, f.removedLines, f.kind]), [['src/app.ts', 2, 1, 'edit'], ['src/new.ts', undefined, undefined, 'write']])

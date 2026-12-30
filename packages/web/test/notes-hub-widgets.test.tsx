@@ -185,7 +185,7 @@ describe('notes-hub-widgets', () => {
       assert.match(feedback[0]?.message ?? '', /inbox\/2026-12\/plan\.md/)
       assert.deepEqual(baseCtx.notifyCalls, [])
       await actClick(host.querySelector<HTMLButtonElement>('[data-notes-preview-open="true"]'))
-      assert.deepEqual(baseCtx.openScreenCalls.map((c) => c.target), ['screen:builtin:notes/library?path=inbox%2F2026-12%2Fplan.md'])
+      assert.deepEqual(baseCtx.openScreenCalls.map((c) => c.target), ['screen:builtin:notes/library?path=inbox%2F2026-12%2Fplan.md&sourceConversationId=7'])
 
       await rerender(e(PluginClientContext.Provider, { value: baseCtx }, e(mods.PreviewSaveToNotesButton, { ...baseArt, source: { kind: 'workspace-file', conversationId: 7, path: 'docs/other.md', nodeId: 'remote-1' }, name: 'other.md', surface: 'surface' })))
       await flushMacrotask(); await actClick(host.querySelector<HTMLButtonElement>('[data-notes-preview-save="true"]')); await flushMacrotask()

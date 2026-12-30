@@ -2,7 +2,7 @@ import { useMemo, type ReactNode } from 'react'
 import type { ContextReference, ReferencePreviewSlotProps } from '@helmx/protocol/browser'
 import { parseNavigationTarget, useConversationPreview, usePluginContext, usePluginQuery, usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
 import { Button, Callout, EmptyState, LoadingState, PaneToolbar, Stack } from '@helmx/ui'
-import { NOTES_DEFAULT_VAULT_ID, NOTES_PLUGIN_ID, NOTES_SCREEN_ID, noteLineAnchor, validateNoteRevision } from '../navigation.js'
+import { NOTES_DEFAULT_VAULT_ID, NOTES_PLUGIN_ID, NOTES_SCREEN_ID, noteLineAnchor, validateNoteRevision, withNoteSource } from '../navigation.js'
 import { MARKDOWN_EXT_RE } from '../text-primitives.js'
 import { downloadVaultAsset, resolveRelativeAssetPath, VaultAssetBlobCache } from './asset-cache.ts'
 import { NOTES_COPY, notesAssetDownloadFailed } from './copy.ts'
@@ -32,7 +32,7 @@ function readReferenceLocation(reference: ContextReference) {
 
 export function NoteReferencePreview({ reference, onClose, onOpenInWorkbench }: ReferencePreviewSlotProps): ReactNode {
   const preview = useConversationPreview()
-  const { fetchRoute, locale, notify, openScreen } = usePluginContext()
+  const { conversationId, fetchRoute, locale, notify, openScreen } = usePluginContext()
   const t = usePluginTranslator()
   const location = readReferenceLocation(reference)
   const range = location?.range
@@ -53,7 +53,7 @@ export function NoteReferencePreview({ reference, onClose, onOpenInWorkbench }: 
     (revision !== undefined && revision !== note.sha256))
 
   const openNote = ({ relPath, vaultId, anchor, revision }: NoteLinkTarget): void => {
-    onClose(() => openScreen(buildClientNoteDeepLinkTarget(relPath, vaultId, anchor, revision), { tabMode: 'pinned' }))
+    onClose(() => openScreen(withNoteSource(buildClientNoteDeepLinkTarget(relPath, vaultId, anchor, revision), conversationId), { tabMode: 'pinned' }))
   }
   const assetPath = (href: string) => resolveRelativeAssetPath(relPath, href, { allowAnyVaultFolder: vaultId !== NOTES_DEFAULT_VAULT_ID })
   const onLinkClick: NonNullable<MarkdownViewProps['onLinkClick']> = async (href, event) => {

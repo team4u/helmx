@@ -78,7 +78,7 @@ test('A section reference reads its exact range from the selected vault and offe
   const events: unknown[] = []
   const host = createNotesDialogHost({ markdown }, {
     callAction: async (id, input) => { events.push([id, input]); return note },
-    openScreen: target => { events.push(target) },
+    conversationId: 73, openScreen: target => { events.push(target) },
   })
   await dom.withMountedRoot(host.wrap(<NoteReferencePreview reference={reference}
     onClose={navigate => { events.push('close'); navigate?.() }} onOpenInWorkbench={() => { events.push('close', 'workbench') }} />), async ({ container }) => {
@@ -86,7 +86,7 @@ test('A section reference reads its exact range from the selected vault and offe
     assert.deepEqual(events, [['read_text', { vault: note.vault, path: note.path, offset: 2, limit: 3 }]])
     await dom.actClick(button(container, 'Open note'))
     await dom.actClick(button(container, 'Open in workbench'))
-    assert.deepEqual(events.slice(1), ['close', reference.target, 'close', 'workbench'])
+    assert.deepEqual(events.slice(1), ['close', `${reference.target}&sourceConversationId=73`, 'close', 'workbench'])
   })
 })
 

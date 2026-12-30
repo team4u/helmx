@@ -29,7 +29,7 @@ import { sessionDocEventsResponse } from './special-routes.js'
 export type PluginRoutesHost = Pick<
   PluginHost,
   | 'list' | 'get' | 'getManifest' | 'listConfigCatalog' | 'enable' | 'disable'
-  | 'listActions' | 'invokeAction' | 'getConfig' | 'getConfigSchema' | 'getConfigSources'
+  | 'listActions' | 'invokeAction' | 'getActionPresentation' | 'getConfig' | 'getConfigSchema' | 'getConfigSources'
   | 'setConfig' | 'listRoutes' | 'getPublicDoc' | 'getPublicSessionDoc' | 'getClientModule' | 'readConversationGroupMemberships'
   | 'beginTask' | 'endTask' | 'assertConversationActionGuard' | 'assertConversationGroupScope'
   | 'issueChannelTicket' | 'consumeChannelTicket' | 'getChannelConfig'

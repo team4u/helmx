@@ -26,6 +26,8 @@ export interface ToolTrace {
   resultText?: string
   resultTruncation?: ToolResultTruncation
   resultEntryId?: number
+  /** External steps are published with their assistant entry and have no separately fetchable result. */
+  traceEntryId?: number
   inputEntryId?: number
   inputTruncated?: true
   startedAt?: number

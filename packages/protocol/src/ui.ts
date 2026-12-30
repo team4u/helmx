@@ -223,6 +223,7 @@ export const COMPOSER_TOOLBAR_SLOT = 'builtin:composer/toolbar' as const
 export const COMPOSER_MENU_SLOT = 'builtin:composer/menu' as const
 export const COMPOSER_ENV_SLOT = 'builtin:composer/environment' as const
 export const COMPOSER_DOCK_SLOT = 'builtin:composer/dock' as const
+export const ASSISTANT_ANSWER_ACTIONS_SLOT = 'builtin:conversation/answer-actions' as const
 export const ASSISTANT_TURN_FOOTER_SLOT = 'builtin:conversation/answer-footer' as const
 export const CONVERSATION_HEADER_SLOT = 'builtin:conversation/header' as const
 export const CONVERSATION_THREADS_SLOT = 'builtin:conversation/threads' as const
@@ -259,7 +260,7 @@ export const HOST_SLOT_TARGETS = [
   PROFILE_DETAIL_SECTION_SLOT, PROFILE_RESOURCE_PICKER_SLOT, MODEL_PROVIDER_DETAIL_SECTION_SLOT, NODE_DETAIL_SECTION_SLOT,
   SKILL_CATALOG_SLOT, SKILL_BADGE_SLOT, SKILL_DETAIL_SECTION_SLOT,
   COMPOSER_STATUS_SLOT, COMPOSER_TOOLBAR_SLOT, COMPOSER_MENU_SLOT, COMPOSER_ENV_SLOT,
-  COMPOSER_DOCK_SLOT, CONVERSATION_HEADER_SLOT, ASSISTANT_TURN_FOOTER_SLOT, CONVERSATION_THREADS_SLOT, CONVERSATION_SELECTION_SLOT,
+  COMPOSER_DOCK_SLOT, CONVERSATION_HEADER_SLOT, ASSISTANT_ANSWER_ACTIONS_SLOT, ASSISTANT_TURN_FOOTER_SLOT, CONVERSATION_THREADS_SLOT, CONVERSATION_SELECTION_SLOT,
   OVERVIEW_CARD_META_SLOT, OVERVIEW_CARD_PROGRESS_SLOT, PREVIEW_TOOLBAR_SLOT, REFERENCE_PREVIEW_SLOT,
 ] as const
 export type HostSlotTarget = (typeof HOST_SLOT_TARGETS)[number]
@@ -293,6 +294,7 @@ export const HOST_SLOT_CATALOG = Object.freeze([
   hostSlot(COMPOSER_ENV_SLOT, 'builtin:composer', 'environment', 'ComposerEnvSlotProps', 'required', 'Read-only badges beside the locked working directory above the composer'),
   hostSlot(COMPOSER_DOCK_SLOT, 'builtin:composer', 'dock', 'ComposerScopeProps', 'required', 'In-flight activity tray directly above AskDock in the composer'),
   hostSlot(CONVERSATION_HEADER_SLOT, 'builtin:conversation', 'header', 'ConversationHeaderSlotProps', 'required', 'Inline title prefix and actions in the conversation More menu'),
+  hostSlot(ASSISTANT_ANSWER_ACTIONS_SLOT, 'builtin:conversation', 'answer-actions', 'AssistantAnswerActionsSlotProps', 'required', 'Actions shared by the toolbar and context menu of each complete Markdown answer'),
   hostSlot(ASSISTANT_TURN_FOOTER_SLOT, 'builtin:conversation', 'answer-footer', 'AssistantTurnFooterSlotProps', 'required', 'Transient contributions below the latest completed answer'),
   hostSlot(CONVERSATION_THREADS_SLOT, 'builtin:conversation', 'threads', 'ConversationThreadsSlotProps', 'required', 'Associated discussions in the conversation header, timeline and changes dialog'),
   hostSlot(CONVERSATION_SELECTION_SLOT, 'builtin:conversation', 'selection', 'ConversationSelectionSlotProps', 'required', 'Actions for selected conversation text or the current draft'),
@@ -625,6 +627,8 @@ export interface ToolViewDetail {
 export interface ToolViewProps {
   /** Forward to TimelineRow.detail or ActionCard.detail when replacing the host tool row. */
   detail?: ToolViewDetail
+  /** Request a non-focusing reveal of this plugin's screen for a newly received result. */
+  revealScreen?: (target: string) => void
   /** Durable assistant entry that emitted this call, when available. */
   inputEntryId?: number
   callId: string
@@ -641,7 +645,7 @@ export interface ToolViewProps {
   conversationId: number
 }
 
-export interface ToolDetailProps extends Omit<ToolViewProps, 'detail' | 'status'> {
+export interface ToolDetailProps extends Omit<ToolViewProps, 'detail' | 'status' | 'revealScreen'> {
   /** History can contain a call without a recorded outcome. */
   status: ToolViewProps['status'] | 'unknown'
   /** Close the tool detail before navigating to another view. */
@@ -655,6 +659,12 @@ export interface ComposerController {
   setDraft(text: string): void
   insertText(text: string): void
   submit(text?: string, options?: { whenBusy?: WhenBusy }): Promise<void>
+}
+
+export interface AssistantAnswerActionsSlotProps {
+  conversationId: number
+  markdown: string
+  registerMenuItems: ConversationHeaderSlotProps['registerMenuItems']
 }
 
 export interface AssistantTurnFooterSlotProps {
@@ -742,6 +752,8 @@ export interface CallActionOptions {
 }
 
 export interface OpenScreenOptions {
+  /** For explicit workbench actions, allow openSplitScreen to open the first screen as a narrow overlay. */
+  allowOverlay?: boolean
   /** Stage a draft in an existing conversation. Never submit it or replace an existing draft. */
   draft?: { text: string; references?: readonly ContextReference[]; expectedScope?: DraftScope }
   /** Select this pending request in the destination conversation once, without saving it in history. */
@@ -921,7 +933,8 @@ export const PLUGIN_CLIENT_SHARED_EXPORTS = [
   'PaneShortcutContext', 'usePanelShortcut', 'usePluginCommand', 'useComposerCommand', 'useWorkbenchNavigation', 'useConversationLink', 'useConversationPreview', 'useConversationComparison', 'isConversationArchived',
   'PluginSlot', 'PluginScope', 'MarkdownView', 'MarkdownText', 'CodeBlockView', 'ConversationActivityLine', 'ConversationPreview', 'GroupActivity', 'GroupComposer', 'ToolCallDetails', 'PresentedCard', 'CardLayoutPreview',
   'formatNavigationTargetHash', 'parseNavigationTarget', 'parseMarkdownAst', 'readMarkdownDocumentHeadings', 'slugifyMarkdownHeading',
-  'containsSensitiveCredentialPattern', 'isPluginSummaryActive', 'CONTEXT_REF_MAX_TOTAL_BYTES', 'MAX_CONTEXT_REFERENCES_PER_INPUT', 'selectionReference', 'selectionSizeIssue', 'isRecord', 'asRecord', 'parseStrictArray', 'isPosInt', 'isNonNegInt',
+  'containsSensitiveCredentialPattern', 'isPluginSummaryActive', 'CONTEXT_REF_MAX_TOTAL_BYTES', 'MAX_CONTEXT_REFERENCES_PER_INPUT',
+  'validateEditToolResult', 'selectionReference', 'selectionSizeIssue', 'isRecord', 'asRecord', 'parseStrictArray', 'isPosInt', 'isNonNegInt',
   'readString', 'readNonEmptyString', 'readTrimmedString', 'readTrimmedStrings', 'readEnumValue',
   'formatErrorMessage', 'utf8ByteLength', 'truncateText', 'pad2',
   'getBoundedCacheEntry', 'putBoundedCacheEntry',

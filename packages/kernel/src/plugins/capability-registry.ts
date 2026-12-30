@@ -263,6 +263,14 @@ export class CapabilityRegistry {
     const entry = this.actions.get(pluginId, actionId)?.manifest;
     return entry && { ...actionFlags(entry), visibility: entry.visibility, ...pickDefinedFields(entry, 'toolName', 'scope') };
   }
+  getActionPresentation(pluginId: string, actionId: string) {
+    const entry = this.actions.get(pluginId, actionId);
+    if (entry?.manifest.visibility !== 'public' || !entry.projectPresentationMeta) return;
+    return {
+      toolName: `${pluginId}.${actionId}`, presentationMetaSchema: entry.manifest.presentationMetaSchema,
+      projectPresentationMeta: entry.projectPresentationMeta, sharePresentationMetaWithMcp: entry.sharePresentationMetaWithMcp,
+    };
+  }
   listActions(activePluginIds: Iterable<string>): ActionManifest[] { return this.actions.listManifests(activePluginIds); }
   listRoutes(activePluginIds: Iterable<string>): PluginRouteEntry[] { return this.routes.list(activePluginIds); }
 

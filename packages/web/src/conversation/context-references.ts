@@ -108,6 +108,16 @@ type TargetAvailability = 'available' | 'pending' | 'unavailable'
 const pluginAvailability = (pluginId: string, plugins?: ReadonlyArray<PluginSummary>): TargetAvailability =>
   plugins === undefined ? 'pending' : plugins.some((p) => p.id === pluginId && isPluginSummaryActive(p)) ? 'available' : 'unavailable'
 
+/** Only opted-in screens receive the actual source, even if a copied link names an older conversation. */
+export function conversationScreenRoute(route: string, conversationId: number | undefined, ui: Pick<GroupedUiSpecs, 'screens'> | undefined): string {
+  if (!conversationId || !Number.isSafeInteger(conversationId) || conversationId < 1) return route
+  const target = parseNavigationTarget(route)
+  if (target?.kind !== 'screen' || !ui?.screens.some(({ pluginId, spec }) =>
+    pluginId === target.pluginId && spec.id === target.screenId && spec.includeSourceConversationId)) return route
+  const params = { ...target.params, sourceConversationId: String(conversationId) }
+  return `screen:${target.pluginId}/${target.screenId}?${Object.entries(params).map(([key, value]) => `${key}=${encodeURIComponent(value)}`).join('&')}`
+}
+
 export function resolveScreenTargetMeta(
   target: Extract<ParsedNavigationTarget, { kind: 'screen' }>,
   plugins: ReadonlyArray<PluginSummary> | undefined,

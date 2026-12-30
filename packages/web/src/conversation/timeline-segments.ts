@@ -71,7 +71,7 @@ export class SegmentWriter {
     const working = message.source === 'frame' && message.working
     const taskId = history?.entry.taskId ?? live?.generation?.taskId ?? trace?.taskId
     const steps = trace?.toolSteps ?? []
-    const events = steps.length || steers.length ? scheduleTrace(content.length, steps, steers, step => this.tools.external(step, taskId), item => {
+    const events = steps.length || steers.length ? scheduleTrace(content.length, steps, steers, step => this.tools.external(step, taskId, history?.entry.id), item => {
       this.cuts.push({ at: this.segments.length, item })
       this.cursor = { text: 0, thinking: 0 }
     }) : undefined

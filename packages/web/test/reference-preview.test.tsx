@@ -22,7 +22,7 @@ const source = makeConversation(1, { profileId: 'coder' })
 const reference: ContextReference = { provider, id: 'example', label: 'Example reference', target: `screen:${provider}/reader?doc=example` }
 const client = { module: 'reference.tsx', export: 'Preview' }
 const ownSlot = { pluginId: provider, surface: 'plugin.slot', spec: { id: 'preview', target: REFERENCE_PREVIEW_SLOT, client } } satisfies PluginUiContribution
-const screen: PluginUiContribution = { pluginId: provider, surface: 'screen', spec: { id: 'reader', label: 'Reader', client } }
+const screen = { pluginId: provider, surface: 'screen', spec: { id: 'reader', label: 'Reader', client } } satisfies PluginUiContribution
 const plugin = makePlugin({ id: provider, clientHashes: { [client.module]: 'seeded' } })
 const initialTarget = { kind: 'conversation', conversationId: source.id } as const
 const primary = { conversations: [source], primaryTarget: initialTarget, locale: 'en' as const }
@@ -89,6 +89,22 @@ test('draft reference previews preserve the editor and selection and can be pinn
     assert.deepEqual(store.getNavSlice().primaryTarget, initialTarget)
     assert.deepEqual(store.getNavSlice().rightTarget, { kind: 'screen', pluginId: provider, screenId: 'reader', params: { doc: 'example' } })
     assert.equal(store.getNavSlice().rightStage.previewKey, undefined)
+  })
+})
+
+test('an opted-in screen receives the conversation on both preview handoff and direct opening', async () => {
+  seedPreview()
+  const ref = { ...reference, target: `${reference.target}&anchor=L2-L5&sourceConversationId=99` }
+  const requested = { ...screen, spec: { ...screen.spec, includeSourceConversationId: true } }
+  const store = makeTestStore({ ...primary, plugins: [plugin], uiContributions: [requested, ownSlot] })
+  await withStoreRoot(store, message([ref]), async ({ host }) => {
+    const chip = getByRole(host, 'button', { name: ref.label })
+    const target = { kind: 'screen', pluginId: provider, screenId: 'reader', params: { doc: 'example', anchor: 'L2-L5', sourceConversationId: String(source.id) } }
+    await actClick(chip)
+    await actClick(getByRole(dialog(), 'button', { name: 'Keep side by side' }))
+    assert.deepEqual(store.getNavSlice().rightTarget, target)
+    await actClick(chip, { metaKey: true })
+    assert.deepEqual(store.getNavSlice().primaryTarget, target)
   })
 })
 

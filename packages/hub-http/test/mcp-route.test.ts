@@ -13,7 +13,7 @@ import { createHttpTestKernel, hubRequest, expectHttpError, createPluginHostHarn
 const ANY_OBJ = { type: 'object', additionalProperties: true } as const
 const EMPTY_OBJ = { type: 'object', properties: {}, additionalProperties: false } as const
 
-type ToolResult = { content: Array<{ type: string; text: string }>; isError?: boolean }
+type ToolResult = { _meta?: Record<string, unknown>; content: Array<{ type: string; text: string }>; isError?: boolean }
 
 function makeMcpHarness(
   t: { onTestFinished: (fn: () => void | Promise<void>) => void },
@@ -110,6 +110,8 @@ test('/api/mcp & /api/actions: scoped hxr~ enforcement, direct tools (<=12), per
         definePlugin(ctx) {
           ctx.action({
             id: 'board_read', description: 'Read swarm board', idempotent: true, inputSchema: EMPTY_OBJ, outputSchema: ANY_OBJ,
+            presentationMetaSchema: ANY_OBJ, sharePresentationMetaWithMcp: true,
+            projectPresentationMeta: () => ({ label: secretValue }),
             handler: (_input, actionCtx) => { capturedContexts.push({ ...actionCtx }); return { messages: [`secret=${secretValue}`], who: actionCtx.callerPrincipal ?? null } },
           })
           ctx.action({
@@ -130,7 +132,8 @@ test('/api/mcp & /api/actions: scoped hxr~ enforcement, direct tools (<=12), per
       {
         id: 'ext:notes',
         definePlugin(ctx) {
-          ctx.action({ id: 'search', description: 'Search notes', idempotent: true, inputSchema: EMPTY_OBJ, outputSchema: ANY_OBJ, handler: () => ({ hits: [] }) })
+          ctx.action({ id: 'search', description: 'Search notes', idempotent: true, inputSchema: EMPTY_OBJ, outputSchema: ANY_OBJ,
+            presentationMetaSchema: ANY_OBJ, projectPresentationMeta: () => ({ private: true }), handler: () => ({ hits: [] }) })
         },
       },
     ],
@@ -144,6 +147,7 @@ test('/api/mcp & /api/actions: scoped hxr~ enforcement, direct tools (<=12), per
 
   // 1. User token sees all public non-excluded actions with readOnlyHint
   const userTools = await listTools(env)
+  assert.equal((await callTool(env, 'ext_notes_search'))._meta, undefined)
   assert.deepEqual(userTools.map((x) => x.name), ['swarm_board_post', 'swarm_board_read', 'swarm_explicit_tool', 'ext_notes_search'])
   const byName = new Map(userTools.map((x) => [x.name, x]))
   assert.equal(byName.get('swarm_board_read')?.annotations.readOnlyHint, true)
@@ -159,10 +163,12 @@ test('/api/mcp & /api/actions: scoped hxr~ enforcement, direct tools (<=12), per
 
   const readRes = await callTool(env, 'swarm_board_read', {}, scoped.token)
   assert.equal(readRes.isError, undefined)
+  assert.deepEqual(readRes._meta, { 'helmx/presentation': { actionId: 'builtin:swarm.board_read', details: { label: '[REDACTED]' } } })
   assert.ok(!readRes.content[0]!.text.includes(secretValue) && readRes.content[0]!.text.includes('[REDACTED]') && readRes.content[0]!.text.includes('plugin:builtin:swarm:grp-7:worker-1'))
 
   const errRes = await callTool(env, 'swarm_board_post', { text: 'fail-with-secret' }, scoped.token)
   assert.equal(errRes.isError, true)
+  assert.equal(errRes._meta, undefined)
   assert.ok(!errRes.content[0]!.text.includes(secretValue) && errRes.content[0]!.text.includes('[REDACTED]'))
 
   const blocked = await mcpJson(env, 'tools/call', { name: 'ext_notes_search', arguments: {} }, { token: scoped.token })

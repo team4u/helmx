@@ -8,7 +8,7 @@ import {
   pickDefinedFields,
   NODE_ID_PATTERN,
   s,
-  CONVERSATION_HEADER_SLOT,
+  ASSISTANT_ANSWER_ACTIONS_SLOT, CONVERSATION_HEADER_SLOT,
   HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
   HELMX_SEARCH_CAPABILITY_ID,
   HelmxError,
@@ -19,7 +19,7 @@ import {
   type ConversationEntry,
   type ModelCatalog,
   type NodeInfo,
-  type PluginActionContext,
+  type PluginActionContext, type PluginActionSpec,
   type PluginActionCliSpec,
   type PluginContextResolver,
   type PluginDefinition,
@@ -219,7 +219,7 @@ export function createNotesPlugin(): PluginDefinition {
         signal,
       })
 
-      type NotesAction<K extends NoteAction> = {
+      type NotesAction<K extends NoteAction> = Pick<PluginActionSpec<ActionInput<K>, ActionOutput<K>>, 'presentationMetaSchema' | 'projectPresentationMeta' | 'sharePresentationMetaWithMcp'> & {
         id: K
         description: string
         idempotent: boolean
@@ -623,7 +623,9 @@ export function createNotesPlugin(): PluginDefinition {
 
       registerVaultAction({
         id: 'edit', idempotent: false,
-        description: 'Apply exact replacement, line range replacement, directed insertion, range-scoped search, or append. Line operations require a revision from notes.read(editable:true). A mixed edits batch uses one original snapshot.',
+        presentationMetaSchema: C.EDIT_PRESENTATION_SCHEMA, sharePresentationMetaWithMcp: true,
+        projectPresentationMeta: (_, result) => pickDefinedFields(result, 'vault', 'nodeId', 'path', 'replaced', 'diff', 'hints'),
+        description: 'Apply requested Markdown changes. For questions, discuss without editing. Batch related non-overlapping replacements, insertions and deletions in edits against one snapshot. Line operations require a revision from notes.read(editable:true). Use append separately.',
         cli: cli('edit', 'Apply exact or versioned line edits, a batch, or a Markdown append', 'path'),
         async handler(input, target, context) {
           const { content, ...result } = await editVaultNoteWithFs(target.fs, input, { redact, signal: context.signal })
@@ -634,7 +636,9 @@ export function createNotesPlugin(): PluginDefinition {
 
       registerVaultAction({
         id: 'create', idempotent: false, ensureDefaultSubdirs: true,
-        description: 'Create a new Markdown note inside a local or remote Notes Vault without overwriting existing files',
+        presentationMetaSchema: C.CREATE_PRESENTATION_SCHEMA, sharePresentationMetaWithMcp: true,
+        projectPresentationMeta: (input, { vault, nodeId, path }) => ({ vault, nodeId, path, openInWorkbench: input.openInWorkbench === true }),
+        description: 'Create a Markdown note without overwriting files. Set openInWorkbench:true only if the user explicitly asks to open or show it.',
         cli: cli('create', 'Create a new Markdown note inside a Notes Vault'),
         async handler(input, target, context) {
           const r = await V.createVaultNoteWithFs(target.fs, input, { redact, defaultToRoot: !target.isDefault, signal: context.signal })
@@ -1037,7 +1041,7 @@ export function createNotesPlugin(): PluginDefinition {
       ctx.ui.sidebarItem({ id: 'notes-assistant', label: { en: 'Notes', 'zh-CN': '笔记' }, icon: 'notebook-pen', target: `conversation:profile:${C.NOTES_PROFILE_ID}`, order: 10 })
       ctx.ui.sidebarItem({ id: 'notes-library', label: { en: 'Notes Library', 'zh-CN': '笔记库' }, icon: 'book-open', target: NOTES_SCREEN_TARGET, order: 19, quickEntry: true })
       ctx.ui.screen({
-        id: C.NOTES_SCREEN_ID,
+        id: C.NOTES_SCREEN_ID, includeSourceConversationId: true,
         label: { en: 'Notes Library', 'zh-CN': '笔记库' },
         icon: 'book-open',
         description: { en: 'Browse all Vault notes in a unified directory tree and recent card stream, filter by folder, and read or edit standard Markdown notes.', 'zh-CN': '在统一目录树与最近笔记流中浏览全部 Vault 笔记，按目录筛选，并阅读或编辑标准 Markdown 文档。' },
@@ -1045,6 +1049,17 @@ export function createNotesPlugin(): PluginDefinition {
         workspaceTabs: { keyParams: ['vault', 'path'], requiredKeyParams: ['path'], defaultKeyParams: { vault: C.NOTES_DEFAULT_VAULT_ID }, itemIcon: 'file-text', titleParam: 'path' },
         client: { module: 'client.tsx', export: 'NotesLibraryScreen' },
       })
+      ctx.ui.slot({ id: 'notes-answer-actions', target: ASSISTANT_ANSWER_ACTIONS_SLOT, client: { module: 'NoteAnswerActions.tsx', export: 'NoteAnswerActions' } })
+      for (const actionId of ['create', 'edit'] as const) {
+        const create = actionId === 'create'
+        ctx.ui.toolView({
+          id: `note-${actionId}`, actionId, toolNames: [`notes_${actionId}`], placement: 'record', replaceRow: true,
+          title: create ? { en: 'Create note', 'zh-CN': '创建笔记' } : { en: 'Edit note', 'zh-CN': '编辑笔记' },
+          line: [{ source: 'meta', summary: 'path' }, { source: 'input', summary: create ? 'title' : 'path' }],
+          client: { module: 'NoteToolView.tsx', export: create ? 'NoteCreateRow' : 'NoteEditRow' },
+          detailClient: { module: 'NoteToolView.tsx', export: create ? 'NoteCreateDetail' : 'NoteEditDetail' },
+        })
+      }
       ctx.ui.slot({ id: 'notes-reference-preview', target: REFERENCE_PREVIEW_SLOT, client: { module: 'client.tsx', export: 'NoteReferencePreview' } })
       const picker = { module: 'notes-picker.tsx', export: 'NotesPicker' }
       ctx.ui.slot({ id: 'notes-picker', target: C.NOTES_PICKER_SLOT, client: picker })

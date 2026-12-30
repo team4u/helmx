@@ -7,6 +7,8 @@ import {
   BodyError,
   compareCodeUnit,
   HelmxError,
+  assertBoundedPresentationMeta,
+  MCP_PRESENTATION_META_KEY,
   MCP_DIRECT_TOOL_LIMIT,
   MCP_META_TOOL_NAME,
   resolveMcpToolProjection,
@@ -40,7 +42,7 @@ const HELMX_ACTION_META_INPUT_SCHEMA: JsonSchema = {
 }
 
 type JsonRpcId = string | number | null
-type McpResult = { readonly content: ReadonlyArray<{ readonly type: 'text'; readonly text: string }>; readonly isError?: true }
+type McpResult = { readonly content: ReadonlyArray<{ readonly type: 'text'; readonly text: string }>; readonly isError?: true; readonly _meta?: Record<string, unknown> }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
 const redactFn = (k: Pick<McpRoutesTarget, 'stash'>) => (k.stash ? (t: string) => k.stash!.redact(t) : (t: string) => t)
@@ -97,8 +99,13 @@ async function invokeMcpAction(ctx: RouteContext, kernel: McpRoutesTarget, m: Ac
       await assertProcessRequestAuth(ctx, op?.http.processAuth ?? 'allow', action)
       if (!ctx.assertProcessAuth) checkConversationGuard(ctx, kernel, action)
     }
+    const projection = m.presentationMetaSchema && kernel.plugins.getActionPresentation(pluginId, actionId)
     const res = await invokeHttpAction(ctx, kernel.plugins, pluginId, actionId, input)
-    return { content: [{ type: 'text', text: safeResultText(res, redact) }] }
+    const raw = projection?.sharePresentationMetaWithMcp ? projection.projectPresentationMeta(input, res) : undefined
+    const content = [{ type: 'text' as const, text: safeResultText(res, redact) }]
+    if (raw === undefined) return { content }
+    const details = assertBoundedPresentationMeta(raw, { redact, schema: projection?.presentationMetaSchema })
+    return { content, _meta: { [MCP_PRESENTATION_META_KEY]: { actionId: `${pluginId}.${actionId}`, details } } }
   } catch (err) {
     return err instanceof HelmxError
       ? mcpErr(redact, `${err.code}: ${err.message}`)

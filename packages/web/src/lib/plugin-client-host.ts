@@ -144,7 +144,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
     },
     openTarget: (target, options) => {
       const link = parseNavigationTarget(target)
-      const split = resolveSplit(link?.kind === 'conversation'
+      const split = (link?.kind === 'screen' && options?.split === true && options.allowOverlay === true) || resolveSplit(link?.kind === 'conversation'
         ? resolveConversationSplit(store, link.conversationId, options?.split === true)
         : options?.split === true)
       const openOpts = {

@@ -186,6 +186,8 @@ export interface PluginActionToolSpec<TIn = unknown, TOut = unknown> {
 
 export interface PluginActionSpec<TIn, TOut> extends Omit<ActionManifest, 'pluginId' | 'toolName' | 'exposeAsTool'> {
   exposeAsTool?: boolean | PluginActionToolSpec<NoInfer<TIn>, NoInfer<TOut>>
+  /** Also send the projection to authorized MCP clients in the result's _meta field. */
+  sharePresentationMetaWithMcp?: boolean
   projectPresentationMeta?(input: NoInfer<TIn>, output: NoInfer<TOut>): Record<string, unknown> | undefined
   handler(input: TIn, context: PluginActionContext): MaybePromise<TOut>
 }

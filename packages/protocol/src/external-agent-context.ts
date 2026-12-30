@@ -7,6 +7,7 @@ import { compareCodeUnit } from './utils.js'
 export const HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID = 'helmx.external-agent-context' as const
 export const MCP_DIRECT_TOOL_LIMIT = 12
 export const MCP_META_TOOL_NAME = 'helmx_action'
+export const MCP_PRESENTATION_META_KEY = 'helmx/presentation'
 
 export type ExternalAgentMcpActionTool =
   | { readonly kind: 'direct'; readonly toolName: string }

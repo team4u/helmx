@@ -118,6 +118,23 @@ describe('ACP tool-call semantic normalization', () => {
     for (const [k, v] of Object.entries(expected)) assert.deepEqual((step as unknown as Record<string, unknown>)[k], v, `mismatch on ${k}`)
   })
 
+  test('MCP metadata survives clipped display content only for the matching successful action', () => {
+    const actionId = 'demo.create'
+    const details = { path: 'Doc.md', label: 'SUPER_SECRET' }
+    const rawOutput = { content: [{ type: 'text', text: 'x'.repeat(30_000) }], _meta: { 'helmx/presentation': { actionId, details } } }
+    const call = { toolCallId: 'create', kind: 'other', toolName: 'mcp__helmx__helmx_action', rawInput: { actionId }, rawOutput }
+    for (const toolName of [call.toolName, 'demo_create']) {
+      const step = normCall({ ...call, toolName }, { redact: secretRedact })
+      assert.deepEqual(step.presentationMeta, { path: 'Doc.md', label: '[REDACTED]' })
+      assert.ok(step.resultText!.length < 30_000)
+    }
+    const invalid = normCall({ ...call, rawOutput: { _meta: { 'helmx/presentation': { actionId, details: { text: 'x'.repeat(70000) } } } } })
+    assert.ok(!invalid.presentationMeta && invalid.resultText?.includes('Invalid MCP presentation'))
+    for (const override of [{ status: 'error' }, { rawInput: { actionId: 'demo.other' } }, { rawOutput: { content: JSON.stringify(rawOutput) } }]) {
+      assert.equal(normCall({ ...call, ...override }).presentationMeta, undefined)
+    }
+  })
+
   test('edit Target/Replacement, ACP diff content block, and helper edge cases', () => {
     const step = normCall({
       toolCallId: 'tc_edit_1', title: 'Edit src/config.ts', startedAt: 6000, updatedAt: 6090,

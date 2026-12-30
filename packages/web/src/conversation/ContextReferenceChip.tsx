@@ -11,7 +11,7 @@ import { useHelmxExternalStore, useOptionalGroupedUi, useOptionalPlugins, usePlu
 import { matchesUiScope, type GroupedUiSpecs } from '../lib/types.js'
 import { collectSlotItems } from '../ui/plugin-slot-model.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
-import { contextReferenceTooltip, resolveContextReferenceAction } from './context-references.js'
+import { contextReferenceTooltip, conversationScreenRoute, resolveContextReferenceAction } from './context-references.js'
 import { useWorkspaceFileOpener } from './preview-blob-hooks.js'
 
 function previewContribution(provider: string, plugins: readonly PluginSummary[] | undefined, ui: GroupedUiSpecs | undefined, scope: ConversationScopeTarget | undefined) {
@@ -89,7 +89,7 @@ export function ContextReferenceChip({ reference, surface, conversationId, scope
   const openScreenInWorkbench = !screenRoute || !store ? undefined : () => {
     if (!isCurrentContribution()) return
     const current = resolveContextReferenceAction(reference, store.getLiveState().plugins, store.getGroupedUi())
-    if (current.kind === 'target' && current.availability === 'available') openInWorkbench(screenRoute)
+    if (current.kind === 'target' && current.availability === 'available') openInWorkbench(conversationScreenRoute(screenRoute, conversationId, store.getGroupedUi()))
   }
 
   function activate(event: MouseEvent<HTMLButtonElement>) {
@@ -115,7 +115,7 @@ export function ContextReferenceChip({ reference, surface, conversationId, scope
       conversation.dismiss?.()
       openRightWorkbench({ tab: action.target, conversationId })
     } else if (action.kind === 'target' && action.availability === 'available') {
-      conversation.open(action.target, origin.current, direct, surface)
+      conversation.open(conversationScreenRoute(action.target, conversationId, ui), origin.current, direct, surface)
     }
   }
 
