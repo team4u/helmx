@@ -64,6 +64,12 @@ class FakeStore {
   getConv(id: number): ConvMeta | undefined { return this.convs.get(id) }
   isDeleted(id: number): boolean { return !this.convs.has(id) }
   upsertConv(meta: ConvMeta): void { this.convs.set(meta.id, meta) }
+  getConversationTouch(id: number) { return this.getConv(id) }
+  setConversationTouch(id: number, touchedAt: number, touchThrough: number): boolean {
+    const meta = this.getConv(id)!
+    this.upsertConv({ ...meta, touchedAt, touchThrough })
+    return meta.touchedAt !== touchedAt
+  }
 }
 
 function makeCatalog(list: Array<{ id: string; contextWindow: number; known?: boolean }>): Models {

@@ -46,7 +46,7 @@ function sampleSummary(id: number, status: ConversationSummary['status']): Conve
   return {
     id, title: `c${id}`, profileId: 'default', tags: [], nodeId: 'local', cwd: '/tmp/ws',
     model: 'anthropic/claude-sonnet-4', thinkingLevel: 'medium', status, unread: false, pinned: false,
-    pendingAskCount: 0, stateChangeSeq: 1, completionSeq: 0, lastEntryId: 0, createdAt: 1000, updatedAt: 2000,
+    pendingAskCount: 0, stateChangeSeq: 1, completionSeq: 0, lastEntryId: 0, createdAt: 1000, touchedAt: 1500, updatedAt: 2000,
   }
 }
 
