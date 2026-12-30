@@ -65,7 +65,7 @@ test('context-receipt 集成：默认启用/UI就绪 → 稳定与真实漂移�
   assert.ok(doc1.latest.sections.length > 0)
 
   // Verify HTTP doc + action parity
-  await withProcessApi(kernel, async request => {
+  await withProcessApi(kernel, conv.id, async request => {
     const id = encodeURIComponent(CONTEXT_RECEIPT_PLUGIN_ID)
     const doc = await request(`plugins/${id}/docs/${CONTEXT_RECEIPT_DOC}?conversationId=${conv.id}`)
     const action = await request(`actions/${id}/get`, { input: { conversationId: conv.id } })

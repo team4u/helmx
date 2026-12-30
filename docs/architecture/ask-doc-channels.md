@@ -108,6 +108,14 @@ const result = await ctx.host.createAsk({
 4. 挂起集合变化时，宿主在一个事务中推进会话序列和仍有效的挂起卡水位。卡片公开的 `expectedStateSeq` 保持创建时的值。会话真实变更留下的过期卡继续失效。
 
 
+### HTTP 读取与实时交付
+
+`GET /api/asks?conversationId=N` 在查询前校验目标会话的 `read` 权限，返回前复核结果中每张卡片的所属会话。未指定会话的列表与全局 `GET /api/events` 还要求本机 Hub（`core:hub`、`hub`、`local`）的 `read` 权限。只有单个会话授权的主体应使用带 `conversationId` 的查询。
+
+全局 SSE 按订阅时的认证身份校验快照、分片、回放与实时更新。`pendingAsks` 与 `ask.upsert` 直接携带会话 ID。`ask.resolved` 通过 `askId` 回查归属，无法确认时阻断交付。HTTP 层在交付未读帧前再次校验当前权限。拒绝时整页失败或关闭整条流，避免跳过事件却继续推进全局序号。SessionDoc 多路订阅同样要求全部目标会话可读。
+
+以上检查只覆盖可定位会话的内容。自定义事件和全局插件文档没有统一的会话归属字段，只受全局流的准入约束。策略文件变更不会主动推送撤权通知，后续检查会阻止新交付，已交给客户端或网络传输层的数据无法追回。
+
 ### 4.2 外部交互渠道接入规范（`ctx.humanChannel`）
 
 外部 IM 机器人或独立人类聊天终端插件应通过 `ctx.humanChannel(spec)`（详情参见 [pi-durable.md](./pi-durable.md)）声明交互通道，以获得宿主盖章的真实人类来源身份：

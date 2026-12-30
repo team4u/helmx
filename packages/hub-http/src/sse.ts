@@ -49,16 +49,20 @@ export function encodeSseFrame(frame: EventStreamFrame): Uint8Array {
   return out
 }
 
-export interface SseStreamControllerOptions extends SseTransportOptions {
+interface SseResponseOptions extends SseTransportOptions {
   readonly request: Request
+  readonly guardFor: (frame?: EventStreamFrame) => () => void
+}
+
+export interface SseStreamControllerOptions extends SseResponseOptions {
   readonly onClose: () => void
 }
 
 export class SseStreamController implements EventStreamSink {
   private readonly output: StreamOutput
-  private readonly options: SseTransportOptions
+  private readonly options: Omit<SseResponseOptions, 'request'>
   private initial?: Iterator<EventStreamFrame>
-  private nextInitial?: EventStreamFrame
+  private nextInitial?: { frame: EventStreamFrame; check: () => void }
   private lastProgressAt = Date.now()
   private timer?: ReturnType<typeof setInterval>
 
@@ -80,32 +84,36 @@ export class SseStreamController implements EventStreamSink {
 
   send(frame: EventStreamFrame): boolean {
     if (this.closed || !this.canFit(frame)) return false
-    return this.write(encodeSseFrame(frame), frame.coalesceKey)
+    try { return this.write(encodeSseFrame(frame), frame) }
+    catch (error) { this.close(error); return false }
   }
 
-  private write(chunk: Uint8Array, coalesceKey?: string): boolean {
+  private write(chunk: Uint8Array, frame?: EventStreamFrame): boolean {
     if (!this.hasUnread) this.lastProgressAt = Date.now()
-    return this.output.write(chunk, coalesceKey)
+    return this.output.write(chunk, frame?.coalesceKey, this.options.guardFor(frame))
   }
 
   stage(iterator: Iterator<EventStreamFrame>, first: EventStreamFrame): void {
     this.initial = iterator
-    this.nextInitial = first
+    const check = this.options.guardFor(first)
+    check()
+    this.nextInitial = { frame: first, check }
     this.lastProgressAt = Date.now()
   }
 
   close(error?: unknown): void { this.output.close(error) }
 
   private pullInitial(out: ReadableStreamDefaultController<Uint8Array>): boolean {
-    const frame = this.nextInitial
-    if (!frame) return false
+    if (!this.nextInitial) return false
+    const { frame, check } = this.nextInitial
     this.lastProgressAt = Date.now()
     if (!this.canFit(frame)) {
       throw new HelmxError('event_frame_too_large', 'An SSE initial frame exceeds the configured frame budget', 413)
     }
+    check()
     out.enqueue(encodeSseFrame(frame))
     const next = this.initial!.next()
-    this.nextInitial = next.done ? undefined : next.value
+    this.nextInitial = next.done ? undefined : { frame: next.value, check: this.options.guardFor(next.value) }
     if (next.done) this.initial = undefined
     return true
   }
@@ -145,7 +153,7 @@ function* initialAfterFirst(handshake: Iterator<EventStreamFrame>, replay: reado
 
 export function eventStreamResponse(
   open: (sink: EventStreamSink) => EventStreamHandle,
-  options: { readonly request: Request } & SseTransportOptions,
+  options: SseResponseOptions,
 ): Response {
   let closeHandle: (() => void) | undefined
   const stream = new SseStreamController({

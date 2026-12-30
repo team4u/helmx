@@ -138,7 +138,7 @@ test('writeUploaded vs deleteConversation serialization leaves zero orphan dir o
   }
 })
 
-test('HTTP POST/GET artifacts: octet-stream, query params, base64 JSON, redaction, list, and immutable cache headers', async () => {
+test('HTTP POST/GET artifacts: octet-stream, query params, base64 JSON, redaction, list, and no-store cache headers', async () => {
   const bytes = Uint8Array.from([10, 20, 30, 255, 0, 128])
   const binRes = await call('POST', '/api/conversations/1/artifacts', {
     headers: { 'content-type': 'application/octet-stream', 'x-artifact-filename': encodeURIComponent('screenshot final.png') },
@@ -173,16 +173,16 @@ test('HTTP POST/GET artifacts: octet-stream, query params, base64 JSON, redactio
   assert.ok(!(await artifacts.readContent(txtRes.body.id)).includes('sk-super-secret-value'))
   assert.ok((await call<PublicArtifactMetadata[]>('GET', '/api/conversations/1/artifacts')).body.some((m) => m.name === 'env.txt' && m.kind === 'upload'))
 
-  // Cache-Control immutable on 200 (attachment & inline), omitted on 404
+  // Cache-Control no-store on 200 (attachment & inline), omitted on 404
   for (const suffix of ['', '?inline=1']) {
     const r = await handler(hubRequest('GET', `/api/artifacts/${binRes.body.id}/content${suffix}`, { token }))
     assert.equal(r.status, 200)
-    assert.equal(r.headers.get('cache-control'), 'private, max-age=31536000, immutable')
+    assert.equal(r.headers.get('cache-control'), 'private, no-store')
     assert.deepEqual([...new Uint8Array(await r.arrayBuffer())], [...bytes])
   }
   const miss = await call('GET', '/api/artifacts/missing-cache-id/content')
   assert.equal(miss.status, 404)
-  assert.notEqual(miss.headers.get('cache-control'), 'private, max-age=31536000, immutable')
+  assert.notEqual(miss.headers.get('cache-control'), 'private, no-store')
 })
 
 it.each([

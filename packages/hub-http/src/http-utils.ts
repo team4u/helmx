@@ -13,6 +13,7 @@ import {
   type CoreOperationProcessAuth,
   type PluginRouteMethod,
   type ProcessTokenScope,
+  type ResourceTick,
 } from '@helmx/protocol'
 import { stripUndefinedProperties, ValidationError } from '@helmx/kernel'
 import type { ProcessAuthActionMeta } from './process-auth.js'
@@ -38,6 +39,8 @@ export interface RouteContext {
   readonly authKind?: 'user' | 'process'
   readonly processScope?: ProcessTokenScope
   readonly assertProcessAuth?: (policy: CoreOperationProcessAuth, action: ProcessAuthActionMeta) => Promise<void>
+  readonly assertConversationAccess: (id: number, tick: ResourceTick) => void
+  readonly guardConversationRead: (id: number) => () => void
   readonly sse: SseTransportOptions
 }
 

@@ -209,7 +209,7 @@ test('direct stream entry points reject invalid budgets before acquiring capacit
   const admit = createStreamAdmission(1)
   const options = { maxPendingBytes: NaN, keepaliveMs: 0, admit }
   assert.throws(() => ndjsonStreamResponse(request, options, () => {}), /maxPendingBytes/)
-  assert.throws(() => eventStreamResponse(() => assert.fail('opened'), { request, ...options }), /maxPendingBytes/)
+  assert.throws(() => eventStreamResponse(() => assert.fail('opened'), { request, ...options, guardFor: () => assert.fail('guarded') }), /maxPendingBytes/)
   admit()()
 })
 

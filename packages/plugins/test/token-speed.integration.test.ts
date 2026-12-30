@@ -121,7 +121,7 @@ test('token-speed 集成：UI/流式测量/HTTP+SSE/publicConfig/reset/停用重
   const settled = await pollSpeedDoc(app, conv.id, (s) => s !== null && s.phase === 'settled', 'settled', 5_000)
   assert.deepEqual([settled!.outputTokens, settled!.source, settled!.rate!.tps > 0, settled!.rate!.ms > 0], [STREAM_TOKENS, 'provider', true, true])
 
-  await withProcessApi(app.kernel, async request => {
+  await withProcessApi(app.kernel, conv.id, async request => {
     const base = `plugins/${encodeURIComponent(TOKEN_SPEED_PLUGIN_ID)}/docs/${TOKEN_SPEED_DOC}`
     const docGet = await request(`${base}?conversationId=${conv.id}`)
     const payload = (await docGet.json()) as { value: TokenSpeedStatus | null }

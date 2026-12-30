@@ -71,9 +71,11 @@ export async function writeWebResponse(webResponse: Response, res: http.ServerRe
   const headers: http.OutgoingHttpHeaders = Object.fromEntries(webResponse.headers)
   if (webResponse.headers.has('set-cookie')) headers['set-cookie'] = webResponse.headers.getSetCookie()
   res.writeHead(webResponse.status, webResponse.statusText || undefined, headers)
-  if (isStreaming(webResponse)) res.flushHeaders()
+  const streaming = isStreaming(webResponse)
+  if (streaming) res.flushHeaders()
+  // Keep unread frames in the guarded Web stream while the socket is backpressured.
   const nodeStream = webResponse.body !== null
-    ? Readable.fromWeb(webResponse.body as Parameters<typeof Readable.fromWeb>[0])
+    ? Readable.fromWeb(webResponse.body as Parameters<typeof Readable.fromWeb>[0], streaming ? { highWaterMark: 0 } : undefined)
     : undefined
 
   await new Promise<void>((resolve, reject) => {

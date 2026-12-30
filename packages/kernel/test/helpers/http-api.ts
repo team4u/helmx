@@ -37,7 +37,7 @@ export async function apiCall<T = any>(
               headers: { 'content-type': 'application/json' },
             }),
       }),
-      kernel,
+      kernel, undefined, { authKind: 'user' },
     )
     const parsed = (await response.json().catch(() => undefined)) as any
     return { status: response.status, code: parsed?.error?.code, body: parsed }
