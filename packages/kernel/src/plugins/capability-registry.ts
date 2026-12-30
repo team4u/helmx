@@ -398,8 +398,14 @@ export class CapabilityRegistry {
         { pluginId, actionId, intent: 'query' },
       );
     }
-    if (caller.surface === 'plugin' && caller.originConversationId !== undefined && caller.originConversationId !== context.conversationId) {
-      options.assertConversationActionGuard?.({ conversationId: caller.originConversationId, pluginId, actionId, idempotent: flags.idempotent, surface: 'plugin' });
+    if (caller.surface === 'plugin' && caller.originConversationId !== undefined) {
+      // A core mutation can enforce self-protection for only one initiating conversation.
+      if (caller.additionalOrigins?.length && !flags.readOnly && options.isCoreOperation?.(pluginId)) {
+        throw new HelmxError('resource_forbidden', 'Core mutation has conflicting delegation origins', 403);
+      }
+      for (const id of [caller.originConversationId, ...caller.additionalOrigins ?? []]) {
+        if (id !== context.conversationId) options.assertConversationActionGuard?.({ conversationId: id, pluginId, actionId, idempotent: flags.idempotent, surface: 'plugin' });
+      }
     }
     if ((caller.surface === 'plugin' || caller.authKind === 'process') && context.conversationId !== undefined && options.assertConversationActionGuard !== undefined) {
       options.assertConversationActionGuard({

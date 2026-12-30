@@ -71,9 +71,7 @@ export function authorizeTrigger(ctx: HelmxPluginContext, kind: TriggerKind, nex
     assertTriggerAccess(host, kind, next.id, 'run')
     guardTarget(host, next, 'run')
     bindWorkflow(ctx, next)
-    const { conversationId: _caller, ...limit } = host.captureDelegation()
-    const conversationId = original.allowActions ? original.conversationId : current.conversationId ?? original.conversationId
-    return conversationId === undefined ? limit : { ...limit, conversationId }
+    return host.captureDelegation()
   })
 }
 

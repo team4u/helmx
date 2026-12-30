@@ -38,6 +38,7 @@ export interface ActionCallerIdentity {
   readonly authKind?: 'user' | 'process';
   readonly callerPrincipal?: string;
   readonly originConversationId?: number;
+  readonly additionalOrigins?: readonly number[];
   readonly allowActions?: readonly string[];
   /**
    * Caller-declared intent: `'query'` only ever *narrows* the call — `prepareAction` refuses to run any action

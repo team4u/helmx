@@ -7,6 +7,7 @@ const delegationSchema = s.object({
   subjects: s.array(s.string({ minLength: 1 }), { minItems: 1 }), query: s.boolean(),
   allowActions: s.optional(s.array(s.string())), principal: s.optional(s.string({ minLength: 1 })),
   conversationId: s.optional(s.integer({ minimum: 1 })),
+  additionalOrigins: s.optional(s.array(s.integer({ minimum: 1 }))),
 })
 
 export const MAX_BOARD_PAGE_BYTES = 256 * 1024

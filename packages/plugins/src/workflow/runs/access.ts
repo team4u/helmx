@@ -1,4 +1,4 @@
-import { HelmxError, type HelmxHostApi, type ResourceDelegation, type ResourceTick } from '@helmx/protocol'
+import { delegationOrigins, HelmxError, type HelmxHostApi, type ResourceDelegation, type ResourceTick } from '@helmx/protocol'
 import { createHash } from 'node:crypto'
 import type { WorkflowRunSummary } from '../../contracts.js'
 import { canonicalJsonStringify, omitUndefined } from '../dsl/boundary.js'
@@ -82,7 +82,7 @@ export function resumeDelegation(previous: ResourceDelegation, current: Resource
   return {
     subjects: [...new Set([...previous.subjects, ...current.subjects])],
     allowActions,
-    conversationId: previous.allowActions ? previous.conversationId : current.conversationId ?? previous.conversationId,
+    ...delegationOrigins(previous, current),
     principal: previous.principal ?? current.principal,
     query: previous.query || current.query,
   }

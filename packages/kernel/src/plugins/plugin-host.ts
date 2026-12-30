@@ -176,6 +176,7 @@ export class PluginHost {
           if (this.plugins.get(doc.pluginId)?.conversationGroups?.some(g => g.membershipDoc === doc.name)) {
             this.conversationProjectionVersion += 1;
             this.membershipVersion += 1;
+            this.invocation.recordTransfer(doc.pluginId, doc.conversationId);
             options.host.emitEvent('conversation.upsert', options.host.getConversation(doc.conversationId));
           }
           options.host.emitEvent('plugin.session_doc.updated', { type: 'plugin.session_doc.updated', doc });
@@ -835,6 +836,15 @@ export class PluginHost {
     };
   }
 
+  // Only a membership write by this journaled action can advance its preflight reads.
+  // Concurrent moves and round trips must still invalidate the old evidence.
+  private afterTransfer(pluginId: string, read: ReceiptRead): ReceiptRead {
+    const before = read.membership!;
+    const current = this.resolveConversationMembership(before.root);
+    if (current?.owner.provider !== pluginId || current.generation !== before.generation + 1 || current.rootConversationId !== before.root) return read;
+    return this.describeRead([read.chain[0]!, current.owner], read.subjects);
+  }
+
   private checkReceiptRead(read: ReceiptRead) {
     const { chain, subjects, membership } = read;
     this.invocation.run({ surface: 'plugin' }, undefined, () => {
@@ -908,7 +918,8 @@ export class PluginHost {
       const stamped = { ...context, conversationId, ...this.turnContext(modelCall ? conversationId : undefined) };
       const invoke = (takeReceiptReads?: () => readonly ReceiptRead[]) =>
         this.capabilityRegistry.invokeAction(pluginId, actionId, input, stamped, { ...this.capabilityExecOpts(), caller: identity, takeReceiptReads });
-      return context.onCommitted ? this.invocation.journal((chain, subjects) => this.describeRead(chain, subjects), invoke) : invoke();
+      return context.onCommitted ? this.invocation.journal(pluginId, (chain, subjects) => this.describeRead(chain, subjects), invoke,
+        read => this.afterTransfer(pluginId, read)) : invoke();
     }, context.delegation);
   }
 

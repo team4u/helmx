@@ -26,8 +26,24 @@ export interface ResourceDelegation {
   readonly subjects: readonly string[]
   readonly allowActions?: readonly string[]
   readonly conversationId?: number
+  /** Every other origin whose conversation guards must still apply after a relay. */
+  readonly additionalOrigins?: readonly number[]
   readonly principal?: string
   readonly query: boolean
+}
+
+type Origins = Pick<ResourceDelegation, 'conversationId' | 'additionalOrigins'>
+
+/** A delegation can narrow another one, but it cannot replace its originating conversations. */
+export function delegationOrigins(...limits: (Origins | undefined)[]): Origins {
+  const ids = new Set<number>()
+  for (const limit of limits) {
+    if (limit?.conversationId !== undefined) ids.add(limit.conversationId)
+    for (const id of limit?.additionalOrigins ?? []) ids.add(id)
+  }
+  const [conversationId, ...additionalOrigins] = ids
+  if (conversationId === undefined) return {}
+  return additionalOrigins.length ? { conversationId, additionalOrigins } : { conversationId }
 }
 
 /** A successful resource check made while producing a result, never a cached authorization. */

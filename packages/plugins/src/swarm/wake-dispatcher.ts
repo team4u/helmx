@@ -5,7 +5,7 @@ import { errorMessageOf } from '../shared-helpers.js'
 import { claimDelivery, taskWait } from '../task-lifetime.js'
 import { setImmediate as retryAfterIo } from 'node:timers/promises'
 import type { ScanPosts } from './board-storage.js'
-import { HelmxError, type HelmxPluginContext, type ResourceDelegation } from '@helmx/protocol'
+import { delegationOrigins, HelmxError, type HelmxPluginContext, type ResourceDelegation } from '@helmx/protocol'
 import { groupChain, guardGroup, guardMember, memberChain } from './access.js'
 import {
   BOARD_REPORT_RENDERER, BOARD_WAKEUP_RENDERER, MAX_STATE_SEQ_CONFLICT_RETRIES,
@@ -88,16 +88,18 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
     const primary = ports.delegation(groupId, trigger)
     const subjects = new Set(primary.subjects)
     let allowActions = primary.allowActions, query = primary.query
+    const origins = [primary]
     for (const { seq } of posts) {
       if (seq === trigger) continue
       const limit = ports.delegation(groupId, seq)
+      origins.push(limit)
       for (const subject of limit.subjects) subjects.add(subject)
       const allowed = limit.allowActions
       if (allowed) allowActions = allowActions?.filter(id => allowed.includes(id)) ?? allowed
       query ||= limit.query
     }
     if (query) throw new HelmxError('resource_forbidden', '只读委托不能投递协作消息', 403)
-    return { ...primary, subjects: [...subjects], allowActions }
+    return { ...primary, ...delegationOrigins(...origins), subjects: [...subjects], allowActions }
   }
 
   // The caller has persisted the intent and owns its live delivery through the final write.
