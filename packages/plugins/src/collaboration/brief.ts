@@ -2,6 +2,7 @@ import {
   CORE_CONVERSATION_REF_PROVIDER, HelmxError, isConversationArchived, isJsonObject, s, type HelmxPluginContext, type Infer,
 } from '@helmx/protocol'
 import { isPersonalAssistant } from '../assistant.js'
+import { guard } from './access.js'
 import { readEntry } from './anchors.js'
 import { cid, scopeProvider, scopeSchema } from './contracts.js'
 import { assertSameRequest, keyOf } from './message-store.js'
@@ -27,11 +28,13 @@ export function registerBrief(ctx: HelmxPluginContext) {
     async handler(input, context) {
       const { scope, assistantConversationId: target, sourceEntryId } = input
       const source = memberId(input.conversationId, context)
+      const read = guard(ctx, [source, 'read'], [target, 'read'])
       const owner = scopeProvider(ctx, scope.pluginId)
       if (!owner) throw changed()
       const { impl: provider } = owner
       const { defaultScopeId } = provider
       function check() {
+        read()
         const group = provider.resolve(source)
         if (provider !== scopeProvider(ctx, scope.pluginId)?.impl || !group || group.id !== scope.id || group.archived ||
           source === target || !isPersonalAssistant(host, target) || provider.rootScopeId(target) !== defaultScopeId || isConversationArchived(topLevel(ctx, source))) throw changed()
@@ -52,9 +55,10 @@ export function registerBrief(ctx: HelmxPluginContext) {
         const addresses = references.filter(ref => isJsonObject(ref) && ref.provider === CORE_CONVERSATION_REF_PROVIDER && ref.kind === 'conversation')
         if (addresses.length !== 1 || !isJsonObject(addresses[0]) || addresses[0].id !== String(target)) throw changed()
       }
+      const send = guard(ctx, [source, 'send'], [target, 'send'], [target, 'run'])
       const requestId = `collaboration:brief:${keyOf(scope.pluginId, scope.id, source, sourceEntryId)}`
       return provider.exclusive(async () => {
-        check()
+        check(); send()
         // Host request IDs only deduplicate within one recipient. Pin it before any attempt, including an interrupted one.
         const pinned = destinations.get(source)[sourceEntryId]
         const summary = host.redact(input.summary.trim())
@@ -77,10 +81,11 @@ export function registerBrief(ctx: HelmxPluginContext) {
             summary,
           ].join('\n'), {
             requestId,
-            assertBeforeCommit: () => { check() },
+            assertBeforeCommit: () => { check(); send() },
             meta: { renderer: 'collaboration:brief', summary, sourceConversationId: source, sourceEntryId, scope, [scope.pluginId]: { scopeId: defaultScopeId } },
           })
         }
+        read()
         if (!receipt || receipt.unplaced) throw new HelmxError('brief_not_admitted', 'No active receipt for this event. Verify the recipient before retrying.', 409)
         return { assistantConversationId: target, submissionId: receipt.id, status: receipt.status, replayed: !!prior }
       })

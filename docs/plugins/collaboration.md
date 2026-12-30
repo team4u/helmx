@@ -2,6 +2,25 @@
 
 在当前会话说明要谁处理什么、是否需要回复。助手可以新建会话，也可以把追加要求发给原会话。你可以继续聊天。收到结果后，发起会话核对原问题、后续消息和证据，再向你汇总结论。
 
+## 资源授权
+
+指定来源会话、接收方或项目只选择业务对象。宿主按[当前策略](../guides/resource-access.md)检查调用者、委托链、实际会话和项目归属。拒绝单个操作返回 `403 resource_forbidden`。检索先过滤无权读取的记录，再计算总数和分页。项目移动仍须等待全部在途工作结束。
+
+| 操作 | 检查范围 |
+| --- | --- |
+| `activity`、`artifacts`、`handoff_candidates` | 读取会话、执行子会话和候选成员。产物查询返回前复核所有计入总数的来源。 |
+| `suggest_discussion`、`discussion_source`、`topics`、`bring_back` | 建议和草稿只读。关联在输入实际落位后建立。带回结论需要两端和话题的 `write`，选用产物还要能读取产物所在的会话。 |
+| `send`、`retry`、`brief_assistant` | 检查来源和目标的 `send`，实际投递还检查目标的 `run` 和证据读取权。新建会话沿用宿主的项目权限。 |
+| `messages`、`relations`、`publish_reply` | 读取消息、参与会话和有关证据。公开回复前重新核对原请求、实际回复和接收方。 |
+| `stop_waiting`、`withdraw`、`handoff`、`takeover` | 检查消息及原接收方的 `control`。撤回还需要队列所在会话的 `control`，改投要核对新接收方的 `send` 和 `run`。 |
+| `wait`、`waits`、`wait_cancel` | 注册和唤醒检查目标的 `send`、`run` 及事件来源读取权。列表只显示可读的等待和证据。取消需要 `control`。 |
+| `consult`、`consult_status`、`consult_cancel` | 发起时核对来源、目标和所选资料，在新会话投递。并发等待者及查询者各自复核读取权。取消检查 `control`，销毁临时会话检查 `manage`。 |
+| `effect`、`effects`、`effect_check`、`effect_cancel` | 区分审批会话和回执所在会话。批准后复核写权限及提供方目标。查询已有回执检查读取权，撤销待批请求检查 `control`。 |
+
+`builtin:collaboration` 使用 `message`、`topic`、`wait`、`consultation` 和 `effect` 五种实例。消息由 `messageId` 标识，话题用 `来源会话 ID:讨论会话 ID`。等待、咨询和外部操作用 `会话 ID:请求号摘要`，其中摘要取 `SHA-256(JSON.stringify([requestId]))` 的前 32 个十六进制字符。消息发送与重试、等待注册使用 `send`，咨询发起使用 `run`，外部操作登记与回执核实使用 `write`，控制操作使用 `control`。读取实例不能代替会话或资料的读取权。
+
+队列回复、缺失回复通知、等待唤醒、咨询恢复和临时会话回收按持久化的原委托执行。重启、重试和授权变更后重新检查权限。委托不包含凭据，公开结果不返回委托。回执能证明已受理或已执行，不能授权重发。已有回执关联提供方资源时，读取还会核对原契约、目标和当前权限。
+
 ## 发送和回复
 
 `collaboration_send` 与 `builtin:collaboration.send` 使用同一份输入。指定 `targetConversationId` 时沿用接收方的角色、项目和环境。新建默认沿用来源项目，传 `targetScope` 可选择目标项目。按目标项目解析默认角色和环境，也可显式选 `profileId`、项目工作区或执行位置。`workspaceId` 与显式 `nodeId`、`cwd` 互斥。跨项目只传获准共享的附件和引用。`sourceConversationId` 默认取当前会话，受限令牌仍受调用范围约束。

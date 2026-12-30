@@ -3,6 +3,8 @@ import { CONVERSATION_ACTIVITY_CAPABILITY_ID, type ConversationActivityCapabilit
 import { isAwaitingAnswer } from '../conversation-state.js'
 import { asDeletedConversationId } from '../shared-helpers.js'
 import { COLLABORATION_SCOPE_CAPABILITY_ID, scopeProvider } from './contracts.js'
+import { canAccess } from '../resource-access.js'
+import { readable } from './access.js'
 import { sample } from './coordination.js'
 import type { Delivery } from './message-delivery.js'
 import type { MessageDirectory } from './message-scope.js'
@@ -27,7 +29,11 @@ export function registerMessageService(ctx: HelmxPluginContext, store: MessageSt
   }
   async function check(messageId: string, interrupted?: string) {
     const row = store.records.get(messageId)
-    if (!row || !store.waiting(row) || store.answer(row) || !row.replyConversationId || !row.replyScope || row.delivery !== 'delivered') return
+    if (row) await host.withDelegation(row.delegation, () => checkOriginal(row, interrupted))
+  }
+  async function checkOriginal(row: Envelope, interrupted?: string) {
+    const { messageId } = row
+    if (!readable(ctx, row) || !store.waiting(row) || store.answer(row) || !row.replyConversationId || !row.replyScope || row.delivery !== 'delivered') return
     const target = directory.get(row.targetConversationId)
     if (target) {
       if (!directory.visible(row) || isAwaitingAnswer(target)) return
@@ -45,15 +51,17 @@ export function registerMessageService(ctx: HelmxPluginContext, store: MessageSt
     const text = !target ? `Conversation #${row.targetConversationId} was deleted before replying.`
       : `Conversation #${row.targetConversationId} ${interrupted ?? 'finished'} without a reply. Check the original input and execution evidence before continuing.`
     // A mixed or interrupted turn may include private, unrelated text. Only relay the fact.
-    await store.save({ messageId: id, rootMessageId: row.rootMessageId, replyTo: row.messageId, intent: 'blocked', automatic: true,
+    const notice: Envelope = { delegation: row.delegation, messageId: id, rootMessageId: row.rootMessageId, replyTo: row.messageId, intent: 'blocked', automatic: true,
       createdAt: store.nextTime(), sourceConversationId: row.targetConversationId, targetConversationId: row.replyConversationId,
       sourceScope: row.targetScope, targetScope: row.replyScope,
-      fingerprint: id, replyVersion: row.handoffVersion, text, requireReply: false, delivery: 'pending' })
+      fingerprint: id, replyVersion: row.handoffVersion, text, requireReply: false, delivery: 'pending' }
+    if (!canAccess(() => delivery.guardDelivery(notice))) return schedule(row, Date.now() + grace)
+    await store.save(notice)
     await delivery.flush(row.replyConversationId)
   }
   async function settle(payload: TurnSettledPayload, rows: Envelope[]) {
     for (const row of rows) {
-      if (!store.records.has(row.messageId)) continue
+      if (!store.records.has(row.messageId) || !host.withDelegation(row.delegation, () => readable(ctx, row))) continue
       if (row.delivery === 'queued') await delivery.confirm(row)
       if (!row.endedAt) { row.endedAt = payload.settledAt; await store.save(row) }
       await check(row.messageId, payload.outcome === 'completed' ? undefined : payload.outcome)
@@ -73,6 +81,7 @@ export function registerMessageService(ctx: HelmxPluginContext, store: MessageSt
         obsolete.push(row)
         continue
       }
+      if (!host.withDelegation(row.delegation, () => readable(ctx, row))) continue
       if (isReply(row) && row.delivery === 'pending') {
         if (row.needsFiles || row.options?.attachments?.length && !row.attachments) {
           row.delivery = 'failed'
@@ -126,7 +135,7 @@ export function registerMessageService(ctx: HelmxPluginContext, store: MessageSt
           const { data } = entry
           if (entry.kind !== 'helmx.input' || !isJsonObject(data) || data.origin !== 'agent' || typeof data.id !== 'string' || !data.id.startsWith('collaboration:')) return
           return background(async () => {
-            const rows = store.incoming(conversationId).filter(row => row.inputId === data.id && !row.targetEntryId)
+            const rows = store.incoming(conversationId).filter(row => row.inputId === data.id && !row.targetEntryId && host.withDelegation(row.delegation, () => readable(ctx, row)))
             for (const row of rows) row.targetEntryId = entry.id
             if (rows.length) await store.save(...rows)
           })

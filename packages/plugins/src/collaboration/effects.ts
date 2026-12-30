@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import {
   assertJsonSafe, assertSchemaCompilable, CONVERSATION_ACTION_GUARD_CAPABILITY_ID, HelmxError, isPlainObject, matchesConversationScope, s,
-  type ConversationActionGuardCapability, type HelmxPluginContext, type Infer, type PluginActionContext,
+  type ConversationActionGuardCapability, type HelmxPluginContext, type Infer, type PluginActionContext, type ActionPin, type ResourceDelegation, type ResourceRef,
 } from '@helmx/protocol'
 import { isBlacklistedExternalMcpAction } from '../external-mcp-allowlist.js'
 import { deferredTask, watchTask } from '../task-lifetime.js'
+import { canAccess } from '../resource-access.js'
+import { assertInstance, guard, receiptResource } from './access.js'
 import { cid } from './contracts.js'
 import { keyOf } from './message-store.js'
 import { caller, memberId, topLevel } from './member.js'
@@ -31,8 +33,11 @@ const view = s.object({
   issue: s.optional(s.enum(['provider_error', 'invalid_receipt'])),
 })
 type Effect = Infer<typeof view>
-type RecordRow = Effect & { fingerprint: string; aliases?: string[] }
-const project = ({ fingerprint: _, aliases: _aliases, ...effect }: RecordRow): Effect => effect
+type RecordRow = Effect & {
+  fingerprint: string; aliases?: string[]; delegation: ResourceDelegation
+  binding?: { pin: ActionPin; resources: readonly ResourceRef[]; target: string }
+}
+const effectId = (row: Pick<Effect, 'conversationId' | 'requestId'>) => `${row.conversationId}:${keyOf(row.requestId)}`
 const busy = () => new HelmxError('effect_pending', 'Resolve the original approval or check its receipt before another submission.', 409)
 
 function member(id: number | undefined, context: PluginActionContext) {
@@ -62,8 +67,8 @@ function provider(ctx: HelmxPluginContext, { pluginId, actionId }: Pick<Effect, 
     }
   })
   const conversation = topLevel(ctx, conversationId)
-  if (input) ctx.host.prepareAction(pluginId, actionId, input, context)
-  else if (!matchesConversationScope(action.scope, conversation)) {
+  const prepared = input && ctx.host.prepareAction(pluginId, actionId, input, context)
+  if (!input && !matchesConversationScope(action.scope, conversation)) {
     throw new HelmxError('conversation_scope_violation', 'Action outside this conversation scope', 403)
   }
   // prepareAction applies plugin guards. The model surface can have stricter rules.
@@ -74,7 +79,9 @@ function provider(ctx: HelmxPluginContext, { pluginId, actionId }: Pick<Effect, 
     // The wrapper remains a write even when the target supports idempotent submissions.
     guard.impl.assertActionAllowed({ conversationId, pluginId: ctx.pluginId, actionId: input ? 'effect' : 'effect_check', idempotent: false, surface: 'run_action' })
   }
-  return impl
+  const binding = prepared?.resources && prepared.target && action.contract
+    ? { pin: action.contract, resources: prepared.resources, target: prepared.target } : undefined
+  return { impl, binding }
 }
 
 async function approve(ctx: HelmxPluginContext, row: Effect, description: string, context: PluginActionContext & { conversationId: number }) {
@@ -106,6 +113,12 @@ export function registerEffects(ctx: HelmxPluginContext) {
   type Approval = { controller: AbortController; done: Promise<void>; askId: string }
   const active = new Map<number, Approval | 'executing' | 'lookup'>()
 
+  function project({ fingerprint: _, aliases: _aliases, delegation, binding, ...row }: RecordRow): Effect {
+    assertInstance(ctx, 'effect', effectId(row), 'read')
+    guard(ctx, [row.conversationId, 'read'], [row.approvalConversationId, 'read'])
+    if (binding) host.assertReceiptAccess(binding.pin, binding.resources, binding.target, undefined, delegation)
+    return row
+  }
   function rows(id: number) {
     topLevel(ctx, id)
     return records.get(id)
@@ -114,6 +127,13 @@ export function registerEffects(ctx: HelmxPluginContext) {
     const row = rows(id).find(r => r.askId === askId)
     if (!row) throw new HelmxError('not_found', 'Unknown effect', 404)
     return row
+  }
+  const identify = (input: Infer<typeof lookup>, context: PluginActionContext) => effectId(find(member(input.conversationId, context).participant, input.askId))
+  function readReceipt(id: string) {
+    const conversationId = Number(id.split(':', 1)[0])
+    const row = rows(conversationId).find(item => effectId(item) === id || item.aliases?.some(requestId => effectId({ conversationId, requestId }) === id))
+    if (!row) throw new HelmxError('resource_changed', 'Effect receipt is missing', 409)
+    project(row)
   }
   function safe(text: string) {
     if (host.redact(text) !== text) throw new HelmxError('validation_error', 'Effects must not contain registered secrets', 400)
@@ -127,7 +147,11 @@ export function registerEffects(ctx: HelmxPluginContext) {
   async function settle(row: RecordRow, run: () => Promise<Receipt | undefined>) {
     let receipt: Receipt | undefined
     try { receipt = await run() }
-    catch { return { ...project(row), issue: 'provider_error' as const } } // A write may have succeeded before the connection failed.
+    catch (error) {
+      if (error instanceof HelmxError && error.code === 'resource_forbidden') throw error
+      // A write may have succeeded before the connection failed.
+      return { ...project(row), issue: 'provider_error' as const }
+    }
     if (receipt === undefined) return project(row)
     if (receipt?.askId !== row.askId || typeof receipt.receiptId !== 'string' || !receipt.receiptId.trim()
       || receipt.receiptId.length > 256 || host.redact(receipt.receiptId) !== receipt.receiptId) {
@@ -144,10 +168,12 @@ export function registerEffects(ctx: HelmxPluginContext) {
   }
 
   ctx.action<Infer<typeof request>, Effect>({
+    resource: receiptResource<Infer<typeof request>>(ctx, 'effect', 'write', (input, context) => effectId({ conversationId: member(input.conversationId, context).participant, requestId: input.requestId }), readReceipt),
     id: 'effect', exposeToPrompt: false, inputSchema: request, outputSchema: view,
     description: 'Request one-time approval in the calling conversation for an opted-in public write action. conversationId selects the receipt history. Include the exact target in input. Reuse requestId on replay. For uncertain results use effect_check only.',
     async handler(raw, callerContext) {
       const { participant: id, context } = member(raw.conversationId, callerContext)
+      const access = guard(ctx, [id, 'write'], [context.conversationId, 'write'])
       const { requestId, pluginId, actionId } = raw
       safe(requestId)
       const input = assertJsonSafe(raw.input, { requirePlainObject: true, redact: safe, maxNodes: 2048, maxDepth: 16, maxStringUnits: 16000 })
@@ -168,20 +194,24 @@ export function registerEffects(ctx: HelmxPluginContext) {
         signal.throwIfAborted()
         if (host.isClosing) throw new HelmxError('effect_unavailable', 'Host is closing', 409)
         if (id !== context.conversationId) topLevel(ctx, id)
-        const impl = provider(ctx, { pluginId, actionId }, context, input)
+        access()
+        assertInstance(ctx, 'effect', effectId({ conversationId: id, requestId }), 'write')
+        const { impl, binding } = provider(ctx, { pluginId, actionId }, context, input)
         const target = impl.target(structuredClone(input), { ...context })
         if (typeof target !== 'string' || !target.trim() || target.length > 512) throw new HelmxError('validation_error', 'Missing or invalid effect target', 400)
         const description = safe(JSON.stringify({ target, input, conversationId: id, requestId, pluginId, actionId }, null, 2))
-        return { impl, execute: impl.execute, target: safe(target), description }
+        return { impl, binding, execute: impl.execute, target: safe(target), description }
       }
       const original = check()
       const sent = history.find(r => r.fingerprint === fingerprint && r.target === original.target && r.status === 'confirmed')
       if (sent) {
         // Pin the new ID to this receipt before a later account change can resolve a different target.
+        project(sent)
         await save({ ...sent, aliases: [...(sent.aliases ?? []), requestId] })
         return project(sent)
       }
       const row: RecordRow = {
+        delegation: host.captureDelegation(), ...(original.binding && { binding: original.binding }),
         conversationId: id, approvalConversationId: context.conversationId, requestId, pluginId, actionId,
         target: original.target, fingerprint, askId: randomUUID(), status: 'pending',
       }
@@ -190,6 +220,7 @@ export function registerEffects(ctx: HelmxPluginContext) {
       try {
         try {
           await save(row)
+          access()
           const answer = await approve(ctx, row, original.description, { ...context, signal })
           if (answer.id !== row.askId || answer.status !== 'answered' || answer.decision !== 'approve') {
             row.status = answer.status === 'answered' && answer.decision === 'decline' ? 'declined' : 'superseded'
@@ -200,7 +231,7 @@ export function registerEffects(ctx: HelmxPluginContext) {
           row.status = 'uncertain'
           await save(row)
           const current = check()
-          if (current.impl !== original.impl || current.execute !== original.execute || current.description !== original.description) {
+          if (current.binding?.target !== original.binding?.target || current.impl !== original.impl || current.execute !== original.execute || current.description !== original.description) {
             throw new HelmxError('effect_changed', 'Effect target or provider changed. Request approval again.', 409)
           }
         } catch (error) {
@@ -218,14 +249,17 @@ export function registerEffects(ctx: HelmxPluginContext) {
   ctx.action<Infer<typeof query>, { items: Effect[] }>({
     id: 'effects', exposeToPrompt: false, inputSchema: query, outputSchema: s.object({ items: s.array(view) }), idempotent: true, readOnly: true,
     description: 'List one conversation’s effect requests, approval IDs and receipts without contacting providers.',
-    handler({ conversationId }, context) { return { items: rows(member(conversationId, context).participant).map(project) } },
+    handler({ conversationId }, context) { return { items: rows(member(conversationId, context).participant).filter(row => canAccess(() => project(row))).map(project) } },
   })
   ctx.action<Infer<typeof lookup>, Effect>({
+    resource: receiptResource(ctx, 'effect', 'control', identify, readReceipt),
     id: 'effect_cancel', exposeToPrompt: false, inputSchema: lookup, outputSchema: view,
     description: 'Revoke a pending approval by its exact askId. Cannot undo a submitted effect or clear an uncertain result.',
     async handler({ conversationId, askId }, context) {
       const { participant: id } = member(conversationId, context)
       const row = find(id, askId)
+      guard(ctx, [id, 'control'], [row.approvalConversationId, 'control'])
+      project(row)
       const approval = active.get(id)
       if (typeof approval === 'object' && approval.askId === askId) {
         approval.controller.abort()
@@ -237,6 +271,7 @@ export function registerEffects(ctx: HelmxPluginContext) {
     },
   })
   ctx.action<Infer<typeof lookup>, Effect>({
+    resource: receiptResource(ctx, 'effect', 'write', identify, readReceipt),
     id: 'effect_check', exposeToPrompt: false, inputSchema: lookup, outputSchema: view,
     description: 'Check an uncertain effect by original approval ID. Only a matching provider receipt settles uncertainty. Never sends again.',
     async handler({ conversationId, askId }, callerContext) {
@@ -245,9 +280,11 @@ export function registerEffects(ctx: HelmxPluginContext) {
       if (row.status !== 'uncertain') return project(row)
       if (active.has(id)) throw busy()
       context.signal?.throwIfAborted()
-      const impl = provider(ctx, row, context)
+      host.guardConversationAccess(id, 'write')
+      project(row)
+      const { impl } = provider(ctx, row, context)
       active.set(id, 'lookup')
-      try { return await settle(row, () => impl.lookup(askId, context)) }
+      try { return await host.withDelegation(row.delegation, () => settle(row, () => impl.lookup(askId, context))) }
       finally { active.delete(id) }
     },
   })

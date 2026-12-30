@@ -94,8 +94,10 @@ export function discussionSource(ctx: HelmxPluginContext, receiver: number, ref:
 }
 
 async function resolveSource(ctx: HelmxPluginContext, { conversationId: id, expectedScope, targetScope, targetConversationId, ...anchor }: Infer<typeof sourceInput>) {
+  const read = ctx.host.guardConversationAccess(id, 'read')
   if (anchor.sourceEntryId || anchor.sourceCallId) available(ctx, id)
   const verified = await verifyAnchor(ctx, id, anchor)
+  read()
   const source = available(ctx, id)
   const { group, scope } = sourceScope(ctx, id)
   if (expectedScope && !sameScope(scope, expectedScope)) {
@@ -138,7 +140,9 @@ export function registerDiscussion(ctx: HelmxPluginContext) {
       for (const ref of input.references ?? []) {
         if (ref.provider !== COLLABORATION_PLUGIN_ID) continue
         const source = discussionSource(ctx, conversationId, ref, input.meta)
+        const read = ctx.host.guardConversationAccess(source.sourceConversationId, 'read')
         await verifyAnchor(ctx, source.sourceConversationId, source)
+        read()
       }
     } catch (error) {
       if (error instanceof HelmxError && error.status < 500) return { action: 'block', reason: error.message }

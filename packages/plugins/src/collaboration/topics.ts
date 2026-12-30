@@ -1,7 +1,9 @@
 import {
   HelmxError, SCHEMA_PRIMITIVES, checkSchema, errorMessageOf, isConversationArchived, isJsonObject, s,
-  type DraftScope, type HelmxPluginContext, type Infer,
+  type DraftScope, type HelmxPluginContext, type Infer, type ResourceDelegation,
 } from '@helmx/protocol'
+import { canAccess } from '../resource-access.js'
+import { assertInstance, guard, guardParticipant, receiptResource } from './access.js'
 import { PROJECT_CONVENTIONS, PROJECT_MEMORY_CHANGED, type ProjectConventions } from '../memory/conventions.js'
 import { PROJECTS_PLUGIN_ID } from '../projects/contracts.js'
 import { createScopeWriter } from '../scope-writes.js'
@@ -50,7 +52,7 @@ async function resolveArtifact(ctx: HelmxPluginContext, target: number, ref: Inf
 }
 
 type Source = ReturnType<typeof discussionSource>
-type PendingInput = { id: string; createdAt: number; sources: Source[] }
+type PendingInput = { delegation: ResourceDelegation; id: string; createdAt: number; sources: Source[] }
 // Absence means still pending. An empty list settles a rejected, withdrawn or unreferenced input.
 type Placements = Map<string, readonly unknown[]>
 const references = (value: unknown): readonly unknown[] => Array.isArray(value) ? value : []
@@ -64,6 +66,7 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
   const byConversation = new Map<number, Set<Row>>()
   const archived = new Set<number>()
   const writes = createScopeWriter('discussion_write_reentrant', 'Cannot change a discussion during its own write.')
+  const topicId = (source: number, target: number) => `${source}:${target}`
   const endpoints = (row: Row) => [row.sourceConversationId, row.targetConversationId]
   const related = (id: number) => byConversation.get(id) ?? []
   const owned = (target: number) => [...related(target)].filter(row => row.targetConversationId === target)
@@ -130,7 +133,8 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
       if (pending.get(conversationId).length >= 64) await recover(conversationId, Date.now() - 60_000)
       const sources = refs.map(ref => discussionSource(ctx, conversationId, ref))
       const { id, createdAt } = input
-      pending.update(conversationId, rows => [...rows.filter(r => r.id !== id), { id, createdAt, sources }])
+      const delegation = host.captureDelegation()
+      pending.update(conversationId, rows => [...rows.filter(r => r.id !== id), { id, createdAt, sources, delegation }])
       await pending.flush()
     })
   }, { priority: -100 })
@@ -152,6 +156,10 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
       for (const source of input.sources) {
         const id = source.sourceConversationId
         if (source.targetConversationId !== target || linked.has(routeKey(source)) || !getConversationOrUndefined(host, id)) continue
+        if (!canAccess(() => host.withDelegation(input.delegation, () => {
+          guard(ctx, [id, 'read'], [target, 'send'])
+          assertInstance(ctx, 'topic', topicId(id, target), 'send')
+        }))) continue
         if (!refs.some(ref => isJsonObject(ref) && ref.provider === ctx.pluginId && ref.kind === 'discussion'
           && ref.id === discussionReferenceId(source) && ref.target === discussionTarget(id, source))) continue
         const { recipientId: _, ...link } = source
@@ -177,7 +185,8 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
     const placed = new Set<string>()
     for (const input of pending.get(target)) {
       if (input.createdAt >= before) continue
-      const receipt = await host.getConversationSubmission(target, input.id)
+      if (!canAccess(() => host.guardConversationAccess(target, 'read', input.delegation))) continue
+      const receipt = await host.withDelegation(input.delegation, () => host.getConversationSubmission(target, input.id))
       if (receipt?.status === 'queued') continue
       placements.set(input.id, [])
       if (receipt && !receipt.unplaced) placed.add(input.id)
@@ -250,6 +259,14 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
       return provider?.impl.rootScopeId(id) === scope.id
     })
   }
+  function readable(row: Row) {
+    let visible = false
+    return canAccess(() => {
+      visible = valid(row)
+      assertInstance(ctx, 'topic', topicId(row.sourceConversationId, row.targetConversationId), 'read')
+      if (row.conclusion?.artifact) guardParticipant(ctx, row.conclusion.artifact.conversationId, row.targetScope ?? row.scope, 'read')
+    }) && visible
+  }
   function memory(scope: DraftScope) {
     if (scope.pluginId === PROJECTS_PLUGIN_ID) return ctx.consume<ProjectConventions>(PROJECT_CONVENTIONS)[0]?.impl
   }
@@ -272,12 +289,21 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
       const topics = [...related(conversationId)]
         .filter(row => peerConversationId === undefined ||
           (row.sourceConversationId === conversationId ? row.targetConversationId : row.sourceConversationId) === peerConversationId)
-        .filter(valid).map(abbreviated ? preview : view).sort((a, b) => b.createdAt - a.createdAt)
+        .filter(readable).map(abbreviated ? preview : view).sort((a, b) => b.createdAt - a.createdAt)
       return { topics }
     },
   })
 
+  function readReceipt(id: string) {
+    const [source, target] = id.split(':').map(Number)
+    const row = owned(target!).find(item => item.sourceConversationId === source && valid(item))
+    if (!row) throw scopeChanged()
+    for (const { artifact } of Object.values(row.receipts)) {
+      if (artifact) guardParticipant(ctx, artifact.conversationId, row.targetScope ?? row.scope, 'read')
+    }
+  }
   ctx.action<Infer<typeof bringBack>, DiscussionTopic>({
+    resource: receiptResource<Infer<typeof bringBack>>(ctx, 'topic', 'write', input => topicId(input.sourceConversationId, input.conversationId), readReceipt),
     id: 'bring_back', exposeToPrompt: false, inputSchema: bringBack, outputSchema: topic,
     description: 'Save a confirmed, edited discussion conclusion for its source without sending input. Specify the linked discussion (conversationId) and its original source (sourceConversationId). Use the exact scope, targetScope if present, and latest conclusion timestamp (null initially) from topics. Reuse requestId on retries. Optionally choose one artifact from the discussion tree. Only remember the text as a project convention on explicit request.',
     handler(input, context) {
@@ -285,6 +311,7 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
       const { conversationId: target, sourceConversationId: source, entryId, remember = false, expectedCreatedAt, scope } = input
       if (scopedActor !== undefined && scopedActor !== target && scopedActor !== source) throw new HelmxError('validation_error', '只能从讨论或其来源会话修订结论。', 400)
       writes.assertIdle()
+      const access = guard(ctx, [source, 'write'], [target, 'write'])
       const owner = scopeProvider(ctx)?.impl
       const run = () => writes.enqueue(async () => {
         topLevel(ctx, target)
@@ -294,9 +321,12 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
         if (!sameSource.length) throw new HelmxError('discussion_not_found', '这两个会话之间没有对应的讨论。', 404)
         const row = sameSource.find(r => sameScope(scope, r.scope) && sameScope(input.targetScope, r.targetScope))
         if (!row) throw scopeChanged()
+        const readArtifact = input.artifact && guardParticipant(ctx, input.artifact.conversationId, row.targetScope ?? row.scope, 'read')
         if (scopedActor !== undefined && scopedActor !== target && !row.conclusion) throw new HelmxError('validation_error', '首次带回结论须从讨论会话发起。', 400)
         const check = () => {
           context.signal?.throwIfAborted()
+          access(); readArtifact?.()
+          assertInstance(ctx, 'topic', topicId(source, target), 'write')
           if (owner !== scopeProvider(ctx)?.impl || !sameScope(scope, row.scope) || !sameScope(input.targetScope, row.targetScope) || !valid(row)) throw scopeChanged()
         }
         check()
@@ -331,6 +361,7 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
           await persist(target, rows, rows.map(r => r === row ? next : r))
           Object.assign(row, next)
           changed()
+          access(); readArtifact?.()
           return view(next)
         } catch (error) {
           if (!remember) throw error
@@ -345,7 +376,7 @@ export function registerTopics(ctx: HelmxPluginContext, changed: () => void) {
   return (id: number, action: string | undefined) => {
     if (!action) return
     for (const row of related(id)) {
-      if (row.sourceConversationId === id && row.conclusion && valid(row)) {
+      if (row.sourceConversationId === id && row.conclusion && readable(row)) {
         return `Discussion conclusions are available as reference only. Read ${action} with conversationId=${id} when relevant.`
       }
     }
