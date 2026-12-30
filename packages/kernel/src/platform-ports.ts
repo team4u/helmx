@@ -5,8 +5,8 @@
  * implementation (`@helmx/platform`) through `KernelRuntimeOptions.platform`.
  *
  * Design rules (see `docs/architecture/overview.md` §3.1):
- * - Ports are defined on the consumer side (kernel) and satisfied structurally by the implementation;
- *   `@helmx/protocol` keeps only serializable data shapes and pure validators.
+ * - The implementation satisfies these ports structurally. ResourceAccessPort is shared through
+ *   `@helmx/protocol` so consumers use the same resource identity and access contract.
  * - One narrow port per consumer: the session runtime (conversation / turn / skills / model catalog)
  *   sees readers only (`ProfileReader`, `SkillReader`, `ManagedSkillStore`, `ModelSource`,
  *   `ModelDefaultsStore`, `ProcessTokenIssuer`); catalog CRUD (`ProfileCatalogPort`, `TemplateStorePort`,
@@ -28,6 +28,7 @@ import type {
   ProfileChangedEvent,
   PromptTemplate,
   ProviderConfig,
+  ResourceAccessPort,
   SkillBundleAsset,
   SkillScanIssue,
   SkillSummary,
@@ -320,6 +321,7 @@ export interface StorageEncryptionPort {
 /** Narrow platform capabilities the kernel consumes; assembled once by the composition root's factory and
  *  handed to specific consumers at assembly time (never exposed as a runtime-wide lookup surface). */
 export interface PlatformServices {
+  readonly resourceAccess: ResourceAccessPort
   readonly encryption: StorageEncryptionPort
   readonly profiles: ProfileCatalogPort
   readonly templates: TemplateStorePort
