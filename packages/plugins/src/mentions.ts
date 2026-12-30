@@ -7,19 +7,20 @@ import {
   s,
   type DispatchToolsCapability,
   type HelmxPluginContext,
-  type ComposerCompleterSpec,
+  type ComposerCompleterSpec, type ContextReference,
   type MaybePromise,
   type Schema,
   type PluginContextResolver,
   type PluginDefinition,
   type Profile,
 } from '@helmx/protocol'
+import { canAccess } from './resource-access.js'
 import { isConsultation } from './projects/visibility.js'
 import { managementActions, type ActionFields } from './tiers/actions.js'
 import { DISPATCH_TOOLS_CAPABILITY_ID } from './contracts.js'
 import {
   ARTIFACT_MENTIONS_MAX_RESULTS,
-  rankAndFilterArtifacts,
+  assertArtifactSource, rankAndFilterArtifacts,
   resolveArtifactContextReference,
   toArtifactCompletionItem,
 } from './mentions/artifacts.js'
@@ -31,7 +32,7 @@ import {
   type ProfileCatalogEntry, type RoleDispatchTool,
 } from './mentions/catalog.js'
 import {
-  resolveProfileContextReference,
+  parseProfileReferenceId, resolveProfileContextReference,
   toProfileCompletionItem,
 } from './mentions/profiles.js'
 import {
@@ -58,6 +59,10 @@ export {
 } from './mentions/catalog.js'
 export * from './mentions/workspace-files.js'
 
+function assertProfileRead(ctx: HelmxPluginContext, id: string, conversationId?: number) {
+  ctx.host.assertResourceAccess([{ provider: 'core:profiles', kind: 'profile', id }], 'read', conversationId)
+}
+
 function createMentionsRuntimeHelpers(ctx: HelmxPluginContext) {
   const { profiles } = ctx.host
   const collectProvidedDispatchTools = (activePluginIds?: ReadonlySet<string>): RoleDispatchTool[] => {
@@ -71,15 +76,15 @@ function createMentionsRuntimeHelpers(ctx: HelmxPluginContext) {
     return [...tools.values()]
   }
   return {
-    async computeCatalog(currentProfileId: string): Promise<ProfileCatalogEntry[]> {
+    async computeCatalog(currentProfileId: string, conversationId?: number): Promise<ProfileCatalogEntry[]> {
       const [allProfiles, pluginSummaries] = await Promise.all([profiles.list(), ctx.host.listPlugins()])
       const activePluginIds = activeOwners(pluginSummaries)
       if (collectProvidedDispatchTools(activePluginIds).length === 0) return []
-      return Promise.all(
-        allProfiles
-          .filter((p) => isCollaborationCandidate(p, currentProfileId, activePluginIds))
-          .map(p => describeProfile(p, id => profiles.getSystem(id))),
-      )
+      const readable = ({ id }: { id: string }) => canAccess(() => assertProfileRead(ctx, id, conversationId))
+      const entries = await Promise.all(allProfiles
+        .filter(p => isCollaborationCandidate(p, currentProfileId, activePluginIds) && readable(p))
+        .map(p => describeProfile(p, id => profiles.getSystem(id))))
+      return entries.filter(readable)
     },
     collectProvidedDispatchTools,
     dispatchTools: (tools: readonly { name: string }[]) =>
@@ -129,7 +134,9 @@ export function createMentionsPlugin(): PluginDefinition {
             400,
           )
         }
+        assertProfileRead(ctx, profileId)
         const profile = await profiles.get(profileId)
+        assertProfileRead(ctx, profileId)
         if (!profile) throw new HelmxError('not_found', `profile does not exist: ${profileId}`, 404, { profileId })
         return profile
       }
@@ -142,7 +149,7 @@ export function createMentionsPlugin(): PluginDefinition {
             : ({ action: 'continue' } as const)
         const tools = helpers.dispatchTools(turn.tools)
         if (tools.length === 0) return fallback()
-        const entries = await helpers.computeCatalog(turn.conversation.profileId)
+        const entries = await helpers.computeCatalog(turn.conversation.profileId, turn.conversation.id)
         if (entries.length === 0) return fallback()
         return {
           action: 'transform',
@@ -158,7 +165,13 @@ export function createMentionsPlugin(): PluginDefinition {
       ) {
         action({
           ...spec, idempotent: true,
-          handler: (input, context) => run(input, context.conversationId ?? input.conversationId, context.signal),
+          async handler(input, context) {
+            const id = context.conversationId ?? input.conversationId
+            const assertRead = id === undefined ? undefined : ctx.host.guardConversationAccess(id, 'read')
+            const result = await run(input, id, context.signal)
+            assertRead?.()
+            return result
+          },
         })
         ctx.ui.composerCompleter({ ...ui, trigger: '@', source: { kind: 'action', actionId: spec.id } })
       }
@@ -177,7 +190,7 @@ export function createMentionsPlugin(): PluginDefinition {
           ? ctx.host.getConversation(convId).profileId
           : (await requireProfile(input.profileId)).id
         const query = (input.query ?? '').trim().replace(/^@+/, '').toLowerCase()
-        const entries = await helpers.computeCatalog(targetProfileId)
+        const entries = await helpers.computeCatalog(targetProfileId, convId)
         return {
           items: entries
             .filter((e) => {
@@ -209,7 +222,11 @@ export function createMentionsPlugin(): PluginDefinition {
         const targetCwd = target.cwd
         const binding = workspaceBinding(target)
         const root = workspaceRootRef(binding)
-        ctx.host.assertResourceAccess([root], 'read', convId)
+        const assertWorkspace = () => {
+          ctx.host.assertResourceAccess([{ provider: 'core:nodes', kind: 'node', id: targetNodeId }], 'read', convId)
+          ctx.host.assertResourceAccess([root], 'read', convId)
+        }
+        assertWorkspace()
         if (targetNodeId !== 'local' && !ctx.host.nodeIpc.isOnline(targetNodeId)) {
           throw new HelmxError('node_offline', `Target node '${targetNodeId}' is offline; cannot list workspace files`, 409, { nodeId: targetNodeId })
         }
@@ -224,14 +241,10 @@ export function createMentionsPlugin(): PluginDefinition {
           workspaceCache.set(targetNodeId, targetCwd, files)
         }
         if (binding !== workspaceBinding(ctx.host.getConversation(convId))) throw new HelmxError('workspace_changed', 'Workspace changed. Search again.', 409)
-        ctx.host.assertResourceAccess([root], 'read', convId)
+        assertWorkspace()
         const items = []
         for (const path of rankWorkspaceFiles(files, input.query ?? '', files.length)) {
-          try { ctx.host.assertResourceAccess([boundWorkspaceFileRef(binding, path), root], 'read', convId) }
-          catch (error) {
-            if (error instanceof HelmxError && error.code === 'resource_forbidden') continue
-            throw error
-          }
+          if (!canAccess(() => ctx.host.assertResourceAccess([boundWorkspaceFileRef(binding, path), root], 'read', convId))) continue
           items.push(toWorkspaceFileCompletionItem(path, target))
           if (items.length >= WORKSPACE_FILES_MAX_RESULTS) break
         }
@@ -299,34 +312,71 @@ export function createMentionsPlugin(): PluginDefinition {
         return { items: [] }
       })
 
+      // A resolver can run outside an action. Intersect the caller with the receiving agent even on a saved reference.
+      function asReader<T>(id: number | undefined, run: () => T) {
+        const caller = ctx.host.captureDelegation()
+        const subjects = id === undefined ? caller.subjects : [...caller.subjects, `agent:${id}`]
+        return ctx.host.withDelegation({ ...caller, subjects }, run)
+      }
+      function guardReference(reference: ContextReference, readerId?: number) {
+        if (reference.provider !== MENTIONS_PLUGIN_ID || reference.expectedRevision || reference.quote) {
+          throw new HelmxError('validation_error', 'Invalid mention reference', 400)
+        }
+        if (reference.kind === 'profile' && !reference.range) {
+          const id = parseProfileReferenceId(reference.id)
+          if (reference.target !== undefined && reference.target !== `agent:${id}`) throw new HelmxError('validation_error', 'Invalid profile target', 400)
+          const check = () => assertProfileRead(ctx, id)
+          check()
+          return check
+        }
+        if (reference.kind !== 'artifact') throw new HelmxError('validation_error', 'Invalid mention reference', 400)
+        const source = assertArtifactSource(reference, id => ctx.host.getConversation(id), readerId)
+        return ctx.host.guardConversationAccess(source.conversationId, 'read')
+      }
       ctx.provide<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
-        resolve(request) {
-          const { reference } = request
-          if (reference.kind === 'profile' && !reference.range && !reference.expectedRevision) {
-            const providers = ctx.consume<ConversationToolPolicyCapability>(CONVERSATION_TOOL_POLICY_CAPABILITY_ID)
-            return resolveProfileContextReference({
-              ...request, toolPolicy: resolveConversationToolPolicy(providers, request.conversation.id),
-              host: {
-                getProfile: (id) => profiles.get(id),
-                getProfileSystem: (id) => profiles.getSystem(id),
-                listPlugins: () => ctx.host.listPlugins(),
-                collectDispatchTools: helpers.collectProvidedDispatchTools,
-                redact,
-              },
-            })
-          }
-          if (reference.kind !== 'artifact' || reference.expectedRevision) throw new HelmxError('validation_error', 'Invalid mention reference', 400)
-          return resolveArtifactContextReference({
-            ...request,
-            host: {
-              getConversation: (id) => ctx.host.getConversation(id),
-              listArtifacts: (cid) => ctx.host.listArtifacts(cid),
-              readArtifact: (cid, aid, opts) => ctx.host.readArtifact(cid, aid, opts),
-              redact,
-            },
+        assertBeforeCommit({ reference, conversationId }) {
+          asReader(conversationId, () => {
+            if (conversationId !== undefined) ctx.host.guardConversationAccess(conversationId, 'read')
+            guardReference(reference, conversationId)
+          })
+        },
+        async resolve(request) {
+          const { reference, conversation } = request
+          return asReader(conversation.id, async () => {
+            const assertReader = ctx.host.guardConversationAccess(conversation.id, 'read')
+            const assertSource = guardReference(reference, conversation.id)
+            const recheck = () => { assertReader(); assertSource() }
+            const result = await resolveMention(request, recheck)
+            recheck()
+            return result
           })
         },
       })
+
+      function resolveMention(request: Parameters<PluginContextResolver['resolve']>[0], recheck: () => void) {
+        if (request.reference.kind === 'profile') {
+          const providers = ctx.consume<ConversationToolPolicyCapability>(CONVERSATION_TOOL_POLICY_CAPABILITY_ID)
+          return resolveProfileContextReference({
+            ...request, toolPolicy: resolveConversationToolPolicy(providers, request.conversation.id),
+            host: {
+              getProfile: id => profiles.get(id),
+              getProfileSystem: id => { recheck(); return profiles.getSystem(id) },
+              listPlugins: () => ctx.host.listPlugins(),
+              collectDispatchTools: helpers.collectProvidedDispatchTools,
+              redact,
+            },
+          })
+        }
+        return resolveArtifactContextReference({
+          ...request,
+          host: {
+            getConversation: id => ctx.host.getConversation(id),
+            listArtifacts: cid => ctx.host.listArtifacts(cid),
+            readArtifact: (cid, aid, opts) => { recheck(); return ctx.host.readArtifact(cid, aid, opts) },
+            redact,
+          },
+        })
+      }
     },
   }
 }

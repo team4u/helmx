@@ -4,12 +4,13 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { truncateUtf8 } from '@helmx/env-io'
 import {
-  HelmxError, MODEL_THINKING_LEVELS, escapeXml, isJsonObject, isPluginSummaryActive, isProfileOwnerActive,
+  HelmxError, MODEL_THINKING_LEVELS, escapeXml, isJsonObject, isPluginSummaryActive, isProfileOwnerActive, workspaceBinding, workspaceRootRef,
   s, type Infer, type PluginActionContext, type ConversationEntry, type ConversationSummary, type HelmxPluginContext, type Profile,
 } from '@helmx/protocol'
 import { rootBinding, sameScope, scopeSchema } from '../collaboration/contracts.js'
 import { textBlocks } from '../conversation-text.js'
 import { resolveConversationTarget } from '../shared-helpers.js'
+import { canAccess } from '../resource-access.js'
 import {
   describeEvidenceInput, evidenceEntryModel, evidenceInputRole, evidenceReplySource, formatEvidenceSpeaker, isVisibleEvidenceEntry,
   selectConversationEvidence, type ConversationEvidenceRole, type ConversationEvidenceSelection,
@@ -55,10 +56,15 @@ const trimmedOpt = (v: unknown): string | undefined => (typeof v === 'string' &&
 const enabledPluginIdSet = (ctx: HelmxPluginContext): Set<string> =>
   new Set(ctx.host.listPlugins().filter((p) => isPluginSummaryActive(p)).map((p) => p.id))
 
-/** List all Profiles whose managing owner is currently active. */
+function assertProfileRead(ctx: HelmxPluginContext, id: string) {
+  ctx.host.assertResourceAccess([{ provider: 'core:profiles', kind: 'profile', id }], 'read')
+}
+
+/** List readable Profiles whose managing owner is currently active. */
 export async function loadActiveProfiles(ctx: HelmxPluginContext): Promise<Profile[]> {
   const enabledPluginIds = enabledPluginIdSet(ctx)
-  return (await ctx.host.profiles.list()).filter((p) => isProfileOwnerActive(p.managedByPlugin, enabledPluginIds))
+  return (await ctx.host.profiles.list()).filter((p) => isProfileOwnerActive(p.managedByPlugin, enabledPluginIds) &&
+    canAccess(() => assertProfileRead(ctx, p.id)))
 }
 
 /** Validate that `profileId` exists and its owning plugin (if any) is active. */
@@ -67,7 +73,9 @@ export async function validateTargetProfile(ctx: HelmxPluginContext, profileId: 
   if (trimmed === '') {
     throw new HelmxError('validation_error', 'Missing target profileId. Specify --profile-id <id> or use /handoff @<profileId> <goal>.', 400)
   }
+  assertProfileRead(ctx, trimmed)
   const profile = await ctx.host.profiles.get(trimmed)
+  assertProfileRead(ctx, trimmed)
   if (profile === undefined) throw new HelmxError('not_found', `Target profile '${trimmed}' not found`, 404, { profileId: trimmed })
   if (!isProfileOwnerActive(profile.managedByPlugin, enabledPluginIdSet(ctx))) {
     throw new HelmxError(
@@ -94,8 +102,9 @@ export async function resolveAndCheckHandoffTarget(
   ctx: HelmxPluginContext,
   sourceConversationId: number,
   targetProfileId: string,
-  options: { enforceSourceCwdScope: boolean },
+  options: { enforceSourceCwdScope: boolean; assertSource(): void },
 ): Promise<ResolvedHandoffTarget> {
+  options.assertSource()
   const binding = rootBinding(ctx, sourceConversationId)
   if (!binding || binding.group.archived) throw new HelmxError('handoff_target_changed', 'Source project unavailable', 409)
   const { group, scope } = binding
@@ -103,6 +112,10 @@ export async function resolveAndCheckHandoffTarget(
   if (group.defaultWorkspaceId && !workspace) throw new HelmxError('workspace_unavailable', 'Default workspace unavailable', 409)
   const source = ctx.host.getConversation(sourceConversationId)
   const assertCurrent = () => {
+    options.assertSource()
+    assertProfileRead(ctx, profile.id)
+    ctx.host.assertResourceAccess([{ provider: 'core:nodes', kind: 'node', id: target.nodeId }], 'read')
+    ctx.host.assertResourceAccess([workspaceRootRef(workspaceBinding({ nodeId: target.nodeId, cwd: target.sourceCwd }))], 'read')
     const current = rootBinding(ctx, sourceConversationId)
     const conversation = ctx.host.getConversation(sourceConversationId)
     const location = current?.group.workspaces.find(w => w.id === current.group.defaultWorkspaceId)
@@ -139,6 +152,7 @@ export async function resolveAndCheckHandoffTarget(
       { nodeId: target.nodeId, profileId: profile.id },
     )
   }
+  assertCurrent()
   return { scope, profile, nodeId: target.nodeId, cwd: target.sourceCwd, assertCurrent }
 }
 
@@ -334,14 +348,27 @@ async function createAndSubmitHandoffConversation<T extends { prompt: string }>(
     })
     return approvedSourceId === undefined ? dispatch() : approvedHandoff.run({ ctx, sourceId: approvedSourceId, action, consumed: false }, dispatch)
   }
+  let sent = false
   try {
-    if (thinkingLevel !== undefined) target = await ctx.host.updateConversation(targetConv.id, { thinkingLevel })
+    const assertTarget = ctx.host.guardConversationAccess(target.id, 'read')
+    resolved.assertCurrent()
+    if (thinkingLevel !== undefined) {
+      ctx.host.guardConversationAccess(target.id, 'control')
+      target = await ctx.host.updateConversation(targetConv.id, { thinkingLevel })
+      resolved.assertCurrent()
+    }
     const prepared = await prepare()
     resolved.assertCurrent()
+    assertTarget()
     await invoke('send', { text: prepared.prompt, meta: { [resolved.scope.pluginId]: { scopeId: resolved.scope.id } } })
-    return { conversation: targetConv, ...prepared }
+    sent = true
+    resolved.assertCurrent()
+    assertTarget()
+    return { conversation: targetConv, assertTarget, ...prepared }
   } catch (err) {
-    try { await invoke('delete') } catch { /* Preserve a target that has already advanced. */ }
+    if (!sent) {
+      try { await invoke('delete') } catch { /* Preserve a target that has already advanced. */ }
+    }
     throw err
   }
 }
@@ -356,9 +383,9 @@ export async function archivePlan(ctx: HelmxPluginContext, conversationId: numbe
 /** Execute cross-profile `approve_handoff` from `plan_propose` (validates and creates target before archiving on source). */
 export async function handoffApprovedPlan(
   ctx: HelmxPluginContext, sourceConversation: ConversationSummary, targetProfileId: string,
-  plan: ApprovedPlanPrompt, executionThinkingLevel?: string,
+  plan: ApprovedPlanPrompt, assertSource: () => void, executionThinkingLevel?: string,
 ) {
-  const resolved = await resolveAndCheckHandoffTarget(ctx, sourceConversation.id, targetProfileId, { enforceSourceCwdScope: false })
+  const resolved = await resolveAndCheckHandoffTarget(ctx, sourceConversation.id, targetProfileId, { enforceSourceCwdScope: false, assertSource })
   const thinkingLevel = validateThinkingLevel(executionThinkingLevel)
   const title = buildHandoffTitle(plan.draft.title, `Plan v${plan.draft.version}`, plan.redact)
   return createAndSubmitHandoffConversation({ ctx, resolved, model: plan.executionModel, thinkingLevel }, title, async () => {
@@ -374,7 +401,9 @@ async function resolveSourcePlan({ ctx, state, sourceConv }: ResolvedHandoffRequ
   try {
     const markdown = utf8Decoder.decode((await ctx.host.readArtifact(sourceConv.id, approved.artifactId)).bytes).trim()
     if (markdown) return { draft: { title: approved.title, markdown, version: approved.version }, archive: approved }
-  } catch { /* artifact may have been removed; fall back cleanly */ }
+  } catch (error) {
+    if (!(error instanceof HelmxError && error.code === 'not_found')) throw error
+  }
 }
 
 /** Parse and validate the target of a `/handoff` request shared by `handoff_draft` and `handoff`. */
@@ -385,6 +414,7 @@ export async function resolveHandoffRequest(
   const enforceSourceCwdScope = context.authKind !== 'user' && (context.conversationId !== undefined || context.authKind === 'process')
   const { signal } = context
   if (state.isStopping()) throw new HelmxError('plugin_stopping', 'builtin:plan is stopping', 409, { conversationId: sourceConversationId })
+  const assertSource = ctx.host.guardConversationAccess(sourceConversationId, 'read')
   const sourceConv = state.requireEligibleConversation(sourceConversationId)
 
   const parsedArgs = typeof input.args === 'string' ? parseHandoffSlashArgs(input.args) : {}
@@ -408,7 +438,7 @@ export async function resolveHandoffRequest(
   const thinkingLevel = validateThinkingLevel(input.thinkingLevel)
   // Without an explicit `@<profileId>` / `--profile-id` the handoff targets the source conversation's own profile (fresh context).
   const targetProfileId = explicitProfileId ?? parsedArgs.profileId ?? sourceConv.profileId
-  const resolved = await resolveAndCheckHandoffTarget(ctx, sourceConv.id, targetProfileId, { enforceSourceCwdScope })
+  const resolved = await resolveAndCheckHandoffTarget(ctx, sourceConv.id, targetProfileId, { enforceSourceCwdScope, assertSource })
   // Selecting another conversation's history must not replace the actual caller's workspace boundary.
   if (context.conversationId !== undefined && context.conversationId !== sourceConv.id) {
     await ctx.host.resolveSpawnTarget({
@@ -416,6 +446,7 @@ export async function resolveHandoffRequest(
       requestNodeId: resolved.nodeId, requestCwd: resolved.cwd,
     })
   }
+  resolved.assertCurrent()
   const redact = (text: string) => ctx.host.redact(text)
   return { ctx, state, input, signal, sourceConv, resolved, goal: redact(rawGoal).trim(), model, thinkingLevel, redact }
 }
@@ -603,7 +634,7 @@ export function stripSelfHandoffCall(selection: ConversationEvidenceSelection): 
 
 /** Goal-driven handoff: distill the bounded post-reset evidence (plus a plan excerpt when one exists) around the goal into a citable, editable opening message. */
 async function distillGoalHandoff(
-  { ctx, sourceConv, goal, signal, redact }: ResolvedHandoffRequest, sourcePlan?: HandoffSourcePlan,
+  { ctx, sourceConv, goal, signal, redact, resolved }: ResolvedHandoffRequest, sourcePlan?: HandoffSourcePlan,
 ): Promise<{ draft: string; sources: PlanHandoffSource[] }> {
   const conversationId = sourceConv.id
   const { entries, hasOlderHistory } = await loadHandoffMaterialEntries(ctx, conversationId)
@@ -648,6 +679,8 @@ async function distillGoalHandoff(
       ? [`Plan v${sourcePlan.draft.version} "${redact(sourcePlan.draft.title)}" (${sourcePlan.archive ? 'approved' : 'unapproved draft'}) exists on the source conversation; read it in full with run_action (${sourcePlan.archive?.artifactId !== undefined ? `read_artifact id ${sourcePlan.archive.artifactId}` : `builtin:plan.get conversationId ${conversationId}`}) and treat later conversation corrections as the current state.`]
       : []),
   ]
+  resolved.assertCurrent()
+  ctx.host.guardConversationAccess(conversationId, 'run')
   const rawBriefing = await ctx.host.completeText({
     conversationId,
     systemPrompt: HANDOFF_GOAL_DISTILL_SYSTEM_PROMPT,
@@ -662,6 +695,7 @@ async function distillGoalHandoff(
     maxTokens: PLAN_HANDOFF_DISTILL_MAX_TOKENS,
     ...(signal !== undefined ? { signal } : {}),
   })
+  resolved.assertCurrent()
   const briefing = validateDistilledBriefing(rawBriefing, { conversationId, citableEntryIds, redact })
   const draft = truncateUtf8(
     redact([
@@ -727,6 +761,7 @@ export async function buildHandoffDraft(request: ResolvedHandoffRequest): Promis
     goal,
   }
   const sourcePlan = await resolveSourcePlan(request)
+  resolved.assertCurrent()
   if (goal) {
     const distilled = await distillGoalHandoff(request, sourcePlan)
     return { ...base, kind: 'goal', ...distilled, title: resolveHandoffTitle(undefined, goal, sourceConv.id, redact) }

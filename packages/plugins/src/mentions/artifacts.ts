@@ -208,7 +208,7 @@ function formatOversizedArtifactSummary(
 
 /** Collect verified live conversation IDs accessible to `conversationId` (self + parent/fork lineage, 32-hop cycle-safe). */
 export function collectAccessibleArtifactLineageIds(
-  getConversation: (id: number) => ConversationSummary, conversationId: number,
+  getConversation: (id: number) => ConversationSummary, conversationId: number, targetId?: number,
 ): Set<number> {
   const root = getConversation(conversationId)
   const accessibleIds = new Set<number>()
@@ -218,6 +218,7 @@ export function collectAccessibleArtifactLineageIds(
   for (let i = 0; i < queue.length; i += 1) {
     const { conv, depth } = queue[i]!
     accessibleIds.add(conv.id)
+    if (conv.id === targetId) break
     if (depth >= ARTIFACT_LINEAGE_MAX_DEPTH) continue
     for (const nextId of [conv.parentConversationId, conv.forkedFrom?.conversationId]) {
       if (typeof nextId !== 'number' || !Number.isSafeInteger(nextId) || nextId <= 0 || visited.has(nextId)) continue
@@ -225,7 +226,7 @@ export function collectAccessibleArtifactLineageIds(
       try {
         queue.push({ conv: getConversation(nextId), depth: depth + 1 })
       } catch (err) {
-        if (err instanceof HelmxError && err.code === 'not_found') continue
+        if (err instanceof HelmxError && (err.code === 'not_found' || (err.code === 'resource_forbidden' && nextId !== targetId))) continue
         throw err
       }
     }
@@ -240,6 +241,17 @@ const assertNotAborted = (signal: AbortSignal | undefined): void => {
 const artifactScopeNotFoundError = (conversationId: number, artifactId: string): HelmxError =>
   new HelmxError('not_found', `artifact '${artifactId}' not found in accessible conversation scope`, 404, { conversationId, artifactId })
 
+export function assertArtifactSource(
+  reference: ContextReference, getConversation: (id: number) => ConversationSummary, readerId?: number,
+) {
+  const parsed = parseArtifactReferenceId(reference.id)
+  if (reference.target !== undefined && reference.target !== `artifact:${parsed.artifactId}`) throw new HelmxError('validation_error', 'Invalid artifact target', 400)
+  if (readerId !== undefined && !collectAccessibleArtifactLineageIds(getConversation, readerId, parsed.conversationId).has(parsed.conversationId)) {
+    throw artifactScopeNotFoundError(readerId, parsed.artifactId)
+  }
+  return parsed
+}
+
 export async function resolveArtifactContextReference(input: {
   reference: ContextReference; conversation: ConversationSummary; maxBytes: number
   signal?: AbortSignal; host: ArtifactContextResolverHost
@@ -248,10 +260,7 @@ export async function resolveArtifactContextReference(input: {
   assertNotAborted(signal)
 
   const effectiveMaxBytes = Math.max(0, maxBytes)
-  const parsed = { ...parseArtifactReferenceId(reference.id), ...reference.range }
-  const accessibleIds = collectAccessibleArtifactLineageIds((id) => host.getConversation(id), conversation.id)
-  if (!accessibleIds.has(parsed.conversationId)) throw artifactScopeNotFoundError(conversation.id, parsed.artifactId)
-  if (reference.target !== undefined && reference.target !== `artifact:${parsed.artifactId}`) throw new HelmxError('validation_error', 'Invalid artifact target', 400)
+  const parsed = { ...assertArtifactSource(reference, id => host.getConversation(id), conversation.id), ...reference.range }
   const matchedMeta = (await host.listArtifacts(parsed.conversationId)).find(item => item.id === parsed.artifactId && item.conversationId === parsed.conversationId)
   if (!matchedMeta) throw artifactScopeNotFoundError(conversation.id, parsed.artifactId)
 

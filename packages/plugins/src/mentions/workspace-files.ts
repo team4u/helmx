@@ -123,7 +123,7 @@ function mapScanTreeError(error: unknown, nodeId: string, cwd: string, redact: (
   const safeCwd = redact(cwd)
   if (error instanceof HelmxError) {
     if (error.code === 'aborted') return new HelmxError('aborted', 'workspace file listing cancelled', 499, { nodeId })
-    if (error.code === 'node_offline' || error.code === 'cwd_not_found') return error
+    if (error.code === 'node_offline' || error.code === 'cwd_not_found' || error.code === 'resource_forbidden') return error
     const safeMsg = redact(error.message ?? '')
     if (error.code === 'node_capability_unsupported') {
       const details = error.details && typeof error.details === 'object' && !Array.isArray(error.details) ? (error.details as Record<string, unknown>) : undefined

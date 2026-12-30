@@ -3,7 +3,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import {
-  MODEL_THINKING_LEVELS, isPlainObject, pickDefinedFields, s,
+  HelmxError, MODEL_THINKING_LEVELS, isPlainObject, pickDefinedFields, s,
   type AskCreateSpec, type JsonSchema, type AskResult, type ConversationSummary,
   type HelmxPluginContext, type Infer, type PluginToolResultEnvelope, type Profile,
 } from '@helmx/protocol'
@@ -74,10 +74,12 @@ interface Proposal {
   conversationId: number
   askId: string
   draft: PlanDraftSummary
+  assertWrite(): void
 }
 
 async function awaitPlanAsk(proposal: Proposal, askSpec: AskCreateSpec, signal?: AbortSignal): Promise<PluginToolResultEnvelope> {
   const { ctx, state, conversationId, askId } = proposal
+  const delegation = ctx.host.captureDelegation()
   const onAbort = () => void state.cancelAskSafe(askId, 'cancelled').catch(() => {})
   // createAsk waits for settlement. Retry invalidation if cancellation raced with publication.
   const unsubscribe = ctx.host.onEvent('ask.upsert', (event) => {
@@ -94,6 +96,7 @@ async function awaitPlanAsk(proposal: Proposal, askSpec: AskCreateSpec, signal?:
   signal?.addEventListener('abort', onAbort, { once: true })
   let askOutcome: AskOutcome
   try {
+    proposal.assertWrite()
     const askResult: AskResult = signal?.aborted || state.isStopping()
       ? { id: askId, status: 'cancelled', answers: {} }
       : await ctx.host.createAsk(askSpec)
@@ -104,7 +107,14 @@ async function awaitPlanAsk(proposal: Proposal, askSpec: AskCreateSpec, signal?:
     signal?.removeEventListener('abort', onAbort)
     unsubscribe()
   }
-  return state.enqueueConversation(conversationId, () => settlePlanProposal(proposal, askOutcome, signal))
+  return state.enqueueConversation(conversationId, () => {
+    // Shutdown expires host calls. Only release the pending marker, never apply a late approval.
+    if (state.isStopping()) return settlePlanProposal(proposal, { ok: true, askResult: { id: askId, status: 'cancelled', answers: {} } }, signal)
+    return ctx.host.withDelegation(delegation, () => {
+      proposal.assertWrite()
+      return settlePlanProposal(proposal, askOutcome, signal)
+    })
+  })
 }
 
 function validateProposeSummary(
@@ -178,7 +188,7 @@ function buildPlanApprovalAskSpec(params: {
 }
 
 async function settlePlanProposal(
-  { ctx, state, conversationId, askId, draft }: Proposal,
+  { ctx, state, conversationId, askId, draft, assertWrite }: Proposal,
   settled: AskOutcome,
   signal?: AbortSignal,
 ): Promise<PluginToolResultEnvelope> {
@@ -247,15 +257,19 @@ async function settlePlanProposal(
   const plan = { draft, feedback, ...model, redact: (text: string) => ctx.host.redact(text) }
   let archive: Awaited<ReturnType<typeof archivePlan>>
   let targetConv: ConversationSummary | undefined
+  let assertTarget: (() => void) | undefined
   if (targetProfileId !== undefined) {
     try {
-      const result = await handoffApprovedPlan(ctx, sourceConv, targetProfileId, plan, selectedThinkingLevel)
+      const result = await handoffApprovedPlan(ctx, sourceConv, targetProfileId, plan, assertWrite, selectedThinkingLevel)
       archive = result.archive
       targetConv = result.conversation
+      assertTarget = result.assertTarget
     } catch (err) {
+      if (err instanceof HelmxError && ['resource_forbidden', 'project_membership_conflict'].includes(err.code)) throw err
       return fail(`Failed to hand off plan to profile "${targetProfileId}": ${explain(err)}`, { ...model, executionProfileId: targetProfileId })
     }
   } else {
+    if (selectedModel || handoffUsed) ctx.host.guardConversationAccess(conversationId, 'control')
     if (selectedModel) {
       try {
         await ctx.host.setConversationRuntimeModel(conversationId, {
@@ -265,6 +279,7 @@ async function settlePlanProposal(
         return fail(`Failed to switch conversation model to "${selectedModel}": ${explain(err)}`, model)
       }
     }
+    assertWrite()
     try {
       archive = await archivePlan(ctx, conversationId, draft)
     } catch (err) {
@@ -272,12 +287,15 @@ async function settlePlanProposal(
     }
   }
 
+  assertWrite()
   const destination = targetConv ? { executionProfileId: targetProfileId, handoffConversationId: targetConv.id } : {}
   const { pendingAskId: _cleared, ...rest } = latest
   await state.commitRecord(conversationId, latest, {
     ...rest, conversationId, mode: 'normal',
     approved: { title: draft.title, version: draft.version, ...archive, approvedAt: Date.now(), handoffUsed, ...destination, ...model },
   })
+  assertTarget?.()
+  if (handoffUsed && !targetConv) ctx.host.guardConversationAccess(conversationId, 'control')
   const presentationMeta = proposeMeta(draft, handoffUsed ? 'approved_handoff' : 'approved', {
     ...archive, ...model, ...destination,
     ...(selectedThinkingLevel && (selectedModel || targetConv) ? { executionThinkingLevel: selectedThinkingLevel } : {}),
@@ -336,13 +354,13 @@ export function registerPlanTools(ctx: HelmxPluginContext, state: PlanStateManag
       const validated = validateAndRedactPlanDraft(input?.title, input?.markdown, (text) => ctx.host.redact(text))
       if (!validated.ok) return toolError(validated.message)
       const { title, markdown } = validated
-      return state.enqueueConversation(conversationId, async () => {
+      return state.mutate<PluginToolResultEnvelope>(conversationId, async assertWrite => {
         const pre = checkPlanningPrecondition(ctx, state, conversationId, PLAN_TOOL_SAVE, 'save plan draft')
         if (!pre.ok) return pre.result
         const { current } = pre
         const lineCount = markdown.split(/\r?\n/).length
         const charCount = markdown.length
-        const saved = await state.saveDraft(conversationId, current, { title, markdown }, input.expectedVersion)
+        const saved = await state.saveDraft(conversationId, current, assertWrite, { title, markdown }, input.expectedVersion)
         const { version } = saved.draft
         const unchanged = version === current.draft?.version
         const prefix = unchanged
@@ -370,7 +388,10 @@ export function registerPlanTools(ctx: HelmxPluginContext, state: PlanStateManag
       if (context.signal?.aborted) return toolError('plan_propose aborted before creating approval prompt.')
 
       const { conversationId } = context
+      const assertRead = ctx.host.guardConversationAccess(conversationId, 'read')
+      const assertWrite = ctx.host.guardConversationAccess(conversationId, 'write')
       const { result } = await state.enqueueConversation(conversationId, async () => {
+        assertWrite()
         const pre = checkPlanningPrecondition(ctx, state, conversationId, PLAN_TOOL_PROPOSE, `run ${PLAN_TOOL_PROPOSE}`)
         if (!pre.ok) return pre
         const { conv, current } = pre
@@ -381,6 +402,7 @@ export function registerPlanTools(ctx: HelmxPluginContext, state: PlanStateManag
           }
         }
         const activeProfiles = await loadActiveProfiles(ctx)
+        assertWrite()
         const askId = randomUUID()
         const draft = { ...current.draft }
         const askSpec = buildPlanApprovalAskSpec({
@@ -391,10 +413,12 @@ export function registerPlanTools(ctx: HelmxPluginContext, state: PlanStateManag
           ...current, conversationId, mode: 'planning', pendingAskId: askId, lastProposedVersion: draft.version,
         })
         // Start the waiter before releasing the queue without holding it through human approval.
-        const result = awaitPlanAsk({ ctx, state, conversationId, askId, draft }, askSpec, context.signal)
+        const result = awaitPlanAsk({ ctx, state, conversationId, askId, draft, assertWrite }, askSpec, context.signal)
         return { result: state.trackAsk(conversationId, askId, result) }
       })
-      return result
+      const response = await result
+      if (!state.isStopping() || response.presentationMeta?.['outcome'] !== 'cancelled') assertRead()
+      return response
     },
   })
 }
