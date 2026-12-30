@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { ConversationPreviewContext } from '@helmx/plugin-client'
 import { useStore } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 import { createStore, type StoreApi } from 'zustand/vanilla'
@@ -18,7 +19,11 @@ import { isPluginSummaryActive, type SseCursor } from './live-state.js'
 import { conversationIndex } from './conversation-index.js'
 import type { SessionDocKey } from './session-docs.js'
 import { EMPTY_TREE_WORKSPACES, selectLocationTargets } from './store/zustand-state.js'
-import type { ActiveModal, FocusedPanel, GroupedUiSpecs, HelmxStoreValue, ResolvedTarget, RightStageState, SearchFocusAnchor, ToastNotice } from './types.js'
+import {
+  isSameResolvedTarget, resolveTargetString, type ActiveModal, type FocusedPanel, type GroupedUiSpecs,
+  type HelmxStoreValue, type ResolvedTarget, type RightStageState, type SearchFocusAnchor, type ToastNotice,
+} from './types.js'
+import { activeRightStageFrame, resolveRightWorkbenchConversationId } from './right-stage-model.js'
 import type { WorkspaceLocationState } from './url-hash-model.js'
 
 export const HelmxExternalStoreContext = createContext<HelmxExternalStore | null>(null)
@@ -66,12 +71,47 @@ export function useHelmxStore(): HelmxStoreValue {
 }
 
 export function useStoreActions(): HelmxStoreActions {
-  const external = useContext(HelmxExternalStoreContext)
-  if (external) return external.actions
+  const actions = useOptionalStoreActions()
+  if (actions) return actions
   throw new Error('useStoreActions must be called inside <HelmxStoreProvider>')
 }
 
-export const useOptionalStoreActions = (): HelmxStoreActions | null => useContext(HelmxExternalStoreContext)?.actions ?? null
+/** Only foreground commands issued by this preview participate in its navigation. */
+export function useOptionalStoreActions(): HelmxStoreActions | null {
+  const store = useContext(HelmxExternalStoreContext)
+  const { open, dismiss } = useContext(ConversationPreviewContext)
+  return useMemo<HelmxStoreActions | null>(() => {
+    if (!store || !dismiss) return store?.actions ?? null
+    const { actions } = store
+    return {
+      ...actions,
+      openRightConversation: id => open(id),
+      openTarget(target, options) {
+        if (options?.focus === false) return actions.openTarget(target, options)
+        const resolved = typeof target === 'string' ? resolveTargetString(target, store.getConversationWorkingSet()) : target
+        // Embedded panes also use split as their default. Only explicit workspace intents bypass the reader.
+        if (resolved?.kind === 'conversation' && !options?.tabMode && !options?.history && !options?.replaceTarget) {
+          return open(resolved.conversationId, options?.highlightEntryId ?? resolved.entryId)
+        }
+        // Store commands return void. Reopening the focused target can succeed without changing nav.
+        const before = store.getNavSlice()
+        actions.openTarget(target, options)
+        const nav = store.getNavSlice()
+        const active = nav.focusedPanel === 'split' ? nav.rightTarget : nav.primaryTarget
+        if (resolved && (nav !== before || isSameResolvedTarget(active, resolved))) dismiss()
+      },
+      openRightWorkbench(options) {
+        actions.openRightWorkbench(options)
+        const nav = store.getNavSlice()
+        if (options?.focus === false || !nav.workbenchOpen || nav.focusedPanel !== 'split') return
+        const primaryId = nav.primaryTarget.kind === 'conversation' ? nav.primaryTarget.conversationId : undefined
+        const owner = resolveRightWorkbenchConversationId(activeRightStageFrame(nav.rightStage), primaryId)
+        if (options?.conversationId === undefined || owner === options.conversationId) dismiss()
+      },
+    }
+  }, [store, open, dismiss])
+}
+
 export const useHelmxExternalStore = (): HelmxExternalStore | null => useContext(HelmxExternalStoreContext)
 
 // Narrow domain selectors

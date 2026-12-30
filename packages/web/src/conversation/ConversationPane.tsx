@@ -1,6 +1,6 @@
 /** Conversation pane: top bar (title / actions), timeline + outline, Composer (with AskDock), and confirm dialogs. */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { PluginSlot } from '@helmx/plugin-client'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { ConversationPreviewContext, PluginSlot } from '@helmx/plugin-client'
 import { CONVERSATION_HEADER_SLOT, CONVERSATION_THREADS_SLOT, type AskSpec, type ConversationHeaderSlotProps, type ConversationThreadsSlotProps } from '@helmx/protocol/browser'
 import { useConversationMenuItems } from '../ui/use-conversation-menu-items.js'
 import { canUseAssistant } from '../assistant/personal.js'
@@ -160,8 +160,9 @@ export function ConversationPane({ conversationId, initialEntryId, initialAskId,
     }
   }, [externalStore, sidebarItems, staged])
 
+  const { dismiss } = useContext(ConversationPreviewContext)
   const startNewThread = useStableCallback(() => startNewTopic(externalStore, {
-    source: { kind: 'conversation', conversationId }, panel: isSplit ? 'split' : 'primary',
+    source: { kind: 'conversation', conversationId }, panel: isSplit ? 'split' : 'primary', onNavigate: dismiss,
   }))
 
   const headerRef = useWindowHeader<HTMLElement>()

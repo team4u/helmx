@@ -5,7 +5,7 @@ import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import { ConversationPreview, PluginSlot, useConversationSummaries } from '@helmx/plugin-client'
 import { CONVERSATION_THREADS_SLOT, CONVERSATION_TREE_DEFAULT_LIMIT, type ConversationRelation, type ConversationSummary, type ConversationThreadsSlotProps } from '@helmx/protocol/browser'
-import { useHelmxExternalStore, useHelmxSelector } from '../lib/store-context.js'
+import { useHelmxExternalStore, useHelmxSelector, useStoreActions } from '../lib/store-context.js'
 import { useConversationQuery, type ConversationQuery } from '../lib/store/use-conversation-query.js'
 import { conversationScopeKey } from '../overview/conversation-groups.js'
 import { RelatedConversations } from './RelatedConversations.js'
@@ -68,6 +68,7 @@ function ChangesDialog({ viewer, close }: { viewer: ConversationActivity; close:
   const { relations } = local
   const activity = wide ? broad : local
   const store = useHelmxExternalStore()
+  const { openTarget } = useStoreActions()
   const right = store?.getNavSlice().rightTarget
   const primary = store?.getNavSlice().primaryTarget
   const [previewId, setPreviewId] = useState<number>()
@@ -76,7 +77,7 @@ function ChangesDialog({ viewer, close }: { viewer: ConversationActivity; close:
     const visible = primary?.kind === 'conversation' && primary.conversationId === id || right?.kind === 'conversation' && right.conversationId === id
     if (visible || id === conversation?.id || store?.getConversationDraftPanel(id)) {
       close()
-      if (id !== conversation?.id) store?.actions.openTarget(`conversation:${id}`, { split: visible || store.getConversationDraftPanel(id) === 'split' })
+      if (id !== conversation?.id) openTarget(`conversation:${id}`, { split: visible || store?.getConversationDraftPanel(id) === 'split' })
     } else setPreviewId(id)
   }
   const include = useMemo(() => {
