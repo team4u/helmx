@@ -3,7 +3,6 @@ import {
   parsePositiveSafeInt,
   CoreRpcError,
   createCoreRpcClient,
-  type ActionManifest,
   type ArtifactMetadata,
   type AuthStatus,
   type ConversationDetail,
@@ -406,7 +405,7 @@ export const pluginsApi = {
   install: (source: string, enable?: boolean) => coreRpc.call('plugins.install', { source, ...(enable ? { enable: true } : {}) }),
   update: (id: string, opts?: { source?: string }) => coreRpc.call('plugins.update', { id, ...omitUndefined({ source: opts?.source }) }),
   remove: (id: string) => coreRpc.call('plugins.remove', { id }),
-  listActions: (opts?: { signal?: AbortSignal }) => coreRpc.request<ActionManifest[]>('GET', '/api/actions', undefined, opts),
+  listActions: (opts?: { signal?: AbortSignal }) => coreRpc.listActions(opts),
   invokeAction: <T = unknown>(pluginId: string, actionId: string, input: unknown, conversationId?: number, opts?: CoreRpcInvokeActionOptions) =>
     coreRpc.invokeAction<T>(pluginId, actionId, input, conversationId, opts),
 }

@@ -27,6 +27,7 @@ helmx plugins init <plugin-id> --dir <parentDir> --template app|full|minimal --j
 - `--template app` scaffolds a full-stack micro-app (`plugin.json`, `index.ts`, `client/index.tsx`, `tsconfig.json`, and offline `.helmx/types/`). Use `full` for workbench-panel plugins or `minimal` for backend-only plugins.
 - Run `helmx plugins types [dir]` anytime to write or refresh `.helmx/types/` for offline `tsc --noEmit` without overwriting an existing `tsconfig.json`.
 - `<plugin-id>` must use kebab-case (e.g. `bill-desk`); `builtin:` prefix, colons (`:`), and collisions with registered plugins are forbidden.
+- Keep `"sdk": { "min": 1, "max": 1 }` in the manifest alongside `main`. The host rejects missing or incompatible SDK ranges before executing the entry.
 - **`clientRoot` is required**: whenever frontend files live under `client/`, declare `clientRoot: './client'` in both `plugin.json` and `index.ts` (otherwise the default root is the plugin root itself and `doctor` fails missing `index.tsx`).
 - **Zero Emoji iron rule**: never put Emoji in UI copy, titles, or icons; use lucide icon names (e.g. `layout-grid`, `list-checks`, `wallet`).
 

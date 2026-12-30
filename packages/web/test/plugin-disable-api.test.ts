@@ -4,9 +4,27 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
+import { ACTION_CATALOG_HEADERS, ACTION_FINGERPRINT_HEADER, ACTION_VERSION_HEADER } from '@helmx/protocol/browser'
 import { jsonOk, listenUnauthorized, withFetchJson, withFetchStub } from './helpers/fetch-stub.js'
 
 const { ApiClientError, artifactsApi, conversationsApi, pluginsApi } = await import('../src/lib/api.js')
+
+test('Web uses the advertised contract for subsequent action requests', async () => {
+  const contract = { pluginId: 'catalog-test', actionId: 'read', version: 1, fingerprint: 'c'.repeat(64) }
+  await withFetchStub(async (url, init) => {
+    const headers = new Headers(init?.headers)
+    assert.equal(headers.get(ACTION_VERSION_HEADER), '1')
+    if (String(url) === '/api/actions') {
+      assert.equal(headers.get(ACTION_FINGERPRINT_HEADER), ACTION_CATALOG_HEADERS[ACTION_FINGERPRINT_HEADER])
+      return jsonOk([{ pluginId: contract.pluginId, id: contract.actionId, stable: true, contract }], { headers: ACTION_CATALOG_HEADERS })
+    }
+    assert.equal(headers.get(ACTION_FINGERPRINT_HEADER), contract.fingerprint)
+    return jsonOk({ ok: true })
+  }, async () => {
+    await pluginsApi.listActions()
+    await pluginsApi.invokeAction(contract.pluginId, contract.actionId, {})
+  })
+})
 
 test('pluginsApi.disable：默认与 force=false 不传 body，force=true 携带 ?force=true', async () => {
   await withFetchJson({}, async (stub) => {

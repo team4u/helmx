@@ -1,6 +1,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
+import { ACTION_CATALOG_HEADERS } from '@helmx/protocol/browser'
 import { deferred } from '@helmx/test-kit'
 import * as React from 'react'
 import { act } from 'react'
@@ -18,7 +19,7 @@ const CATALOG_MODELS = [
   { id: 'anthropic/claude-3-7-sonnet', provider: 'anthropic', modelId: 'claude-3-7-sonnet', available: true, thinkingLevels: ['off', 'low', 'high'] },
   { id: 'openai/gpt-4o-mini', provider: 'openai', modelId: 'gpt-4o-mini', available: true, thinkingLevels: ['off', 'low', 'medium'] },
 ]
-const ARRAY_ENDPOINTS = new Set(['/api/models/providers', '/api/credentials', '/api/skills', '/api/profiles', '/api/providers', '/api/actions'])
+const ARRAY_ENDPOINTS = new Set(['/api/models/providers', '/api/credentials', '/api/skills', '/api/profiles', '/api/providers'])
 const defaultSavePayload = (overrides: Record<string, unknown> = {}) => ({
   ok: true, defaultModel: 'anthropic/claude-3-7-sonnet', defaultThinkingLevel: 'low',
   modelThinkingLevels: {}, defaultCompactionModel: '', defaultCompactionThinkingLevel: '', ...overrides,
@@ -73,6 +74,7 @@ async function mountDefaultsPanel(savedMap: Record<string, string>, options: Mou
         ...(savedDefaults.modelTiers !== undefined ? { modelTiers: savedDefaults.modelTiers } : {}),
       })
     }
+    if (path === '/api/actions') return jsonOk([], { headers: ACTION_CATALOG_HEADERS })
     return jsonOk(ARRAY_ENDPOINTS.has(path) ? [] : { ok: true })
   })
 

@@ -1,5 +1,6 @@
 import * as React from 'react'
 import type { ActionManifest, ConversationSummary, PluginSummary, PluginUiContribution, Profile, SkillSummary } from '@helmx/protocol'
+import { ACTION_CATALOG_HEADERS } from '@helmx/protocol/browser'
 import { jsonResponse } from '@helmx/test-kit'
 import type { ModelDescriptor } from '../../src/lib/api.js'
 import { resetCompletionQueryDebounceMs } from '../../src/conversation/composer-completion-model.js'
@@ -76,7 +77,7 @@ export function installStandbyFetch(): void {
         return standbyState.profilesFail ? failJson('internal_error', 'profiles down') : jsonResponse(standbyState.profiles ?? DEFAULT_STANDBY_PROFILES)
       }
       if (url === '/api/skills') return jsonResponse(standbyState.skills)
-      if (url === '/api/actions') return jsonResponse(standbyState.actions)
+      if (url === '/api/actions') return jsonResponse(standbyState.actions, 200, ACTION_CATALOG_HEADERS)
       if (url === '/api/models') return jsonResponse(standbyState.modelsOverride ?? DEFAULT_MODEL_CATALOG)
       if (url === '/api/nodes') return jsonResponse(DEFAULT_NODES)
       if ((hit = m(/^\/api\/plugins\/([^/]+)\/docs\/([^/?]+)$/, 'GET'))) {
