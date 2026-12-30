@@ -305,11 +305,21 @@ test('进度头领先详情时，原位恢复仅核验续跑实际交付的祖�
     await wf.reopen()
     return wf.settled(id)
   }
+  // Settlement shows in memory before the KV row and detail file are durable; poll the persisted state instead
+  // of racing the write queues, which slow Windows disks lose.
+  const persistedDetail = async (ready: (detail: RunDetail) => boolean): Promise<RunDetail> => {
+    await waitFor(() => { try { return ready(readPersistedDetail(wf.dataDir, id)); } catch { return false; } })
+    return readPersistedDetail(wf.dataDir, id)
+  }
+  const persistedHeader = async (ready: (header: RunHeader) => boolean): Promise<RunHeader> => {
+    await waitFor(() => { try { return ready(readPersistedHeader(wf.kernel, id)); } catch { return false; } })
+    return readPersistedHeader(wf.kernel, id)
+  }
   wf.policy('None', counter('beta'))
   const recovered = await restart()
   assert.equal(recovered.status, 'completed', readPersistedHeader(wf.kernel, id).error)
   assert.deepEqual(recovered.result, { count: 2, value: 'private-alpha' })
-  assert.deepEqual(readPersistedDetail(wf.dataDir, id).receiptKeys, keys.slice(1))
+  assert.deepEqual((await persistedDetail(detail => detail.receiptKeys !== undefined)).receiptKeys, keys.slice(1))
 
   for (const [savedHeader, savedDetail] of [
     [{ ...header, receiptIndexes: [0] }, detail],
@@ -319,7 +329,7 @@ test('进度头领先详情时，原位恢复仅核验续跑实际交付的祖�
     [header, { ...detail, delegation: { ...detail.delegation!, query: true } }],
   ] satisfies [RunHeader, RunDetail][]) {
     const denied = await restart(savedHeader, savedDetail)
-    assert.equal(readPersistedHeader(wf.kernel, id).errorCode, 'workflow_record_corrupt')
+    assert.equal((await persistedHeader(header => header.errorCode !== undefined)).errorCode, 'workflow_record_corrupt')
     assert.equal(denied.result, undefined)
     assert.deepEqual(readPersistedDetail(wf.dataDir, id), savedDetail)
   }
