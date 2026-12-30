@@ -16,7 +16,8 @@ import { PaneShortcutContext } from '../lib/pane-shortcuts.js'
 import { resolveFocusedPanel } from '../lib/panel-focus.js'
 import { activeRightStageFrame } from '../lib/right-stage-model.js'
 import type { HelmxExternalStore } from '../lib/helmx-store.js'
-import { HelmxExternalStoreContext, useHelmxSelector, usePendingAsks } from '../lib/store-context.js'
+import { conversationIndex } from '../lib/conversation-index.js'
+import { HelmxExternalStoreContext, useConversationList, usePendingAsks } from '../lib/store-context.js'
 import { useRetainedConversationSummaries } from '../lib/store/use-retained-conversation-summaries.js'
 import { isInlineRightStageViewport } from '../lib/types.js'
 import { hasAnyOpenOverlay, isEditableShortcutTarget } from '../shell/shortcuts-model.js'
@@ -74,8 +75,8 @@ export function openWithAsk(store: HelmxExternalStore, open: () => void, convers
 export function useAskDockPending(conversationId: number) {
   const asks = usePendingAsks()
   const ids = useMemo(() => new Set(asks.filter(ask => ask.status === 'pending').map(ask => ask.conversationId)), [asks])
-  const { summaries } = useRetainedConversationSummaries(ids, 'parents')
-  const byId = useHelmxSelector(state => state.summaryById)
+  const { summaries } = useRetainedConversationSummaries(ids, 'parents', 'list')
+  const byId = conversationIndex(useConversationList())
   return useMemo(() => {
     const retained = new Map(summaries.map(summary => [summary.id, summary]))
     const read = (id: number) => retained.get(id) ?? byId.get(id)

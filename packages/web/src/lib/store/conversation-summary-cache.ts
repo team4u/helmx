@@ -1,6 +1,7 @@
 import type { ConversationSummaryState } from '@helmx/plugin-client'
 import { CoreRpcError, type ConversationSummary } from '@helmx/protocol/browser'
 import { coreRpc } from '../api.js'
+import { conversationIndex } from '../conversation-index.js'
 import { errorText } from '../error-text.js'
 import type { HelmxExternalStore } from '../helmx-store.js'
 import { sseClientTimings, type SseCursor } from '../live-state.js'
@@ -79,17 +80,19 @@ export function createConversationSummaryCache(store: HelmxExternalStore) {
     return summaries
   }
 
-  const getConversationSummaryState = (id: number): ConversationSummaryState | undefined => {
+  const summaryState = (id: number, list: boolean): ConversationSummaryState | undefined => {
     if (session.signal.aborted || !store.getAuthenticated()) return
     const entry = subscriptions.get(id)
     if (entry && (entry.frame?.deleted || store.isConversationKnownDeleted(id))) return MISSING
     if (entry?.cold) return entry.cold.state
-    const summary = store.getConversationSummary(id)
+    const summary = list ? conversationIndex(store.getState().conversationList).get(id) : store.getConversationSummary(id)
     if (!summary) return entry?.loadError
     let state = liveStates.get(summary)
     if (!state) liveStates.set(summary, state = { summary })
     return state
   }
+
+  const getConversationSummaryState = (id: number) => summaryState(id, false)
 
   function publish(id: number, entry: Subscription): void {
     if (!entry.listeners.size) return
@@ -218,6 +221,7 @@ export function createConversationSummaryCache(store: HelmxExternalStore) {
   }
 
   const getColdWatermark = (id: number) => subscriptions.get(id)?.cold?.watermark
-  return { getConversationSummaryState, getColdWatermark, subscribeConversationSummaryState, reloadConversationSummary, readConversationSummaries,
+  const list = { getConversationSummaryState: (id: number) => summaryState(id, true), subscribeConversationSummaryState, reloadConversationSummary }
+  return { list, getConversationSummaryState, getColdWatermark, subscribeConversationSummaryState, reloadConversationSummary, readConversationSummaries,
     observeFrame, verifySnapshot, cancelSnapshotVerification }
 }

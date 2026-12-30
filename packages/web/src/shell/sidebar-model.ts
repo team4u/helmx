@@ -92,7 +92,7 @@ export interface ConversationHoverPreviewData {
   modelText: string
   cwd: string
   turnsText?: string
-  updatedText: string
+  interactionText: string
   snippetText: string
 }
 
@@ -191,7 +191,7 @@ export function buildConversationHoverPreview(input: {
     modelText: baseModel && thinking ? `${baseModel} (${thinking})` : baseModel,
     cwd: overviewProjectKey(conv),
     ...(conv.completionSeq > 0 ? { turnsText: t('conv.preview.turns', { count: conv.completionSeq }) } : {}),
-    updatedText: formatFullTimestamp(conv.updatedAt),
+    interactionText: formatFullTimestamp(conv.touchedAt),
     snippetText: extractCachedConversationSnippet(detail, isQuiet(conv) ? undefined : live),
   }
 }

@@ -7,7 +7,7 @@ import {
   useActiveModal,
   useAuthenticated,
   useConversationBackgroundSlice,
-  useConversationWorkingSet,
+  useConversationList,
   usePlugins,
   useHelmxSelector,
   useGroupedUi,
@@ -51,7 +51,7 @@ type Trees = ReturnType<typeof collectAttentionTrees>
 const projections = new WeakMap<Trees, { asks: HelmxZustandState['pendingAsksByConv']; trees: Trees }>()
 
 export function selectAttentionTrees(state: HelmxZustandState, sources?: { conversations: readonly ConversationSummary[]; background: ConversationBackgroundIndex }): Trees {
-  const conversations = sources?.conversations ?? state.live.conversations
+  const conversations = sources?.conversations ?? state.conversationList
   const background = sources?.background ?? state.conversationBackground.snapshot.byConversation
   const raw = collectAttentionTrees({ conversations, plugins: state.live.plugins, profiles: state.profilesSlice.profiles, background })
   const asks = state.pendingAsksByConv
@@ -81,7 +81,7 @@ export function mergeActivityConversations(live: readonly ConversationSummary[],
 
 /** Unscoped live summaries plus retained activity references, with badge state for the same set. */
 export function useActivityConversations(referencedIds?: ReadonlySet<number>, enabled = true, peers?: readonly ConversationSummary[]) {
-  const live = useConversationWorkingSet()
+  const live = useConversationList()
   const liveById = conversationIndex(live)
   const asks = useHelmxSelector(s => s.pendingAsksByConv)
   const { workbenchPanels } = useGroupedUi()
@@ -117,7 +117,7 @@ export function useActivityConversations(referencedIds?: ReadonlySet<number>, en
     for (const [id, activity] of liveBackground) if (activity.active) include(id)
     return ids
   }, [enabled, liveById, missingParents, referencedIds, asks, badgeIds, liveBackground])
-  const { summaries, missing } = useRetainedConversationSummaries(ids, 'parents')
+  const { summaries, missing } = useRetainedConversationSummaries(ids, 'parents', 'list')
   const conversations = useMemo(() => {
     const merged = mergeActivityConversations(live, summaries)
     return peers ? mergeActivityConversations(merged, peers) : merged

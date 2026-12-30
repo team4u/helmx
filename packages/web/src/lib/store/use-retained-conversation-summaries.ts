@@ -3,7 +3,7 @@ import { useConversationSummarySelection, type ConversationSummaryState } from '
 import { CONVERSATION_TREE_MAX_ANCESTORS, type ConversationSummary } from '@helmx/protocol/browser'
 import { useHelmxExternalStore } from '../store-context.js'
 
-export function useRetainedConversationSummaries(ids: ReadonlySet<number>, lineage: 'none' | 'parents' | 'parents-and-forks' = 'none') {
+export function useRetainedConversationSummaries(ids: ReadonlySet<number>, lineage: 'none' | 'parents' | 'parents-and-forks' = 'none', view: 'full' | 'list' = 'full') {
   const cache = useHelmxExternalStore()?.requestActions.conversationSummaries
   const select = useCallback((targets: number[], read: (id: number) => ConversationSummaryState | undefined) => {
     const summaries = new Map<number, ConversationSummary>()
@@ -28,7 +28,7 @@ export function useRetainedConversationSummaries(ids: ReadonlySet<number>, linea
     }
     return { summaries: [...summaries.values()], pending, missing }
   }, [lineage])
-  return useConversationSummarySelection(cache, ids, select).value
+  return useConversationSummarySelection(view === 'list' ? cache?.list : cache, ids, select).value
 }
 
 export function useConversationLineage(conversationId: number | undefined) {

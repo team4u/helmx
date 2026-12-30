@@ -15,6 +15,7 @@ import type {
   LocationTargetsSlice, PluginsUiSlice, PrefsSlice, ProfilesSlice, WorkbenchParamsState, WorkbenchSlice,
 } from './helmx-store.js'
 import { isPluginSummaryActive } from './live-state.js'
+import { conversationIndex } from './conversation-index.js'
 import type { SessionDocKey } from './session-docs.js'
 import { EMPTY_TREE_WORKSPACES, selectLocationTargets } from './store/zustand-state.js'
 import type { ActiveModal, FocusedPanel, GroupedUiSpecs, HelmxStoreValue, ResolvedTarget, RightStageState, SearchFocusAnchor, ToastNotice } from './types.js'
@@ -91,7 +92,8 @@ export const useSkills = (): SkillSummary[] => useHelmxSelector((s) => s.catalog
 export const useOptionalSkills = (): SkillSummary[] | undefined => useHelmxSelector((s) => s.catalog.skills, () => undefined)
 export const usePluginConfigCatalog = (): PluginConfigCatalogEntry[] => useHelmxSelector((s) => s.catalog.pluginConfigCatalog)
 export const useTemplates = (): PromptTemplate[] => useHelmxSelector((s) => s.catalog.templates)
-export const useConversationWorkingSet = (): ConversationSummary[] => useHelmxSelector((s) => s.live.conversations)
+export const useConversationList = () => useHelmxSelector(s => s.conversationList)
+export const useConversationListSummary = (id: number | undefined) => useHelmxSelector(s => id === undefined ? undefined : conversationIndex(s.conversationList).get(id))
 export const usePendingAsks = (): AskSpec[] => useHelmxSelector((s) => s.live.pendingAsks)
 export const usePlugins = (): PluginSummary[] => useHelmxSelector((s) => s.live.plugins)
 export const useOptionalPlugins = (): PluginSummary[] | undefined => useHelmxSelector((s) => s.live.plugins, () => undefined)
@@ -131,8 +133,9 @@ export const useConversationBackgroundSlice = (): ConversationBackgroundSlice =>
 export const useConversationSummary = (id: number | undefined): ConversationSummary | undefined => useHelmxSelector((s) => (id !== undefined ? s.summaryById.get(id) : undefined))
 export const useOptionalConversationSummary = (id: number | undefined): ConversationSummary | undefined => useHelmxSelector((s) => (id !== undefined ? s.summaryById.get(id) : undefined), () => undefined)
 
-export function useConversationSummaryState(id: number | undefined) {
-  const cache = useHelmxExternalStore()?.requestActions.conversationSummaries
+export function useConversationSummaryState(id: number | undefined, view: 'full' | 'list' = 'full') {
+  const summaries = useHelmxExternalStore()?.requestActions.conversationSummaries
+  const cache = view === 'list' ? summaries?.list : summaries
   const subscribe = useCallback((listener: () => void) =>
     cache && id !== undefined ? cache.subscribeConversationSummaryState(id, listener) : () => {}, [cache, id])
   const read = useCallback(() => id === undefined ? undefined : cache?.getConversationSummaryState(id), [cache, id])

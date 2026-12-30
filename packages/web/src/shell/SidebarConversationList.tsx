@@ -44,13 +44,13 @@ import {
   SIDEBAR_RECENT_LIMIT,
   buildConversationTreeItemModel,
   buildSidebarGroupedWorkingSet,
-  compareOverviewCards,
+  compareSidebarCards,
   limitOverviewSearch,
   projectViewedOverviewCards,
   type OverviewCard,
   type SidebarWorkingSetGroup,
 } from '../overview/overview-model.js'
-import { ConversationUpdatedTime, ConversationViewActionsMenu } from '../ui/ConversationItemPrimitives.js'
+import { ConversationInteractionTime, ConversationViewActionsMenu } from '../ui/ConversationItemPrimitives.js'
 import { ConversationRowMenuHost } from '../ui/ConversationRowMenuPlugins.js'
 import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
 import { archiveUndoContext, executeSingleArchiveWithUndo } from './archive-ops.js'
@@ -262,9 +262,9 @@ function SidebarHoverPreviewContent({
           <span>{preview.snippetText}</span>
         </div>
       )}
-      {preview.updatedText && (
+      {preview.interactionText && (
         <div className="sidebar-hover-preview-time mono tabular-nums">
-          {t('shell.overview.updatedAt', { time: preview.updatedText })}
+          {t('shell.overview.touchedAt', { time: preview.interactionText })}
         </div>
       )}
     </ConversationPreviewCard>
@@ -414,10 +414,10 @@ const SidebarWorkingSetRootRow = memo(function SidebarWorkingSetRootRow({
     statusSummaryText = card.bucket === 'unread_done' ? t('status.completed') : t('status.idle')
   }
 
-  const showUpdatedTime = (card.bucket === 'idle' || card.bucket === 'unread_done') && card.root.updatedAt > 0
+  const showInteractionTime = (card.bucket === 'idle' || card.bucket === 'unread_done') && card.root.touchedAt > 0
   const runningTimer = card.bucket === 'running' && runningSince !== undefined
     ? <ElapsedTimer since={runningSince} className="sidebar-overview-meta-time mono tabular-nums" /> : undefined
-  const trailingNode = showUpdatedTime ? <ConversationUpdatedTime updatedAt={card.root.updatedAt} /> : runningTimer
+  const trailingNode = showInteractionTime ? <ConversationInteractionTime touchedAt={card.root.touchedAt} /> : runningTimer
   const singleLine = leadingParts.length === 0 && runningTimer === undefined && trailingParts.length === 0
   const headLeadingNode = singleLine ? trailingNode : undefined
 
@@ -597,7 +597,7 @@ export function SidebarConversationList({ store, viewedConversationIds, onNaviga
     if (renamingId !== null) ids.add(renamingId)
     return ids
   }, [primary, store.rightTarget, requestedId, renamingId])
-  const retainedSummaries = useRetainedConversationSummaries(retainedIds, 'parents')
+  const retainedSummaries = useRetainedConversationSummaries(retainedIds, 'parents', 'list')
   const { trees, conversations, background } = useActivityTrees(retainedSummaries.summaries)
   const retainedById = conversationIndex(conversations)
   const queryIds = useMemo(() => new Set(remoteSearch.result?.rows.map(({ row }) => row.root.id)), [remoteSearch.result])
@@ -641,11 +641,11 @@ export function SidebarConversationList({ store, viewedConversationIds, onNaviga
     const cards = projectViewedOverviewCards(mergeSidebarSearchCards({
       liveCards: allCards, retained: retainedById,
       result: remoteSearch.result, includeRoot, background, t,
-    }), effectiveViewedIds)
+    }), effectiveViewedIds, compareSidebarCards)
     if (!remoteSearch.recent) return cards
     const byRoot = new Map(allCards.map(card => [card.root.id, card]))
     for (const card of cards) byRoot.set(card.root.id, card)
-    return [...byRoot.values()].sort(compareOverviewCards)
+    return [...byRoot.values()].sort(compareSidebarCards)
   }, [remoteSearch.result, remoteSearch.recent, searchActive, allCards, retainedById,
     includeRoot, background, t, effectiveViewedIds])
   const hasChoice = populatedDirectories.some(d => hasProjectChoice(d.groups))
@@ -680,7 +680,7 @@ export function SidebarConversationList({ store, viewedConversationIds, onNaviga
     const target = parseNavigationTarget(spec.target)
     return target?.kind === 'conversation' ? [target.conversationId] : []
   })), [store.groupedUi.sidebarItems])
-  const { summaries: topicAliasSummaries } = useRetainedConversationSummaries(topicAliasIds)
+  const { summaries: topicAliasSummaries } = useRetainedConversationSummaries(topicAliasIds, 'none', 'list')
   const newTopicCandidates = useMemo(() => buildNewTopicCandidates({ ...store, conversations: topicAliasSummaries, sidebarItems: store.groupedUi.sidebarItems }, lastCreatedProfileId),
     [store.profiles, topicAliasSummaries, store.plugins, store.groupedUi.sidebarItems, store.locale, lastCreatedProfileId])
   const filterKey = profileId || query ? JSON.stringify([profileId, query]) : ''

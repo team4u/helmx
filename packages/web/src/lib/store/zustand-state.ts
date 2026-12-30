@@ -26,7 +26,7 @@ import { publishBackgroundIndex } from '../../shell/conversation-status-model.js
 import { isTransientOverlayModal } from '../../shell/viewer-window-pool-model.js'
 import { getStoredSidebarCollapsed } from '../../shell/shortcuts-model.js'
 import { createEmptyWorkspaceTabsState, type WorkspaceTabsControllerState } from '../../shell/workspace-tabs-model.js'
-import { affectedConversations, conversationIndex, summaryChange, type SummaryChange } from '../conversation-index.js'
+import { affectedConversations, conversationIndex, projectConversationList, summaryChange, type SummaryChange } from '../conversation-index.js'
 import { emptyLiveState, type LiveState } from '../live-state.js'
 import {
   activeRightStageFrame,
@@ -110,6 +110,7 @@ export interface HelmxZustandState {
   groupedUi: GroupedUiSpecs
   pluginsSnapshot: UsePluginsResult
   conversationQueryVersion: number
+  conversationList: ConversationSummary[]
   summaryById: ReadonlyMap<number, ConversationSummary>
   treeWorkspacesByConv: ReadonlyMap<number, ReadonlyArray<WorkspaceConversationNode>>
   pluginById: ReadonlyMap<string, PluginSummary>
@@ -223,6 +224,7 @@ export function createHelmxZustandStore(options: {
     groupedUi,
     pluginsSnapshot: { plugins: live.plugins, screens: groupedUi.screens },
     conversationQueryVersion: 0,
+    conversationList: live.conversations,
     summaryById: conversationIndex(live.conversations),
     treeWorkspacesByConv: new Map(),
     pluginById: new Map(),
@@ -388,6 +390,7 @@ export function deriveNextLivePatch(prev: HelmxZustandState, nextLive: LiveState
   const change = delta?.from.deref() === prev.live.conversations ? delta : undefined
   if (convsChanged) {
     out.summaryById = conversationIndex(nextLive.conversations)
+    out.conversationList = projectConversationList(prev.conversationList, nextLive.conversations, change)
     const topologyChanged = (c: ConversationSummary) => {
       const old = prev.summaryById.get(c.id)
       return !old || old.parentConversationId !== c.parentConversationId ||

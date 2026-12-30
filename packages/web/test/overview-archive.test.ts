@@ -291,11 +291,12 @@ test('固定范围归档按日期分组，Shift 和整组选择覆盖未加载�
   const fixture = groupDirectoryFixture()
   const params = { fixed: '1', scope: 'groups:demo:teams/roster/a', group: 'date', bucket: 'archived' }
   const today = new Date().setHours(0, 0, 0, 0)
-  const roots = archived(7).map(root => ({ ...root, status: 'done' as const, unread: true,
-    updatedAt: root.id === 1 ? today - 1 : root.id === 2 ? 1 : today,
-  }))
+  const roots = archived(7).map(root => {
+    const touchedAt = root.id === 1 ? today - 1 : root.id === 2 ? 1 : today
+    return { ...root, status: 'done' as const, unread: true, touchedAt, updatedAt: touchedAt }
+  })
   const store = overviewStore({
-    ...fixture, primaryTarget: { kind: 'overview', params }, conversations: [...roots, conv({ id: 54, tags: [ARCHIVED_TAG], updatedAt: today })],
+    ...fixture, primaryTarget: { kind: 'overview', params }, conversations: [...roots, conv({ id: 54, tags: [ARCHIVED_TAG], touchedAt: today, updatedAt: today })],
     pluginDocs: { 'demo:teams/roster': { ...fixture.pluginDocs['demo:teams/roster'], byConversation: Object.fromEntries(roots.map(root => [root.id, 'a'])) } },
   })
   const patches: number[] = []
@@ -352,7 +353,7 @@ test('固定范围归档按日期分组，Shift 和整组选择覆盖未加载�
 test('归档搜索使用真实子命中与服务端祖先路径，丢弃旧筛选响应并补充实时摘要', async () => {
   const roots = archived(1)
   const parent = conv({ id: 201, parentConversationId: 1, title: 'Child title' })
-  const grandchild = conv({ id: 202, parentConversationId: 201, title: 'Unique grandchild' })
+  const grandchild = conv({ id: 202, parentConversationId: 201, title: 'Unique grandchild', touchedAt: 300_000, updatedAt: 400_000 })
   const store = overviewStore({ conversations: roots, primaryTarget: { kind: 'overview', params: { bucket: 'archived' } } })
   const first = deferred<void>()
   const requests: RecordedFetchCall[] = []
@@ -375,7 +376,8 @@ test('归档搜索使用真实子命中与服务端祖先路径，丢弃旧筛�
     assert.ok(container.textContent?.includes('Matches (1)'))
     assert.deepEqual(cards(container), ['#202'])
     assert.equal(container.querySelector('.overview-card-title')?.textContent, 'Unique grandchild')
-    assert.equal(container.querySelector('.overview-card-sub')?.textContent, 'Archive 1 / Child title')
+    assert.equal(container.querySelector('.conversation-ancestor-path')?.textContent, 'Archive 1 / Child title')
+    assert.equal(container.querySelector('.overview-card-sub time')?.getAttribute('datetime'), new Date(grandchild.touchedAt).toISOString())
     await apply(store, '&sp.q=%23202')
     assert.equal(query(requests.at(-1)!).q, '#202')
     const requestsBeforeRename = requests.length

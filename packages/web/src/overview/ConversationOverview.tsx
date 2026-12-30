@@ -9,6 +9,7 @@ import {
   SearchBox, Select, TabCount, Tabs, TabsList, TabsTrigger, Tooltip, ToggleChip,
   TriageCardGrid,
 } from '@helmx/ui'
+import { conversationIndex } from '../lib/conversation-index.js'
 import { hasProjectChoice } from '../lib/conversation-directory.js'
 import { conversationGroupTarget, conversationScopeKey, isConversationGroupKey } from './conversation-groups.js'
 import { ConversationScopeStatus } from './ConversationScopeStatus.js'
@@ -21,7 +22,7 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { serverNow } from '../lib/server-clock.js'
 import type { ResolvedTarget } from '../lib/types.js'
 import {
-  useAuthConnection, useGroupedUi, useLocationTargets,
+  useAuthConnection, useConversationList, useGroupedUi, useLocationTargets,
   useHelmxSelector, usePluginCatalogReady, usePlugins, useProfilesSlice, useStoreActions,
 } from '../lib/store-context.js'
 import { DeleteImpactSummary } from '../shell/DeleteImpactSummary.js'
@@ -111,7 +112,7 @@ function OverviewContent({ isSplit, active, title, fixedScope, params: overviewP
   const previewConversation = useConversationPreview()
   const { background } = useActivityBackground()
   const viewedConversationIds = useViewedConversations(useReadingTargets())
-  const byId = useHelmxSelector(state => state.summaryById)
+  const byId = conversationIndex(useConversationList())
   const plugins = usePlugins()
   const groupedUi = useGroupedUi()
   const { profiles, assetsLoaded } = useProfilesSlice()

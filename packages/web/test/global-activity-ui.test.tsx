@@ -53,7 +53,7 @@ const WORKFLOW_UI = [{
 } satisfies PluginUiContribution]
 
 const commitLive = (store: HelmxExternalStore, patch: Partial<LiveState>) =>
-  act(async () => store.commit({ live: { ...store.getState().live, ...patch } }))
+  act(async () => store.updateLive(live => ({ ...live, ...patch })))
 
 const urlOf = (input: RequestInfo | URL) => typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
 

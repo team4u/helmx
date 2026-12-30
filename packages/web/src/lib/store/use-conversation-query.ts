@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { useScreenTabHost } from '@helmx/ui'
 import { CoreRpcError } from '@helmx/protocol/browser'
+import { conversationIndex } from '../conversation-index.js'
 import { isAbortError } from '../request-manager.js'
 import { errorText } from '../error-text.js'
 import { useHelmxExternalStore, useHelmxSelector, useStoreActions } from '../store-context.js'
@@ -161,7 +162,7 @@ export function useConversationQuery(query: ConversationQuery | undefined, { day
   }, [version, pending, state, stale, retryNow, error, initial?.key, obsolete, requestedWindow, collapsed, singlePage, reading])
 
   const loadedCount = useMemo(() => [...pages.values()].reduce((sum, group) => sum + group.segments.reduce((count, s) => count + s.slots.length, 0), 0), [pages])
-  const live = store.getState().summaryById
+  const live = conversationIndex(store.getState().conversationList)
   const seq = store.getLiveState().seq
   const latest = useMemo(() => querySummaries(live, seq), [live, seq])
   const previous = state.current?.previous

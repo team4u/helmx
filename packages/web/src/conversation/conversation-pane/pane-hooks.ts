@@ -6,7 +6,7 @@ import type { ConversationDetail, ConversationEntry, ConversationLive, Conversat
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import { conversationsApi } from '../../lib/api.js'
 import {
-  useConversationLive, useConversationSummary, useGroupedUi, useHelmxExternalStore, useHelmxSelector, useStoreActions,
+  useConversationLive, useConversationListSummary, useGroupedUi, useHelmxExternalStore, useHelmxSelector, useStoreActions,
 } from '../../lib/store-context.js'
 import { useStableCallback } from '../../lib/use-stable-callback.js'
 import { archiveUndoContext, executeSingleArchiveWithUndo } from '../../shell/archive-ops.js'
@@ -171,7 +171,7 @@ export function useConversationPaneTimeline(
   conversationId: number, detail: ConversationDetail | undefined, staged: boolean, isWorking: boolean, isCompacting: boolean,
 ) {
   const streamedLive = useConversationLive(conversationId, staged)
-  const summary = useConversationSummary(conversationId)
+  const summary = useConversationListSummary(conversationId)
   const detailEntries = detail?.entries ?? EMPTY_ENTRIES
   // Deep paging trims the live end until the user jumps to the latest page.
   const tailTrimmed = isConversationTailTrimmed(detail)
