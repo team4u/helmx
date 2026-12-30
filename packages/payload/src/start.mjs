@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 /**
- * Zero-dependency Hub payload launcher (`node start.mjs <check|start>`).
+ * Zero-dependency Hub payload launcher (`node start.mjs <check|check-data|start>`).
  * Exit codes: 0 ok, 1 usage/corrupt layout, 3 missing runtime deps or failed capability probe.
  */
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
 
@@ -141,16 +141,26 @@ async function runPreflight(check) {
   const failures = await probeRuntimeCapabilities(entries);
   if (failures.length) fail(`runtime capability check failed:\n${failures.map(f => `- ${f}`).join('\n')}`, EXIT_DEPS_MISSING);
   if (check) console.log('[payload] runtime capability check passed (node:sqlite + esbuild transform)');
-  return entries;
+  const { assertHubCandidate } = await import('@helmx/env-io');
+  await assertHubCandidate(fileURLToPath(import.meta.url), manifest.version);
+  return manifest;
 }
 
 const command = process.argv[2];
-if (command !== 'check' && command !== 'start') {
-  console.error('Usage: node start.mjs <check|start>');
+if (command !== 'check' && command !== 'check-data' && command !== 'start') {
+  console.error('Usage: node start.mjs <check|check-data|start>');
   process.exit(EXIT_ERROR);
 }
-const entries = await runPreflight(command === 'check');
+const { entries, version, dataFormats: formats } = await runPreflight(command === 'check');
 if (command === 'check') process.exit(0);
+if (command === 'check-data') {
+  const dataDir = process.env.HELMX_DATA_DIR;
+  if (!dataDir) fail('check-data requires HELMX_DATA_DIR');
+  const { inspectHubData } = await import(pathToFileURL(path.resolve(payloadRoot, entries.hubDataCheck)).href);
+  const generation = await inspectHubData(dataDir, formats);
+  console.log(JSON.stringify({ version, dataDir, generation, formats }));
+  process.exit(0);
+}
 
 const childEnv = { ...process.env };
 childEnv.HELMX_CLI_ENTRY ??= path.resolve(payloadRoot, entries.cli);

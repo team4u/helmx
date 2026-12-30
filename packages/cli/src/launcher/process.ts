@@ -7,7 +7,7 @@ import process from 'node:process'
 import {
   killChildProcessTree, killProcessTree, readLogTailBounded, spawnDetachedHubRelease,
   stopHubViaControlChannel, waitForPidExit, withCrossProcessFileLock,
-  hubPidPath, hubLogPath, hubLifecycleLockPath,
+  hubPidPath, hubLogPath, hubLifecycleLockPath, assertHubSwitch,
   persistableLaunchConfig, readHubPidRecord, readProcessStartTime,
   removeHubPidRecordIfMatch, writeLaunchConfig, writeHubPidRecord,
   type HubPidRecord, type LaunchConfig,
@@ -117,6 +117,7 @@ export async function startHubLocked(root: string, io: LauncherIo, options: Star
   }
   const config = await launchConfig(root, io.env, options.flags)
   assertInstallIsolation(root, config.dataDir, io.env)
+  await assertHubSwitch(root, current.record, config.dataDir ?? defaultHubDataDir(io.env))
 
   const spawned = await spawnDetachedHubRelease({
     root,

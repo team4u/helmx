@@ -8,6 +8,7 @@ import { create as createTar } from 'tar';
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { HUB_DATA_FORMATS } from '@helmx/env-io';
 import { scanPeerOverrides, resolveInstalledExactVersion } from './src/dep-closure.mjs';
 import { assembleSingleFileArtifact, cliPackageName, nodePackageName } from './src/assemble-single-file.mjs';
 import { compareAscii, hashDirectoryInto, hashFileInto } from '../../scripts/lib/fs-hash.mjs';
@@ -330,6 +331,7 @@ if (stale.length > 0) {
 
 const entries = {
   launcher: 'start.mjs',
+  hubDataCheck: 'node_modules/@helmx/hub/dist/data-check.js',
   updateHandoff: 'update-handoff.mjs',
   changelog: 'CHANGELOG.md',
   rootPackageJson: 'package.json',
@@ -352,7 +354,7 @@ const entryChecksums = Object.fromEntries(
 );
 writeFileSync(
   path.join(stagingDir, 'manifest.json'),
-  `${JSON.stringify({ formatVersion: 1, name: distPackageJson.name, version: distPackageJson.version, builtAt: new Date().toISOString(), nodeEngines: enginesNode, entries, entryChecksums }, null, 2)}\n`,
+  `${JSON.stringify({ formatVersion: 1, dataFormats: HUB_DATA_FORMATS, name: distPackageJson.name, version: distPackageJson.version, builtAt: new Date().toISOString(), nodeEngines: enginesNode, entries, entryChecksums }, null, 2)}\n`,
 );
 
 for (const dir of RUNTIME_DIRS) rmSync(path.join(stagingDir, dir), { recursive: true, force: true });

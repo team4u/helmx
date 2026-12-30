@@ -6,12 +6,15 @@ import { hubVersion } from '@helmx/kernel'
 import { useTempDir, waitFor } from '@helmx/test-kit/node'
 import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { lstat, mkdir, rm, stat, writeFile } from 'node:fs/promises'
+import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { lstat, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import net from 'node:net'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test, vi, type TestContext } from 'vitest'
+import { HUB_DATA_FILE, HUB_DATA_FORMATS, readHubGeneration } from '@helmx/env-io'
+import { CredentialService } from '@helmx/platform'
+import { inspectHubData } from '../src/data-check.js'
 import { hubControlRecordPath, readHubControlRecord, startHubControlServer, type HubControlRecord } from '../src/control.js'
 import { createHubShutdownCoordinator, runSequentialShutdownSteps } from '../src/shutdown.js'
 import { resolveHubWebDistDir, resolveWebDistOption } from '../src/web-dist.js'
@@ -28,8 +31,7 @@ const freePort = () => new Promise<number>((res, rej) => {
 })
 const waitExit = (c: ChildProcess) => new Promise<number | null>((r) => { if (c.exitCode !== null) r(c.exitCode); else c.once('exit', r) })
 
-async function bootHub(t: TestContext, envOverrides?: Record<string, string>): Promise<{ child: ChildProcess; dataDir: string; record: HubControlRecord }> {
-  const dataDir = path.join(makeTempRoot(t), 'data')
+async function bootHub(t: TestContext, envOverrides?: Record<string, string>, dataDir = path.join(makeTempRoot(t), 'data')): Promise<{ child: ChildProcess; dataDir: string; record: HubControlRecord }> {
   const child = spawn(process.execPath, [repoFile('hub/dist/main.js')], {
     env: { ...process.env, HELMX_DATA_DIR: dataDir, HELMX_PORT: String(await freePort()), HELMX_HOST: '127.0.0.1', HELMX_WEB_DIST_DIR: 'false', ...envOverrides },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -81,6 +83,41 @@ test.for([{ override: '9.8.7-test.1' }, { override: undefined }])('hub main answ
   assert.equal(await waitExit(child), 0, stderrOf(child).slice(-400))
   assert.equal(await readHubControlRecord(dataDir).catch(() => null), null)
   if (process.platform !== 'win32') await assert.rejects(lstat(record.endpoint), { code: 'ENOENT' })
+})
+
+test('main accepts the current unmarked schema, and read-only checks reject unknown directories, foreign formats and a mismatched key', async t => {
+  const dataDir = path.join(makeTempRoot(t), 'data')
+  const inspect = () => inspectHubData(dataDir, HUB_DATA_FORMATS)
+  await mkdir(dataDir)
+  const unknown = path.join(dataDir, 'unknown.db')
+  await writeFile(unknown, 'preserve')
+  await assert.rejects(inspect(), /unrecognized Hub data directory/)
+  assert.deepEqual(await readdir(dataDir), ['unknown.db'])
+  assert.equal(await readFile(unknown, 'utf8'), 'preserve')
+  await rm(unknown)
+  const first = await bootHub(t, {}, dataDir)
+  first.child.kill('SIGTERM')
+  assert.equal(await waitExit(first.child), 0)
+  const marker = path.join(dataDir, HUB_DATA_FILE)
+  await rm(marker)
+  assert.equal(await inspect(), null)
+  assert.equal(existsSync(marker), false)
+  const second = await bootHub(t, {}, dataDir)
+  second.child.kill('SIGTERM')
+  assert.equal(await waitExit(second.child), 0)
+  const generation = await readHubGeneration(dataDir)
+  assert.ok(generation)
+  await atomicWriteJson(marker, { generation, formats: { ...HUB_DATA_FORMATS, baseline: 2 } })
+  await assert.rejects(inspect(), /unsupported Hub data formats/)
+  await atomicWriteJson(marker, { generation, formats: HUB_DATA_FORMATS })
+  const credentials = new CredentialService(dataDir)
+  await credentials.set('provider', 'opaque-test-value')
+  assert.equal(await inspect(), generation)
+  const key = path.join(dataDir, 'keys/master.key')
+  const wrongKey = Buffer.alloc(32, 18)
+  await writeFile(key, wrongKey, { mode: 0o600 })
+  await assert.rejects(inspect(), /master key identity mismatch/)
+  assert.deepEqual(await readFile(key), wrongKey)
 })
 
 test.for(['signal', 'control', 'startup-failure'] as const)('shutdown from %s runs once, in order, through failures', async (source) => {

@@ -1,6 +1,6 @@
 /**
  * End-to-end tests for `packages/payload/src/update-handoff.mjs` over the shared `@helmx/env-io`
- * Hub-switch engine: happy path, listen-URL drift rollback, non-fatal clearBlockedRelease warning,
+ * Hub-switch engine: happy path, listen-URL drift after commit, non-fatal clearBlockedRelease warning,
  * and writeHubPidRecord failure cleanup.
  */
 import assert from 'node:assert/strict';
@@ -12,7 +12,7 @@ import process from 'node:process';
 import { test, type TestContext } from 'vitest';
 import { fileURLToPath } from 'node:url';
 import {
-  atomicWriteJson, controlEndpoint, createControlServer, HUB_CONTROL_PRODUCT, hubControlRecordPath,
+  atomicWriteJson, controlEndpoint, createControlServer, HUB_CONTROL_PRODUCT, hubControlRecordPath, HUB_DATA_FORMATS,
   isProcessAlive, killProcessTree, readBlockedRelease, readCurrentRelease, readHubPidRecord,
   writeBlockedRelease, writeCurrentRelease, writeLaunchConfig,
 } from '@helmx/env-io';
@@ -49,7 +49,13 @@ async function writeFakeReleaseEntry(
   const entryPath = path.join(releaseDir, 'start.mjs');
   const recordPid = options.spawnedPidFile ? `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(options.spawnedPidFile)}, String(process.pid), 'utf8');` : '';
   const urlExpr = options.bannerUrl ? `(${JSON.stringify(options.bannerUrl('__PORT__'))}).replace('__PORT__', port)` : '`http://127.0.0.1:${port}`';
-  const script = `#!/usr/bin/env node\n${recordPid}\nconst port = process.env.HELMX_PORT || '3202';\nprocess.stdout.write(\`Helmx Hub: \${${urlExpr}}\\n\`);\nconst t = setInterval(() => {}, 60_000);\nfor (const s of ['SIGTERM', 'SIGINT']) process.on(s, () => { clearInterval(t); process.exit(0); });\n`;
+  await atomicWriteJson(path.join(releaseDir, 'manifest.json'), { formatVersion: 1, version, dataFormats: HUB_DATA_FORMATS, entries: { hubDataCheck: 'node_modules/@helmx/hub/dist/data-check.js' } });
+  const script = `#!/usr/bin/env node
+if (process.argv[2] === 'check-data') {
+  console.log(JSON.stringify({ version: '${version}', dataDir: process.env.HELMX_DATA_DIR, generation: null, formats: ${JSON.stringify(HUB_DATA_FORMATS)} }));
+  process.exit(0);
+}
+${recordPid}\nconst port = process.env.HELMX_PORT || '3202';\nprocess.stdout.write(\`Helmx Hub: \${${urlExpr}}\\n\`);\nconst t = setInterval(() => {}, 60_000);\nfor (const s of ['SIGTERM', 'SIGINT']) process.on(s, () => { clearInterval(t); process.exit(0); });\n`;
   await fsp.writeFile(entryPath, script, { encoding: 'utf8', mode: 0o755 });
   return { releaseDir, entryPath };
 }
@@ -125,18 +131,16 @@ test.concurrent('update-handoff: switches cleanly over control channel, verifies
   assert.equal(await readBlockedRelease(root), null);
 });
 
-test.concurrent('update-handoff: rejects mismatched listen URL (assertListenUrlMatches), rolls back current.json, restarts previous, and blocks target', async (t) => {
-  const { root, v1, previousRecord, result } = await setupAndRunHandoff(t, {
+test.concurrent('update-handoff: rejects mismatched listen URL after commit, keeps current.json and blocks target', async (t) => {
+  const { root, result } = await setupAndRunHandoff(t, {
     prefix: 'mismatch', launchId: 'handoff-launch-mismatch',
     v2Options: () => ({ bannerUrl: (p) => `http://10.0.0.9:${p}` }),
   });
   assert.equal(result.code, 1, 'mismatched listen URL must fail handoff');
   assert.match(result.stderr, /launch configuration expects http:\/\/127\.0\.0\.1:/);
-  assert.match(result.stderr, /rolled back to 1\.0\.0/);
-  assert.deepEqual(await readCurrentRelease(root), previousRecord);
-
-  const pidRecord = await takePidRecord(t, root);
-  assert.deepEqual({ version: pidRecord.version, entryPath: pidRecord.entryPath }, { version: '1.0.0', entryPath: v1.entryPath });
+  assert.match(result.stderr, /Automatic rollback disabled/);
+  assert.equal((await readCurrentRelease(root))?.version, '1.1.0');
+  assert.equal(await readHubPidRecord(root), null);
   const blocked = await readBlockedRelease(root);
   assert.equal(blocked?.version, '1.1.0');
   assert.match(blocked?.reason ?? '', /launch configuration expects/);
@@ -154,7 +158,7 @@ test.concurrent('update-handoff: clearBlockedRelease failure after startup does 
   assert.match(warn.result.stderr, /warning: hub 1\.1\.0 started, but failed to clear update-blocked\.json/);
 });
 
-test.concurrent('update-handoff: writeHubPidRecord failure kills spawned child before rollback', async (t) => {
+test.concurrent('update-handoff: writeHubPidRecord failure kills spawned child and preserves committed target', async (t) => {
   let spawnedTargetPidFile = '';
   const fail = await setupAndRunHandoff(t, {
     prefix: 'pidfail', launchId: 'handoff-pidfail',
@@ -162,12 +166,11 @@ test.concurrent('update-handoff: writeHubPidRecord failure kills spawned child b
     beforeRun: async (r) => { await fsp.mkdir(path.join(r, 'hub.pid', 'nested'), { recursive: true }); },
   });
   assert.equal(fail.result.code, 1);
-  assert.deepEqual(await readCurrentRelease(fail.root), fail.previousRecord);
+  assert.equal((await readCurrentRelease(fail.root))?.version, '1.1.0');
   const targetPid = Number((await fsp.readFile(spawnedTargetPidFile, 'utf8')).trim());
   assert.ok(Number.isInteger(targetPid) && targetPid > 0);
-  // The handoff itself must confirm the kill (through the process handle) before rolling back.
-  assert.match(fail.result.stderr, new RegExp(`killed spawned hub pid ${targetPid} \\(exit confirmed\\) before rollback`));
-  // On Windows the rollback restart may already own the recycled pid, so a bare pid proves nothing there
+  assert.match(fail.result.stderr, new RegExp(`killed spawned hub pid ${targetPid} \\(exit confirmed\\)`));
+  // On Windows another process may already own the recycled pid, so a bare pid proves nothing there
   // (and must never be killed by pid here); elsewhere pids are not recycled within a test run.
   if (process.platform !== 'win32') assert.equal(isProcessAlive(targetPid), false);
 });
