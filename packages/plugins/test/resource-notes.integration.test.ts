@@ -326,14 +326,17 @@ test('Conversation → Workflow → Notes: project run permission and note acces
     }) as { run: { result: { ok: boolean; output: unknown; error?: string } } }
     return run.result
   }
+  const runs = { provider: 'builtin:workflow', kind: 'runs', id: 'all' }
   grant(h, agent, [{ scope: project, role: 'Participant' }])
+  await assertRejectsCode(launch, 'resource_forbidden', 403)
+  grant(h, agent, [{ scope: project, role: 'Participant' }, { scope: runs, role: 'Participant' }])
   const denied = await launch()
   assert.equal(denied.ok, false)
   assert.match(denied.error!, /Resource operation denied/)
   assert.ok(!JSON.stringify(denied).includes('private text'))
-  grant(h, agent, [{ scope: project, role: 'Participant' }, { scope: ref, role: 'Viewer' }])
+  grant(h, agent, [{ scope: project, role: 'Participant' }, { scope: runs, role: 'Participant' }, { scope: ref, role: 'Viewer' }])
   assert.deepEqual((await launch()).output, { content: 'private text' })
-  grant(h, agent, [{ scope: project, role: 'Viewer' }, { scope: ref, role: 'Viewer' }])
+  grant(h, agent, [{ scope: project, role: 'Viewer' }, { scope: runs, role: 'Participant' }, { scope: ref, role: 'Viewer' }])
   await assertRejectsCode(launch, 'resource_forbidden', 403)
   assert.deepEqual(seen, [conversation.id, conversation.id])
 })

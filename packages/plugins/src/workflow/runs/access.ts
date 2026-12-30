@@ -6,7 +6,11 @@ export const DSL_VERSION = 1
 type AccessHost = Pick<HelmxHostApi, 'assertResourceAccess'>
 
 export function assertRunAccess(host: AccessHost, runId: string, tick: ResourceTick, conversationId?: number, delegation?: ResourceDelegation): void {
-  host.assertResourceAccess([{ provider: WORKFLOW_PLUGIN_ID, kind: 'run', id: runId }], tick, conversationId, delegation)
+  // A new run has a server-generated id. Its collection is the narrowest grant available before launch.
+  host.assertResourceAccess([
+    { provider: WORKFLOW_PLUGIN_ID, kind: 'run', id: runId },
+    { provider: WORKFLOW_PLUGIN_ID, kind: 'runs', id: 'all' },
+  ], tick, conversationId, delegation)
 }
 
 export function canReadRun(host: AccessHost, runId: string, conversationId?: number): boolean {

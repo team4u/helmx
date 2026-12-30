@@ -118,11 +118,10 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
   }
 
   ctx.provide<ConversationMembershipCapability>(CONVERSATION_MEMBERSHIP_CAPABILITY_ID, {
-    resolveMembership(conversationId) {
-      const rootConversationId = rootOf(ctx.host.getConversation(conversationId))
+    resolveRootMembership(rootConversationId) {
       const { generation, projectId } = rootMembership(rootConversationId)
       requireProject(projectId)
-      return { rootConversationId, generation, owner: projectResource(projectId) }
+      return { generation, owner: projectResource(projectId) }
     },
   })
 

@@ -58,6 +58,7 @@ export interface HostApiDependencies {
   listUi(): PluginUiContribution[];
   listActions(): ActionManifest[];
   assertResourceAccess: HelmxHostApi['assertResourceAccess'];
+  assertConversationRead(id: number): void;
   captureDelegation: HelmxHostApi['captureDelegation'];
   invokeAction(targetPluginId: string, actionId: string, input: unknown, context?: PluginActionContext): Promise<unknown>;
   prepareAction(targetPluginId: string, actionId: string, input: unknown, context?: PluginActionContext): { idempotent: boolean; readOnly: boolean; target?: string };
@@ -307,7 +308,6 @@ const BACKEND_PORTS = {
   emitEvent: 'sync',
   listConversations: 'sync',
   visitConversations: 'sync',
-  getConversation: 'sync',
   waitForInput: 'async',
   isConversationBusy: 'sync',
   getConversationOwnership: 'sync',
@@ -434,6 +434,11 @@ export function wrapHostApi(state: PluginState, deps: HostApiDependencies): Helm
   // Explicit security / lifecycle / callback / custom-501 wrappers.
   Object.defineProperty(api, 'isClosing', { get: () => backend.isClosing(), enumerable: true });
   return Object.assign(api as typeof api & Pick<HelmxHostApi, 'isClosing'>, {
+    getConversation(id: number) {
+      guard('host.getConversation');
+      deps.assertConversationRead(id);
+      return backend.getConversation(id);
+    },
     onEvent(type: string, listener: (payload: unknown) => MaybePromise<void>): () => void {
       return acquire(`host.onEvent:${type}`)(() => {
         let subscribed = true;

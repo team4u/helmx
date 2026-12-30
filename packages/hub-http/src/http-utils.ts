@@ -88,7 +88,6 @@ export function readActionContractHeaders(headers: Headers) {
     throw new ValidationError(`Expected one ${ACTION_VERSION_HEADER} and one ${ACTION_FINGERPRINT_HEADER}`)
   }
   const version = Number(raw)
-  if (version !== 1) throw new HelmxError('contract_mismatch', `Unsupported Action contract version ${version}`, 409)
   return { version, fingerprint }
 }
 

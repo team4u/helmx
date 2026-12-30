@@ -77,6 +77,7 @@ export interface CapabilityExecutionOptions {
   getConversation: (id: number) => ConversationSummary;
   tracker: PluginTaskTracker;
   isPluginRegistered: (pluginId: string) => boolean;
+  isCoreOperation?: (pluginId: string) => boolean;
   caller?: ActionCallerIdentity;
   assertResourceAccess?: (chain: readonly ResourceRef[], tick: ResourceTick) => void;
   toolPolicy?: (conversationId: number) => ConversationToolPolicy | undefined;
@@ -405,9 +406,12 @@ export class CapabilityRegistry {
   private async executeAction(entry: ActionEntry, caller: ActionCallerIdentity, input: unknown, context: PluginActionContext, options: ActionExecution, recheck?: () => void): Promise<unknown> {
     const { pluginId, id: actionId } = entry.manifest;
     const nonBlank = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
+    // Core commands take their target from input. Their caller id drives self-mutation and self-approval guards.
+    const originalCaller = caller.surface === 'plugin' && caller.originConversationId !== undefined && options.isCoreOperation?.(pluginId);
     const effectiveContext: PluginActionContext = {
       ...(options.assertResourceAccess && { assertResourceAccess: options.assertResourceAccess }),
       ...pickDefinedFields(context, 'conversationId', 'signal', 'files', 'turnInputs', 'turnReferences', 'publishTurnReply'),
+      ...(originalCaller && { conversationId: caller.originConversationId }),
       ...(caller.authKind !== undefined ? { authKind: caller.authKind } : {}),
       ...(nonBlank(caller.callerPrincipal) ? { callerPrincipal: caller.callerPrincipal } : {}),
       ...(caller.surface === 'plugin' && nonBlank(caller.callerPluginId) ? { callerPluginId: caller.callerPluginId } : {}),

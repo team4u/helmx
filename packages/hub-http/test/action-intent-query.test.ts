@@ -61,7 +61,7 @@ test('v1 catalog, CORS, strict headers and handler admission for plugin and core
   })
   const env = await createPluginHostHarness(t, [{
     id: RO_PLUGIN_ID,
-    definePlugin(ctx) { ctx.action({ ...spec('read'), acceptsFiles: true }) },
+    definePlugin(ctx) { ctx.action({ ...spec('read'), contractVersion: 3, acceptsFiles: true }) },
   }], { extraCoreActions: host => host.registerCoreAction('core:nodes', { ...spec('list'), cli: { hidden: true } }) })
   const origin = 'https://example.test'
   const preflight = await env.req('/api/actions', { method: 'OPTIONS', headers: { origin } })

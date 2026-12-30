@@ -439,10 +439,8 @@ describe('real PluginHost integration', () => {
       })
       ctx.doc('directory', { revision: 0, groups: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] }, { public: true })
       ctx.provide<ConversationMembershipCapability>(CONVERSATION_MEMBERSHIP_CAPABILITY_ID, {
-        resolveMembership(id) {
-          let root = ctx.host.getConversation(id)
-          while (root.parentConversationId !== undefined) root = ctx.host.getConversation(root.parentConversationId)
-          return { rootConversationId: root.id, generation: 1, owner: { provider: pluginId, kind: 'team', id: members.get(root.id)!.group } }
+        resolveRootMembership(rootId) {
+          return { generation: 1, owner: { provider: pluginId, kind: 'team', id: members.get(rootId)!.group } }
         },
       })
       ctx.provide<ConversationInitializerCapability>(CONVERSATION_INITIALIZER_CAPABILITY_ID, {

@@ -171,9 +171,6 @@ export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
       }
       resource = Object.freeze({ kind: binding.kind, tick: binding.tick, ...(method && { interface: Object.freeze({ id: method.id, version: method.version, method: method.method }) }) });
     }
-    if (spec.contractVersion !== undefined && spec.contractVersion !== 1) {
-      throw new HelmxError('contract_mismatch', `Unsupported action version for ${pluginId}.${spec.id}`, 409);
-    }
     if (spec.stable !== undefined && (spec.stable !== true || visibility !== 'public')) {
       throw new HelmxError('invalid_action_spec', 'A stable contract must be a public action', 400);
     }

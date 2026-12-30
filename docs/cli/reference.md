@@ -281,8 +281,8 @@ helmx env exec --node gpu-1 --cwd /srv/project --timeout 300000 --stream -- pnpm
 
 v1 适用于 `POST /api/actions/:pluginId/:actionId`，包括通过该路径调用的 `core:*`。专用 Core HTTP 路由、静态 CLI 和 `CoreRpcClient.call` 尚未声明稳定契约。专用 Core 操作收到 Action 契约头会拒绝请求。需要绑定时，请使用目录中提供的通用 Action 入口。
 
-- 直接使用 HTTP 时，先用 `@helmx/protocol/browser` 导出的 `ACTION_CATALOG_HEADERS` 请求 `GET /api/actions`，核对响应中同名的两个头。该引导契约固定为版本 `1`、指纹 `d75d569b9b8d8e3725f2ba6e7db5d1379f9e17c3cef2f5a8172858d359edb81f`。
-- 调用时用目标动作的 `contract` 设置 `X-Helmx-Action-Version` 和 `X-Helmx-Action-Fingerprint`。版本为 `1`，指纹为 64 位小写十六进制字符串。JSON、multipart 和 `?intent=query` 都使用这两个头。开发期未标为稳定的动作仍可省略两个头。
+- 直接使用 HTTP 时，先用 `@helmx/protocol/browser` 导出的 `ACTION_CATALOG_HEADERS` 请求 `GET /api/actions`，核对响应中同名的两个头。该引导契约固定为版本 `1`、指纹 `c4a614f705e6babfbc2d1745f15979dacdb22be82fb08dbf9edd5b1a69229dd6`。
+- 调用时用目标动作的 `contract` 设置 `X-Helmx-Action-Version` 和 `X-Helmx-Action-Fingerprint`。动作版本为目录声明的正安全整数，独立于目录版本。指纹为 64 位小写十六进制字符串。JSON、multipart 和 `?intent=query` 都使用这两个头。开发期未标为稳定的动作仍可省略两个头。
 - 只传一个头、重复传头或格式错误返回 `400 validation_error`。稳定动作缺少绑定返回 `409 contract_required`。版本或指纹不匹配返回 `409 contract_mismatch`。受限进程转调白名单外的动作返回 `403 process_token_action_forbidden`。
 
 SDK 用 `listActions()` 核对引导契约，在客户端实例中固定目录公布的契约。后续刷新不能覆盖已有指纹。已有独立保存的 `ActionPin` 时，可在 `invokeAction` 第五个参数传 `{ expectedContract: pin }`。以下示例使用同一个实例发现并调用动作。

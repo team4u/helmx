@@ -120,7 +120,7 @@ export async function handleActionsDomain(ctx: RouteContext, kernel: Pick<Plugin
   const [, second, third, fourth] = segments
   if (second === undefined && method === 'GET') {
     const requested = readActionContractHeaders(ctx.request.headers)
-    if (requested && requested.fingerprint !== ACTION_CATALOG_HEADERS[ACTION_FINGERPRINT_HEADER]) {
+    if (requested && (requested.version !== 1 || requested.fingerprint !== ACTION_CATALOG_HEADERS[ACTION_FINGERPRINT_HEADER])) {
       throw new HelmxError('contract_mismatch', 'Action catalog fingerprint mismatch', 409)
     }
     const actions = await kernel.plugins.listActions()
