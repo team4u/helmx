@@ -196,7 +196,7 @@ test('Profile DELETE & Artifact upload TOCTOU: service-layer re-checks close con
     handleApi(new Request('http://hub/api/conversations/5/artifacts', {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ name: 'late.bin', contentBase64: Buffer.from([9, 9]).toString('base64') }),
-    }), aKernel),
+    }), aKernel, undefined, { authKind: 'user' }),
     isHelmxErr('not_found', 404),
   )
   assert.equal(detailCalls, 2)

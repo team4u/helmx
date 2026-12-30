@@ -473,7 +473,9 @@ function dispatchArgs(method: string, path: string, body?: unknown) {
   const url = new URL(request.url)
   const segments = url.pathname.split('/').filter(Boolean)
   if (segments[0] === 'api') segments.shift()
-  return { request, method, segments, url, sse: { maxPendingBytes: DEFAULT_MAX_PENDING_BYTES, keepaliveMs: DEFAULT_KEEPALIVE_MS } }
+  const unexpected = () => assert.fail('unexpected conversation access')
+  return { request, method, segments, url, assertConversationAccess: unexpected, guardConversationRead: unexpected,
+    sse: { maxPendingBytes: DEFAULT_MAX_PENDING_BYTES, keepaliveMs: DEFAULT_KEEPALIVE_MS } }
 }
 
 test('core-operation-router: per-route pathParams/validators, query aliases, pre-merge bodySchema, and raw ctx', async () => {

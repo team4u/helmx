@@ -372,6 +372,8 @@ test('core:skills.{catalog,read}, HTTP routes, remote root precedence, and TOCTO
   // HTTP routes
   const callHttp = (urlPath: string, segs: string[]) => handleSkillsDomain({
     request: new Request(`http://hub${urlPath}`), method: 'GET', segments: segs.map(decodeSegment),
+    assertConversationAccess: env.host.assertConversationAccess.bind(env.host),
+    guardConversationRead: () => assert.fail('unexpected conversation access'),
     sse: { maxPendingBytes: DEFAULT_MAX_PENDING_BYTES, keepaliveMs: DEFAULT_KEEPALIVE_MS }, url: new URL(`http://hub${urlPath}`),
   }, { skills: env.skills, scopedSkills: env.scopedSkills }, undefined)
   const hCat = await callHttp(`/api/skills/scoped/catalog?nodeId=local&cwd=${encodeURIComponent(wsA)}`, ['skills', 'scoped', 'catalog'])

@@ -305,10 +305,11 @@ describe('workspace file reader & HTTP GET /api/conversations/:id/files/content'
     const strictConv = await kernel.conversations.createConversation({ title: 'strict-conv', profileId: 'strict-reader', cwd: workspaceDir })
     const procTok = kernel.processTokens.createProcessToken()
     try {
-      const restricted = await watch(outsideFile, strictConv.id, { authorization: `Bearer ${procTok.token}`, 'x-helmx-file-scope': 'node' })
+      const authorization = `Bearer ${procTok.tokenForScope({ nodeId: 'local', conversationId: strictConv.id })}`
+      const restricted = await watch(outsideFile, strictConv.id, { authorization, 'x-helmx-file-scope': 'node' })
       assert.match((await restricted.read()).value!, /path_outside_workspace/)
       assert.ok((await restricted.read()).done)
-      const rProc = await reqFile(strictConv.id, `?path=${encodeURIComponent(outsideFile)}`, { authorization: `Bearer ${procTok.token}`, 'x-helmx-file-scope': 'node' })
+      const rProc = await reqFile(strictConv.id, `?path=${encodeURIComponent(outsideFile)}`, { authorization, 'x-helmx-file-scope': 'node' })
       assert.equal(rProc.status, 403)
       assert.equal(((await rProc.json()) as { error: { code: string } }).error.code, 'path_outside_workspace')
     } finally {

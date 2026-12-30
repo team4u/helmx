@@ -8,7 +8,9 @@ import {
   CORE_OPERATIONS,
   contentReferences,
   HelmxError,
+  omitUndefined,
   pickDefinedFields,
+  type CoreRpcContract,
   type MaybePromise,
   type NodeIssuedToken,
   type ProcessTokenScope,
@@ -57,6 +59,7 @@ import {
   type ProductRouteHandler,
   type RouteContext,
 } from './http-utils.js'
+import { assertHubRead, assertReadable, eventDeliveryGuard, treeConversationIds } from './conversation-access.js'
 import { handleMcpDomain } from './mcp.js'
 import { handleActionsDomain, handlePluginSpecialRoute, type PluginRoutesTarget } from './plugin-routes.js'
 import { assertProcessAuth } from './process-auth.js'
@@ -103,7 +106,10 @@ export interface OmniboxRoutesTarget {
 }
 export type CoreRoutesTarget = AuthRoutesTarget & ConversationRoutesTarget & AssetRoutesTarget & ProfileRoutesTarget &
   PreferenceRoutesTarget & TemplateRoutesTarget & ModelRoutesTarget & NodeRoutesTarget & OmniboxRoutesTarget &
-  PluginRoutesTarget & SessionDocRoutesTarget & { readonly events: HttpEventHub }
+  PluginRoutesTarget & SessionDocRoutesTarget & {
+    readonly events: HttpEventHub
+    readonly plugins: Pick<PluginHost, 'withInvocation' | 'assertResourceAccess' | 'assertConversationAccess'>
+  }
 export interface HandleApiOptions { readonly authKind?: 'user' | 'process'; readonly processScope?: ProcessTokenScope; readonly sse?: Partial<SseTransportOptions> }
 
 function requireAccount(kernel: AuthRoutesTarget): AccountPort {
@@ -119,12 +125,15 @@ export async function verifyBearerToken(kernel: AuthRoutesTarget, token: string)
   return (await requireAccount(kernel).verifyToken(token)) === true ? { kind: 'user' } : null
 }
 
-function strictWaitHandler<T extends { wait?: boolean }>(command: CoreOperationHttpHandlerFn<T>): CoreOperationHttpHandlerFn<T> {
+function strictWaitHandler<T extends { conversationId: number; wait?: boolean }>(command: CoreOperationHttpHandlerFn<T>): CoreOperationHttpHandlerFn<T> {
   return async (input, ctx) => {
     const wait = ctx.route.url.searchParams.get('wait')
     if (wait !== null && wait !== '1' && wait !== 'true') throw new ValidationError('wait must be 1 (e.g. ?wait=1)')
+    if (!input.wait) return command(input, ctx)
+    const check = ctx.route.guardConversationRead(input.conversationId)
     const result = await command(input, ctx)
-    return input.wait === true ? jsonOk(ctx.redactor, result) : result
+    check()
+    return jsonOk(ctx.redactor, result)
   }
 }
 
@@ -141,8 +150,45 @@ const dispatchCoreOperations = createCoreOperationRouter(CORE_OPERATIONS, (kerne
   const redact = kernel.stash ? (text: string) => kernel.stash!.redact(text) : undefined
   const commands = createCoreCommands(kernel, kernel.plugins, { redact })
 
+  // Core commands already guard single-conversation reads. These routes also project other conversations.
+  type ReadKey = 'conversations.list' | 'conversations.search' | 'conversations.query' | 'conversations.grep'
+    | 'plugins.doc' | 'plugins.group_memberships' | 'asks.list' | 'omnibox.search' | 'omnibox.suggest'
+    | 'profiles.read_resource' | 'skills.read' | 'skills.catalog'
+  const reads: { [K in ReadKey]: CoreOperationHttpHandlerFn<CoreRpcContract[K]['input']> } = commands
+  function read<K extends ReadKey>(
+    key: K,
+    targets: (input: CoreRpcContract[K]['input'], callerId?: number) => readonly number[] | 'hub',
+    disclosed?: (result: CoreRpcContract[K]['output']) => Iterable<number>,
+  ): CoreOperationHttpHandlerFn<CoreRpcContract[K]['input']> {
+    const command = reads[key]
+    return async (input, ctx) => {
+      const scope = targets(input, ctx.conversationId)
+      const checks = scope === 'hub' ? [] : [...new Set(scope)].map(ctx.route.guardConversationRead)
+      if (scope === 'hub') assertHubRead(ctx.route, kernel.plugins)
+      const result = await command(input, ctx)
+      if (scope === 'hub') assertHubRead(ctx.route, kernel.plugins)
+      for (const check of checks) check()
+      if (disclosed) assertReadable(ctx.route, disclosed(result as CoreRpcContract[K]['output']))
+      return result
+    }
+  }
+  const single = ({ conversationId }: { conversationId?: number }) => conversationId === undefined ? [] : [conversationId]
+  const scope = ({ conversationId }: { conversationId?: number }) => conversationId === undefined ? 'hub' as const : [conversationId]
+  const hits = ({ hits }: { hits: { conversationId: number }[] }) => hits.map(hit => hit.conversationId)
   return {
     ...commands,
+    'conversations.list': read('conversations.list', input => input.conversationIds ?? 'hub', page => page.conversations.map(c => c.id)),
+    'conversations.query': read('conversations.query', () => 'hub', treeConversationIds),
+    'conversations.search': read('conversations.search', input => input.conversationIds ?? scope(input), hits),
+    'conversations.grep': read('conversations.grep', (input, callerId) => input.conversationIds ?? scope({ conversationId: callerId }), hits),
+    'omnibox.search': read('omnibox.search', scope, result => result.messages.map(hit => hit.conversationId)),
+    'omnibox.suggest': read('omnibox.suggest', single),
+    'profiles.read_resource': read('profiles.read_resource', single),
+    'skills.read': read('skills.read', single),
+    'skills.catalog': read('skills.catalog', single),
+    'plugins.doc': read('plugins.doc', single),
+    'plugins.group_memberships': read('plugins.group_memberships', input => input.conversationIds),
+    'asks.list': read('asks.list', scope, asks => asks.map(ask => ask.conversationId)),
     'conversations.send': strictWaitHandler(commands['conversations.send']),
     'conversations.rewrite': strictWaitHandler(commands['conversations.rewrite']),
     'conversations.continue': strictWaitHandler(commands['conversations.continue']),
@@ -251,9 +297,10 @@ export function createApiRouter(kernel: CoreRoutesTarget, redactor?: JsonRedacto
   const core = dispatchCoreOperations(kernel)
   const { maxPendingBytes, keepaliveMs = DEFAULT_KEEPALIVE_MS, ...rest } = options ?? {}
   const sse = { ...rest, maxPendingBytes: resolveMaxPendingBytes(maxPendingBytes), keepaliveMs }
-  return async (
+  type RequestAuth = Pick<HandleApiOptions, 'authKind' | 'processScope'>
+  const dispatch = async (
     request: Request, url: URL, segments: string[],
-    { authKind, processScope }: Pick<HandleApiOptions, 'authKind' | 'processScope'> = {},
+    { authKind, processScope }: RequestAuth,
     productRoutes?: ProductRouteHandler,
   ): Promise<Response> => {
     const auth = {
@@ -265,7 +312,14 @@ export function createApiRouter(kernel: CoreRoutesTarget, redactor?: JsonRedacto
       const response = await productRoutes(request, { ...auth, authKind, redactor })
       if (response !== undefined) return response
     }
-    const ctx: RouteContext = { ...auth, request, method: request.method, segments, url, sse }
+    const requireCaller = () => {
+      if (!authKind) throw new HelmxError('unauthorized', 'Conversation access requires authentication', 401)
+    }
+    const ctx: RouteContext = {
+      ...auth, request, method: request.method, segments, url, sse,
+      guardConversationRead: id => { requireCaller(); return kernel.conversations.guardConversationRead(id) },
+      assertConversationAccess: (id, tick) => { requireCaller(); kernel.plugins.assertConversationAccess(id, tick) },
+    }
     try {
       const special = specialRoutes.get(segments[0] ?? '')
       const result = special?.(ctx, kernel, redactor)
@@ -273,6 +327,7 @@ export function createApiRouter(kernel: CoreRoutesTarget, redactor?: JsonRedacto
         const response = await result
         if (response) return response
       }
+      if (segments[0] === 'conversations') requireCaller()
       return (await core(ctx, redactor)) ?? routeNotFound(redactor)
     } catch (error) {
       if (error instanceof FileNotFoundError) return errorResponse(redactor, 404, 'not_found', error.message)
@@ -280,13 +335,25 @@ export function createApiRouter(kernel: CoreRoutesTarget, redactor?: JsonRedacto
       throw error
     }
   }
+  return async (request: Request, url: URL, segments: string[], auth: RequestAuth = {}, productRoutes?: ProductRouteHandler) => {
+    const { authKind } = auth
+    if (authKind === undefined) return dispatch(request, url, segments, {})
+    const scope = authKind === 'process' ? auth.processScope : undefined
+    const caller = omitUndefined({
+      surface: 'http' as const, authKind, callerPrincipal: scope?.principal, allowActions: scope?.allowActions,
+    })
+    return kernel.plugins.withInvocation(caller, scope?.conversationId,
+      () => dispatch(request, url, segments, { authKind, processScope: scope }, productRoutes))
+  }
 }
 
 const specialRoutes = new Map<string, SpecialRoute<CoreRoutesTarget>>([
   ['events', (ctx, kernel, redactor) => {
     if (ctx.method !== 'GET' || ctx.segments[1] !== undefined) return routeNotFound(redactor)
     const resume = parseResumeParams(ctx.url.searchParams)
-    return eventStreamResponse((sink) => kernel.events.openStream(sink, resume), { request: ctx.request, ...ctx.sse })
+    return eventStreamResponse((sink) => kernel.events.openStream(sink, resume), {
+      request: ctx.request, ...ctx.sse, guardFor: eventDeliveryGuard(ctx, kernel.plugins, kernel.asks),
+    })
   }],
   ['conversations', conversationSpecial],
   ['nodes', nodeSpecial],

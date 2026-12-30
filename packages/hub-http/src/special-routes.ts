@@ -1,6 +1,7 @@
 /**
  * Binary, streaming, upload, and SSE special routes outside declarative `CORE_OPERATIONS`.
  */
+import { AsyncLocalStorage } from 'node:async_hooks'
 import {
   errorMessageOf,
   buildSafeContentDisposition,
@@ -87,13 +88,15 @@ export async function handleArtifactsDomain(
     return routeNotFound(redactor)
   }
   const metadata = await kernel.artifacts.get(requireIdParam(ctx.segments[1], 'artifactId'))
+  const check = ctx.guardConversationRead(metadata.conversationId)
   const buffer = await kernel.artifacts.readBufferForMetadata(metadata)
+  check()
   const inline = ctx.url.searchParams.get('inline') === '1'
   return new Response(buffer as unknown as BodyInit, {
     headers: {
       'content-type': metadata.mimeType,
       'content-length': String(buffer.byteLength),
-      'cache-control': 'private, max-age=31536000, immutable',
+      'cache-control': 'private, no-store',
       'content-disposition': buildSafeContentDisposition(metadata.name, inline),
       'x-helmx-conversation-id': String(metadata.conversationId),
       ...documentHeaders(metadata.mimeType, inline),
@@ -119,6 +122,8 @@ export async function postConversationArtifact(
   if (expectedScope !== undefined && (scopes.length !== 1 || !ARTIFACT_SCOPE_VALIDATOR.check(expectedScope))) {
     throw new ValidationError('expectedScope must be a single groups:<plugin>/<doc>/<group> scope')
   }
+  ctx.assertConversationAccess(id, 'send')
+  const check = ctx.guardConversationRead(id)
   await kernel.conversations.getConversationDetail(id, { limit: 1 })
 
   let name: string, bytes: Uint8Array, mimeType: string | undefined
@@ -144,8 +149,13 @@ export async function postConversationArtifact(
     bytes = await readBinaryBodyWithLimit(ctx.request, MAX_ARTIFACT_BYTES)
   }
 
+  ctx.assertConversationAccess(id, 'send')
   const metadata = await kernel.artifacts.writeUploaded(id, { name, bytes, ...(mimeType ? { mimeType } : {}) }, {
-    assertScope: expectedScope === undefined ? undefined : () => kernel.plugins.assertConversationGroupScope(id, expectedScope),
+    assertScope: () => {
+      check()
+      ctx.assertConversationAccess(id, 'send')
+      if (expectedScope !== undefined) kernel.plugins.assertConversationGroupScope(id, expectedScope)
+    },
     conversationExists: async (cid) => {
       try { await kernel.conversations.getConversationDetail(cid, { limit: 1 }); return true } catch (err) {
         if (err instanceof HelmxError && err.code === 'not_found') return false
@@ -153,6 +163,7 @@ export async function postConversationArtifact(
       }
     },
   })
+  check()
   return jsonOk(redactor, metadata, { status: 201 })
 }
 
@@ -174,6 +185,7 @@ export async function getConversationFile(
     ...(ctx.authKind !== undefined ? { authKind: ctx.authKind } : {}),
   }
   if (ctx.segments[3] === 'watch') {
+    const check = ctx.guardConversationRead(id)
     return ndjsonStreamResponse(ctx.request, ctx.sse, async (write, signal) => {
       try {
         await kernel.conversations.watchConversationFile(id, rawPath, { ...options, signal, emit: write })
@@ -188,7 +200,7 @@ export async function getConversationFile(
         }
         write(redactor ? JSON.parse(redactor(frame)) : frame)
       }
-    })
+    }, AsyncLocalStorage.bind(check))
   }
   const inline = parseOptionalBooleanFlag(ctx.url, 'inline') === true
   const expected = ctx.url.searchParams.getAll('expectedResolvedPath')
@@ -196,9 +208,11 @@ export async function getConversationFile(
   if (expectedResolvedPath !== undefined && (expected.length !== 1 || !isAbsoluteTargetPath(expectedResolvedPath) || expectedResolvedPath.includes('\0'))) {
     throw new ValidationError('expectedResolvedPath must be a single absolute path')
   }
+  const check = ctx.guardConversationRead(id)
   const result = await kernel.conversations.readConversationFile(id, rawPath, {
     ...options, signal: ctx.request.signal, ...(expectedResolvedPath !== undefined ? { expectedResolvedPath } : {}),
   })
+  check()
   return new Response(result.bytes as unknown as BodyInit, {
     headers: {
       'content-type': result.mimeType,
@@ -266,7 +280,16 @@ export async function handleEnvExecDomain(
   if (req.cwd !== undefined && !isAbsoluteTargetPath(req.cwd)) {
     throw new ValidationError('cwd must be an absolute path (POSIX /..., Windows drive, or UNC; drive-relative and relative paths are rejected)')
   }
-  if (req.stream !== true) return jsonOk(redactor, await kernel.nodes.execEnv(req, undefined, ctx.request.signal))
+  const { conversationId } = req
+  const check = () => {
+    if (conversationId !== undefined) ctx.assertConversationAccess(conversationId, 'read')
+  }
+  if (conversationId !== undefined) ctx.assertConversationAccess(conversationId, 'run')
+  if (req.stream !== true) {
+    const result = await kernel.nodes.execEnv(req, undefined, ctx.request.signal)
+    check()
+    return jsonOk(redactor, result)
+  }
 
   const redact = (t: string) => (kernel.stash ? kernel.stash.redact(t) : t)
   const outR = createStreamingTextRedactor(kernel.stash)
@@ -290,7 +313,7 @@ export async function handleEnvExecDomain(
         ? { type: 'error', error: { code: err.code, message: redact(err.message), ...(err.details !== undefined ? { details: redactJsonValue(err.details, redact) } : {}) } }
         : { type: 'error', error: { code: 'internal_error', message: redact(errorMessageOf(err)) } })
     }
-  })
+  }, AsyncLocalStorage.bind(check))
 }
 
 export interface SessionDocRoutesTarget {
@@ -327,11 +350,13 @@ export async function handleSessionDocsDomain(ctx: RouteContext, kernel: Session
     return parsed
   })
   assertNotAborted(ctx)
+  const guards = [...new Set(subs.map(sub => sub.conversationId))].map(ctx.guardConversationRead)
+  const check = AsyncLocalStorage.bind(() => { for (const guard of guards) guard() })
   return eventStreamResponse(
     (sink) => kernel.sessionDocEvents.openMultiplexStream(sink, subs, {
       snapshot: (s) => docSnapshot(kernel, s),
     }),
-    { request: ctx.request, ...ctx.sse },
+    { request: ctx.request, ...ctx.sse, guardFor: () => check },
   )
 }
 
@@ -347,8 +372,9 @@ export function sessionDocEventsResponse(
   if (conversationId === undefined) throw new ValidationError('sessionDoc subscription requires ?conversationId=<positive integer>')
   assertNotAborted(ctx)
   const target = { pluginId, name, conversationId }
+  const check = AsyncLocalStorage.bind(ctx.guardConversationRead(conversationId))
   return eventStreamResponse(
     (sink) => kernel.sessionDocEvents.openStream(sink, { target, snapshot: () => docSnapshot(kernel, target) }),
-    { request: ctx.request, ...ctx.sse },
+    { request: ctx.request, ...ctx.sse, guardFor: () => check },
   )
 }

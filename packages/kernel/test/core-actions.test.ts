@@ -92,6 +92,35 @@ async function assertSearchResolvesEntry(
 }
 
 describe('Core actions (core:*) parity, discovery, and security invariants', () => {
+  it('binds the same process subject to dedicated HTTP and core Action point reads', async t => {
+    const k = await useCoreRuntime(t)
+    const caller = await k.conversations.createConversation()
+    const { id } = await k.conversations.createConversation()
+    const token = k.processTokenForScope({ nodeId: 'local', conversationId: caller.id })
+    const handle = createHubHandler(k)
+    const dir = join(k.dataDir, 'resource-access')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'policy.json'), JSON.stringify({ version: 1, groups: [], subjects: [
+      { id: `agent:${caller.id}`, groups: [], grants: [] },
+    ] }))
+    for (const [action, suffix, extra] of [
+      ['get', '?view=summary', { view: 'summary' }], ['entry', '/entries/1', { entryId: 1 }],
+      ['queued_input', '/queued-input/1', { submissionId: 1 }], ['artifacts_list', '/artifacts', {}],
+    ] as const) {
+      const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' }
+      for (const request of [
+        new Request(`http://hub/api/conversations/${id}${suffix}`, { headers }),
+        new Request(`http://hub${actionPath('conversations', action)}`, {
+          method: 'POST', headers, body: JSON.stringify({ conversationId: id, input: { conversationId: id, ...extra } }),
+        }),
+      ]) {
+        const response = await handle(request)
+        assert.equal(response.status, 403, request.url)
+        assert.equal((await response.json() as { error: { code: string } }).error.code, 'resource_forbidden')
+      }
+    }
+  })
+
   it('filters pinned and unpinned conversation list pages on HTTP', async (t) => {
     const k = await useCoreRuntime(t)
     const tag = 'pin-filter'
@@ -808,7 +837,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     move(root.id, 'a')
     const response = await handleApi(new Request(`http://hub${path}${encodeURIComponent(scope)}&name=photo.bin`, {
       method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: new Uint8Array([255, 0, 1]),
-    }), k)
+    }), k, undefined, { authKind: 'user' })
     assert.equal(response.status, 201)
     const uploaded = await response.json() as { id: string }
     assert.deepEqual([...await k.artifacts.readBuffer(uploaded.id)], [255, 0, 1])
@@ -1102,7 +1131,9 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     t.onTestFinished(() => { restricted.dispose(); allowed.dispose() })
     assert.equal((await call(path, input, allowed.token)).status, 403)
     assert.equal((await call(action, { input }, restricted.token)).status, 403)
-    for (const response of [await call(path, input, token), await call(path, input, k.processToken), await call(action, { input }, allowed.token)]) {
+    assert.equal((await call(path, input, k.processToken)).status, 403)
+    const agent = k.processTokenForScope({ nodeId: 'local', conversationId: 1 })
+    for (const response of [await call(path, input, token), await call(path, input, agent), await call(action, { input }, allowed.token)]) {
       const result = await response.json() as ConversationTreeQueryResult
       assert.equal(response.status, 200, JSON.stringify(result))
       assert.deepEqual(result.page, direct.page)
@@ -1743,7 +1774,13 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.deepEqual(((await expectApi(k, 'GET', '/api/asks?conversationId=1&status=pending')) as Array<{ id: string }>).map((a) => a.id), ['ask-answer-test', 'ask-cancel-test'])
     assert.deepEqual(await expectApi(k, 'GET', `/api/asks?conversationId=${subConv.id}&status=pending`), [])
 
-    await postErr(k, 'asks', 'answer', { id: 'ask-answer-test', answers: { ok: 'yes' } }, 409, 'self_mutation_forbidden', 1)
+    const agentToken = k.processTokenForScope({ nodeId: 'local', conversationId: 1 })
+    const self = await createHubHandler(k)(new Request(`http://hub${actionPath('asks', 'answer')}`, {
+      method: 'POST', headers: { authorization: `Bearer ${agentToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ input: { id: 'ask-answer-test', answers: { ok: 'yes' } } }),
+    }))
+    assert.equal(self.status, 409)
+    assert.equal((await self.json() as { error: { code: string } }).error.code, 'self_mutation_forbidden')
     const selfTool = await runActionTool(k, { actionId: 'core:asks.answer', input: { id: 'ask-answer-test', answers: { ok: 'yes' } } }, 1)
     assert.equal(selfTool.isError, true); assert.match(selfTool.text, /cannot invoke core:asks\.answer on itself/i)
 

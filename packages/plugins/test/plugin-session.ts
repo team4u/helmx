@@ -5,12 +5,12 @@ import { openHelmxDatabase } from '@helmx/kernel/testing'
 import { COMPOSER_STATUS_SLOT, HelmxError } from '@helmx/protocol'
 
 /** Run against a live composition root. Keep the process token scoped to one HTTP assertion group. */
-export async function withProcessApi(kernel: KernelRuntime, check: (request: (path: string, body?: unknown) => Promise<Response>) => Promise<void>) {
+export async function withProcessApi(kernel: KernelRuntime, conversationId: number, check: (request: (path: string, body?: unknown) => Promise<Response>) => Promise<void>) {
   const handle = createHubHandler(kernel)
   const token = kernel.processTokens.createProcessToken()
   try {
     await check(async (path, body) => {
-      const headers = { authorization: `Bearer ${token.token}` }
+      const headers = { authorization: `Bearer ${token.tokenForScope({ nodeId: 'local', conversationId })}` }
       const response = await handle(new Request(`http://127.0.0.1:3202/api/${path}`, body === undefined ? { headers } : {
         method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body),
       }))
