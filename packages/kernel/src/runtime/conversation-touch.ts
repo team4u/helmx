@@ -26,21 +26,31 @@ function retainedAt(entry: EntryRecord) {
   return at
 }
 
-/** The replacement input precedes its marker in the same SDK commit. Keep that input while
- * dropping the old suffix, even when its timestamps are newer than the replacement's. */
+/** Fold newest first. The replacement input precedes its marker in the same SDK commit.
+ * Keep it, then stop before the erased suffix and use the prefix recorded by that rewrite. */
+function exchangeProjection(id: number, floor: number, base: number) {
+  let latest = 0
+  return {
+    visit(entry: EntryRecord) {
+      if (entry.id <= floor || entry.conversationId !== id) return false
+      const cut = rewindIntervalOf(entry)
+      if (cut) {
+        base = retainedAt(entry)
+        floor = Math.max(floor, cut.through)
+      } else latest = Math.max(latest, exchangeTime(entry) ?? 0)
+      return true
+    },
+    time: () => Math.max(base, latest),
+  }
+}
+
 export function projectTouch(meta: Clock, entries: readonly EntryRecord[], through: number): number {
-  let base = meta.touchedAt, added = 0, floor = meta.touchThrough
+  const projection = exchangeProjection(meta.id, meta.touchThrough, meta.touchedAt)
   for (let i = entries.length - 1; i >= 0; i--) {
     const entry = entries[i]!
-    if (entry.id <= floor) break
-    if (entry.id > through || entry.conversationId !== meta.id) continue
-    const cut = rewindIntervalOf(entry)
-    if (cut) {
-      base = retainedAt(entry)
-      floor = cut.through
-    } else added = Math.max(added, exchangeTime(entry) ?? 0)
+    if (entry.id <= through && !projection.visit(entry)) break
   }
-  return Math.max(meta.createdAt, base, added)
+  return Math.max(meta.createdAt, projection.time())
 }
 
 /** Replay the missing suffix up to the last cut. Provider clocks can go backwards, so a
@@ -50,21 +60,11 @@ async function readTouch(tx: Tx, id: number, through: number, floor: number, che
     conversationId: asConversationId(id), order: 'descending' as const,
     minEntryId: asEntryId(floor + 1), maxEntryId: asEntryId(through),
   }
-  let latest = 0, stop = floor
-  let base = checkpoint
-  for await (const entries of historyPages(cursor => tx.scanEntries(query, 16, cursor))) {
-    for (const entry of entries) {
-      if (entry.id <= stop || entry.conversationId !== id) return Math.max(base, latest)
-      const cut = rewindIntervalOf(entry)
-      if (cut) {
-        base = retainedAt(entry)
-        stop = cut.through
-        continue
-      }
-      latest = Math.max(latest, exchangeTime(entry) ?? 0)
-    }
+  const projection = exchangeProjection(id, floor, checkpoint)
+  for await (const entries of historyPages(cursor => tx.scanEntries(query, 48, cursor))) {
+    if (!entries.every(projection.visit)) break
   }
-  return Math.max(base, latest)
+  return projection.time()
 }
 
 export async function retainedTouch(tx: Tx, id: number, before: number, tail: readonly EntryRecord[]): Promise<number> {
