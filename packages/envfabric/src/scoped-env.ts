@@ -46,15 +46,25 @@ export function composeExecutionEnv(
 
 export function createScopedExecutionEnv(
   base: ExecutionEnv,
-  target: EnvTarget,
+  input: EnvTarget,
   composer: EnvOptionsComposer | undefined,
-  options: { cliBinDir?: () => string | undefined } = {},
+  options: { cliBinDir?: () => string | undefined; baseForCwd?: (cwd: string, previous: ExecutionEnv) => ExecutionEnv } = {},
 ): ScopedExecutionEnv {
+  // A descriptor can be reused across fabrics and a cached base is shared by every scope at that cwd.
+  const target = {
+    ...input,
+    get cwd() { return base.cwd },
+    set cwd(cwd: string) {
+      if (options.baseForCwd) base = options.baseForCwd(cwd, base)
+      else base.cwd = cwd
+    },
+  }
   const exec = async (
     command: string | readonly string[],
     execOpts: ShellExecOptions | undefined,
     context: Context,
   ): Promise<Result<ShellExecResult, ExecutionError>> => {
+    const current = base
     const composed = composer === undefined ? {} : await composer({
       nodeId: target.nodeId,
       cwd: target.cwd,
@@ -64,24 +74,18 @@ export function createScopedExecutionEnv(
       inheritEnv: execOpts?.inheritEnv,
       cliBinDir: options.cliBinDir?.(),
     })
-    return base.exec(command, { ...(execOpts ?? {}), ...(target.nodeId === 'local' ? { inheritEnv: false } : {}), env }, context)
+    return current.exec(command, { ...(execOpts ?? {}), ...(target.nodeId === 'local' ? { inheritEnv: false } : {}), env }, context)
   }
 
   return new Proxy(base, {
-    get(b, prop, receiver) {
+    get(_, prop) {
       if (prop === 'target') return target
-      if (prop === 'cwd') return target.cwd
       if (prop === 'exec') return exec
-      const value = Reflect.get(b, prop, receiver)
-      return typeof value === 'function' ? value.bind(b) : value
+      const value = Reflect.get(base, prop)
+      return typeof value === 'function' ? value.bind(base) : value
     },
-    set(b, prop, value, receiver) {
-      if (prop === 'cwd') {
-        target.cwd = value as string
-        b.cwd = value as string
-        return true
-      }
-      return Reflect.set(b, prop, value, receiver)
+    set(_, prop, value) {
+      return Reflect.set(prop === 'cwd' ? target : base, prop, value)
     },
   }) as ScopedExecutionEnv
 }

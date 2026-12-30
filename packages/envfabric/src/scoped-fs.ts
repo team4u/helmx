@@ -32,8 +32,8 @@ import {
 } from '@helmx/protocol'
 import {
   localCanonicalLockPath,
-  lockNamespaceForNodeId,
   normalizeRemoteLockPath,
+  remoteFileSystemId,
   runWithResolvedLockKey,
   sharedFileMutationMutex,
 } from './file-mutation-queue.js'
@@ -49,6 +49,7 @@ const MAX_TEXT_TAIL_BYTES = 1024 * 1024
 export type TargetLockFn = <T>(target: TargetPathRef, fn: () => Promise<T>, opts?: { signal?: AbortSignal }) => Promise<T>
 
 export interface TargetLockHostDeps {
+  readonly remoteFileScope?: string
   nodePlatformOf(nodeId: string): string | undefined
 }
 
@@ -78,7 +79,7 @@ export function createTargetLock(deps: TargetLockHostDeps, mutex: KeyedAsyncMute
       throw new HelmxError('validation_error', 'withTargetLock requires a non-empty path without NUL bytes', 400, { nodeId })
     }
     if (opts?.signal?.aborted) throw new HelmxError('aborted', 'target lock cancelled', 499, { nodeId, path: rawPath })
-    const ns = lockNamespaceForNodeId(nodeId)
+    const ns = nodeId === 'local' ? 'node:local' : remoteFileSystemId(nodeId, deps.remoteFileScope)
     try {
       if (nodeId === 'local') {
         return await runWithResolvedLockKey(mutex, async () => `${ns}\u0000${await localCanonicalLockPath(rawPath, { fallbackOnLoop: true })}`, fn, opts?.signal)

@@ -12,13 +12,13 @@ import { useTempDir } from '@helmx/test-kit/node'
 import {
   createLocalExecutionEnv, createScopedNodeFs, createTargetLock, envWithFileMutationQueue, localWithFileMutationQueue,
 } from '../src/index.js'
-import { fileMutationQueueSize, onFileMutationEnqueue } from '../src/testing.js'
-import { createTestFabric, detailsOf, makeRemoteMockEnv, rejectsHelmx, type MockFsEntry } from './helpers/envfabric-fixtures.js'
+import { fileMutationQueueSize, onFileMutationEnqueue, testRegistryOf } from '../src/testing.js'
+import { createTestFabric, detailsOf, makeRemoteMockEnv, registerFakeNode, rejectsHelmx, type MockFsEntry } from './helpers/envfabric-fixtures.js'
 
 const enc = (s: string) => new TextEncoder().encode(s)
 
 describe('unified file mutation & target lock', () => {
-  test('local: envWithFileMutationQueue, localWithFileMutationQueue, withTargetLock, and ScopedNodeFs strictly serialize on the same canonical file (including symlink alias)', async (t) => {
+  test('local: two fabrics, localWithFileMutationQueue, withTargetLock, and ScopedNodeFs serialize on the same canonical file (including symlink alias)', async (t) => {
     const base = useTempDir(t, 'helmx-unified-lock-local-')
     const vault = path.join(base, 'vault')
     await mkdir(vault, { recursive: true })
@@ -27,8 +27,7 @@ describe('unified file mutation & target lock', () => {
     await symlink(filePath, aliasPath)
 
     const fabric = createTestFabric(t)
-    const env = createLocalExecutionEnv({ cwd: vault })
-    t.onTestFinished(() => env.cleanup(BACKGROUND_CONTEXT))
+    const env = createTestFabric(t).execution.envForTarget({ nodeId: 'local', cwd: vault, conversationId: 1 })
     const fs = fabric.execution.scopedFs({ nodeId: 'local', rootPath: vault })
     const expectedKey = `node:local\u0000${await realpath(filePath)}`
 
@@ -57,6 +56,66 @@ describe('unified file mutation & target lock', () => {
     assert.deepEqual(events.slice(0, 2), ['envQueue:enter', 'envQueue:exit'])
     assert.equal(await readFile(filePath, 'utf8'), 'count=1\nfrom-env-queue\nfrom-scoped-update\n')
     assert.ok(observedKeys.includes('enter') && observedKeys.includes('wait'))
+    assert.equal(fileMutationQueueSize(), 0)
+  })
+
+  test('same remote node and path serialize within a fabric and mutate independently across fabrics', async t => {
+    const nodeId = 'box', rootPath = '/vault', file = '/vault/doc.md'
+    const target = { nodeId, path: file }
+    async function open(initial: string) {
+      const fabric = createTestFabric(t, { authenticate: () => true })
+      let content = initial
+      const resolve = async ({ path }: { path: string }) => ok(path)
+      await registerFakeNode(testRegistryOf(fabric), nodeId, { rpc: {
+        envAbsolutePath: resolve, envCanonicalPath: resolve,
+        envFileInfo: async ({ path }: { path: string }) => ok({
+          path, name: path.split('/').at(-1), kind: path === rootPath ? 'directory' : 'file', size: content.length, mtimeMs: 1,
+        }),
+        envWriteFile: async (input: { path: string; content: string }) => {
+          assert.equal(input.path, file)
+          content = input.content
+          return ok(null)
+        },
+      } })
+      const env = fabric.execution.envForTarget({ nodeId, cwd: rootPath, conversationId: 1 })
+      return { execution: fabric.execution, env, read: () => content }
+    }
+    const [a, b] = await Promise.all([open('a'), open('b')])
+    const entered = deferred(), release = deferred()
+    const owner = envWithFileMutationQueue(a.env, file, async () => {
+      entered.resolve()
+      await release.promise
+      return a.env.writeFile(file, 'A', BACKGROUND_CONTEXT)
+    }, BACKGROUND_CONTEXT)
+    await entered.promise
+    const queued = deferred<boolean>()
+    const off = onFileMutationEnqueue(event => {
+      if (event.key.endsWith(`\u0000${file}`)) queued.resolve(event.waiting)
+    })
+    const write = b.execution.scopedFs({ nodeId, rootPath }).writeTextCas('doc.md', 'B')
+    try {
+      assert.equal(await Promise.race([queued.promise, write]), false, 'B must not queue behind A')
+      await write
+      assert.deepEqual([a.read(), b.read()], ['a', 'B'])
+    } finally {
+      off()
+      release.resolve()
+      await Promise.all([owner, write])
+    }
+    assert.deepEqual([a.read(), b.read()], ['A', 'B'])
+    const resultA = await owner
+    const resultB = await b.env.writeFile(file, 'B2', BACKGROUND_CONTEXT)
+    assert.ok(resultA.ok && resultB.ok)
+    assert.notEqual(resultA, resultB, 'remote writes must not share a mutable result object')
+    assert.notEqual(a.env.id, b.env.id)
+    await a.execution.withTargetLock(target, async () => {
+      const fresh = a.execution.envFor(nodeId, '/')
+      assert.equal(fresh.id, a.env.id)
+      await assert.rejects(envWithFileMutationQueue(fresh, file, async () => {}, BACKGROUND_CONTEXT), { code: 'lock_reentrant' })
+      await b.execution.withTargetLock(target, async () => {
+        await assert.rejects(envWithFileMutationQueue(b.env, file, async () => {}, BACKGROUND_CONTEXT), { code: 'lock_reentrant' })
+      })
+    })
     assert.equal(fileMutationQueueSize(), 0)
   })
 
