@@ -24,8 +24,8 @@ const { TaskView } = await import('../src/shell/TaskView.js')
 
 const viewport = createViewport()
 const profiles = [{ id: 'coder', name: 'Coder' }]
-const primaryTarget = { kind: 'agent', profileId: 'coder', draftId: '3eb2def802934eafb4e8fcf4a4b3d4d8' } as const
-const rightTarget = { kind: 'agent', profileId: 'writer', draftId: '55c8e5c3e5964d22b31ad02b1b0cd981' } as const
+const primaryTarget = { kind: 'agent', profileId: 'coder' } as const
+const rightTarget = { kind: 'agent', profileId: 'writer' } as const
 const credential = 'password=' + 'samplevalue'
 const primaryKey = standbyDraftKey({ panel: 'primary', ...primaryTarget })
 const splitKey = standbyDraftKey({ panel: 'split', ...rightTarget })
@@ -41,7 +41,7 @@ test('desktop and workbench tabs show local excerpts without changing layout or 
   viewport.set(1280)
   const requests: string[] = []
   t.onTestFinished(stubFetch(async input => { requests.push(String(input)); throw new Error('Unexpected request') }))
-  const store = makeTestStore({ primaryTarget, rightTarget, profiles: [...profiles, { id: 'writer', name: 'Writer' }] })
+  const store = makeTestStore({ primaryTarget, rightTarget: { kind: 'overview' }, profiles })
   let commits = 0
   let paneRenders = 0
   await withStoreRoot(store, <>
@@ -49,14 +49,13 @@ test('desktop and workbench tabs show local excerpts without changing layout or 
     <RightStageShell inline activeConversationId={undefined} renderTargetPane={() => { paneRenders++; return null }} />
   </>, async ({ host }) => {
     const labels = () => [...host.querySelectorAll('.helmx-tab-strip-label')].map(el => el.textContent)
-    assert.deepEqual(labels(), ['New topic', 'New topic'])
+    assert.equal(labels()[0], 'New topic')
     await typeDraft(primaryKey, '  review\n  the plan ')
-    await typeDraft(splitKey, 'first')
-    assert.deepEqual(labels(), ['Draft · review the plan', 'Draft · first'])
-    const before = [commits, paneRenders]
-    await typeDraft(splitKey, 'second')
-    assert.deepEqual(labels(), ['Draft · review the plan', 'Draft · second'])
-    assert.deepEqual([commits, paneRenders], before)
+    assert.equal(labels()[0], 'Draft · review the plan')
+    const before = paneRenders
+    await typeDraft(primaryKey, 'second')
+    assert.equal(labels()[0], 'Draft · second')
+    assert.equal(paneRenders, before)
     const workspaceTabs = store.getWorkspaceTabs()
     const scene = serializeWorkspaceSceneSnapshot({
       workspaceTabs, tabRightMemory: new Map(), activePrimaryTarget: store.getPrimaryTarget(),
@@ -68,31 +67,28 @@ test('desktop and workbench tabs show local excerpts without changing layout or 
     await typeDraft(primaryKey, 'x'.repeat(61))
     assert.equal(commits, afterExcerpt)
     await typeDraft(primaryKey, `${'x'.repeat(61)} ${credential}`)
-    assert.deepEqual(labels(), ['Draft', 'Draft · second'])
+    assert.equal(labels()[0], 'Draft')
     assert.doesNotMatch(host.innerHTML, /xxxx|samplevalue/)
     await act(async () => store.updateLive(live => ({ ...live, plugins: [makePlugin({ id: 'privacy', protectsContent: true })] })))
-    assert.deepEqual(labels(), ['Draft', 'Draft'])
+    assert.equal(labels()[0], 'Draft')
     assert.doesNotMatch(host.innerHTML, /second/)
     await typeDraft(primaryKey, '  ')
-    assert.deepEqual(labels(), ['New topic', 'Draft'])
+    assert.equal(labels()[0], 'New topic')
     assert.deepEqual(requests, [])
   }, { tooltip: true })
 })
 
-test('mobile Open lists drafts from both panels, including attachment-only drafts without filenames', async () => {
+test('mobile Open lists attachment-only drafts without filenames', async () => {
   viewport.set(390)
-  const store = makeTestStore({ primaryTarget, rightTarget, locale: 'zh-CN', profiles: [...profiles, { id: 'writer', name: 'Writer' }] })
-  updateStandbyDraft(primaryKey, { text: '本地正文' })
+  const store = makeTestStore({ primaryTarget, locale: 'zh-CN', profiles: [...profiles, { id: 'writer', name: 'Writer' }] })
   const file = new File(['content'], 'private.txt')
   updateStandbyDraft(splitKey, { localFiles: [{ key: 'file', file, name: file.name, size: file.size, mimeType: file.type }] })
   await withStoreRoot(store, <TaskView initialScope="open" inline onClose={() => {}} />, async ({ host }) => {
     const labels = () => [...host.querySelectorAll('.helmx-tab-switcher-label')].map(el => el.textContent)
-    assert.deepEqual(labels(), ['草稿 · 本地正文', '草稿'])
+    assert.deepEqual(labels(), ['草稿'])
     assert.doesNotMatch(host.innerHTML, /private\.txt/)
     await typeDraft(splitKey, '第二份')
-    assert.deepEqual(labels(), ['草稿 · 本地正文', '草稿 · 第二份'])
-    await typeDraft(primaryKey, '')
-    assert.deepEqual(labels(), ['新话题', '草稿 · 第二份'])
+    assert.deepEqual(labels(), ['草稿 · 第二份'])
   }, { tooltip: true })
 })
 
@@ -113,12 +109,10 @@ test('compact workbench switcher refreshes the visible draft and hides sensitive
   }, { tooltip: true })
 })
 
-test('omnibox Tabs shows a restored draft before its editor mounts and follows local edits', async () => {
-  const { COMPOSER_DRAFT_KEY, standbyDraftScopeKey } = await import('../src/conversation/composer-persistence.js')
+test('omnibox Tabs shows the input before its editor mounts and follows local edits', async () => {
   const store = makeTestStore({ primaryTarget, profiles })
-  store.uiState.set({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey: standbyDraftScopeKey(primaryKey) },
-    { text: 'restored', references: [], updatedAt: Date.now() }, { tier: 'session' })
   await withStoreRoot(store, <OmniboxModal initialScope="tabs" onClose={() => {}} />, async () => {
+    await typeDraft(primaryKey, 'restored')
     const row = () => document.querySelector('[data-omnibox-id^="tab:agent:"]')
     assert.match(row()?.textContent ?? '', /Draft · restored/)
     await typeDraft(primaryKey, 'edited')

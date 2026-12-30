@@ -1,5 +1,4 @@
-import { useState, useSyncExternalStore, type ReactNode } from 'react'
-import { subscribeStandbyDrafts } from '../conversation/agent-standby/standby-drafts.js'
+import { useState, type ReactNode } from 'react'
 import type { Profile } from '@helmx/protocol/browser'
 import { Button, SplitButton, useModelDisplay } from '@helmx/ui'
 import { buildStandbyProfileOptions } from '../conversation/agent-standby/standby-model.js'
@@ -35,8 +34,7 @@ export function NewTopicButton({ candidates, profiles, variant, className, activ
   const unavailable = !!profileId && !candidates.some(c => c.profileId === profileId)
   const sidebar = variant === 'sidebar'
   const target = store && contextualTopicTarget(store, origin)
-  const matchesWorkspace = useSyncExternalStore(subscribeStandbyDrafts,
-    () => sidebar && !!store && !unavailable && matchesWorkspaceNewTopic(store, target), () => false)
+  const matchesWorkspace = sidebar && !!store && !unavailable && matchesWorkspaceNewTopic(store, target)
   const group = scope && target?.kind === 'agent' && target.draftScope && store
     ? draftGroup(target.draftScope, store.getGroupedUi().sidebarItems, store.getPluginDoc) : undefined
   const showPicker = candidates.length > 0 && (candidates.length > 1 || unavailable)

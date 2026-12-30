@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict'
 import { afterEach, test, vi } from 'vitest'
 import { deferred } from '@helmx/test-kit'
-import { CoreRpcError, selectionReference } from '@helmx/protocol/browser'
+import { CoreRpcError, selectionReference, workspaceFileRef } from '@helmx/protocol/browser'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { conversationsApi } from '../src/lib/api.js'
 import {
   admitStandbyFiles, clearStandbyDraft, detachAnchoredStandbyDraft, getStandbyDraft, reconcileAnchoredStandbyDrafts,
   releaseStandbyAnchor, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft, type StandbyCoordinate,
 } from '../src/conversation/agent-standby/standby-drafts.js'
-import { newStandbyRequestId, parseStandbyPendingRequest } from '../src/conversation/agent-standby/standby-request.js'
 import { executeStandbySend, standbyRequestOptions, type StandbySendDeps } from '../src/conversation/agent-standby/standby-send.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { makeConversation } from './helpers/fixtures.js'
@@ -41,18 +40,11 @@ function scenario(coord: StandbyCoordinate = { panel: 'primary', profileId: 'ass
 
 afterEach(resetStandbyDrafts)
 
-test('lost create and submit responses survive reload and retry with exactly the original HTTP requests', async () => {
+test('lost create and submit responses retry with exactly the original HTTP requests', async () => {
   const { key, draft, patch, files, deps, send } = scenario()
   deps.create.mockImplementation(init => conversationsApi.create(init, standbyRequestOptions(key, init)))
   deps.submit.mockImplementation((id, body) => conversationsApi.submitInput(id, body, standbyRequestOptions(key, body)))
   const requests: Array<{ url: string; body: Record<string, unknown> }> = []
-  const restore = () => {
-    const { text, references, conversationId, uploaded, pendingRequest } = draft()
-    const saved = parseStandbyPendingRequest(JSON.parse(JSON.stringify(pendingRequest)), conversationId)
-    assert.ok(saved)
-    clearStandbyDraft(key)
-    patch({ text, references, conversationId, uploaded, pendingRequest: saved })
-  }
   await withFetchStub(async (url, options) => {
     const body = JSON.parse(String(options?.body))
     requests.push({ url: String(url), body })
@@ -67,14 +59,12 @@ test('lost create and submit responses survive reload and retry with exactly the
     patch({ text: ' original ', references: [ref] })
     assert.equal(await send(), 'failed')
     assert.equal(draft().pendingRequest?.kind, 'create')
-    restore()
     patch(files('one'))
     assert.equal(await send(), 'failed')
     assert.equal(draft().pendingRequest?.kind, 'submit')
     assert.equal(detachAnchoredStandbyDraft(7), false)
     assert.equal(reconcileAnchoredStandbyDrafts([]), false)
     patch({ text: 'new input', references: [{ ...ref, label: 'Edited' }] })
-    restore()
     patch(files('two'))
     assert.equal(await send(), 'sent')
     assert.deepEqual(requests[0], requests[1])
@@ -114,6 +104,23 @@ test('receipt lookup precedes provider checks and only an absent reservation can
   assert.equal(draft().pendingRequest, undefined)
 })
 
+test('retry validates the created workspace before uploading or submitting a bound reference', async () => {
+  const { patch, send, draft, files, deps } = scenario({ panel: 'primary', profileId: 'coder', cwd: '/preview' })
+  const reference = { ...workspaceFileRef({ cwd: '/preview' }, 'a.md'), label: 'a.md' }
+  patch({ text: 'review', references: [reference], ...files('local.txt') })
+  deps.create.mockResolvedValueOnce(makeConversation(7, { cwd: '/actual' }))
+  assert.equal(await send(), 'failed')
+  assert.equal(await send(), 'invalid')
+  assert.equal(deps.upload.mock.calls.length, 0)
+  assert.equal(deps.submit.mock.calls.length, 0)
+  assert.deepEqual(draft().references, [reference])
+  patch({ references: [] })
+  assert.equal(await send(), 'sent')
+  assert.equal(deps.create.mock.calls.length, 1)
+  assert.equal(deps.upload.mock.calls.length, 1)
+  assert.equal(deps.submit.mock.calls[0]?.[0], 7)
+})
+
 test('workspace selection survives a lost create response and excludes preview coordinates', async () => {
   const scope = { pluginId: 'team', id: 'docs' }
   const { patch, send, draft, deps } = scenario({ panel: 'primary', profileId: 'coder', draftScope: scope, workspaceId: 'repo', nodeId: 'build', cwd: '/code' })
@@ -123,10 +130,6 @@ test('workspace selection survives a lost create response and excludes preview c
   const pending = draft().pendingRequest
   assert.ok(pending?.kind === 'create')
   assert.deepEqual(pending.init, { profileId: 'coder', scope, workspaceId: 'repo' })
-  assert.deepEqual(parseStandbyPendingRequest(pending), pending)
-  for (const extra of [{ nodeId: 'build' }, { cwd: '/code' }, { scope: undefined }, { workspaceId: '' }, { workspaceId: 'bad/id' }]) {
-    assert.equal(parseStandbyPendingRequest({ ...pending, init: { ...pending.init, ...extra } }), undefined)
-  }
   assert.equal(await send(), 'sent')
   assert.deepEqual(deps.create.mock.calls[0], deps.create.mock.calls[1])
   assert.deepEqual(deps.submit.mock.calls[0]?.[1].meta, { team: { scopeId: 'docs' } })
@@ -140,26 +143,6 @@ test.each(['project_not_found', 'project_archived', 'project_deleting', 'project
   assert.equal(draft().pendingRequest, undefined)
   assert.equal(draft().text, 'keep me')
   assert.equal(deps.submit.mock.calls.length, 0)
-})
-
-test('two copies of an interrupted creation share the subsequent submission key', async () => {
-  const first = scenario()
-  first.patch({ text: 'copied' })
-  first.deps.create.mockRejectedValueOnce(new TypeError('offline'))
-  assert.equal(await first.send(), 'failed')
-  const copy = JSON.stringify(first.draft().pendingRequest)
-  const keys: string[] = []
-  for (let i = 0; i < 2; i++) {
-    resetStandbyDrafts()
-    const { patch, send, draft, deps } = scenario()
-    const pendingRequest = parseStandbyPendingRequest(JSON.parse(copy))
-    assert.ok(pendingRequest?.kind === 'create')
-    patch({ text: 'copied', pendingRequest })
-    deps.submit.mockImplementation(async () => { keys.push(draft().pendingRequest!.requestId) })
-    assert.equal(await send(), 'sent')
-    assert.equal(keys[i], pendingRequest.submitRequestId)
-  }
-  assert.equal(keys[0], keys[1])
 })
 
 test('deletion invalidates even an unconfirmed send, leaving later edits available', async () => {
@@ -326,16 +309,4 @@ test('invalid references, byte limits, reserved metadata and disabled plugins fa
     assert.equal(await send(), 'failed')
   }
   assert.equal(deps.create.mock.calls.length, 0)
-})
-
-test('request persistence rejects a different anchor, malformed payload, prototype keys and sensitive text, quotes or metadata', () => {
-  const request = { kind: 'submit', requestId: newStandbyRequestId(), conversationId: 7, payload: { text: 'report' } }
-  const secret = `sk-${'x'.repeat(24)}`
-  assert.deepEqual(parseStandbyPendingRequest(request, 7), request)
-  assert.equal(parseStandbyPendingRequest(request, 8), undefined)
-  assert.equal(parseStandbyPendingRequest({ ...request, requestId: 'bad' }, 7), undefined)
-  for (const extra of [{ text: `line\n${secret}` }, { wait: true }, { attachments: [42] }, { meta: { password: 'example-value' } },
-    { references: [selectionReference(secret, ref)] }, { meta: JSON.parse('{"__proto__":{}}') }]) {
-    assert.equal(parseStandbyPendingRequest({ ...request, payload: { ...request.payload, ...extra } }, 7), undefined)
-  }
 })

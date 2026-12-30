@@ -25,7 +25,7 @@ import { stubFetchJson, withFetchStub, type RecordedFetchCall } from './helpers/
 import { deferred, jsonResponse, makeConversation as makeBaseConv, makePlugin, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { resetSessionDocSubscriptions } from '../src/lib/session-docs.js'
-import { resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/agent-standby/standby-drafts.js'
+import { getStandbyDraft, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/agent-standby/standby-drafts.js'
 import type { NormalizedComposerInsertPayload } from '../src/conversation/composer-inserts.js'
 
 const { HostStoreProviders } = await import('./helpers/host-store.js')
@@ -348,7 +348,7 @@ describe('timeline-workbench-ux', () => {
     })
   })
 
-  test('会话顶栏 ··· 菜单「新建话题」与 /new 同一提交点：沿用会话角色落到默认环境，保留另一环境的待命标签', async () => {
+  test('会话顶栏 ··· 菜单「新建话题」与 /new 同一提交点：沿用会话角色落到默认环境，复用原标签保留输入', async () => {
     const conv = makeConv(42, { title: '主会话', profileId: 'coder', nodeId: 'gpu-box-1', cwd: '/srv/app/repo' })
     const store = makeTestStore({ locale: 'en', profiles: [{ id: 'coder', name: 'Coder', tags: [] }], conversations: [conv], conversationDetails: detailsMap([conv]) })
     // The same role keeps an open standby on another environment with an unsent draft; the conversation is the active tab.
@@ -365,9 +365,10 @@ describe('timeline-workbench-ux', () => {
 
     const noticeCountBefore = store.getNotices().length
     await actClick(items[0]!)
-    const draftId = standbyDraftKey({ panel: 'primary', profileId: 'coder' })
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'coder', draftId })
-    assert.notEqual(store.getWorkspaceTabs().strip.activeKey, envTab)
+    const draftKey = standbyDraftKey({ panel: 'primary', profileId: 'coder' })
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'coder' })
+    assert.equal(store.getWorkspaceTabs().strip.activeKey, envTab)
+    assert.equal(getStandbyDraft(draftKey).text, 'unsent')
     assert.ok(store.getWorkspaceTabs().targetByKey[envTab])
     assert.equal(store.getNotices().length, noticeCountBefore)
   })

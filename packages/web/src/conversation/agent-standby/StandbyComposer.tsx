@@ -2,7 +2,7 @@
  * Standby composer: thin outer shell over `ComposerInputShell` / `useComposerShellWiring`
  * bound to the standby draft store (no conversationId until first send).
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { useCallback, useMemo, useRef, type RefObject } from 'react'
 import {
   COMPOSER_MENU_SLOT,
   COMPOSER_STATUS_SLOT,
@@ -23,7 +23,7 @@ import { useConversationDetail, useStoreActions } from '../../lib/store-context.
 import { useHideKeyboardHints } from '../../lib/use-media-query.js'
 import { formatModShortcut } from '../../shell/shortcuts-model.js'
 import { standbySkillScope } from '../../skills/skill-scope-model.js'
-import { ComposerCommandBanner, ComposerRecoveryBanner } from '../ComposerCommandBanner.js'
+import { ComposerCommandBanner } from '../ComposerCommandBanner.js'
 import { ComposerInputShell, type ComposerAttachmentItem } from '../ComposerInputShell.js'
 import {
   useComposerShellWiring,
@@ -31,11 +31,11 @@ import {
   validateComposerTemplate,
 } from '../composer-shell-props.js'
 import {
-  buildMergedInputHistory, conversationDraftScopeKey, standbyDraftScopeKey, useComposerDraftPersistence,
+  buildMergedInputHistory, conversationDraftScopeKey, questionHistoryScopeKey,
   useComposerInputHistory,
 } from '../composer-persistence.js'
 import {
-  canRestoreStandbyDraft, clearStandbyDraft, getStandbyDraft, releaseStandbyAnchor, topicById,
+  TOPIC_KEY, clearStandbyDraft, getStandbyDraft, releaseStandbyAnchor,
   setStandbyDraftInputMeta, updateStandbyDraft, type StandbyDraftState,
 } from './standby-drafts.js'
 import { useComposerEdits } from '../use-composer-edits.js'
@@ -45,7 +45,7 @@ import { TemplateSlotComposer, type TemplateSlotComposerHandle } from '../Templa
 import { useLocalFilePreviewUrls } from '../preview-blob-hooks.js'
 import { buildStandbyAttachmentItems, type StandbyDraftActions, type StandbyPluginCommands } from './standby-hooks.js'
 
-interface StandbyComposerProps extends Pick<ComposerToolbarSlotProps, 'draftScope' | 'setDraftScope' | 'carryDraft'> {
+interface StandbyComposerProps extends Pick<ComposerToolbarSlotProps, 'draftScope' | 'setDraftScope'> {
   historyId?: number
   action?: ConversationDraftAction
   draftKey: string
@@ -71,7 +71,6 @@ export function StandbyComposer({
   action,
   draftScope,
   setDraftScope,
-  carryDraft,
   draftKey,
   draft,
   profile,
@@ -94,14 +93,11 @@ export function StandbyComposer({
   const { t } = useWebLocale()
   const hideShortcutHints = useHideKeyboardHints()
   const { openTarget, openArtifactPreview } = useStoreActions()
-  const draftPersistence = useComposerDraftPersistence()
-  const persistenceScopeKey = standbyDraftScopeKey(draftKey)
+  const questionScope = draftKey === TOPIC_KEY ? undefined : questionHistoryScopeKey(draftKey)
   const historyConversation = action?.sourceConversationId ?? historyId
-  const sessionHistory = useComposerInputHistory(historyConversation ? conversationDraftScopeKey(historyConversation) : persistenceScopeKey)
+  const sessionHistory = useComposerInputHistory(historyConversation ? conversationDraftScopeKey(historyConversation) : questionScope)
   const history = useConversationDetail(action?.sourceConversationId)
   const mergedStandbyHistory = useMemo(() => buildMergedInputHistory(sessionHistory, history?.entries), [sessionHistory, history?.entries])
-  const [restoredSessionDraft, setRestoredSessionDraft] = useState(false)
-  const restoredScopeRef = useRef<string | null>(null)
   const scopeTarget = anchoredConversation === undefined ? standbyScopeTarget : undefined
   const busy = draft.sending
   const inFlight = busy || runningCommand !== null
@@ -113,35 +109,10 @@ export function StandbyComposer({
 
   const edits = useComposerEdits(
     () => getStandbyDraft(draftKey), () => getStandbyDraft(draftKey).sending,
-    (change, source) => {
-      if (source === 'text') setRestoredSessionDraft(false)
-      updateStandbyDraft(draftKey, change)
-    },
+    change => updateStandbyDraft(draftKey, change),
     () => requestAnimationFrame(() => textareaRef.current?.focus()),
   )
   const setDraftMeta = useCallback((metaKey: string, value: unknown) => setStandbyDraftInputMeta(draftKey, metaKey, value), [draftKey])
-  useEffect(() => {
-    if (restoredScopeRef.current === persistenceScopeKey) return
-    restoredScopeRef.current = persistenceScopeKey
-    const current = getStandbyDraft(draftKey)
-    const saved = !topicById(draftKey) && canRestoreStandbyDraft(current) ? draftPersistence.readSavedDraft(persistenceScopeKey) : null
-    if (saved !== null) updateStandbyDraft(draftKey, { text: saved.text, references: saved.references })
-    setRestoredSessionDraft(saved !== null || !!current.restored)
-  }, [draftKey, draftPersistence, persistenceScopeKey])
-
-  useEffect(() => {
-    // Hydration above may already have put the restored text in the store during this commit.
-    const current = getStandbyDraft(draftKey)
-    if (current.sending || current.conversationId !== undefined) setRestoredSessionDraft(false)
-    else if (!topicById(draftKey) && !current.uneditedPrefill && current.templateSession === undefined) draftPersistence.writeSavedDraft(persistenceScopeKey, current)
-  }, [draftKey, draft.conversationId, draft.references, draft.sending, draft.templateSession, draft.text, draft.uneditedPrefill, draftPersistence, persistenceScopeKey])
-
-  const handleClearRestoredDraft = useCallback(() => {
-    setRestoredSessionDraft(false)
-    updateStandbyDraft(draftKey, { text: '', references: [], templateSession: undefined, restored: undefined })
-    if (!topicById(draftKey)) draftPersistence.clearSavedDraft(persistenceScopeKey)
-  }, [draftKey, draftPersistence, persistenceScopeKey])
-
   const fallbackTemplateHandleRef = useRef<TemplateSlotComposerHandle | null>(null)
   const templateHandleRef = templateHandleRefProp ?? fallbackTemplateHandleRef
   const { updateTemplateSlot, exitTemplateToPlainText, clearTemplateSession } = useComposerTemplateControls({
@@ -163,7 +134,7 @@ export function StandbyComposer({
   const browseNodeId = defaultEnv.nodeId
   const standbyScope = useMemo(() => standbySkillScope(draft, defaultEnv), [draft.envCustomized, draft.envNodeId, draft.envCwd, defaultEnv])
   const slotBase = { ownerPluginId: 'builtin:composer', conversationId: anchoredConversation?.id, scopeTarget }
-  const draftSlotProps = { effectiveModel, profileId: profile.id, draftMeta: draft.inputMeta, setDraftMeta: action ? undefined : setDraftMeta, draftScope, setDraftScope, carryDraft, disabled: inFlight || anchored || !!unconfirmed }
+  const draftSlotProps = { effectiveModel, profileId: profile.id, draftMeta: draft.inputMeta, setDraftMeta: action ? undefined : setDraftMeta, draftScope, setDraftScope, disabled: inFlight || anchored || !!unconfirmed }
 
   const wiring = useComposerShellWiring({
     textareaRef,
@@ -245,17 +216,7 @@ export function StandbyComposer({
             ) : null}
           </>
         ),
-        boxBanner:
-          runningCommand !== null || restoredSessionDraft ? (
-            <>
-              {runningCommand !== null ? <ComposerCommandBanner command={runningCommand} /> : null}
-              {restoredSessionDraft ? (
-                <ComposerRecoveryBanner icon="history" className="composer-session-draft-banner" text={t('composer.draft.restoredBanner')}>
-                  <Button variant="ghost" size="xs" icon="x" onClick={handleClearRestoredDraft}>{t('composer.draft.clearRestored')}</Button>
-                </ComposerRecoveryBanner>
-              ) : null}
-            </>
-          ) : undefined,
+        boxBanner: runningCommand !== null ? <ComposerCommandBanner command={runningCommand} /> : undefined,
         templateEditor:
           draft.templateSession !== undefined ? (
             <TemplateSlotComposer handleRef={templateHandleRef} session={draft.templateSession} disabled={busy} browseNodeId={browseNodeId} onSlotChange={updateTemplateSlot} onSubmit={handleSend} onEditAsText={exitTemplateToPlainText} onClear={clearTemplateSession} onPasteFiles={wiring.shellProps.files.onPaste} />

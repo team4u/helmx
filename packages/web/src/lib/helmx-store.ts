@@ -25,9 +25,8 @@ import { ArchiveUndoHistory } from '../conversation/archive-model.js'
 import { AskDrafts } from '../conversation/ask-dock/ask-drafts.js'
 import { clearPendingComposerInserts } from '../conversation/composer-inserts.js'
 import { resetRecoverableDrafts } from '../conversation/composer-recovery.js'
-import { restoreTopicSession, watchTopicSession } from '../conversation/agent-standby/standby-session.js'
 import type { AgentTarget } from './target-path-model.js'
-import { getStandbyDraft, registerTopic, resetStandbyDrafts, standbyDirtyDraftKeys } from '../conversation/agent-standby/standby-drafts.js'
+import { getStandbyDraft, selectTopic, resetStandbyDrafts, standbyDirtyDraftKeys } from '../conversation/agent-standby/standby-drafts.js'
 import { getComposerDirtySummary } from '../conversation/composer-dirty.js'
 import { createWebTranslator, type WebMessageKey } from '../i18n/catalog.js'
 import { loadCachedUiPreferences, saveCachedUiPreferences } from '../shell/rail-views-preference.js'
@@ -36,7 +35,7 @@ import { ESC_ABORT_WINDOW_MS } from '../shell/shortcuts-model.js'
 import { targetToWorkspaceTabKey, type WorkspaceTabsControllerState } from '../shell/workspace-tabs-model.js'
 import { ApiClientError, authApi, coreRpc, setStoredToken } from './api.js'
 import { requestBrowserNotificationPermission } from './browser-notification.js'
-import { allowsLocalComposerInput, protectsComposerInput } from './content-protection.js'
+import { allowsLocalComposerInput } from './content-protection.js'
 import { errorText } from './error-text.js'
 import { clearPendingEntries, emptyLiveState, retainConversationWorkingSet, type LiveState, type SseCursor } from './live-state.js'
 import { resetPluginClientCache } from './plugin-client.js'
@@ -103,7 +102,7 @@ import {
   type ToastNotice,
 } from './types.js'
 import { isBriefNotice, isTransientNotice, shouldReplaceNotice } from './toast-notice-model.js'
-import { parseResolvedTargetToken, parseRightFrameToken, parseLocationHash, type WorkspaceLocationState } from './url-hash-model.js'
+import { parseLocationHash, type WorkspaceLocationState } from './url-hash-model.js'
 import { loadWorkspaceScene, resolveBootSceneFromUrl } from './workspace-scene-model.js'
 import { rightStageOwnerKey } from './workspace-transition.js'
 
@@ -151,7 +150,6 @@ export class HelmxExternalStore {
   private sseWakeupCallback: ((opts?: { force?: boolean }) => void) | null = null
   private disposed = false
   private composerPersistenceEpoch = 0
-  private readonly topicSession: ReturnType<typeof watchTopicSession>
 
   sseCursor: SseCursor | null = null
   private conversationSnapshot?: { cursor: SseCursor; completeIds?: ReadonlySet<number> }
@@ -255,21 +253,15 @@ export class HelmxExternalStore {
     options?: { needsHomeLanding?: boolean; escAbortWindowMs?: number; infoNoticeDurationMs?: number; uiState?: UiStateStore },
   ) {
     this.uiState = options?.uiState ?? new UiStateStore()
-    bootLocation = restoreTopicSession(this.uiState, bootLocation)
+    if (bootLocation.primaryTarget.kind === 'agent' && bootLocation.rightFrame?.kind === 'agent') bootLocation = { ...bootLocation, rightFrame: null }
+    const topic = bootLocation.primaryTarget.kind === 'agent' ? bootLocation.primaryTarget : bootLocation.rightFrame
+    if (topic?.kind === 'agent') selectTopic(topic)
     this.bootInitialLocation = bootLocation
     this.bootNeedsHomeLanding = options?.needsHomeLanding ?? false
     this.infoNoticeDurationMs = options?.infoNoticeDurationMs ?? INFO_NOTICE_DURATION_MS
     this.briefNoticeDurationMs = options?.infoNoticeDurationMs ?? BRIEF_NOTICE_DURATION_MS
 
     const bootScene = loadWorkspaceScene(this.uiState)
-    for (const entry of bootScene?.tabs ?? []) {
-      const target = parseResolvedTargetToken(entry.targetToken)
-      if (target?.kind === 'agent') registerTopic(target)
-      for (const token of entry.right?.tabs ?? []) {
-        const frame = parseRightFrameToken(token)
-        if (frame?.kind === 'agent') registerTopic(frame)
-      }
-    }
     // A reload still owns its empty right stage when browser storage is unavailable.
     const navigation = globalThis.performance?.getEntriesByType?.('navigation')[0]
     const restored = navigation && 'type' in navigation && (navigation.type === 'reload' || navigation.type === 'back_forward')
@@ -296,11 +288,6 @@ export class HelmxExternalStore {
     this.cache = new StoreCacheRetentionController(this)
     this.requestActions = createStoreRequestActions(this)
     this.workspaceTabs = new StoreWorkspaceTabsController(this, bootScene, bootResolution)
-    this.topicSession = watchTopicSession(this.uiState, () => {
-      const state = this.getStateInternal()
-      if (!state.auth.authenticated || protectsComposerInput(state)) return 'protected'
-      return state.auth.sseConnected ? 'save' : 'offline'
-    })
     const remembered = this.workspaceTabs.getRememberedRightFrames()
     if (remembered.rememberedRightConversationIds.length > 0) this.zustand.setState(remembered)
 
@@ -407,17 +394,14 @@ export class HelmxExternalStore {
       this.pendingBatchState = null
     }
     if (finalState !== start) {
-      if (finalState.live.plugins !== start.live.plugins && protectsComposerInput(finalState)) this.topicSession.protect()
       if (start.live.pendingAsks !== finalState.live.pendingAsks) this.askDrafts.retain(finalState.live.pendingAsks)
       this.zustand.setState(finalState, true)
-      if (!start.auth.sseConnected && allowsLocalComposerInput(finalState)) this.topicSession.reconnect()
     }
   }
 
   dispose(): void {
     this.disposed = true
     this.askDrafts.clear()
-    this.topicSession.dispose()
     this.workspaceTabs.dispose()
     this.cache.dispose()
     this.timelineReaders.clear()
@@ -490,7 +474,8 @@ export class HelmxExternalStore {
   getPluginsSnapshot = (): UsePluginsResult => this.getStateInternal().pluginsSnapshot
   getLoadErrorsMap = (): Record<string, string> => this.getStateInternal().loadErrors
   getNavSlice = (): NavSlice => this.getStateInternal().nav
-  updateTopicTargets = (target: AgentTarget) => this.workspaceTabs.updateTopicTargets(target)
+  bindEmbeddedTopic = (panel: FocusedPanel) => this.workspaceTabs.bindEmbeddedTopic(panel)
+  topicPanel = () => this.workspaceTabs.topicPanel()
   settleTopicTab = (target: AgentTarget, id: number) => this.workspaceTabs.settleTopicTab(target, id)
   getWorkspaceTabs = (): WorkspaceTabsControllerState => this.getStateInternal().workspaceTabs
   pruneDeletedConversation = (id: number): void => this.workspaceTabs.pruneDeletedConversation(id)

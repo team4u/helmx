@@ -1,14 +1,15 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
-import { Button, Callout, LoadingState, usePersistedState } from '@helmx/ui'
+import { useEffect, useState } from 'react'
+import { Button, Callout, LoadingState } from '@helmx/ui'
 import type { GroupComposerPurpose } from '@helmx/plugin-client'
-import { isPlainObject, type DraftScope } from '@helmx/protocol/browser'
+import type { DraftScope } from '@helmx/protocol/browser'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { isDraftId } from '../lib/target-path-model.js'
 import { useGroupedUi, useHelmxExternalStore, usePluginDocsSubset, useProfilesSlice, useStoreActions } from '../lib/store-context.js'
+import type { AgentTarget } from '../lib/target-path-model.js'
 import { newTopicPreset } from '../shell/contextual-new-topic.js'
 import {
-  canRestoreStandbyDraft, isStandbyDraftDirty, matchingTopic, resolveTopicDraft, standbyDraftKey, subscribeStandbyDrafts, topicById, useStandbyDraft,
+  isStandbyEmpty, standbyDraftKey, useStandbyDraft, useTopic,
 } from './agent-standby/standby-drafts.js'
+import { openNewTopic } from '../shell/new-topic-navigation.js'
 import { AgentStandbyPane } from './AgentStandbyPane.js'
 
 interface GroupEditorProps {
@@ -40,51 +41,29 @@ function StandbyDraftPane({ isSplit, purpose, onPendingDraftChange, ...defaults 
   const { draftScope } = defaults
   const { t } = useWebLocale()
   const store = useHelmxExternalStore()
-  // Keep only the address. The editor and the full standby page share the actual draft.
   const panel = isSplit ? 'split' : 'primary'
-  const [saved, save, clear] = usePersistedState<(Pick<typeof defaults, 'profileId' | 'cwd' | 'nodeId'> & { draftId?: string }) | null>('group-draft-target', null, {
-    scopeKey: purpose ? JSON.stringify([draftScope.pluginId, draftScope.id, purpose.key]) : `${draftScope.pluginId}/${draftScope.id}`, tier: 'session',
-    parse: value => isPlainObject(value) && typeof value.profileId === 'string' && value.profileId
-      && (value.cwd === undefined || typeof value.cwd === 'string') && (value.nodeId === undefined || typeof value.nodeId === 'string')
-      && (purpose ? value.draftId === undefined : isDraftId(value.draftId))
-      ? { profileId: value.profileId, nodeId: value.nodeId, cwd: value.cwd, draftId: value.draftId as string | undefined } : undefined,
-  })
-  // An explicit profile/environment change is local to this editing session until a draft exists.
-  const [selection, select] = useState<typeof saved>(null)
-  const address = selection ?? saved
-  const { profileId, nodeId, cwd } = defaults
-  const held = address?.draftId ? topicById(address.draftId) : undefined
-  const initial = useMemo(() => {
-    const destination = { kind: 'agent' as const, profileId, nodeId, cwd, draftScope }
-    if (purpose) return { ...destination, ...address }
-    if (held && held.draftScope?.pluginId === draftScope.pluginId && held.draftScope.id === draftScope.id) return held
-    return resolveTopicDraft(destination, store)
-  }, [purpose?.key, profileId, nodeId, cwd, draftScope.pluginId, draftScope.id, address, held, store])
-  const target = useSyncExternalStore(subscribeStandbyDrafts,
-    () => initial ?? matchingTopic({ kind: 'agent', ...defaults }, store), () => initial)
-  const key = target && standbyDraftKey({ panel, ...target, purpose: purpose?.key })
+  const [selection, select] = useState<AgentTarget>()
+  const preset = { kind: 'agent' as const, ...defaults }
+  const key = standbyDraftKey({ panel, ...preset, purpose: purpose?.key })
   const draft = useStandbyDraft(key)
-  const empty = canRestoreStandbyDraft(draft)
-  useEffect(() => {
-    if (!target || !key) return
-    // The child may have hydrated its saved text in the same commit.
-    if (empty && saved && !isStandbyDraftDirty(key)) clear()
-    if (!empty && (!saved || saved.draftId !== target.draftId || (selection && saved !== selection))) {
-      save(selection ?? { draftId: target.draftId, profileId: target.profileId, nodeId: target.nodeId, cwd: target.cwd })
-    }
-  }, [empty, target, key, saved, save, clear, selection])
-  // Membership can arrive before the submit response. Keep the retryable draft visible.
-  const pending = draft.sending || !!draft.pendingRequest || draft.conversationId !== undefined
+  const topic = useTopic()
+  // Browsing another project must never silently reassign an existing input.
+  const held = !purpose && (!isStandbyEmpty(draft) || store?.topicPanel()) ? topic : undefined
+  const elsewhere = held && (held.draftScope?.pluginId !== draftScope.pluginId || held.draftScope.id !== draftScope.id)
+  const target = held ?? selection ?? preset
+  const pending = !elsewhere && (draft.sending || !!draft.pendingRequest || draft.conversationId !== undefined)
   useEffect(() => {
     onPendingDraftChange?.(pending)
     return () => onPendingDraftChange?.(false)
   }, [onPendingDraftChange, pending])
   const onSendingChange = purpose?.onSendingChange
   useEffect(() => { onSendingChange?.(draft.sending) }, [draft.sending, onSendingChange])
-  if (!target) return <Callout tone="warn">{t('composer.standby.ambiguousTarget')}</Callout>
-  return <AgentStandbyPane {...target} isSplit={isSplit} embedded purpose={purpose && {
+  if (elsewhere) return <Button size="sm" onClick={() => store && openNewTopic({ target: preset, panel, store, openTarget: store.actions.openTarget })}>
+    {t('conv.pane.newTopic')}
+  </Button>
+  return <AgentStandbyPane {...target} isSplit={isSplit} embedded selectEmbedded={select} purpose={purpose && {
     key: purpose.key,
-    select: ({ profileId, nodeId, cwd }) => select({ profileId, nodeId, cwd }),
-    onAccepted: id => { clear(); purpose.onAccepted(id) },
+    select,
+    onAccepted: purpose.onAccepted,
   }} />
 }

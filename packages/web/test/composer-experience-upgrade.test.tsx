@@ -19,12 +19,12 @@ import { containsSensitiveCredentialPattern } from '@helmx/plugin-client/pure'
 import { isComposerLongDraft } from '../src/conversation/composer-model-layout.js'
 import {
   COMPOSER_DRAFT_KEY, COMPOSER_INPUT_HISTORY_KEY, buildMergedInputHistory, parsePersistedInputHistory,
-  MAX_HISTORY_TEXT_CHARS, conversationDraftScopeKey, pushSessionInputHistory, standbyDraftScopeKey,
+  MAX_HISTORY_TEXT_CHARS, conversationDraftScopeKey, pushSessionInputHistory,
   type InputHistoryItem,
 } from '../src/conversation/composer-persistence.js'
 import { partitionSlashMenuItems, resolvePinnedQuickActions } from '../src/conversation/composer-slash-prefs.js'
 import { getRecoverableDraft, setRecoverableDraft, resetRecoverableDrafts } from '../src/conversation/composer-recovery.js'
-import { resetStandbyDrafts, standbyDraftKey } from '../src/conversation/agent-standby/standby-drafts.js'
+import { resetStandbyDrafts, TOPIC_KEY, getStandbyDraft } from '../src/conversation/agent-standby/standby-drafts.js'
 import { actClick, actKey, actType, buttonByText, flushAct, mockMatchMedia, resetHappyDom, settle, waitForCondition } from './helpers/dom-harness.js'
 import { actPointerDown, findByRole, getByRole, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
 import { findVisibleComposerEditor, readComposerText, setComposerSelection, setComposerText, typeComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
@@ -436,10 +436,9 @@ describe('composer experience upgrades', () => {
     store.uiState.set({ owner: 'host', key: COMPOSER_INPUT_HISTORY_KEY, scopeKey: scopeA }, pushSessionInputHistory([], 'h81'), { tier: 'session' })
     store.uiState.evictScope(scopeA)
     assert.deepEqual([readDraft(scopeA), store.uiState.get({ owner: 'host', key: COMPOSER_INPUT_HISTORY_KEY, scopeKey: scopeA }, [], { tier: 'session' })], [null, []])
-    const sbScope = standbyDraftScopeKey('primary:coder')
-    store.uiState.set({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey: sbScope }, { text: 's', references: [], updatedAt: 1 }, { tier: 'session' })
+    store.uiState.set({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey: scopeA }, { text: 's', references: [], updatedAt: 1 }, { tier: 'session' })
     store.uiState.clearAll()
-    assert.equal(readDraft(sbScope), null)
+    assert.equal(readDraft(scopeA), null)
 
     assert.equal(dispatchComposerInsert({ conversationId: 81, insertText: 'q81' }), false)
     assert.equal(dispatchComposerInsert({ conversationId: 82, insertText: 'q82' }), false)
@@ -546,15 +545,10 @@ describe('composer experience upgrades', () => {
       }))
       const profile: Profile = { id: 'coder', name: 'Coder', model: 'anthropic/claude-sonnet-4-6', starters: [{ label: 'Quick Auto', prompt: 'run quick auto check', autoSend: true }] }
       const sbStore = makeTestStore({ profiles: [profile], assetsLoaded: true, models, primaryTarget: { kind: 'agent', profileId: 'coder' } })
-      let scope = standbyDraftScopeKey(standbyDraftKey({ panel: 'primary', profileId: 'coder' }))
-      const readSbDraft = () => sbStore.uiState.get<{ text: string } | null>({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey: scope }, null, { tier: 'session' })
+      const readSbDraft = () => getStandbyDraft(TOPIC_KEY).text
       const readSbHist = (scopeKey = conversationDraftScopeKey(nextId)) => sbStore.uiState.get<InputHistoryItem[]>({ owner: 'host', key: COMPOSER_INPUT_HISTORY_KEY, scopeKey }, [], { tier: 'session' })
 
-      const newEditor = () => {
-        const draftId = standbyDraftKey({ panel: 'primary', profileId: 'coder' })
-        scope = standbyDraftScopeKey(draftId)
-        return e(AgentStandbyPane, { key: draftId, draftId, profileId: 'coder' })
-      }
+      const newEditor = () => e(AgentStandbyPane, { profileId: 'coder' })
       await withStoreRoot(sbStore, newEditor(), async ({ host, rerender }) => {
         const ta = await waitForComposerEditor(host)
         await typeComposerText(ta, '/clear'); await flushAct(); await actKey(ta, 'Enter'); await flushAct()
@@ -563,20 +557,17 @@ describe('composer experience upgrades', () => {
         await typeComposerText(ta, 'first standby prompt'); await flushAct()
         await actKey(ta, 'Enter')
         await waitForCondition(() => host.textContent?.includes('submit network down') === true)
-        assert.deepEqual([readSbDraft()?.text, readSbHist()], ['first standby prompt', []])
+        assert.deepEqual([readSbDraft(), readSbHist()], ['first standby prompt', []])
 
         failSubmit = false
         await actClick(buttonByText(host, /^Retry$/))
         await waitForCondition(() => submittedTexts.includes('first standby prompt'))
-        assert.deepEqual([readSbDraft(), readSbHist().map((x) => x.text)], [null, ['first standby prompt']])
+        assert.deepEqual([readSbDraft(), readSbHist().map((x) => x.text)], ['', ['first standby prompt']])
 
-        assert.deepEqual(readSbHist(scope), [])
         await rerender(newEditor())
-        sbStore.uiState.set({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey: scope }, { text: 'stale', references: [], updatedAt: 1 }, { tier: 'session' })
         await actClick(buttonByText(host, 'Quick Auto'))
         await waitForCondition(() => submittedTexts.includes('run quick auto check'))
-        assert.deepEqual([readSbDraft(), readSbHist().map((x) => x.text)], [null, ['run quick auto check']])
-        assert.deepEqual(readSbHist(scope), [])
+        assert.deepEqual([readSbDraft(), readSbHist().map((x) => x.text)], ['', ['run quick auto check']])
         assert.deepEqual(readSbHist(conversationDraftScopeKey(201)).map(x => x.text), ['first standby prompt'])
 
         const protector = { ...makePlugin({ id: 'demo:standby-protector', status: 'active' }), protectsContent: true as const }
@@ -586,7 +577,7 @@ describe('composer experience upgrades', () => {
         const privateEditor = await waitForComposerEditor(host)
         await typeComposerText(privateEditor, original)
         assert.equal(readComposerText(privateEditor), original)
-        assert.equal(readSbDraft(), null)
+        assert.equal(readSbDraft(), original)
         await actKey(privateEditor, 'Enter')
         await waitForCondition(() => submittedTexts.includes(original))
         assert.deepEqual(readSbHist(), [])

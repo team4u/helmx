@@ -17,7 +17,7 @@ import {
 } from './standby-model.js'
 import {
   type StandbyDraftState, type StandbyCoordinate, standbyDraftKey, getStandbyDraft, updateStandbyDraft,
-  beginStandbySend, clearStandbyDraft, topicById, unanchored,
+  beginStandbySend, clearStandbyDraft, currentTopic, unanchored,
 } from './standby-drafts.js'
 import {
   newStandbyRequestId, standbyReferences, validStandbyInit, type StandbyPendingRequest, type StandbySubmission,
@@ -127,8 +127,8 @@ export async function executeStandbySend(
   const text = replay?.payload.text ?? record.text.trim()
   if (!replay && !text && (action || (!record.localFiles.length && !record.uploaded.length && !record.references.length))) return 'invalid'
   const init = buildStandbyCreateInit(profileId, record, scope, draft.envCustomized ? undefined : coordinate.workspaceId)
-  const environment = resolveStandbyDefaultEnv(record, project)
-  const workspaceChanged = !replay && !action?.inheritedEnvironment && !record.conversationId && workspaceReferencesChanged(record.references, environment)
+  const environment = record.anchor ?? resolveStandbyDefaultEnv(record, project)
+  const workspaceChanged = !replay && !action?.inheritedEnvironment && (!record.conversationId || !!record.anchor) && workspaceReferencesChanged(record.references, environment)
   const envErr = workspaceChanged ? t('composer.standby.workspaceChanged') : standbyEnvError(record, t) ?? (!action?.inheritedEnvironment && !validStandbyInit(init) ? t('shell.nav.invalidTarget') : null)
   if (envErr !== null) {
     deps.notifyError(t('composer.standby.fixEnvFirst'), envErr)
@@ -165,7 +165,8 @@ export async function executeStandbySend(
     const ready = () => {
       if (stale()) return false
       const current = getStandbyDraft(key)
-      if (!coordinate.purpose && coordinate.draftId && !isSameResolvedTarget(topicById(key) ?? null, { kind: 'agent', ...coordinate })) {
+      const topic = currentTopic()
+      if (!coordinate.purpose && topic && !isSameResolvedTarget(topic, { kind: 'agent', ...coordinate })) {
         throw new Error(t('shell.nav.invalidTarget'))
       }
       deps.assertTarget?.(action?.inheritedEnvironment ? undefined : environment.nodeId)
@@ -207,6 +208,7 @@ export async function executeStandbySend(
         // The original request may never have arrived. Only the original key can claim it.
       }
     }
+    if (record.anchor && !sameJsonValue(record.anchor.scope, scope)) throw new Error(t('shell.nav.invalidTarget'))
     if (!ready()) return 'stale'
     if (action) {
       const { model, thinkingLevel, nextTurnModel, nextTurnThinkingLevel } = record
@@ -219,18 +221,19 @@ export async function executeStandbySend(
     }
     if (conversationId === undefined) {
       const request = pending?.kind === 'create' ? pending : { kind: 'create' as const, requestId: newStandbyRequestId(), submitRequestId: newStandbyRequestId(), init }
-      updateStandbyDraft(key, { pendingRequest: request, uneditedPrefill: undefined })
+      updateStandbyDraft(key, { pendingRequest: request })
       if (stale()) return 'stale'
       inFlight = request
       const created = await deps.create(request.init)
       if (stale()) return 'stale'
       inFlight = undefined
       conversationId = created.id
-      updateStandbyDraft(key, { conversationId, pendingRequest: undefined, submitRequestId: request.submitRequestId })
+      const anchor = { scope, nodeId: created.nodeId ?? 'local', cwd: created.cwd }
+      updateStandbyDraft(key, { conversationId, anchor, pendingRequest: undefined, submitRequestId: request.submitRequestId })
       if (stale()) return 'stale'
       deps.onCreated?.(created.profileId)
       // Project defaults may have changed while the server was creating the conversation.
-      if (workspaceReferencesChanged(references, { nodeId: created.nodeId ?? 'local', cwd: created.cwd })) {
+      if (workspaceReferencesChanged(references, anchor)) {
         throw new Error(t('composer.standby.workspaceChanged'))
       }
     }
@@ -268,7 +271,7 @@ export async function executeStandbySend(
     }
     const submittedRevision = submittedRevisions.get(request) ?? ((request.draftText ?? text) === draft.text ? revision : undefined)
     if (submittedRevision) submittedRevisions.set(request, submittedRevision)
-    updateStandbyDraft(key, { pendingRequest: request, uneditedPrefill: undefined })
+    updateStandbyDraft(key, { pendingRequest: request })
     if (stale()) return 'stale'
     inFlight = request
     const result = await deps.submit(id, request.payload)

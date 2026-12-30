@@ -8,7 +8,7 @@ import { isConversationArchived } from '../conversation/archive-model.js'
 import {
   buildWorkspaceTabItem,
   createEmptyWorkspaceTabsState,
-  isPersistableWorkspaceTabKey, isTopicTabKey,
+  isPersistableWorkspaceTabKey,
   isRightStageFramePruned,
   isWorkspaceTabKeyPruned,
   isWorkspaceTargetPruned,
@@ -28,7 +28,7 @@ import {
 import {
   EMPTY_RIGHT_STAGE,
   excludePrimaryTargetFrame,
-  normalizeRightStageState,
+  normalizeRightStageState, pruneRightStageFrames,
   provisionalRightStageFrame,
   restoreRememberedRightStage,
   rightStageFrameKey,
@@ -40,7 +40,7 @@ import {
 import { rightLayout, selectLocationFrame, type RightLayout } from './workspace-transition.js'
 import { normalizeTabMru } from './tab-mru.js'
 import { isSpaceTargetAvailable, type SpaceTargetInput } from './space-navigation.js'
-import { isPrototypeParamKey, isSameResolvedTarget, type QualifiedUiSpec, type ResolvedTarget } from './types.js'
+import { isSameResolvedTarget, type QualifiedUiSpec, type ResolvedTarget } from './types.js'
 import {
   formatResolvedTargetToken,
   formatRightFrameToken,
@@ -125,7 +125,7 @@ function jsonUtf8Bytes(value: unknown): number {
 
 export function serializeTabRightStage(entry: RememberedTabRightStage | undefined): PersistedTabRightStage | undefined {
   if (!entry) return undefined
-  const stage = normalizeRightStageState(withoutRightStageEntryAnchors(entry.stage))
+  const stage = normalizeRightStageState(withoutRightStageEntryAnchors(pruneRightStageFrames(entry.stage, frame => frame.kind === 'agent')))
   return stage.tabs.length ? encodeStage({ ...entry, stage }) : undefined
 }
 
@@ -148,7 +148,7 @@ export function hydrateTabRightStage(raw: unknown): RememberedTabRightStage | un
     if (frames.length >= MAX_PERSISTED_WORKSPACE_TABS) break
     if (typeof item !== 'string' || item === '') continue
     const parsedFrame = parseRightFrameToken(item)
-    if (!parsedFrame) continue
+    if (!parsedFrame || parsedFrame.kind === 'agent') continue
     // Before plugin screen specs are loaded, keep distinct screen documents apart by
     // a provisional key; reconcile rekeys them to canonical workspaceTabs keys.
     const frame = provisionalRightStageFrame(parsedFrame)
@@ -197,9 +197,7 @@ export function parseWorkspaceSceneSnapshot(raw: unknown): WorkspaceSceneSnapsho
   const readTabs = (entries: unknown, limit: number, open: boolean): PersistedTabScene[] => {
     const result: PersistedTabScene[] = []
     if (!Array.isArray(entries)) return result
-    const valid = (key: string) => !seen.has(key) && (open
-      ? !isPrototypeParamKey(key) && (isTopicTabKey(key) || parseWorkspaceTabKeyToTarget(key) !== null)
-      : isPersistableWorkspaceTabKey(key))
+    const valid = (key: string) => !seen.has(key) && isPersistableWorkspaceTabKey(key)
     for (const item of entries) {
       if (result.length >= limit) break
       const entry = parsePersistedTabEntry(item, valid, open)
@@ -243,7 +241,7 @@ function fitSnapshotToMaxBytes(snapshot: WorkspaceSceneSnapshot, maxBytes = WORK
 }
 
 const formatEntry = (key: string, label: string, target: ResolvedTarget, right?: PersistedTabRightStage, preview = false): PersistedTabScene => ({
-  key, label: target.kind === 'agent' ? '' : label.trim().slice(0, MAX_LABEL_LENGTH), targetToken: formatResolvedTargetToken(target),
+  key, label: label.trim().slice(0, MAX_LABEL_LENGTH), targetToken: formatResolvedTargetToken(target),
   ...(preview ? { preview: true } : {}),
   ...(right !== undefined ? { right } : {}),
 })
@@ -258,9 +256,9 @@ function sceneWriter(input: SerializeWorkspaceSceneInput) {
   const local = new Set<string>()
   for (const { key, fixed, preview, label } of workspaceTabs.strip.tabs) {
     if (tabs.size >= MAX_PERSISTED_WORKSPACE_TABS && local.size >= MAX_PERSISTED_WORKSPACE_TABS) break
-    const durable = !fixed && !preview && !key.startsWith('agent:')
+    const durable = !fixed && !preview
     if (tabs.size >= MAX_PERSISTED_WORKSPACE_TABS && !durable) continue
-    if (tabs.has(key) || (!isTopicTabKey(key) && !parseWorkspaceTabKeyToTarget(key))) continue
+    if (tabs.has(key) || !isPersistableWorkspaceTabKey(key)) continue
     const target = key === primary ? activePrimaryTarget : resolveWorkspaceTabTarget(workspaceTabs, key)
     if (!target) continue
     const right = key === (rightLockKey ?? primary) && activeRightStage ? activeRightStage : tabRightMemory.get(key)
@@ -278,14 +276,8 @@ function sceneWriter(input: SerializeWorkspaceSceneInput) {
     const included = new Set(keys)
     const mru = normalizeTabMru(workspaceTabs.strip.mru, included, keys)
     const activeKey = resolveActiveKey(primary && included.has(primary) ? primary : workspaceTabs.strip.activeKey, included, mru)
-    const forTier = (entry: PersistedTabScene) => {
-      if (tier === 'session' || !entry.right?.tabs.some(token => token.startsWith('a/'))) return entry
-      const right = parsePersistedTabRightStage({ ...entry.right, tabs: entry.right.tabs.filter(token => !token.startsWith('a/')) })
-      return { ...entry, right }
-    }
-    const recentlyClosed = closed.filter(entry => !included.has(entry.key) && (tier === 'session' || !isTopicTabKey(entry.key)))
-      .slice(0, MAX_RECENTLY_CLOSED_WORKSPACE_TABS).map(forTier)
-    const stored = keys.map(key => forTier(tabs.get(key)!))
+    const recentlyClosed = closed.filter(entry => !included.has(entry.key)).slice(0, MAX_RECENTLY_CLOSED_WORKSPACE_TABS)
+    const stored = keys.map(key => tabs.get(key)!)
     return fitSnapshotToMaxBytes({
       version: 2, activeKey, tabs: stored, mru, recentlyClosed,
       ...(rightLockKey && stored.some(tab => tab.key === rightLockKey && tab.right) && { rightLockKey }),
@@ -393,7 +385,7 @@ export function resolveHomeLandingFromScene(
   if (target.kind === 'conversation') {
     const conv = catalog.conversations.find((c) => c.id === target.conversationId)
     if (!conv || isConversationArchived(conv)) return null
-  } else if ((target.kind === 'agent' || (target.kind === 'screen' && catalog.pluginsLoaded)) && !isSpaceTargetAvailable(target, spaceInput)) {
+  } else if (target.kind === 'screen' && catalog.pluginsLoaded && !isSpaceTargetAvailable(target, spaceInput)) {
     return null
   }
   // Only the reconciled map knows which frames survived directory hydration.

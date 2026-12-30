@@ -3,14 +3,12 @@ import { useSyncExternalStore } from 'react'
 import { isPrototypeParamKey, type ConversationSummary } from '@helmx/protocol/browser'
 import { subscribeWithSelector } from 'zustand/middleware'
 import { createStore } from 'zustand/vanilla'
-import { agentStandbyTarget, isDraftId, type AgentTarget } from '../../lib/target-path-model.js'
+import type { AgentTarget } from '../../lib/target-path-model.js'
 import { HELMX_MAX_ATTACHMENT_BYTES } from '../composer-drag-drop.js'
 import { patchComposerContent, type ComposerContent, type PendingAttachment } from '../composer-model.js'
 import { clearStandbyFocusRequest } from '../standby-focus.js'
 import type { StandbyPendingRequest } from './standby-request.js'
-import type { HelmxExternalStore } from '../../lib/helmx-store.js'
-import { defaultDraftScope } from '../../lib/conversation-directory.js'
-import { resolveStandbyDefaultEnv, resolveStandbyDraft } from './standby-model.js'
+import { isSameResolvedTarget } from '../../lib/types.js'
 
 interface StandbyLocalFile {
   key: string
@@ -25,9 +23,6 @@ export interface StandbyDraftState extends ComposerContent {
   [attempt]?: symbol
   pendingRequest?: StandbyPendingRequest
   submitRequestId?: string
-  /** An untouched suggestion must not evict a user draft from the session quota. */
-  uneditedPrefill?: true
-  restored?: true
   selection?: { start: number; end: number; direction: 'forward' | 'backward' | 'none'; scrollTop: number }
   localFiles: StandbyLocalFile[]
   uploaded: StandbyUploadedAttachment[]
@@ -45,6 +40,7 @@ export interface StandbyDraftState extends ComposerContent {
   envCustomized: boolean
   envNodeId: string | undefined
   envCwd: string | undefined
+  anchor?: { scope?: AgentTarget['draftScope']; nodeId: string; cwd?: string }
   conversationId: number | undefined
   inputMeta: Readonly<Record<string, unknown>> | undefined
   sending: boolean
@@ -72,6 +68,7 @@ export const EMPTY_STANDBY_DIRTY_KEYS: ReadonlyArray<string> = []
 
 interface StandbyStoreState {
   readonly drafts: ReadonlyMap<string, StandbyDraftState>
+  readonly topic?: AgentTarget
   readonly epoch: number
   readonly dirtyKeys: ReadonlyArray<string>
 }
@@ -93,16 +90,7 @@ const hasModelSelection = (d: StandbyDraftState) => !!(d.model || d.nextTurnMode
 const isStandbyRecordDirty = (d: StandbyDraftState): boolean =>
   hasStandbyMessage(d) || d.envCustomized || hasModelSelection(d)
 
-export function resetEmptyTopicModel(key: string): void {
-  const draft = getStandbyDraft(key)
-  if (!hasModelSelection(draft) || hasStandbyMessage(draft)) return
-  updateStandbyDraft(key, {
-    model: undefined, thinkingLevel: undefined, nextTurnModel: undefined, nextTurnThinkingLevel: undefined,
-    templateModelRollback: undefined, thinkingLevelSynced: undefined,
-  })
-}
-
-export const canRestoreStandbyDraft = (draft: StandbyDraftState): boolean =>
+export const isStandbyEmpty = (draft: StandbyDraftState): boolean =>
   draft.text === '' && !isStandbyRecordDirty(draft)
 
 function setStandbyDrafts(drafts: Map<string, StandbyDraftState>, changedKey?: string): void {
@@ -131,92 +119,39 @@ export interface StandbyCoordinate extends Omit<AgentTarget, 'kind'> {
   panel: 'primary' | 'split'
 }
 
-type Topic = AgentTarget & { draftId: string }
-// Tabs and embedded editors refer to the same draft even when its destination changes.
-const topics = new Map<string, Topic>()
-export const topicById = (id: string) => topics.get(id)
-export const forgetTopic = (id: string) => topics.delete(id)
-export function registerTopic(target: AgentTarget) {
-  if (target.draftId && !topics.has(target.draftId)) topics.set(target.draftId, { ...target, draftId: target.draftId })
-}
+// The ordinary editor is window-local. Only independent prompts have their own keys.
+export const TOPIC_KEY = 'new'
 export const subscribeStandbyDrafts = standbyStore.subscribe
-
-type TopicCatalog = Pick<HelmxExternalStore, 'getGroupedUi' | 'getPluginDoc'> | null
-
-function topicEnvironment(target: AgentTarget, draft: StandbyDraftState, store?: TopicCatalog) {
-  const scope = target.draftScope ?? (store && defaultDraftScope(store.getGroupedUi().sidebarItems, store.getPluginDoc))
-  const record = resolveStandbyDraft(draft, target)
-  const env = resolveStandbyDefaultEnv(record)
-  return { ...env, scope, workspaceId: draft.envCustomized ? undefined : target.workspaceId, explicit: record.envCustomized }
-}
-
-function sameEnvironment(a: ReturnType<typeof topicEnvironment>, b: ReturnType<typeof topicEnvironment>) {
-  return a.scope?.pluginId === b.scope?.pluginId && a.scope?.id === b.scope?.id && a.workspaceId === b.workspaceId &&
-    a.nodeId === b.nodeId && a.cwd === b.cwd && a.explicit === b.explicit
-}
-
-function findTopics(target: AgentTarget, store?: TopicCatalog, desiredDraft = EMPTY_STANDBY_DRAFT, exclude?: string) {
-  const desired = topicEnvironment(target, desiredDraft, store)
-  let empty: Topic | undefined
-  let occupied: Topic | undefined
-  for (const [id, topic] of topics) {
-    if (id === exclude || target.profileId !== topic.profileId) continue
-    const draft = getStandbyDraft(id)
-    if (!sameEnvironment(desired, topicEnvironment(topic, draft, store))) continue
-    if (canRestoreStandbyDraft(draft)) empty = topic
-    else if (occupied) return { topic: occupied, ambiguous: true }
-    else occupied = topic
-  }
-  return { topic: occupied ?? empty, ambiguous: false }
-}
-
-export function matchingTopic(target: AgentTarget, store?: TopicCatalog): Topic | undefined {
-  const match = findTopics(target, store)
-  return match.ambiguous ? undefined : match.topic
-}
-
-export function resolveTopicDraft(target: AgentTarget): Topic
-export function resolveTopicDraft(target: AgentTarget, store: TopicCatalog): Topic | undefined
-export function resolveTopicDraft(target: AgentTarget, store?: TopicCatalog): Topic | undefined {
-  const known = target.draftId && topicById(target.draftId)
-  if (known) return known
-  const match = findTopics(target, store)
-  if (match.ambiguous && store !== undefined) return
-  if (match.topic) return match.topic
-  const draftId = isDraftId(target.draftId) ? target.draftId : Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')
-  const topic = { ...agentStandbyTarget(target.profileId, target.draftScope, target), draftId }
-  topics.set(draftId, topic)
-  return topic
-}
-
-/** Catalog refresh can make formerly distinct destinations equal. Only an explicit draft identifies the user's intent. */
-export function topicForNavigation(target: AgentTarget, store: HelmxExternalStore | null): Topic | undefined {
-  const topic = resolveTopicDraft(target, store)
-  if (topic) return topic
-  store?.actions.pushNotice({ type: 'notification', level: 'warning', title: store.ttInternal('composer.standby.ambiguousTarget') })
-}
-
-export function conflictingTopic(draftId: string, target: AgentTarget, store?: TopicCatalog, proposed = EMPTY_STANDBY_DRAFT): Topic | undefined {
-  const other = findTopics(target, store, proposed, draftId).topic
-  if (other && !canRestoreStandbyDraft(getStandbyDraft(other.draftId))) return other
-}
-
-function changesToOccupiedEnvironment(topic: Topic, current: StandbyDraftState, next: StandbyDraftState, store: TopicCatalog) {
-  return !sameEnvironment(topicEnvironment(topic, current, store), topicEnvironment(topic, next, store)) &&
-    !!conflictingTopic(topic.draftId, topic, store, next)
-}
-
-export function configureTopic(draftId: string, target: AgentTarget, store?: TopicCatalog): Topic | undefined {
-  if (conflictingTopic(draftId, target, store)) return
-  const topic = { ...target, draftId }
-  topics.set(draftId, topic)
-  updateStandbyDraft(draftId, { envCustomized: false, envNodeId: undefined, envCwd: undefined, error: null })
-  return topic
-}
+export const currentTopic = () => standbyStore.getState().topic
+export const useTopic = () => useSyncExternalStore(standbyStore.subscribe, currentTopic, () => undefined)
 
 export function standbyDraftKey(c: StandbyCoordinate): string {
-  if (c.purpose !== undefined) return JSON.stringify([c.draftScope?.pluginId, c.draftScope?.id, c.purpose])
-  return c.draftId ?? resolveTopicDraft(agentStandbyTarget(c.profileId, c.draftScope, c)).draftId
+  return c.purpose === undefined ? TOPIC_KEY : JSON.stringify([c.draftScope?.pluginId, c.draftScope?.id, c.purpose])
+}
+
+export function topicLocked() {
+  const draft = getStandbyDraft(TOPIC_KEY)
+  return draft.sending || !!draft.pendingRequest || draft.conversationId !== undefined
+}
+
+export function selectTopic(target: AgentTarget, resetEnvironment = false): AgentTarget {
+  const previous = currentTopic()
+  const changed = !isSameResolvedTarget(previous ?? null, target)
+  if (previous && topicLocked()) return previous
+  if (changed) standbyStore.setState({ topic: target })
+  const environmentChanged = previous && (previous.draftScope?.pluginId !== target.draftScope?.pluginId ||
+    previous.draftScope?.id !== target.draftScope?.id || previous.nodeId !== target.nodeId || previous.cwd !== target.cwd ||
+    previous.workspaceId !== target.workspaceId)
+  if (resetEnvironment || environmentChanged) {
+    updateStandbyDraft(TOPIC_KEY, { envCustomized: false, envNodeId: undefined, envCwd: undefined, error: null })
+  }
+  return target
+}
+
+export function discardTopic() {
+  clearStandbyFocusRequest()
+  standbyStore.setState(state => ({ topic: undefined, epoch: state.epoch + 1 }))
+  clearStandbyDraft(TOPIC_KEY)
 }
 
 export const getStandbyDraft = (key: string): StandbyDraftState => standbyStore.getState().drafts.get(key) ?? EMPTY_STANDBY_DRAFT
@@ -224,14 +159,8 @@ export const getStandbyDraft = (key: string): StandbyDraftState => standbyStore.
 export function updateStandbyDraft(key: string, patch: Partial<StandbyDraftState>): StandbyDraftState {
   const previous = getStandbyDraft(key)
   const next = patchComposerContent(previous, patch)
-  if (next.text !== previous.text) {
-    if (!patch.restored) delete next.restored
-    delete next.selection
-  }
+  if (next.text !== previous.text) delete next.selection
   if (!next.sending) delete next[attempt]
-  if (previous.uneditedPrefill && (next.text !== previous.text || next.references !== previous.references)) {
-    delete next.uneditedPrefill
-  }
   const drafts = new Map(standbyStore.getState().drafts)
   drafts.set(key, next)
   setStandbyDrafts(drafts, key)
@@ -270,16 +199,9 @@ export function setStandbyDraftInputMeta(key: string, metaKey: string, value: un
   updateStandbyDraft(key, { inputMeta: Object.keys(next).length > 0 ? next : undefined })
 }
 
-export function clearStandbyDraft(key: string, store?: TopicCatalog): void {
+export function clearStandbyDraft(key: string): void {
   const drafts = new Map(standbyStore.getState().drafts)
-  const current = drafts.get(key)
-  if (!current) return
-  const topic = topicById(key)
-  if (store && topic && changesToOccupiedEnvironment(topic, current, EMPTY_STANDBY_DRAFT, store)) {
-    const { envCustomized, envNodeId, envCwd } = current
-    drafts.set(key, { ...EMPTY_STANDBY_DRAFT, envCustomized, envNodeId, envCwd })
-  } else drafts.delete(key)
-  setStandbyDrafts(drafts, key)
+  if (drafts.delete(key)) setStandbyDrafts(drafts, key)
 }
 
 export const isAnchoredConversationProgressed = (
@@ -290,7 +212,7 @@ export const releaseStandbyAnchor = (key: string): boolean => detachStandbyDraft
 
 // Uploaded IDs belong to the anchored conversation, even if a drop finished during submission.
 export function unanchored(draft: StandbyDraftState): StandbyDraftState {
-  return patchComposerContent(draft, { conversationId: undefined, pendingRequest: undefined, submitRequestId: undefined, uploaded: [], error: null, thinkingLevelSynced: undefined })
+  return patchComposerContent(draft, { conversationId: undefined, anchor: undefined, pendingRequest: undefined, submitRequestId: undefined, uploaded: [], error: null, thinkingLevelSynced: undefined })
 }
 
 function detachStandbyDraftsWhere(shouldDetach: (id: number, key: string) => boolean, explicit = false): boolean {
@@ -327,13 +249,12 @@ export function reconcileAnchoredStandbyDrafts(
 }
 
 export function resetStandbyDrafts(): void {
-  topics.clear()
   clearStandbyFocusRequest()
   const state = standbyStore.getState()
   standbyStore.setState({
     drafts: new Map(),
     dirtyKeys: EMPTY_STANDBY_DIRTY_KEYS,
-    epoch: state.epoch + 1,
+    topic: undefined, epoch: state.epoch + 1,
   })
 }
 

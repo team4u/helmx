@@ -9,7 +9,7 @@ import * as React from 'react'
 import { act } from 'react'
 import { renderToString } from 'react-dom/server'
 import { getStandbyFocusRequest } from '../src/conversation/standby-focus.js'
-import { resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/agent-standby/standby-drafts.js'
+import { getStandbyDraft, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/agent-standby/standby-drafts.js'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { patchOverviewSearchDebounceMs } from '../src/overview/overview-model.js'
 import { applyEventFrame, applyTransientLiveFrame } from '../src/lib/live-state.js'
@@ -322,7 +322,7 @@ test('总览加载、失败和项目归档都保留分屏范围，归档后关�
   }, true)
 })
 
-test('手机总览从分屏新建项目会话，聚焦该范围并保留前一目录的草稿入口', async () => {
+test('手机总览从分屏新建项目会话，聚焦该范围并保留原标签输入', async () => {
   const media = mockMatchMedia((q) => q.includes('max-width'), { innerWidth: 390 })
   try {
     const old = { kind: 'agent' as const, profileId: 'coder', draftScope: { pluginId: 'demo:teams', id: 'a' }, cwd: '/before' }
@@ -333,12 +333,10 @@ test('手机总览从分屏新建项目会话，聚焦该范围并保留前一�
     await withOverview(store, async ({ container }) => {
       await actClick(container.querySelector<HTMLButtonElement>('.overview-scoped-newtopic-btn')!)
       const current = { kind: old.kind, profileId: old.profileId, draftScope: old.draftScope }
-      assert.deepEqual(store.getRightTarget(), { ...current, draftId: standbyDraftKey({ panel: 'split', ...current }) })
+      assert.deepEqual(store.getRightTarget(), current)
+      assert.equal(getStandbyDraft('new').text, 'earlier')
       assert.equal(getStandbyFocusRequest()?.panel, 'split')
       assert.deepEqual(getStandbyFocusRequest()?.draftScope, old.draftScope)
-      const draftId = standbyDraftKey({ panel: 'split', ...old })
-      await runAct(async () => store.actions.activateRightTab(`a:draft:${draftId}`))
-      assert.deepEqual(store.getRightTarget(), { ...old, draftId })
     }, true)
   } finally { media.restore(); resetStandbyDrafts() }
 })
@@ -862,7 +860,7 @@ test('ConversationOverview：数据就绪门控、空态清除、紧凑卡片与
     assert.deepEqual([splitStore.getNavSlice().rightTarget, splitStore.getNavSlice().primaryTarget], [{ kind: 'overview' }, { kind: 'conversation', conversationId: 99 }])
     await closePreview()
     await actClick(container.querySelector<HTMLButtonElement>('.overview-newtopic-btn')!)
-    assert.deepEqual(splitStore.getNavSlice().rightTarget, { kind: 'agent', profileId: 'assistant', draftId: standbyDraftKey({ panel: 'split', profileId: 'assistant' }) })
+    assert.deepEqual(splitStore.getNavSlice().rightTarget, { kind: 'agent', profileId: 'assistant' })
   }, true)
 })
 

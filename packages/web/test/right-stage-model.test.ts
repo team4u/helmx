@@ -39,7 +39,7 @@ test('帧键映射 + 页签打开/预览/固定/激活/关闭 + 容量淘汰 + �
     [{ kind: 'workbench', conversationId: 5, tab: 'changes' }, 'wb:5:changes'],
     [{ kind: 'file', conversationId: 7, path: 'src/App.tsx', startLine: 10 }, 'file:7:src/App.tsx'],
     [{ kind: 'artifact', artifactId: 'art-1', conversationId: 7 }, 'artifact:art-1'],
-    [{ kind: 'agent', profileId: 'coder' }, 'a:coder'],
+    [{ kind: 'agent', profileId: 'coder' }, 'a:new'],
     [{ kind: 'screen', pluginId: 'builtin:changes', screenId: 'inspector' }, 'views:builtin:changes/inspector'],
     [{ kind: 'overview' }, 'overview'],
     [{ kind: 'plugins' }, 'settings:plugins'],
@@ -201,13 +201,14 @@ test('历史策略、伴随记忆 LRU、主目标去重与插件裁剪', () => {
   const agent = { kind: 'agent', profileId: 'coder' } as const
   const frames = [wb, note('a.md'), pItem, overview, agent]
   const multi = frames.reduce((stage, frame) => openRightStageTab(stage, frame), EMPTY_RIGHT_STAGE)
-  const keys = ['wb:primary:artifacts', 'views:builtin:notes/library', 'settings:plugins', 'overview', 'a:coder']
+  const keys = ['wb:primary:artifacts', 'views:builtin:notes/library', 'settings:plugins', 'overview', 'a:new']
   for (const [index, primary] of frames.entries()) {
     if (primary.kind === 'workbench') continue
     assert.ok(isDuplicateOfPrimaryTarget(primary, primary))
     assert.deepEqual(keysOf(excludePrimaryTargetFrame(multi, primary)), keys.filter((_, i) => i !== index))
   }
   assert.deepEqual(keysOf(excludePrimaryTargetFrame(multi, note('b.md'))), keys)
+  assert.ok(isDuplicateOfPrimaryTarget({ ...agent, cwd: '/b' }, { ...agent, cwd: '/a' }))
   assert.ok(isDuplicateOfPrimaryTarget(c1, c1))
   assert.deepEqual(keysOf(excludePrimaryTargetFrame(openRightStageTab(remembered, c1), c1)), ['wb:1:artifacts', 'c:2', 'file:1:README.md'])
   for (const [frame, primary] of [
@@ -216,7 +217,6 @@ test('历史策略、伴随记忆 LRU、主目标去重与插件裁剪', () => {
     [{ kind: 'artifact', artifactId: 'a1', conversationId: 1 }, c1],
     [c2, c1], [pItem, pList], [note('b.md'), note('a.md')],
     [{ ...overview, params: { bucket: 'running' } }, overview],
-    [{ ...agent, cwd: '/b' }, { ...agent, cwd: '/a' }],
   ] as const) assert.equal(isDuplicateOfPrimaryTarget(frame, primary), false)
 
   assert.deepEqual(parsePluginWorkbenchTab('plugin:builtin:changes/diff'), { pluginId: 'builtin:changes', panelId: 'diff' })
@@ -235,29 +235,29 @@ test('replaceRightStageTab、reorderRightStageTab 与 right-stage-view-model 锁
       openRightStageTab(openRightStageTab(EMPTY_RIGHT_STAGE, { kind: 'workbench', conversationId: 1, tab: 'files' }), { kind: 'agent', profileId: 'notes' }, { mode: 'preview' }),
       { kind: 'overview' },
     ),
-    'a:notes',
+    'a:new',
   )
-  assert.equal(base.previewKey, 'a:notes')
+  assert.equal(base.previewKey, 'a:new')
 
-  const committed = replaceRightStageTab(base, 'a:notes', { kind: 'conversation', conversationId: 99 }, { mode: 'pinned' })
+  const committed = replaceRightStageTab(base, 'a:new', { kind: 'conversation', conversationId: 99 }, { mode: 'pinned' })
   assert.deepEqual(keysOf(committed), ['wb:1:files', 'c:99', 'overview'])
-  assert.ok(committed.activeKey === 'c:99' && committed.previewKey === undefined && committed.mru[0] === 'c:99' && !committed.mru.includes('a:notes'))
+  assert.ok(committed.activeKey === 'c:99' && committed.previewKey === undefined && committed.mru[0] === 'c:99' && !committed.mru.includes('a:new'))
 
-  const switched = replaceRightStageTab(base, 'a:notes', { kind: 'agent', profileId: 'coder' })
-  assert.deepEqual(keysOf(switched), ['wb:1:files', 'a:coder', 'overview'])
-  assert.ok(switched.activeKey === 'a:coder' && switched.previewKey === 'a:coder')
+  const switched = replaceRightStageTab(base, 'a:new', { kind: 'agent', profileId: 'coder' })
+  assert.deepEqual(keysOf(switched), ['wb:1:files', 'a:new', 'overview'])
+  assert.ok(switched.activeKey === 'a:new' && switched.previewKey === 'a:new')
 
-  const envUpdated = replaceRightStageTab(switched, 'a:coder', { kind: 'agent', profileId: 'coder', nodeId: 'remote-1', cwd: '/srv' })
-  assert.ok(envUpdated.previewKey === 'a:coder')
+  const envUpdated = replaceRightStageTab(switched, 'a:new', { kind: 'agent', profileId: 'coder', nodeId: 'remote-1', cwd: '/srv' })
+  assert.ok(envUpdated.previewKey === 'a:new')
   assert.deepEqual(envUpdated.tabs[1], { kind: 'agent', profileId: 'coder', nodeId: 'remote-1', cwd: '/srv' })
 
   let both = openRightStageTab(EMPTY_RIGHT_STAGE, { kind: 'conversation', conversationId: 99 }, { mode: 'preview' })
   both = openRightStageTab(both, { kind: 'agent', profileId: 'notes' }, { mode: 'pinned' })
-  const deduped = replaceRightStageTab(both, 'a:notes', { kind: 'conversation', conversationId: 99 })
+  const deduped = replaceRightStageTab(both, 'a:new', { kind: 'conversation', conversationId: 99 })
   assert.deepEqual(keysOf(deduped), ['c:99'])
   assert.ok(deduped.activeKey === 'c:99' && deduped.previewKey === undefined)
 
-  const fallback = replaceRightStageTab(EMPTY_RIGHT_STAGE, 'a:notes', { kind: 'conversation', conversationId: 42 }, { mode: 'pinned' })
+  const fallback = replaceRightStageTab(EMPTY_RIGHT_STAGE, 'a:new', { kind: 'conversation', conversationId: 42 }, { mode: 'pinned' })
   assert.deepEqual(keysOf(fallback), ['c:42'])
 
   // reorderRightStageTab

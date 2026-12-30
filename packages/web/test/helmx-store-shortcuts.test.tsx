@@ -1,6 +1,5 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { standbyDraftKey } from '../src/conversation/agent-standby/standby-drafts.js'
 import { afterEach, describe, test, vi } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
@@ -448,7 +447,7 @@ describe('helmx-store-shortcuts', () => {
 
     // Mod+Shift+O from overview opens the first selectable role and then toggles the picker.
     assert.equal(dispatchWindowKey({ ...modInit('O'), shiftKey: true }).defaultPrevented, true)
-    assert.deepEqual(capturedStore?.primaryTarget, { kind: 'agent', profileId: 'assistant', draftId: standbyDraftKey({ panel: 'primary', profileId: 'assistant' }) })
+    assert.deepEqual(capturedStore?.primaryTarget, { kind: 'agent', profileId: 'assistant' })
 
     await withShortcutListener(async (fired) => {
       assert.equal(dispatchWindowKey({ ...modInit('O'), shiftKey: true }).defaultPrevented, true)
@@ -466,7 +465,7 @@ describe('helmx-store-shortcuts', () => {
       // The focused Coder conversation supplies the role, but its transient environment stays behind.
       await act(async () => capturedStore?.openTarget({ kind: 'conversation', conversationId: 1 }))
       assert.equal(dispatchWindowKey({ ...modInit('O'), shiftKey: true }).defaultPrevented, true)
-      assert.deepEqual(capturedStore?.primaryTarget, { kind: 'agent', profileId: 'coder', draftId: standbyDraftKey({ panel: 'primary', profileId: 'coder' }) })
+      assert.deepEqual(capturedStore?.primaryTarget, { kind: 'agent', profileId: 'coder' })
       let n = fired.length
       assert.equal(dispatchWindowKey({ key: '。', code: 'Period', ctrlKey: true }).defaultPrevented, true)
       assert.deepEqual(fired.slice(n), [{ action: 'run-plugin-command', panel: 'primary', pluginId: 'ext:plan-like', commandId: 'toggle-mode' }])

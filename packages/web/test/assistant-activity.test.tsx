@@ -1,6 +1,5 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { standbyDraftKey } from '../src/conversation/agent-standby/standby-drafts.js'
 import { act, useLayoutEffect } from 'react'
 import { createPortal } from 'react-dom'
 import { afterEach, test, vi } from 'vitest'
@@ -153,9 +152,9 @@ test('assistant shortcut ignores other profiles, non-human roots, children, arch
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 7 })
   store.updateLive(s => ({ ...s, conversations: s.conversations.filter(c => c.id < 7) }))
   store.actions.openTarget('assistant')
-  assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', draftScope: { pluginId, id: 'home' }, draftId: standbyDraftKey({ panel: 'primary', profileId: 'assistant', draftScope: { pluginId, id: 'home' } }) })
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', draftScope: { pluginId, id: 'home' } })
   store.updateLive(s => ({ ...s, conversations: [...s.conversations, makeConversation(10)] }))
-  assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', draftScope: { pluginId, id: 'home' }, draftId: standbyDraftKey({ panel: 'primary', profileId: 'assistant', draftScope: { pluginId, id: 'home' } }) })
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', draftScope: { pluginId, id: 'home' } })
 })
 
 test('a scoped assistant keeps project changes while the shortcut opens a personal conversation', async () => {
@@ -166,7 +165,7 @@ test('a scoped assistant keeps project changes while the shortcut opens a person
     act(() => store.actions.openTarget('assistant'))
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 8 })
     await actClick(mustQuery(host, '.sidebar-new-topic-btn'))
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', draftScope: { pluginId, id: 'home' }, draftId: standbyDraftKey({ panel: 'primary', profileId: 'assistant', draftScope: { pluginId, id: 'home' } }) })
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', draftScope: { pluginId, id: 'home' } })
   }, { tooltip: true })
 })
 

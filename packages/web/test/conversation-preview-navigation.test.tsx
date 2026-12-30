@@ -87,7 +87,7 @@ test('new topic hands the preview off to the standby editor for the source profi
   await withStoreRoot(store, <Preview />, async () => {
     await openMenuAndClick(mustQuery(page(), '.pane-more-menu button'), /New topic/)
     const target = store.getRightTarget()
-    assert.ok(target?.kind === 'agent' && target.profileId === 'coder' && target.draftId)
+    assert.ok(target?.kind === 'agent' && target.profileId === 'coder')
     assert.ok(!document.querySelector('.conversation-preview'))
   })
 })

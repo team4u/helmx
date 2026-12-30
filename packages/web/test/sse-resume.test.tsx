@@ -1362,8 +1362,8 @@ describe('sse-resume', () => {
         await h.waitFor((o) => o.sseConnected && o.conversations.length === 1)
         await flushMacrotask(25)
         const fallback = h.store().primaryTarget
-        assert.ok(fallback.kind === 'agent' && fallback.draftId)
-        assert.deepEqual(fallback, { kind: 'agent', draftId: fallback.draftId, profileId: 'assistant' })
+        assert.ok(fallback.kind === 'agent')
+        assert.deepEqual(fallback, { kind: 'agent', profileId: 'assistant' })
         assert.deepEqual(h.store().rightTarget, { kind: 'conversation', conversationId: 4 })
         assert.deepEqual(h.store().rightStage.tabs, [{ kind: 'conversation', conversationId: 4 }])
         assert.equal(h.store().activeModal, null)

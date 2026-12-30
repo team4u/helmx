@@ -412,13 +412,9 @@ function standby(onAction: () => unknown = () => ({ resources: [{ id: 'doc', kin
   const h = createBuiltinHostHarness({ pluginId, docs: { directory }, onAction })
   const changes: unknown[] = []
   const setDraftScope: ComposerScopePickerSlotProps['setDraftScope'] = (scope, env) => changes.push([scope, env])
-  const moves: unknown[] = []
-  const draft: NonNullable<ComposerScopePickerSlotProps['carryDraft']> = {
-    references: 2, files: 3, blocked: false, move: (scope, env) => moves.push([scope, env]),
-  }
-  const picker = (draftScope?: typeof scope, carryDraft?: ComposerScopePickerSlotProps['carryDraft']) =>
-    <Picker setDraftScope={setDraftScope} draftScope={draftScope} carryDraft={carryDraft}/>
-  return { h, changes, picker, draft, moves }
+  const picker = (draftScope?: typeof scope) =>
+    <Picker setDraftScope={setDraftScope} draftScope={draftScope}/>
+  return { h, changes, picker }
 }
 
 test('standby picker shows a text label, searches with the keyboard and creates a project', async () => {
@@ -465,118 +461,6 @@ test('scoped standby offers another project, working directories, project defaul
       await actClick(button(label))
     }
     assert.deepEqual(changes, [[scope, { workspaceId: 'doc', nodeId: 'local', cwd: '/docs' }], [scope, undefined], [{ pluginId, id: 'beta' }, undefined]])
-  })
-})
-
-const moveDraft = 'Move draft to another project'
-const draftReview = () => mustQuery<HTMLElement>(document.body, '[role="alertdialog"]')
-
-test('standby keeps ordinary switches isolated and moves a personal draft only after reviewing the destination', async () => {
-  const { h, picker, changes, draft, moves } = standby()
-  await h.withMount(picker(undefined, draft), async ({ container }) => {
-    const trigger = buttonByText(container, 'Beta')
-    const target = [scope, { nodeId: 'build', cwd: '/src' }]
-    await actClick(trigger)
-    await actClick(button('Alpha'))
-    assert.deepEqual(changes, [[scope, undefined]])
-    await actClick(trigger)
-    await actClick(button(moveDraft))
-    const search = mustQuery<HTMLInputElement>(document.body, '[role="combobox"]')
-    await actType(search, 'alp')
-    await actKey(search, 'Enter')
-    assert.match(draftReview().textContent!, /resources and access permissions.*Beta.*Alpha.*build · \/src.*References2.*Attachments3/)
-    await actClick(buttonByText(draftReview(), 'Cancel'))
-    assert.ok(!document.querySelector('[role="alertdialog"]'))
-    assert.equal(search.value, 'alp')
-    await waitForCondition(() => document.activeElement === search)
-    assert.deepEqual(moves, [])
-    await actClick(button('Alpha'))
-    await actClick(buttonByText(draftReview(), 'Move draft'))
-    assert.deepEqual(moves, [target])
-    assert.deepEqual(changes, [[scope, undefined]])
-    assert.equal(trigger.getAttribute('aria-expanded'), 'false')
-  })
-})
-
-test('mobile draft move lists only other active projects, reviews system defaults and lets the user go back', async () => {
-  onTestFinished(mockMatchMedia(query => /max-width|coarse/.test(query), { innerWidth: 375 }).restore)
-  const { h, picker, changes, draft, moves } = standby()
-  await h.withMount(picker(scope, { ...draft, references: 0, files: 0 }), async ({ container }) => {
-    await actClick(buttonByText(container, 'Alpha'))
-    const sheet = mustQuery<HTMLElement>(document.body, '.helmx-mobile-sheet')
-    await actClick(buttonByText(sheet, moveDraft))
-    assert.deepEqual([...sheet.querySelectorAll('[role="option"]')].map(row => row.textContent), ['Beta'])
-    await actClick(buttonByText(sheet, 'Back'))
-    assert.ok(buttonByText(sheet, 'Use project defaults'))
-    await actClick(buttonByText(sheet, moveDraft))
-    await actClick(buttonByText(sheet, 'Beta'))
-    assert.match(draftReview().textContent!, /FromAlpha.*To projectBeta.*System default.*References0.*Attachments0/)
-    await actKey(draftReview(), 'Escape')
-    assert.deepEqual(moves, [])
-    assert.ok(sheet.isConnected)
-    await actClick(buttonByText(sheet, 'Beta'))
-    await actClick(buttonByText(draftReview(), 'Move draft'))
-    assert.deepEqual(moves, [[{ pluginId, id: 'beta' }, { nodeId: undefined, cwd: undefined }]])
-    assert.deepEqual(changes, [])
-    assert.ok(!sheet.isConnected)
-  })
-})
-
-test('a draft with bound data explains why it cannot move and still allows isolated project switches', async () => {
-  const { h, picker, changes, draft, moves } = standby()
-  await h.withMount(picker(scope, { ...draft, blocked: true }), async ({ container }) => {
-    await actClick(buttonByText(container, 'Alpha'))
-    assert.ok(button(moveDraft).disabled)
-    assert.match(document.body.textContent!, /references tied to a project or environment.*plugin metadata.*uploaded attachments.*leaves the draft here/)
-    await actClick(button('Beta'))
-    assert.deepEqual(moves, [])
-    assert.deepEqual(changes, [[{ pluginId, id: 'beta' }, undefined]])
-  })
-})
-
-test('a changed destination, file count or host restriction invalidates the draft review', async () => {
-  const { h, picker, changes, draft, moves } = standby()
-  await h.withMount(picker(undefined, draft), async ({ container, rerender }) => {
-    await actClick(buttonByText(container, 'Beta'))
-    await actClick(button(moveDraft))
-    await actClick(button('Alpha'))
-    assert.match(draftReview().textContent!, /\/src/)
-    await act(async () => h.publishDoc('directory', { ...directory, revision: 2, groups: [{ ...alpha, cwd: '/changed' }, { id: 'beta', label: 'Beta' }] }))
-    assert.ok(!document.querySelector('[role="alertdialog"]'))
-    assert.match(document.body.textContent!, /Select again/)
-    await actClick(button('Alpha'))
-    assert.match(draftReview().textContent!, /\/changed/)
-    await rerender(picker(undefined, { ...draft, files: 4 }))
-    assert.ok(!document.querySelector('[role="alertdialog"]'))
-    await actClick(button('Alpha'))
-    assert.match(draftReview().textContent!, /Attachments4/)
-    await rerender(picker(undefined, { ...draft, blocked: true }))
-    assert.ok(!document.querySelector('[role="alertdialog"], [role="option"]'))
-    assert.match(document.body.textContent!, /uploaded attachments/)
-    await rerender(picker())
-    assert.doesNotMatch(document.body.textContent!, /Move draft|uploaded attachments/)
-    await rerender(picker(undefined, draft))
-    assert.ok(button('New project') && button(moveDraft))
-    assert.deepEqual(moves, [])
-    assert.deepEqual(changes, [])
-  })
-})
-
-test('removing a destination in the confirmation click batch cannot move the draft', async () => {
-  const { h, picker, changes, draft, moves } = standby()
-  await h.withMount(picker(undefined, draft), async ({ container }) => {
-    await actClick(buttonByText(container, 'Beta'))
-    await actClick(button(moveDraft))
-    await actClick(button('Alpha'))
-    const confirm = buttonByText(draftReview(), 'Move draft')
-    await act(async () => {
-      h.publishDoc('directory', { ...directory, revision: 2, groups: [...directory.groups.filter(g => g.id !== 'alpha'), { id: 'gamma', label: 'Gamma' }] })
-      confirm.click()
-    })
-    assert.match(document.body.textContent!, /Select again/)
-    assert.ok(!document.querySelector('[role="alertdialog"]'))
-    assert.deepEqual(moves, [])
-    assert.deepEqual(changes, [])
   })
 })
 

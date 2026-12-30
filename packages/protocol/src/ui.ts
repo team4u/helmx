@@ -710,13 +710,6 @@ export interface DraftScope {
 export interface ComposerToolbarSlotProps {
   draftScope?: DraftScope
   setDraftScope?: (scope: DraftScope | undefined, environment?: { workspaceId?: string; nodeId?: string; cwd?: string }) => void
-  /** Present for non-empty drafts. Only request a move after review. The host validates and transfers the draft. */
-  carryDraft?: {
-    references: number
-    files: number
-    blocked: boolean
-    move: NonNullable<ComposerToolbarSlotProps['setDraftScope']>
-  }
   conversation?: ConversationSummary
   composer?: ComposerController
   effectiveModel?: string
@@ -726,7 +719,7 @@ export interface ComposerToolbarSlotProps {
   disabled?: boolean
 }
 
-export interface ComposerScopePickerSlotProps extends Pick<ComposerToolbarSlotProps, 'draftScope' | 'setDraftScope' | 'carryDraft' | 'profileId' | 'disabled'> {
+export interface ComposerScopePickerSlotProps extends Pick<ComposerToolbarSlotProps, 'draftScope' | 'setDraftScope' | 'profileId' | 'disabled'> {
   /** Embedded editors take focus on the first New Topic command. */
   editorFocused?: () => boolean
   onReturnFocus?: () => boolean
