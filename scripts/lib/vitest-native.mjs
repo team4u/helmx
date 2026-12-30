@@ -18,6 +18,42 @@ function resolveWorkspaceLink(resolved) {
   return workspace(canonical) ? { ...resolved, url: canonical } : resolved;
 }
 
+/** @type {import('node:module').ResolveHookSync} */
+function resolveDependency(specifier, context, next) {
+  const parent = context.parentURL;
+  if (specifier.startsWith('@helmx/')) {
+    const [, pkg, ...parts] = specifier.split('/');
+    // Plugin tests compile undeclared client entries and share contracts with frontend sources.
+    if (pkg === 'test-kit' || pkg === 'plugins' || (!useDist && (pkg === 'kernel' || pkg === 'platform'))) {
+      return next(`${packages}${pkg}/src/${parts.join('/') || 'index'}.ts`, context);
+    }
+  }
+  if (specifier.startsWith('.') && specifier.endsWith('.js')) {
+    const url = new URL(specifier, parent).href;
+    if (workspace(url)) {
+      const rel = url.slice(packages.length);
+      if (useDist && built.test(rel)) {
+        return next(packages + rel.replace('/src/', '/dist/'), context);
+      }
+      if (!rel.includes('/dist/')) {
+        for (const ext of ['ts', 'tsx']) {
+          const source = url.slice(0, -2) + ext;
+          if (existsSync(new URL(source))) return next(source, context);
+        }
+      }
+    }
+  }
+  return resolveWorkspaceLink(next(specifier, context));
+}
+
+// Node's ESM cache keys resolutions by importing file. Sibling modules in the
+// fixed workspace tree share the same lookup directory. Keep Node's frozen
+// import conditions as the cache boundary and leave mutable fixtures alone.
+/** @type {WeakMap<string[], Map<string, import('node:module').ResolveFnOutput>>} */
+const resolutions = new WeakMap();
+const staticTree = /^[^/]+\/(?:src|dist)\/[^?#]+$/;
+const workspaceImport = /^(?:\.{1,2}\/[-\w./]+\.js|@helmx\/[-\w./]+)$/;
+
 registerHooks({
   resolve(specifier, context, next) {
     const parent = context.parentURL;
@@ -29,29 +65,24 @@ registerHooks({
       const resolved = next(specifier, context);
       return { url: `data:text/javascript,export%20{}#${encodeURIComponent(resolved.url)}`, shortCircuit: true };
     }
-    if (specifier.startsWith('@helmx/')) {
-      const [, pkg, ...parts] = specifier.split('/');
-      // Plugin tests compile undeclared client entries and share contracts with frontend sources.
-      if (pkg === 'test-kit' || pkg === 'plugins' || (!useDist && (pkg === 'kernel' || pkg === 'platform'))) {
-        return next(`${packages}${pkg}/src/${parts.join('/') || 'index'}.ts`, context);
-      }
+    const { conditions, importAttributes } = context;
+    if (!workspaceImport.test(specifier) || !staticTree.test(parent.slice(packages.length)) ||
+        !Array.isArray(conditions) || !Object.isFrozen(conditions) || Object.keys(importAttributes ?? {}).length) {
+      return resolveDependency(specifier, context, next);
     }
-    if (specifier.startsWith('.') && specifier.endsWith('.js')) {
-      const url = new URL(specifier, parent).href;
-      if (workspace(url)) {
-        const rel = url.slice(packages.length);
-        if (useDist && built.test(rel)) {
-          return next(packages + rel.replace('/src/', '/dist/'), context);
-        }
-        if (!rel.includes('/dist/')) {
-          for (const ext of ['ts', 'tsx']) {
-            const source = url.slice(0, -2) + ext;
-            if (existsSync(new URL(source))) return next(source, context);
-          }
-        }
-      }
+    let cache = resolutions.get(conditions);
+    if (!cache) {
+      cache = new Map();
+      resolutions.set(conditions, cache);
     }
-    return resolveWorkspaceLink(next(specifier, context));
+    const key = `${parent.slice(0, parent.lastIndexOf('/'))}\0${specifier}`;
+    const hit = cache.get(key);
+    if (hit) return { ...hit, shortCircuit: true };
+    const resolved = resolveDependency(specifier, context, next);
+    if (workspace(resolved.url) && staticTree.test(resolved.url.slice(packages.length))) {
+      cache.set(key, { ...resolved });
+    }
+    return resolved;
   },
   load(url, context, next) {
     if (!workspace(url) || !/\.tsx?$/.test(url)) return next(url, context);
