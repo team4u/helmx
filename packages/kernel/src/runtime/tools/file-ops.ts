@@ -16,6 +16,7 @@ import { assertCurrentProtection, authorizeReferences, captureFileText, captureT
 import { computeTextEditDiff, editFidelityHints, formatCompactEditDiff } from '@helmx/env-io/text-edit-diff'
 import { checkEditRevision, editFailure, editStructuredOutput } from './edit-feedback.js'
 import { basenameForShape, changedSinceSnapshot, dirnameForShape, fileValue, readStrictFileSnapshot } from './file-env.js'
+import { nodeAccessErrorText } from './guards.js'
 import { fileAccess, resolveToolTarget, toolTextError } from './tool-target.js'
 import { nodePathForShape } from './target-path.js'
 
@@ -107,6 +108,7 @@ async function mutateFile(
     if (access.error !== undefined) return toolTextError(protection ? redact(access.error) : access.error)
     const { env, path: initial } = access
     return await envWithFileMutationQueue(env, initial.abs, async () => {
+      deps.assertNodeAccess(nodeId, 'write', api.conversationId)
       // A symlink can be retargeted while queued or while an approval is pending.
       const canonical = hasReferences ? undefined : await env.canonicalPath(initial.abs, context)
       const target = canonical === undefined ? await referenceFilePath(env, initial.abs, context) : canonical.ok ? canonical.value : initial.abs
@@ -119,13 +121,14 @@ async function mutateFile(
           throw new ContentBoundaryError('content_protection_changed: review the current policy and retry')
         }
         throwIfToolAborted(context.abortSignal)
+        deps.assertNodeAccess(nodeId, 'write', api.conversationId)
       })
     }, context)
   } catch (error) {
     throwIfToolAborted(context.abortSignal)
     if (error instanceof ContentBoundaryError) return toolTextError(`${action}_failed: ${error.message}`)
     try {
-      return toolTextError(`${action}_failed: ${redact(String(error))}`)
+      return toolTextError(`${action}_failed: ${redact(nodeAccessErrorText(error) ?? String(error))}`)
     } catch (captureError) {
       if (!(captureError instanceof ContentBoundaryError)) throw captureError
       return toolTextError(`${action}_failed: ${captureError.message}`)
@@ -297,6 +300,7 @@ export function createEditTool(deps: HelmxToolDeps): ToolRegistration<typeof edi
           await confirmTarget()
           const changed = await changedSinceSnapshot(env, path, snapshot, context)
           assertCurrentProtection(deps, protection)
+          deps.assertNodeAccess(nodeId, 'write', api.conversationId)
           if (changed !== undefined) return conflict(changed)
           const written = await persistFileContent(env, path, content, context, protection !== undefined,
             protection ? snapshot.bytes ?? snapshot.text : undefined)

@@ -13,6 +13,7 @@ import { BINARY_MIME, MAX_ARTIFACT_BYTES, detectWorkspaceFileMime, isTextMime } 
 import { throwIfToolAborted, type HelmxToolDeps } from '../tool-deps.js'
 import { assertCurrentProtection, captureFileText, captureToolText, ContentBoundaryError, rejectTargetReferences } from './content-boundary.js'
 import { basenameForShape, decodeStrictUtf8, fileValue, InvalidUtf8FileError } from './file-env.js'
+import { nodeAccessErrorText } from './guards.js'
 import { fileAccess, resolveToolTarget, toolTextError } from './tool-target.js'
 
 const ARTIFACT_READ_CHUNK_BYTES = 256 * 1024
@@ -158,6 +159,7 @@ export function createRegisterArtifactTool(deps: HelmxToolDeps): ToolRegistratio
           }
         }
         assertCurrentProtection(deps, protection)
+        deps.assertNodeAccess(nodeId, 'read', api.conversationId)
         const meta = await deps.artifacts.writeUploaded(api.conversationId, {
           name: protection ? redact(name) : name,
           bytes,
@@ -183,7 +185,7 @@ export function createRegisterArtifactTool(deps: HelmxToolDeps): ToolRegistratio
         throwIfToolAborted(context?.abortSignal)
         if (error instanceof ContentBoundaryError) return toolTextError(`register_failed: ${error.message}`)
         try {
-          return fail(`register_failed: ${String(error)}`)
+          return fail(`register_failed: ${nodeAccessErrorText(error) ?? String(error)}`)
         } catch (captureError) {
           if (!(captureError instanceof ContentBoundaryError)) throw captureError
           return toolTextError(`register_failed: ${captureError.message}`)

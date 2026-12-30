@@ -26,6 +26,7 @@ export interface HelmxToolDeps {
     Partial<Pick<ArtifactService, 'writeUploaded' | 'readSlice' | 'writeSpillArtifact'>>
   /** Cross-platform execution substrate (narrow `ExecutionTargetPort`); remote targets fail explicitly when offline, never fall back to local. */
   envFabric: ExecutionTargetPort
+  assertNodeAccess(nodeId: string, tick: 'read' | 'write' | 'run', conversationId?: number): void
   /** `conversationId ->` bound compute node ID (defaults to `'local'`; backed by authoritative store snapshot). */
   nodeIdOf?: (conversationId: number) => string
   /**

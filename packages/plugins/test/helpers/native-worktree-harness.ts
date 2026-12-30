@@ -185,6 +185,7 @@ export async function openSpawnHarness(repoDir: string, dataDir: string): Promis
   })
 
   const deps: NativeSpawnDeps = {
+    assertNodeAccess() {},
     dataDir, defaultCwd: repoDir, hubUrl: 'http://127.0.0.1:3200',
     redact: (t) => stash.redact(t),
     artifacts: new ArtifactService(dataDir, { get: () => undefined, list: () => [], put: () => {}, deleteByConversation: () => {} } as never),

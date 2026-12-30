@@ -17,7 +17,7 @@ import { isAbsoluteTargetPath, type TargetPlatform } from '@helmx/protocol'
 import { targetPlatformForNode } from '../target-platform.js'
 import { throwIfToolAborted, type HelmxToolDeps } from '../tool-deps.js'
 import { cwdScopeViolationText } from './cwd-scope.js'
-import { remoteGuardText, type FileOpAction } from './guards.js'
+import { assertToolEnvTarget, remoteGuardText, type FileOpAction } from './guards.js'
 import { resolveTargetPath } from './target-path.js'
 
 /** Resolve the conversation using the SDK context so cancellation and trace values propagate. */
@@ -53,12 +53,14 @@ export async function fileAccess(
     const error = cwdScopeViolationText(raw, base, platform, { resolved: path })
     if (error) return { error }
   }
+  deps.assertNodeAccess(nodeId, action === 'read' ? 'read' : 'write', api.conversationId)
   const acquired = acquireNodeFileEnv(deps, api, nodeId, base, action)
   if ('error' in acquired) {
     throwIfToolAborted(signal)
     return acquired
   }
   if (!path.ok) return { error: `invalid_path: ${path.reason}` }
+  assertToolEnvTarget(acquired.env, nodeId, api.conversationId)
   return { env: acquired.env, path, restricted }
 }
 

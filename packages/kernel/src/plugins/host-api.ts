@@ -26,12 +26,14 @@ import {
   type PluginSummary,
   type PluginUiContribution,
   type ProcessTokenScope,
+  type ResourceDelegation,
   type ScopedNodeFs,
   type ScopedProcessTokenHandle,
   type TargetPathRef,
 } from '@helmx/protocol';
 import { withAbortSignal } from '@earendil-works/chord/context';
-import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
+import { FileError, type ExecutionEnv } from '@earendil-works/pi-durable/env';
+import { nodeResource, pluginSpawnRequest } from '../shared/node-resource.js';
 import {
   MAX_SCOPED_ALLOW_ACTIONS,
   SCOPED_PRINCIPAL_RE,
@@ -74,15 +76,34 @@ function watchLifetime(state: PluginState, parent?: AbortSignal) {
   };
   state.hostReleases.add(release);
   signal.addEventListener('abort', forget, { once: true });
-  return { signal, forget };
+  return { signal, forget, release };
 }
+
+type NodeTick = 'read' | 'write' | 'run';
+
+function assertNodeAccess(deps: HostApiDependencies, nodeId: string, tick: NodeTick, id?: number, ceiling?: ResourceDelegation) {
+  if (tick !== 'read' && (ceiling?.query || deps.captureDelegation().query)) {
+    throw new HelmxError('action_not_read_only', 'A query cannot mutate a node or execute commands', 403);
+  }
+  deps.assertResourceAccess([nodeResource(nodeId)], tick, id, ceiling);
+}
+
+// Only explicitly read-only methods qualify. Extensions such as writeFileCas
+// and future filesystem methods must never acquire write access through read.
+const ENV_READS = new Set<string>([
+  'absolutePath', 'joinPath', 'readTextFile', 'openTextLineReader', 'readTextLines', 'readBinaryFile', 'openBinaryReader',
+  'fileInfo', 'listDir', 'listFiles', 'openFileSearch', 'openDirReader', 'canonicalPath', 'exists',
+] satisfies (keyof ExecutionEnv)[]);
 
 function createControlledExecutionEnv(
   state: PluginState,
+  nodeId: string,
   env: ExecutionEnv,
-  deps: Pick<HostApiDependencies, 'assertContextUsable' | 'tracker'>,
+  deps: HostApiDependencies,
 ): ExecutionEnv {
   const pluginId = state.definition.id;
+  const ceiling = deps.captureDelegation();
+  const check = (tick: NodeTick) => assertNodeAccess(deps, nodeId, tick, undefined, ceiling);
   return new Proxy(env, {
     get(target, prop) {
       const value = Reflect.get(target, prop, target);
@@ -90,11 +111,17 @@ function createControlledExecutionEnv(
       if (prop === 'watch') {
         const watch: ExecutionEnv['watch'] = async (targets, listener, context) => {
           deps.assertContextUsable('host.executionEnv.watch');
-          const { signal, forget } = watchLifetime(state, context.abortSignal);
+          check('read');
+          const { signal, forget, release } = watchLifetime(state, context.abortSignal);
           try {
             const opened = await deps.tracker.withTask(pluginId, 'host.executionEnv.watch', () => target.watch(targets, event => {
               if (signal.aborted) return;
               deps.assertContextUsable('host.executionEnv.watch.onChange');
+              try { check('read'); } catch {
+                release();
+                listener({ kind: 'failed', error: new FileError('permission_denied', 'Node watch access denied') });
+                return;
+              }
               if (event.kind === 'failed') forget();
               listener(event);
             }, withAbortSignal(signal, context)));
@@ -108,6 +135,7 @@ function createControlledExecutionEnv(
       const name = String(prop);
       const wrapped = (...args: unknown[]): unknown => {
         deps.assertContextUsable(`host.executionEnv.${name}`);
+        check(name === 'exec' ? 'run' : ENV_READS.has(name) ? 'read' : 'write');
         const result = (value as (...a: unknown[]) => unknown).apply(target, args);
         return result instanceof Promise ? deps.tracker.withTask(pluginId, `host.executionEnv.${name}`, () => result) : result;
       };
@@ -116,6 +144,10 @@ function createControlledExecutionEnv(
     },
   });
 }
+
+const SCOPED_FS_READS = new Set<string>([
+  'canonicalRoot', 'stat', 'readText', 'readTextTail', 'openBinaryStream', 'listDir', 'scanTree', 'watch',
+] satisfies (keyof ScopedNodeFs)[]);
 
 const SCOPED_FS_PASSTHROUGH = [
   'canonicalRoot', 'stat', 'readText', 'readTextTail', 'writeTextCas', 'createExclusive',
@@ -126,23 +158,33 @@ const SCOPED_FS_PASSTHROUGH = [
 function createControlledScopedNodeFs(
   state: PluginState,
   fs: ScopedNodeFs,
-  deps: Pick<HostApiDependencies, 'assertContextUsable' | 'tracker'>,
+  deps: HostApiDependencies,
 ): ScopedNodeFs {
   const pluginId = state.definition.id;
+  const ceiling = deps.captureDelegation();
+  const check = (tick: NodeTick) => assertNodeAccess(deps, fs.nodeId, tick, undefined, ceiling);
   const run = <T>(name: string, op: () => Promise<T>): Promise<T> => {
     deps.assertContextUsable(`host.scopedFs.${name}`);
-    return deps.tracker.withTask(pluginId, `host.scopedFs.${name}`, op);
+    return deps.tracker.withTask(pluginId, `host.scopedFs.${name}`, () => {
+      check(SCOPED_FS_READS.has(name) ? 'read' : 'write');
+      return op();
+    });
   };
   const callbacks: Omit<ScopedNodeFs, typeof SCOPED_FS_PASSTHROUGH[number]> = {
     nodeId: fs.nodeId,
     rootPath: fs.rootPath,
     watch: (target, onChange, signal) => run('watch', async () => {
-      const { signal: combined, forget } = watchLifetime(state, signal);
+      const { signal: combined, forget, release } = watchLifetime(state, signal);
       try {
         const watcher = await fs.watch(target, (event) => {
           if (combined.aborted) return;
           if (event.kind === 'failed') forget();
           deps.assertContextUsable('host.scopedFs.watch.onChange');
+          try { check('read'); } catch {
+            release();
+            onChange({ kind: 'failed', error: { code: 'permission_denied', message: 'Node watch access denied' } });
+            return;
+          }
           onChange(event);
         }, combined);
         return { get mode() { return watcher.mode; }, stop() { forget(); return watcher.stop(); } };
@@ -150,16 +192,22 @@ function createControlledScopedNodeFs(
     }),
     // Explicit callback security wrappers: re-verify plugin epoch inside user callbacks.
     updateTextCas: (path, updater, opts) => run('updateTextCas', () =>
-      fs.updateTextCas(path, snapshot => {
+      fs.updateTextCas(path, async snapshot => {
         deps.assertContextUsable('host.scopedFs.updateTextCas.updater');
-        return updater(snapshot);
+        check('write');
+        const content = await updater(snapshot);
+        check('write');
+        return content;
       }, opts)),
     editText: (path, edits, opts) => run('editText', () => fs.editText(path, edits,
       opts?.transformContent === undefined ? opts : {
         ...opts,
         transformContent: content => {
           deps.assertContextUsable('host.scopedFs.editText.transformContent');
-          return opts.transformContent!(content);
+          check('write');
+          const transformed = opts.transformContent!(content);
+          check('write');
+          return transformed;
         },
       })),
   };
@@ -321,13 +369,8 @@ const BACKEND_PORTS = {
   updateConversation: 'async',
   createAsk: 'async',
   cancelAsk: 'async',
-  spawnAgent: 'async',
-  runGate: 'async',
-  execEnv: 'async',
   resolveSpawnTarget: 'async',
   listArtifacts: 'async',
-  atomicWriteFile: 'async',
-  inspectNodePathUsage: 'async',
 } as const;
 
 type PortDetails = (...args: unknown[]) => Record<string, unknown>;
@@ -406,6 +449,7 @@ export function wrapHostApi(state: PluginState, deps: HostApiDependencies): Helm
     members: { [P in K]: undefined extends T[P] ? OptionalPort : T[P] extends (...args: never[]) => Promise<unknown> ? 'async' : 'sync' },
     label = prefix,
     details?: PortDetails,
+    beforeCall?: (key: K, args: unknown[]) => void,
   ): Required<Pick<T, K>> {
     const wrapped: Record<string, unknown> = {};
     for (const key of Object.keys(members) as K[]) {
@@ -419,6 +463,7 @@ export function wrapHostApi(state: PluginState, deps: HostApiDependencies): Helm
         if (port === undefined || (optional && method === undefined)) {
           throw new HelmxError('not_supported', `Current host has not wired ${feature} (${what})`, 501, info?.(...args));
         }
+        beforeCall?.(key, args);
         const call = () => Reflect.apply(method as (...a: unknown[]) => unknown, port, args);
         // Individual optional ports report missing wiring synchronously, before task admission.
         return optional ? deps.tracker.withTask(pluginId, what, () => Promise.resolve(call())) : call();
@@ -430,6 +475,10 @@ export function wrapHostApi(state: PluginState, deps: HostApiDependencies): Helm
     return wrapped as Required<Pick<T, K>>;
   }
 
+  const checkCommand = ({ nodeId, conversationId }: { nodeId?: string; conversationId?: number }) => {
+    const target = nodeId ?? (conversationId === undefined ? undefined : backend.getConversation(conversationId).nodeId);
+    assertNodeAccess(deps, target ?? 'local', 'run', conversationId);
+  };
   const api = forward(() => backend, 'host', { ...BACKEND_PORTS, ...OPTIONAL_BACKEND_PORTS });
   // Explicit security / lifecycle / callback / custom-501 wrappers.
   Object.defineProperty(api, 'isClosing', { get: () => backend.isClosing(), enumerable: true });
@@ -562,6 +611,26 @@ export function wrapHostApi(state: PluginState, deps: HostApiDependencies): Helm
             : {}),
         },
 
+    spawnAgent: (request) => tracked('host.spawnAgent', () => {
+      if (deps.captureDelegation().query) throw new HelmxError('action_not_read_only', 'A query cannot spawn an agent', 403);
+      return backend.spawnAgent(pluginSpawnRequest(request, pluginId));
+    }),
+    execEnv: (req, opts) => tracked('host.execEnv', () => {
+      checkCommand(req);
+      return backend.execEnv(req, opts);
+    }),
+    runGate: (command, opts) => tracked('host.runGate', () => {
+      checkCommand(opts ?? {});
+      return backend.runGate(command, opts);
+    }),
+    atomicWriteFile: (path, content) => tracked('host.atomicWriteFile', () => {
+      assertNodeAccess(deps, 'local', 'write');
+      return backend.atomicWriteFile(path, content);
+    }),
+    inspectNodePathUsage: (input) => tracked('host.inspectNodePathUsage', () => {
+      assertNodeAccess(deps, input.nodeId, 'read');
+      return backend.inspectNodePathUsage(input);
+    }),
     openTunnel: backend.openTunnel === undefined
       ? ((nodeId: string): Promise<never> => {
           guard('host.openTunnel');
@@ -571,7 +640,16 @@ export function wrapHostApi(state: PluginState, deps: HostApiDependencies): Helm
           trackLiveHostResource({
             guardWhat: 'host.openTunnel',
             taskWhat: `host.openTunnel:${nodeId}`,
-            open: () => backend.openTunnel!(nodeId, target, signal),
+            open: () => {
+              // Disposal closes PluginHost before calling stop(). Cleanup tunnels
+              // still require the live policy for every captured subject.
+              if (deps.inStopWindow()) {
+                const { subjects, query } = deps.captureDelegation();
+                if (query || !subjects.length) throw new HelmxError('resource_forbidden', 'Cleanup tunnel denied', 403);
+                for (const subject of subjects) backend.resourceAccess.assertAccess(subject, [nodeResource(nodeId)], 'run');
+              } else assertNodeAccess(deps, nodeId, 'run');
+              return backend.openTunnel!(nodeId, target, signal);
+            },
             release: (duplex) => { duplex.destroy(); },
             abortAfterGuardFail: (duplex) => { duplex.once('error', () => undefined); duplex.destroy(); },
             attachCleanup: (duplex, onSettled) => {
@@ -595,7 +673,10 @@ export function wrapHostApi(state: PluginState, deps: HostApiDependencies): Helm
           trackLiveHostResource({
             guardWhat: 'host.openPipeProcess',
             taskWhat: `host.openPipeProcess:${nodeId}`,
-            open: () => backend.openPipeProcess!(nodeId, input, signal),
+            open: () => {
+              assertNodeAccess(deps, nodeId, 'run');
+              return backend.openPipeProcess!(nodeId, input, signal);
+            },
             release: (handle) => { handle.close(); },
             abortAfterGuardFail: (handle) => { handle.exited.catch(() => undefined); handle.close(); },
             releaseTaskAfterConnect: input?.detachable === true,
@@ -604,7 +685,8 @@ export function wrapHostApi(state: PluginState, deps: HostApiDependencies): Helm
 
     executionEnv: (nodeId: string, cwd: string) => {
       guard('host.executionEnv');
-      return createControlledExecutionEnv(state, backend.executionEnv(nodeId, cwd), deps);
+      assertNodeAccess(deps, nodeId, 'read');
+      return createControlledExecutionEnv(state, nodeId, backend.executionEnv(nodeId, cwd), deps);
     },
     withFileLock: <T,>(path: string, fn: () => Promise<T>, opts?: { signal?: AbortSignal }) => {
       guard('host.withFileLock');
@@ -628,6 +710,7 @@ export function wrapHostApi(state: PluginState, deps: HostApiDependencies): Helm
         if (port === undefined) {
           throw new HelmxError('not_supported', 'Current host has not wired node tree scanning (host.scanNodeTree)', 501, { nodeId });
         }
+        assertNodeAccess(deps, nodeId, 'read');
         return port(nodeId, rootPath, opts, signal);
       }),
     scopedFs: (target: Parameters<NonNullable<PluginHostBackend['scopedFs']>>[0]) => {
@@ -636,6 +719,7 @@ export function wrapHostApi(state: PluginState, deps: HostApiDependencies): Helm
       if (port === undefined) {
         throw new HelmxError('not_supported', 'Current host has not wired scoped cross-node filesystem (host.scopedFs)', 501, { nodeId: target.nodeId });
       }
+      assertNodeAccess(deps, target.nodeId, 'read');
       return createControlledScopedNodeFs(state, port(target), deps);
     },
     readOnlyGitHistory: forward(() => backend.readOnlyGitHistory, 'host.readOnlyGitHistory', {
@@ -643,6 +727,7 @@ export function wrapHostApi(state: PluginState, deps: HostApiDependencies): Helm
       listFileHistory: 'async',
       readFileRevision: 'async',
       initRepo: 'async',
-    }, 'read-only Git history', (nodeId) => ({ nodeId })),
-  });
+    }, 'read-only Git history', (nodeId) => ({ nodeId }),
+      (key, [nodeId]) => assertNodeAccess(deps, nodeId as string, key === 'initRepo' ? 'write' : 'read')),
+  } satisfies Partial<HelmxHostApi>);
 }
