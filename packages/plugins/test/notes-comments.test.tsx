@@ -120,7 +120,23 @@ test('save first, preserve a newly created target through failed delivery, clear
     assert.equal(inputs.length, 2)
     await dom.actRender(() => receipt.resolve(72))
     assert.ok(!f.state().draft)
-    assert.ok(host.textContent?.includes('Open #72'))
+    assert.ok(f.notices.includes('Comments sent to #72'))
+    assert.ok(!host.querySelector('.notes-comment-bar'))
+    await f.select(host, 'New')
+    assert.equal(f.state().draft?.conversationId, 72)
+  })
+})
+
+test('sensitive comment text stays in memory and removes the earlier saved copy', async () => {
+  const f = fixture(async () => 1)
+  await dom.withMountedRoot(f.render(7), async ({ host, rerender }) => {
+    await f.select(host, 'New')
+    await dom.actType(host.querySelector('textarea'), 'Check this setting')
+    await dom.actType(host.querySelector('textarea'), ['password', 'example-value'].join('='))
+    assert.ok(f.state().memoryOnly)
+    assert.ok(f.state().draft?.comments[0]?.comment.includes('example-value'))
+    await rerender(f.render(7, note.content, f.createStore()))
+    assert.ok(!f.state().draft)
   })
 })
 

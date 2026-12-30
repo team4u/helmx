@@ -32,7 +32,6 @@ export async function sendNoteComments(ctx: Pick<PluginClientContext, 'callActio
   const locate = indexCommentSource(note.content)
   const references: ContextReference[] = []
   const lines: string[] = []
-  const labels = new Map<string, string>()
   let bytes = 0
   for (const [i, { anchor, comment }] of comments.entries()) {
     const location = locate(anchor)
@@ -50,17 +49,13 @@ export async function sendNoteComments(ctx: Pick<PluginClientContext, 'callActio
       if (target.length > 512) throw new Error(zh ? '笔记来源路径过长。' : 'The note path is too long.')
       references.push({ ...source, label: note.title.slice(0, 256).trim(), target })
     }
-    const key = JSON.stringify([range, location.quote])
-    let label = labels.get(key)
-    if (!label) {
-      label = `${labels.size + 1} · ${range}`
-      const ref = selectionReference(location.quote, { ...source, label })
-      const issue = selectionSizeIssue(ref, ctx.locale)
-      if (issue) throw new Error(issue)
-      references.push(ref)
-      labels.set(key, label)
-      bytes += utf8ByteLength(location.quote)
-    }
+    const label = `${i + 1} · ${range}` + (location.column ? (zh ? ` · 可见文本第 ${location.column} 列` : ` · visible column ${location.column}`) : '')
+    if (location.column) source.target += `&column=${location.column}`
+    const ref = selectionReference(location.quote, { ...source, label })
+    const issue = selectionSizeIssue(ref, ctx.locale)
+    if (issue) throw new Error(issue)
+    references.push(ref)
+    bytes += utf8ByteLength(location.quote)
     lines.push(`${label}\n${comment.trim()}`)
   }
   // Leave room for the live location or the host can skip resolution when out of budget.

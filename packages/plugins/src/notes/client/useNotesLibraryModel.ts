@@ -17,6 +17,8 @@ import {
   usePluginContext,
   usePluginDoc,
   usePluginLocale,
+  usePlugins,
+  isPluginSummaryActive,
   usePluginQuery,
   useScreenParams,
 } from '@helmx/plugin-client'
@@ -67,6 +69,7 @@ export type NotesLibraryScreenProps = Partial<ScreenProps> & {
 
 function useWorkspaceHost(props: NotesLibraryScreenProps) {
   const ctx = usePluginContext()
+  const protectedInput = usePlugins().plugins.some(p => p.protectsContent && isPluginSummaryActive(p))
   const locale = usePluginLocale()
   const screenScope = useScreenParams()
   const { active: hostTabActive, pinTab: pinHostTab, closeTab: closeHostTab } = useScreenTabHost()
@@ -155,7 +158,7 @@ function useWorkspaceHost(props: NotesLibraryScreenProps) {
   )
   const allNotes = useMemo(() => index?.notes ?? [], [index])
   return {
-    ...useCommentDrafts(activeVaultId, sourceConversationId(params['sourceConversationId'])),
+    ...useCommentDrafts(activeVaultId, sourceConversationId(params['sourceConversationId']), protectedInput),
     ctx, locale, isSplit, hostTabActive, pinHostTab, closeHostTab, getConversationWorkingSet, previewConversation,
     activeVaultId, folder, selectedPath, anchor, revision, metaRev, sourcesKey, vaults, index, allNotes,
     activeVaultOffline, persistedExpandedDirs, writeExpandedDirs, setPersistedVaultId,

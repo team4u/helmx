@@ -29,7 +29,9 @@ test('repeated quotes require a unique context, including after deleting the sel
   const text = 'first word second word'
   const second = select(text, 'word', text.lastIndexOf('word'))
   assert.equal(second.repeated, true)
-  assert.deepEqual(locateCommentAnchor('first word\nsecond word', second), { startLine: 2, endLine: 2, quote: 'word' })
+  assert.deepEqual(locateCommentAnchor('first word\nsecond word', second), { startLine: 2, endLine: 2, quote: 'word', column: 8 })
+  assert.equal(locateCommentAnchor(text, second)?.column, 19)
+  assert.equal(locateCommentAnchor(text, select(text, 'word'))?.column, 7)
   assert.equal(locateCommentAnchor('first word', second), null)
   assert.equal(locateCommentAnchor(text, select('word', 'word')), null)
   assert.equal(createCommentAnchor('a'.repeat(130), 50, 52), null)

@@ -1,7 +1,8 @@
 import { usePersistedState } from '@helmx/ui'
+import { containsSensitiveCredentialPattern, MAX_CONTEXT_REFERENCES_PER_INPUT } from '@helmx/plugin-client'
 import { isCommentAnchor, type NoteCommentAnchor } from '../comment-anchor.js'
 
-export const MAX_NOTE_COMMENTS = 19
+export const MAX_NOTE_COMMENTS = MAX_CONTEXT_REFERENCES_PER_INPUT - 1
 export type NoteComment = { anchor: NoteCommentAnchor; comment: string }
 export type CommentDraft = {
   comments: NoteComment[]
@@ -31,11 +32,17 @@ function parseDrafts(raw: unknown): Drafts | undefined {
   return drafts
 }
 
-export function useCommentDrafts(vault: string, source?: number) {
+export function canPersistComments(draft: CommentDraft) {
+  return !containsSensitiveCredentialPattern(draft.summary) && !draft.comments.some(({ anchor, comment }) =>
+    containsSensitiveCredentialPattern(comment) || containsSensitiveCredentialPattern(anchor.prefix + anchor.quote + anchor.suffix))
+}
+
+export function useCommentDrafts(vault: string, source?: number, protectedInput = false) {
   const draftKey = (path: string) => `${source ?? 'standalone'}:${path}`
   // One vault update lets an acknowledged title change move a draft before the host replaces its tab.
   const [commentDrafts, set] = usePersistedState<Drafts>('comment-drafts', {}, {
     tier: 'local', scopeKey: `vault:${vault}`, parse: parseDrafts, maxBytes: 512 * 1024,
+    serialize: drafts => protectedInput ? undefined : Object.fromEntries(Object.entries(drafts).filter(([, draft]) => canPersistComments(draft))),
   })
   function moveCommentDraft(from: string, to: string) {
     set(current => {
@@ -63,5 +70,5 @@ export function useCommentDrafts(vault: string, source?: number) {
       return next
     })
   }
-  return { commentSource: source, commentDraft: (path: string) => commentDrafts[draftKey(path)], updateCommentDraft, moveCommentDraft }
+  return { protectedInput, commentSource: source, commentDraft: (path: string) => commentDrafts[draftKey(path)], updateCommentDraft, moveCommentDraft }
 }

@@ -1,6 +1,6 @@
 import { useId, useRef, useState } from 'react'
 import { Button, Callout, ConfirmDialog, Field, IconButton, Select, Stack, Textarea, useIsomorphicLayoutEffect } from '@helmx/ui'
-import { PluginQueryState, useConversationLink, useConversationQuery, useConversationSummaries } from '@helmx/plugin-client'
+import { PluginQueryState, useConversationQuery, useConversationSummaries } from '@helmx/plugin-client'
 import type { useNoteComments } from './use-note-comments.ts'
 import { noteLineAnchor } from './models.ts'
 
@@ -33,8 +33,7 @@ function ConversationTarget({ state }: { state: Comments }) {
 }
 
 export function NoteCommentTray({ state }: { state: Comments }) {
-  const { draft, t, expanded, setExpanded, focusRequest, setActive, error, delivered, setDelivered, invalid, locations, stale, jump, update, send } = state
-  const open = useConversationLink()
+  const { draft, t, expanded, setExpanded, focusRequest, setActive, error, invalid, locations, stale, jump, update, send } = state
   const list = useRef<HTMLDivElement>(null)
   const listId = useId()
   const [deleting, setDeleting] = useState<number>()
@@ -45,15 +44,7 @@ export function NoteCommentTray({ state }: { state: Comments }) {
     input?.scrollIntoView?.({ block: 'nearest' })
   }, [focusRequest])
 
-  if (!draft) return delivered ? (
-    <div className="notes-comment-bar" role="status">
-      <span className="text-muted">{t('Comments sent', '批注已发送')}</span>
-      <Button size="sm" variant="inline" icon="external-link" onClick={() => open(`conversation:${delivered}`)}>
-        {t(`Open #${delivered}`, `打开会话 #${delivered}`)}
-      </Button>
-      <IconButton size="sm" icon="x" label={t('Dismiss', '关闭')} onClick={() => setDelivered(undefined)} />
-    </div>
-  ) : null
+  if (!draft) return null
 
   const { comments, sending } = draft
   const remove = deleting === undefined ? undefined : comments[deleting]
@@ -76,6 +67,7 @@ export function NoteCommentTray({ state }: { state: Comments }) {
             onFocus={() => setActive(anchor)} onChange={event => update({ ...draft, comments: comments.map((c, i) => i === index ? { ...c, comment: event.target.value } : c) })} />
         </div>
       })}
+      {state.memoryOnly && <Callout tone="warn">{t('Protected draft. Reloading will clear these comments.', '这组批注仅保留在内存中，刷新后将清除。')}</Callout>}
       <Field label={t('Overall instructions (optional)', '整体要求（可选）')}>
         <Textarea rows={2} disabled={sending} value={draft.summary} onChange={event => update({ ...draft, summary: event.target.value })} />
       </Field>

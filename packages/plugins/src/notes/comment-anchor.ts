@@ -91,12 +91,16 @@ export function indexCommentSource(content: string) {
   return (anchor: NoteCommentAnchor) => {
     const start = commentOffset(text, anchor)
     if (start === null) return null
-    const startLine = spans.find(span => span.end > start)!.line
+    const first = spans.findIndex(span => span.end > start)
+    const startLine = spans[first]!.line
     const endLine = spans.find(span => span.end >= start + anchor.quote.length)!.line
-    return { startLine, endLine, quote: anchor.quote }
+    const from = first ? spans[first - 1]!.end + 1 : 0
+    // Same-line duplicates need a distinct address even when the quoted text and line number agree.
+    const occurrence = anchor.repeated && startLine === endLine ? start - from + 1 : undefined
+    return { startLine, endLine, quote: anchor.quote, ...(occurrence && { column: occurrence }) }
   }
 }
 
-export function locateCommentAnchor(content: string, anchor: NoteCommentAnchor): { startLine: number; endLine: number; quote: string } | null {
+export function locateCommentAnchor(content: string, anchor: NoteCommentAnchor) {
   return indexCommentSource(content)(anchor)
 }

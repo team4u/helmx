@@ -4,7 +4,7 @@ import {
 } from '@helmx/ui'
 import { formatErrorMessage } from '@helmx/plugin-client'
 import { commentOffset, createCommentAnchor, indexCommentSource, type NoteCommentAnchor } from '../comment-anchor.js'
-import { MAX_NOTE_COMMENTS, type CommentDraft } from './comment-drafts.ts'
+import { canPersistComments, MAX_NOTE_COMMENTS, type CommentDraft } from './comment-drafts.ts'
 import { sendNoteComments } from './comment-send.ts'
 import { noteLineAnchor } from './models.ts'
 import type { NotesLibraryModel } from './useNotesLibraryModel.ts'
@@ -34,7 +34,7 @@ export function useNoteComments(model: NotesLibraryModel, deliver = sendNoteComm
   const [focusRequest, setFocusRequest] = useState<{ index: number }>()
   const [active, setActive] = useState<NoteCommentAnchor>()
   const [error, setError] = useState<string>()
-  const [delivered, setDelivered] = useState<number>()
+  const [lastTarget, setLastTarget] = useState<number>()
   const inFlight = useRef<symbol | null>(null)
   const unavailable = t('Cannot identify this passage. Select more surrounding text.', '无法明确定位，请扩大选区后重试。')
   const stale = t('Some passages have changed or are ambiguous. Remove those comments and select the text again.', '部分原文已变化或无法唯一定位，请删除对应批注并重新划词。')
@@ -53,7 +53,7 @@ export function useNoteComments(model: NotesLibraryModel, deliver = sendNoteComm
     setFocusRequest(undefined)
     setActive(undefined)
     setError(undefined)
-    setDelivered(undefined)
+    setLastTarget(undefined)
     inFlight.current = null
   }, [session?.mountId, source])
 
@@ -102,8 +102,7 @@ export function useNoteComments(model: NotesLibraryModel, deliver = sendNoteComm
       ctx.notify(t(`Send or delete a comment before adding more. The limit is ${MAX_NOTE_COMMENTS}.`, `一次最多批注 ${MAX_NOTE_COMMENTS} 处，请先发送或删除部分批注。`), 'warning')
       return
     }
-    if (previous < 0) update({ ...(draft ?? { conversationId: source, summary: '' }), comments: [...comments, { anchor, comment: '' }] })
-    setDelivered(undefined)
+    if (previous < 0) update({ ...(draft ?? { conversationId: lastTarget ?? source, summary: '' }), comments: [...comments, { anchor, comment: '' }] })
     setExpanded(true)
     setActive(comments[previous]?.anchor ?? anchor)
     setFocusRequest({ index: previous < 0 ? comments.length : previous })
@@ -159,7 +158,7 @@ export function useNoteComments(model: NotesLibraryModel, deliver = sendNoteComm
       })
       if (!Number.isSafeInteger(id) || id < 1) throw new Error(t('Delivery was not confirmed.', '未确认送达。'))
       updateCommentDraft(path, pending)
-      if (inFlight.current === request) { setDelivered(id); setExpanded(false) }
+      if (inFlight.current === request) { setLastTarget(id); setExpanded(false) }
       ctx.notify(t(`Comments sent to #${id}`, `批注已发送至 #${id}`), 'success', { view: `conversation:${id}` })
     } catch (reason) {
       updateCommentDraft(path, pending, { ...pending, sending: false })
@@ -170,5 +169,6 @@ export function useNoteComments(model: NotesLibraryModel, deliver = sendNoteComm
     } finally { if (inFlight.current === request) inFlight.current = null }
   }
 
-  return { t, source, draft, textActions, locations, invalid, stale, expanded, setExpanded, focusRequest, setActive, error, delivered, setDelivered, jump, update, send }
+  const memoryOnly = !!draft && (model.protectedInput || !canPersistComments(draft))
+  return { t, source, draft, memoryOnly, textActions, locations, invalid, stale, expanded, setExpanded, focusRequest, setActive, error, jump, update, send }
 }
