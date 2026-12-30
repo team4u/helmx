@@ -1,5 +1,5 @@
 /** builtin:btw shared contracts, constants, JSON schemas, and pure validation helpers. */
-import { HelmxError, assertProfileId, s, type ConversationScope, type Infer, type LocalizedText } from '@helmx/protocol/browser'
+import { HelmxError, assertProfileId, s, type ConversationScope, type Infer, type LocalizedText, type ResourceDelegation } from '@helmx/protocol/browser'
 import { expectedScopeSchema } from '../collaboration/contracts.js'
 import { draftInputFields } from '../draft-input.js'
 import type { PluginClientAssets } from '../asset-paths.js'
@@ -75,6 +75,7 @@ export interface BtwPluginOptions {
 
 export interface BtwKvRecord extends Omit<BtwSessionState, 'id' | 'baselineEntryId'> {
   runId: string
+  delegation: ResourceDelegation
   keepOpen: boolean
   lastActivityAt: number
   initialTempTitle: string

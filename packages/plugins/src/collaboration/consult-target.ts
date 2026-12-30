@@ -6,6 +6,7 @@ import { isConsultation } from '../projects/visibility.js'
 import { conversationEnvironment } from '../conversation-state.js'
 import { lastAssistantText, truncate } from '../entry-text.js'
 import { PROJECT_CONTEXT_CAPABILITY_ID, projectIdSchema, type ProjectContextCapability } from '../projects/contracts.js'
+import { guardScopeRead } from '../projects/store-fields.js'
 import { cid, rootBinding, sameScope, scopeProvider, scopeSchema } from './contracts.js'
 import { keyOf } from './message-store.js'
 import { assertCanDispatch } from '../contracts.js'
@@ -86,6 +87,23 @@ function excerpt(entry: ConversationEntry, redact: (text: string) => string) {
     ? entry.data.text : undefined
   const text = human ?? (entry.kind === 'pi.assistant' ? lastAssistantText([entry]) : '')
   if (text.trim()) return { entryId: entry.id, speaker: human ? 'human' : 'assistant', text: truncate(redact(text), 1200) }
+}
+
+// Pin the resource definitions, including the selected note path, independently of the project.
+export function materialBinding(ctx: HelmxPluginContext, scope: DraftScope, materials: Advice['materials']) {
+  if (!materials.length) return
+  const provider = ctx.consume<ProjectContextCapability>(PROJECT_CONTEXT_CAPABILITY_ID).find(p => p.pluginId === scope.pluginId)
+  const project = provider?.impl.get(scope.id)
+  if (!project) throw unavailable()
+  return keyOf(materials.map(spec => {
+    const resource = project.resources.find(item => item.id === spec.resourceId)
+    if (!resource) throw new HelmxError('resource_forbidden', 'Consultation material is no longer readable', 403)
+    if (resource.kind === 'noteScope') guardScopeRead(ctx, resource, undefined, spec.path)
+    if (resource.kind === 'file' || resource.kind === 'workspace') {
+      ctx.host.assertResourceAccess([{ provider: 'core:nodes', kind: 'node', id: resource.nodeId }], 'read')
+    }
+    return resource
+  }))
 }
 
 async function readMaterials(ctx: HelmxPluginContext, source: number, scope: DraftScope, resources: ConsultInput['resources'], signal?: AbortSignal) {

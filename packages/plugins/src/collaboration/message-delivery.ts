@@ -1,4 +1,5 @@
 import { HelmxError, omitUndefined, type ConversationSubmissionInfo, type ConversationSummary, type HelmxPluginContext } from '@helmx/protocol'
+import { guard, guardMessage, guardParticipant } from './access.js'
 import { isAwaitingAnswer } from '../conversation-state.js'
 import { compactOneLine } from '../search-utils.js'
 import type { MessageDirectory } from './message-scope.js'
@@ -17,10 +18,24 @@ function body(row: Envelope, replyGuidance: string) {
 export type Delivery = ReturnType<typeof createDelivery>
 export function createDelivery(ctx: HelmxPluginContext, store: MessageStore, directory: MessageDirectory) {
   const { host } = ctx
-  const lookup = (row: Envelope) => row.inputId && directory.get(row.targetConversationId) ? host.getConversationSubmission(row.targetConversationId, row.inputId) : undefined
+  function guardDelivery(row: Envelope) {
+    const check = guardMessage(ctx, row, 'send')
+    const source = guardParticipant(ctx, row.sourceConversationId, row.sourceScope, 'send')
+    const target = guard(ctx, [row.targetConversationId, 'send'], [row.targetConversationId, 'run'])
+    const anchor = row.replyTo && guardMessage(ctx, store.resolve(row.replyTo))
+    return () => { check(); source(); target(); if (anchor) anchor() }
+  }
+  const lookup = (row: Envelope) => host.withDelegation(row.delegation, async () => {
+    if (!row.inputId || !directory.get(row.targetConversationId)) return
+    const read = guardMessage(ctx, row)
+    const result = await host.getConversationSubmission(row.targetConversationId, row.inputId)
+    read()
+    return result
+  })
   async function confirm(row: Envelope, sub?: ConversationSubmissionInfo) {
     const submission = sub ?? await lookup(row)
     if (!submission) return false
+    host.withDelegation(row.delegation, () => guardMessage(ctx, row))
     const delivery = submission.unplaced ? 'withdrawn' : submission.status === 'queued' ? 'queued' : 'delivered'
     const ended = !submission.unplaced && (submission.status === 'done' || submission.status === 'unanswered')
     if (row.delivery === delivery && (!ended || row.endedAt) && !row.error) return true
@@ -43,6 +58,10 @@ export function createDelivery(ctx: HelmxPluginContext, store: MessageStore, dir
   }
   async function submit(rows: Envelope[], check: () => void, steerReply = false) {
     const row = rows[0]!
+    const guards = rows.map(item => {
+      const verify = host.withDelegation(item.delegation, () => guardDelivery(item))
+      return () => host.withDelegation(item.delegation, verify)
+    })
     const id = row.targetConversationId
     const quiet = isReply(row) && !steerReply
     const target = host.getConversation(id)
@@ -71,7 +90,10 @@ export function createDelivery(ctx: HelmxPluginContext, store: MessageStore, dir
     }
     // The exact batch membership must survive a crash between admission and the receipt read.
     await store.save(...rows)
-    const checkCommit = (): undefined => { check() }
+    const checkCommit = (): undefined => {
+      check()
+      for (const verify of guards) verify()
+    }
     checkCommit()
     try {
       await deliverToPeer(host, target, text, {
@@ -107,6 +129,7 @@ export function createDelivery(ctx: HelmxPluginContext, store: MessageStore, dir
     for (const row of store.incoming(id)) {
       if (!isReply(row) || row.delivery !== 'pending' || row.needsFiles || row.options?.attachments?.length && !row.attachments) continue
       try {
+        host.withDelegation(row.delegation, () => guardMessage(ctx, row))
         if (row.inputId && await confirm(row)) continue
         const request = currentRequest(row)
         if (!request) { row.delivery = 'stored'; await store.save(row); continue }
@@ -121,6 +144,7 @@ export function createDelivery(ctx: HelmxPluginContext, store: MessageStore, dir
         const sender = directory.get(row.sourceConversationId)
         if (!target || isAwaitingAnswer(target) || (sender && isAwaitingAnswer(sender))) continue
         if (steer && !canSteer(request, target)) continue
+        host.withDelegation(row.delegation, () => guardDelivery(row))
         if (row.attachments?.length || row.references?.length) {
           if (!pending.length) pending.push(row)
           break
@@ -134,7 +158,7 @@ export function createDelivery(ctx: HelmxPluginContext, store: MessageStore, dir
     }
     if (!pending.length) return
     try {
-      await submit(pending, () => {
+      await host.withDelegation(pending[0]!.delegation, () => submit(pending, () => {
         const current = host.getConversation(id)
         assertAvailable(current, !steer)
         for (const row of pending) {
@@ -144,12 +168,12 @@ export function createDelivery(ctx: HelmxPluginContext, store: MessageStore, dir
           const sender = directory.get(row.sourceConversationId)
           if (sender && isAwaitingAnswer(sender)) throw new HelmxError('ask_pending', 'Await the existing approval', 409)
         }
-      }, steer)
+      }, steer))
     } catch (error) {
       if (error instanceof HelmxError && ['conversation_busy', 'ask_pending', 'state_seq_conflict'].includes(error.code)) return
       for (const row of pending) row.error = diagnostic(ctx, error)
       await store.save(...pending)
     }
   }
-  return { confirm, submit, flush, lookup }
+  return { confirm, submit, flush, lookup, guardDelivery }
 }

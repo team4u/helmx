@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { test, vi, type TestContext } from 'vitest'
 import {
   CONVERSATION_ACTION_GUARD_CAPABILITY_ID, HelmxError, s, type ConversationActionGuardCapability, type PluginActionContext, type PluginDefinition,
@@ -12,7 +14,7 @@ const input = { to: 'lin@example.com', days: 7 }
 const draft = { requestId: 'quote', pluginId, actionId: 'send', input }
 type Result = { status: string; askId: string; receiptId?: string; issue?: string }
 
-async function setup(t: TestContext) {
+async function setup(t: TestContext, bind = false) {
   const dataDir = tempDir(t, 'effects-')
   const submitted: { askId: string; params: unknown; context: PluginActionContext }[] = []
   const checked: string[] = []
@@ -36,6 +38,7 @@ async function setup(t: TestContext) {
       })
       for (const id of ['send', 'ordinary', 'private', 'ui', 'password', 'scoped']) {
         ctx.action({
+          resource: bind ? { kind: 'outbox', tick: 'write', resolve: () => [{ provider: pluginId, kind: 'outbox', id: options.account }] } : undefined,
           id, description: 'Local test only', scope: id === 'scoped' ? { tags: ['other'] } : undefined,
           visibility: id === 'private' ? 'internal' : id === 'ui' ? 'ui' : 'public',
           inputSchema: id === 'password' ? s.object({ to: s.string({ format: 'password' }) }) : s.object({ to: s.string(), days: s.integer() }),
@@ -65,7 +68,7 @@ async function setup(t: TestContext) {
     }
     return { kernel, host, close, conversationId, submit, list, lookup, cancel, pending, answer }
   }
-  return { ...await boot(), boot, submitted, options, adapter, checked }
+  return { ...await boot(), dataDir, boot, submitted, options, adapter, checked }
 }
 
 test('effect pins a real approval and caller, blocks self-approval, duplicate submissions and parameter substitution', async t => {
@@ -164,6 +167,39 @@ test('remote effect stores receipts on the selected conversation and binds appro
   assert.equal(f.submitted[0]?.context.conversationId, actor)
   assert.deepEqual(await f.list(), [effect])
   assert.deepEqual(await f.host.invokeAction(owner, 'effects', { ...target }, { conversationId: actor }), { items: [effect] })
+})
+
+test('回执复核原提供方实例，审批后撤写不能执行，撤读不能查询或重放', async t => {
+  const f = await setup(t, true)
+  const dir = join(f.dataDir, 'resource-access')
+  mkdirSync(dir, { recursive: true })
+  const restrict = (role: string) => writeFileSync(join(dir, 'policy.json'), JSON.stringify({ version: 1, groups: [], subjects: [{
+    id: `agent:${f.conversationId}`, groups: [], grants: [
+      { scope: { provider: 'core:hub', kind: 'hub', id: 'local' }, role: 'Admin' },
+      { scope: { provider: pluginId, kind: 'outbox', id: 'A' }, role },
+    ],
+  }] }))
+  restrict('Editor')
+  const pending = f.submit()
+  await f.pending()
+  restrict('Viewer')
+  const denied = assert.rejects(pending, { code: 'resource_forbidden' })
+  await f.answer()
+  await denied
+  assert.equal(f.submitted.length, 0)
+  restrict('Editor')
+  const next = f.submit({ requestId: 'confirmed' })
+  await f.answer()
+  const receipt = await next
+  assert.equal(receipt.status, 'confirmed')
+  f.options.account = 'B'
+  restrict('None')
+  assert.deepEqual(await f.list(), [])
+  await assert.rejects(f.lookup(receipt.askId), { code: 'resource_forbidden' })
+  await assert.rejects(f.submit({ requestId: 'confirmed' }), { code: 'resource_forbidden' })
+  restrict('Viewer')
+  assert.deepEqual(await f.lookup(receipt.askId), receipt)
+  assert.equal(f.submitted.length, 1)
 })
 
 test('decline, abort, guard or account changes invalidate the old approval before execution', async t => {

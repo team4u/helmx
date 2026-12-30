@@ -3,6 +3,7 @@ import { HelmxError, isJsonObject, omitUndefined, pickDefinedFields, redactJsonV
 import { assertCanDispatch, turnSource, WORKFLOW_PLUGIN_ID, type WorkflowRunSummary } from '../contracts.js'
 import { readDraftFiles, saveDraftFiles } from '../draft-input.js'
 import { conversationEnvironment } from '../conversation-state.js'
+import { guard, guardMessage } from './access.js'
 import { rootBinding, sameScope, scopeProvider } from './contracts.js'
 import { memberId, topLevel } from './member.js'
 import type { SendInput } from './message-contracts.js'
@@ -79,7 +80,7 @@ export function createSender(ctx: HelmxPluginContext, store: MessageStore, direc
       await store.save(row)
     }
   }
-  async function admit(row: Envelope, context: PluginActionContext) {
+  async function admit(row: Envelope, context: PluginActionContext, checkDelivery: () => void) {
     const { sourceConversationId: id, targetConversationId: peer, options = {} } = row
     if (row.replyTo) {
       const previous = store.resolve(row.replyTo)
@@ -93,6 +94,7 @@ export function createSender(ctx: HelmxPluginContext, store: MessageStore, direc
     const { provider, group } = binding
     function check() {
       context.signal?.throwIfAborted()
+      checkDelivery()
       if (scopeProvider(ctx)?.impl !== provider.impl || !directory.allowed(id, row.sourceScope)) throw scopeChanged()
       if (topLevel(ctx, id).stateChangeSeq !== source.stateChangeSeq) throw conflict('Sender changed before delivery')
       assertCanDispatch(ctx, id, actor)
@@ -118,6 +120,7 @@ export function createSender(ctx: HelmxPluginContext, store: MessageStore, direc
     const { checkDestination, destination } = selectTarget(ctx, { ...options, text: row.text, targetScope: row.targetScope, ...(!row.creation && { targetConversationId: peer }) }, row, provider, group)
     checkTarget()
     if (options.thinkingLevel && !row.environment!.thinkingLevel) {
+      host.guardConversationAccess(peer, 'write')
       target = await host.updateConversation(peer, { thinkingLevel: options.thinkingLevel })
       row.environment!.thinkingLevel = target.thinkingLevel
       await store.save(row)
@@ -146,8 +149,16 @@ export function createSender(ctx: HelmxPluginContext, store: MessageStore, direc
     await delivery.submit([row], guard)
   }
   async function retry(row: Envelope, context: PluginActionContext) {
+    const check = guardMessage(ctx, row)
+    const result = await host.withDelegation(row.delegation, () => retryOriginal(row, context))
+    check()
+    return result
+  }
+  async function retryOriginal(row: Envelope, context: PluginActionContext) {
+    guardMessage(ctx, row, 'send')
     if (row.delivery === 'delivered' || row.inputId && await delivery.confirm(row)) return receipt(row)
     if (row.submissionId || row.delivery === 'withdrawn' || row.delivery === 'stored') return receipt(row)
+    const checkDelivery = delivery.guardDelivery(row)
     try {
       if (isReply(row)) {
         if (row.needsFiles || row.options?.attachments?.length) {
@@ -155,13 +166,15 @@ export function createSender(ctx: HelmxPluginContext, store: MessageStore, direc
           if (request.replyConversationId !== row.targetConversationId || row.replyVersion !== request.handoffVersion) throw scopeChanged()
         }
         const check = () => {
+          checkDelivery()
           if (!directory.allowed(row.sourceConversationId, row.sourceScope) || !directory.allowed(row.targetConversationId, row.targetScope)) throw scopeChanged()
         }
         await stage(row, context, check)
+        checkDelivery()
         row.delivery = 'pending'
         await store.save(row)
         await delivery.flush(row.targetConversationId)
-      } else await admit(row, context)
+      } else await admit(row, context, checkDelivery)
     } catch (error) {
       row.delivery = 'failed'
       row.error = diagnostic(ctx, error)
@@ -173,6 +186,7 @@ export function createSender(ctx: HelmxPluginContext, store: MessageStore, direc
   async function send(params: SendInput, context: PluginActionContext) {
     const id = memberId(params.sourceConversationId, context)
     const source = topLevel(ctx, id)
+    const checkSource = guard(ctx, [id, 'send'])
     assertActive(source)
     const intent = params.intent ?? 'request'
     const reply = intent === 'result' || intent === 'blocked' || intent === 'ack'
@@ -184,14 +198,17 @@ export function createSender(ctx: HelmxPluginContext, store: MessageStore, direc
     const fingerprint = fingerprintOf(params, context)
     const prior = store.records.get(messageId)
     if (prior) {
+      guardMessage(ctx, prior)
       assertSameRequest(prior, fingerprint)
       if (context.callerPrincipal && (prior.sentByConversationId || params.targetConversationId && (prior.references || prior.attachments || prior.options?.attachments))) throw forbidden()
       if (!isReply(prior) && !directory.visible(prior)) throw scopeChanged()
       return retry(prior, context)
     }
     const anchor = params.replyTo ? store.resolve(params.replyTo) : undefined
+    if (anchor) guardMessage(ctx, anchor)
     const request = anchor && (isReply(anchor) ? store.resolve(anchor.replyTo!) : anchor)
     if (request) {
+      guardMessage(ctx, request)
       if (request.intent !== 'request' && request.intent !== 'append' || (reply && anchor !== request)) throw conflict('Select a request or an append')
       if (id !== (reply ? request.targetConversationId : request.replyConversationId)) throw forbidden()
       if (request.delivery === 'queued' || request.delivery === 'failed' && request.inputId) await delivery.confirm(request)
@@ -209,6 +226,7 @@ export function createSender(ctx: HelmxPluginContext, store: MessageStore, direc
     if (input.expectedScope && !sameScope(input.expectedScope, sourceScope)) throw scopeChanged()
     if (origin.archived) throw new HelmxError('scope_archived', 'Restore the source project first', 409)
     if (!directory.allowed(id, sourceScope) || request && !sameScope(reply ? request.targetScope : request.replyScope, sourceScope)) throw scopeChanged()
+    const checks = (input.evidence ?? []).map(item => host.guardConversationAccess(item.conversationId, 'read'))
     const humanEntry = await evidence(ctx, id, input, reply ? request : undefined)
     const human = humanEntry || (context.authKind === 'user' && !context.callerPrincipal) || context.turnInputs?.some(i => i.origin === 'human')
     const sourceInput = turnSource(ctx, context)
@@ -222,7 +240,7 @@ export function createSender(ctx: HelmxPluginContext, store: MessageStore, direc
     }
     const material = redactJsonValue(pickDefinedFields(input, 'references', 'evidence', 'title'), v => host.redact(v)) as Pick<Draft, 'references' | 'evidence' | 'title'>
     const draft: Draft = {
-      messageId, rootMessageId: request?.rootMessageId ?? messageId, fingerprint, intent, sourceConversationId: id, text: host.redact(input.text),
+      delegation: host.captureDelegation(), messageId, rootMessageId: request?.rootMessageId ?? messageId, fingerprint, intent, sourceConversationId: id, text: host.redact(input.text),
       requireReply, delivery: 'pending', createdAt: store.nextTime(), ...material, ...pickDefinedFields(input, 'sourceEntryId', 'replyTo'),
       ...(sourceInput && { source: sourceInput }), ...(parent && { parentMessageId: parent.messageId }),
       ...(!parent && (request?.userRequested || human) && { userRequested: true }),
@@ -235,6 +253,8 @@ export function createSender(ctx: HelmxPluginContext, store: MessageStore, direc
       const original = await host.getConversationSubmission(id, sourceInput.requestId)
       if (original?.status === 'placed' && source.runSubmissionIds.includes(original.id)) draft.sourceSubmissionId = original.id
     }
+    checkSource()
+    for (const check of checks) check()
     if (reply && request && target) {
       if (!request.replyScope) throw scopeChanged()
       if (input.targetScope && !sameScope(input.targetScope, request.replyScope)) throw scopeChanged()
@@ -243,6 +263,11 @@ export function createSender(ctx: HelmxPluginContext, store: MessageStore, direc
       const duplicate = previous && previous.intent === intent && previous.text === draft.text && keyOf(previous.evidence) === keyOf(draft.evidence)
       const row: Envelope = { ...draft, targetConversationId: target, targetScope: request.replyScope, replyVersion: request.handoffVersion }
       if (intent === 'ack' || request.stoppedWaiting || !request.requireReply || duplicate || previous?.intent === 'result') row.delivery = 'stored'
+      guardMessage(ctx, row, 'send')
+      if (directory.get(target)) {
+        if (row.delivery === 'pending') delivery.guardDelivery(row)
+        else host.guardConversationAccess(target, 'send')
+      }
       // Only the run consuming this request can supply a model and elapsed time for its report.
       if (row.delivery === 'pending' && context.conversationId === id && source.status === 'working' && source.model &&
           context.turnInputs?.some(input => input.id === request.inputId)) {
@@ -254,6 +279,7 @@ export function createSender(ctx: HelmxPluginContext, store: MessageStore, direc
     }
     guardChain(store, id, target)
     const { existing, destination, defaults, checkDestination } = selectTarget(ctx, input, undefined, provider, origin)
+    const checkExisting = existing && guard(ctx, [existing.id, 'send'], [existing.id, 'run'])
     const targetScope = { pluginId: provider.pluginId, id: destination.id }
     if (request && !sameScope(request.targetScope, targetScope)) throw scopeChanged()
     if (!sameScope(targetScope, sourceScope) && context.callerPrincipal && (input.attachments?.length || input.references?.length || context.files?.length)) throw forbidden()
@@ -263,6 +289,8 @@ export function createSender(ctx: HelmxPluginContext, store: MessageStore, direc
     if (defaults) draft.creation = { projectDefaults: defaults }
     function check() {
       context.signal?.throwIfAborted()
+      checkSource(); checkExisting?.()
+      for (const verify of checks) verify()
       if (!directory.allowed(id, sourceScope) || scopeProvider(ctx)?.impl !== provider.impl) throw scopeChanged()
       if (topLevel(ctx, id).stateChangeSeq !== source.stateChangeSeq) throw conflict('Sender changed before admission')
       checkDestination(existing?.id)
@@ -272,6 +300,8 @@ export function createSender(ctx: HelmxPluginContext, store: MessageStore, direc
     const peer = await resolvePeer(ctx, targetScope, destination, source, { ...input, text: draft.text, title: draft.title }, existing,
       init => store.reserve({ ...draft, targetScope }, init, check), context.signal, context.conversationId)
     const row: Envelope = { ...draft, targetScope, targetConversationId: peer.id, environment: { ...conversationEnvironment(peer), ...omitUndefined({ model: input.model && peer.model }) } }
+    // A new peer must replace its reservation even if the sender lost access during creation.
+    if (existing) check()
     await store.save(row)
     try {
       check()

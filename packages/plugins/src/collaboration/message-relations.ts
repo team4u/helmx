@@ -3,6 +3,7 @@ import {
   type ConversationSummary, type HelmxPluginContext,
 } from '@helmx/protocol'
 import { compactOneLine } from '../search-utils.js'
+import { readable } from './access.js'
 import { sameScope } from './contracts.js'
 import { sample } from './coordination.js'
 import type { RelationPage, RelationQuery, RelationRequest } from './message-contracts.js'
@@ -18,6 +19,7 @@ export function readRelations(ctx: HelmxPluginContext, store: MessageStore, acto
   const directory = createMessageDirectory(ctx, actor)
   const peers = new Map<number, Peer>()
   for (const row of store.related(id)) {
+    if (!readable(ctx, row)) continue
     if (row.intent !== 'request' && row.intent !== 'append') continue
     const incoming = row.targetConversationId === id
     if (row.delivery !== 'queued' && row.delivery !== 'delivered' && !(row.delivery === 'failed' && row.sourceConversationId === id)) continue
@@ -52,7 +54,7 @@ export function readRelations(ctx: HelmxPluginContext, store: MessageStore, acto
       if (row.delivery !== 'delivered') continue
       inputs.push(row)
       const reply = store.answer(row)
-      if (reply?.delivery !== 'delivered' || !sameScope(reply.sourceScope, reply.targetScope) || !directory.visible(reply) ||
+      if (reply?.delivery !== 'delivered' || !readable(ctx, reply) || !sameScope(reply.sourceScope, reply.targetScope) || !directory.visible(reply) ||
         reply.targetConversationId !== id && reply.targetConversationId !== item.conversationId) continue
       if (reply.supersededAtAdmission) continue
       answers.set(row.messageId, reply)

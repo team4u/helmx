@@ -11,8 +11,9 @@ import {
 } from '@helmx/protocol'
 import { resolvePluginClientAssets } from './asset-paths.js'
 import { CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, type ConversationSpawnGuardCapability } from './contracts.js'
+import { canAccess } from './resource-access.js'
 import { registerReadOnlyGuard } from './conversation-guards.js'
-import { resolveConversationTarget } from './shared-helpers.js'
+import { getConversationOrUndefined, resolveConversationTarget } from './shared-helpers.js'
 import {
   BTW_ACTION_ASK, BTW_ACTION_DISMISS, BTW_ACTION_JOIN, BTW_ACTION_KEEP, BTW_ACTION_STOP, BTW_ACTION_TURNS,
   BTW_ASK_INPUT_SCHEMA, BTW_ASK_OUTPUT_SCHEMA, BTW_COMMAND_DESCRIPTION, BTW_COMMAND_ID,
@@ -90,7 +91,17 @@ export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinitio
       }))
 
       const kv = ctx.kv<BtwKvRecord>(BTW_KV_NAMESPACE)
-      const btwDoc = ctx.sessionDoc<BtwSessionState | null>(BTW_SESSION_DOC, null, { public: true, durable: false })
+      const btwDoc = ctx.sessionDoc<BtwSessionState | null>(BTW_SESSION_DOC, null, {
+        public: true, durable: false,
+        project(value) {
+          if (!value) return null
+          for (const id of [value.parentConversationId, value.btwConversationId]) {
+            let exists = false
+            if (!canAccess(() => { exists = !!getConversationOrUndefined(ctx.host, id) }) || !exists) return null
+          }
+          return value
+        },
+      })
       const runner = new BtwRunner({
         ctx, kv, btwDoc, now, getConfig: () => ctx.getConfig() as BtwPluginConfig,
         ...pickDefinedFields(options, 'idleTtlMs', 'scheduleTimer', 'clearScheduledTimer'),
@@ -112,6 +123,7 @@ export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinitio
       ctx.provide<ConversationSpawnGuardCapability>(CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, {
         assertCanSpawn: id => runner.assertAgentSpawnAllowed(id),
       })
+      ctx.hook.onInput(({ conversationId, input }) => runner.checkInitialInput(conversationId, input.id), { priority: -1000 })
       ctx.hook.onAgentSpawn((request) => { runner.assertAgentSpawnAllowed(request.parentConversationId); return { action: 'continue' } }, { priority: 400 })
       ctx.provide<ConversationToolPolicyCapability>(CONVERSATION_TOOL_POLICY_CAPABILITY_ID, {
         appliesTo: id => runner.hasToolPolicy(id),

@@ -3,6 +3,7 @@ import {
   CONVERSATION_ACTIVITY_CAPABILITY_ID, EXECUTION_SOURCE_SCHEMA, SWARM_PLUGIN_ID, WORKFLOW_PLUGIN_ID,
   type ConversationActivityCapability, type ConversationExecution,
 } from '../contracts.js'
+import { readableExecution } from './access.js'
 import { cid } from './contracts.js'
 
 export const executionSchema = s.object({
@@ -19,7 +20,7 @@ export function conversationExecutions(ctx: HelmxPluginContext, ids: ReadonlySet
   for (const { impl, pluginId } of providers) {
     try {
       for (const { conversationId, execution } of impl.active(ids)) {
-        if (!ids.has(conversationId)) continue
+        if (!ids.has(conversationId) || !readableExecution(ctx, execution)) continue
         const rows = index.get(conversationId)
         if (rows) rows.push(execution)
         else index.set(conversationId, [execution])

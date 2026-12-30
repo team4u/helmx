@@ -106,6 +106,7 @@ export async function readArtifacts(
   roots: () => number[], scopeChanged: () => HelmxError,
 ): Promise<ConversationArtifactPage> {
   const { ids } = collectTrees(ctx, roots())
+  const checks = Array.from(ids, id => ctx.host.guardConversationAccess(id, 'read'))
   const titles = new Map<number, string>()
   for (const id of ids) titles.set(id, ctx.host.redact(ctx.host.getConversation(id).title))
   const needle = q?.trim().toLowerCase()
@@ -130,6 +131,7 @@ export async function readArtifacts(
   if (current.size !== ids.size || [...ids].some(id => !current.has(id))) {
     throw scopeChanged()
   }
+  for (const check of checks) check()
   return { total: matches.size, items }
 }
 

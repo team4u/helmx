@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import {
   assertJsonSafe, HelmxError, SCHEMA_PRIMITIVES, isConversationArchived, isJsonObject, sameJsonValue, s,
-  type ConversationEntry, type ConversationSubmissionInfo, type HelmxPluginContext, type Infer, type PluginActionContext,
+  type ConversationEntry, type ConversationSubmissionInfo, type HelmxPluginContext, type Infer, type PluginActionContext, type ResourceDelegation,
 } from '@helmx/protocol'
 import { armChunkedTimer, defaultSchedulerClock, type TimerHandle } from '../durable-scheduler.js'
 import { isAwaitingAnswer } from '../conversation-state.js'
@@ -9,6 +9,8 @@ import { createScopeWriter } from '../scope-writes.js'
 import { PendingTasks } from '../task-lifetime.js'
 import { getConversationOrUndefined, isConversationNotFoundError, reportPluginError } from '../shared-helpers.js'
 import { TRIGGER_ID_SCHEMA, triggerRequestPrefix, triggerSourceTag } from '../triggers/contracts.js'
+import { canAccess } from '../resource-access.js'
+import { assertInstance, guard, receiptResource } from './access.js'
 import { cid } from './contracts.js'
 import { memberId, topLevel } from './member.js'
 import { messageId } from './message-contracts.js'
@@ -43,8 +45,10 @@ const view = s.object({
   status: s.enum(['waiting', 'cancelled', 'submitted', 'unplaced']), submissionId: s.optional(cid),
   outcome: s.optional(s.enum(['matched', 'timeout', 'unavailable'])), reason: s.optional(s.string()),
 })
-type RecordRow = Infer<typeof view>
+type RecordRow = Infer<typeof view> & { delegation: ResourceDelegation; matchedId?: number }
+const project = ({ delegation: _, matchedId: _matched, ...row }: RecordRow): Infer<typeof view> => row
 type Watch = { key: string; row: RecordRow; timer?: TimerHandle; firing: boolean; failures: number }
+const waitId = (id: number, request: string) => `${id}:${keyOf(request)}`
 const wakeKey = (id: number, request: string) => `collaboration:wait:${keyOf(id, request)}`
 const iso = (at: number) => new Date(at).toISOString()
 function conditionText(wait: Wait): string {
@@ -86,6 +90,21 @@ export function registerWaits(ctx: HelmxPluginContext, deps: {
   const current = (w: Watch) => watches.get(w.key) === w && !host.isClosing
   const waiting = (w: Watch) => !w.firing && !w.row.outcome && current(w)
 
+  function evidence(id: number, wait: Wait, matchedId?: number) {
+    const source = matchedId ?? ('conversationId' in wait ? wait.conversationId : undefined)
+    if (source) host.guardConversationAccess(source, 'read')
+    if (wait.kind === 'online') host.assertResourceAccess([{ provider: 'core:nodes', kind: 'node', id: wait.nodeId }], 'read')
+    if (wait.kind === 'replies') for (const messageId of wait.messageIds) {
+      assertInstance(ctx, 'message', messageId, 'read')
+      deps.replyStatus(id, messageId)
+    }
+  }
+  function disclose(row: RecordRow) {
+    assertInstance(ctx, 'wait', waitId(row.conversationId, row.requestId), 'read')
+    host.guardConversationAccess(row.conversationId, 'read')
+    evidence(row.conversationId, row.wait, row.matchedId)
+    return project(row)
+  }
   function remove(w: Watch) {
     w.timer?.clear()
     watches.delete(w.key)
@@ -109,7 +128,10 @@ export function registerWaits(ctx: HelmxPluginContext, deps: {
   }
   function run(w: Watch, fn: () => Promise<void>) {
     const waking = w.firing
-    void live.track(outsideWrite(() => Promise.resolve().then(fn)).catch(detail => {
+    void live.track(outsideWrite(() => Promise.resolve().then(() => host.withDelegation(w.row.delegation, () => {
+      disclose(w.row)
+      return fn()
+    }))).catch(detail => {
       if (!current(w) || w.firing !== waking) return
       reportPluginError(host, { logTag: 'collaboration', title: `Wait failed (${w.key})`, detail, notify: !w.failures })
       retry(w)
@@ -121,18 +143,28 @@ export function registerWaits(ctx: HelmxPluginContext, deps: {
     remove(w)
     return result
   }
-  function fire(w: Watch, reason?: string, outcome: 'matched' | 'unavailable' = 'matched') {
+  function fire(w: Watch, reason?: string, outcome: 'matched' | 'unavailable' = 'matched', matchedId?: number) {
     if (!current(w) || w.firing) return
     w.firing = true
     w.timer?.clear()
     run(w, () => writes.enqueue(async () => {
       if (!current(w)) return
       const { conversationId: id, wait, requestId } = w.row
+      const targetAccess = guard(ctx, [id, 'send'], [id, 'run'])
+      const sourceId = matchedId ?? w.row.matchedId ?? ('conversationId' in wait ? wait.conversationId : undefined)
+      const sourceAccess = sourceId && host.guardConversationAccess(sourceId, 'read')
+      const check = () => {
+        targetAccess()
+        if (sourceAccess) sourceAccess()
+        assertInstance(ctx, 'wait', waitId(id, requestId), 'send')
+        evidence(id, wait, sourceId)
+      }
+      check()
       // Persist the original evidence before admission. Retries use this exact text and submission key.
       if (!w.row.outcome) {
         const { timeoutAt } = wait
         const expired = timeoutAt !== undefined && clock.now() >= timeoutAt
-        w.row = await save({ ...w.row, outcome: expired ? 'timeout' : outcome,
+        w.row = await save({ ...w.row, ...(matchedId && { matchedId }), outcome: expired ? 'timeout' : outcome,
           reason: host.redact(expired ? `等待超时（${iso(timeoutAt)}），原条件为「${conditionText(wait)}」` : reason ?? conditionText(wait)) })
       }
       let receipt = await host.getConversationSubmission(id, w.key)
@@ -144,12 +176,14 @@ export function registerWaits(ctx: HelmxPluginContext, deps: {
           requestId: w.key, whenBusy: 'reject', whenPendingAsk: 'reject', expectedStateSeq: target.stateChangeSeq,
           meta: { renderer: 'collaboration:wait', requestId, outcome: w.row.outcome },
           assertBeforeCommit() {
+            check()
             if (!current(w)) throw new HelmxError('wait_inactive', 'This wait is no longer active', 409)
           },
         })
         receipt = await host.getConversationSubmission(id, w.key)
         if (!receipt) throw new HelmxError('wait_not_admitted', 'Missing wake-up submission receipt', 409)
       }
+      disclose(w.row)
       if (current(w)) await submitted(w, receipt)
     }))
   }
@@ -214,20 +248,24 @@ export function registerWaits(ctx: HelmxPluginContext, deps: {
     const { wait } = w.row
     if (wait.kind !== 'trigger' && wait.kind !== 'message' && wait.kind !== 'attachment') return
     if (!waiting(w) || !inputMatches(w.row, entry)) return
-    if ((wait.conversationId ?? w.row.conversationId) !== id) {
-      if (wait.kind !== 'trigger' || wait.conversationId !== undefined) return
+    const other = (wait.conversationId ?? w.row.conversationId) !== id
+    if (other && (wait.kind !== 'trigger' || wait.conversationId !== undefined)) return
+    if (!canAccess(() => host.guardConversationAccess(id, 'read', w.row.delegation))) return
+    if (other && wait.kind === 'trigger') {
       const tag = triggerSourceTag(wait.triggerKind, wait.triggerId)
       if (!getConversationOrUndefined(host, id)?.tags.includes(tag)) return
     }
-    fire(w, `${conditionText(wait)}（#${id} / ${entry.id}）`)
+    fire(w, `${conditionText(wait)}（#${id} / ${entry.id}）`, 'matched', id)
   }
 
   async function replay(w: Watch, id: number) {
+    const read = host.guardConversationAccess(id, 'read')
     let cursor: string | undefined
     do {
       // A delayed follow-up can be committed after a newer steer. Admission timestamps are not a cursor.
       const page = await host.getConversationDetail(id, { cursor, limit: 100, view: 'compact' })
       if (!waiting(w)) return
+      read()
       for (const entry of page.entries) {
         receive(w, id, entry)
         if (!waiting(w)) return
@@ -252,49 +290,67 @@ export function registerWaits(ctx: HelmxPluginContext, deps: {
     topLevel(ctx, target)
     return target
   }
-  ctx.action<Infer<typeof register>, RecordRow>({
+  const identify = (input: Infer<typeof cancel>, context: PluginActionContext) => waitId(memberId(input.conversationId, context), input.requestId)
+  function readReceipt(key: string) {
+    const id = Number(key.split(':', 1)[0])
+    host.guardConversationAccess(id, 'read')
+    const row = records.get(id).find(item => waitId(id, item.requestId) === key)
+    if (!row) throw new HelmxError('resource_changed', 'Wait receipt is missing', 409)
+    disclose(row)
+  }
+  ctx.action<Infer<typeof register>, Infer<typeof view>>({
+    resource: receiptResource(ctx, 'wait', 'send', identify, readReceipt),
     id: 'wait', exposeToPrompt: false, inputSchema: register, outputSchema: view,
     description: 'Schedule one durable wake-up and return immediately. Use replies with outgoing messageIds to wait for all replies. Reuse requestId for retries. A check is a reminder to verify the condition.',
     handler({ conversationId, requestId, wait }, context) {
       const id = resolve(conversationId, context)
       if ('conversationId' in wait && wait.conversationId !== undefined) memberId(wait.conversationId, context)
+      const delegation = host.captureDelegation()
+      const check = guard(ctx, [id, 'send'], [id, 'run'])
       const snapshot = assertJsonSafe({ requestId, wait }, { redact(text) {
         if (host.redact(text) !== text) throw new HelmxError('validation_error', 'Waits must not contain registered secrets', 400)
         return text
       } }) as { requestId: string; wait: Wait }
       writes.assertIdle()
       return writes.enqueue(async () => {
+        check()
+        evidence(id, wait)
         const previous = records.get(id).find(r => r.requestId === requestId)
         if (previous && !sameJsonValue(previous.wait, snapshot.wait)) throw new HelmxError('request_id_conflict', 'Changed waits require a new requestId', 409)
-        const row = previous ?? await save({ conversationId: id, ...snapshot, since: clock.now(), status: 'waiting' })
+        const row = previous ?? await save({ conversationId: id, delegation, ...snapshot, since: clock.now(), status: 'waiting' })
         watch(row)
-        return row
+        return disclose(row)
       })
     },
   })
-  ctx.action<Infer<typeof list>, { items: RecordRow[] }>({
+  ctx.action<Infer<typeof list>, { items: Infer<typeof view>[] }>({
     id: 'waits', exposeToPrompt: false, inputSchema: list, outputSchema: s.object({ items: s.array(view) }), readOnly: true, idempotent: true,
     description: 'List durable waits, reasons and wake-up submission receipts for one conversation.',
-    handler({ conversationId }, context) { return { items: records.get(resolve(conversationId, context)) } },
+    handler({ conversationId }, context) { return { items: records.get(resolve(conversationId, context)).filter(row => canAccess(() => disclose(row))).map(project) } },
   })
-  ctx.action<Infer<typeof cancel>, RecordRow>({
+  ctx.action<Infer<typeof cancel>, Infer<typeof view>>({
+    resource: receiptResource(ctx, 'wait', 'control', identify, readReceipt),
     id: 'wait_cancel', exposeToPrompt: false, inputSchema: cancel, outputSchema: view,
     description: 'Cancel a one-shot wait by its original requestId. Already submitted inputs cannot be recalled.',
     handler({ conversationId, requestId }, context) {
       const id = resolve(conversationId, context)
+      const check = guard(ctx, [id, 'control'])
       writes.assertIdle()
       return writes.enqueue(async () => {
         const row = records.get(id).find(r => r.requestId === requestId)
         if (!row) throw new HelmxError('not_found', 'Unknown wait', 404)
-        if (row.status !== 'waiting') return row
+        check()
+        disclose(row)
+        if (row.status !== 'waiting') return project(row)
         const w = watches.get(wakeKey(id, requestId))
         if (w && row.outcome) {
           const receipt = await host.getConversationSubmission(id, w.key)
-          if (receipt) return submitted(w, receipt)
+          check()
+          if (receipt) return disclose(await submitted(w, receipt))
         }
         const cancelled = await save({ ...row, status: 'cancelled' })
         if (w) remove(w)
-        return cancelled
+        return disclose(cancelled)
       })
     },
   })
