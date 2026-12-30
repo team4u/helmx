@@ -105,7 +105,7 @@ type RootMeta = BackgroundBadgeCandidate & Pick<ConversationSummary, 'title' | '
 
 /** All reads in a query share one synchronous mirror revision. */
 export interface ConversationTreeSource {
-  /** Descending (createdAt, id), including orphaned descendants. */
+  /** Descending (touchedAt, createdAt, id), including orphaned descendants. */
   ordered: Iterable<RootMeta>
   parents: Iterable<{ id: number; parentConversationId: number }>
   meta(id: number): RootMeta | undefined
@@ -218,7 +218,7 @@ function treeFacts(meta: RootMeta, branch: number[] | undefined, query: Query, s
 }
 
 function rootPosition(root: RootMeta, bucket: ConversationTreeBucket): Position {
-  return [CONVERSATION_TREE_BUCKETS.indexOf(bucket), Number(bucket !== 'archived' && !root.pinned), -root.createdAt, -root.id]
+  return [CONVERSATION_TREE_BUCKETS.indexOf(bucket), Number(bucket !== 'archived' && !root.pinned), -root.touchedAt, -root.createdAt, -root.id]
 }
 
 function dateGrouping(timeZone: string, now: number) {
@@ -367,7 +367,7 @@ function treeSearch(query: Query, snapshot: QuerySnapshot) {
       }))
       const hits = rootsOnly ? [] : members.filter(c => c !== root && matches(c))
       const rank = (c: TreeMember) => attentionRank(c, background.has(c.id))
-      hits.sort((a, b) => rank(b) - rank(a) || b.createdAt - a.createdAt || b.id - a.id)
+      hits.sort((a, b) => rank(b) - rank(a) || compareConversationRecency(a, b))
       return rootHit ? [root, ...hits] : hits
     },
   }
@@ -466,7 +466,7 @@ function rowIndex(query: Query, snapshot: QuerySnapshot) {
     const sharedGroup = query.groupBy === 'date' ? undefined : groupOf(tree, root)
     for (const hit of hits) {
       const child = hit !== root, busy = child && background.has(hit.id)
-      const at: Position = child ? [...position, 2 - attentionRank(hit, busy), -hit.createdAt, -hit.id] : [...position, 0, 0, 0]
+      const at: Position = child ? [...position, 2 - attentionRank(hit, busy), -hit.touchedAt, -hit.createdAt, -hit.id] : [...position, 0, 0, 0, 0]
       const group = sharedGroup ?? groupOf(tree, hit)
       let rows = sections.get(group.key)
       if (!rows) {
@@ -501,7 +501,7 @@ export function indexConversationTreeQuery(query: Query, snapshot: QuerySnapshot
   const profileNames = new Map(profiles.map(p => [p.id, redact(p.name || p.id)]))
   const hidden = new Set(profiles.filter(p => !isProfileOwnerActive(p.managedByPlugin, activePlugins)).map(p => p.id))
   const branches = branchesOf(conversations), search = treeSearch(query, snapshot)
-  const recent: Tree[] = []
+  let recentCount = 0
   const needProject = query.options || query.groupBy === 'project' || query.project || query.needle && !/^#\d+$/.test(query.needle)
   let previousCwd: string | undefined, project = ''
   for (const root of search.ordered) {
@@ -522,16 +522,13 @@ export function indexConversationTreeQuery(query: Query, snapshot: QuerySnapshot
     counts[tree.bucket] += hits.length
     if (!archived) counts.all += hits.length
     if (query.bucket === 'all' ? archived : query.bucket !== tree.bucket) continue
-    if (!query.recentIdle) rows.append(tree, hits)
-    else if (!root.pinned && tree.bucket === 'idle') {
-      if (recent.length === query.recentIdle && compareConversationRecency(root, recent.at(-1)!.root) >= 0) continue
-      tree.position = [tree.position[0], 0, -root.touchedAt, -root.createdAt, -root.id]
-      recent.push(tree)
-      recent.sort((a, b) => compareConversationRecency(a.root, b.root))
-      if (recent.length > query.recentIdle) recent.pop()
+    if (query.recentIdle) {
+      // Keep counting the whole scope after filling the page.
+      if (root.pinned || tree.bucket !== 'idle' || recentCount >= query.recentIdle) continue
+      recentCount++
     }
+    rows.append(tree, hits)
   }
-  for (const tree of recent) rows.append(tree, [tree.root])
   const { groups, ...index } = rows.finish()
   return { ...index, profileNames, meta: conversations.meta, hasOptions: query.options, catalogs: new Map(), metadata: {
     counts, groups, options: options.finish(groups),

@@ -3,7 +3,7 @@
  * Deliberately avoids static imports of `@helmx/plugin-client` / Radix / `react-dom/client`
  * so tests can import it safely before dynamic UI imports.
  */
-import { actClick, actEvent, flushMacrotask, queryByText, waitForCondition, type TextMatcher } from './dom-harness.js'
+import { actClick, actEvent, actKey, flushMacrotask, queryByText, waitForCondition, type TextMatcher } from './dom-harness.js'
 
 export interface ByRoleOptions { name?: TextMatcher; exact?: boolean; selector?: string }
 export interface ByLabelOptions { selector?: string; exact?: boolean }
@@ -145,6 +145,14 @@ export async function clickMenuItem(item: Element | null | undefined, trigger?: 
   await actClick(item)
   const el = item!
   await waitForCondition(() => !el.isConnected || (trigger ? !trigger.isConnected || trigger.getAttribute('aria-expanded') !== 'true' : el.closest('[role="menu"]')?.getAttribute('data-state') === 'closed'))
+  await flushMacrotask(20)
+}
+
+/** 按 Escape 关闭菜单并等收尾。Radix 关闭后的焦点归还经 `setTimeout(0)` 延后：归还若落在下一个浮层挂载之后，
+ * 会被新浮层判定为外部聚焦而将其关闭。让出一次宏任务，确保归还先于下一次交互完成。 */
+export async function escapeMenu(menu: Element | null | undefined): Promise<void> {
+  if (!menu) throw new Error('escapeMenu: menu element not found')
+  await actKey(menu, 'Escape')
   await flushMacrotask(20)
 }
 

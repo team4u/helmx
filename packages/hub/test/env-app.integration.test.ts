@@ -279,8 +279,9 @@ test('流式执行与跨节点取消：实时输出、跨 chunk 机密脱敏及 
   const hbPath = join(streamDir, 'child-heartbeat')
   await eventually(async () => readFile(hbPath, 'utf8').then((t) => t.length >= 3, () => false), 'child started')
   ac.abort()
-  const outcome = await completed
-  assert.ok(outcome instanceof Error && outcome.name === 'AbortError')
+  // Windows 上 undici 偶发在等待响应头期间中止 fetch 后不结算（CI 高负载下复现）；有界等待让这种挂起快速、明确地失败，而不是耗尽用例超时。
+  const outcome = await Promise.race([completed, new Promise<'unsettled'>((resolve) => setTimeout(() => resolve('unsettled'), 15_000))])
+  assert.ok(outcome instanceof Error && outcome.name === 'AbortError', `HTTP abort must reject with AbortError, got ${String(outcome)}`)
   await new Promise((r) => setTimeout(r, 150))
   const beforeLen = await readFile(hbPath, 'utf8')
   await new Promise((r) => setTimeout(r, 150))

@@ -285,7 +285,7 @@ export class ConversationService {
   conversationTreeSource(): ConversationTreeSource {
     const { store, tracker, runtimeModelOverrides, summaryWithOwnership } = this.ctx
     return {
-      get ordered() { return store.scanConvs('createdAt') },
+      get ordered() { return store.scanConvsByRecency() },
       parents: store.scanConversationParents(),
       meta: id => store.getConv(id),
       read: summaryWithOwnership,

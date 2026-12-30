@@ -186,8 +186,8 @@ export function overviewDescendantRows(card: OverviewCard) {
     row.subtreeWaitingCount = waiting
     direct.push(row)
   }
-  all.sort((a, b) => Number(descendantActive(b)) - Number(descendantActive(a)) || b.conv.createdAt - a.conv.createdAt || b.conv.id - a.conv.id)
-  direct.sort((a, b) => directRank(b) - directRank(a) || a.conv.createdAt - b.conv.createdAt || a.conv.id - b.conv.id)
+  all.sort((a, b) => Number(descendantActive(b)) - Number(descendantActive(a)) || compareConversationRecency(a.conv, b.conv))
+  direct.sort((a, b) => directRank(b) - directRank(a) || compareConversationRecency(a.conv, b.conv))
   const rows = { all, direct }
   descendantRows.set(tree, rows)
   return rows
@@ -207,19 +207,19 @@ function overviewCardTree(rootId: number, members: readonly ConversationSummary[
 export const compareOverviewCards = (a: OverviewCard, b: OverviewCard): number =>
   compareBuckets(a, b) ||
   Number(Boolean(b.root.pinned)) - Number(Boolean(a.root.pinned)) ||
-  b.root.createdAt - a.root.createdAt || b.root.id - a.root.id
+  compareConversationRecency(a.root, b.root)
 
 const viewedCards = new WeakMap<OverviewCard, OverviewCard>()
 const cardsByTree = new WeakMap<AttentionTreeAggregate, { t: WebMessageTranslator; card: OverviewCard }>()
 
-export function projectViewedOverviewCards(cards: OverviewCard[], viewed: ReadonlySet<number>, compare = compareOverviewCards): OverviewCard[] {
+export function projectViewedOverviewCards(cards: OverviewCard[], viewed: ReadonlySet<number>): OverviewCard[] {
   if (!viewed.size || !cards.some((card) => card.bucket === 'unread_done' && viewed.has(card.root.id))) return cards
   return cards.map((card): OverviewCard => {
     if (card.bucket !== 'unread_done' || !viewed.has(card.root.id)) return card
     let idle = viewedCards.get(card)
     if (!idle) viewedCards.set(card, idle = { ...card, bucket: 'idle' })
     return idle
-  }).sort(compare)
+  }).sort(compareOverviewCards)
 }
 
 export function conversationCardState(tree: AttentionTreeAggregate, viewed?: ReadonlySet<number>) {
@@ -437,13 +437,6 @@ export function overviewFilterParamsRepair(params: Record<string, string> | unde
   return Object.keys(repair).length ? repair : null
 }
 
-export function compareSidebarCards(a: OverviewCard, b: OverviewCard) {
-  if (a.bucket === b.bucket && !!a.root.pinned === !!b.root.pinned && (a.root.pinned || a.bucket === 'idle')) {
-    return compareConversationRecency(a.root, b.root)
-  }
-  return compareOverviewCards(a, b)
-}
-
 export function buildSidebarGroupedWorkingSet(input: {
   retainedIds?: ReadonlySet<number>
   cards: ReadonlyArray<OverviewCard>
@@ -465,15 +458,11 @@ export function buildSidebarGroupedWorkingSet(input: {
   const totalRootCount = pinned.length + unpinned.length
   const single = searchActive && totalRootCount === 1 ? pinned[0] ?? unpinned[0] : undefined
   if (pinned.length) {
-    pinned.sort(compareSidebarCards)
     groups.push({ key: 'pinned', kind: 'pinned', label: t('shell.sidebar.pinnedGroup'), cards: pinned })
   }
   for (const group of groupByStatus(unpinned, t)) {
     const recent = group.bucket === 'idle'
-    if (recent) {
-      group.cards.sort(compareSidebarCards)
-      group.label = t('shell.sidebar.recent')
-    }
+    if (recent) group.label = t('shell.sidebar.recent')
     if (!searchActive && recent && group.cards.length > SIDEBAR_RECENT_LIMIT) {
       // Keep open panes and inline edits reachable, even when they refer to a deep child.
       group.cards = group.cards.filter((card, index) =>
