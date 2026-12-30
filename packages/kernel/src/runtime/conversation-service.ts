@@ -78,6 +78,20 @@ function matchesConversationListQuery(
   })
 }
 
+function discloseSummaries(view: ConversationVisibility, rows: ConversationSummary[]) {
+  view.assertCurrent()
+  if (view.disclose) for (const row of rows) {
+    view.disclose(row.id)
+    view.disclose(row.parentConversationId)
+    view.disclose(row.forkedFrom?.conversationId)
+  }
+}
+
+function discloseHits(view: ConversationVisibility, hits: readonly { conversationId: number }[]) {
+  view.assertCurrent()
+  if (view.disclose) for (const hit of hits) view.disclose(hit.conversationId)
+}
+
 export class ConversationService {
   private readonly ctx: ConversationCtx
   private readonly detailOps: ConversationDetailService
@@ -267,7 +281,8 @@ export class ConversationService {
 
   private visibleSummary(id: number, view: ConversationVisibility) {
     const summary = this.ctx.summaryWithOwnership(id)
-    if (view.unrestricted) return summary
+    // A deleted fork source has no live membership to bind to a receipt.
+    if (view.unrestricted && (!view.disclose || !summary.forkedFrom)) return summary
     const result = { ...summary }
     if (result.parentConversationId !== undefined && !view.canRead(result.parentConversationId)) {
       delete result.parentConversationId
@@ -287,7 +302,7 @@ export class ConversationService {
       rows.push(this.visibleSummary(id, view))
       if (rows.length >= limit) break
     }
-    view.assertCurrent()
+    discloseSummaries(view, rows)
     return rows
   }
 
@@ -307,6 +322,8 @@ export class ConversationService {
         if (tree && !tree.has(parentConversationId)) continue
         if (!view.canRead(id) || !view.canRead(parentConversationId)) continue
         view.assertCurrent()
+        view.disclose?.(id)
+        view.disclose?.(parentConversationId)
         if (options.parent(id, parentConversationId) === false) break
       }
       view.assertCurrent()
@@ -317,6 +334,8 @@ export class ConversationService {
       const parentConversationId = row.parentConversationId !== undefined && view.canRead(row.parentConversationId) ? row.parentConversationId : undefined
       const parentToolCallId = parentConversationId === undefined ? undefined : row.parentToolCallId
       view.assertCurrent()
+      view.disclose?.(id)
+      view.disclose?.(parentConversationId)
       if (options.visit({ id, parentConversationId, parentToolCallId, ownedBy, tags: [...tags], title, profileId, cwd, createdAt, updatedAt }) === false) break
     }
     view.assertCurrent()
@@ -386,7 +405,7 @@ export class ConversationService {
       }
       conversations.push(this.visibleSummary(id, view))
     }
-    view.assertCurrent()
+    discloseSummaries(view, conversations)
     const last = conversations.at(-1)
     // Pinned and unpinned pages share a visible catalog revision, but their cursors are not interchangeable.
     const { events, store } = this.ctx
@@ -603,7 +622,7 @@ export class ConversationService {
       this.getConversation(id)
       return requireSdkConversation(this.ctx.harness, id, context)
     }, text => this.ctx.stash.redact(text), canRead, signal)
-    view.assertCurrent()
+    discloseHits(view, result.hits)
     return result
   }
 
@@ -622,7 +641,7 @@ export class ConversationService {
       }
     }
     const result = await this.ctx.store.search(normalized.query, scope)
-    view.assertCurrent()
+    discloseHits(view, result.hits)
     return result
   }
   watchConversationFile = this.operation(watchConversationFile)
