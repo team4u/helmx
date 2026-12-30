@@ -101,7 +101,7 @@ function resolveScope(scope: string | undefined, { directories, unavailableDirec
   return id => group ? directory.byConversation.get(id) === group : !directory.byConversation.has(id)
 }
 
-type RootMeta = BackgroundBadgeCandidate & Pick<ConversationSummary, 'title' | 'nodeId' | 'cwd' | 'thinkingLevel' | 'pinned' | 'unread' | 'createdAt' | 'touchedAt' | 'updatedAt' | 'stateChangeSeq'> & { failureAckTaskId?: number }
+type RootMeta = BackgroundBadgeCandidate & Pick<ConversationSummary, 'title' | 'nodeId' | 'cwd' | 'thinkingLevel' | 'runtimeModelOverride' | 'pinned' | 'unread' | 'createdAt' | 'touchedAt' | 'updatedAt' | 'stateChangeSeq'> & { failureAckTaskId?: number }
 
 /** All reads in a query share one synchronous mirror revision. */
 export interface ConversationTreeSource {
@@ -444,7 +444,8 @@ function rowIndex(query: Query, snapshot: QuerySnapshot) {
   const memberships = [...snapshot.directories.directories.values()].flatMap(d => d.readMembership ?? [])
   // Runtime model switches and flag edits during an approval need not advance the CAS sequence.
   function memberKey(c: TreeMember) {
-    return `${c.id},${c.stateChangeSeq},${c.touchedAt},${Number(c.pinned)}${Number(c.unread)},${JSON.stringify([c.model, c.thinkingLevel])}`
+    const override = c.runtimeModelOverride ? JSON.stringify([c.model, c.thinkingLevel]) : ''
+    return `${c.id},${c.stateChangeSeq},${c.touchedAt},${Number(c.pinned)}${Number(c.unread)}${override}`
   }
   const sections = new Map<string, ConversationTreeRows>(), details = new Map<number, Detail>()
   let estimatedRowBytes = 0

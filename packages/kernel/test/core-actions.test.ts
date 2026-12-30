@@ -566,8 +566,12 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const pinned = query(catalog)
     assert.equal(pinned.rowsRevision, archived.rowsRevision)
     assert.notDeepEqual(pinned.groups, archived.groups)
+    rows[0]!.runtimeModelOverride = true
     rows[0]!.model = 'other/model'
-    assert.notDeepEqual(query(catalog).groups, pinned.groups)
+    const override = query(catalog)
+    assert.notDeepEqual(override.groups, pinned.groups)
+    rows[0]!.thinkingLevel = 'high'
+    assert.notDeepEqual(query(catalog).groups, override.groups)
     rows[0]!.cwd = '/b'
     rows[1]!.cwd = '/a'
     const moved = query(catalog)
