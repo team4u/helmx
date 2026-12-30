@@ -3,9 +3,9 @@
  * (L0 `MEMORY.md`, L1 `memory/<topic>.md`, `update_memory`, and daily Dream).
  */
 import {
-  HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, HelmxError, PROFILE_DETAIL_SECTION_SLOT, s,
+  HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, HelmxError, PROFILE_DETAIL_SECTION_SLOT, assertProfileId, s,
   type ConversationInput, type ExternalAgentContextCapability, type ExternalAgentContextContribution, type ExternalAgentContextMcpInfo,
-  type ExternalAgentMcpActionTool, type HelmxHostProfilesPort, type Infer, type PluginActionContext, type PluginDefinition, type Schema,
+  type ExternalAgentMcpActionTool, type HelmxHostProfilesPort, type Infer, type PluginActionContext, type PluginDefinition, type ResourceTick, type Schema,
 } from '@helmx/protocol'
 import { ensureCompanionSkill } from './companion-skill.js'
 import { resolvePluginClientAssets } from './asset-paths.js'
@@ -13,6 +13,8 @@ import { PROJECT_CONTEXT_CAPABILITY_ID, PROJECT_DELETED_EVENT, PROJECT_MEMORY_SL
 import { ProjectMemory, PROJECT_ID_PATTERN, disabledError, projectKey, projectIdOf, memoryTarget } from './memory/project.js'
 import { reportPluginError } from './shared-helpers.js'
 import { DreamCandidates } from './memory/candidates.js'
+import { assertSameScope, memoryAccess, memoryChain, schedule, visible, type Guard } from './memory/access.js'
+import { canAccess } from './resource-access.js'
 import {
   MEMORY_ADMISSION, MEMORY_EXCLUSIONS, MEMORY_RECALL, MEMORY_REVISION, MEMORY_SCOPE,
   MEMORY_UPDATE_DESCRIPTION, MEMORY_USAGE_NOTE, OTHER_PROJECT, PROJECT_USAGE_NOTE,
@@ -160,9 +162,9 @@ const formatTopicsXml = (header: string, topics: readonly MemoryTopicSummary[]):
 const formatExternalMcpTool = (tool: ExternalAgentMcpActionTool): string =>
   tool.kind === 'direct' ? tool.toolName : `${tool.metaToolName}({ actionId: "${tool.actionId}", ... })`
 
-function buildExternalMemoryMcpGuideLines(mcp: ExternalAgentContextMcpInfo): string[] {
+function buildExternalMemoryMcpGuideLines(mcp: ExternalAgentContextMcpInfo, writable: boolean): string[] {
   if (!mcp.connected) return []
-  const [getTool, searchTool, setTool, deleteTool] = ['get', 'search', 'set', 'delete'].map((id) => mcp.resolveActionTool(`${MEMORY_PLUGIN_ID}.${id}`))
+  const [getTool, searchTool, setTool, deleteTool] = (writable ? ['get', 'search', 'set', 'delete'] : ['get', 'search']).map((id) => mcp.resolveActionTool(`${MEMORY_PLUGIN_ID}.${id}`))
   const lines: string[] = []
   if (getTool) lines.push(`Read full memory via \`${formatExternalMcpTool(getTool)}\` (topic for L1).`)
   if (searchTool) lines.push(`Search via \`${formatExternalMcpTool(searchTool)}\`.`)
@@ -198,6 +200,7 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
       }))
       const { profiles } = ctx.host
       const projects = new ProjectMemory(ctx)
+      const access = memoryAccess(ctx.host)
       const candidates = new DreamCandidates(ctx.dataDir, (path, content) => ctx.host.atomicWriteFile(path, content), projects, options.dream?.clock)
       const store = new MemoryStore(ctx.host, projects, candidates)
       const stateDoc = ctx.doc<MemoryPluginDoc>('state', { disabledProfiles: [], initializedProfiles: [] })
@@ -233,28 +236,52 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
         retainProfiles(id => existingIds.has(id))
       }
       type Selector = Infer<typeof SELECTOR_INPUT>
-      const resolveAndRequire = async (input: Selector, context: PluginActionContext): Promise<string> => {
+      const resolveKey = (input: Selector, context: PluginActionContext): string => {
         if (input.projectId !== undefined) {
           if (input.profileId !== undefined) throw new HelmxError('validation_error', 'projectId and profileId are mutually exclusive', 400)
-          return projects.require(input.projectId)
+          return projectKey(input.projectId)
         }
         if (!input.profileId && input.scope === 'project') {
           if (context.conversationId === undefined) throw new HelmxError('validation_error', 'Project scope requires a conversation or projectId', 400)
-          return projects.require(projects.resolve(context.conversationId))
+          return projectKey(projects.resolve(context.conversationId))
         }
         const profileId = resolveActionProfileId(input.profileId, context, (id) => ctx.host.getConversation(id))
-        await requireProfile(profiles, profileId)
+        assertProfileId(profileId)
         return profileId
+      }
+      const resolveAndRequire = async (input: Selector, context: PluginActionContext, tick: ResourceTick) => {
+        const key = resolveKey(input, context)
+        const id = projectIdOf(key)
+        const source = input.profileId || input.projectId ? undefined : context.conversationId
+        const membership = source !== undefined ? access.guardConversation(source, 'read') : undefined
+        const check = () => {
+          context.signal?.throwIfAborted()
+          access.check(key, tick)
+          context.assertResourceAccess?.(memoryChain(key), tick)
+          membership?.()
+          if (membership) assertSameScope(key, resolveKey(input, context))
+        }
+        check()
+        if (id) projects.require(id)
+        else await requireProfile(profiles, key)
+        check()
+        return { key, check }
       }
 
       // Only single-scope actions share this path. Search and status can span all Profiles.
       function scopedAction<I extends Selector, O>(
-        id: string, description: string, inputSchema: Schema<I>, outputSchema: Schema<O>,
-        run: (key: string, input: I, context: PluginActionContext) => Promise<O>, options?: { idempotent?: true; readOnly?: true; cli?: { timeoutMs: number } },
+        id: string, tick: ResourceTick, description: string, inputSchema: Schema<I>, outputSchema: Schema<O>,
+        run: (key: string, input: I, context: PluginActionContext, check: Guard) => Promise<O>, options?: { idempotent?: true; readOnly?: true; cli?: { timeoutMs: number } },
       ) {
         ctx.action<I, O>({
           id, description, inputSchema, outputSchema, exposeToPrompt: false, ...options,
-          handler: async (input, context) => run(await resolveAndRequire(input, context), input, context),
+          resource: { kind: 'memory', tick, resolve: (input, context) => memoryChain(resolveKey(input, context)) },
+          async handler(input, context) {
+            const { key, check } = await resolveAndRequire(input, context, tick)
+            const result = await run(key, input, context, check)
+            if (tick === 'read') check()
+            return result
+          },
         })
       }
 
@@ -267,27 +294,28 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
         if (!explicit || (intent === 'save' && !selector.projectId)) projects.assertTurnScope(key, context)
       }
 
-      const saveMemory = async (key: string, input: Infer<typeof MEMORY_SET_INPUT_SCHEMA>, context: PluginActionContext, purpose: 'enable' | 'edit' = 'edit') => {
+      const saveMemory = async (key: string, input: Infer<typeof MEMORY_SET_INPUT_SCHEMA>, context: PluginActionContext, check: Guard, purpose: 'enable' | 'edit' = 'edit') => {
         if (purpose === 'edit' && !isEnabled(key)) throw disabledError(key, 'writing memory')
         if (input.topic === undefined && input.description !== undefined) throw new HelmxError('validation_error', 'description is only supported when writing a topic (--topic)', 400)
         assertDestination(key, input, context, 'save')
         const mode = input.mode ?? 'replace'
         if (input.topic !== undefined) {
-          const saved = await store.updateTopic(key, input.topic, { text: input.text, description: input.description, mode })
+          const saved = await store.updateTopic(key, input.topic, { text: input.text, description: input.description, mode }, check)
           return { updated: true as const, length: saved.chars, description: saved.description }
         }
-        const content = await store.updateMemory(key, input.text, mode, purpose)
+        const content = await store.updateMemory(key, input.text, mode, purpose, check)
+        check()
         markInitialized(key)
         return { updated: true as const, length: content.length }
       }
 
-      const deleteTopic = async (key: string, input: Infer<typeof MEMORY_DELETE_INPUT_SCHEMA>, context: PluginActionContext) => {
+      const deleteTopic = async (key: string, input: Infer<typeof MEMORY_DELETE_INPUT_SCHEMA>, context: PluginActionContext, check: Guard) => {
         if (!isEnabled(key)) throw disabledError(key, 'deleting topic memory')
         assertDestination(key, input, context, 'manage')
-        return store.deleteTopic(key, input.topic)
+        return store.deleteTopic(key, input.topic, check)
       }
 
-      scopedAction('get',
+      scopedAction('get', 'read',
         'Read Profile or project L0 MEMORY.md plus its L1 topic index, or read one L1 topic body when topic is provided',
         MEMORY_GET_INPUT_SCHEMA, MEMORY_GET_OUTPUT_SCHEMA,
         async (key, input) => {
@@ -302,19 +330,19 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
         }, { idempotent: true, readOnly: true },
       )
 
-      scopedAction('set',
+      scopedAction('set', 'write',
         `Write durable cross-session rules to L0 MEMORY.md or an L1 topic. ${MEMORY_ADMISSION} ${MEMORY_SCOPE} ${OTHER_PROJECT}`,
         MEMORY_SET_INPUT_SCHEMA, MEMORY_SET_OUTPUT_SCHEMA,
-        async (key, input, context) => {
-          const saved = await saveMemory(key, input, context)
+        async (key, input, context, check) => {
+          const saved = await saveMemory(key, input, context, check)
           return { ...memoryTarget(key), ...saved, ...(input.topic !== undefined && { topic: input.topic }) }
         },
       )
 
-      scopedAction('delete',
+      scopedAction('delete', 'write',
         'Delete an obsolete or empty L1 topic memory file (memory/<topic>.md); cannot delete core MEMORY.md',
         MEMORY_DELETE_INPUT_SCHEMA, MEMORY_DELETE_OUTPUT_SCHEMA,
-        async (key, input, context) => ({ ...memoryTarget(key), ...await deleteTopic(key, input, context) }),
+        async (key, input, context, check) => ({ ...memoryTarget(key), ...await deleteTopic(key, input, context, check) }),
       )
 
       ctx.action<Infer<typeof MEMORY_SEARCH_INPUT_SCHEMA>, Infer<typeof MEMORY_SEARCH_OUTPUT_SCHEMA>>({
@@ -326,30 +354,43 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
           const maxResults = input.limit ?? 30
           if (input.allProfiles === true) {
             const results: MemorySearchMatch[] = []
+            const included = new Set<string>()
+            const check = (id: string) => {
+              context.assertResourceAccess!(memoryChain(id), 'read')
+              access.check(id, 'read')
+            }
+            let hasMore = false
             for (const profile of (await profiles.list()).slice().sort((a, b) => a.id.localeCompare(b.id))) {
+              if (!canAccess(() => check(profile.id))) continue
               const remaining = maxResults - results.length
               const page = await store.searchMemoryPage(profile.id, input.query, { limit: Math.max(1, remaining) })
+              if (!page.results.length) continue
+              included.add(profile.id)
               if (remaining > 0) for (const item of page.results) results.push({ ...item, profileId: profile.id })
-              if (page.hasMore || (remaining <= 0 && page.results.length)) return { query: input.query.trim(), results, hasMore: true }
+              if (page.hasMore || remaining <= 0) { hasMore = true; break }
             }
-            return { query: input.query.trim(), results, hasMore: false }
+            for (const id of included) check(id)
+            return { query: input.query.trim(), results, hasMore }
           }
-          const key = await resolveAndRequire(input, context)
+          const { key, check } = await resolveAndRequire(input, context, 'read')
           const page = await store.searchMemoryPage(key, input.query, { limit: maxResults })
+          check()
           return { ...memoryTarget(key), query: input.query.trim(), results: page.results, hasMore: page.hasMore }
         },
       })
 
-      scopedAction('configure',
+      scopedAction('configure', 'manage',
         'Enable or disable long-term memory for a Profile or project (disabling suppresses injection/writes while keeping files on disk; optionally replaces MEMORY.md atomically)',
         MEMORY_CONFIGURE_INPUT_SCHEMA, MEMORY_CONFIGURE_OUTPUT_SCHEMA,
-        async (key, input, context) => {
+        async (key, input, context, check) => {
           if (input.text === undefined) assertDestination(key, input, context, 'manage')
-          else await saveMemory(key, { ...input, text: input.text }, context, input.enabled ? 'enable' : 'edit')
+          else await saveMemory(key, { ...input, text: input.text }, context, check, input.enabled ? 'enable' : 'edit')
           if (input.enabled && !isInitialized(key)) {
-            await store.ensureMemory(key, 'enable')
+            await store.ensureMemory(key, 'enable', check)
+            check()
             markInitialized(key)
           }
+          check()
           const projectId = projectIdOf(key)
           if (projectId) await projects.configure(projectId, { enabled: input.enabled })
           else stateDoc.update((c) => ({
@@ -362,16 +403,20 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
         },
       )
 
-      const loadMemoryForPrompt = async (key: string): Promise<{ rawMemory: string; missingAfterInit: boolean }> => {
+      const loadMemoryForPrompt = async (key: string, check: Guard, write: Guard) => {
         try {
           const rawMemory = await store.getMemory(key)
+          check()
           missingNotified.delete(key)
-          if (!isInitialized(key)) markInitialized(key)
+          if (!isInitialized(key) && canAccess(write)) markInitialized(key)
           return { rawMemory, missingAfterInit: false }
         } catch (err) {
           if (!isMemoryNotFoundError(err)) throw err
+          check()
           if (!isInitialized(key)) {
-            const rawMemory = await store.ensureMemory(key)
+            if (!canAccess(write)) return { rawMemory: '', missingAfterInit: false }
+            const rawMemory = await store.ensureMemory(key, 'edit', write)
+            write()
             markInitialized(key)
             return { rawMemory, missingAfterInit: false }
           }
@@ -388,12 +433,19 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
       }
 
       const sectionsFor = async (conv: { id: number; profileId: string; parentConversationId?: number }, mcp?: ExternalAgentContextMcpInfo, inputs?: ConversationInput[]) => {
-        if (!isMemorySessionEligible(conv)) return []
-        const projectId = projects.resolve(conv.id)
-        if (inputs?.length) projects.observeInputs(conv.id, inputs, projectId)
-        const keys = [conv.profileId, projectKey(projectId)].filter(isEnabled)
         const sections: Array<{ id: string; text: string }> = []
-        const tools = mcp ? buildExternalMemoryMcpGuideLines(mcp) : []
+        if (!isMemorySessionEligible(conv)) return { sections, writable: false }
+        const membership = visible(() => access.guardConversation(conv.id, 'read'))
+        if (!membership) return { sections, writable: false }
+        const projectId = visible(() => projects.resolve(conv.id))
+        if (inputs?.length) projects.observeInputs(conv.id, inputs, projectId)
+        const check = (key: string, tick: ResourceTick) => {
+          access.check(key, tick)
+          membership()
+          if (projectIdOf(key)) assertSameScope(key, projectKey(projects.resolve(conv.id)))
+        }
+        const keys = [conv.profileId, ...(projectId ? [projectKey(projectId)] : [])]
+          .filter(key => visible(() => { check(key, 'read'); return isEnabled(key) }))
         for (const key of keys) {
           const project = !!projectIdOf(key)
           const scope = project ? 'project' : 'profile'
@@ -401,13 +453,15 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
             id: `memory.${project ? 'project.' : ''}${kind}`,
             text: `[${scope} memory: ${project ? projectId : conv.profileId}]\n${text}`,
           })
-          const { rawMemory, missingAfterInit } = await loadMemoryForPrompt(key)
+          const write = () => check(key, 'write')
+          const { rawMemory, missingAfterInit } = await loadMemoryForPrompt(key, () => check(key, 'read'), write)
+          const readOnly = mcp || !canAccess(write)
           if (missingAfterInit) {
-            const hint = mcp ? `restore ${key}/MEMORY.md` : 'rebuild via update_memory'
+            const hint = readOnly ? `restore ${key}/MEMORY.md` : 'rebuild via update_memory'
             add('assets-missing', `<memory_assets_missing>\n[Warning] Long-term memory asset missing (${key}/MEMORY.md existed but was deleted).\nPlease remind the user to check the memory directory or ${hint}; until then this scope has no core memory.\n</memory_assets_missing>`)
           }
           if (rawMemory.trim()) {
-            const suffix = mcp ? EXTERNAL_MEMORY_TRUNCATION_NOTE : MEMORY_TRUNCATION_NOTE
+            const suffix = readOnly ? EXTERNAL_MEMORY_TRUNCATION_NOTE : MEMORY_TRUNCATION_NOTE
             const memory = rawMemory.length > MAX_MEMORY_CHARS ? rawMemory.slice(0, MAX_MEMORY_CHARS) + suffix : rawMemory
             add('content', `<memory>\n${memory}\n</memory>`)
           }
@@ -418,30 +472,31 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
             add('topics', formatTopicsXml(header, topics.slice(0, MAX_TOPICS_PER_PROFILE)))
           }
         }
+        for (const key of keys) check(key, 'read')
+        const writable = keys.some(key => canAccess(() => check(key, 'write')))
+        const tools = mcp ? buildExternalMemoryMcpGuideLines(mcp, writable) : []
         if (keys.length && (!mcp || tools.length || sections.length)) {
-          const lines = mcp ? [MEMORY_RECALL, ...tools] : [MEMORY_USAGE_NOTE]
+          const lines = mcp ? [MEMORY_RECALL, ...tools] : [writable ? MEMORY_USAGE_NOTE : MEMORY_RECALL]
           if (!mcp || tools.length) lines.push(PROJECT_USAGE_NOTE)
           sections.unshift({
             id: projectIdOf(keys[0]!) ? 'memory.project.guide' : 'memory.guide',
             text: `<memory_guide>\n${lines.join('\n')}\n</memory_guide>`,
           })
         }
-        return sections
+        return { sections, writable }
       }
 
       ctx.hook.onBeforeTurn(async (turn) => {
-        const added = await sectionsFor(turn.conversation, undefined, turn.inputs)
-        if (!added.length) {
-          if (!turn.tools.some((t) => t.name === 'update_memory')) return { action: 'continue' }
-          return { action: 'transform', value: { ...turn, tools: turn.tools.filter((t) => t.name !== 'update_memory') } }
-        }
-        return { action: 'transform', value: { ...turn, sections: [...turn.sections, ...added] } }
+        const result = await access.forAgent(turn.conversation.id, () => sectionsFor(turn.conversation, undefined, turn.inputs))
+        const { sections, writable } = result
+        const tools = writable ? turn.tools : turn.tools.filter(t => t.name !== 'update_memory')
+        return { action: 'transform', value: { ...turn, tools, sections: [...turn.sections, ...sections] } }
       })
 
       ctx.provide<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, {
         async buildContext(input): Promise<ExternalAgentContextContribution[]> {
           if (!input.isTopLevel) return []
-          const sections = await sectionsFor(input.conversation, input.mcp)
+          const { sections } = await access.forAgent(input.conversation.id, () => sectionsFor(input.conversation, input.mcp))
           return sections.map((sec) => ({ ...sec, scope: 'session_open', priority: 100 }))
         },
       })
@@ -459,10 +514,11 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
           if (!isMemorySessionEligible(conv)) {
             throw new HelmxError('memory_session_not_eligible', `Conversation ${conv.id} is a child conversation; calling update_memory is only allowed in top-level conversations`, 403, { conversationId: conv.id, profileId: conv.profileId })
           }
-          const key = await resolveAndRequire({ scope: input.scope ?? 'project' }, context)
+          const { key, check } = await resolveAndRequire({ scope: input.scope ?? 'project' }, context, 'write')
           const id = projectIdOf(key)
 
           const result = (target: string, fields: { updated: true; length: number; description?: string } | { deleted: boolean }) => {
+            check()
             const location = { ...memoryTarget(key), target }
             const changed = 'updated' in fields || fields.deleted
             const path = target === 'MEMORY.md' ? target : `memory/${target}.md`
@@ -478,12 +534,12 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
             if (input.text !== undefined || input.description !== undefined) {
               throw new HelmxError('validation_error', 'text and description must be omitted when mode is delete', 400, { target: topic })
             }
-            const deleted = await deleteTopic(key, { scope: input.scope, topic }, context)
+            const deleted = await deleteTopic(key, { scope: input.scope, topic }, context, check)
             return result(deleted.topic, { deleted: deleted.deleted })
           }
           if (typeof input.text !== 'string') throw new HelmxError('validation_error', 'text is required when updating memory', 400)
           const { scope, text, mode, description } = input
-          const saved = await saveMemory(key, { scope, topic, text, mode, description }, context)
+          const saved = await saveMemory(key, { scope, topic, text, mode, description }, context, check)
           return result(topic ?? 'MEMORY.md', saved)
         },
       })
@@ -493,7 +549,7 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
         reportPluginError(ctx.host, { logTag: 'memory-dream', bodyPrefix: '[memory-dream]', title, detail, level })
       }
       const dream = createDreamEngine({
-        candidates, doc: dreamDoc, store, projects, isMemoryEnabled: isEnabled,
+        access, candidates, doc: dreamDoc, store, projects, isMemoryEnabled: isEnabled,
         redact: (t) => ctx.host.redact(t),
         completeText: (i) => ctx.host.completeText(i), listModels: () => ctx.host.listModels(),
         visitConversations: ctx.host.visitConversations, getConversation: ctx.host.getConversation, profiles: ctx.host.profiles,
@@ -523,7 +579,7 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
           reportDream('error')('Project memory reconciliation failed', err)
         })
       })
-      ctx.hook.onTurnSettled((payload) => dream.collectFromSettledTurn(payload))
+      ctx.hook.onTurnSettled(payload => access.forAgent(payload.conversation.id, () => dream.collectFromSettledTurn(payload)))
       ctx.service({
         id: 'memory-dream', reconcile, reconcileAfter: [PROJECTS_PLUGIN_ID], liveTasks: () => dream.liveTasks(), stop: () => dream.stop(),
         async start() {
@@ -533,12 +589,12 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
         },
       })
 
-      scopedAction('dream',
+      scopedAction('dream', 'write',
         'Run Dream memory consolidation immediately for a Profile or project to filter settled-turn candidates into L0/L1 memory',
         SELECTOR_INPUT, DREAM_RUN_OUTPUT_SCHEMA,
-        async key => {
+        async (key, _input, _context, check) => {
           if (!isEnabled(key)) throw disabledError(key, 'dreaming (which writes MEMORY.md)')
-          const { profileId: _key, ...result } = await dream.dreamFor(key, 'manual')
+          const { profileId: _key, ...result } = await dream.dreamFor(key, 'manual', check)
           return { ...memoryTarget(key), ...result }
         }, { cli: { timeoutMs: 0 } },
       )
@@ -548,11 +604,14 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
         description: 'Inspect global Dream schedule, next run time, active runs, and Profile or project memory, topic, and candidate counts',
         inputSchema: SELECTOR_INPUT, outputSchema: DREAM_STATUS_OUTPUT_SCHEMA,
         async handler(input, context) {
-          if (!input.projectId && !input.profileId && !input.scope && context.conversationId === undefined) return dream.status()
-          const focus = await resolveAndRequire(input, context)
-          const projectId = projectIdOf(focus)
-          if (projectId) return dream.projectStatus(projectId)
-          return { ...await dream.status(focus), profileId: focus }
+          if (!input.projectId && !input.profileId && !input.scope && context.conversationId === undefined) {
+            return dream.status(undefined, id => context.assertResourceAccess!(memoryChain(id), 'read'))
+          }
+          const { key, check } = await resolveAndRequire(input, context, 'read')
+          const projectId = projectIdOf(key)
+          const view = projectId ? await dream.projectStatus(projectId) : { ...await dream.status(key), profileId: key }
+          check()
+          return view
         },
       })
 
@@ -560,8 +619,13 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
         id: 'dream_configure', exposeToPrompt: false,
         description: 'Toggle one project with projectId and enabled, or update global daily Dream consolidation schedule (enabled flag, daily hour 0..23, and IANA timezone)',
         inputSchema: DREAM_CONFIGURE_INPUT_SCHEMA, outputSchema: DREAM_CONFIG_OUTPUT,
+        resource: { kind: 'memory', tick: 'manage', resolve: input => input.projectId ? memoryChain(projectKey(input.projectId)) : schedule },
         async handler(input) {
-          if (input.projectId === undefined) return dream.configure(input)
+          if (input.projectId === undefined) {
+            ctx.host.assertResourceAccess(schedule, 'manage')
+            return dream.configure(input)
+          }
+          access.check(projectKey(input.projectId), 'manage')
           if (input.enabled === undefined || input.hour !== undefined || input.timezone !== undefined) {
             throw new HelmxError('validation_error', 'Project Dream requires enabled and uses the global hour and timezone', 400)
           }

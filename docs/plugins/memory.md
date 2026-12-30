@@ -26,6 +26,21 @@ Projects 提供 `helmx.project-context`。Memory 在 `turn_settled` 采集前确
 
 项目文件与候选位于 Memory 插件数据目录 `projects/<projectId>/`，开关和最近一次结果按项目 ID 存在 `projects` KV 命名空间。收到 `project.deleted` 后，在该项目的写锁内再次检查项目是否存在，再清理文件与状态。删除项目会把会话转到个人空间。若删除时 Memory 已停用，重新启用后对账清理原项目的记忆和候选。
 
+## 资源授权
+
+[本机策略](../guides/resource-access.md)按记忆实际归属授权。同一范围的 L0、L1、候选和变更预览共用一个资源。`@项目`、主题名和当前工作目录都不能改变授权目标。
+
+| `builtin:memory` 的 `memory` 资源 ID | 上级资源 | 适用操作 |
+| --- | --- | --- |
+| `project:<projectId>`，如 `project:personal` | `builtin:projects` 的 `project`，ID 为项目 ID | 项目记忆和项目自动整理开关 |
+| `profile:<profileId>`，如 `profile:assistant` | `core:profiles` 的 `profile`，ID 为角色 ID | 角色记忆 |
+| `schedule` | Hub | 全局 Dream 调度设置 |
+
+- `get`、`search`、`dream_status` 和提示注入检查 `read`。指定目标被拒时返回 `403 resource_forbidden`。跨角色搜索先过滤可读角色，再计算 `limit` 和 `hasMore`。全局状态过滤角色统计和 `running`，单目标状态只列出当前目标。调度时间和开关随状态返回。
+- `set`、`delete`、`update_memory`、写入讨论结论和 `dream` 检查 `write`。`configure` 和 `dream_configure` 检查 `manage`。宿主原子写文件还要求 `core:nodes` 的 `node` 资源 `local` 允许 `write`。从会话推断目标时复核会话归属，等待写锁期间移出再移回也会使本次操作失效。
+- 普通回合和 ACP 分别检查两套记忆的可见性。只读范围不会因为提示注入而初始化文件。当两个范围都不可写时，普通回合移除 `update_memory`，ACP 省略写入指引。
+- Dream 采集时检查来源会话和项目写权。定时、积满和手动整理都按原归属复核来源 Agent 的写权，跳过已撤权的候选。模型会话须有 `run`，其 Agent 须能读取目标记忆。每次发送、修复和锁内写回前复核授权。模型运行期间撤权会阻止后续写回，未消费的候选仍受过期和遗忘规则约束。策略检查与多文件写入没有跨文件事务，已经提交的文件不会自动回滚。
+
 ## 记忆如何影响行为
 
 - 助手在遵守上层指令的前提下，依次采用当前明确请求、现行项目规范、项目记忆和角色偏好。同一范围采用最新明确纠正，L0 和 L1 只区分加载方式。当前事实要核查，过去的一次授权不能沿用。
@@ -158,4 +173,4 @@ helmx memory dream_configure --enabled true --hour 4 --timezone Asia/Shanghai
 | Dream 引擎（单源采集、积满与定时触发、修复轮、CAS 写回） | `packages/plugins/src/memory/dream.ts` |
 | 受管技能资产 | `packages/plugins/src/memory/skill/SKILL.md` |
 | 前端组件与文案 | `packages/plugins/src/memory/client/` |
-| 测试 | `packages/plugins/test/memory-plugin.test.ts`、`packages/plugins/test/memory-dream.test.ts`、`packages/web/test/memory-client-interactions.test.ts` |
+| 测试 | `packages/plugins/test/memory-access.test.ts`、`packages/plugins/test/memory-plugin.test.ts`、`packages/plugins/test/memory-dream.test.ts`、`packages/web/test/memory-client-interactions.test.ts` |

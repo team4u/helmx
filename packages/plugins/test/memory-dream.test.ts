@@ -194,6 +194,7 @@ function makeEngineHarness(
   const store = options.store ?? new MemoryStore(createProfileFileHost(dir, new ProfileService(dir)), undefined, candidates)
   const engine = createDreamEngine(
     {
+      access: { check() {}, bind: operation => operation, guardConversation: () => () => {} },
       candidates, doc: makeEngineDoc(docs), redact,
       completeText: async (input) => { calls.push(input); return completeTextImpl(input) },
       visitConversations: o => visitTestConversations([makeConversationSummary({ id: 1, profileId: 'assistant' })], o),

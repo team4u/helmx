@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { checkSchema, compileLiteralRedactor, ContentProtectionRejection, contentReferences, HelmxError, s, type ContentProtection, type ContentRequestScope, type ContentUse } from '@helmx/protocol'
 import { compilePrivacy, type PrivacyAction, type PrivacyConfig, type PrivacyKind } from './engine.js'
+import type { PrivacyAccess } from './access.js'
 import { fieldKind } from './engine-credentials.js'
 import { KINDS, type PrivacyHit, type PrivacyRecord } from './contracts.js'
 
@@ -20,7 +21,7 @@ const expired = () => new ContentProtectionRejection('privacy_reference_expired'
 class Dictionary {
   readonly values = new Map<string, Entry>()
   readonly refs = new Map<string, Entry>()
-  readonly grants = new Set<string>()
+  readonly grants = new Map<string, () => void>()
   private size = 0
   private known?: ReturnType<typeof compileLiteralRedactor>
   changed = false
@@ -122,6 +123,7 @@ export function compilePolicy(config: PrivacyConfig, pins: Record<string, string
 
 type Policy = ReturnType<typeof compilePolicy>
 interface Services {
+  access: PrivacyAccess
   approve(use: ContentUse, references: readonly string[]): Promise<boolean>
   redact(text: string): string
   record(id: number, record: PrivacyRecord): void
@@ -140,19 +142,23 @@ function applyActions(dict: Dictionary, policy: Policy): void {
   }
 }
 
-function createProjection(policy: Policy, dict: Dictionary, bypass: boolean, redact: Services['redact']) {
+function createProjection(policy: Policy, dict: Dictionary, bypass: boolean, redact: Services['redact'], beforeRelease: () => void) {
   const used = new Map<string, Entry>()
   return {
     project(text: string, field?: string): string {
       const safe = redact(text)
       const stored = policy.capture(dict, safe, field)
+      let checked = false
       return stored.replace(referencePattern, ref => {
         const entry = dict.refs.get(ref)
         if (!entry) return ref
         if (!bypass) used.set(ref, entry)
         if (!bypass && entry.action !== 'warn') return ref
         // A temporary value may have become a managed credential since it was captured.
-        return redact(entry.value)
+        const value = redact(entry.value)
+        if (value !== entry.value) return '[REDACTED]'
+        if (!checked) { beforeRelease(); checked = true }
+        return value
       })
     },
     hits: () => counts(used.values()),
@@ -160,7 +166,8 @@ function createProjection(policy: Policy, dict: Dictionary, bypass: boolean, red
 }
 
 export function preview(policy: Policy, input: string, redact: Services['redact']) {
-  const request = createProjection(policy, new Dictionary(), false, redact)
+  // Preview only echoes caller-supplied input. Its dictionary cannot resolve stored references.
+  const request = createProjection(policy, new Dictionary(), false, redact, () => {})
   return { text: request.project(input), hits: request.hits() }
 }
 
@@ -274,12 +281,21 @@ export class PrivacyProtection implements ContentProtection {
       throw new ContentProtectionRejection('privacy_destination_changed', 'Provider endpoint changed. Review its privacy setting before sending.', 409)
     }
     const dict = this.dictionary(conversationId)
-    const projection = createProjection(policy, dict, bypassProvider(policy.config, scope), this.services.redact)
+    const check = this.services.access.model(scope)
+    let released = false
+    const assertCurrent = () => {
+      if (conversationId !== undefined && !this.activeDictionary(conversationId, dict)) throw expired()
+      if (this.current !== policy) throw new ContentProtectionRejection('privacy_policy_changed', 'Policy changed during request preparation.', 409)
+      if (released) check()
+    }
+    const projection = createProjection(policy, dict, bypassProvider(policy.config, scope), this.services.redact, () => {
+      released = true
+      assertCurrent()
+    })
     return {
       project: projection.project,
       finish: () => {
-        if (conversationId !== undefined && !this.activeDictionary(conversationId, dict)) throw expired()
-        if (this.current !== policy) throw new ContentProtectionRejection('privacy_policy_changed', 'Policy changed during request preparation.', 409)
+        assertCurrent()
         this.persist(conversationId, dict)
         const hits = projection.hits()
         if (conversationId && taskId && hits.length) {
@@ -294,9 +310,12 @@ export class PrivacyProtection implements ContentProtection {
   async authorize(use: ContentUse, references: readonly string[]): Promise<ReadonlyMap<string, string>> {
     const { conversationId, nodeId, target, signal } = use
     const policy = this.current
-    const dict = this.dictionary(conversationId)
     const refs = [...new Set(references)].sort()
-    const grant = JSON.stringify([nodeId, target, refs])
+    if (!refs.length) return new Map()
+    const { subject, check } = this.services.access.use(use)
+    check()
+    const dict = this.dictionary(conversationId)
+    const grant = JSON.stringify([subject, nodeId, target, refs])
     const generation = this.useGeneration(conversationId)
     const values = () => {
       signal?.throwIfAborted()
@@ -311,7 +330,11 @@ export class PrivacyProtection implements ContentProtection {
       return result
     }
     const resolved = values()
-    if (!refs.length || dict.grants.has(grant)) return resolved
+    const previous = dict.grants.get(grant)
+    if (previous) {
+      try { previous() } catch (error) { dict.grants.delete(grant); throw error }
+      return resolved
+    }
     const key = randomBytes(12).toString('hex')
     this.pending.add(key)
     try {
@@ -319,8 +342,9 @@ export class PrivacyProtection implements ContentProtection {
       const display = target.kind === 'file' ? { ...target, path: safeTarget(target.path) }
         : { ...target, cwd: safeTarget(target.cwd), command: safeTarget(target.command) }
       const remember = await this.services.approve({ ...use, nodeId: safeTarget(nodeId), target: display }, refs)
+      check()
       const authorized = values()
-      if (remember) dict.grants.add(grant)
+      if (remember) dict.grants.set(grant, check)
       return authorized
     } finally { this.pending.delete(key) }
   }

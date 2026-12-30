@@ -4,20 +4,14 @@ import { HelmxError, type ConversationInput, type HelmxPluginContext, type Plugi
 import { PROJECT_CONTEXT_CAPABILITY_ID, PROJECTS_PLUGIN_ID, type ProjectContextCapability } from '../contracts.js'
 import { listAllKvEntries } from '../shared-helpers.js'
 import { COLLABORATION_PLUGIN_ID, discussionBase } from '../collaboration/contracts.js'
-import { DEFAULT_PROJECT_ID, PROJECT_DIRECTORY_DOC } from '../projects/navigation.js'
+import { DEFAULT_PROJECT_ID } from '../projects/navigation.js'
+import { memoryChain, projectKey, projectIdOf, validId } from './access.js'
+import { canAccess } from '../resource-access.js'
 import { PROJECT_CONVENTIONS, PROJECT_MEMORY_CHANGED, type ProjectConventions } from './conventions.js'
 import type { DreamChangePreview } from './store.js'
 import type { DreamProfileRunRecord } from './dream.js'
 
-// Profile IDs cannot contain ':'. Never use the composite key as a path component.
-const PREFIX = 'project:'
-export const PROJECT_ID_PATTERN = `^(?:${DEFAULT_PROJECT_ID}|[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})$`
-const validId = new RegExp(PROJECT_ID_PATTERN)
-export function projectKey(id: string): string {
-  if (!validId.test(id)) throw new HelmxError('validation_error', 'Expected a valid project ID', 400)
-  return PREFIX + id
-}
-export const projectIdOf = (key: string): string | undefined => key.startsWith(PREFIX) ? key.slice(PREFIX.length) : undefined
+export { projectKey, projectIdOf, PROJECT_ID_PATTERN } from './access.js'
 export const memoryTarget = (key: string) => {
   const projectId = projectIdOf(key)
   return projectId ? { projectId } : { profileId: key }
@@ -69,14 +63,16 @@ const CONTEXTUAL_EDIT = /^(?:那就?|还是|请)?(?:改成|改为|换成|改回|
 
 export const isContextualEdit = (raw: string) => CONTEXTUAL_EDIT.test(raw.normalize('NFKC').toLowerCase().trimStart())
 
-export function outsideScope(raw: string, projectId?: string, projects?: ProjectMemory, source: 'input' | 'memory' = 'memory'): boolean {
+type ProjectPatterns = Array<{ id: string; name: RegExp }>
+
+export function outsideScope(raw: string, projectId?: string, patterns?: ProjectPatterns, source: 'input' | 'memory' = 'memory'): boolean {
   const normalized = raw.normalize('NFKC')
   if (!projectId) {
     if (PROJECT_POINTER.test(normalized) || NAMED_PROJECT.test(normalized.replace(GENERIC_PROJECT, ' '))) return true
   }
   const text = normalized.toLowerCase()
   if (!projectId && source === 'input' && isContextualEdit(text)) return true
-  return projects?.mentionsOtherProject(text, projectId) ?? false
+  return patterns?.some(p => p.id !== projectId && (p.name.test(text) || (p.id !== DEFAULT_PROJECT_ID && text.includes(p.id)))) ?? false
 }
 
 function projectNamePattern(name: string) {
@@ -87,39 +83,38 @@ function projectNamePattern(name: string) {
 
 export class ProjectMemory {
   private rows?: PluginKvHandle<ProjectState>
-  private names?: Array<{ id: string; name: RegExp }>
+  private readonly names = new Map<string, { name: string; pattern: RegExp }>()
   private readonly projectInputs: PluginSessionDocHandle<Array<{ id: string; scoped: boolean; foreign: boolean }>>
   readonly priorCandidate: PluginSessionDocHandle<string | null>
   constructor(private readonly ctx: HelmxPluginContext) {
     this.projectInputs = ctx.sessionDoc('project-inputs', [], { durable: false })
     this.priorCandidate = ctx.sessionDoc<string | null>('prior-candidate', null, { durable: false })
-    ctx.host.onEvent('plugin.doc.updated', ({ doc }) => {
-      if (doc.pluginId === PROJECTS_PLUGIN_ID && doc.name === PROJECT_DIRECTORY_DOC) this.names = undefined
-    })
-    ctx.onCapabilityChanged(PROJECT_CONTEXT_CAPABILITY_ID, () => { this.names = undefined })
+    ctx.onCapabilityChanged(PROJECT_CONTEXT_CAPABILITY_ID, () => this.names.clear())
   }
 
-  private get patterns() {
+  get patterns() {
     const provider = this.provider
     if (!provider) return undefined
-    // Only retain public identifiers. Listing the full project store on every turn would load all resources.
-    return this.names ??= provider.list().map(({ id, name }) => ({ id, name: projectNamePattern(name) }))
+    // The directory is caller-filtered. Cache compiled names, never a caller's visible set.
+    return provider.list().map(({ id, name }) => {
+      const cached = this.names.get(id)
+      const pattern = cached?.name === name ? cached.pattern : projectNamePattern(name)
+      this.names.set(id, { name, pattern })
+      return { id, name: pattern }
+    })
   }
 
   get scopeKey() {
     return this.patterns?.map(p => `${p.id}:${p.name.source}`).sort().join('\n')
   }
 
-  mentionsOtherProject(text: string, projectId?: string): boolean {
-    return this.patterns?.some(p => p.id !== projectId && (p.name.test(text) || (p.id !== DEFAULT_PROJECT_ID && text.includes(p.id)))) ?? false
-  }
-
   // Only before_turn sees the original text. Bind the veto to those input IDs so an edit
   // omitting the project name is still checked, without retaining any message content.
-  observeInputs(conversationId: number, inputs: readonly ConversationInput[], projectId: string) {
+  observeInputs(conversationId: number, inputs: readonly ConversationInput[], projectId?: string) {
+    const patterns = this.patterns
     this.projectInputs.set(conversationId, inputs.map(i => ({
-      id: i.id, scoped: outsideScope(i.text, undefined, this, 'input'),
-      foreign: outsideScope(i.text, projectId, this),
+      id: i.id, scoped: outsideScope(i.text, undefined, patterns, 'input'),
+      foreign: !projectId || outsideScope(i.text, projectId, patterns),
     })))
   }
 
@@ -140,16 +135,23 @@ export class ProjectMemory {
   }
 
   assertContentScope(key: string, content: { text: string; description?: string; topic?: string }) {
-    if (outsideScope([content.topic, content.description, content.text].join('\n'), projectIdOf(key), this)) {
+    if (outsideScope([content.topic, content.description, content.text].join('\n'), projectIdOf(key), this.patterns)) {
       throw new HelmxError('memory_scope_mismatch', 'Keep project-specific material in the intended project only. Verify the destination before writing.', 409)
     }
   }
 
   provideConventions(append: ProjectConventions['append']) {
     this.ctx.provide<ProjectConventions>(PROJECT_CONVENTIONS, {
-      enabled: id => !!this.provider?.get(id) && this.read(id).enabled !== false,
+      enabled: id => canAccess(() => this.ctx.host.assertResourceAccess(memoryChain(projectKey(id)), 'write')) &&
+        !!this.provider?.get(id) && this.read(id).enabled !== false,
       append: async (id, text, check) => {
-        await append(id, text, check)
+        const verify = () => {
+          this.ctx.host.assertResourceAccess(memoryChain(projectKey(id)), 'write')
+          check()
+        }
+        verify()
+        await append(id, text, verify)
+        verify()
         this.update(id, { initialized: true })
         await this.state.flush()
       },
@@ -198,6 +200,7 @@ export class ProjectMemory {
     const dir = await this.directory(id)
     return this.ctx.host.withFileLock(join(dir, 'MEMORY.md'), async () => {
       const key = this.require(id)
+      this.ctx.host.assertResourceAccess(memoryChain(key), 'write')
       // Enabling can initialize a disabled project. Dream checks its own guard inside the CAS.
       if (purpose === 'edit' && this.read(id).enabled === false) throw disabledError(key, 'writing memory')
       await mkdir(dir, { recursive: true })
@@ -220,6 +223,7 @@ export class ProjectMemory {
       const provider = this.provider
       if (!provider || provider.get(id)) return
       await rm(dir, { recursive: true, force: true })
+      this.names.delete(id)
       this.state.delete(id)
       onRemoved(projectKey(id))
     })
