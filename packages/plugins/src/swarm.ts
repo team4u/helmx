@@ -191,7 +191,11 @@ export function createSwarmPlugin(): PluginDefinition {
       ctx.provide<ExternalMcpExtraActionsCapability>(EXTERNAL_MCP_EXTRA_ACTIONS_CAPABILITY_ID, {
         resolveExtraActions({ conversationId }) {
           if (!isActive()) return []
-          return groupsRuntime.findGroupByParticipant(conversationId)?.role === 'worker' ? SWARM_WORKER_EXTRA_MCP_ACTIONS : []
+          const participant = groupsRuntime.findGroupByParticipant(conversationId)
+          if (participant?.role !== 'worker') return []
+          // Handoff and done call inspect_worktree under the worker's original delegation.
+          return participant.member.worktreeId === undefined ? SWARM_WORKER_EXTRA_MCP_ACTIONS
+            : [...SWARM_WORKER_EXTRA_MCP_ACTIONS, `${WORKTREE_PLUGIN_ID}.inspect_worktree`]
         },
       })
       ctx.provide<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, {
