@@ -10,7 +10,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { sanitizedHostEnv, useTempDir as makeDir, type CleanupRegistrar } from '@helmx/test-kit/node';
 import {
-  atomicWriteJson, controlEndpoint, createControlServer, HUB_CONTROL_PRODUCT, hubControlRecordPath,
+  atomicWriteJson, controlEndpoint, createControlServer, HUB_CONTROL_PRODUCT, hubControlRecordPath, HUB_DATA_FORMATS,
   killProcessTree, resolveNpmCommand, writeCurrentRelease, readHubPidRecord, removeHubPidRecordIfMatch,
 } from '@helmx/env-io';
 import { defaultHubUpdateCore, type HubUpdateCore } from '@helmx/env-io/hub-payload';
@@ -28,6 +28,11 @@ import path from 'node:path';
 const version = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version;
 const mode = readFileSync(new URL('./payload-mode.txt', import.meta.url), 'utf8').trim();
 const command = process.argv[2];
+if (command === 'check-data') {
+  const { dataFormats: formats } = JSON.parse(readFileSync(new URL('./manifest.json', import.meta.url), 'utf8'));
+  console.log(JSON.stringify({ version, dataDir: process.env.HELMX_DATA_DIR, generation: null, formats }));
+  process.exit(0);
+}
 if (command === 'check') {
   if (mode === 'check-fail') { console.error('[fake-payload] self-check failed (mode)'); process.exit(1); }
   if (mode === 'check-hang') { console.log('[fake-payload] self-check hanging'); setInterval(() => {}, 1 << 30); await new Promise(() => {}); }
@@ -97,7 +102,7 @@ export async function writeFakePayload(options: FakePayloadOptions): Promise<str
   await Promise.all([
     fsp.writeFile(path.join(dir, 'fixture-inner-dep.tgz'), innerDepBytes),
     fsp.writeFile(path.join(dir, 'package.json'), `${JSON.stringify({ name: pkgName, version, private: true, dependencies: { 'fixture-inner-dep': 'file:./fixture-inner-dep.tgz', ...(options.dependencies ?? {}) } }, null, 2)}\n`),
-    fsp.writeFile(path.join(dir, 'manifest.json'), `${JSON.stringify({ formatVersion: 1, name: pkgName, version, builtAt: new Date().toISOString(), nodeEngines: options.nodeEngines ?? '>=18.0.0', entries: { launcher: 'start.mjs' }, entryChecksums: { launcher: '0'.repeat(64) } }, null, 2)}\n`),
+    fsp.writeFile(path.join(dir, 'manifest.json'), `${JSON.stringify({ formatVersion: 1, name: pkgName, version, builtAt: new Date().toISOString(), nodeEngines: options.nodeEngines ?? '>=18.0.0', dataFormats: HUB_DATA_FORMATS, entries: { launcher: 'start.mjs', hubDataCheck: 'node_modules/@helmx/hub/dist/data-check.js' }, entryChecksums: { launcher: '0'.repeat(64) } }, null, 2)}\n`),
     fsp.writeFile(path.join(dir, 'payload-mode.txt'), options.mode ?? 'ok', 'utf8'),
     fsp.writeFile(path.join(dir, 'start.mjs'), START_MJS, 'utf8'),
   ]);
@@ -215,7 +220,7 @@ export async function startFakeControlServer(
 
 export function releaseFixture(t: CleanupRegistrar, root: string, latest: string, extraEnv?: Record<string, string>) {
   const dataDir = makeDir(t, 'helmx-launcher-data-');
-  const captured = captureIo(sanitizedHostEnv({ HELMX_PAYLOAD_PACKAGE: FAKE_PKG, ...extraEnv }));
+  const captured = captureIo(sanitizedHostEnv({ HELMX_PAYLOAD_PACKAGE: FAKE_PKG, HELMX_DATA_DIR: dataDir, ...extraEnv }));
   const payloads = new Map<string, string>();
   const addPayload = async (version: string, mode?: FakePayloadMode, nodeEngines?: string) => {
     const dir = await writeFakePayload({ dir: path.join(root, `payload-${version}`), pkgName: FAKE_PKG, version, mode, nodeEngines });

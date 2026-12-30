@@ -17,7 +17,7 @@ import {
   readCurrentRelease, writeCurrentRelease, deleteCurrentRelease,
   readBlockedRelease, writeBlockedRelease, clearBlockedRelease, withUpdateLock,
   isBlockedVersionActive, remainingBlockedCooldownMs, resolveBlockedCooldownMs,
-  assertDistTag, assertListenUrlMatches, commitAndSwitchHubRelease,
+  assertDistTag, assertListenUrlMatches, assertHubSwitch, HUB_DATA_FORMATS,
   hubControlRecordPath, hubPidPath, readHubPidRecord, stopHubViaControlChannel,
   waitForHubListenLine, hubLogPath, writeHubPidRecord,
   type CurrentReleaseRecord, type ReleaseLayout, type StagedRelease,
@@ -669,7 +669,7 @@ describe('update-engine', { concurrent: true }, () => {
     for (const bad of ['1.2.3', '../evil']) assert.throws(() => assertDistTag(bad), UpgradeRejectedError);
   });
 
-  test('assertListenUrlMatches and commitAndSwitchHubRelease enforce URL parity, rollback order, and clearBlockedRelease error handling', async (t) => {
+  test('Hub listen URL parity and switch journal guard reject partial commits and drift', async (t) => {
     for (const [url, host] of [['http://127.0.0.1:3202', '127.0.0.1'], ['http://127.0.0.1:3202', '0.0.0.0'], ['http://127.0.0.1:3202', '::'], ['http://[::1]:3202', '::1']] as const) {
       assertListenUrlMatches(url, { host, port: 3202 });
     }
@@ -678,45 +678,29 @@ describe('update-engine', { concurrent: true }, () => {
     }
 
     const previous: CurrentReleaseRecord = { version: '1.0.0', updatedAt: '2026-01-01T00:00:00.000Z', entries: { entryPath: '/releases/1.0.0/start.mjs' } };
-    const baseOpts = { targetVersion: '1.1.0', targetEntryPath: '/releases/1.1.0/start.mjs', previousRecord: previous, shouldStart: true, restartPreviousOnRollback: true };
-
-    const dir = useTempDir(t, 'helmx-hub-switch-');
-    await writeCurrentRelease(dir, previous);
-    const seen: string[] = [];
-    await assert.rejects(
-      () => commitAndSwitchHubRelease({
-        ...baseOpts, root: dir,
-        startRelease: async ({ version }) => {
-          seen.push(`${version}@disk:${(await readCurrentRelease(dir))?.version ?? 'none'}`);
-          if (version === '1.1.0') throw new Error('listen URL mismatch');
-          return { pid: 9001 };
-        },
-        formatRestored: (started, prev) => `rolled back to ${prev.version} (pid ${started.pid})`,
-      }),
-      /rolled back to 1\.0\.0 \(pid 9001\)/,
-    );
-    assert.deepEqual(seen, ['1.1.0@disk:1.1.0', '1.0.0@disk:1.0.0']);
-    assert.deepEqual(await readCurrentRelease(dir), previous);
-    assert.equal((await readBlockedRelease(dir))?.version, '1.1.0');
-
-    const dirWarn = useTempDir(t, 'helmx-hub-switch-clearwarn-');
-    await writeCurrentRelease(dirWarn, previous);
-    await fs.mkdir(path.join(dirWarn, 'update-blocked.json', 'lock-dir'), { recursive: true });
-    const [phases, logs1] = [[] as string[], [] as string[]];
-    const outcome = await commitAndSwitchHubRelease({ ...baseOpts, root: dirWarn, onLog: (m) => logs1.push(m), startRelease: async ({ phase }) => { phases.push(phase); return { pid: 7777 }; } });
-    assert.deepEqual([outcome.started, phases, (await readCurrentRelease(dirWarn))?.version], [{ pid: 7777 }, ['target'], '1.1.0']);
-    assert.ok(logs1.some((l) => l.includes('warning:') && l.includes('update-blocked.json')));
-
-    const dirMask = useTempDir(t, 'helmx-hub-switch-mask-');
-    await fs.mkdir(path.join(dirMask, 'update-blocked.json', 'lock-dir'), { recursive: true });
-    const logs2: string[] = [];
-    const raceErr = new Error('concurrent hub already running');
-    await assert.rejects(
-      () => commitAndSwitchHubRelease({ ...baseOpts, root: dirMask, onLog: (m) => logs2.push(m), startRelease: async () => { throw new Error('original start error'); }, onStartError: () => raceErr }),
-      (e: unknown) => e === raceErr,
-    );
-    assert.equal((await readCurrentRelease(dirMask))?.version, '1.1.0');
-    assert.ok(logs2.some((l) => l.includes('warning:') && l.includes('update-blocked.json')));
+    const target = { ...previous, version: '1.1.0', hubSwitchId: 'cd410657-90ab-4497-b3ea-d51c0ff99abc', entries: { entryPath: '/releases/1.1.0/start.mjs' } };
+    const root = useTempDir(t, 'helmx-hub-switch-');
+    const dataDir = useTempDir(t, 'helmx-hub-switch-data-');
+    const journal = path.join(root, 'hub-switch.json');
+    const record = { target, previous, dataDir, formats: HUB_DATA_FORMATS, generation: null };
+    await assert.rejects(assertHubSwitch(root, target, dataDir), /missing hub-switch/);
+    for (const phase of ['checking', 'switching']) {
+      await atomicWriteJson(journal, { ...record, phase });
+      for (const pointer of [previous, target]) await assert.rejects(assertHubSwitch(root, pointer, dataDir), /unresolved/);
+    }
+    for (const phase of ['committed', 'start_failed', 'started']) {
+      await atomicWriteJson(journal, { ...record, phase });
+      await assertHubSwitch(root, target, dataDir);
+      await assert.rejects(assertHubSwitch(root, previous, dataDir), /unresolved/);
+      await assert.rejects(assertHubSwitch(root, target, root), /directory differs/);
+    }
+    await atomicWriteJson(journal, { ...record, phase: 'aborted' });
+    await assertHubSwitch(root, previous, dataDir);
+    await assert.rejects(assertHubSwitch(root, target, dataDir), /unresolved/);
+    await atomicWriteJson(journal, { ...record, phase: 'committed', generation: target.hubSwitchId });
+    await assert.rejects(assertHubSwitch(root, target, dataDir), /generation differs/);
+    await fs.writeFile(journal, '{broken');
+    await assert.rejects(assertHubSwitch(root, target, dataDir), /hub-switch.json is corrupt/);
   });
 
   test('containment, install isolation, and strict-SemVer gates enforce boundary invariants', async (t) => {
