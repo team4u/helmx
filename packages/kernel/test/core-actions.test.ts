@@ -8,7 +8,7 @@ import { isHelmxError } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import fsp from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { describe, it, vi } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
@@ -46,6 +46,10 @@ import { assertThinking, harnessOf, pauseInput, pauseLookup, trackerOf } from '.
 import { apiCall, expectApi } from './helpers/http-api.js'
 import { submitAndWait, openTestRuntime } from './helpers/runtime-fixture.js'
 import { makeTestPlugin } from './helpers/plugin-fixture.js'
+
+// 会话 cwd 必须是目标平台的原生绝对路径（win32 节点拒绝不可映射的 POSIX 根），且不能沿用进程默认 cwd：
+// Windows CI 的 C:\Users\runneradmin\… 会命中 'ra' 之类的子串搜索，让标题搜索用例随环境漂移。
+const fixtureDir = resolve('/fixture')
 
 const useCoreRuntime = (t: CleanupRegistrar) =>
   openTestRuntime(t, { pluginManagementProvider: createPluginManagement, prefix: 'helmx-core-actions-' })
@@ -103,9 +107,9 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
   it('opts into archive and child title search by Pinyin, initials and compact subsequence on list pages', async (t) => {
     const k = await useCoreRuntime(t)
     const tag = 'fuzzy-list'
-    const archived = await k.conversations.createConversation({ title: '重构归档报告', tags: [tag, ARCHIVED_TAG, 'release audit'] })
+    const archived = await k.conversations.createConversation({ title: '重构归档报告', cwd: fixtureDir, tags: [tag, ARCHIVED_TAG, 'release audit'] })
     const child = await k.conversations.createConversation({ title: '重构工作记录', parentConversationId: archived.id, tags: [tag] })
-    const english = await k.conversations.createConversation({ title: 'API Design Review', tags: [tag] })
+    const english = await k.conversations.createConversation({ title: 'API Design Review', cwd: fixtureDir, tags: [tag] })
     const params = (q: string) => `/api/conversations?tag=${tag}&q=${encodeURIComponent(q)}`
     const list = async (input: ConversationListQuery): Promise<ConversationListPage> => postOk(k, 'conversations', 'list', { tag, ...input })
     const ids = (page: ConversationListPage) => page.conversations.map(c => c.id)
@@ -194,7 +198,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
 
   it('queries one group in both directions and anchors to exact root or child rows', async (t) => {
     const k = await useCoreRuntime(t)
-    const create = (title: string, parentConversationId?: number) => k.conversations.createConversation({ title, parentConversationId, cwd: parentConversationId === undefined ? '/fixture' : undefined })
+    const create = (title: string, parentConversationId?: number) => k.conversations.createConversation({ title, parentConversationId, cwd: parentConversationId === undefined ? fixtureDir : undefined })
     const snapshot = k.events.currentSnapshot()
     const root = await create('query-fixture root')
     const child = await create('query-fixture child', root.id)
@@ -244,7 +248,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.equal(row?.childMatch?.id, leaf.id)
     assert.deepEqual(row?.ancestorPath.map(a => a.id), [root.id, child.id])
     assert.equal(row?.targetStateChangeSeq, leaf.stateChangeSeq)
-    const numeric = { q: String(leaf.id), project: '/fixture' }
+    const numeric = { q: String(leaf.id), project: fixtureDir }
     const matches = await query(numeric)
     assert.deepEqual(matches.groups.map(group => [group.key, group.count]), [['pinned', 1], ['bucket:idle', 1]])
     assert.deepEqual(ids(matches), [leaf.id])
@@ -253,7 +257,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.deepEqual(childSelection.page?.selection?.map(row => [row.rowId, row.root]), [[leaf.id, undefined]])
     assert.equal(snapshot.conversations.some(c => c.id === root.id), false)
     assert.deepEqual(ids(await query({ q: `#${root.id}`, rootsOnly: true, source: 'human' })), [root.id])
-    assert.deepEqual(ids(await query({ q: String(leaf.id), project: '/fixture', rootsOnly: true })), [unrelated.id])
+    assert.deepEqual(ids(await query({ q: String(leaf.id), project: fixtureDir, rootsOnly: true })), [unrelated.id])
     for (const invalid of [
       { ...filters, groupKey: 'node:other', after: first.page.nextCursor },
       { ...filters, q: 'different', groupKey, after: first.page.nextCursor },
@@ -673,7 +677,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.equal(scoped.counts.all, 2)
     assert.equal(scoped.groups[0]?.count, 2)
     assert.deepEqual(scoped.options?.sources, { human: 1, automated: 0, archived: 0 })
-    assert.deepEqual(scoped.options?.projects, [{ id: k.dataDir, label: k.dataDir.split('/').at(-1) }])
+    assert.deepEqual(scoped.options?.projects, [{ id: k.dataDir, label: basename(k.dataDir) }])
     assert.equal(scoped.page?.rows.length, 1)
     assert.deepEqual((await query({ q: 'linked workspace', groupBy: directoryKey })).groups.map(g => g.key), [`${directoryKey}/nested/group`])
     assert.equal((await query({ q: 'linked workspace', rootsOnly: true, includeDirectoryMatches: false })).page, null)
