@@ -182,7 +182,7 @@ async function scenario(layout) {
     }
     const first = target(opened.hash)
     assert.match(first.pathname, /^\/a\//)
-    assert.match(first.searchParams.get('draft') ?? '', /^[a-f0-9]{32}$/)
+    assert.ok(!first.searchParams.has('draft'))
     const a = '甲稿记录'
     await phase('input', () => type(a))
     await screenshot('draft')
@@ -229,7 +229,8 @@ async function scenario(layout) {
       assert.deepEqual(again.editors, [a])
       assert.equal(again.apiCount, 0)
       await browser('reload')
-      await expectText(a)
+      await expectText('')
+      await type(a)
       await settle()
       assert.equal(target(await evaluate('location.hash')).href, first.href)
       trace.reloadVerified = true
@@ -239,26 +240,14 @@ async function scenario(layout) {
       await phase('switchModel', async () => {
         await click('会话模型', '.composer-model-button')
         await choose('alternate')
-        await wait(`document.querySelector('.agent-standby-directory')?.textContent === ${JSON.stringify(alternate)}`)
+        await expectText(a)
       })
-      const other = await phase('defaultDraft', async () => {
+      const again = await phase('sameTopic', async () => {
         await startTopic()
-        await expectText('')
-        await type('乙稿记录')
-      })
-      assert.notEqual(target(other.hash).href, first.href)
-      const reset = await phase('resetConflict', async () => {
-        await switchTo('甲稿', `[data-tab-key="agent:draft:${first.searchParams.get('draft')}"]`)
-        await expectText(a)
-        await click('会话模型', '.composer-model-button')
-        await click('跟随角色默认', '.composer-model-reset')
-        await browser('wait', '--text', '目标已有草稿')
-        await screenshot('reset-conflict')
-        await click('新话题', '.workspace-tab-add-btn')
         await expectText(a)
       })
-      assert.equal(target(reset.hash).href, first.href)
-      assert.equal(reset.apiCount, 0)
+      assert.equal(target(again.hash).href, first.href)
+      assert.deepEqual(again.editors, [a])
     }
     const sent = await phase('send', async () => {
       await click('发送', `${panel(workbench)} .agent-standby-pane .btn-send:not(:disabled)`)
@@ -274,10 +263,10 @@ async function scenario(layout) {
     assert.equal(sent.api.filter(r => r.method === 'POST' && r.path === `/api/conversations/${created.id}/input`).length, 1)
     await screenshot('sent')
     if (alternate) {
-      assert.equal(created.cwd, alternate)
+      assert.equal(created.cwd, cwd)
       assert.equal(created.model, 'faux/alternate')
       trace.created = { model: created.model, cwd: created.cwd }
-      await phase('returnToDefault', async () => { await startTopic(); await expectText('乙稿记录') })
+      await phase('returnToDefault', async () => { await startTopic(); await expectText('') })
     }
     if (workbench && terminal) {
       const { item: { id } } = await app.kernel.plugins.invokeAction('builtin:terminal', 'create', {

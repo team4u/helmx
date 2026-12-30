@@ -1,20 +1,16 @@
 import {
-  assertJsonSafe, CONTEXT_REF_MAX_SINGLE_BYTES, CONTEXT_REF_MAX_TOTAL_BYTES, isAbsoluteTargetPath,
-  isPlainObject, isValidNodeId, isValidProfileId, MODEL_REF_PATTERN, MODEL_THINKING_LEVELS, sameJsonValue,
+  CONTEXT_REF_MAX_SINGLE_BYTES, CONTEXT_REF_MAX_TOTAL_BYTES, isAbsoluteTargetPath,
+  isPlainObject, isValidNodeId, isValidProfileId, MODEL_REF_PATTERN, sameJsonValue,
   type ContextReference, type ConversationInit,
 } from '@helmx/protocol/browser'
 import { isDraftScope, isWorkspaceId } from '../../lib/target-path-model.js'
 import type { SubmitInputPayload } from '../../lib/api.js'
-import { isValidArtifactId } from '../composer-drag-drop.js'
 import { mergeContextReferences } from '../context-references.js'
-import { containsSensitiveCredentialPattern } from '@helmx/plugin-client/pure'
 
 export type StandbySubmission = Pick<SubmitInputPayload, 'text' | 'model' | 'thinkingLevel' | 'meta' | 'attachments' | 'references'>
 export type StandbyPendingRequest =
   | { kind: 'create'; requestId: string; submitRequestId: string; init: ConversationInit }
   | { kind: 'submit'; requestId: string; conversationId: number; payload: StandbySubmission; draftText?: string }
-
-export const isStandbyRequestId = (id: unknown): id is string => typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)
 
 export { newConversationRequestId as newStandbyRequestId } from '@helmx/plugin-client/pure'
 
@@ -42,35 +38,4 @@ export function validStandbyInit(init: unknown): init is ConversationInit {
       isWorkspaceId(init.workspaceId))) &&
     (init.cwd === undefined || (typeof init.cwd === 'string' && !init.cwd.includes('\0') && isAbsoluteTargetPath(init.cwd))) &&
     validModel(init.model)
-}
-
-function validSubmission(payload: unknown): payload is StandbySubmission {
-  if (!isPlainObject(payload) || !only(payload, ['text', 'model', 'thinkingLevel', 'meta', 'attachments', 'references'])) return false
-  const { text, model, thinkingLevel, meta, attachments, references } = payload
-  return typeof text === 'string' && text === text.trim() && validModel(model) &&
-    (thinkingLevel === undefined || MODEL_THINKING_LEVELS.some(level => level === thinkingLevel)) &&
-    (meta === undefined || isPlainObject(meta)) &&
-    (attachments === undefined || (Array.isArray(attachments) && attachments.every(id => typeof id === 'string' && isValidArtifactId(id)))) &&
-    (references === undefined || (Array.isArray(references) && !!standbyReferences(references))) &&
-    !!(text || attachments?.length || references?.length)
-}
-
-/** A saved request must round-trip exactly. Never repair a malformed request under the same ID. */
-export function parseStandbyPendingRequest(value: unknown, conversationId?: number): StandbyPendingRequest | undefined {
-  if (value === undefined) return
-  let raw: Record<string, unknown>
-  try { raw = assertJsonSafe(value, { requirePlainObject: true, maxDepth: 64 }) } catch { return }
-  const { requestId, kind, init, payload, draftText } = raw
-  if (!isStandbyRequestId(requestId)) return
-  if (containsSensitiveCredentialPattern(JSON.stringify(raw))) return
-  if (kind === 'create' && conversationId === undefined && only(raw, ['kind', 'requestId', 'submitRequestId', 'init']) &&
-      isStandbyRequestId(raw.submitRequestId) && raw.submitRequestId !== requestId && validStandbyInit(init)) {
-    return { kind, requestId, submitRequestId: raw.submitRequestId, init }
-  }
-  if (kind !== 'submit' || !only(raw, ['kind', 'requestId', 'conversationId', 'payload', 'draftText']) ||
-      !conversationId || !Number.isSafeInteger(conversationId) || conversationId < 1 || conversationId !== raw.conversationId || !validSubmission(payload)) return
-  if (draftText !== undefined && (typeof draftText !== 'string' || draftText.trim() !== payload.text)) return
-  // JSON escaping can remove word boundaries before credentials following a newline.
-  if (containsSensitiveCredentialPattern(payload.text) || payload.references?.some(ref => ref.quote && containsSensitiveCredentialPattern(ref.quote.text))) return
-  return { kind, requestId, conversationId, payload, ...(draftText !== undefined && { draftText }) }
 }

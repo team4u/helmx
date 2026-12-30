@@ -2,14 +2,13 @@ import { useMemo, useSyncExternalStore } from 'react'
 import type { TabStripItem } from '@helmx/ui'
 import { useShallow } from 'zustand/react/shallow'
 import {
-  EMPTY_STANDBY_DRAFT, getStandbyDraft, isStandbyDraftDirty, standbyDraftKey, subscribeStandbyDrafts, type StandbyDraftState,
+  TOPIC_KEY, getStandbyDraft, isStandbyDraftDirty, subscribeStandbyDrafts, type StandbyDraftState,
 } from '../conversation/agent-standby/standby-drafts.js'
-import { readSavedComposerDraft, standbyDraftScopeKey } from '../conversation/composer-persistence.js'
 import { containsSensitiveCredentialPattern } from '@helmx/plugin-client/pure'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { allowsLocalComposerInput } from '../lib/content-protection.js'
 import { rightStageFrameKey, type RightStageState } from '../lib/right-stage-model.js'
-import { useHelmxExternalStore, useHelmxSelector } from '../lib/store-context.js'
+import { useHelmxSelector } from '../lib/store-context.js'
 import type { WorkspaceTabsControllerState } from './workspace-tabs-model.js'
 
 const noSubscription = () => () => {}
@@ -26,7 +25,6 @@ function draftExcerpt({ text, references }: Pick<StandbyDraftState, 'text' | 're
 /** Keep draft text out of workspace state, closed tabs and layout persistence. */
 export function useStandbyTabLabels(source: WorkspaceTabsControllerState | RightStageState, visible = true) {
   const { t } = useWebLocale()
-  const store = useHelmxExternalStore()
   const allowed = useHelmxSelector(allowsLocalComposerInput)
   const entries = useMemo(() => {
     if (!visible) return []
@@ -36,23 +34,19 @@ export function useStandbyTabLabels(source: WorkspaceTabsControllerState | Right
       const target = 'kind' in tab ? tab : primary && source.targetByKey[tab.key]
       if (!target || target.kind !== 'agent') return []
       const key = 'kind' in tab ? rightStageFrameKey(tab) : tab.key
-      const draftKey = standbyDraftKey({ ...target, panel: primary ? 'primary' : 'split' })
       const subtitle = target.draftScope ? `@${target.profileId} · ${target.draftScope.id}` : `@${target.profileId}`
-      return [{ key, draftKey, subtitle }]
+      return [{ key, subtitle }]
     })
   }, [source, visible])
 
   // Draft records are immutable. Don't scan every background draft for credentials on every keystroke.
   const excerpts = useMemo(() => new WeakMap<object, string>(), [allowed])
   // Subscribe to the displayed strings only. Editing another pane or typing past the excerpt is a no-op.
-  const snapshot = useShallow<void, string[]>(() => entries.map(({ draftKey }) => {
-    const draft = getStandbyDraft(draftKey)
-    // After a reload the background composer may not have mounted yet.
-    const saved = draft === EMPTY_STANDBY_DRAFT && store ? readSavedComposerDraft(store.uiState, standbyDraftScopeKey(draftKey)) : null
-    if (!saved && !isStandbyDraftDirty(draftKey)) return t('conv.pane.newTopic')
+  const snapshot = useShallow<void, string[]>(() => entries.map(() => {
+    if (!isStandbyDraftDirty(TOPIC_KEY)) return t('conv.pane.newTopic')
     const label = t('shell.tabs.draft')
     if (!allowed) return label
-    const content = saved ?? draft
+    const content = getStandbyDraft(TOPIC_KEY)
     let excerpt = excerpts.get(content)
     if (excerpt === undefined) {
       excerpt = draftExcerpt(content)

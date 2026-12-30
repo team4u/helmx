@@ -38,10 +38,9 @@ export function agentStandbyTarget(
   }
 }
 
-export const isDraftId = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value)
-export const draftSlot = (target: Omit<AgentTarget, 'kind'>) => target.draftId ? `draft:${target.draftId}` : agentSlot(target)
+export const TOPIC_TAB = 'agent:new'
+export const TOPIC_FRAME = 'a:new'
 
-/** Deep links describe a destination even before a local draft has been selected. */
 export function agentSlot({ profileId, draftScope }: Pick<AgentTarget, 'profileId' | 'draftScope'>): string {
   const profile = encodeSegment(profileId)
   return draftScope ? `${profile}/scope/${encodeSegment(draftScope.pluginId)}/${encodeSegment(draftScope.id)}` : profile
@@ -75,7 +74,7 @@ export function targetToWorkspaceTabKey(target: ResolvedTarget, screens?: Screen
   const split = panel === 'split'
   switch (target.kind) {
     case 'conversation': return `${split ? 'c:' : 'c/'}${target.conversationId}`
-    case 'agent': return `${split ? 'a:' : 'agent:'}${draftSlot(target)}`
+    case 'agent': return split ? TOPIC_FRAME : TOPIC_TAB
     case 'assistant': return 'assistant'
     case 'overview': return overviewTabKey(target)
     case 'screen': {
@@ -90,9 +89,8 @@ export function targetToWorkspaceTabKey(target: ResolvedTarget, screens?: Screen
 // A document owns one editor across routes. Directory pages and filtered overviews
 // can share a strip slot while still showing different content side by side.
 export function workspaceContentKey(target: ResolvedTarget, screens?: ScreenCatalog): string {
-  if (target.kind === 'agent' && target.draftId) return `agent:draft:${target.draftId}`
+  if (target.kind === 'agent') return TOPIC_TAB
   const base = formatTargetValue(target)
-  if (target.kind === 'agent') return JSON.stringify([base, target.nodeId, target.cwd, target.workspaceId])
   if (target.kind === 'skills') return JSON.stringify([base, target.nodeId])
   if (target.kind === 'screen' || target.kind === 'overview') {
     const document = target.kind === 'screen' && documentQuery(target, screens)

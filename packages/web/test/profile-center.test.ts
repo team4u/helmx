@@ -1,6 +1,5 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { standbyDraftKey } from '../src/conversation/agent-standby/standby-drafts.js'
 import { test, afterEach } from 'vitest'
 import React, { act, type ComponentProps } from 'react'
 import { formatModelDisplay, PROFILE_DETAIL_SECTION_SLOT, type Profile, type SkillSummary } from '@helmx/protocol'
@@ -166,7 +165,7 @@ test('ProfileCard: SSR badges/short-model, Conversation stopPropagation, and liv
 
       await actClick(buttonByText(host, 'Conversation')!)
       assert.equal(selectCalls, 0)
-      assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'remote-dev', draftId: standbyDraftKey({ panel: 'primary', profileId: 'remote-dev' }) })
+      assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'remote-dev' })
 
       await rerender(e(ProfileCard, { profile: mockProfiles[0], onSelect: () => {} }))
       assertMatches(host.textContent ?? '', ['2 skills', 'System'])

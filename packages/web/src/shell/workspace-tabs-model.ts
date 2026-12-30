@@ -41,7 +41,7 @@ import {
 import { conversationIndex } from '../lib/conversation-index.js'
 import { findScopedOverviewGroup } from '../overview/conversation-groups.js'
 import { draftGroup } from '../lib/conversation-directory.js'
-import { isDraftId, overviewTabKey, parseAgentSlot, screenBaseKey, targetToWorkspaceTabKey } from '../lib/target-path-model.js'
+import { TOPIC_TAB, overviewTabKey, screenBaseKey, targetToWorkspaceTabKey } from '../lib/target-path-model.js'
 import { normalizeTabMru } from '../lib/tab-mru.js'
 import {
   CENTER_META, CENTER_TARGETS,
@@ -58,7 +58,6 @@ import { resolveConversationStatusLight, conversationSubtreeStatus } from './bac
 import {
   ACTIVITY_PRIORITY, collectEnabledPluginIds,
   isHumanSelectableProfile,
-  isProfileVisible,
   type ConversationBackgroundIndex,
   type PendingRequests,
 } from './conversation-status-model.js'
@@ -304,7 +303,7 @@ function isQuickEntryScreen(pluginId: string, screenId: string, sidebarItems?: S
 function previewFamily(
   key: string, screens?: ScreenEntries, sidebarItems?: SidebarEntries, sidebarViews?: SidebarViewsPreference,
 ): string {
-  if (key.startsWith('agent:')) return 'agent'
+  if (key === TOPIC_TAB) return 'agent'
   if (isSettingsTabKey(key)) return 'settings'
   const base = parseBaseScreenEntry(key, screens)
   if (!base) return 'work'
@@ -321,8 +320,7 @@ export function isAutoReplaceableNavTarget(
   return previewFamily(targetToWorkspaceTabKey(target, screens), screens, sidebarItems, sidebarViews) !== 'work'
 }
 
-export const isTopicTabKey = (key: string): boolean => key.startsWith('agent:draft:') && isDraftId(key.slice(12))
-export const isPersistableWorkspaceTabKey = (key: string): boolean => isTopicTabKey(key) || (!key.startsWith('agent:') && parseWorkspaceTabKeyToTarget(key) !== null)
+export const isPersistableWorkspaceTabKey = (key: string): boolean => parseWorkspaceTabKeyToTarget(key) !== null
 
 export function parseWorkspaceTabKeyToTarget(key: string): ResolvedTarget | null {
   if (isPrototypeParamKey(key)) return null
@@ -335,10 +333,6 @@ export function parseWorkspaceTabKeyToTarget(key: string): ResolvedTarget | null
   if (key.startsWith('c/')) {
     const id = parseCanonicalId(key.slice(2))
     return id !== undefined ? { kind: 'conversation', conversationId: id } : null
-  }
-  if (key.startsWith('agent:')) {
-    const agent = parseAgentSlot(key.slice(6))
-    return agent && isCleanIdentifierSegment(agent.profileId) && targetToWorkspaceTabKey(agent) === key ? agent : null
   }
   if (key.startsWith('screen:')) {
     const parsed = parseScreenTabKey(key)
@@ -469,9 +463,9 @@ export function collectMissingWorkspaceTabStatusDocs(
     if (!pluginDocs || !Object.hasOwn(pluginDocs, docKey)) missing.push({ pluginId, doc })
   }
   const considerKey = (key: string, includeBadge: boolean): void => {
-    if (key.startsWith('agent:')) {
+    if (key === TOPIC_TAB) {
       const target = targets?.[key]
-      const scope = target?.kind === 'agent' ? target.draftScope : parseAgentSlot(key.slice(6))?.draftScope
+      const scope = target?.kind === 'agent' ? target.draftScope : undefined
       if (scope) for (const { pluginId, spec } of sidebarItems) {
         if (pluginId === scope.pluginId && spec.conversationGroups) considerDoc(pluginId, spec.conversationGroups.doc)
       }
@@ -536,8 +530,8 @@ export function buildWorkspaceTabItem(
     const status = resolveConversationTabStatus(conv, isActive, catalog.background, catalog.conversations, catalog.t, catalog.pendingAsks)
     return { key, label, icon: 'message-square', title: label, ...status }
   }
-  if (key.startsWith('agent:')) {
-    const agent = target?.kind === 'agent' ? target : parseAgentSlot(key.slice(6))
+  if (key === TOPIC_TAB) {
+    const agent = target?.kind === 'agent' ? target : undefined
     const topic = catalog.t('shell.tabs.newTopicWithProfile', { profile: resolveAgentProfileLabel(agent?.profileId ?? key, catalog) })
     const scope = agent?.draftScope
     const group = scope && draftGroup(scope, catalog.groupedUi.sidebarItems, key => catalog.pluginDocs?.[key])
@@ -625,16 +619,7 @@ export function isWorkspaceTabKeyPruned(key: string, catalog: WorkspaceTabsCatal
     const parsed = parseScreenTabKey(key)
     return !parsed || isPluginContributionPruned(parsed.pluginId, parsed.screenId, catalog.groupedUi.screens, catalog)
   }
-  if (isTopicTabKey(key)) return false
-  if (key.startsWith('agent:')) {
-    const profileId = parseAgentSlot(key.slice(6))?.profileId
-    if (!profileId) return true
-    if (catalog.pluginsLoaded && catalog.profiles.length > 0) {
-      const profile = catalog.profiles.find((p) => p.id === profileId)
-      if (profile && !isProfileVisible(profile, collectEnabledPluginIds(catalog.plugins))) return true
-    }
-    return false
-  }
+  if (key === TOPIC_TAB) return false
   return parseWorkspaceTabKeyToTarget(key) === null
 }
 
@@ -668,8 +653,8 @@ export function isWorkspaceTabKeySoftPruned(
     if (!auth || typeof itemId !== 'string' || !itemId || auth.ids.has(itemId)) return false
     return isClosed || softPrune.removedScreenItemIds?.get(coord)?.has(itemId) === true || (softPrune.hydratedScreenCoords?.has(coord) === true && !isProtected)
   }
-  if (key.startsWith('agent:')) {
-    const profileId = options?.target?.kind === 'agent' ? options.target.profileId : parseAgentSlot(key.slice(6))?.profileId
+  if (key === TOPIC_TAB) {
+    const profileId = options?.target?.kind === 'agent' ? options.target.profileId : undefined
     if (!profileId || catalog.profilesReady !== true || catalog.profiles.some((p) => p.id === profileId)) return false
     return isClosed || softPrune.deletedProfileIds?.has(profileId) === true || (softPrune.hydratedProfiles === true && !isProtected)
   }
@@ -733,7 +718,7 @@ function limitClosedTabs(entries: readonly ClosedWorkspaceTabEntry[], open: Read
   return entries.filter(entry => !open.has(entry.key) && isPersistableWorkspaceTabKey(entry.key)).slice(0, MAX_RECENTLY_CLOSED_WORKSPACE_TABS)
 }
 
-export function rememberClosedTabs(state: WorkspaceTabsControllerState, removed: ClosedWorkspaceTabEntry[], activeKey: string) {
+function rememberClosedTabs(state: WorkspaceTabsControllerState, removed: ClosedWorkspaceTabEntry[], activeKey: string) {
   if (!removed.length) return state.recentlyClosed
   const ordered = removed.reverse()
   const active = ordered.findIndex(entry => entry.key === activeKey)
@@ -753,7 +738,7 @@ function collectClosedTabs(
     const target = resolveWorkspaceTabTarget(state, tab.key)
     if (!target) continue
     const right = rightByKey?.get(tab.key)
-    removed.push({ key: tab.key, target, label: tab.label, ...(right && right.stage.tabs.length > 0 ? { right } : {}) })
+    removed.push(pruneClosedEntryRight({ key: tab.key, target, label: tab.label, ...(right?.stage.tabs.length && { right }) }, frame => frame.kind === 'agent'))
   }
   return rememberClosedTabs(state, removed, state.strip.activeKey)
 }
@@ -775,7 +760,7 @@ function settleTabs(
 ): WorkspaceTabsControllerState {
   const { activeKey } = strip
   const sole = strip.tabs.length === 1 && strip.tabs[0]
-  const fixed = !!sole && (sole.key.startsWith('agent:') || (sole.fixed === true && !catalogHasFallbackProfile(catalog)))
+  const fixed = !!sole && sole.fixed === true && !catalogHasFallbackProfile(catalog)
   const targets: Record<string, ResolvedTarget> = {}
   const labels: Record<string, string> = {}
   const baselines: Record<number, ConversationActivityBaseline> = {}
@@ -887,13 +872,13 @@ export function syncWorkspacePrimaryTarget(
   state: WorkspaceTabsControllerState,
   target: ResolvedTarget,
   catalog: WorkspaceTabsCatalog,
-  options?: { replaceTabKey?: string; mode?: 'preview' | 'pinned'; dynamicMetaByKey?: TabMetadata; dirtyStandbyTabKeys?: ReadonlySet<string> },
+  options?: { replaceTabKey?: string; mode?: 'preview' | 'pinned'; dynamicMetaByKey?: TabMetadata; topicDirty?: boolean },
 ): WorkspaceTabsControllerState {
   const key = targetToWorkspaceTabKey(target, catalog.groupedUi.screens)
   if (isWorkspaceTabKeyPruned(key, catalog)) return state
   // settleTabs projects the full label and status once the active key is known.
   const item = { key, label: key, dirty: options?.dynamicMetaByKey?.get(key)?.dirty }
-  const dirtyStandby = target.kind === 'agent' && options?.dirtyStandbyTabKeys?.has(key)
+  const dirtyStandby = target.kind === 'agent' && options?.topicDirty
   const autoPin = target.kind === 'conversation' && !state.suppressedAutoPinKeys.includes(key) &&
     shouldAutoPinConversation(conversationIndex(catalog.conversations).get(target.conversationId), state.conversationBaselines[target.conversationId])
   const { screens, sidebarItems } = catalog.groupedUi
@@ -909,12 +894,11 @@ export function syncWorkspacePrimaryTarget(
     const active = strip.tabs.find(tab => tab.key === strip.activeKey)
     if (active && !active.dirty) {
       if (cleanPreview(active) && isChildDocOfBaseTabKey(key, active.key, screens)) return active
-      if (!existing && active.key.startsWith('agent:') && !options?.dirtyStandbyTabKeys?.has(active.key) &&
+      if (!existing && active.key === TOPIC_TAB && !options?.topicDirty &&
         (strip.tabs.length === 1 || cleanPreview(active))) return active
     }
     if (existing || mode !== 'preview') return
-    return strip.tabs.find(tab => cleanPreview(tab) &&
-      !(family === 'agent' && options?.dirtyStandbyTabKeys?.has(tab.key)) && familyOf(tab.key) === family)
+    return strip.tabs.find(tab => cleanPreview(tab) && familyOf(tab.key) === family)
   }
 
   const source = replacement()
@@ -1019,7 +1003,7 @@ export function reopenClosedWorkspaceTab(
   catalog: WorkspaceTabsCatalog,
   key?: string,
   dynamicMetaByKey?: TabMetadata,
-  dirtyStandbyTabKeys?: ReadonlySet<string>,
+  topicDirty?: boolean,
 ): { state: WorkspaceTabsControllerState; reopened: ClosedWorkspaceTabEntry | null } {
   const openKeys = new Set(state.strip.tabs.map((t) => t.key))
   const candidates = reopenableWorkspaceTabs(state.recentlyClosed, openKeys, catalog)
@@ -1032,7 +1016,7 @@ export function reopenClosedWorkspaceTab(
     persistedLabels: trimmedLabel ? { ...state.persistedLabels, [reopened.key]: trimmedLabel } : state.persistedLabels,
     recentlyClosed,
   }
-  return { state: syncWorkspacePrimaryTarget(baseState, reopened.target, catalog, { mode: 'pinned', dynamicMetaByKey, dirtyStandbyTabKeys }), reopened }
+  return { state: syncWorkspacePrimaryTarget(baseState, reopened.target, catalog, { mode: 'pinned', dynamicMetaByKey, topicDirty }), reopened }
 }
 
 export function seedSinglePreviewWorkspaceTab(
@@ -1041,7 +1025,7 @@ export function seedSinglePreviewWorkspaceTab(
   options?: { fixed?: boolean; recentlyClosed?: ReadonlyArray<ClosedWorkspaceTabEntry>; dynamicMetaByKey?: TabMetadata },
 ): WorkspaceTabsControllerState {
   const key = targetToWorkspaceTabKey(target, catalog.groupedUi.screens)
-  const isFixed = key.startsWith('agent:') || options?.fixed === true
+  const isFixed = options?.fixed === true
   const item: TabStripItem = { ...buildWorkspaceTabItem(key, catalog, true, undefined, options?.dynamicMetaByKey?.get(key), key, target), preview: !isFixed, fixed: isFixed }
   const conversationBaselines: Record<number, ConversationActivityBaseline> = {}
   if (target.kind === 'conversation') {
@@ -1116,7 +1100,7 @@ export function resolveWorkspaceTabGroup(
   key: string,
   catalog: Pick<WorkspaceTabsCatalog, 'groupedUi' | 'locale' | 't'>,
 ): WorkspaceTabGroupDescriptor {
-  if (key.startsWith('c/') || key.startsWith('agent:')) {
+  if (key.startsWith('c/') || key === TOPIC_TAB) {
     return { id: 'conversations', label: catalog.t('shell.tabs.groupConversations'), icon: 'message-square' }
   }
   if (key.startsWith('settings:')) {

@@ -32,8 +32,8 @@ describe('helmx-store-shortcuts-e2e', () => {
     const editor = await waitForComposerEditor(primaryPane)
     await typeComposerText(editor, 'keep draft across picker')
     assert.equal(readComposerText(editor), 'keep draft across picker')
-    const destination = window.location.hash.replace('/assistant?', '/coder?')
-    assert.match(destination, /^#\/a\/coder\?draft=[a-f0-9]{32}$/)
+    const destination = window.location.hash.replace('/assistant', '/coder')
+    assert.match(destination, /^#\/a\/coder$/)
     const historyLenBefore = window.history.length
 
     assert.equal(dispatchWindowKey({ ...modInit('O'), shiftKey: true }, editor).defaultPrevented, true)

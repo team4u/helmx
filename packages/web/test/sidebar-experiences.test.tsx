@@ -15,7 +15,7 @@ import {
   actDoubleClick, actHover, actTouch, getByRole, openMenuAndClick, queryByRole,
 } from './helpers/dom-interactions.js'
 import { getStandbyFocusRequest } from '../src/conversation/standby-focus.js'
-import { resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/agent-standby/standby-drafts.js'
+import { getStandbyDraft, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/agent-standby/standby-drafts.js'
 import { jsonOk, stubFetchJson, type FetchJsonRouteHandler, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { deferred, makeSnapshot, makeTestStore } from './helpers/fixtures.js'
 import { archiveQueryFixture, cardById, groupDirectoryFixture, withOverview } from './helpers/overview-harness.js'
@@ -371,12 +371,12 @@ test('收起筛选保留条件，新话题使用选中的角色和项目', async
   await actClick(filterToggle(container))
   assert.ok(buttonByText(container.querySelector('.sidebar-filter-chips')!, '编码专员'))
   await newTopic()
-  assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'coder', draftId: standbyDraftKey({ panel: 'primary', profileId: 'coder' }) })
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'coder' })
   await actClick(buttonByText(container.querySelector('.sidebar-filter-chips')!, 'Release'))
   await filterByProject(container, 'Alpha')
   await filterByProfile(container, '个人助理')
   await newTopic()
-  assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', draftScope: { pluginId: 'demo:teams', id: 'a' }, draftId: standbyDraftKey({ panel: 'primary', ...{ kind: 'agent', profileId: 'assistant', draftScope: { pluginId: 'demo:teams', id: 'a' } } }) })
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', draftScope: { pluginId: 'demo:teams', id: 'a' } })
   await actClick(filterToggle(container))
   await actClick(buttonByText(container.querySelector('.sidebar-filter-chips')!, 'Alpha'))
   assert.ok(getByRole(document.body, 'option', { name: 'Beta' }))
@@ -412,7 +412,7 @@ test('筛选的角色不能新建时提示并提供其他可用角色，避免�
   const alternate = () => document.querySelector('[role="option"][data-profile-id="assistant"]')
   await waitForCondition(() => alternate() !== null)
   await actClick(alternate())
-  assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', draftId: standbyDraftKey({ panel: 'primary', profileId: 'assistant' }) })
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant' })
 })
 
 test('侧栏按编号只打开根会话，总览仍可预览深层子会话', async () => {
@@ -675,11 +675,9 @@ test('目录未就绪时仍显示全部会话，已选项目不会失去草稿�
   await act(async () => { updateStandbyDraft(standbyDraftKey({ panel: 'primary', ...old }), { text: 'previous' }) })
   await actClick(container.querySelector('.sidebar-new-topic-btn'))
   const current = { kind: old.kind, profileId: old.profileId, draftScope: old.draftScope }
-  assert.deepEqual(store.getPrimaryTarget(), { ...current, draftId: standbyDraftKey({ panel: 'primary', ...current }) })
+  assert.deepEqual(store.getPrimaryTarget(), current)
+  assert.equal(getStandbyDraft('new').text, 'previous')
   assert.deepEqual(getStandbyFocusRequest()?.draftScope, old.draftScope)
-  const draftId = standbyDraftKey({ panel: 'primary', ...old })
-  await act(async () => store.actions.activateWorkspaceTab(`agent:draft:${draftId}`))
-  assert.deepEqual(store.getPrimaryTarget(), { ...old, draftId })
   await update({ ...directory, groups: directory.groups.map(g => ({ ...g, archived: true })) })
   assert.ok(!container.querySelector('.sidebar-new-topic-btn'))
   await update({ ...directory, groups: [null] })

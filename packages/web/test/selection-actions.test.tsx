@@ -738,7 +738,7 @@ for (const source of ['command', 'selection', 'response first']) test(`temporary
   await h.withMount(render(), async ({ rerender }) => {
     if (source === 'selection') {
       await click('临时问')
-      await actType(mustQuery(document.body, '.agent-standby-embedded textarea'), 'Replace')
+      await actType(mustQuery<HTMLTextAreaElement>(document.body, '.agent-standby-embedded textarea'), 'Replace')
       await click('提问')
     } else {
       await actType(textarea(), 'Replace')
@@ -764,7 +764,7 @@ test('asking about selected text returns from the question editor into the same 
     : <div data-peer={conversationId} />
   await h.withMount(<ConversationPreview conversationId={1} view="chat" title="Source" onClose={() => assert.fail('lost preview')} />, async () => {
     await click('临时问')
-    await actType(mustQuery(document.body, '.agent-standby-embedded textarea'), 'Explain')
+    await actType(mustQuery<HTMLTextAreaElement>(document.body, '.agent-standby-embedded textarea'), 'Explain')
     await click('提问')
     assert.ok(dialog().querySelector('[data-peer="53"]'))
     assert.deepEqual(h.logs.splitScreens, [])

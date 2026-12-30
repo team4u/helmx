@@ -4,7 +4,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
-import { resolveTopicDraft } from '../src/conversation/agent-standby/standby-drafts.js'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { OVERVIEW_BATCH_PATCH_CONCURRENCY, clearErrorBatchNotice, markConversationsRead, resolveErrorJumpTarget, resolveUnreadFinalResultTarget } from '../src/overview/overview-actions-model.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
@@ -381,7 +380,7 @@ test('ConversationOverview 卡片菜单、归档分栏、新话题入口与分�
     const btn = container.querySelector<HTMLButtonElement>('.overview-newtopic-btn')!
     assert.ok(btn.getAttribute('aria-haspopup') === null && container.textContent?.includes('New topic'))
     await actClick(btn)
-    assert.deepEqual(singleStore.getNavSlice().primaryTarget, resolveTopicDraft({ kind: 'agent', profileId: 'coder' }))
+    assert.deepEqual(singleStore.getNavSlice().primaryTarget, { kind: 'agent', profileId: 'coder' })
   })
 
   const multiStore = overviewStore({
@@ -400,7 +399,7 @@ test('ConversationOverview 卡片菜单、归档分栏、新话题入口与分�
     await actType(search, 'coder')
     assert.equal(picker.querySelectorAll('[role="option"]').length, 1)
     await actKey(search, 'Enter')
-    assert.deepEqual(multiStore.getNavSlice().primaryTarget, resolveTopicDraft({ kind: 'agent', profileId: 'coder' }))
+    assert.deepEqual(multiStore.getNavSlice().primaryTarget, { kind: 'agent', profileId: 'coder' })
   })
 
   await withOverview(overviewStore({ profiles: [{ id: 'disabled-agent', name: '停用插件角色', managedByPlugin: 'ext:off' }], plugins: [{ id: 'ext:off', name: 'Off', version: '1.0.0', enabled: false, hooks: [], actions: [], tools: [] }], conversations: [conv({ id: 4, ownedBy: 'helmx' })], primaryTarget: { kind: 'overview' } }), ({ container }) => {

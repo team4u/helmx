@@ -12,7 +12,7 @@ import { AgentStandbyPane } from './AgentStandbyPane.js'
 import {
   clearStandbyDraft, getStandbyDraft, standbyDraftKey, updateStandbyDraft, useStandbyDraft,
 } from './agent-standby/standby-drafts.js'
-import { standbyDraftScopeKey } from './composer-persistence.js'
+import { questionHistoryScopeKey } from './composer-persistence.js'
 import { ConversationPane } from './ConversationPane.js'
 import { ConversationDirtySinkContext } from './conversation-window-model.js'
 
@@ -77,14 +77,14 @@ export function ConversationDraft({ initial, action, onAccepted, children, chang
     }) : next.references
     if (key) {
       clearStandbyDraft(key)
-      store?.evictScope(standbyDraftScopeKey(key))
+      store?.evictScope(questionHistoryScopeKey(key))
     }
     updateStandbyDraft(to, previous ? {
       text: previous.text, templateSession: previous.templateSession, references, localFiles: previous.localFiles,
-      inputMeta: previous.inputMeta, uneditedPrefill: previous.uneditedPrefill,
+      inputMeta: previous.inputMeta,
       model: previous.model, thinkingLevel: previous.thinkingLevel, nextTurnModel: previous.nextTurnModel,
       nextTurnThinkingLevel: previous.nextTurnThinkingLevel, templateModelRollback: previous.templateModelRollback,
-    } : { text: next.text, references, uneditedPrefill: true })
+    } : { text: next.text, references })
     initialized.current = true
     select(next)
   }, [changing, locked, key, address, initial, profilesLoaded, host, store])
@@ -92,7 +92,7 @@ export function ConversationDraft({ initial, action, onAccepted, children, chang
     initialized.current = false
     if (!key || getStandbyDraft(key).sending) return
     clearStandbyDraft(key)
-    store?.evictScope(standbyDraftScopeKey(key))
+    store?.evictScope(questionHistoryScopeKey(key))
   })
   const editor = changing ? (profilesLoaded ? <Callout tone="warn">{locale === 'zh-CN' ? '没有可用于新建会话的角色。' : 'No agent is available for a new conversation.'}</Callout>
     : <LoadingState label={t('composer.standby.loadingProfile')} />) : address && <AgentStandbyPane embedded profileId={address.profileId} nodeId={address.nodeId} cwd={address.cwd}

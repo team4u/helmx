@@ -7,7 +7,7 @@ import { createWebTranslator } from '../src/i18n/catalog.js'
 import {
   admitStandbyFiles, clearStandbyDraft, detachAnchoredStandbyDraft, getStandbyDraft,
   isAnchoredConversationProgressed, mergeStandbyDraftAppendText, reconcileAnchoredStandbyDrafts,
-  releaseStandbyAnchor, configureTopic, resolveTopicDraft, resetStandbyDrafts, setStandbyDraftInputMeta,
+  releaseStandbyAnchor, selectTopic, resetStandbyDrafts, setStandbyDraftInputMeta,
   standbyDirtyDraftKeys, standbyDraftKey, subscribeDirtyStandbyDrafts,
   updateStandbyDraft, type StandbyCoordinate,
 } from '../src/conversation/agent-standby/standby-drafts.js'
@@ -28,14 +28,13 @@ import { makeConversation } from './helpers/fixtures.js'
 const enT = createWebTranslator('en')
 const makeFile = (name: string, text = 'x') => new File([text], name, { type: 'text/plain' })
 
-const assistant = { draftId: 'a'.repeat(32), panel: 'primary', profileId: 'assistant' } as const
+const assistant = { panel: 'primary', profileId: 'assistant' } as const
 const key = standbyDraftKey(assistant)
 const personalScope = { pluginId: 'team', id: 'personal' }
 const meta = { team: { scopeId: 'personal' } }
 const files = (...names: string[]) => admitStandbyFiles(getStandbyDraft(key), names.map(name => makeFile(name)), enT).draft
 
 function scenario(coordinate: StandbyCoordinate = assistant) {
-  if (coordinate.draftId) resolveTopicDraft({ ...coordinate, kind: 'agent' })
   let nextId = 9
   let artifact = 0
   const deps = {
@@ -221,10 +220,10 @@ describe('standby-model', () => {
     assert.equal(standbyDraftKey({ ...coord, panel: 'split' }), key)
     for (const alternative of [{ nodeId: 'local' }, { cwd: '/another' }, { profileId: 'coder' },
       { draftScope: { pluginId: 'another', id: 'alpha' } }, { draftScope: { pluginId: 'team', id: 'beta' } }]) {
-      assert.notEqual(standbyDraftKey({ ...coord, ...alternative }), key)
+      assert.equal(standbyDraftKey({ ...coord, ...alternative }), key)
     }
     const deps = scenario(coord)
-    const send = () => executeStandbySend({ ...coord, draftId: key }, deps, enT)
+    const send = () => executeStandbySend({ ...coord }, deps, enT)
     updateStandbyDraft(key, { text: 'manual', envCustomized: true, envNodeId: 'custom', envCwd: '/edited' })
     assert.equal(await send(), 'sent')
     assert.deepEqual(deps.creates[0]?.[0], { profileId: 'assistant', scope: coord.draftScope, nodeId: 'custom', cwd: '/edited' })
@@ -369,15 +368,8 @@ describe('standby-model', () => {
     const plain = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
     const r1 = standbyDraftKey({ panel: 'primary', profileId: 'assistant', nodeId: 'r1', cwd: '/a' })
     const r2 = standbyDraftKey({ panel: 'primary', profileId: 'assistant', nodeId: 'r2', cwd: '/b' })
-    assert.ok(plain !== r1 && r1 !== r2)
+    assert.ok(plain === r1 && r1 === r2)
     assert.equal(standbyDraftKey({ panel: 'split', profileId: 'assistant', nodeId: 'r1', cwd: '/a' }), r1)
-    const intent = { kind: 'agent' as const, profileId: 'assistant' }
-    updateStandbyDraft(plain, { text: 'first' })
-    assert.equal(resolveTopicDraft({ ...intent, draftId: 'b'.repeat(32) }).draftId, plain)
-    assert.equal(resolveTopicDraft(intent).draftId, plain)
-    updateStandbyDraft(r1, { text: 'remote', envCustomized: true, envNodeId: 'r1', envCwd: '/a' })
-    assert.equal(configureTopic(r1, intent), undefined)
-    assert.deepEqual([getStandbyDraft(r1).text, getStandbyDraft(r1).envCustomized, getStandbyDraft(plain).text], ['remote', true, 'first'])
 
     // mergeStandbyDraftAppendText
     const ov = '[Overview](topics/overview.md)\n'
@@ -432,40 +424,24 @@ describe('standby-model', () => {
     assert.deepEqual(mLog.submits[0]?.[1].meta, { ...meta, 'builtin:plan': { mode: 'planning' } })
     assert.equal(getStandbyDraft(pKey).inputMeta, undefined)
 
-    const from = resolveTopicDraft({ kind: 'agent', profileId: 'assistant', nodeId: 'remote-1', cwd: '/work' })
-    const destination = resolveTopicDraft({ kind: 'agent', profileId: 'coder' })
-    const { draft } = admitStandbyFiles(getStandbyDraft(from.draftId), [makeFile('spec.md', 'hello')], enT)
-    updateStandbyDraft(from.draftId, { ...draft, text: 'draft prompt', inputMeta: { 'builtin:plan': { mode: 'planning' } },
+    const { draft } = admitStandbyFiles(getStandbyDraft(pKey), [makeFile('spec.md', 'hello')], enT)
+    updateStandbyDraft(pKey, { ...draft, text: 'draft prompt', inputMeta: { 'builtin:plan': { mode: 'planning' } },
       model: 'openai/gpt-5', thinkingLevel: 'high', envCustomized: true, envNodeId: 'remote-1', envCwd: '/work', error: 'previous error' })
-    for (const patch of [{ text: 'occupied' }, draft, { model: 'different/model' }, { sending: true }, { conversationId: 77 }]) {
-      const existing = updateStandbyDraft(destination.draftId, patch)
-      const moved = configureTopic(from.draftId, { kind: 'agent', profileId: 'coder' })
-      assert.equal(moved, undefined)
-      assert.equal(getStandbyDraft(destination.draftId), existing)
-      const current = getStandbyDraft(from.draftId)
-      assert.deepEqual([current.text, current.localFiles, current.model, current.thinkingLevel, current.inputMeta, current.error],
-        ['draft prompt', draft.localFiles, 'openai/gpt-5', 'high', { 'builtin:plan': { mode: 'planning' } }, 'previous error'])
-    }
-
+    selectTopic({ kind: 'agent', profileId: 'coder' })
+    assert.equal(getStandbyDraft(pKey).localFiles[0]?.name, 'spec.md')
+    assert.equal(getStandbyDraft(pKey).model, 'openai/gpt-5')
     resetStandbyDrafts()
     const keyA = standbyDraftKey({ panel: 'split', profileId: 'notes' })
-    const keyB = standbyDraftKey({ panel: 'split', profileId: 'coder' })
     const overviewRef = { ...workspaceFileRef({ cwd: '/repo' }, 'topics/overview.md'), label: 'Vault Overview', hint: 'topics/overview.md', icon: 'file-text' }
-    const otherRef = { ...workspaceFileRef({ cwd: '/repo' }, 'topics/other.md'), label: 'Other' }
     const linkedRef = { provider: 'plugin:docs', kind: 'document', id: 'topics/linked.md', label: 'Linked', hint: 'Docs · topics/linked.md', icon: 'book-open', target: 'screen:plugin:docs/view?path=topics%2Flinked.md' }
     updateStandbyDraft(keyA, { references: [overviewRef] })
     assert.deepEqual(standbyDirtyDraftKeys(), [keyA])
-    updateStandbyDraft(keyB, { references: [otherRef] })
-    assert.equal(configureTopic(keyA, { kind: 'agent', profileId: 'coder' }), undefined)
-    assert.deepEqual([getStandbyDraft(keyB).references, getStandbyDraft(keyA).references], [[otherRef], [overviewRef]])
-    clearStandbyDraft(keyB)
-    assert.equal(configureTopic(keyA, { kind: 'agent', profileId: 'coder' })?.draftId, keyA)
-    const log1 = scenario({ panel: 'split', profileId: 'coder', draftId: keyA })
+    const log1 = scenario({ panel: 'split', profileId: 'coder' })
     log1.create.mockResolvedValueOnce(makeConversation(9, { cwd: '/repo' }))
     await log1.send('sent')
     assert.deepEqual([log1.submits[0]?.[1].text, log1.submits[0]?.[1].references, getStandbyDraft(keyA).references], ['', [overviewRef], []])
 
-    configureTopic(keyA, { kind: 'agent', profileId: 'notes' })
+    selectTopic({ kind: 'agent', profileId: 'notes' })
     updateStandbyDraft(keyA, { text: '/skill:notes-tidy 请汇总重点', references: [overviewRef, linkedRef] })
     const log2 = scenario({ panel: 'split', profileId: 'notes' })
     log2.create.mockResolvedValueOnce(makeConversation(10, { cwd: '/repo' }))
@@ -579,9 +555,9 @@ describe('standby-model', () => {
     }
 
     // anchor lifecycle
-    const emptyKey = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
+    const emptyKey = standbyDraftKey({ purpose: 'empty', panel: 'primary', profileId: 'assistant' })
     const textKey = standbyDraftKey(assistant)
-    const sendingKey = standbyDraftKey({ panel: 'primary', profileId: 'coder' })
+    const sendingKey = standbyDraftKey({ purpose: 'sending', panel: 'primary', profileId: 'coder' })
     updateStandbyDraft(emptyKey, { conversationId: 7, error: 'no model configured' })
     updateStandbyDraft(textKey, { conversationId: 7, text: 'keep my draft', uploaded: [{ artifactId: 'art-7', name: 'a.txt', size: 1, mimeType: 'text/plain' }], error: 'no model configured' })
     updateStandbyDraft(sendingKey, { conversationId: 7, text: 'in flight', sending: true })
@@ -599,8 +575,8 @@ describe('standby-model', () => {
     assert.equal(releaseStandbyAnchor(textKey), true)
     assert.deepEqual([getStandbyDraft(textKey).conversationId, getStandbyDraft(textKey).text, getStandbyDraft(textKey).error], [undefined, 'manual reset', null])
 
-    const idleKey = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
-    const goneKey = resolveTopicDraft({ kind: 'agent', profileId: 'coder', cwd: '/gone' }).draftId
+    const idleKey = standbyDraftKey({ purpose: 'idle', panel: 'primary', profileId: 'assistant' })
+    const goneKey = standbyDraftKey({ panel: 'primary', purpose: 'gone', profileId: 'coder' })
     updateStandbyDraft(idleKey, { conversationId: 20, text: 'still empty shell' })
     updateStandbyDraft(goneKey, { conversationId: 21, error: 'deleted while offline' })
     updateStandbyDraft(textKey, { conversationId: 22, text: 'progressed elsewhere' })

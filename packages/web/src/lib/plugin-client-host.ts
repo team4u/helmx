@@ -13,10 +13,9 @@ import { openNewTopic } from '../shell/new-topic-navigation.js'
 import { readComposerGroups } from '../conversation/composer-groups.js'
 import { setRecoverableDraft } from '../conversation/composer-recovery.js'
 import {
-  canRestoreStandbyDraft, getStandbyDraft, mergeStandbyDraftAppendText, standbyDraftKey,
+  isStandbyEmpty, getStandbyDraft, mergeStandbyDraftAppendText, standbyDraftKey,
   updateStandbyDraft, type StandbyDraftState,
 } from '../conversation/agent-standby/standby-drafts.js'
-import { readSavedComposerDraft, standbyDraftScopeKey } from '../conversation/composer-persistence.js'
 import { defaultTopicProfile } from '../shell/contextual-new-topic.js'
 import { createWebTranslator } from '../i18n/catalog.js'
 import { collectSlotItems } from '../ui/plugin-slot-model.js'
@@ -27,7 +26,7 @@ import { useConversationPage } from './store/use-conversation-query.js'
 import { selectHostNodes, selectHostProfiles } from './store/zustand-state.js'
 import { serverNow } from './server-clock.js'
 import { agentStandbyTarget } from './target-path-model.js'
-import { isNarrowViewportForSplit, isSameResolvedTarget, matchesUiScope } from './types.js'
+import { isNarrowViewportForSplit, matchesUiScope } from './types.js'
 import { createWorkbenchNavigation, resolveConversationSplit } from './workbench-navigation.js'
 import { openWithAsk } from '../conversation/ask-dock-model.js'
 
@@ -195,12 +194,6 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
           references: merged.references, text: options.appendText ?? '' })
         return true
       }
-      const active = split ? store.getRightTarget() : store.getPrimaryTarget()
-      if (options?.onlyIfEmpty && active?.kind === 'agent' && active.draftId && getStandbyDraft(active.draftId).envCustomized &&
-          isSameResolvedTarget({ ...active, draftId: undefined }, target)) {
-        store.actions.pushNotice({ type: 'notification', level: 'info', title: t('composer.standby.prefillCustomEnv') })
-        return false
-      }
       return openNewTopic({
         target, panel: split ? 'split' : 'primary', openTarget: store.actions.openTarget,
         store,
@@ -210,31 +203,25 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
           if (!hasRefs && !hasAppend) return true
           const draftKey = standbyDraftKey(coordinate)
           const cur = getStandbyDraft(draftKey)
-          // A plugin can prefill a restored tab before its composer has mounted.
-          const restorable = canRestoreStandbyDraft(cur)
-          const saved = restorable ? readSavedComposerDraft(store.uiState, standbyDraftScopeKey(draftKey)) : null
-          if (options?.onlyIfEmpty && (saved || !restorable || cur.inputMeta || cur.envCustomized)) {
+          if (options?.onlyIfEmpty && !isStandbyEmpty(cur)) {
             const title = cur.envCustomized ? 'composer.standby.prefillCustomEnv' : 'composer.standby.prefillPreserved'
             store.actions.pushNotice({ type: 'notification', level: 'info', title: t(title) })
             return false
           }
           if (cur.sending || cur.pendingRequest || cur.conversationId !== undefined) return false
-          const patch: Partial<StandbyDraftState> = saved ? { text: saved.text, references: saved.references } : {}
+          const patch: Partial<StandbyDraftState> = {}
           if (hasRefs && options?.references) {
-            const m = mergeContextReferences(patch.references ?? cur.references, options.references)
+            const m = mergeContextReferences(cur.references, options.references)
             const issue = quoteMergeIssue(m, store.getLocale())
             if (issue) { store.actions.pushNotice({ type: 'notification', level: 'error', title: issue }); return false }
             if (m.changed) patch.references = m.references
           }
           if (hasAppend && options?.appendText !== undefined) {
-            const m = mergeStandbyDraftAppendText(patch.text ?? cur.text, options.appendText, options.dedupeToken)
+            const m = mergeStandbyDraftAppendText(cur.text, options.appendText, options.dedupeToken)
             if (m.changed) { patch.text = m.text; patch.templateSession = undefined }
           }
           if (Object.keys(patch).length === 0) return !options?.onlyIfEmpty
-          if (options?.onlyIfEmpty) {
-            patch.error = null
-            patch.uneditedPrefill = true
-          }
+          patch.error = null
           updateStandbyDraft(draftKey, patch)
           return true
         },

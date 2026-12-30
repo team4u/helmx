@@ -108,7 +108,7 @@ export function transitionPrimary(
   else if (changed) patch.workbenchParams = null
 
   // Pinning the current target preserves the manually selected locked frame.
-  const reveal = intent.reveal && nav.rightOpen && (!inline || nav.rightMaximized) && (locked || (!changed && target.kind === 'conversation'))
+  const reveal = intent.reveal && nav.rightOpen && (!inline || nav.rightMaximized) && (locked || (same && target.kind === 'agent') || (!changed && target.kind === 'conversation'))
   if (reveal) patch.rightCollapsed = true
   if (intent.mode === 'pinned' && !intent.replaceTarget && !promotedRightFrameKey && !changed) return { patch, next: previous }
 

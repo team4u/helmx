@@ -335,7 +335,7 @@ describe('mobile-bottom-nav', () => {
     await checkFocus()
     await openListboxAndClick((await openDrawer(host)).querySelector('.new-topic-profile-trigger'), 'Assistant')
     await waitForCondition(() => !!host.querySelector('.agent-standby-pane[data-agent="assistant"]'))
-    assert.match(window.location.hash, /^#\/a\/assistant\/scope\/demo:teams\/a\?draft=[a-f0-9]{32}$/)
+    assert.match(window.location.hash, /^#\/a\/assistant\/scope\/demo:teams\/a$/)
   })
 
   test('New offers plugin creation from a chat, preserves its draft, and returns to one tap when the plugin is disabled', async () => {
@@ -380,7 +380,7 @@ describe('mobile-bottom-nav', () => {
     assert.equal((await waitForComposerEditor(host)).value, draft)
 
     await openSheet()
-    await clickAndWait(actions()[0]!, () => window.location.hash.startsWith('#/a/assistant?draft='))
+    await clickAndWait(actions()[0]!, () => window.location.hash.startsWith('#/a/assistant'))
     const standby = await waitForComposerEditor(host, '.agent-standby-pane textarea.composer-textarea')
     await waitForCondition(() => document.activeElement === standby && sheet() === null)
 
@@ -405,7 +405,7 @@ describe('mobile-bottom-nav', () => {
     })
     await waitForCondition(() => sheet() === null && !newTrigger().hasAttribute('aria-haspopup'))
     await returnToChat(host)
-    await clickAndWait(newTrigger(), () => window.location.hash.startsWith('#/a/assistant?draft='))
+    await clickAndWait(newTrigger(), () => window.location.hash.startsWith('#/a/assistant'))
   })
 
   test('short landscape viewport keeps the task view trigger in the top bar', async () => {
@@ -703,7 +703,7 @@ describe('mobile-bottom-nav', () => {
     await checkDrawerTools(host, await openDrawer(host))
   })
 
-  test('mobile New inherits the active role in its default environment, and keeps independent drafts in each environment (three directories)', async () => {
+  test('mobile New inherits the active role in its default environment, and reuses the same editor across directories', async () => {
     setMobileViewport()
     const review = (id: number): ReturnType<typeof makeConversation> =>
       makeConversation({ id, title: `Review ${id}`, profileId: id === 1 ? 'assistant' : 'coder', nodeId: 'gpu', cwd: `/srv/review-${id}`, createdAt: id * 1000, updatedAt: id * 1000 })
@@ -717,19 +717,19 @@ describe('mobile-bottom-nav', () => {
     const draftKey = (id: number) => standbyDraftKey({ panel: 'primary', profileId: 'coder', nodeId: 'gpu', cwd: `/srv/review-${id}` })
     const defaultKey = standbyDraftKey({ panel: 'primary', profileId: 'coder' })
     const envHash = (id: number) => `#/a/coder?node=gpu&cwd=${encodeURIComponent(`/srv/review-${id}`)}`
-    const onDefault = () => window.location.hash === `#/a/coder?draft=${defaultKey}`
+    const onDefault = () => window.location.hash === `#/a/coder`
     const standbyHash = (id: number) => window.location.hash.startsWith('#/a/coder') && window.location.hash.includes(encodeURIComponent(`/srv/review-${id}`))
     const openConversation = async (id: number) => {
       await actHashChange(`#/c/${id}`)
       await waitForCondition(() => window.location.hash.startsWith(`#/c/${id}`) && host.querySelector('[data-testid="mobile-nav-new"]') !== null)
     }
 
-    await clickAndWait(newBtn(), () => window.location.hash.startsWith('#/a/assistant?draft='))
+    await clickAndWait(newBtn(), () => window.location.hash.startsWith('#/a/assistant'))
     await openConversation(2)
     await clickAndWait(newBtn(), onDefault)
     assert.ok(host.querySelector('input[aria-label="New conversation working directory"]') === null)
     act(() => { updateStandbyDraft(defaultKey, { text: 'draft D' }) })
-    // 新建沿用会话角色和默认环境，深链仍能精确选择原稿。
+    // 新建沿用会话角色和默认环境，深链切换目录时保留原稿。
     for (const [id, text, next] of [[1, 'draft A', 2], [2, 'draft B', 3]] as const) {
       await navigateHash(envHash(id), () => standbyHash(id))
       act(() => { updateStandbyDraft(draftKey(id), { text }) })
@@ -737,7 +737,7 @@ describe('mobile-bottom-nav', () => {
       await clickAndWait(newBtn(), onDefault)
       assert.equal(getStandbyDraft(draftKey(id)).text, text)
     }
-    assert.deepEqual([getStandbyDraft(draftKey(1)).text, getStandbyDraft(draftKey(2)).text, getStandbyDraft(draftKey(3)).text, getStandbyDraft(defaultKey).text], ['draft A', 'draft B', '', 'draft D'])
+    assert.equal(getStandbyDraft(defaultKey).text, 'draft B')
     await navigateHash(envHash(2), () => standbyHash(2))
     assert.equal(getStandbyDraft(draftKey(2)).text, 'draft B')
   })

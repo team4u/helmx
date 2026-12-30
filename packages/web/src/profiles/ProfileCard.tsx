@@ -1,9 +1,9 @@
 import React from 'react'
 import { Badge, Button, SelectCard, Stack, useModelDisplay } from '@helmx/ui'
 import { useHostModels } from '@helmx/plugin-client'
-import { openStandbyWithFocus } from '../conversation/standby-focus.js'
+import { openNewTopic } from '../shell/new-topic-navigation.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { useOptionalPlugins, useOptionalStoreActions } from '../lib/store-context.js'
+import { useHelmxExternalStore, useOptionalPlugins, useOptionalStoreActions } from '../lib/store-context.js'
 import {
   isProfileManagingPluginDisabled, isSystemProfile,
   resolveEffectiveProfileModel, type Profile,
@@ -17,6 +17,7 @@ export interface ProfileCardProps {
 export function ProfileCard({ profile, selected = false, onSelect, defaultModelInfo, onStartChat }: ProfileCardProps): React.JSX.Element {
   const storePlugins = useOptionalPlugins()
   const actions = useOptionalStoreActions()
+  const store = useHelmxExternalStore()
   const { t } = useWebLocale()
   const isSystem = isSystemProfile(profile)
   const effectiveModel = resolveEffectiveProfileModel(profile, defaultModelInfo, useHostModels())
@@ -46,7 +47,7 @@ export function ProfileCard({ profile, selected = false, onSelect, defaultModelI
               event.stopPropagation()
               if (chatDisabled) return
               if (onStartChat) { onStartChat(); return }
-              openStandbyWithFocus({ panel: 'primary', profileId: profile.id }, () => actions?.openTarget({ kind: 'agent', profileId: profile.id }))
+              if (actions) openNewTopic({ target: { kind: 'agent', profileId: profile.id }, panel: 'primary', openTarget: actions.openTarget, store })
             }}
           >
             {t('profiles.card.conversationAction')}

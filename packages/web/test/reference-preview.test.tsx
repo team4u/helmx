@@ -190,7 +190,7 @@ test('standby references open in the mobile sheet while the first-message draft 
       const editor = await waitForComposerEditor(host)
       await actClick(getByRole(host, 'button', { name: reference.label }))
       assert.ok(dialog().classList.contains('helmx-mobile-sheet'))
-      assert.deepEqual(store.getNavSlice().primaryTarget, { ...agent, draftId: key })
+      assert.deepEqual(store.getNavSlice().primaryTarget, { ...agent })
       await closeDialog()
       assert.ok(host.contains(editor))
       assert.equal(editor.value, 'First draft')

@@ -42,9 +42,9 @@ export interface InputHistoryItem {
 }
 
 export const conversationDraftScopeKey = (conversationId: number): string => `conv:${conversationId}`
-export const standbyDraftScopeKey = (draftKey: string): string => `standby:${draftKey}`
+export const questionHistoryScopeKey = (key: string): string => `question:${key}`
 
-export function parsePersistedSessionDraft(raw: unknown, allowEmpty = false): PersistedSessionDraft | null {
+export function parsePersistedSessionDraft(raw: unknown): PersistedSessionDraft | null {
   if (!isRecord(raw)) return null
   const rawText = typeof raw.text === 'string' ? raw.text : ''
   if (containsSensitiveCredentialPattern(rawText)) return null
@@ -68,7 +68,7 @@ export function parsePersistedSessionDraft(raw: unknown, allowEmpty = false): Pe
     const attachment = normalizeDroppedArtifact(item)
     return attachment ? [attachment] : []
   }) : []
-  if (!allowEmpty && text.trim() === '' && references.length === 0 && attachments.length === 0 && modelOverride === undefined) return null
+  if (text.trim() === '' && references.length === 0 && attachments.length === 0 && modelOverride === undefined) return null
   const updatedAt = typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) && raw.updatedAt > 0 ? raw.updatedAt : Date.now()
   return { text, references, updatedAt, ...(attachments.length > 0 && { attachments }), ...(modelOverride === undefined ? {} : { modelOverride }) }
 }
@@ -170,7 +170,6 @@ export function buildMergedInputHistory(
 }
 
 const EMPTY_HISTORY: InputHistoryItem[] = []
-const SESSION_DRAFT_OPTIONS = { tier: 'session', parse: (value: unknown) => parsePersistedSessionDraft(value) ?? undefined } as const
 // Group membership must be validated and restored atomically with the conversation draft.
 const CONVERSATION_DRAFT_OPTIONS = {
   tier: 'session',
@@ -190,26 +189,25 @@ const CONVERSATION_DRAFT_OPTIONS = {
     return draft
   },
 } as const
-const draftOptions = (key: string) => key.startsWith('conv:') ? CONVERSATION_DRAFT_OPTIONS : SESSION_DRAFT_OPTIONS
 const SESSION_HISTORY_OPTIONS = { tier: 'session', parse: parsePersistedInputHistory } as const
 export const draftAddress = (scopeKey: string) => ({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey })
 
 export const readSavedComposerDraft = (store: UiStateStore | null, scopeKey: string): PersistedSessionDraft | null =>
-  scopeKey ? store?.get(draftAddress(scopeKey), null, draftOptions(scopeKey)) ?? null : null
+  scopeKey ? store?.get(draftAddress(scopeKey), null, CONVERSATION_DRAFT_OPTIONS) ?? null : null
 
 export function useComposerDraftPersistence() {
   const store = useUiStateStore()
   const host = useHelmxExternalStore()
   return useMemo(() => {
     const clearSavedDraft = (scopeKey: string): void => {
-      if (scopeKey) store?.clear(draftAddress(scopeKey), draftOptions(scopeKey))
+      if (scopeKey) store?.clear(draftAddress(scopeKey), CONVERSATION_DRAFT_OPTIONS)
     }
     return {
       clearSavedDraft,
       readSavedDraft: (scopeKey: string) => readSavedComposerDraft(store, scopeKey),
       writeSavedDraft(scopeKey: string, draft: ComposerDraftScope & { text: string; references: ReadonlyArray<ContextReference>; attachments?: ReadonlyArray<PendingAttachment>; modelOverride?: NextTurnModelOverride }): PersistedSessionDraft | undefined {
         if (!store || !scopeKey || host?.getComposerPersistenceEpoch() === undefined) return
-        const saved = draftOptions(scopeKey).parse({ ...draft, updatedAt: Date.now() })
+        const saved = CONVERSATION_DRAFT_OPTIONS.parse({ ...draft, updatedAt: Date.now() })
         if (saved === undefined) clearSavedDraft(scopeKey)
         // A delayed browser write could run after content protection has been enabled.
         else store.set(draftAddress(scopeKey), saved, { tier: 'session' })
@@ -230,8 +228,8 @@ export function useComposerDraftPersistence() {
   }, [host, store])
 }
 
-export function useComposerInputHistory(scopeKey: string): InputHistoryItem[] {
-  const [history] = usePersistedState(COMPOSER_INPUT_HISTORY_KEY, EMPTY_HISTORY, { ...SESSION_HISTORY_OPTIONS, scopeKey, owner: 'host' })
+export function useComposerInputHistory(scopeKey?: string): InputHistoryItem[] {
+  const [history] = usePersistedState(COMPOSER_INPUT_HISTORY_KEY, EMPTY_HISTORY, { ...SESSION_HISTORY_OPTIONS, scopeKey, enabled: !!scopeKey, owner: 'host' })
   const allowed = useHelmxSelector(allowsLocalComposerInput, () => false)
-  return allowed ? history : EMPTY_HISTORY
+  return scopeKey && allowed ? history : EMPTY_HISTORY
 }

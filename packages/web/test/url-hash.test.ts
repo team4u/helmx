@@ -260,14 +260,13 @@ test('formatLocationHash & roundtrip: 全形态双向往返无损、分段编解
     assert.deepEqual(roundtrip(s), s, id)
   }
 
-  // agent 主/右舞台 env 隔离往返
-  const agentPair = primary({ kind: 'agent', profileId: 'assistant', nodeId: 'main-node', cwd: '/main' }, { rightFrame: { kind: 'agent', profileId: 'coder', nodeId: 'remote-1', cwd: '/remote/work' } })
-  const agentHash = formatLocationHash(agentPair)
-  assert.equal(agentHash, '#/a/assistant?node=main-node&cwd=%2Fmain&right=a%2Fcoder%3Fnode%3Dremote-1%26cwd%3D%252Fremote%252Fwork')
-  assert.deepEqual(parseLocationHash(agentHash), agentPair)
-  assert.deepEqual(roundtrip(agentPair), agentPair)
+  // When both panels request the temporary editor, the primary destination wins.
+  const oneTopic = primary({ kind: 'agent', profileId: 'assistant', nodeId: 'main-node', cwd: '/main' })
+  assert.deepEqual(parseLocationHash('#/a/assistant?node=main-node&cwd=%2Fmain&right=a%2Fcoder'), oneTopic)
+  assert.equal(formatLocationHash({ ...oneTopic, rightFrame: { kind: 'agent', profileId: 'coder' } }), '#/a/assistant?node=main-node&cwd=%2Fmain')
   const scoped = { kind: 'agent' as const, profileId: 'coder', draftScope: { pluginId: 'team', id: 'docs' }, workspaceId: 'repo', nodeId: 'r', cwd: '/code' }
-  const pair = primary(scoped, { rightFrame: { ...scoped, workspaceId: 'other' } })
+  assert.deepEqual(roundtrip(primary(scoped)), primary(scoped))
+  const pair = primary({ kind: 'overview' }, { rightFrame: scoped })
   assert.deepEqual(roundtrip(pair), pair)
   for (const token of ['a/coder?workspace=repo', 'a/coder/scope/team/docs?workspace=', 'a/coder/scope/team/docs?workspace=repo&workspace=other']) {
     assert.equal(parseRightFrameToken(token), null)
@@ -472,7 +471,7 @@ test('isSameLocationState / isSameResolvedTarget / shouldPushLocationHistory 规
     [agentEnv, agentBase, false],
     [base, agentBase, true],
     [agentBase, base, true],
-    [agentBase, primary({ kind: 'agent', profileId: 'coder' }), true],
+    [agentBase, primary({ kind: 'agent', profileId: 'coder' }), false],
     [agentBase, primary({ kind: 'profiles' }), true],
     [tplList, tplDetail, true],
     [tplDetail, tplList, false],

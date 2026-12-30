@@ -5,7 +5,6 @@ import { afterEach, beforeEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ConversationTreeQuery, PluginUiContribution } from '@helmx/protocol'
-import { resolveTopicDraft } from '../src/conversation/agent-standby/standby-drafts.js'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { actClick, actKey, actType, buttonByText, flushMicrotasks, waitForCondition } from './helpers/dom-harness.js'
 import { actPointerDown, clickMenuItem, findByRole, getByRole, getByText, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
@@ -189,7 +188,7 @@ test('Sidebar 当前会话保留、独立筛选、全局总览入口与单/多�
   assert.ok(document.body.querySelector('.sidebar-overview-empty') !== null && document.body.querySelectorAll('button[aria-label="新话题"]').length === 1 && singleBtn.classList.contains('is-active'))
   assert.ok(buttonByText(document.body, '全部会话'))
   await actClick(singleBtn)
-  assert.deepEqual(singleStore.getPrimaryTarget(), resolveTopicDraft({ kind: 'agent', profileId: 'assistant' }))
+  assert.deepEqual(singleStore.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant' })
   assert.equal(closeCount, 1)
 
   const multiStore = makeStore()
@@ -203,7 +202,7 @@ test('Sidebar 当前会话保留、独立筛选、全局总览入口与单/多�
   await actType(search, '编码')
   assert.deepEqual([...picker.querySelectorAll('[role="option"]')].map((el) => el.getAttribute('data-profile-id')), ['coder'])
   await actKey(search, 'Enter')
-  assert.deepEqual(multiStore.getPrimaryTarget(), resolveTopicDraft({ kind: 'agent', profileId: 'coder' }))
+  assert.deepEqual(multiStore.getPrimaryTarget(), { kind: 'agent', profileId: 'coder' })
   assert.equal(multiClose, 1)
 })
 

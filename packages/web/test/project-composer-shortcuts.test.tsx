@@ -7,7 +7,7 @@ import { ScreenHostContext } from '@helmx/ui'
 import { getStandbyDraft, standbyDraftKey, updateStandbyDraft } from '../src/conversation/agent-standby/standby-drafts.js'
 import { getStandbyFocusRequest } from '../src/conversation/standby-focus.js'
 import { waitForComposerEditor } from './helpers/composer-editor-harness.js'
-import { actClick, ensureHappyDom, flushMicrotasks, mockMatchMedia, mountDomRoot, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
+import { actClick, actType, ensureHappyDom, flushMicrotasks, mockMatchMedia, mountDomRoot, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
 import { makePlugin } from './helpers/fixtures.js'
 import { dispatchWindowKey, modInit } from './helpers/shortcuts-harness.js'
 import { DEFAULT_STANDBY_PROFILES, hasNotice, installStandbyFetch, makeGate, resetStandbyHarness, standbyState } from './helpers/standby-app-harness.js'
@@ -197,10 +197,8 @@ for (const split of [false, true]) {
     await deactivate()
     await actClick(add)
     const target = split ? store.getRightTarget() : store.getPrimaryTarget()
-    assert.ok(target?.kind === 'agent' && target.draftId)
-    assert.deepEqual(target, { ...local, draftId: target.draftId })
-    assert.notEqual(target.draftId, key)
-    assert.equal(getStandbyDraft(target.draftId).text, '')
+    assert.ok(target?.kind === 'agent')
+    assert.deepEqual(target, { ...local })
     assert.ok(getStandbyDraft(key) === snapshot)
   })
 }
@@ -224,27 +222,57 @@ test('new topic from another group or role does not claim the project editor', a
   const editor = await waitForComposerEditor(root.host)
   await act(async () => startNewTopic(store, { profileId: 'coder' }))
   const coder = store.getPrimaryTarget()
-  assert.ok(coder.kind === 'agent' && coder.draftId)
-  assert.deepEqual(coder, { kind: 'agent', profileId: 'coder', draftScope, draftId: coder.draftId })
+  assert.ok(coder.kind === 'agent')
+  assert.deepEqual(coder, { kind: 'agent', profileId: 'coder', draftScope })
   act(() => store.actions.openTarget(project))
   await act(async () => startNewTopic(store, { source: { ...project, params: { team: 'beta' } }, profileId: 'assistant' }))
   const beta = store.getPrimaryTarget()
-  assert.ok(beta.kind === 'agent' && beta.draftId)
-  assert.notEqual(beta.draftId, coder.draftId)
-  assert.deepEqual(beta, { kind: 'agent', profileId: 'assistant', draftScope: { ...draftScope, id: 'beta' }, draftId: beta.draftId })
+  assert.ok(beta.kind === 'agent')
+  assert.deepEqual(beta, { kind: 'agent', profileId: 'assistant', draftScope: { ...draftScope, id: 'beta' } })
   assert.ok(document.activeElement !== editor)
 })
+
+test('browsing a different project cannot expose or submit the pending input', async () => {
+  const { store, root } = await mountProject()
+  const input = await waitForComposerEditor(root.host)
+  await actType(input, 'Alpha only')
+  const beta = { pluginId: 'team', id: 'beta' }
+  await root.rerender(<HostStoreProviders value={store}><GroupComposerHost draftScope={beta} isSplit={false} /></HostStoreProviders>)
+  assert.ok(!root.host.querySelector('textarea, .btn-send'))
+  assert.doesNotMatch(root.host.textContent ?? '', /Alpha only/)
+  await actClick(root.host.querySelector('button'))
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'coder', draftScope: beta })
+  assert.equal(getStandbyDraft('new').text, 'Alpha only')
+  assert.deepEqual(standbyState.createCalls, [])
+})
+
+for (const split of [false, true]) {
+  test(`embedded role selection stays in place and closing the host discards the input (split=${split})`, async () => {
+    const { store, root } = await mountProject({ split })
+    const editor = await waitForComposerEditor(root.host)
+    await actType(editor, 'Alpha')
+    await actClick(root.host.querySelector('.agent-standby-profile-trigger'))
+    await actClick(document.querySelector('.agent-standby-profile-item[data-profile-id="coder"]'))
+    assert.deepEqual(split ? store.getRightTarget() : store.getPrimaryTarget(), project)
+    assert.ok(root.host.querySelector('[data-agent="coder"] textarea') === editor)
+    assert.equal(editor.value, 'Alpha')
+    act(() => {
+      if (split) store.actions.closeRightTab(store.getRightStage().activeKey)
+      else store.actions.closeWorkspaceTab(store.getWorkspaceTabs().strip.activeKey)
+    })
+    assert.equal(getStandbyDraft('new').text, '')
+  })
+}
 
 test('project editor opens the same default profile and draft as New topic', async () => {
   const { store, root } = await mountProject()
   const beta = { ...draftScope, id: 'beta' }
   await act(async () => startNewTopic(store, { source: { ...project, params: { team: beta.id } } }))
   const target = store.getPrimaryTarget()
-  assert.ok(target.kind === 'agent' && target.draftId && target.profileId === 'coder')
-  act(() => updateStandbyDraft(target.draftId!, { text: 'shared beta draft' }))
+  assert.ok(target.kind === 'agent' && target.profileId === 'coder')
+  act(() => updateStandbyDraft('new', { text: 'shared beta draft' }))
   await root.rerender(<HostStoreProviders value={store}><GroupComposerHost draftScope={beta} isSplit={false} /></HostStoreProviders>)
   const editor = await waitForComposerEditor(root.host)
-  assert.equal(editor.closest('[data-draft-id]')?.getAttribute('data-draft-id'), target.draftId)
   assert.equal(editor.value, 'shared beta draft')
 })
 
@@ -253,11 +281,10 @@ test('new topic reuses an in-progress draft for the same project and role after 
   const open = async () => {
     await act(async () => startNewTopic(store, { source: project, profileId: 'coder' }))
     const target = store.getPrimaryTarget()
-    assert.ok(target.kind === 'agent' && target.draftId)
-    assert.match(target.draftId, /^[a-f0-9]{32}$/)
-    assert.deepEqual(target, { kind: 'agent', profileId: 'coder', draftScope, draftId: target.draftId })
-    assert.equal(store.getWorkspaceTabs().strip.activeKey, `agent:draft:${target.draftId}`)
-    return target.draftId
+    assert.ok(target.kind === 'agent')
+    assert.deepEqual(target, { kind: 'agent', profileId: 'coder', draftScope })
+    assert.equal(store.getWorkspaceTabs().strip.activeKey, 'agent:new')
+    return 'new'
   }
   const first = await open()
   act(() => updateStandbyDraft(first, { text: 'first' }))
@@ -271,8 +298,7 @@ test('a shared project draft focuses its visible owner and releases it when the 
   const media = mockMatchMedia(query => query.startsWith('(min-width:'))
   t.onTestFinished(() => media.restore())
   const { store, root } = await mountProject()
-  const draftId = standbyDraftKey({ panel: 'primary', profileId: 'assistant', draftScope })
-  const target = { kind: 'agent' as const, profileId: 'assistant', draftScope, draftId }
+  const target = { kind: 'agent' as const, profileId: 'assistant', draftScope }
   act(() => store.actions.openTarget(target, { split: true }))
   await root.rerender(<HostStoreProviders value={store}>
     <GroupComposerHost draftScope={draftScope} isSplit={false} />

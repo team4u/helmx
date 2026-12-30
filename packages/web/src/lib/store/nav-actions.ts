@@ -5,7 +5,7 @@
 import { pickDefinedFields, type ConversationSummary, type SnapshotConversationCoverage } from '@helmx/protocol/browser'
 import { hasDialogueEntry } from '../../conversation/entry-window-model.js'
 import { assistantTarget } from '../../assistant/personal.js'
-import { topicForNavigation } from '../../conversation/agent-standby/standby-drafts.js'
+import { selectTopic } from '../../conversation/agent-standby/standby-drafts.js'
 import { clearStandbyFocusRequest } from '../../conversation/standby-focus.js'
 import { isConversationAbortable, persistSidebarCollapsed } from '../../shell/shortcuts-model.js'
 import { conversationsApi } from '../api.js'
@@ -183,6 +183,12 @@ export function createStoreNavActions(
   }
 
   function navigate(target: ResolvedTarget, opts: Parameters<NavigationCommands['openTarget']>[1], onNavigate?: () => void, source?: ResolvedTarget, sourceKey?: string) {
+    if (target.kind === 'agent') {
+      target = selectTopic(target)
+      const panel = tabs.topicPanel()
+      if (panel === 'split') tabs.revealTopicWorkbench()
+      if (panel) opts = { ...opts, split: panel === 'split' }
+    }
     if (opts?.history !== undefined) store.pendingHistoryMode = opts.history
     if (target.kind !== 'agent') clearStandbyFocusRequest()
     if (source?.kind === 'agent' && target.kind === 'conversation') {
@@ -331,10 +337,8 @@ export function createStoreNavActions(
     openTarget: (target, opts, onNavigate) => {
       const convs = store.getLiveState().conversations
       const raw = typeof target === 'string' ? resolveTargetString(target, convs) : target
-      const destination = raw?.kind === 'assistant' ? assistantTarget(store.getState()) : raw
-      const resolved = destination?.kind === 'agent' ? topicForNavigation(destination, store) : destination
+      const resolved = raw?.kind === 'assistant' ? assistantTarget(store.getState()) : raw
       if (!resolved) {
-        if (destination?.kind === 'agent') return
         store.pushNotice({ type: 'notification', level: 'warning', title: store.ttInternal('shell.nav.targetNotReady'), body: typeof target === 'string' ? target : store.ttInternal('shell.nav.invalidTarget') })
         return
       }
@@ -420,15 +424,17 @@ export function createStoreNavActions(
         parsed = { ...parsed, primaryTarget: primaryTarget.kind === 'assistant' ? alias : primaryTarget,
           rightFrame: rightFrame?.kind === 'assistant' ? alias : rightFrame }
       }
-      if (parsed.primaryTarget.kind === 'agent') {
-        const topic = topicForNavigation(parsed.primaryTarget, store)
-        if (!topic) return
-        parsed = { ...parsed, primaryTarget: topic }
-      }
-      if (parsed.rightFrame?.kind === 'agent') {
-        const topic = topicForNavigation(parsed.rightFrame, store)
-        if (!topic) return
-        parsed = { ...parsed, rightFrame: topic }
+      const topic = parsed.primaryTarget.kind === 'agent' ? parsed.primaryTarget : parsed.rightFrame?.kind === 'agent' ? parsed.rightFrame : null
+      if (topic) {
+        const primary = parsed.primaryTarget.kind === 'agent'
+        const panel = tabs.topicPanel()
+        const sameWorkbench = store.getRightStage().tabs.some(frame => frame.kind === 'agent') && isSameResolvedTarget(parsed.primaryTarget, store.getPrimaryTarget())
+        if (panel && (primary !== (panel === 'primary') || (!primary && !sameWorkbench))) {
+          return navigate(topic, { history: 'replace' })
+        }
+        const selected = selectTopic(topic)
+        parsed = primary ? { ...parsed, primaryTarget: selected, rightFrame: parsed.rightFrame?.kind === 'agent' ? null : parsed.rightFrame }
+          : { ...parsed, rightFrame: selected }
       }
       if (tabs.revealRightDraft(parsed.primaryTarget)) { store.pendingHistoryMode = 'replace'; return }
       store.runInBatch(() => {

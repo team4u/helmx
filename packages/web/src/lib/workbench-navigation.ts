@@ -2,7 +2,8 @@ import type { PluginClientNavigationPort, WorkbenchNavigation } from '@helmx/plu
 import { isPluginSummaryActive } from '@helmx/protocol/browser'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import { getComposerDirtySummary, subscribeComposerDirty } from '../conversation/composer-dirty.js'
-import { standbyDirtyDraftKeys, subscribeDirtyStandbyDrafts } from '../conversation/agent-standby/standby-drafts.js'
+import { TOPIC_FRAME } from './target-path-model.js'
+import { TOPIC_KEY, isStandbyDraftDirty, subscribeDirtyStandbyDrafts } from '../conversation/agent-standby/standby-drafts.js'
 import { workbenchVisibility, WORKBENCH_ARTIFACTS_TAB_ID } from '../conversation/workbench-model.js'
 import { hasAnyOpenOverlay } from '../shell/shortcuts-model.js'
 import type { HelmxExternalStore, HelmxZustandState } from './helmx-store.js'
@@ -30,7 +31,7 @@ export function availableWorkbenchTabIds(store: HelmxExternalStore, conversation
 export function dirtyRightKeys({ rightTabMeta }: HelmxZustandState): string[] {
   const keys = getComposerDirtySummary().conversationIds.map(id => `c:${id}`)
   for (const [key, meta] of rightTabMeta) if (meta.dirty) keys.push(key)
-  for (const id of standbyDirtyDraftKeys()) keys.push(`a:draft:${id}`)
+  if (isStandbyDraftDirty(TOPIC_KEY)) keys.push(TOPIC_FRAME)
   return keys
 }
 

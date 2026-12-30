@@ -1,4 +1,3 @@
-import { matchingTopic, resetEmptyTopicModel, topicById } from '../conversation/agent-standby/standby-drafts.js'
 import { flushSync } from 'react-dom'
 import { DEFAULT_PROFILE_ID, isPluginSummaryActive, type ConversationSummary } from '@helmx/protocol/browser'
 import { conversationDraftProviders, conversationNewTopicTarget, draftGroupCatalog } from '../conversation/agent-standby/conversation-draft-scope.js'
@@ -34,7 +33,7 @@ export function defaultTopicProfile(store: HelmxExternalStore) {
   return fallback.kind === 'agent' ? fallback.profileId : undefined
 }
 
-export function newTopicPreset(store: HelmxExternalStore, preset: Partial<Omit<AgentTarget, 'kind' | 'draftId'>>, getDoc = store.getPluginDoc) {
+export function newTopicPreset(store: HelmxExternalStore, preset: Partial<Omit<AgentTarget, 'kind'>>, getDoc = store.getPluginDoc) {
   const { draftScope } = preset
   const group = draftScope && draftGroup(draftScope, store.getGroupedUi().sidebarItems, getDoc)
   if (draftScope && (!group || group.archived)) return
@@ -65,13 +64,7 @@ export function contextualTopicTarget(store: HelmxExternalStore, options: TopicO
     return conversationNewTopicTarget({ id: root, profileId: profile ?? c.profileId }, providers, store.getPluginDoc, lookup?.memberships)
   }
   if (source.kind === 'agent') {
-    if (source.draftId && (!profile || profile === source.profileId)) {
-      const current = topicById(source.draftId) ?? agentStandbyTarget(source.profileId, source.draftScope, source)
-      if (!current.draftScope) return current
-      const group = draftGroup(current.draftScope, items, store.getPluginDoc)
-      return group && !group.archived ? current : undefined
-    }
-    if (!source.draftScope) return defaultTarget(source.profileId)
+    if (!source.draftScope) return agentStandbyTarget(profile ?? source.profileId, undefined, source)
     const group = draftGroup(source.draftScope, items, store.getPluginDoc)
     return group && !group.archived ? agentStandbyTarget(profile ?? source.profileId, source.draftScope, source) : undefined
   }
@@ -102,7 +95,6 @@ export function matchesWorkspaceNewTopic(store: HelmxExternalStore, target: Reso
   const focus = resolveCommandFocus(store)
   if (focus.panel !== 'primary') return false
   const workspace = contextualTopicTarget(store, { source: focus.target })
-  if (workspace?.kind === 'agent' && workspace.draftId) return matchingTopic(target, store)?.draftId === workspace.draftId
   return !!workspace && isSameResolvedTarget(workspace, target)
 }
 
@@ -173,15 +165,11 @@ export async function startNewTopic(store: HelmxExternalStore | null, options: T
   }
   const panel = options.panel ?? focus.panel
   let onNavigate = options.onNavigate
-  if (target.kind === 'agent' && target.draftScope) {
+  if (target.kind === 'agent' && target.draftScope && store.topicPanel() !== 'primary') {
     const screen = (side: FocusedPanel) => side === 'split' ? store.getRightTarget() : store.getPrimaryTarget()
     const slot = agentSlot(target)
     const other = panel === 'primary' ? 'split' : 'primary'
-    const selected = target.draftId ?? matchingTopic(target, store)?.draftId
-    const find = (side: FocusedPanel) => {
-      const editor = embeddedTopicEditor(store, side, slot)
-      return !selected || editor?.key === selected ? editor : undefined
-    }
+    const find = (side: FocusedPanel) => embeddedTopicEditor(store, side, slot)
     const editor = () => find(panel) ?? find(other)
     const mounted = editor()
     if (mounted) {
@@ -192,7 +180,6 @@ export async function startNewTopic(store: HelmxExternalStore | null, options: T
       onNavigate = undefined
       if (!isSameResolvedTarget(origin, screen(panel)) || !isSameResolvedTarget(companion, screen(other)) || mounted !== editor()) return
       if (mounted.focus()) {
-        resetEmptyTopicModel(mounted.key)
         store.actions.setFocusedPanel(mounted.panel)
         return
       }
@@ -200,9 +187,5 @@ export async function startNewTopic(store: HelmxExternalStore | null, options: T
   }
   openNewTopic({ target, panel, openTarget, store }, {
     flush: options.flush, onNavigate,
-    prefill: ({ draftId }) => {
-      if (draftId) resetEmptyTopicModel(draftId)
-      return true
-    },
   })
 }
