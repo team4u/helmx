@@ -215,7 +215,15 @@ export async function stopHubGracefulLocked(root: string, io: LauncherIo, option
     await removeHubPidRecordIfMatch(root, record)
     return { wasRunning: true, pid: record.pid, escalated: controlOutcome.escalated, cleanedStalePid: false, via: 'control-channel' }
   }
-  return { ...(await stopHubLocked(root, io, options)), via: 'pid-proof' }
+  // The pid-proof fallback often refuses (no start-time proof off Linux); carry why the control channel did not
+  // stop the Hub, or a hung shutdown is indistinguishable from a missing or rejected control record.
+  const controlDetail = `control-channel stop did not succeed (${controlOutcome.reason}: ${controlOutcome.detail})`
+  try {
+    return { ...(await stopHubLocked(root, io, options)), via: 'pid-proof' }
+  } catch (error) {
+    if (error instanceof UsageError) throw new UsageError(`${error.message}; ${controlDetail}`, error.code)
+    throw new Error(`${errorMessageOf(error)}; ${controlDetail}`)
+  }
 }
 
 export const stopHubGraceful = (root: string, io: LauncherIo, options?: StopHubOptions): Promise<GracefulStopResult> =>

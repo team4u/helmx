@@ -113,7 +113,10 @@ export function tryAcquireFlight({ casRoot, key, signal }) {
     renameSync(stage, dir);
   } catch (error) {
     removeOwner(stage, owner);
-    if (['EEXIST', 'ENOTEMPTY'].includes(error.code) || (error.code === 'EPERM' && occupied(dir))) return null;
+    if (['EEXIST', 'ENOTEMPTY'].includes(error.code)) return null;
+    // Windows also answers EPERM while a concurrent release's name lingers in delete-pending state after the
+    // directory stopped being observable. Such waiters retry on their own backoff; a persistent EPERM is reported.
+    if (error.code === 'EPERM' && (occupied(dir) || vanishing(dir))) return null;
     throw error;
   }
   return () => removeOwner(dir, owner);
