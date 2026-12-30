@@ -33,6 +33,7 @@ import {
 } from '@helmx/protocol';
 import { withAbortSignal } from '@earendil-works/chord/context';
 import { FileError, type ExecutionEnv } from '@earendil-works/pi-durable/env';
+import type { BoundedFileReaderEnv } from '@helmx/env-io';
 import { nodeResource, pluginSpawnRequest } from '../shared/node-resource.js';
 import {
   MAX_SCOPED_ALLOW_ACTIONS,
@@ -97,8 +98,8 @@ function assertNodeAccess(deps: HostApiDependencies, nodeId: string, tick: NodeT
 // and future filesystem methods must never acquire write access through read.
 const ENV_READS = new Set<string>([
   'absolutePath', 'joinPath', 'readTextFile', 'openTextLineReader', 'readTextLines', 'readBinaryFile', 'openBinaryReader',
-  'fileInfo', 'listDir', 'listFiles', 'openFileSearch', 'openDirReader', 'canonicalPath', 'exists',
-] satisfies (keyof ExecutionEnv)[]);
+  'fileInfo', 'listDir', 'listFiles', 'openFileSearch', 'openDirReader', 'canonicalPath', 'exists', 'readScopedFile',
+] satisfies (keyof ExecutionEnv | keyof BoundedFileReaderEnv<unknown>)[]);
 
 function createControlledExecutionEnv(
   state: PluginState,

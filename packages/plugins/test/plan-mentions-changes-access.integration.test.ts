@@ -236,7 +236,7 @@ test('Changes 核验选定会话、实际仓库根、子目录、新旧路径和
     return result
   })
   await assertRejectsCode(() => inspect({ terminalId: 'alias' }), 'workspace_changed', 409)
-  allow(grant(node, 'Editor'), directory, repository, grant(conversationResource(target.id)))
+  allow(...full)
   assert.match(JSON.stringify(await file('src/note.txt')), /Visible preview/)
   exec.mockImplementationOnce(async (...args) => {
     const result = await execute(...args)
