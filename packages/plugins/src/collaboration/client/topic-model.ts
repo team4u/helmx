@@ -31,19 +31,6 @@ export function branches(rows: readonly DiscussionTopic[], id: number, members: 
   return result
 }
 
-/** A selected execution child remains readable when a different request takes priority. */
-export function previewConversation(id: number, peer: ConversationSummary, get: (id: number) => ConversationSummary | undefined) {
-  if (id === peer.id) return peer
-  const current = get(id)
-  const visited = new Set<number>()
-  let node = current
-  while (node && node.parentConversationId !== undefined && !visited.has(node.id)) {
-    if (node.parentConversationId === peer.id) return current
-    visited.add(node.id)
-    node = get(node.parentConversationId)
-  }
-}
-
 export function matchesAnchor(topic: DiscussionTopic, entries?: readonly number[], calls?: readonly string[]) {
   if (topic.sourceCallId) return calls?.includes(topic.sourceCallId) ?? false
   if (topic.sourceEntryId) return entries?.includes(topic.sourceEntryId) ?? false

@@ -1,15 +1,15 @@
 import { useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { ConversationRelation, ConversationThreadsSlotProps as Props } from '@helmx/protocol/browser'
-import { PluginQueryState, useDirectoryMembership, useConversationSummaries, usePluginClientHost, usePluginDocState } from '@helmx/plugin-client'
-import { Button, EmptyState, ModalDialog } from '@helmx/ui'
+import { PluginQueryState, useDirectoryMembership, useConversationSummaries, useConversationPreview, usePluginClientHost, usePluginDocState } from '@helmx/plugin-client'
+import { Button, EmptyState, ModalDialog, TimelineRow } from '@helmx/ui'
 import type { CollaborationRevision } from '../../collaboration.ts'
 import type { TopicList } from '../topics.ts'
 import type { ScopeDirectory } from '../discussion.ts'
 import { useSharedQuery, type QueryRevision } from './shared-query.ts'
 import { useText } from './model.ts'
 import { branches, matchesAnchor, topicKey, type Branch, type Directory, type Membership, type DiscussionTopic } from './topic-model.ts'
-import { BranchCard } from './topic-card.tsx'
+import { DiscussionActions } from './topic-card.tsx'
 import { BringBack } from './bring-back.tsx'
 import { MessageHistory } from './history.tsx'
 import { RequestList } from './requests.tsx'
@@ -83,13 +83,13 @@ function Topics(props: Context) {
   const membership = useDirectoryMembership(members.pluginId, members.doc, members.directory,
     [id, ...related.flatMap(row => [row.sourceConversationId, row.targetConversationId])])
   const topics = branches(related, id, { ...members, get: membership.get }, peer => peer === id ? conversation : byId.get(peer)?.summary)
-  const cards = topics.filter(b => !b.incoming)
+  const outgoing = topics.filter(b => !b.incoming)
   const editor = { ready: query.ready, refresh: query.retry }
-  if (anchored) return <Cards {...props} editor={editor} items={cards} />
+  if (anchored) return <DiscussionRows items={outgoing} />
   if (mode === 'header') {
     const group = members.directory.groups.find(g => g.id === members.get(id))
     return <>
-      <HeaderAnchors revision={revision} register={props.registerAnchors} items={cards} topics={topics} id={id} registerChanges={props.registerChanges} />
+      <HeaderAnchors revision={revision} register={props.registerAnchors} items={outgoing} topics={topics} id={id} registerChanges={props.registerChanges} />
       {!group?.archived && <BringBack conversation={conversation} mobile={mobile} inbound={topics.filter(b => b.incoming)}
         group={group?.label} ready={query.ready} refresh={query.retry} />}
     </>
@@ -98,7 +98,7 @@ function Topics(props: Context) {
     {query.error && <PluginQueryState query={query} />}
     {(membership.error || membership.pending) && <PluginQueryState query={membership} />}
     {mode === 'changes' ? <RelatedItems {...props} editor={editor} topics={topics} />
-      : <Cards {...props} editor={editor} items={cards} />}
+      : <DiscussionRows items={outgoing} />}
   </>
 }
 
@@ -144,15 +144,18 @@ function RelatedItems({ topics, conversation, revision, editor, mobile, register
       return peer?.requestCount && !peer.restricted ? <RequestList key={id} actor={conversation.id} peer={peer} outlet={outlet} revision={revision}
         onNavigate={onNavigate} page={pages.get(id)} setPage={page => pageFor(id, page)} select={showHistory} /> : null
     })}
-    {topics.map(branch => <BranchCard key={topicKey(branch.relation)} {...branch} {...editor} conversation={conversation} mobile={mobile}
-      outlet={outlets?.get(branch.peer.id)} inline={false} revision={revision} />)}
+    {topics.map(branch => <DiscussionActions key={topicKey(branch.relation)} {...branch} {...editor} conversation={conversation} mobile={mobile}
+      outlet={outlets?.get(branch.peer.id)} />)}
   </>
 }
 
-function Cards({ items, conversation, revision, editor, mobile }: WithEditor & { items: Branch<DiscussionTopic>[] }) {
+function DiscussionRows({ items }: { items: Branch[] }) {
+  const t = useText()
+  const preview = useConversationPreview()
   if (!items.length) return null
   return <div className="collab-inline">
-    {items.map(branch => <BranchCard key={topicKey(branch.relation)}
-      {...branch} {...editor} mobile={mobile} conversation={conversation} revision={revision} />)}
+    {items.map(({ relation, peer, project }) => <TimelineRow key={topicKey(relation)} icon="message-square"
+      title={t('Started discussion', '开启讨论')} summary={[project, peer.title || `#${peer.id}`].filter(Boolean).join(' · ')}
+      navigation={{ label: t('Preview conversation', '预览会话'), onClick: () => preview(peer.id) }} />)}
   </div>
 }

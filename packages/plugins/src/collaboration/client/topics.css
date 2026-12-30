@@ -1,12 +1,6 @@
 .collab-change { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; padding-block: 5px; border-top: 1px solid var(--border); }
 .collab-change-summary { flex-basis: 100%; color: var(--fg-muted); font-size: var(--control-font-sm); line-height: 1.5; }
 .collab-requests { min-width: 0; border-top: 1px solid var(--border); padding-block: 4px; }
-.collab-inline { display: grid; gap: 8px; margin-block: 10px; min-width: 0; }
-.collab-node { position: relative; min-width: 0; }
-.collab-node .helmx-action-card[data-compact] { padding: 5px 8px 5px 12px; gap: 7px; }
-.collab-node .helmx-action-card-title { font-weight: 600; }
-.collab-node .helmx-action-card-description { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
-.collab-node .helmx-action-card-text::after { content: ''; position: absolute; inset: 0; }
-.collab-node .helmx-action-card-actions { position: relative; max-width: 38%; }
+.collab-inline { display: grid; gap: 2px; min-width: 0; }
 .collab-quote { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
 .collab-excerpt { overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }

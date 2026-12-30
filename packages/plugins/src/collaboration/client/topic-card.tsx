@@ -1,44 +1,32 @@
 import { useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { ConversationSummary } from '@helmx/protocol/browser'
-import { useConversationPreview, PluginQueryState, PluginScope, truncateText, useConversationAttention, usePluginContext } from '@helmx/plugin-client'
-import { ActionCard, Button, EmptyState, List, ListRow, ScreenSection, StatusLight } from '@helmx/ui'
+import { useConversationPreview, PluginQueryState, PluginScope, truncateText, usePluginContext } from '@helmx/plugin-client'
+import { Button, EmptyState, List, ListRow, ScreenSection } from '@helmx/ui'
 import type { CollaborationRevision } from '../../collaboration.ts'
 import type { ConversationArtifactPage } from '../artifacts.ts'
 import { useSharedQuery } from './shared-query.ts'
 import { Editor } from './bring-back.tsx'
 import { Pager } from './pager.tsx'
 import { useText } from './model.ts'
-import { discussionStatus } from './discussion-status.ts'
-import { useAttentionTarget } from './use-attention-target.ts'
 import type { Branch } from './topic-model.ts'
 
-type Props = Branch & { conversation: ConversationSummary; outlet?: HTMLElement; inline?: boolean; revision: CollaborationRevision; mobile: boolean; ready: boolean; refresh: () => void }
+type Props = Branch & { conversation: ConversationSummary; outlet?: HTMLElement; mobile: boolean; ready: boolean; refresh: () => void }
 
-export function BranchCard({ project, relation, peer, incoming, conversation, outlet, inline = true, mobile, ready, restricted, refresh }: Props) {
+export function DiscussionActions({ relation, peer, incoming, conversation, outlet, mobile, ready, refresh }: Props) {
   const t = useText()
   const preview = useConversationPreview()
   const [editing, setEditing] = useState(false)
-  const facts = useConversationAttention(inline && ready && !restricted ? peer.id : null)
-  const status = discussionStatus(facts, peer, t)
-  const attention = useAttentionTarget(peer, facts?.targets[0])
   const conclusion = relation.conclusion
-  const name = peer.title || `#${peer.id}`
+  if (!conclusion && !(incoming && relation.sourceEntryId)) return null
   const editable = { relation, peer: conversation, incoming: true }
-  const target = attention?.action
-  const view = () => preview(target?.conversationId ?? peer.id, undefined, undefined, { askId: target?.askId })
   const links = <>
     {incoming && relation.sourceEntryId && <Button size="sm" variant="inline" onClick={() => preview(peer.id, relation.sourceEntryId)}>{t('Original question', '原问题')}</Button>}
     {conclusion && <Button size="sm" variant="inline" onClick={() => preview(relation.targetConversationId, conclusion.entryId)}>{t('View conclusion', '查看结论')}</Button>}
     {!incoming && conclusion && <Button size="sm" variant="inline" disabled={!ready} onClick={() => setEditing(true)}>{t('Revise', '修订')}</Button>}
   </>
   return <>
-    {inline ? <article className="collab-node" aria-label={name}>
-      <ActionCard compact title={name} icon="message-square" detail={{ label: t('Preview conversation', '预览会话'), onOpen: () => preview(peer.id) }}
-        description={[project, attention?.text || status?.progress || conclusion?.text].filter(Boolean).join(' · ')}
-        actions={<>{links}<Button size="sm" variant="ghost" onClick={view}>{target?.label ?? t('Preview', '预览')}</Button></>}
-        trailing={status && <StatusLight tone={status.light} size="sm" decorative title={status.label} />} />
-    </article> : outlet && createPortal(<PluginScope><div className="collab-change">{links}
+    {outlet && createPortal(<PluginScope><div className="collab-change">{links}
       {conclusion && <span className="collab-change-summary truncate">{conclusion.text}</span>}
     </div></PluginScope>, outlet)}
     {editing && <Editor conversation={peer} active={editable} inbound={[editable]} mobile={mobile} ready={ready} refresh={refresh} choose={() => {}} close={() => setEditing(false)} />}

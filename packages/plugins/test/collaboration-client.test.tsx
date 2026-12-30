@@ -187,17 +187,25 @@ test('handoff replaces previously loaded rows when the server restarts a continu
   })
 })
 
-test('inline discussion reflects host facts and changes keeps the conclusion without duplicating tree state', async () => {
+test('discussion row stays stable across progress updates and completion', async () => {
+  const h = fixture([], { topics: [topic] })
+  await dom.withMountedRoot(h.view('inline'), async ({ container }) => {
+    const row = container.querySelector('button')
+    const initial = container.textContent
+    await React.act(async () => { h.facts.set(new Map([[2, { ...quiet, hasRunning: true }]])) })
+    assert.equal(container.textContent, initial)
+    await h.update({ ...worker, doing: 'thinking...' })
+    await h.update({ ...worker, status: 'done', doing: undefined })
+    assert.equal(container.textContent, initial)
+    assert.ok(row && container.querySelector('button') === row)
+  })
+})
+
+test('discussion conclusions stay in related conversations', async () => {
   const h = fixture([], { topics: [{ ...topic, targetScope: scope, conclusion: { text: 'Decision', remembered: false, createdAt: 10 } }] })
   await dom.withMountedRoot(h.view('inline'), async ({ container, rerender }) => {
-    assert.match(container.textContent!, /Decision/)
-    assert.doesNotMatch(container.textContent!, /Testing layouts/)
-    await React.act(async () => { h.facts.set(new Map([[2, { ...quiet, hasRunning: true }]])) })
-    assert.match(container.textContent!, /Testing layouts/)
-    assert.ok(container.querySelector('[data-tone=working]'))
-    await h.update({ ...worker, quiet: true })
-    assert.ok(container.querySelector('[data-tone=working]'))
-    assert.doesNotMatch(container.innerHTML, /Testing layouts/)
+    assert.match(container.textContent!, /Started discussion/)
+    assert.doesNotMatch(container.textContent!, /Decision|Testing layouts/)
     await rerender(h.view())
     assert.deepEqual(h.relations(), [{ conversationId: 2, updatedAt: 10 }])
     assert.match(h.outlet.textContent!, /Decision/)

@@ -1,6 +1,6 @@
 import type { ConversationSummary, DraftScope } from '@helmx/protocol/browser'
-import { useConversationSummaries, usePluginClientHost, usePluginLocale } from '@helmx/plugin-client'
-export { questionLabel, useConversationLink, useConversationComparison as useComparison, useEnvironmentCheck } from '@helmx/plugin-client'
+import { useConversationSummaries, usePluginLocale } from '@helmx/plugin-client'
+export { useConversationLink, useConversationComparison as useComparison, useEnvironmentCheck } from '@helmx/plugin-client'
 
 export function usePeerSummary(id: number | undefined) {
   const { byId } = useConversationSummaries(id === undefined ? [] : [id])
@@ -11,21 +11,6 @@ export function usePeerSummary(id: number | undefined) {
 export function useRootSummary<T>(id: number | undefined, select: (summary: ConversationSummary) => T) {
   const summary = usePeerSummary(id)
   return summary && summary.id === id && summary.parentConversationId === undefined ? select(summary) : undefined
-}
-
-// Follow only the requested execution paths. Each summary can expose the next parent to read.
-export function useConversationPaths(paths: readonly { id: number; root: number }[]) {
-  const host = usePluginClientHost()
-  const ids = new Set<number>()
-  for (const { id, root } of paths) {
-    const visited = new Set<number>()
-    for (let next: number | undefined = id; next !== undefined && next !== root && !visited.has(next);) {
-      visited.add(next)
-      ids.add(next)
-      next = host.getConversationSummaryState(next)?.summary?.parentConversationId
-    }
-  }
-  return { ids, ...useConversationSummaries([...ids]) }
 }
 
 export function decodeActionResult(value: unknown): unknown {

@@ -91,7 +91,7 @@ function fixture(topics: object[], relations: object[] = [], locale: 'en' | 'zh-
   return { ...h, state, revise, withMount }
 }
 
-test('header anchors and inline cards share reads, partition by call or entry and keep communication peers in the header', async () => {
+test('header anchors and inline rows share reads, partition by call or entry and keep communication peers in the header', async () => {
   const h = fixture([returned, { ...topic, sourceCallId: 'c2', targetConversationId: 4 }, { ...topic, targetConversationId: 5 }, incoming],
     [{ conversationId: 4, source: true, updatedAt: 1 }, { conversationId: 6, updatedAt: 2, restricted: true }])
   const registered: Anchors[] = []
@@ -108,15 +108,15 @@ test('header anchors and inline cards share reads, partition by call or entry an
   </>, async ({ container }) => {
     assert.deepEqual(registered, [{ entryIds: [8], callIds: ['c2'] }])
     assert.deepEqual(h.logs.actions.map(a => a.actionId).sort(), ['relations', 'topics'])
-    assert.match(container.querySelector('#entry')!.textContent!, /Testing on iPad/)
-    assert.doesNotMatch(container.querySelector('#entry')!.textContent!, /已记为项目约定/)
+    assert.match(container.querySelector('#entry')!.textContent!, /开启讨论.*Tablet/)
+    assert.doesNotMatch(container.querySelector('#entry')!.textContent!, /Testing on iPad|Tablet approved/)
     assert.match(container.querySelector('#call')!.textContent!, /Phone/)
     assert.equal(container.querySelector('#other')!.textContent, '')
     assert.match(container.querySelector('#tail')!.textContent!, /Desktop/)
     assert.equal(container.querySelector('#manual')!.textContent, '')
     assert.deepEqual(related, [2, 3, 4, 5])
-    await actClick(buttonByText(container.querySelector('#entry')!, '查看结论'))
-    assert.deepEqual(h.logs.previews, [[2, 72]])
+    await actClick(buttonByText(container.querySelector('#entry')!, /Tablet/))
+    assert.deepEqual(h.logs.previews, [[2]])
     await h.revise()
     assert.equal(registered.length, 1)
     assert.equal(released, 0)
@@ -241,7 +241,7 @@ test('revise from the source with an explicit artifact, keeping the original dec
   h.port.getConversationDetail = () => detail
   const preview: unknown[] = []
   h.port.openArtifactPreview = (...args) => preview.push(args)
-  await h.withMount(<UiStateProvider store={h.store.uiState}><View {...props} mode="inline" entryIds={[8]} /></UiStateProvider>, async ({ container }) => {
+  await h.withMount(<UiStateProvider store={h.store.uiState}><Related /></UiStateProvider>, async ({ container }) => {
     await actClick(buttonByText(container, '修订'))
     assert.equal(text().value, returned.conclusion.text)
     assert.equal(dialog().querySelector('[role="checkbox"]')?.getAttribute('aria-checked'), 'false')
@@ -307,7 +307,8 @@ test('discussion anchors deduplicate entries and calls without loading message h
   </>, async ({ container }) => {
     assert.deepEqual(anchors, { entryIds: [8], callIds: ['same'] })
     assert.deepEqual(h.logs.actions.map(a => a.actionId).sort(), ['relations', 'topics'])
-    assert.match(container.textContent!, /Testing on iPad/)
+    assert.equal(container.querySelectorAll('button').length, 2)
+    assert.match(container.textContent!, /Tablet.*Desktop/)
   })
 })
 
@@ -554,7 +555,7 @@ test('the single header action fetches only the selected full reply and returns 
   })
 })
 
-test('the source card loads a long conclusion only for revision and never submits a preview', async () => {
+test('the related panel loads a long conclusion only for revision and never submits a preview', async () => {
   const preview = { ...returned, conclusion: { ...returned.conclusion, text: '结论开头…', truncated: true } }
   const full = '结论开头' + '完整内容'.repeat(5000) + '最终结论'
   const h = fixture([preview])
@@ -562,7 +563,7 @@ test('the source card loads a long conclusion only for revision and never submit
   h.state.fullTopics = [{ ...returned, conclusion: { ...returned.conclusion, text: full } }]
   const detail = makeConversationDetail(2)
   h.port.getConversationDetail = () => detail
-  await h.withMount(<UiStateProvider store={h.store.uiState}><View {...props} mode="inline" entryIds={[8]} /></UiStateProvider>, async ({ container }) => {
+  await h.withMount(<UiStateProvider store={h.store.uiState}><Related /></UiStateProvider>, async ({ container }) => {
     assert.deepEqual(h.logs.actions.filter(a => a.actionId === 'topics').map(a => a.input), [{ conversationId: 1, preview: true }])
     assert.match(container.textContent!, /结论开头…/)
     await actClick(buttonByText(container, '查看结论'))
