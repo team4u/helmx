@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { test, vi, type TestContext } from 'vitest'
 import {
-  HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, HELMX_SEARCH_CAPABILITY_ID, type ExternalAgentContextCapability,
+  HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, HELMX_SEARCH_CAPABILITY_ID, HelmxError, s, type ExternalAgentContextCapability,
   type HelmxPluginContext, type PluginSearchProvider,
 } from '@helmx/protocol'
 import { COLLABORATION_CAPABILITY_ID, COLLABORATION_PLUGIN_ID, type Collaboration } from '../src/collaboration/contracts.js'
 import { CONVERSATION_ACTIVITY_CAPABILITY_ID, WORKFLOW_PLUGIN_ID, type ConversationActivityCapability } from '../src/contracts.js'
 import { NOTES_SCOPE_CAPABILITY_ID, type NotesScopeReader } from '../src/notes/scope-contract.js'
+import { VAULTS_OUTPUT_SCHEMA } from '../src/notes/contracts.js'
 import { collectTrees } from '../src/collaboration/query-scope.js'
 import { hasExecutions } from '../src/collaboration/activity.js'
 import { registerProjectQueries } from '../src/projects/activity.js'
@@ -51,6 +52,11 @@ async function fixture(t: TestContext) {
         })
       } },
       { id: 'builtin:notes', name: 'Notes', definePlugin(ctx) {
+        ctx.action({
+          id: 'vaults', description: 'List vault bindings', inputSchema: s.object({}), outputSchema: VAULTS_OUTPUT_SCHEMA,
+          idempotent: true, handler: () => ({ vaults: [{ id: 'remote', label: 'Remote', nodeId: 'remote', path: '/private/root',
+            bindingId: 'a'.repeat(32), isDefault: false, online: true, exists: true }] }),
+        })
         ctx.provide<NotesScopeReader>(NOTES_SCOPE_CAPABILITY_ID, {
           async check() { assert.fail('Building context must not probe the vault') },
           async read() { assert.fail('Building context must not read the vault') },
@@ -64,7 +70,7 @@ async function fixture(t: TestContext) {
       } },
       { id: PROJECTS_PLUGIN_ID, name: 'Projects', definePlugin(ctx) {
         projects = ctx
-        registerProjectContext(ctx, store)
+        registerProjectContext(ctx, { ...store, resolveMembership: store.membership })
         registerProjectQueries(ctx, store)
       } },
     ],
@@ -132,6 +138,31 @@ test('搜索限定成员和实际后代，空项目不执行全局查询，命�
   assert.equal(hits[0]!.target, 'overview?scope=groups%3Abuiltin%3Aprojects%2Fdirectory%2Fp-1&fixed=1')
 })
 
+test('项目搜索在分页前排除拒绝的会话，撤权后不交付在途结果，策略异常显式报告', async t => {
+  const f = await fixture(t)
+  const denied = new Set(['2', '4'])
+  vi.spyOn(f.backend.resourceAccess, 'assertAccess').mockImplementation((subject, chain) => {
+    if (subject !== 'agent:1') return
+    if (chain[0]?.kind === 'conversation' && denied.has(chain[0].id)) {
+      assert.deepEqual(chain[1], { provider: PROJECTS_PLUGIN_ID, kind: 'project', id: f.project.id })
+      throw new HelmxError('resource_forbidden', 'Denied', 403)
+    }
+  })
+  const search = () => f.invoke('search', { q: 'original', limit: 1 }, 1)
+  await search()
+  const options = f.queries[0] as { conversationIds: number[]; limit: number }
+  assert.deepEqual(options.conversationIds.sort(), [1, 3, 5])
+  assert.equal(options.limit, 1)
+  vi.spyOn(f.projects.host, 'searchConversations').mockImplementationOnce(async () => {
+    denied.add('3')
+    return { hits: [], hasMore: true }
+  })
+  await assert.rejects(search(), { code: 'resource_forbidden' })
+  vi.spyOn(f.backend.resourceAccess, 'assertAccess').mockImplementation(() => { throw new HelmxError('config_corrupt', 'Broken policy', 500) })
+  const provider = f.host.consumeCapability<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID)[0]!.impl
+  await assert.rejects(async () => provider.search({ query: 'Test', limit: 1 }, new AbortController().signal), { code: 'config_corrupt' })
+})
+
 test('原生与 ACP 动态读取项目说明，不自动加载资料；跨目录、离线和停用的资源均明确拒绝', async (t) => {
   const f = await fixture(t)
   const conversation = f.conversations.get(1)!
@@ -161,8 +192,7 @@ test('原生与 ACP 动态读取项目说明，不自动加载资料；跨目录
   assert.doesNotMatch(scoped, /private\/root/)
   await f.host.disable('builtin:notes')
   const unavailable = (await cap.buildContext({ ...external, mcp: reader }))[0]!.text
-  assert.match(unavailable, /Guides \(provider unavailable\)/)
-  assert.doesNotMatch(unavailable, /noteScope|remote:\/specs/)
+  assert.doesNotMatch(unavailable, /Guides|noteScope|remote:\/specs/)
   await assert.rejects(f.invoke('read_resource', { resourceId: 'manual' }, 1), { code: 'reference_provider_unavailable' })
   await assert.rejects(f.invoke('read_resource', { resourceId: 'f', query: 'name' }, 1), { code: 'validation_error' })
   await assert.rejects(f.invoke('read_resource', { resourceId: 'us' }, 1), { code: 'path_outside_workspace' })

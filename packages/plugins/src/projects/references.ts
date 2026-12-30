@@ -10,6 +10,7 @@ import { isPersonalAssistant } from '../assistant.js'
 import { boundMentionContent } from '../mention-reference.js'
 import { DEFAULT_PROJECT_ID, PROJECTS_PLUGIN_ID, projectIdSchema, type Project } from './contracts.js'
 import type { ProjectStore } from './store.js'
+import { canRead, projectRef } from './store-fields.js'
 
 type Directory = Pick<ProjectStore, 'list'>
 const completion = 'complete_projects'
@@ -87,29 +88,34 @@ export function registerProjectReferences(ctx: HelmxPluginContext, store: Direct
     handler({ query }, caller) {
       const actions = availableActions(ctx, caller.conversationId ? ctx.host.getConversation(caller.conversationId) : undefined)
       const capabilities = [...actions.read, ...actions.collaborate].map(a => a.label).join('、')
-      const matches = store.list().filter(p => p.archivedAt === undefined && matchesSearchQuery([p.name, p.id, p.description], query))
+      caller.signal?.throwIfAborted()
+      const matches = store.list().filter(p => p.archivedAt === undefined && canRead(ctx, [projectRef(p.id)], caller.conversationId) &&
+        matchesSearchQuery([p.name, p.id, p.description], query))
       const items = matches.slice(0, completionLimit).map(project => {
         const { projectId: id, name: label, description } = summary(ctx, project)
         const hint = [description, capabilities].filter(Boolean).join(' · ')
         const item = { id, label, hint, icon: 'folder' }
         const target = projectSettingsTarget(id)
-        return { ...item, insertText: '', reference: { provider: PROJECTS_PLUGIN_ID, kind: 'project', id, label, icon: item.icon, target } }
+        return { ...item, insertText: '', reference: { ...projectRef(id), label, icon: item.icon, target } }
       })
       return { items }
     },
   })
 
-  function active({ kind, id, range, expectedRevision }: ContextReference) {
-    if (kind !== 'project' || range || expectedRevision || !checkSchema(projectIdSchema, id)) throw new HelmxError('validation_error', 'Invalid project reference ID', 400)
+  function active({ provider, kind, id, range, expectedRevision, quote }: ContextReference, conversationId: number) {
+    if (provider !== PROJECTS_PLUGIN_ID || kind !== 'project' || range || expectedRevision || quote || !checkSchema(projectIdSchema, id)) {
+      throw new HelmxError('validation_error', 'Invalid project reference', 400)
+    }
+    ctx.host.assertResourceAccess([projectRef(id)], 'read', conversationId)
     const project = store.require(id)
     if (project.archivedAt !== undefined) throw new HelmxError('project_archived', `Project '${id}' is archived`, 409)
     return project
   }
   ctx.provide<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
-    assertBeforeCommit({ reference }) { active(reference) },
-    async resolve({ reference, maxBytes, signal }) {
+    assertBeforeCommit({ reference, conversationId }) { active(reference, conversationId) },
+    async resolve({ reference, conversation, maxBytes, signal }) {
       signal?.throwIfAborted()
-      const project = active(reference)
+      const project = active(reference, conversation.id)
       const { name, description } = summary(ctx, project)
       const content = [
         `Project ${escapeXml(name)} (projectId=${project.id})`,
@@ -124,7 +130,8 @@ export function registerProjectReferences(ctx: HelmxPluginContext, store: Direct
 export function registerProjectDiscovery(ctx: HelmxPluginContext, store: Directory) {
   return (conversation: ConversationSummary, access: TurnAccess, budget = directoryBytes) => {
     if (!isPersonalAssistant(ctx.host, conversation.id)) return
-    const projects = store.list().filter(p => p.id !== DEFAULT_PROJECT_ID && p.archivedAt === undefined)
+    const projects = store.list().filter(p => p.id !== DEFAULT_PROJECT_ID && p.archivedAt === undefined &&
+      canRead(ctx, [projectRef(p.id)], conversation.id))
     if (!projects.length) return
     const actions = availableActions(ctx, conversation, access)
     const header = [

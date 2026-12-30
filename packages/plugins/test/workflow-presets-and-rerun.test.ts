@@ -394,6 +394,7 @@ return { pong: "cluster-green-ok" }`
   assert.deepEqual([defsTabSuggest[0]?.id, defsTabSuggest[1]?.id], [`run:${failedRunId}`, 'preset:preset-pinned'])
 
   const isolated = createWorkflowSearchProvider({
+    assertResourceAccess: (chain, tick, id) => host.assertResourceAccess(chain, tick, id),
     listPresets: () => [], listDefinitions: () => [], redact: (s) => s,
     listRuns: () => [
       { id: 'wf_subagent_hidden', name: 'secret-subagent-marker', kind: 'subagent', conversationId: 9, status: 'completed', createdAt: 1000, updatedAt: 1000 },

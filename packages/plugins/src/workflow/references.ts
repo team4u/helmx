@@ -10,7 +10,10 @@ import {
   matchesSearchQuery,
   s,
   type AskAnswers,
+  type ContextReference,
+  type HelmxHostApi,
   type HelmxPluginContext,
+  type ResourceRef,
   type Infer,
   type JsonSchema,
   type ComposerCompletionItem,
@@ -18,8 +21,8 @@ import {
   type PluginContextResolver,
   type PluginToolContext,
 } from '@helmx/protocol'
-import { workflowReference } from './reference-model.js'
-import type { WorkflowService } from './runs/index.js'
+import { workflowDefinitionRef, workflowReference } from './reference-model.js'
+import { SAFE_NAME, type WorkflowService } from './runs/index.js'
 
 // A forwarded reference also requires confirmation. Its sender cannot grant approval.
 export function launchReferences(context: Pick<PluginToolContext, 'turnInputs' | 'turnReferences'>) {
@@ -40,6 +43,18 @@ const COMPLETION_OUTPUT = {
 }
 const APPROVAL_TIMEOUT_MS = 10 * 60_000
 
+export function canAccessWorkflow(
+  host: Pick<HelmxHostApi, 'assertResourceAccess'>, ref: ResourceRef, conversationId?: number, tick: 'read' | 'run' = 'read',
+): boolean {
+  try {
+    host.assertResourceAccess([ref], tick, conversationId)
+    return true
+  } catch (error) {
+    if (error instanceof HelmxError && error.code === 'resource_forbidden') return false
+    throw error
+  }
+}
+
 export function registerWorkflowReferences(ctx: HelmxPluginContext, workflows: WorkflowService): void {
   ctx.action<Infer<typeof COMPLETION_INPUT>, { items: ComposerCompletionItem[] }>({
     id: 'complete_workflows',
@@ -50,10 +65,12 @@ export function registerWorkflowReferences(ctx: HelmxPluginContext, workflows: W
     idempotent: true,
     inputSchema: COMPLETION_INPUT,
     outputSchema: COMPLETION_OUTPUT,
-    handler({ query }) {
+    handler({ query }, { conversationId, signal }) {
+      signal?.throwIfAborted()
       return {
         items: workflows.list()
-          .filter((workflow) => workflow.metadataError === undefined && matchesSearchQuery([workflow.name, workflow.description, workflow.whenToUse], query ?? ''))
+          .filter(workflow => canAccessWorkflow(ctx.host, workflowDefinitionRef(workflow.name), conversationId) &&
+            workflow.metadataError === undefined && matchesSearchQuery([workflow.name, workflow.description, workflow.whenToUse], query ?? ''))
           .slice(0, 50)
           .map(({ name, description }) => {
             const reference = workflowReference(name, description === undefined ? undefined : ctx.host.redact(description))
@@ -64,17 +81,28 @@ export function registerWorkflowReferences(ctx: HelmxPluginContext, workflows: W
     },
   })
 
+  function checkDefinition({ provider, kind, id, range, expectedRevision, quote }: ContextReference, conversationId: number) {
+    const definition = workflowDefinitionRef(id)
+    if (provider !== definition.provider || kind !== definition.kind || range || expectedRevision || quote || !SAFE_NAME.test(id)) {
+      throw new HelmxError('validation_error', 'Invalid workflow definition reference', 400)
+    }
+    ctx.host.assertResourceAccess([definition], 'read', conversationId)
+    return definition
+  }
   ctx.provide<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
-    async resolve({ reference, maxBytes, signal }) {
+    assertBeforeCommit({ reference, conversationId }) { checkDefinition(reference, conversationId) },
+    async resolve({ reference, conversation, purpose, maxBytes, signal }) {
       signal?.throwIfAborted()
-      if (reference.kind !== 'definition' || reference.range || reference.expectedRevision) throw new HelmxError('validation_error', 'Invalid workflow definition reference', 400)
+      const definition = checkDefinition(reference, conversation.id)
       const workflow = workflows.get(reference.id)
       if (workflow.metadataError !== undefined) {
         throw new HelmxError('workflow_script_invalid', `工作流「${workflow.name}」元数据无效：${workflow.metadataError}`, 400)
       }
       const name = JSON.stringify(workflow.name)
       const access = `Read source or full metadata on demand with builtin:workflow.get({ name: ${name} }) via run_action.`
-      const instructions = `A workflow reference provides context only. Explain, compare, reference, or discuss requested edits without launching it. For a bare reference, offer help. When the user requests a run, call builtin:workflow.run (or run_graph / SubagentWorkflow) with reference: ${name} and any arguments you can infer. The approval card lets the user fill in missing values and edit the proposed arguments. After refusal, cancellation or expiry, stop and wait for a new human request.`
+      const instructions = purpose === 'input' && canAccessWorkflow(ctx.host, definition, conversation.id, 'run')
+        ? `A workflow reference provides context only. Explain, compare, reference, or discuss requested edits without launching it. For a bare reference, offer help. When the user requests a run, call builtin:workflow.run (or run_graph / SubagentWorkflow) with reference: ${name} and any arguments you can infer. The approval card lets the user fill in missing values and edit the proposed arguments. After refusal, cancellation or expiry, stop and wait for a new human request.`
+        : 'Read-only workflow metadata. This reference does not authorize a run.'
       const fields = [
         `Name: ${workflow.name}`,
         ...(workflow.inputSchema !== undefined ? [`Input Schema: ${JSON.stringify(workflow.inputSchema)}`] : ['Input Schema: none declared']),

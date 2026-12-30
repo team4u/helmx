@@ -9,6 +9,7 @@ import { membershipSchema, projectIdSchema, type ProjectActivity } from './contr
 import { projectConversationsTarget } from './navigation.js'
 import { isConsultation } from './visibility.js'
 import type { ProjectStore } from './store.js'
+import { canRead, canReadMember, findNotesScopeReader, projectReadBinding, projectRef, scopeVaults, visibleProjectResources } from './store-fields.js'
 
 type ActivityStore = Pick<ProjectStore, 'members' | 'require' | 'membership' | 'resolve' | 'list'>
 
@@ -24,11 +25,11 @@ const searchInput = s.object({
 type MemberStore = Pick<ProjectStore, 'require' | 'members' | 'membership'>
 
 /** An in-flight page can include counts from roots that no longer appear on the page. */
-export function guardProjectRoots(ctx: HelmxPluginContext, store: MemberStore, projectId: string) {
+export function guardProjectRoots(ctx: HelmxPluginContext, store: MemberStore, projectId: string, conversationId?: number) {
   store.require(projectId)
   let initial: Map<number, number> | undefined
   return () => {
-    const roots = store.members(projectId).filter(id => !isConsultation(ctx.host.getConversation(id)))
+    const roots = store.members(projectId).filter(id => canReadMember(ctx, projectId, id, conversationId) && !isConsultation(ctx.host.getConversation(id)))
     const current = new Map<number, number>()
     for (const id of roots) {
       const membership = store.membership(id)
@@ -73,12 +74,22 @@ export function registerProjectQueries(ctx: HelmxPluginContext, store: ActivityS
   ctx.action<Infer<typeof searchInput>, ConversationSearchResponse>({
     id: 'search', description: 'Search project conversations and their execution descendants for original messages. Use entry IDs to verify decisions.',
     idempotent: true, readOnly: true, exposeToPrompt: false, inputSchema: searchInput, outputSchema: CONVERSATION_READ_OUTPUT_SCHEMAS.search,
-    async handler({ projectId, q, ...pageOptions }) {
-      const roots = guardProjectRoots(ctx, store, projectId)
+    resource: projectReadBinding,
+    async handler({ projectId, q, ...pageOptions }, { conversationId, signal }) {
+      signal?.throwIfAborted()
+      ctx.host.assertResourceAccess([projectRef(projectId)], 'read', conversationId)
+      const roots = guardProjectRoots(ctx, store, projectId, conversationId)
       const { ids } = collectTrees(ctx, roots())
+      const visible = (id: number) => canReadMember(ctx, projectId, id, conversationId)
+      for (const id of ids) if (!visible(id)) ids.delete(id)
       if (!ids.size) return { hits: [], hasMore: false }
       const opts = { ...pageOptions, conversationIds: [...ids] }
       const result = await ctx.host.searchConversations(q, opts)
+      signal?.throwIfAborted()
+      // A revoked member can affect hasMore even when its hit isn't on this page.
+      for (const id of ids) {
+        if (!visible(id)) throw new HelmxError('resource_forbidden', '搜索范围已变更，请重新搜索', 403)
+      }
       roots()
       if (result.hits.some((hit) => !ids.has(hit.conversationId) || store.resolve(hit.conversationId)?.id !== projectId)) {
         throw new HelmxError('project_membership_changed', '项目成员已变更，请重新搜索', 409)
@@ -88,11 +99,19 @@ export function registerProjectQueries(ctx: HelmxPluginContext, store: ActivityS
   })
   ctx.provide<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID, {
     meta: { label: { en: 'Projects', 'zh-CN': '项目' }, icon: 'folder' },
-    search: ({ query, limit }, signal) => rankSearchCandidates({
-      query, limit, signal, items: store.list().filter((p) => !p.archivedAt), tieBreaker: (p) => p.id,
-      fields: (p) => ({ primary: [p.name], secondary: [p.description, ...p.resources.map((r) => r.name)] }),
-      toResult: (p, score) => ({ id: p.id, title: p.name, subtitle: compactOneLine(p.description), icon: 'folder', score,
-        target: projectConversationsTarget(p.id) }),
-    }),
+    async search({ query, limit, conversationId }, signal) {
+      if (signal.aborted) return []
+      const activeProjects = () => store.list().filter(p => p.archivedAt === undefined && canRead(ctx, [projectRef(p.id)], conversationId))
+      const projects = activeProjects()
+      const reader = projects.some(p => p.resources.some(r => r.kind === 'noteScope')) && findNotesScopeReader(ctx)
+      const vaults = reader ? await scopeVaults(ctx, conversationId, signal) : undefined
+      const bindings = reader && reader === findNotesScopeReader(ctx) ? vaults : undefined
+      return rankSearchCandidates({
+        query, limit, signal, items: reader ? activeProjects() : projects, tieBreaker: p => p.id,
+        fields: p => ({ primary: [p.name], secondary: [p.description, ...visibleProjectResources(ctx, p, conversationId, bindings).map(r => r.name)] }),
+        toResult: (p, score) => ({ id: p.id, title: p.name, subtitle: compactOneLine(p.description), icon: 'folder', score,
+          target: projectConversationsTarget(p.id) }),
+      })
+    },
   })
 }
