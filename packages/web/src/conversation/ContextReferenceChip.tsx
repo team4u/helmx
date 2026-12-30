@@ -28,31 +28,19 @@ export interface ContextReferenceChipProps {
 }
 
 export function ContextReferenceChip({ reference, surface, conversationId, scope, children }: ContextReferenceChipProps) {
-  const store = useHelmxExternalStore()
-  const { openArtifactPreview, openRightWorkbench, openTarget } = useStoreActions()
+  const { openArtifactPreview, openRightWorkbench } = useStoreActions()
   const { openFile: openVerifiedFile } = useWorkspaceFileOpener()
   const { t } = useWebLocale()
   const catalogReady = usePluginCatalogReady()
   const plugins = useOptionalPlugins()
   const ui = useOptionalGroupedUi()
   const conversation = useConversationReference()
-  const [preview, setPreview] = useState<symbol>()
-  const opened = useRef<symbol | undefined>(undefined)
-  const handoff = useRef(false)
+  const [preview, setPreview] = useState(false)
   const origin = useRef<HTMLElement | null>(null)
   const action = resolveContextReferenceAction(reference, catalogReady ? plugins : undefined, ui)
   const canUseSlot = action.kind !== 'workspace' && action.kind !== 'artifact'
   const contribution = canUseSlot ? previewContribution(reference.provider, plugins, ui, scope) : undefined
-  const contributionId = contribution?.spec.id
-  const referenceKey = contextReferenceKey(reference)
-  const binding = useMemo(() => ({ preview, contributionId }), [preview, contributionId, conversationId, referenceKey, reference.expectedRevision, reference.target])
-  const liveBinding = useRef<typeof binding | null>(null)
-  useLayoutEffect(() => {
-    liveBinding.current = binding
-    return () => { liveBinding.current = null }
-  }, [binding])
   const target = action.kind === 'target' ? parseNavigationTarget(action.target) : null
-  const screenRoute = target?.kind === 'screen' && action.kind === 'target' && action.availability === 'available' ? action.target : undefined
   const pending = (action.kind === 'target' || action.kind === 'workbench') && action.availability === 'pending'
   const unavailableTarget = (action.kind === 'target' || action.kind === 'workbench') && action.availability !== 'available' ? action.target
     : action.kind === 'static' && plugins?.some(plugin => plugin.id === reference.provider && !isPluginSummaryActive(plugin)) ? reference.provider : undefined
@@ -66,28 +54,6 @@ export function ContextReferenceChip({ reference, surface, conversationId, scope
   const title = unavailable ? t(pending ? 'conv.attachment.targetChecking' : 'conv.attachment.targetUnavailable', { target: unavailableTarget })
     : contextReferenceTooltip(reference)
 
-  const close = (navigate?: () => void) => {
-    handoff.current = navigate !== undefined
-    opened.current = undefined
-    setPreview(undefined)
-    navigate?.()
-  }
-  const restoreFocus = (event: Event) => returnPreviewFocus(event, origin.current, handoff.current ? store?.getFocusedPanel() : undefined)
-  const openInWorkbench = (route: string) => close(() => openTarget(route, { split: true }))
-  const isCurrentContribution = () => {
-    if (!store || !preview || opened.current !== preview || liveBinding.current !== binding || !contribution) return false
-    const currentScope = conversationId === undefined ? scope
-      : store.getConversationSummary(conversationId) ?? store.getConversationDetail(conversationId)
-    const currentPlugins = store.getLiveState().plugins
-    const currentUi = store.getGroupedUi()
-    return previewContribution(reference.provider, currentPlugins, currentUi, currentScope)?.spec.id === contribution.spec.id
-  }
-  const openScreenInWorkbench = !screenRoute || !store ? undefined : () => {
-    if (!isCurrentContribution()) return
-    const current = resolveContextReferenceAction(reference, store.getLiveState().plugins, store.getGroupedUi())
-    if (current.kind === 'target' && current.availability === 'available') openInWorkbench(conversationScreenRoute(screenRoute, conversationId, store.getGroupedUi()))
-  }
-
   function activate(event: MouseEvent<HTMLButtonElement>) {
     const direct = event.ctrlKey || event.metaKey
     if (action.kind === 'workspace' && conversationId !== undefined) {
@@ -99,11 +65,9 @@ export function ContextReferenceChip({ reference, surface, conversationId, scope
       openArtifactPreview({ artifactId: action.artifactId, ...(conversationId !== undefined ? { conversationId } : {}), ...previewIntent(event) })
       return
     }
-    handoff.current = false
     origin.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : event.currentTarget
     if (contribution && (!direct || !canRoute)) {
-      opened.current = Symbol()
-      setPreview(opened.current)
+      setPreview(true)
       return
     }
     if (action.kind === 'workbench' && action.availability === 'available' && conversationId !== undefined) {
@@ -122,12 +86,52 @@ export function ContextReferenceChip({ reference, surface, conversationId, scope
       }} onClick={activate}>{children}</button>
       : !message && !unavailable ? children : <span className={message ? `msg-human-file-chip msg-human-file-chip-static${unavailable ? ' msg-human-file-chip-unavailable' : ''}` : 'composer-file-ref-unavailable'}
         role={unavailable ? 'link' : undefined} aria-disabled={unavailable || undefined} aria-busy={unavailable && pending || undefined} title={title}>{children}</span>}
-    {preview && <ModalDialog open allowFullscreen mobilePreview size="lg" title={reference.label} onClose={close} onCloseAutoFocus={restoreFocus}>
-      {contribution ? <PluginUiView key={contributionId} pluginId={contribution.pluginId} spec={contribution.spec} conversationId={conversationId}
-        slotProps={{ reference, onClose: navigate => {
-          if (isCurrentContribution()) close(navigate)
-        }, ...(openScreenInWorkbench ? { onOpenInWorkbench: openScreenInWorkbench } : {}) } satisfies ReferencePreviewSlotProps} />
-        : <div className="callout callout-warn" role="alert"><HelmxIcon name="alert-triangle" size={13} />{t('conv.attachment.referencePreviewUnavailable', { provider: reference.provider })}</div>}
-    </ModalDialog>}
+    {preview && <ReferencePreviewDialog reference={reference} conversationId={conversationId} scope={scope} origin={origin.current} onClose={() => setPreview(false)} />}
   </>
+}
+
+export function ReferencePreviewDialog({ reference, conversationId, scope, origin, onClose }: Pick<ContextReferenceChipProps, 'reference' | 'conversationId' | 'scope'> & {
+  origin?: HTMLElement | null; onClose: (navigating: boolean) => void
+}) {
+  const { t } = useWebLocale()
+  const store = useHelmxExternalStore()
+  const plugins = useOptionalPlugins()
+  const ui = useOptionalGroupedUi()
+  const contribution = previewContribution(reference.provider, plugins, ui, scope)
+  const action = resolveContextReferenceAction(reference, plugins, ui)
+  const screenRoute = action.kind === 'target' && action.availability === 'available' && parseNavigationTarget(action.target)?.kind === 'screen' ? action.target : undefined
+  const handoff = useRef(false)
+  const contributionId = contribution?.spec.id
+  const referenceKey = contextReferenceKey(reference)
+  const binding = useMemo(() => ({ contributionId }), [contributionId, conversationId, referenceKey, reference.expectedRevision, reference.target])
+  const liveBinding = useRef<typeof binding | null>(null)
+  useLayoutEffect(() => {
+    liveBinding.current = binding
+    return () => { liveBinding.current = null }
+  }, [binding])
+  const close = (navigate?: () => void) => {
+    handoff.current = navigate !== undefined
+    liveBinding.current = null
+    onClose(handoff.current)
+    navigate?.()
+  }
+  const isCurrentContribution = () => {
+    if (!store || liveBinding.current !== binding || !contribution) return false
+    const currentScope = conversationId === undefined ? scope
+      : store.getConversationSummary(conversationId) ?? store.getConversationDetail(conversationId)
+    return previewContribution(reference.provider, store.getLiveState().plugins, store.getGroupedUi(), currentScope)?.spec.id === contribution.spec.id
+  }
+  const openScreenInWorkbench = !screenRoute || !store ? undefined : () => {
+    if (!isCurrentContribution()) return
+    const current = resolveContextReferenceAction(reference, store.getLiveState().plugins, store.getGroupedUi())
+    if (current.kind === 'target' && current.availability === 'available') close(() => store.actions.openTarget(conversationScreenRoute(screenRoute, conversationId, store.getGroupedUi()), { split: true }))
+  }
+  return <ModalDialog open allowFullscreen mobilePreview size="lg" title={reference.label} onClose={() => close()}
+    onCloseAutoFocus={event => returnPreviewFocus(event, origin, handoff.current ? store?.getFocusedPanel() : undefined)}>
+    {contribution ? <PluginUiView key={contributionId} pluginId={contribution.pluginId} spec={contribution.spec} conversationId={conversationId}
+      slotProps={{ reference, onClose: navigate => {
+        if (isCurrentContribution()) close(navigate)
+      }, ...(openScreenInWorkbench ? { onOpenInWorkbench: openScreenInWorkbench } : {}) } satisfies ReferencePreviewSlotProps} />
+      : <div className="callout callout-warn" role="alert"><HelmxIcon name="alert-triangle" size={13} />{t('conv.attachment.referencePreviewUnavailable', { provider: reference.provider })}</div>}
+  </ModalDialog>
 }

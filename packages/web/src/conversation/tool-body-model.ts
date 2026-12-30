@@ -1,5 +1,5 @@
 /** Pure data extraction for built-in tool expanded bodies. */
-import { isRecord, type ToolEditDiff, type ToolResultTruncation } from '@helmx/protocol/browser'
+import { isRecord, readToolChange, type ToolEditDiff, type ToolResultTruncation } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { languageFromFilename } from './code-language.js'
 import { buildPendingEditDiff, checkEditToolResult } from './edit-diff-model.js'
@@ -154,11 +154,15 @@ export function bashBodyData(tool: ToolTrace): BashBodyData {
 export interface ToolRowStats { addCount?: number; removeCount?: number; text?: string; title: string }
 export function toolRowStats(tool: ToolTrace, t: WebMessageTranslator): ToolRowStats | undefined {
   if (toolRowView(tool) !== undefined) return undefined
-  if (tool.toolName === 'edit') {
-    if (tool.status === 'done' && !tool.isError) {
-      const check = checkEditToolResult(tool.presentationMeta)
-      return check.ok && check.value.replaced ? { addCount: check.value.diff.addedLines, removeCount: check.value.diff.removedLines, title: t('conv.stats.appliedDiff') } : undefined
+  if (tool.status === 'done' && !tool.isError && (tool.toolName === 'edit' || tool.toolView?.spec.change === 'edit')) {
+    const check = tool.toolName === 'edit' ? checkEditToolResult(tool.presentationMeta) : undefined
+    const edit = check?.ok ? check.value : readToolChange(tool.presentationMeta, tool.toolView)
+    if (edit && 'diff' in edit) {
+      if (edit.replaced) return { addCount: edit.diff.addedLines, removeCount: edit.diff.removedLines, title: t('conv.stats.appliedDiff') }
+      if (tool.toolView?.spec.change) return { text: t('conv.turn.unchanged'), title: t('conv.edit.noopNote') }
     }
+  }
+  if (tool.toolName === 'edit') {
     if (tool.status === 'running') {
       const pending = buildPendingEditDiff(tool.input)
       return pending?.kind === 'computed' ? { addCount: pending.addedLines, removeCount: pending.removedLines, title: t('conv.stats.pendingHunks') } : undefined

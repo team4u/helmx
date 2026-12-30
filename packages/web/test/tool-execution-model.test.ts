@@ -7,7 +7,7 @@ import { buildTimelineItems, type AssistantResponse, type AssistantSegment, type
 import type { QualifiedToolView } from '../src/conversation/timeline-plugins.js'
 import { nativeToolSummary, toolLinePresentation } from '../src/conversation/tool-line.js'
 import { presentAssistantTurn, resolveTurnDetail, summarizeProcess } from '../src/conversation/turn-presentation.js'
-import { appliedDiffTotals, computeCompactFileLabels, splitFilePathParts, summarizeTurnTouchedFiles, type TurnTouchedFile } from '../src/conversation/turn-touched-files.js'
+import { appliedDiffTotals, collectTurnChanges, computeCompactFileLabels, splitFilePathParts, summarizeTurnTouchedFiles, type TurnTouchedFile } from '../src/conversation/turn-touched-files.js'
 
 const trace = (overrides: Partial<ToolTrace> = {}): ToolTrace => ({ key: 't', toolName: 'read', status: 'done', isError: false, ...overrides })
 const validEditMeta = (added: number, removed: number) => ({
@@ -105,6 +105,45 @@ test('Step summaries prefer a settled choice and never expose input prose or inh
     assert.equal(fold({ ...tool, presentationMeta }), true)
     assert.equal(toolLinePresentation({ ...tool, presentationMeta }, 'en').summary, '')
   }
+})
+
+test('本轮变更和按轮检视共享成功回执，跨库同名文档与工作区文件保持独立', () => {
+  const pluginId = 'example:docs'
+  const views: QualifiedToolView[] = (['edit', 'create'] as const).map(change => ({ pluginId,
+    spec: { id: change, actionId: change, toolNames: [`doc_${change}`], change } }))
+  const path = 'src/a.ts'
+  const reference = { provider: pluginId, kind: 'document', id: 'one', label: 'a.ts', hint: 'alpha' }
+  const edit = { path, reference, replaced: true, diff: validEditMeta(3, 1).diff }
+  const commands = [
+    ['run_action', { actionId: `${pluginId}.create` }, { reference, path, openInWorkbench: false }],
+    ['run_action', { actionId: `${pluginId}.edit` }, edit],
+    ['mcp__helmx__doc_edit', {}, edit],
+    ['doc_edit', {}, { ...edit, reference: { ...reference, hint: 'beta', id: 'two' } }],
+    ['doc_edit', {}, { ...edit, replaced: false }],
+    ['doc_edit', {}, { ...edit, reference: { ...reference, provider: 'different' } }],
+    ['edit', { path }, validEditMeta(1, 2)],
+  ] as const
+  const entries: ConversationEntry[] = [
+    { id: 1, kind: 'helmx.input', data: { text: 'Change documents', origin: 'human' } },
+    { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: commands.map(([name, args], i) =>
+      ({ type: 'toolCall', name, id: `c${i}`, arguments: args })) }] },
+    ...commands.map(([toolName, , details], i) => ({ id: 3 + i, kind: 'pi.tool-result', model: [
+      { role: 'toolResult', toolName, toolCallId: `c${i}`, details, content: [] },
+    ] })),
+    { id: 11, kind: 'helmx.input', data: { text: 'Discard', origin: 'human' } },
+    { id: 12, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolName: 'edit', details: validEditMeta(9, 8) }] },
+    { id: 13, kind: 'helmx.rewind', data: { fromEntryId: 11, throughEntryId: 12 } },
+  ]
+  const project = (toolViews?: QualifiedToolView[]) => collectTurnChanges(buildTimelineItems(entries, { toolViews }), { conversationId: 8, conversationCwd: '/repo' })
+  const groups = project(views)
+  assert.equal(groups.length, 1)
+  const group = groups[0]!
+  assert.deepEqual([group.turnEntryId, group.promptPreview, group.additions, group.deletions], [2, 'Change documents', 10, 5])
+  assert.deepEqual(group.files.map(file => [file.displayPath, file.kind, file.edits?.length]), [
+    ['alpha · src/a.ts', 'create', 2], ['beta · src/a.ts', 'edit', 1], ['src/a.ts', 'edit', 1],
+  ])
+  assert.equal(new Set(group.files.map(file => file.key)).size, 3)
+  assert.deepEqual(project()[0]!.files.map(file => file.key), [path])
 })
 
 test('applied diffs count successful edits only', () => {

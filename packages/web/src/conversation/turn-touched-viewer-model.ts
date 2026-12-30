@@ -1,7 +1,7 @@
 /** Pure helpers for the turn touched-files diff viewer: adjacent diff paging and safe ArrowLeft/ArrowRight paging targets. */
 import type { TurnTouchedFile } from './turn-touched-files.js'
 
-export const touchedFileKey = (file: TurnTouchedFile): string => `${file.conversationId}:${file.path}`
+export const touchedFileKey = (file: TurnTouchedFile): string => file.key
 
 export type TouchedViewerVariant = 'modal' | 'sheet'
 

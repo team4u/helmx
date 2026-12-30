@@ -1293,7 +1293,7 @@ test('TurnTouchedFilesBar：桌面居中 ModalDialog 预览 diff（列表/详情
         assert.deepEqual([isSafeArrowPagingTarget(inner, 'ArrowLeft'), isSafeArrowPagingTarget(inner, 'ArrowRight'), isSafeArrowPagingTarget(scroller, 'ArrowRight')], [false, true, true])
         assert.deepEqual([isSafeArrowPagingTarget(input, 'ArrowRight'), isSafeArrowPagingTarget(document.body, 'ArrowRight'), isSafeArrowPagingTarget(sandbox, 'ArrowRight')], [false, false, true])
       } finally { sandbox.remove() }
-      assert.deepEqual([diffFilePosition([], 'x'), diffFilePosition([{ conversationId: 12, path: '/a', displayPath: '/a', outsideCwd: false, kind: 'edit', edits: [] }], '/a')], [null, null])
+      assert.deepEqual([diffFilePosition([], 'x'), diffFilePosition([{ key: '/a', conversationId: 12, path: '/a', displayPath: '/a', outsideCwd: false, kind: 'edit', edits: [] }], '/a')], [null, null])
 
       // 返回按钮回到列表；列表态 Esc 直接关闭并把焦点还给「全部」
       await actClick(fileBtn('Back to file list'))

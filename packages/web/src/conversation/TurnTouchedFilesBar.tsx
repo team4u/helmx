@@ -1,24 +1,25 @@
 /** 回合变更文件条：紧凑 chip 列表与 Diff 预览（桌面居中 ModalDialog / 窄栏 MobileSheet，共用列表与详情视图）。 */
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
-import { isJsonObject, type ConversationSummary, type ToolEditDiff } from '@helmx/protocol/browser'
+import type { ContextReference, ConversationSummary, ToolEditDiff } from '@helmx/protocol/browser'
 import {
   Badge, Button, Callout, HelmxIcon, IconButton, LoadingState, ModalDialog,
   isImeComposingEvent, PaneToolbar, useHorizontalOverflow,
   useIsomorphicLayoutEffect,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { conversationsApi } from '../lib/api.js'
+import { ReferencePreviewDialog } from './ContextReferenceChip.js'
+import { conversationScreenRoute, resolveContextReferenceAction } from './context-references.js'
 import { errorText } from '../lib/error-text.js'
 import { useActiveModal, useGroupedUi, usePlugins, useStoreActions } from '../lib/store-context.js'
 import { isDocumentTarget } from '../lib/types.js'
 import { useIsMobileViewport } from '../lib/use-media-query.js'
 import { PreviewSequence } from './PreviewSequence.js'
 import { AppliedDiffView } from './ToolExpandedBody.js'
-import { checkEditToolResult } from './edit-diff-model.js'
+import { loadTurnEditDiff, MissingEditReceipt } from './use-turn-changes.js'
 import { useWorkspaceFileOpener, workspaceFileRequestKey } from './preview-blob-hooks.js'
 import { previewIntent, type PreviewOpenIntent } from '../lib/preview-model.js'
 import { isCompactTimelineContainer } from './compact-timeline.js'
-import { computeCompactFileLabels, splitFilePathParts, summarizeTurnTouchedFiles, type TurnTouchedFile } from './turn-touched-files.js'
+import { computeCompactFileLabels, splitFilePathParts, summarizeTurnTouchedFiles, type TurnTouchedFile, type TurnTouchedFileEdit } from './turn-touched-files.js'
 import {
   diffFilePosition, isSafeArrowPagingTarget, touchedFileKey,
   type TouchedViewerState,
@@ -41,6 +42,7 @@ function FileStats({ file }: { file: TurnTouchedFile }) {
   let content: ReactNode
   if (file.addedLines !== undefined || file.removedLines !== undefined) content = <DiffCounts added={file.addedLines} removed={file.removedLines} />
   else if (file.kind === 'write' && file.lineCount !== undefined) content = <>{t('common.linesCount', { count: file.lineCount })}</>
+  else if (file.kind === 'create') content = t('conv.turn.created')
   else return null
   return <span className="turn-touched-file-stats mono tabular-nums">{content}</span>
 }
@@ -55,8 +57,8 @@ function FileBadges({ file }: { file: TurnTouchedFile }) {
   )
 }
 
-function DeferredEditDiff({ conversationId, entryId, callId, diffKey, onLoaded }: {
-  conversationId: number; entryId: number; callId: string; diffKey: string
+function DeferredEditDiff({ conversationId, file, edit, diffKey, onLoaded }: {
+  conversationId: number; file: TurnTouchedFile; edit: TurnTouchedFileEdit; diffKey: string
   onLoaded: (key: string, diff: ToolEditDiff) => void
 }) {
   const { t } = useWebLocale()
@@ -65,26 +67,17 @@ function DeferredEditDiff({ conversationId, entryId, callId, diffKey, onLoaded }
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
-    void conversationsApi.getEntry(conversationId, entryId, { signal }).then(entry => {
-      if (signal.aborted) return
-      const messages = entry.id === entryId && entry.kind === 'pi.tool-result' ? entry.model : undefined
-      const receipt = messages?.filter(isJsonObject).find(message =>
-        (message.role === 'toolResult' || message.role === 'tool') && message.toolName === 'edit' && message.toolCallId === callId,
-      )
-      if (!receipt || receipt.isError === true) { setError(null); return }
-      const checked = checkEditToolResult(receipt.details)
-      if (!checked.ok) throw new Error(checked.reason)
-      if (!checked.value.replaced) { setError(null); return }
-      onLoaded(diffKey, checked.value.diff)
+    void loadTurnEditDiff(conversationId, file, edit, signal).then(diff => {
+      if (!signal.aborted) onLoaded(diffKey, diff)
     }).catch(error => {
-      if (!signal.aborted) setError(errorText(error))
+      if (!signal.aborted) setError(error instanceof MissingEditReceipt ? null : errorText(error))
     })
     return () => controller.abort()
-  }, [conversationId, entryId, callId, attempt, diffKey, onLoaded])
+  }, [conversationId, file, edit, attempt, diffKey, onLoaded])
 
   if (error === undefined) return <LoadingState label={t('common.loadingPreview')} />
   return <Callout tone="err" title={t('conv.diff.loadFailed')}>
-    <div role="alert">{error ?? t('conv.diff.missingResult', { id: entryId })}</div>
+    <div role="alert">{error ?? t('conv.diff.missingResult', { id: edit.deferredResult!.entryId })}</div>
     <Button variant="inline" size="sm" onClick={() => { setError(undefined); setAttempt(n => n + 1) }}>{t('common.retry')}</Button>
   </Callout>
 }
@@ -96,12 +89,13 @@ function TurnFileDiffContent({ file, conversationId, diffs, onLoaded }: {
   const { t } = useWebLocale()
   const { edits } = file
   if (!edits?.length) return null
-  return edits.map(({ diff, deferredResult }, idx) => {
+  return edits.map((edit, idx) => {
+    const { diff, deferredResult } = edit
     const key = deferredResult ? `${deferredResult.entryId}:${deferredResult.callId}` : String(idx)
     const loaded = diffs?.get(key)
     const content = deferredResult && !loaded
-      ? <DeferredEditDiff key={key} diffKey={key} conversationId={conversationId} onLoaded={onLoaded} {...deferredResult} />
-      : <AppliedDiffView key={key} diff={loaded ?? diff} />
+      ? <DeferredEditDiff key={key} diffKey={key} conversationId={conversationId} onLoaded={onLoaded} file={file} edit={edit} />
+      : <AppliedDiffView key={key} diff={loaded ?? diff} hints={edit.hints} />
     if (edits.length === 1) return content
     return (
       <div key={key} className="turn-touched-diff-step">
@@ -151,7 +145,8 @@ export function TurnTouchedFilesBar({
   const groupedUi = useGroupedUi()
   const plugins = usePlugins()
   const conversationId = conversation.id
-  const { openArtifactPreview, openRightWorkbench } = useStoreActions()
+  const { openArtifactPreview, openRightWorkbench, openTarget } = useStoreActions()
+  const [preview, setPreview] = useState<{ reference: ContextReference; origin?: HTMLElement }>()
   const [expanded, setExpanded] = useState(false)
   const [viewer, setViewer] = useState<(TouchedViewerState & { diffs?: ReadonlyMap<string, ToolEditDiff> }) | null>(null)
   const wrapRef = useRef<HTMLDivElement>(null)
@@ -169,7 +164,8 @@ export function TurnTouchedFilesBar({
 
   const rows = useMemo(() => {
     const labels = computeCompactFileLabels(files.map(file => file.path))
-    return files.map((file, i) => ({ file, key: touchedFileKey(file), hasDiff: !!file.edits?.length, compactLabel: labels[i]! }))
+    return files.map((file, i) => ({ file, key: touchedFileKey(file), hasDiff: !!file.edits?.length,
+      compactLabel: file.reference && labels.indexOf(labels[i]!) !== labels.lastIndexOf(labels[i]!) ? file.displayPath : labels[i]! }))
   }, [files])
   const isSingle = files.length === 1
   const viewerFileKey = viewer?.fileKey ?? null
@@ -183,7 +179,7 @@ export function TurnTouchedFilesBar({
   const viewerFile = position?.file
   const canReturnToList = viewer !== null && viewerFile !== undefined && !isSingle && viewer.fromList
   // Unmount the local focus scope while the host displays the full file. Keep the selected Diff and reading position for the return.
-  const suspended = viewer !== null && !minimized && isDocumentTarget(activeModal)
+  const suspended = viewer !== null && !minimized && (!!preview || isDocumentTarget(activeModal))
   suspendedRef.current = suspended
   useIsomorphicLayoutEffect(() => {
     const body = viewerBodyRef.current
@@ -213,6 +209,14 @@ export function TurnTouchedFilesBar({
   const modifiedFilesTitle = t('conv.turn.modifiedFilesTitle', { count: agg.fileCount })
 
   const openTouched = (file: TurnTouchedFile, intent: PreviewOpenIntent) => {
+    if (file.reference) {
+      const action = resolveContextReferenceAction(file.reference, plugins, groupedUi)
+      if (intent.mode === 'pinned' && action.kind === 'target' && action.availability === 'available') {
+        intent.onPromote?.()
+        openTarget(conversationScreenRoute(action.target, conversationId, groupedUi), { split: true, tabMode: 'pinned' })
+      } else setPreview({ reference: file.reference, origin: intent.source })
+      return
+    }
     if (file.artifactId) openArtifactPreview({ artifactId: file.artifactId, conversationId: file.conversationId, ...intent })
     else void openFile({ conversationId: file.conversationId, path: file.path, ...(file.startLine !== undefined ? { startLine: file.startLine } : {}), ...intent })
   }
@@ -323,6 +327,7 @@ export function TurnTouchedFilesBar({
       {rows.map(({ file, key, hasDiff }) => {
         const isOpening = !hasDiff && openingKey === workspaceFileRequestKey(file)
         const { fileName, dirPath } = splitFilePathParts(file.path)
+        const folder = [file.reference?.hint, dirPath].filter(Boolean).join(' · ')
         return (
           <li key={key}>
             <button
@@ -348,8 +353,8 @@ export function TurnTouchedFilesBar({
                   <span className="turn-touched-viewer-row-name mono">{fileName}</span>
                   {file.outsideCwd ? <Badge tone="warn">{t('conv.workspaceFile.outsideCwdBadge')}</Badge> : null}
                 </span>
-                {dirPath ? (
-                  <span className="turn-touched-viewer-row-dir mono" dir="rtl"><bdi dir="ltr">{dirPath}</bdi></span>
+                {folder ? (
+                  <span className="turn-touched-viewer-row-dir mono" dir="rtl"><bdi dir="ltr">{folder}</bdi></span>
                 ) : null}
               </span>
               <FileStats file={file} />
@@ -367,7 +372,7 @@ export function TurnTouchedFilesBar({
   const viewerActions = viewerFile || (changesTabId && turnEntryId) ? <>
     {changesTabId && <ViewerAction compact={compact} label={viewChangesLabel} icon="git-compare" onClick={() => {
       closeViewer(true)
-      openChangesWorkbench(viewerFile?.conversationId ?? conversationId, viewerFile?.path)
+      openChangesWorkbench(conversationId, viewerFile?.key)
     }} />}
     {viewerFile && <ViewerAction compact={compact} label={openFileLabel} icon="external-link" opening={viewerOpening}
       onClick={ev => handleOpenFile(viewerFile, previewIntent(ev))} />}
@@ -457,7 +462,7 @@ export function TurnTouchedFilesBar({
               className={isOpen ? 'turn-touched-file-chip is-active' : 'turn-touched-file-chip'}
               data-overflow-chip={isOverflowChip ? 'true' : undefined}
               aria-busy={isOpening || undefined}
-              aria-haspopup={hasDiff ? 'dialog' : undefined}
+              aria-haspopup={hasDiff || file.reference ? 'dialog' : undefined}
               aria-expanded={hasDiff ? isOpen : undefined}
               title={title}
               onClick={(ev) => handleChipClick(file, key, ev)}
@@ -483,6 +488,10 @@ export function TurnTouchedFilesBar({
         ) : null}
       </div>
 
+      {preview && <ReferencePreviewDialog {...preview} scope={conversation} conversationId={conversationId} onClose={navigating => {
+        setPreview(undefined)
+        if (navigating) closeViewer(true)
+      }} />}
       {!suspended && viewer ? (
         <ModalDialog
           open

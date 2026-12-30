@@ -68,7 +68,7 @@ function noteChangeReference({ vault, nodeId, bindingId, path }: ActionOutput<'c
   return {
     ...source, ...(target.length <= 512 && { target }), icon: 'file-text',
     label: path.slice(path.lastIndexOf('/') + 1).trim().slice(0, 256),
-    hint: compactOneLine(`${vault} · ${path}`, 512),
+    hint: vault,
   }
 }
 

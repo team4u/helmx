@@ -1,5 +1,5 @@
-import { Fragment, memo, useMemo, useState, type ReactNode } from 'react'
-import { isJsonObject, type ConversationSummary } from '@helmx/protocol/browser'
+import { Fragment, memo, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { isJsonObject, readToolChange, type ConversationSummary } from '@helmx/protocol/browser'
 import {
   Button, HelmxIcon, KvGrid, PopoverContent, PopoverRoot, PopoverTrigger,
   useModelDisplay, type OpenTimelineDetail,
@@ -9,7 +9,7 @@ import { turnMetadata } from './timeline-message-meta.js'
 import { conversationsApi } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
 import { contentTextOf } from './timeline-entries.js'
-import { useConversationTreeWorkspaces, useStoreActions } from '../lib/store-context.js'
+import { useConversationTreeWorkspaces, useGroupedUi, useStoreActions } from '../lib/store-context.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { TurnFailureHistoryRow } from './TimelineAuxRows.js'
 import { TimelineMessageActions } from './TimelineMessageActions.js'
@@ -25,6 +25,9 @@ import type { AssistantTurn } from './timeline-model.js'
 import type { AssistantTurnPresentation, TurnBlock } from './turn-presentation.js'
 import { extractTurnTouchedFiles } from './turn-touched-files.js'
 import { TurnTouchedFilesContext } from './turn-touched-files-context.js'
+import { useConversationVisibility } from './conversation-visibility-context.js'
+import { conversationScreenRoute } from './context-references.js'
+import { turnTools } from './timeline-tools.js'
 
 export function AssistantModelBoundary({ model, label }: { model: AssistantModelIdentity; label?: string }) {
   const { t } = useWebLocale()
@@ -75,6 +78,23 @@ export const AssistantTurnView = memo(function AssistantTurnView({
   const treeWorkspaces = useConversationTreeWorkspaces(conversation.id)
   const [regenerating, setRegenerating] = useState(false)
   const touchedFiles = useMemo(() => extractTurnTouchedFiles(turn, { conversationId: conversation.id, conversationCwd: conversation.cwd, treeWorkspaces }), [turn, conversation.id, conversation.cwd, treeWorkspaces])
+
+  const workspaceFiles = useMemo(() => touchedFiles.filter(file => !file.reference), [touchedFiles])
+  const pane = useConversationVisibility()
+  const reveal = pane?.conversationId === conversation.id && pane.staged ? pane.revealScreen : undefined
+  const ui = useGroupedUi()
+  // A step can be collapsed or outside the activity window when its result arrives.
+  useEffect(() => {
+    if (!reveal) return
+    for (const tool of turnTools(turn.segments)) {
+      const entryId = tool.resultEntryId ?? tool.traceEntryId
+      if (!entryId || tool.status !== 'done' || tool.isError || tool.toolView?.spec.change !== 'create') continue
+      const change = readToolChange(tool.presentationMeta, tool.toolView)
+      if (change && 'openInWorkbench' in change && change.openInWorkbench && change.reference.target) {
+        reveal(entryId, tool.toolView.pluginId, conversationScreenRoute(change.reference.target, conversation.id, ui))
+      }
+    }
+  }, [reveal, turn.segments, conversation.id, ui])
 
   const { process: records, answer, lastText, busy, processState } = presentation
   const { pushNotice } = useStoreActions()
@@ -128,7 +148,7 @@ export const AssistantTurnView = memo(function AssistantTurnView({
   }
 
   return (
-    <TurnTouchedFilesContext.Provider value={touchedFiles}>
+    <TurnTouchedFilesContext.Provider value={workspaceFiles}>
       <div className="msg-ai-block" {...menu.triggerProps}>
         {turn.replySource && (turn.replyRenderer ? (
           <PluginUiView pluginId={turn.replyRenderer.pluginId} spec={turn.replyRenderer.spec} conversationId={conversation.id}

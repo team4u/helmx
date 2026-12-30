@@ -19,6 +19,8 @@ export function useTurnChanges(detail: ConversationDetail | undefined) {
     [items, id, cwd, treeWorkspaces])
 }
 
+export class MissingEditReceipt extends Error {}
+
 export const loadTurnEditDiff: PluginClientConversationPort['loadTurnEditDiff'] = async (conversationId, file, edit, signal) => {
   if (!edit.deferredResult) return edit.diff
   const { entryId, callId, toolName } = edit.deferredResult
@@ -37,5 +39,5 @@ export const loadTurnEditDiff: PluginClientConversationPort['loadTurnEditDiff'] 
       if (checked.value.replaced) return checked.value.diff
     }
   }
-  throw new Error(`Missing or mismatched edit receipt #${entryId}`)
+  throw new MissingEditReceipt(`Missing or mismatched edit receipt #${entryId}`)
 }

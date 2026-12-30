@@ -2,7 +2,7 @@
  * Shared backend contracts, constants, and JSON Schemas for `builtin:notes`.
  * All JSON Schema `description` fields remain plain English (no Chinese).
  */
-import { contextReferenceSchema, READ_TOOL_TRUNCATION_SCHEMA, s, SCHEMA_PRIMITIVES, TOOL_EDIT_DIFF_SCHEMA, type ContextReference, type Infer } from '@helmx/protocol/browser'
+import { contextReferenceSchema, READ_TOOL_TRUNCATION_SCHEMA, s, SCHEMA_PRIMITIVES, TEXT_EDIT_FIELDS, TEXT_EDIT_OPERATION, TOOL_EDIT_DIFF_SCHEMA, type ContextReference, type Infer } from '@helmx/protocol/browser'
 import type { NotesScope } from './scope-contract.js'
 
 export { NOTES_PLUGIN_ID, NOTES_PROFILE_ID, NOTES_SCREEN_ID, NOTES_META_DOC, NOTES_SOURCES_DOC, NOTES_DEFAULT_VAULT_ID, NOTES_VAULT_ID_RE } from './navigation.js'
@@ -255,28 +255,13 @@ export const GREP_OUTPUT_SCHEMA = s.object({
   truncated: s.boolean({ description: 'Whether additional matching lines were omitted due to maxMatches or the 32 KiB output budget' }),
 })
 
-const editLine = (description: string) => s.optional(s.integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description }))
-const NOTE_EDIT_FIELDS = {
-  oldText: s.optional(s.string({ minLength: 1, description: 'Exact text to replace (unique unless replaceAll is true)' })),
-  newText: s.optional(s.string({ description: 'Literal replacement text (empty string deletes)' })),
-  replaceAll: s.optional(s.boolean({ description: 'Replace every exact occurrence in the note or specified range' })),
-  allowEmbeddedMatch: s.optional(s.boolean({ description: 'Allow replaceAll to replace occurrences inside longer identifiers' })),
-  start: editLine('First line of the inclusive edit or search range. Requires revision.'),
-  end: editLine('Last line of the inclusive edit or search range. Requires revision.'),
-  before: editLine('Insert immediately above this line. Requires revision.'),
-  after: editLine('Insert immediately below this line. Requires revision.'),
-  text: s.optional(s.string({ minLength: 1, description: 'Text to insert with before or after, without line number labels' })),
-}
-
-const NOTE_TEXT_EDIT_SCHEMA = s.object(NOTE_EDIT_FIELDS)
-
 export const EDIT_INPUT_SCHEMA = s.object({
   ...VAULT_OPT,
   expectedBindingId: EXPECTED_BINDING,
   path: NOTE_PATH_PROP,
   revision: REVISION_OPT,
-  ...NOTE_EDIT_FIELDS,
-  edits: s.optional(s.array(NOTE_TEXT_EDIT_SCHEMA, { minItems: 1, maxItems: NOTES_EDIT_MAX_BATCH_EDITS, description: 'Atomic list of non-overlapping edits against one original snapshot. Omit top-level operation fields and append.' })),
+  ...TEXT_EDIT_FIELDS,
+  edits: s.optional(s.array(TEXT_EDIT_OPERATION, { minItems: 1, maxItems: NOTES_EDIT_MAX_BATCH_EDITS, description: 'Atomic list of non-overlapping edits against one original snapshot. Omit top-level operation fields and append.' })),
   append: s.optional(s.string({ minLength: 1, description: 'Markdown text to append at the end of the note. Omit other operation fields and edits.' })),
   expectedSha256: CAS_SHA_OPT,
 })
@@ -489,7 +474,7 @@ export type ReadNoteInput = Infer<typeof READ_INPUT_SCHEMA>
 export type GrepNoteInput = Infer<typeof GREP_INPUT_SCHEMA>
 export type GrepNoteMatch = Infer<typeof GREP_MATCH_SCHEMA>
 export type GrepNoteResult = Infer<typeof GREP_OUTPUT_SCHEMA>
-export type NoteTextEdit = Infer<typeof NOTE_TEXT_EDIT_SCHEMA>
+export type NoteTextEdit = Infer<typeof TEXT_EDIT_OPERATION>
 export type EditNoteInput = Infer<typeof EDIT_INPUT_SCHEMA>
 export type EditNoteResult = Infer<typeof EDIT_OUTPUT_SCHEMA>
 export type SaveNoteInput = Infer<typeof SAVE_INPUT_SCHEMA>

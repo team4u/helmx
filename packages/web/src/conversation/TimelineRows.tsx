@@ -11,6 +11,7 @@ import { ToolElapsed } from './ToolElapsed.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { ToolExpandedBody } from './ToolExpandedBody.js'
 import { useConversationVisibility } from './conversation-visibility-context.js'
+import { useDocumentChange } from './use-document-change.js'
 import { buildToolViewProps } from './timeline-plugins.js'
 import type { ToolTrace } from './timeline-model.js'
 import {
@@ -86,6 +87,7 @@ function FullAnswer({ entryId, ...props }: TraceRowProps & { entryId: number }) 
 function ToolRow({ tool, placement, conversationId, activity, onOpenDetail }: TraceRowProps) {
   const { t, locale } = useWebLocale()
   const { badge: model, ...line } = toolLinePresentation(tool, locale, activity ? 'compact' : 'full')
+  const { open } = useDocumentChange(tool, conversationId)
   const rowFailed = line.error
   const pane = useConversationVisibility()
   const reveal = pane?.conversationId === conversationId && pane.staged ? pane.revealScreen : undefined
@@ -133,6 +135,7 @@ function ToolRow({ tool, placement, conversationId, activity, onOpenDetail }: Tr
       hideTitle={!!activity && isCommand(tool)}
       errorLabel={rowFailed ? t('status.failed') : undefined}
       detail={detail}
+      navigation={open && activity !== 'compact' ? { label: t('common.openInWorkbench'), onClick: open } : undefined}
       status={
         !rowFailed && stats ? (
           <span className="trace-row-stats" title={stats.title}>

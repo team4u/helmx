@@ -131,7 +131,7 @@ describe('reading-experience', () => {
     assert.deepEqual(extractUnifiedDiffPaths(diff), ['src/app.ts'])
     assert.deepEqual([suggestCodeDownloadFilename(diff, 'diff'), suggestCodeDownloadFilename('const x = 1', 'typescript')], ['app.ts.diff', 'snippet.ts'])
 
-    const touched = [{ conversationId: 1, path: 'src/app.ts', displayPath: 'src/app.ts', outsideCwd: false, kind: 'edit' as const, addedLines: 3, removedLines: 1 }]
+    const touched = [{ key: 'src/app.ts', conversationId: 1, path: 'src/app.ts', displayPath: 'src/app.ts', outsideCwd: false, kind: 'edit' as const, addedLines: 3, removedLines: 1 }]
     assert.deepEqual([
       resolveCodeBlockChangeLink(diff, 'diff', touched)?.touchedFile?.addedLines,
       resolveCodeBlockChangeLink('// src/app.ts\nconst x = 1', 'ts', touched)?.path,

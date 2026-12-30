@@ -617,6 +617,7 @@ ctx.ui.command({
    | 内容 | 声明 | 展示方式 |
    | --- | --- | --- |
    | 执行步骤 | `placement: 'step'`（默认） | 普通步骤参与动态预览。提供短 `title`、`line` 和可选的 `detailClient` 即可使用宿主行。 |
+   | 文档创建与编辑 | `step` 声明 `change: 'create'` 或 `change: 'edit'` | 普通步骤按调用显示，成功写入的文档归入本轮变更。不可同时声明 `outcome`。 |
    | 过程日志 | `placement: 'log'` | 适合已在输入框上方显示进度的更新。展开过程可查看每次调用，失败仍参与动态预览。 |
    | 审批决定 | `step` 的 `meta` 来源中声明 `outcome` | 仅在实际作出决定时返回简短的 `LocalizedText`。成功结算后，决定替代标题并独立显示一次。计划名称等文字放在摘要里。 |
    | 异步派工 | `step` 的 `line` 声明摘要、模型和思考强度 | 每次派工按工具返回结算。点开详情可进入对应会话或工作台，持续进度由输入框上方的任务横幅显示。 |
@@ -624,6 +625,10 @@ ctx.ui.command({
    | 回答图文 | `toolView`，`placement: 'answer'` | 成功后与回答段落按生成顺序排列。 |
    | 后续操作 | `toolView`，`placement: 'after-answer'` | 成功后按调用顺序放在本段回答末尾、变更文件之前，例如讨论建议。 |
    | 插话、排队消息和后台汇报 | `timelineRenderer`，用 `kinds` 和 `matchMeta` 匹配 | 保持独立消息身份和时间线位置。记录用 `TimelineDetailRow`，单行显示任务名、已知模型与耗时，正文、复制和跳转放入详情。宿主统一一级行的左沿、排队状态和操作，并负责详情的前后切换与回焦。普通智能体消息和触发器输入使用相同的行布局。输入打断当前分组，回答和操作都不会越过插话。 |
+
+   文档变更使用 `@helmx/protocol` 的 `TOOL_CREATE_CHANGE_SCHEMA` 或 `TOOL_EDIT_CHANGE_SCHEMA` 作为 `presentationMetaSchema`，由 `projectPresentationMeta` 从实际结果投影 `path` 和本插件的整篇 `reference`。引用的 `provider / kind / id` 共同决定身份，`hint` 可区分同名来源。提供 `REFERENCE_PREVIEW_SLOT` 供就地预览，`target` 只能指向本插件的页面。创建回执的 `openInWorkbench` 仅在用户明确要求时设为 `true`。编辑回执提供 `replaced`、有界 `diff` 和可选 `hints`。失败、无变化或无有效回执时不产生变更项。
+
+   `useTurnChanges(detail)` 返回当前会话窗口内按轮分组的变更。使用 `file.key` 选择条目。带 `reference` 的文件通过引用打开，禁止将其路径作为工作区地址。通过 `useLoadTurnEditDiff()` 获取按需读取函数，仅对所选文件的 `edit.deferredResult` 调用 `load(detail.id, file, edit, signal)`。真实截断的差异只显示已返回的内容。
 
    `line` 按优先级列出 1 到 8 组顶层字段名。`input` 读取直接调用参数或匹配本插件 `actionId` 的动作参数，`meta` 读取 `presentationMeta`。宿主分别取首个有效的摘要、模型和决定，思考强度始终与模型同源。摘要接受 `LocalizedText` 或正整数编号（显示为 `#42`）。只声明适合在跨会话预览中公开的字段。宿主统一脱敏、裁剪与本地化。
 

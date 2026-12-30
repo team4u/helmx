@@ -8,8 +8,8 @@ import { envWithFileMutationQueue } from '@helmx/envfabric'
 import { createHash } from 'node:crypto'
 import type { JsonValue } from '@earendil-works/chord/json'
 import { defineTool, type ToolExecutionApi, type ToolExecutionResult, type ToolRegistration } from '@earendil-works/pi-durable'
-import { arr, bool, int, obj, opt, str, type Static } from '@earendil-works/pi-schema'
-import { EDIT_TOOL_RESULT_SCHEMA, WRITE_TOOL_META_SCHEMA, assertBoundedPresentationMeta, contentReferences, s, targetPathShape, TOOL_PRESENTATION_META_MAX_BYTES, type ContentProtection, type EditToolResult, type FileCasResult } from '@helmx/protocol'
+import { bool, obj, opt, str, unsafe, type Static } from '@earendil-works/pi-schema'
+import { EDIT_TOOL_RESULT_SCHEMA, TEXT_EDIT_FIELDS, TEXT_EDIT_OPERATION, type Infer, WRITE_TOOL_META_SCHEMA, assertBoundedPresentationMeta, contentReferences, s, targetPathShape, TOOL_PRESENTATION_META_MAX_BYTES, type ContentProtection, type EditToolResult, type FileCasResult } from '@helmx/protocol'
 import { throwIfToolAborted, type HelmxToolDeps } from '../tool-deps.js'
 import { applyTextEdits, editableRevision, extractEditOperations, fileRevision, formatRevisionLine, prepareEditArguments, projectEditableText, type TextEditRange } from '@helmx/env-io'
 import { assertCurrentProtection, authorizeReferences, captureFileText, captureToolText, ContentBoundaryError, redactAuthorizedValues, rejectTargetReferences, requireReferenceProtection } from './content-boundary.js'
@@ -220,26 +220,14 @@ export function createWriteTool(deps: HelmxToolDeps): ToolRegistration<typeof wr
   })
 }
 
-const line = (description: string) => opt(int({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description }))
-const editFields = {
-  oldText: opt(str({ minLength: 1, description: 'Exact text to match, including whitespace' })),
-  newText: opt(str({ description: 'Literal replacement (empty string deletes)' })),
-  replaceAll: opt(bool({ description: 'Replace every occurrence in the file or range' })),
-  allowEmbeddedMatch: opt(bool({ description: 'Allow replaceAll inside identifiers' })),
-  start: line('First line of the inclusive range'),
-  end: line('Last line of the inclusive range'),
-  before: line('Insert above this line'),
-  after: line('Insert below this line'),
-  text: opt(str({ description: 'Lines to insert, without line numbers' })),
-}
-
-const editParameters = obj({
-  path: str({ minLength: 1, description: 'Existing file path on the bound node' }),
-  revision: opt(str({ pattern: '^[0-9a-f]{64}$', description: 'File version from read(editable:true) or the last edit. Required for all line operations.' })),
-  ...editFields,
-  edits: opt(arr(obj(editFields), { minItems: 1, description: 'Atomic operations on one original snapshot. Omit single-operation fields.' })),
-  artifact: opt(bool({ description: 'Also register the result as a Web conversation artifact' })),
+const editInput = s.object({
+  path: s.string({ minLength: 1, description: 'Existing file path on the bound node' }),
+  revision: s.optional(s.string({ pattern: '^[0-9a-f]{64}$', description: 'File version from read(editable:true) or the last edit. Required for all line operations.' })),
+  ...TEXT_EDIT_FIELDS,
+  edits: s.optional(s.array(TEXT_EDIT_OPERATION, { minItems: 1, description: 'Atomic operations on one original snapshot. Omit single-operation fields.' })),
+  artifact: s.optional(s.boolean({ description: 'Also register the result as a Web conversation artifact' })),
 })
+const editParameters = unsafe<Infer<typeof editInput>>(editInput)
 
 export function createEditTool(deps: HelmxToolDeps): ToolRegistration<typeof editParameters> {
   return defineTool({

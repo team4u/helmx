@@ -778,7 +778,7 @@ test('run_action keeps the actual created path and applied edit diff in UI metad
   const { bindingId, target } = await h.invoke('read_text', { path, limit: 1 })
   const reference = {
     ...noteResource({ id: 'default', nodeId: 'local', bindingId }, path), target: `${target}&binding=${bindingId}`,
-    label: 'Report 2.md', hint: `default · ${path}`, icon: 'file-text',
+    label: 'Report 2.md', hint: 'default', icon: 'file-text',
   }
   assert.deepEqual(create, { reference, path, openInWorkbench: true })
   assert.deepEqual([edit.path, edit.replaced, edit.diff.addedLines, edit.diff.removedLines], [path, true, 1, 1])

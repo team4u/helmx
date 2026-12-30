@@ -41,6 +41,7 @@ import {
 } from './tool-body-model.js'
 import { useToolResultFullText, type BackfillEntry, type ToolResultFullTextState } from './use-tool-result-full-text.js'
 import { resolveWorkspaceFileRef } from './workspace-file-url.js'
+import { useDocumentChange } from './use-document-change.js'
 
 export interface ToolBodyProps { tool: ToolTrace; conversationId: number; resultFetch: ToolResultFullTextState }
 
@@ -78,7 +79,9 @@ function TraceDiffBlock({
     <div tabIndex={0} className={pending ? 'trace-diff trace-diff-pending' : 'trace-diff'}>
       {visible.map((row, idx) => {
         const prev = visible[idx - 1]
-        const showGap = !pending && row.kind === 'context' && prev?.kind === 'context' && 'oldLine' in row && 'oldLine' in prev && row.oldLine > prev.oldLine + 1
+        const showGap = !pending && prev && (
+          ('oldLine' in row && 'oldLine' in prev && row.oldLine > prev.oldLine + 1) ||
+          ('newLine' in row && 'newLine' in prev && row.newLine > prev.newLine + 1))
         const sign = row.kind === 'add' ? '+' : row.kind === 'remove' ? '−' : ' '
         const wordClass = row.kind === 'add' ? 'trace-diff-word-add' : 'trace-diff-word-remove'
         return (
@@ -126,11 +129,14 @@ function PendingDiffView({ pending }: { pending: PendingEditDiff | undefined }):
   return <TraceDiffBlock rows={pending.rows} numbered={false} pending truncatedNote={note} />
 }
 
-export function AppliedDiffView({ diff }: { diff: ToolEditDiff }): ReactNode {
+export function AppliedDiffView({ diff, hints }: { diff: ToolEditDiff; hints?: readonly string[] }): ReactNode {
   const { t } = useWebLocale()
   const rows = useMemo(() => decorateAppliedDiffRows(diff.rows), [diff])
   const note = diff.truncated ? t('conv.diff.someOmitted', { added: diff.addedLines, removed: diff.removedLines }) : undefined
-  return <TraceDiffBlock rows={rows} numbered={diff.lineNumbersKnown !== false} truncatedNote={note} />
+  return <>
+    {hints?.map((hint, index) => <div key={index} className="trace-tool-note">{hint}</div>)}
+    <TraceDiffBlock rows={rows} numbered={diff.lineNumbersKnown !== false} truncatedNote={note} />
+  </>
 }
 
 function TruncatedOutputFooter({ tool, resultFetch, hiddenNote }: { tool: ToolTrace; resultFetch: ToolResultFullTextState; hiddenNote?: string }): ReactNode {
@@ -543,6 +549,7 @@ export function ToolExpandedBody({ tool, conversationId, onClose, backfill }: {
 }): ReactNode {
   const { t } = useWebLocale()
   const resultFetch = useToolResultFullText(tool, conversationId, backfill)
+  const { change, open } = useDocumentChange(tool, conversationId)
   const Body = Object.hasOwn(TOOL_BODY_MAP, tool.toolName) ? TOOL_BODY_MAP[tool.toolName]! : GenericToolBody
   const failed = isToolFailed(tool)
   const view = tool.toolView
@@ -550,7 +557,16 @@ export function ToolExpandedBody({ tool, conversationId, onClose, backfill }: {
   const slotProps: ToolDetailProps | undefined = onClose ? { ...buildToolViewProps(tool, conversationId), status: tool.status, onClose } : undefined
   return (
     <div className="trace-tool-body">
-      {view && detailClient && slotProps ? (
+      {change && !detailClient ? <>
+        <ToolDetailSection title={change.path} actions={open && <Button size="sm" icon="columns" aria-label={t('common.openInWorkbench')}
+          onClick={() => { onClose?.(); open() }}><span className="pane-action-label">{t('common.openInWorkbench')}</span></Button>}>
+          {'diff' in change && (change.replaced ? <>
+            <div className="trace-section-label">{t('conv.edit.appliedDiffLabel')} · +{change.diff.addedLines} −{change.diff.removedLines}</div>
+            <AppliedDiffView diff={change.diff} hints={change.hints} />
+          </> : <span className="trace-tool-note">{t('conv.edit.noopNote')}</span>)}
+        </ToolDetailSection>
+        <RawToolData tool={tool} resultFetch={resultFetch} />
+      </> : view && detailClient && slotProps ? (
         <>
           <PluginUiView pluginId={view.pluginId} spec={{ client: detailClient }} conversationId={conversationId} slotProps={{ ...slotProps }} label={t('conv.tool.viewLabel', { name: tool.toolName })} />
           {failed ? <ToolOutput tool={tool} resultFetch={resultFetch} /> : tool.resultTruncation ? <TruncatedOutputFooter tool={tool} resultFetch={resultFetch} /> : null}

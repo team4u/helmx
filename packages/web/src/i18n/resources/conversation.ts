@@ -450,6 +450,8 @@ export const conversationMessages = defineMessages({
   'conv.workspaceFile.lineSingle': ['L{line}', '第 {line} 行'],
   'conv.workspaceFile.lineRange': ['L{start}-{end}', '第 {start}-{end} 行'],
   'conv.workspaceFile.clearLineSelection': ['Clear line highlight', '取消行定位'],
+  'conv.turn.created': ['New', '新建'],
+  'conv.turn.unchanged': ['Unchanged', '无改动'],
   'conv.turn.modifiedFilesAria': ['Modified files in this turn', '本轮修改的文件'],
   'conv.turn.modifiedFilesTitle': ['Modified files ({count})', '本轮变更文件 ({count})'],
   'conv.turn.modifiedFilesTitleCompact': ['Changes · {count} files', '本轮变更 · {count} 个文件'],
