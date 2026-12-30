@@ -11,12 +11,9 @@ import {
   type ConversationDetail,
   type ConversationDetailOptions,
   type ConversationEntry,
-  type ConversationGrepOptions,
-  type ConversationGrepResponse,
   type ConversationSummary, type QuietReplyInputs, type QuietReplySource,
 } from '@helmx/protocol'
 import type { SecretStash } from '../services/index.js'
-import { grepConversationEntries } from './conversation-grep.js'
 import { assistantTextOfModel, entryModelText, toConversationEntry } from './entries.js'
 import { projectPublicEntry, stripEntrySignatures } from './entry-projection.js'
 import {
@@ -240,13 +237,6 @@ export class ConversationDetailService {
       project(entry)
     }
     return stripEntrySignatures(entry)
-  }
-
-  grepConversation(options: ConversationGrepOptions, signal?: AbortSignal): Promise<ConversationGrepResponse> {
-    return grepConversationEntries(options, async (id, context) => {
-      this.host.getConversation(id)
-      return requireSdkConversation(this.host.harness, id, context)
-    }, (text) => this.host.stash.redact(text), signal)
   }
 
   encodeDetailCursor(conversationId: number, sdkCursor: Readonly<Record<string, unknown>>): string {

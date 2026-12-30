@@ -36,6 +36,7 @@ import { assertPluginOptional } from '../../plugins/plugin-lifecycle.js'
 import { stripUndefinedProperties } from '../../shared/json.js'
 import { normalizeProfileBody, parseDocNameParam } from '../../shared/request-validation.js'
 import type { AskService } from '../asks.js'
+import { requireCompleteInventory } from '../conversation-visibility.js'
 import type { ConversationService } from '../conversation-service.js'
 import { assertNotSelfConversationId, normalizeConversationSearchInput, readSanitizedPluginConfig, resolvePluginDoctorTarget } from '../guards/index.js'
 import { getModelDefaults, normalizeModelRefreshInput, updateModelDefaults } from '../model-config-helpers.js'
@@ -252,7 +253,7 @@ export type ProfileCommandsDeps = {
 const profileHooks = (deps: ProfileCommandsDeps): ProfileMutationHooks => ({
   assertModelEnabled: (providerId, modelId) => deps.models.assertModelEnabled(providerId, modelId),
   alignProfileConversations: (profileId) => deps.conversations.alignProfileConversations(profileId),
-  isProfileInUse: (profileId) => deps.conversations.listConversations().some((c) => c.profileId === profileId),
+  isProfileInUse: (profileId) => requireCompleteInventory(() => deps.conversations.listConversations({ profileId, limit: 1 }).length > 0),
 })
 
 export function createProfileCommands(deps: ProfileCommandsDeps, plugins: Pick<PluginHost, 'consumeCapability'>): CoreOperationCommands<typeof PROFILE_CORE_OPERATIONS> {

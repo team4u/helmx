@@ -29,6 +29,10 @@ export class InvocationScope {
       ...(scope?.conversationId !== undefined && { conversationId: scope.conversationId }) }
   }
 
+  readSubjects(): readonly string[] {
+    return this.calls.getStore()?.subjects ?? ['service:host']
+  }
+
   permits(pluginId: string, actionId: string): boolean {
     const allowed = this.calls.getStore()?.allowActions
     return !allowed || allowed.has(`${pluginId}.${actionId}`)

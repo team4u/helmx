@@ -111,6 +111,8 @@ test('跨项目移动要求来源、目标和每个受影响会话均允许管�
     await assertRejectsCode(() => move(), 'resource_forbidden', 403)
   }
   for (const cid of ids) {
+    restrict('user:owner', [[source, 'Admin'], [destination, 'Admin'], [conversationResource(cid), 'None']])
+    await assertRejectsCode(() => move(), 'resource_forbidden', 403)
     restrict('user:owner', [[source, 'Admin'], [destination, 'Admin'], [conversationResource(cid), 'Viewer']])
     await assertRejectsCode(() => move(), 'resource_forbidden', 403)
   }

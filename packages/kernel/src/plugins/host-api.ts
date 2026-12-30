@@ -54,6 +54,7 @@ export interface HostApiDependencies {
   tracker: PluginTaskTracker;
   options: Pick<PluginHostOptions, 'redactText' | 'sessionDocs'>;
   inStopWindow(): boolean;
+  withConversationQuery<T>(operation: () => T): T;
   list(): PluginSummary[];
   listUi(): PluginUiContribution[];
   listActions(): ActionManifest[];
@@ -431,9 +432,13 @@ export function wrapHostApi(state: PluginState, deps: HostApiDependencies): Helm
   }
 
   const api = forward(() => backend, 'host', { ...BACKEND_PORTS, ...OPTIONAL_BACKEND_PORTS });
+  const { listConversations, visitConversations, searchConversations } = api;
   // Explicit security / lifecycle / callback / custom-501 wrappers.
   Object.defineProperty(api, 'isClosing', { get: () => backend.isClosing(), enumerable: true });
   return Object.assign(api as typeof api & Pick<HelmxHostApi, 'isClosing'>, {
+    listConversations: (...args: Parameters<typeof listConversations>) => deps.withConversationQuery(() => listConversations(...args)),
+    visitConversations: (...args: Parameters<typeof visitConversations>) => deps.withConversationQuery(() => visitConversations(...args)),
+    searchConversations: (...args: Parameters<typeof searchConversations>) => deps.withConversationQuery(() => searchConversations(...args)),
     getConversation(id: number) {
       guard('host.getConversation');
       deps.assertConversationRead(id);

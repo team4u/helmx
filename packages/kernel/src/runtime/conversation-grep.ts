@@ -126,14 +126,16 @@ export async function grepConversationEntries(
   options: ConversationGrepOptions,
   load: (id: number, context: Context) => Promise<Pick<Conversation, 'entries'>>,
   redact: (text: string) => string,
+  canRead: (id: number) => boolean,
   signal?: AbortSignal,
 ): Promise<ConversationGrepResponse> {
   validateOrThrow(REQUEST_SCHEMAS.conversationGrep, options, 'Invalid conversations.grep input')
   signal?.throwIfAborted()
-  const { conversationIds, toolName, toolCallId, toolPhase, isError, afterResetOnly, cursor } = options
-  if (conversationIds === undefined) {
+  const { toolName, toolCallId, toolPhase, isError, afterResetOnly, cursor } = options
+  if (options.conversationIds === undefined) {
     throw new HelmxError('validation_error', 'Pass conversationIds when calling conversations.grep outside a conversation', 400)
   }
+  const conversationIds = options.conversationIds.filter(canRead)
   const roles = [...(options.roles ?? DEFAULT_ROLES)].sort()
   const needle = options.pattern?.toLowerCase()
   const limit = options.limit ?? DEFAULT_GREP_LIMIT

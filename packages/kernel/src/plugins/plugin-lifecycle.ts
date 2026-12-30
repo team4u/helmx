@@ -8,6 +8,7 @@ import {
   type PluginDefinition, type PluginDiagnosticError, type PluginInUseItem,
 } from '@helmx/protocol';
 import { emitDiagnostic, type KernelDiagnosticEmitter } from '../runtime/diagnostics.js';
+import { requireCompleteInventory } from '../runtime/conversation-visibility.js';
 import type { CapabilityRegistry } from './capability-registry.js';
 import type { CapabilityServiceRegistry } from './capability-service-registry.js';
 import type { PluginChannelRegistry } from './channel-registry.js';
@@ -117,7 +118,7 @@ async function runServiceStage(state: PluginState, stage: ServiceStage): Promise
     const fn = svc[stage];
     if (!fn || (stage === 'prepare' ? svc.prepared : !svc.started || svc.reconciled)) continue;
     try {
-      await fn();
+      await requireCompleteInventory(fn);
       if (stage === 'prepare') svc.prepared = true; else svc.reconciled = true;
     } catch (err) {
       throw err instanceof HelmxError ? err : new HelmxError(`plugin_service_${stage}_failed`, `Plugin ${state.definition.id} service ${svc.id} ${stage} failed: ${errorMessageOf(err)}`, 500, { pluginId: state.definition.id, serviceId: svc.id });
@@ -130,7 +131,7 @@ async function stopServices(state: PluginState): Promise<Array<{ serviceId: stri
   for (const svc of state.services.toReversed()) {
     if (!svc.started) continue;
     state.stopWindow = true;
-    try { await svc.stop(); }
+    try { await requireCompleteInventory(() => svc.stop()); }
     catch (err) { errors.push({ serviceId: svc.id, error: toJsonSafeError(err) }); }
     finally { state.stopWindow = false; svc.started = false; svc.reconciled = false; }
   }
@@ -141,7 +142,7 @@ async function startServices(state: PluginState): Promise<void> {
   try {
     for (const svc of state.services) {
       state.startWindow = true;
-      try { await svc.start(); }
+      try { await requireCompleteInventory(() => svc.start()); }
       finally { state.startWindow = false; }
       svc.started = true;
     }
@@ -542,7 +543,7 @@ async function collectPluginInUse(pluginId: string, state: PluginState, ctx: Plu
   for (const svc of state.services) {
     if (!svc.started || !svc.inUse) continue;
     let declared: PluginInUseItem[];
-    try { declared = await svc.inUse(); } catch (err) {
+    try { declared = await requireCompleteInventory(() => svc.inUse!()); } catch (err) {
       throw new HelmxError('plugin_in_use_check_failed', `Plugin ${pluginId} service ${svc.id} inUse check threw an error; refusing disable`, 500, { pluginId, serviceId: svc.id, error: toJsonSafeError(err) });
     }
     if (!Array.isArray(declared) || declared.some((i) => !isPlainObject(i) || typeof i['kind'] !== 'string' || !i['kind'] || typeof i['id'] !== 'string' || !i['id'] || typeof i['label'] !== 'string' || !i['label'])) {
@@ -566,7 +567,7 @@ async function collectPluginInUse(pluginId: string, state: PluginState, ctx: Plu
       usages.push({ kind: 'profile_model', id: p.id, label: `profile "${p.name || p.id}" uses default model ${p.model}` });
     }
   }
-  for (const c of await ignoreUnsupported(() => ctx.host.listConversations(), [])) {
+  for (const c of await ignoreUnsupported(() => requireCompleteInventory(() => ctx.host.listConversations()), [])) {
     if (usesProvider(c.model)) {
       usages.push({ kind: 'conversation_model', id: String(c.id), label: `conversation #${c.id} uses model ${c.model}` });
     }

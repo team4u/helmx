@@ -59,7 +59,7 @@ import {
   type ProductRouteHandler,
   type RouteContext,
 } from './http-utils.js'
-import { assertHubRead, assertReadable, eventDeliveryGuard, treeConversationIds } from './conversation-access.js'
+import { assertHubRead, assertReadable, eventDeliveryGuard } from './conversation-access.js'
 import { handleMcpDomain } from './mcp.js'
 import { handleActionsDomain, handlePluginSpecialRoute, type PluginRoutesTarget } from './plugin-routes.js'
 import { assertProcessAuth } from './process-auth.js'
@@ -150,19 +150,17 @@ const dispatchCoreOperations = createCoreOperationRouter(CORE_OPERATIONS, (kerne
   const redact = kernel.stash ? (text: string) => kernel.stash!.redact(text) : undefined
   const commands = createCoreCommands(kernel, kernel.plugins, { redact })
 
-  // Core commands already guard single-conversation reads. These routes also project other conversations.
-  type ReadKey = 'conversations.list' | 'conversations.search' | 'conversations.query' | 'conversations.grep'
-    | 'plugins.doc' | 'plugins.group_memberships' | 'asks.list' | 'omnibox.search' | 'omnibox.suggest'
+  type ReadKey = 'plugins.doc' | 'plugins.group_memberships' | 'asks.list' | 'omnibox.search' | 'omnibox.suggest'
     | 'profiles.read_resource' | 'skills.read' | 'skills.catalog'
   const reads: { [K in ReadKey]: CoreOperationHttpHandlerFn<CoreRpcContract[K]['input']> } = commands
   function read<K extends ReadKey>(
     key: K,
-    targets: (input: CoreRpcContract[K]['input'], callerId?: number) => readonly number[] | 'hub',
+    targets: (input: CoreRpcContract[K]['input']) => readonly number[] | 'hub',
     disclosed?: (result: CoreRpcContract[K]['output']) => Iterable<number>,
   ): CoreOperationHttpHandlerFn<CoreRpcContract[K]['input']> {
     const command = reads[key]
     return async (input, ctx) => {
-      const scope = targets(input, ctx.conversationId)
+      const scope = targets(input)
       const checks = scope === 'hub' ? [] : [...new Set(scope)].map(ctx.route.guardConversationRead)
       if (scope === 'hub') assertHubRead(ctx.route, kernel.plugins)
       const result = await command(input, ctx)
@@ -174,14 +172,9 @@ const dispatchCoreOperations = createCoreOperationRouter(CORE_OPERATIONS, (kerne
   }
   const single = ({ conversationId }: { conversationId?: number }) => conversationId === undefined ? [] : [conversationId]
   const scope = ({ conversationId }: { conversationId?: number }) => conversationId === undefined ? 'hub' as const : [conversationId]
-  const hits = ({ hits }: { hits: { conversationId: number }[] }) => hits.map(hit => hit.conversationId)
   return {
     ...commands,
-    'conversations.list': read('conversations.list', input => input.conversationIds ?? 'hub', page => page.conversations.map(c => c.id)),
-    'conversations.query': read('conversations.query', () => 'hub', treeConversationIds),
-    'conversations.search': read('conversations.search', input => input.conversationIds ?? scope(input), hits),
-    'conversations.grep': read('conversations.grep', (input, callerId) => input.conversationIds ?? scope({ conversationId: callerId }), hits),
-    'omnibox.search': read('omnibox.search', scope, result => result.messages.map(hit => hit.conversationId)),
+    'omnibox.search': read('omnibox.search', single, result => result.messages.map(hit => hit.conversationId)),
     'omnibox.suggest': read('omnibox.suggest', single),
     'profiles.read_resource': read('profiles.read_resource', single),
     'skills.read': read('skills.read', single),
@@ -327,7 +320,7 @@ export function createApiRouter(kernel: CoreRoutesTarget, redactor?: JsonRedacto
         const response = await result
         if (response) return response
       }
-      if (segments[0] === 'conversations') requireCaller()
+      if (segments[0] === 'conversations' || segments[0] === 'search') requireCaller()
       return (await core(ctx, redactor)) ?? routeNotFound(redactor)
     } catch (error) {
       if (error instanceof FileNotFoundError) return errorResponse(redactor, 404, 'not_found', error.message)

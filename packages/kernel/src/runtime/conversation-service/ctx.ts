@@ -24,6 +24,7 @@ import type { ArtifactService as SvcArtifactService, SecretStash } from '../../s
 import type { AskService } from '../asks.js'
 import type { ModelRegistry } from '../model-registry.js'
 import type { ConversationTracker } from '../conversations.js'
+import type { ConversationVisibility } from '../conversation-visibility.js'
 import type { EventHub } from '../events.js'
 import type { ExecutionTargetPort } from '../execution-ports.js'
 import type { ResolvedModelRef } from '../models.js'
@@ -62,6 +63,7 @@ export interface ConversationServiceOptions {
   readonly assertResultReady: (id: number, members: readonly number[]) => void
   readonly hasGroupMembership: (conversationId: number) => boolean
   readonly requiresHostTools: (conversationId: number) => boolean
+  readonly conversationVisibility: () => ConversationVisibility
   readonly guardConversationAccess: (id: number, ticks: readonly ResourceTick[], expectedGeneration?: number) => () => void
   readonly guardInputScopes: (conversationId: number, meta: Record<string, unknown>) => (() => void) | undefined
   readonly runInputHook: (payload: unknown) => Promise<{ action: string; value?: unknown; reason?: string; result?: unknown } | undefined>

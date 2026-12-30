@@ -14,19 +14,20 @@ export function explicitRoots(ctx: HelmxPluginContext, ids: number[]) {
 }
 
 /** Only execution ancestry participates. Ordinary forks are independent roots. */
-export function collectTrees(ctx: HelmxPluginContext, roots: number[] | 'global', rootId?: number) {
+export function collectTrees(ctx: HelmxPluginContext, roots: number[] | 'global' | { complete: number[] }, rootId?: number) {
   const children = new Map<number, number[]>()
   function parent(id: number, parentId: number) {
     const siblings = children.get(parentId)
     if (siblings) siblings.push(id)
     else children.set(parentId, [id])
   }
-  const selected = roots === 'global' ? [] : rootId === undefined ? roots : roots.filter(id => id === rootId)
+  const complete = typeof roots === 'object' && !Array.isArray(roots) ? roots.complete : undefined
+  const selected = Array.isArray(roots) ? roots.filter(id => rootId === undefined || id === rootId) : complete ?? []
   if (roots === 'global') ctx.host.visitConversations({ visit(c) {
     if (c.parentConversationId !== undefined) parent(c.id, c.parentConversationId)
     else if ((rootId === undefined || c.id === rootId) && !isConversationArchived(c)) selected.push(c.id)
   } })
-  else if (selected.length) ctx.host.visitConversations({ parent })
+  else if (selected.length) ctx.host.visitConversations({ parent, requireCompleteTrees: complete })
   const ids = new Set<number>()
   const trees: [number, ...number[]][] = []
   for (const id of selected) {

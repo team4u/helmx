@@ -139,6 +139,8 @@ export class PluginHost {
   private managementHostPort?: PluginManagementHost;
   private releaseConversationDeletedListener?: () => void;
   private conversationProjectionVersion = 0;
+  private membershipVersion = 0;
+  get conversationMembershipRevision(): number { return this.membershipVersion; }
   get conversationProjectionRevision(): number { return this.conversationProjectionVersion; }
   private readonly fallbackEmitDiagnostic: KernelDiagnosticEmitter;
   private readonly invocation: InvocationScope;
@@ -171,6 +173,7 @@ export class PluginHost {
         emitSessionDocUpdated: (doc) => {
           if (this.plugins.get(doc.pluginId)?.conversationGroups?.some(g => g.membershipDoc === doc.name)) {
             this.conversationProjectionVersion += 1;
+            this.membershipVersion += 1;
             options.host.emitEvent('conversation.upsert', options.host.getConversation(doc.conversationId));
           }
           options.host.emitEvent('plugin.session_doc.updated', { type: 'plugin.session_doc.updated', doc });
@@ -774,6 +777,10 @@ export class PluginHost {
     return this.invocation.run(caller, conversationId, operation);
   }
 
+  conversationQuerySubjects(): readonly string[] {
+    return this.invocation.readSubjects();
+  }
+
   resolveConversationMembership(id: number) {
     const owner = this.conversationInitializer();
     if (!owner) return;
@@ -1004,6 +1011,7 @@ export class PluginHost {
         },
         backend: this.options.host, tracker: this.tracker, options: this.options,
         list: () => this.list(), listUi: () => this.listUi(), listActions: () => this.listActions(),
+        withConversationQuery: operation => this.invocation.run(caller, undefined, operation),
         captureDelegation: () => this.invocation.capture(pluginId),
         assertConversationRead: id => this.invocation.run(caller, undefined, () => this.assertConversationAccess(id, 'read')),
         assertResourceAccess: (chain, tick, id, limit) => this.invocation.run(caller, id, () => this.assertResourceAccess(chain, tick, id), limit),
