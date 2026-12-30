@@ -176,6 +176,8 @@ interface Waiter {
 }
 
 export class NodeRegistry {
+  // Node names identify a remote filesystem only within this registry, across reconnects.
+  readonly remoteFileScope = randomUUID()
   readonly #connections = new Map<string, NodeConnection>()
   readonly #waiters = new Set<Waiter>()
   readonly #heartbeatIntervalMs: number

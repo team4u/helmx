@@ -208,15 +208,18 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
   const execution: ExecutionPort = {
     envFor: freshBase,
     envForTarget(target) {
-      let base: ExecutionEnv
-      if (target.conversationId === undefined) {
-        base = freshBase(target.nodeId, target.cwd)
-      } else {
-        const key = `${target.nodeId}\u0000${target.cwd}\u0000${target.conversationId}`
-        base = bases.get(key) ?? freshBase(target.nodeId, target.cwd)
+      const { nodeId, conversationId } = target
+      if (conversationId === undefined) return createScopedExecutionEnv(freshBase(nodeId, target.cwd), target, envOptions, { cliBinDir })
+      const keyFor = (cwd: string) => `${nodeId}\u0000${cwd}\u0000${conversationId}`
+      const baseForCwd = (cwd: string, previous?: ExecutionEnv) => {
+        // A retained scope must not repopulate the cache after eviction or disposal.
+        if (previous && bases.get(keyFor(previous.cwd)) !== previous) return freshBase(nodeId, cwd)
+        const key = keyFor(cwd)
+        const base = bases.get(key) ?? freshBase(nodeId, cwd)
         bases.set(key, base)
+        return base
       }
-      return createScopedExecutionEnv(base, target, envOptions, cliBinDir === undefined ? {} : { cliBinDir })
+      return createScopedExecutionEnv(baseForCwd(target.cwd), target, envOptions, { cliBinDir, baseForCwd })
     },
     isOnline: (nodeId) => nodeId === 'local' || registry.getNodeEnvRpc(nodeId) !== undefined,
     waitForOnline: async (nodeId, ctx) => nodeId === 'local' || (await registry.waitForNodeOnline(nodeId, ctx)) !== undefined,
@@ -326,7 +329,7 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
         getNodeEnvRpc: (id) => registry.getNodeEnvRpc(id),
       }, nodeId, rootPath, opts, signal),
 
-    withTargetLock: createTargetLock({ nodePlatformOf: (id) => execution.nodePlatformOf(id) }),
+    withTargetLock: createTargetLock({ remoteFileScope: registry.remoteFileScope, nodePlatformOf: (id) => execution.nodePlatformOf(id) }),
 
     scopedFs: (target) =>
       createScopedNodeFs({

@@ -7,6 +7,7 @@ import type { CleanupRegistrar } from '@helmx/test-kit/node'
 import { deferred } from '@helmx/test-kit'
 import type { EnvExecInput } from '@helmx/protocol'
 import { RemoteExecutionEnv, type HubConnectionLocal } from '../src/index.js'
+import { testRegistryOf } from '../src/testing.js'
 import { createTestFabric, createTestRegistry, FakeSocket, registerFakeNode, type FabricOpts } from './helpers/envfabric-fixtures.js'
 
 async function runNodeEnv(
@@ -68,6 +69,52 @@ test('local ScopedEnv env isolation: strips host HELMX_* vars, blocks forged/cas
     const value = await runNodeEnv(t, options, { conversationId: id }, expr, env)
     assert.deepEqual(typeof expected === 'string' ? value : JSON.parse(value), expected)
   }
+})
+
+test('two fabrics sharing a target descriptor isolate cwd, exec bindings, caches and node disposal', async t => {
+  const target = { nodeId: 'box', cwd: '/work', conversationId: 42 }
+  async function open(name: string) {
+    const fabric = createTestFabric(t, {
+      authenticate: () => true,
+      envOptions: ({ cwd }) => ({ HELMX_CWD: cwd, INSTANCE: name }),
+    })
+    const calls: EnvExecInput[] = []
+    const socket = await registerFakeNode(testRegistryOf(fabric), target.nodeId, { hostname: name, rpc: {
+      envExec: async (input: EnvExecInput) => {
+        calls.push(input)
+        return { ok: true, value: { exitCode: 0 } }
+      },
+    } })
+    return { fabric, socket, calls, env: fabric.execution.envForTarget(target) }
+  }
+  const [a, b] = await Promise.all([open('a'), open('b')])
+  const shared = a.fabric.execution.envForTarget(target)
+  a.env.cwd = '/other'
+  async function check(instance: typeof a, name: string, cwd: string, env = instance.env) {
+    assert.equal(env.cwd, cwd)
+    assert.equal(env.target.cwd, cwd)
+    assert.ok((await env.exec('pwd', {}, BACKGROUND_CONTEXT)).ok)
+    const call = instance.calls.at(-1)!
+    assert.deepEqual([call.cwd, call.env?.HELMX_CWD, call.env?.INSTANCE], [cwd, cwd, name])
+  }
+  await Promise.all([check(a, 'a', '/other'), check(b, 'b', '/work')])
+  assert.equal(target.cwd, '/work')
+  await check(a, 'a', '/work', shared)
+  await check(a, 'a', '/work', a.fabric.execution.envForTarget(target))
+
+  a.fabric.execution.evictConversation(target.conversationId)
+  shared.cwd = '/evicted'
+  assert.deepEqual([a.fabric.debugBaseCount(), b.fabric.debugBaseCount()], [0, 1])
+  const active = a.fabric.execution.envForTarget(target)
+  const waiting = a.fabric.execution.waitForOnline('absent', BACKGROUND_CONTEXT)
+  await a.fabric.dispose()
+  active.cwd = '/disposed'
+  assert.equal(await waiting, false)
+  assert.deepEqual([a.socket.readyState, b.socket.readyState], [a.socket.CLOSED, b.socket.OPEN])
+  assert.deepEqual([a.fabric.debugBaseCount(), b.fabric.debugBaseCount()], [0, 1])
+  assert.equal(b.fabric.control.get('box')?.hostname, 'b')
+  await check(b, 'b', '/work')
+  assert.equal(b.calls.length, 2)
 })
 
 test('newer connection supersedes old connection without routing stale callbacks; aborted/closed offline wait never hangs', async (t) => {

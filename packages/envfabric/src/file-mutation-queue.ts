@@ -26,7 +26,8 @@ export const sharedFileMutationMutex = new KeyedAsyncMutex({
   onEnqueue: (event) => { for (const listener of [...enqueueListeners]) listener(event) },
 })
 
-export const lockNamespaceForNodeId = (nodeId: string): string => (nodeId === 'local' ? 'node:local' : `remote:${nodeId}`)
+export const remoteFileSystemId = (nodeId: string, scope?: string): string =>
+  scope === undefined ? `remote:${nodeId}` : `remote:${scope}:${nodeId}`
 export const normalizeLockNamespace = (envId: string): string => (envId === 'local' ? 'node:local' : envId)
 
 export function normalizeRemoteLockPath(rawPath: string, shapeHint?: 'posix' | 'win32'): string {

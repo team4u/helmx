@@ -24,9 +24,11 @@ import {
 import { withinRpcDeadline } from '@helmx/env-io'
 import { errorMessageOf, HelmxError, pickDefinedFields, type BoundedFileReadResult, type ScopedFileReadOptions, type EnvExecOutputEvent, type EnvWatchEvent, type FileCasResult, type NodeEnvRpcFunctions, type RpcEnvError, type RpcResult } from '@helmx/protocol'
 import { ExecOutputHub } from './exec-output.js'
+import { remoteFileSystemId } from './file-mutation-queue.js'
 import { openRemoteWatch, type StopWatch } from './remote-watch.js'
 
 export interface NodeRpcResolver {
+  readonly remoteFileScope?: string
   subscribeWatch?(nodeId: string, rpc: NodeEnvRpcFunctions, watchId: string, sink: (event?: EnvWatchEvent) => void): (() => void) | undefined
   getNodeEnvRpc(nodeId: string): NodeEnvRpcFunctions | undefined
   waitForNodeOnline?(nodeId: string, context: Context): Promise<NodeEnvRpcFunctions | undefined>
@@ -41,7 +43,6 @@ export interface RemoteExecutionEnvOptions {
 }
 
 const DEFAULT_RPC_WAIT_TIMEOUT_MS = 30_000
-const VOID_OK: Result<void, FileError> = { ok: true, value: undefined }
 let execSeq = 0
 
 const fileError = (error: RpcEnvError, path?: string): FileError =>
@@ -75,7 +76,7 @@ export class RemoteExecutionEnv implements ExecutionEnv {
   constructor(resolver: NodeRpcResolver, options: RemoteExecutionEnvOptions, outputHub = new ExecOutputHub()) {
     this.#resolver = resolver
     this.cwd = options.cwd
-    this.id = `remote:${options.nodeId}`
+    this.id = remoteFileSystemId(options.nodeId, resolver.remoteFileScope)
     this.#nodeId = options.nodeId
     this.#outputHub = outputHub
     this.#rpcWaitTimeoutMs = options.rpcWaitTimeoutMs ?? DEFAULT_RPC_WAIT_TIMEOUT_MS
@@ -141,7 +142,7 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 
   async #callVoid(fn: (rpc: NodeEnvRpcFunctions) => Promise<RpcResult<null>>, context: Context, path?: string): Promise<Result<void, FileError>> {
     const r = await this.#call(fn, context, path)
-    return r.ok ? VOID_OK : r
+    return r.ok ? { ok: true, value: undefined } : r
   }
 
   /** Open a generation-guarded remote reader handle and provide a shared `call`/`close` helper. */
