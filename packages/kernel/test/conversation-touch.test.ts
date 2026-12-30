@@ -99,6 +99,9 @@ test('rewriting an exchange rolls back to surviving history even across a lost m
   assert.equal(conversations.getConversation(id).touchedAt, retained)
   gate.resolve('replacement')
   await conversations.waitForIdle(id)
+  const replacement = (await conversations.getConversationDetail(id)).entries.findLast(e => e.kind === 'helmx.input')!
+  kernel.__faux.setResponses([answer('second replacement', Date.now())])
+  await submitAndWait(conversations, id, 'replace again', { replaceFromEntryId: replacement.id })
   const after = conversations.getConversation(id)
   assert.equal(after.touchedAt, retained)
   await kernel.close()

@@ -20,7 +20,7 @@ type MetadataPage = Pick<ConversationTreeQueryResult, 'groups' | 'coverage' | 'o
 type MetadataCatalog = { revision: string; pages: Map<number, MetadataPage> }
 type DirectoryGroup = DirectoryOption['groups'][number] & { nodeId?: string; cwd?: string }
 type Memberships = Pick<ReadonlyMap<number, DirectoryGroup>, 'get' | 'has'>
-type Directory = { key: string; label: string; groups: Map<string, DirectoryGroup>; byConversation: Memberships }
+type Directory = { key: string; label: string; groups: Map<string, DirectoryGroup>; byConversation: Memberships; readMembership?: (id: number) => string | null }
 type DirectoryHost = Pick<PluginHost, 'listUi' | 'getPublicDoc'>
 
 function publicQueryDoc(host: DirectoryHost, pluginId: string, name: string): unknown {
@@ -51,7 +51,7 @@ function readDirectory(value: unknown, redact: Redact, readMembership?: (id: num
       get: id => groups.get(readMembership(id) ?? ''),
       has: id => readMembership(id) !== null,
     }
-    return { groups: publicGroups, byConversation }
+    return { groups: publicGroups, byConversation, readMembership }
   }
   if (!isRecord(value.byConversation)) return
   const byConversation = new Map<number, DirectoryGroup>()
@@ -441,17 +441,23 @@ function filterOptions(query: Query, directories: ReadonlyMap<string, Directory>
 
 function rowIndex(query: Query, snapshot: QuerySnapshot) {
   const groupOf = treeGrouping(query, snapshot)
+  const memberships = [...snapshot.directories.directories.values()].flatMap(d => d.readMembership ?? [])
+  // Runtime model switches and flag edits during an approval need not advance the CAS sequence.
+  function memberKey(c: TreeMember) {
+    return `${c.id},${c.stateChangeSeq},${c.touchedAt},${Number(c.pinned)}${Number(c.unread)},${JSON.stringify(c.model)}`
+  }
   const sections = new Map<string, ConversationTreeRows>(), details = new Map<number, Detail>()
   let estimatedRowBytes = 0
   function append(tree: Tree, hits: TreeMember[]) {
     const { root, detail, members, background, position } = tree
-    let projection = `\n${root.id},${root.stateChangeSeq},${root.touchedAt},${JSON.stringify(tree.label)}`
+    let projection = `\n${memberKey(root)},${JSON.stringify(tree.label)}`
+    for (const read of memberships) projection += `,${JSON.stringify(read(root.id))}`
     if (detail) {
       details.set(root.id, detail)
       estimatedRowBytes += (detail.activity ? 384 : 144) + 8 * ((detail.descendants?.length ?? 0) + (detail.activity?.attentionIds?.length ?? 0))
       // Ancestor and representative changes invalidate cards without disturbing pagination.
       projection += JSON.stringify([detail.status, detail.representativeId, detail.activity])
-      for (const c of members) if (c !== root) projection = extendRevision(projection, `:${c.id},${c.parentConversationId},${c.stateChangeSeq},${c.touchedAt}`)
+      for (const c of members) if (c !== root) projection = extendRevision(projection, `:${c.parentConversationId},${memberKey(c)}`)
     }
     // Date grouping can place a root and its matching descendants in different groups.
     const sharedGroup = query.groupBy === 'date' ? undefined : groupOf(tree, root)

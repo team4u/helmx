@@ -1,5 +1,5 @@
 import type { EntryRecord, Tx } from '@earendil-works/pi-durable'
-import { isPlainObject } from '@helmx/protocol'
+import { HelmxError, isPlainObject } from '@helmx/protocol'
 import { historyPages, rewindIntervalOf } from './conversation-pagination.js'
 import { inputDeliveryTime } from './entries.js'
 import { replyTime } from './reading-index.js'
@@ -20,17 +20,25 @@ function exchangeTime(entry: EntryRecord): number | undefined {
 
 function retainedAt(entry: EntryRecord) {
   const at = isPlainObject(entry.data) && entry.data.retainedTouchedAt
-  return typeof at === 'number' && Number.isSafeInteger(at) && at >= 0 ? at : undefined
+  if (typeof at !== 'number' || !Number.isSafeInteger(at) || at < 0) {
+    throw new HelmxError('invalid_rewind_entry', `Missing exchange time on history overwrite marker ${entry.id}`, 500)
+  }
+  return at
 }
 
 /** The replacement input precedes its marker in the same SDK commit. Keep that input while
  * dropping the old suffix, even when its timestamps are newer than the replacement's. */
 export function projectTouch(meta: Clock, entries: readonly EntryRecord[], through: number): number {
-  let base = meta.touchedAt, added = 0
-  for (const entry of entries) {
-    if (entry.id <= meta.touchThrough || entry.id > through || entry.conversationId !== meta.id) continue
-    if (entry.kind === 'helmx.rewind') base = retainedAt(entry) ?? base
-    else added = Math.max(added, exchangeTime(entry) ?? 0)
+  let base = meta.touchedAt, added = 0, floor = meta.touchThrough
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i]!
+    if (entry.id <= floor) break
+    if (entry.id > through || entry.conversationId !== meta.id) continue
+    const cut = rewindIntervalOf(entry)
+    if (cut) {
+      base = retainedAt(entry)
+      floor = cut.through
+    } else added = Math.max(added, exchangeTime(entry) ?? 0)
   }
   return Math.max(meta.createdAt, base, added)
 }
@@ -49,7 +57,7 @@ async function readTouch(tx: Tx, id: number, through: number, floor: number, che
       if (entry.id <= stop || entry.conversationId !== id) return Math.max(base, latest)
       const cut = rewindIntervalOf(entry)
       if (cut) {
-        base = retainedAt(entry) ?? await retainedTouch(tx, id, cut.from)
+        base = retainedAt(entry)
         stop = cut.through
         continue
       }
@@ -62,8 +70,11 @@ async function readTouch(tx: Tx, id: number, through: number, floor: number, che
   return Math.max(base, latest)
 }
 
-export function retainedTouch(tx: Tx, id: number, before: number): Promise<number> {
-  return before <= 1 ? Promise.resolve(0) : readTouch(tx, id, before - 1, 0)
+export async function retainedTouch(tx: Tx, id: number, before: number, tail: readonly EntryRecord[]): Promise<number> {
+  // Rewriting the replacement itself cuts just before its marker. Its immediate predecessor may be erased.
+  const marker = tail.find(e => e.kind === 'helmx.rewind' && (rewindIntervalOf(e)?.through ?? Infinity) < before)
+  if (marker) return retainedAt(marker)
+  return before <= 1 ? 0 : readTouch(tx, id, before - 1, 0)
 }
 
 /** Never include inherited entries or commits buffered after the observed snapshot. */

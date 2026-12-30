@@ -194,12 +194,11 @@ export class HookBridge {
               } else delete response.helmxReplySource
               if (quiet && !reply) response.helmxQuiet = true
               else delete response.helmxQuiet
-              // Keep visible reports readable. Stamp their audience before ownership or run inputs change.
+              // Agent-only child turns report to the parent. Human interventions and published replies stay public.
               delete response.helmxInternalReply
-              if (!quiet && success && !toolRound && inputs.length && inputs.every(input => input.origin === 'agent')) {
-                const internal = isInternalTurn(inputs)
-                const summary = internal ? undefined : this.options.safeSummary(api.conversationId)
-                if (internal || (summary?.parentConversationId !== undefined && summary.ownedBy === 'helmx')) response.helmxInternalReply = true
+              if (!quiet && success && !toolRound && inputs.length && inputs.every(input => input.origin === 'agent') &&
+                (isInternalTurn(inputs) || this.options.safeSummary(api.conversationId)?.parentConversationId !== undefined)) {
+                response.helmxInternalReply = true
               }
               if (toolRound) return
               if (this.options.shouldResetRuntimeModelOnRunEnd?.(api.conversationId) !== true) return

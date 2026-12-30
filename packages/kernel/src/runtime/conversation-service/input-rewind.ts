@@ -334,7 +334,7 @@ async function rewriteConversationFrom(
           }
           if (e.kind !== 'helmx.rewind' && numId !== baselineSystemId) omittedEntryIds.push(numId)
         }
-        const retainedTouchedAt = await retainedTouch(tx, id, replaceFromEntryId)
+        const retainedTouchedAt = await retainedTouch(tx, id, replaceFromEntryId, tailEntries)
         assertBeforeRewrite()
         const submissionId: SubmissionId = await conversation.admit(tx, {
           type: 'input', content: queued.content, whenBusy: 'reject', requestId: newInput.finalInput.id, entry: queued.entry,

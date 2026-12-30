@@ -561,6 +561,13 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     for (const row of rows) row.tags = [ARCHIVED_TAG]
     const catalog = { groupKey: undefined, groupsOnly: true, includeOptions: false, bucket: 'archived' } as const
     const archived = query(catalog)
+    // Pinned edits made during an approval and runtime overrides can preserve the CAS sequence.
+    rows[0]!.pinned = true
+    const pinned = query(catalog)
+    assert.equal(pinned.rowsRevision, archived.rowsRevision)
+    assert.notDeepEqual(pinned.groups, archived.groups)
+    rows[0]!.model = 'other/model'
+    assert.notDeepEqual(query(catalog).groups, pinned.groups)
     rows[0]!.cwd = '/b'
     rows[1]!.cwd = '/a'
     const moved = query(catalog)
@@ -794,8 +801,13 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     ] })
     await apiErr(k, 'POST', '/api/plugins/group-memberships', 400, 'validation_error', { pluginId, name, conversationIds: [root.id, root.id] })
     const query = () => k.queryConversationTrees({ scope, q: `#${child.id}` })
+    const unscoped = () => k.queryConversationTrees({ q: `#${root.id}` })
+    const beforeMove = await unscoped()
     assert.equal((await query()).page, null)
     move(root.id, 'a')
+    const moved = await unscoped()
+    assert.equal(beforeMove.rowsRevision, moved.rowsRevision)
+    assert.notEqual(beforeMove.groups[0]?.projectionRevision, moved.groups[0]?.projectionRevision)
     assert.deepEqual((await query()).page?.rows.map(row => [row.root.id, row.rowId]), [[root.id, child.id]])
     assert.deepEqual(await postOk(k, 'plugins', 'group_memberships', { pluginId, name, conversationIds: [root.id] }), {
       items: [{ conversationId: root.id, status: 'known', groupId: 'a' }],

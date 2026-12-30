@@ -693,7 +693,7 @@ describe('ConversationTracker real SDK timeline and live events', () => {
     assert.equal(indexed.length, 1)
     assert.equal(new Set(indexed.map((i) => i.entryId)).size, 1)
     const entryId = indexed[0]!.entryId
-    await conv.submit({ type: 'write', entry: { kind: 'helmx.rewind', data: { fromEntryId: entryId, throughEntryId: entryId } } }, BACKGROUND_CONTEXT)
+    await conv.submit({ type: 'write', entry: { kind: 'helmx.rewind', data: { fromEntryId: entryId, throughEntryId: entryId, retainedTouchedAt: 0 } } }, BACKGROUND_CONTEXT)
     assert.equal(await sdk.tracker.getLastAssistantText(id), undefined)
   })
 })
