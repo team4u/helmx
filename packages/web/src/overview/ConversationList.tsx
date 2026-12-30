@@ -277,9 +277,11 @@ const OverviewCardView = memo(function OverviewCardView(props: CardProps) {
     : <OverviewRootCard {...props} />
 }, ({ card, project, cardPendingAsks, ...rest }, next) => {
   const { card: other, project: nextProject, cardPendingAsks: nextAsks, ...nextRest } = next
-  // Revalidation rebuilds query DTOs even for unchanged visible rows. Embedded trees also carry Sets and use identity.
-  return shallow(rest, nextRest) && shallow(project, nextProject) && shallow(cardPendingAsks, nextAsks) &&
-    (card === other || !rest.ctx.embedded && sameJsonValue(card, other))
+  if (!shallow(rest, nextRest) || !shallow(project, nextProject) || !shallow(cardPendingAsks, nextAsks)) return false
+  if (card === other) return true
+  // Wire rows can be rebuilt on revalidation. Local slots rely on the exact list snapshot to read usage.
+  return !rest.ctx.embedded && (card.rootCursor !== undefined || card.root === other.root) &&
+    (card.activeSourceCursor !== undefined || card.activeSource === other.activeSource) && sameJsonValue(card, other)
 })
 
 function OverviewRootCard({
@@ -372,7 +374,7 @@ function OverviewRootCard({
   </>
   const hasSubtitle = leadingParts.length > 0 || liveTimerNode !== null || trailingSummary !== null
   const runningSubtitle = running && <>
-    {card.activeSource ? <OverviewRunningActivity rootId={card.root.id} conversation={card.activeSource} showProgress={!extra?.restricted && !(ctx.embedded && card.activeSource.quiet)} overview={!ctx.embedded} />
+    {card.activeSource ? <OverviewRunningActivity rootId={card.root.id} conversation={card.activeSource} cursor={card.activeSourceCursor} showProgress={!extra?.restricted && !(ctx.embedded && card.activeSource.quiet)} overview={!ctx.embedded} />
       : <span className="overview-running-activity truncate">{ctx.embedded && text ? text : t('status.running')}</span>}
     {(hasSubtitle || runningDescLabel) && <div className="overview-running-footer">
       {hasSubtitle && <div className="overview-running-metadata">{metadata}
@@ -419,7 +421,7 @@ function OverviewRootCard({
         </div>
       </> : undefined}
       context={<>
-        {!extra?.restricted && <OverviewCardSlot summary={card.root} members={card.tree.members} />}
+        {!extra?.restricted && <OverviewCardSlot summary={card.root} cursor={card.rootCursor} members={card.tree.members} />}
         {collapseByDefault && descToggle}
       </>}
       {...contextMenu.triggerProps}

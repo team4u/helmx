@@ -139,7 +139,7 @@ export function usePagedOverview({ filters, enabled, scope, active, day, collaps
             const { row, seq } = hot
             const localMembers = membersByRoot.get(row.root.id) ?? []
             const sources = row.attentionIds?.flatMap(id => byId.get(id) ?? attentionById.get(id) ?? []) ?? []
-            card = projectQueryCard(row, seq, latest, [...localMembers, ...sources], background, t, profileNames.get(row.root.profileId), !!text, !!profileId)
+            card = projectQueryCard(row, { bootId: result.bootId, seq }, latest, [...localMembers, ...sources], background, t, profileNames.get(row.root.profileId), !!text, !!profileId)
             items.push(card)
           }
           const index = segment.start + offset

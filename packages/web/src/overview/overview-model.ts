@@ -2,6 +2,7 @@ import {
   CONVERSATION_TREE_BUCKETS, CONVERSATION_TREE_MAX_QUERY_LENGTH, compareConversationRecency, isConversationRunning,
   type ConversationSummary, type ConversationTreeBucket, type ConversationTreeQueryResult, type ConversationTreeRow,
 } from '@helmx/protocol/browser'
+import type { SseCursor } from '../lib/live-state.js'
 import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
 import { composeHonestTreeSummary, resolveViewedAttentionBucket, type AttentionTreeAggregate } from '../shell/attention-model.js'
 import { byRecency, conversationSubtreeIds, isWaitingForUser, type ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
@@ -55,6 +56,9 @@ export interface OverviewCard {
   root: ConversationSummary
   bucket: OverviewCardBucket
   activeSource?: ConversationSummary
+  /** Only wire projections need a watermark. A row can mix local and remote summaries. */
+  rootCursor?: SseCursor
+  activeSourceCursor?: SseCursor
   hasWaiting: boolean
   hasError: boolean
   representative: ConversationSummary
@@ -240,9 +244,10 @@ export function cardFromTree(agg: AttentionTreeAggregate, background: Conversati
   return card
 }
 
-export function projectQueryCard(row: ConversationTreeRow, seq: number, read: (wire: ConversationSummary, seq: number) => ConversationSummary,
+export function projectQueryCard(row: ConversationTreeRow, cursor: SseCursor, read: (wire: ConversationSummary, seq: number) => ConversationSummary,
   localMembers: readonly ConversationSummary[], background: ConversationBackgroundIndex, t: WebMessageTranslator,
   profileName?: string, searching = false, profileFiltered = false): OverviewCard {
+  const { seq } = cursor
   const root = read(row.root, seq)
   const representative = read(row.representative, seq)
   const child = row.childMatch && read(row.childMatch, seq)
@@ -253,6 +258,7 @@ export function projectQueryCard(row: ConversationTreeRow, seq: number, read: (w
   const tree = { members: [...members.values()], descendantCount: row.descendantCount }
   const direct = searching || profileFiltered && (row.hasWaiting || row.hasError)
   const common = {
+    rootCursor: root === row.root ? cursor : undefined,
     serverDescendantCount: row.descendantCount,
     subtreeRevision: row.subtreeRevision,
     targetConversationId: row.targetConversationId,
@@ -268,6 +274,7 @@ export function projectQueryCard(row: ConversationTreeRow, seq: number, read: (w
     backgroundSummary, activeDescendantCount: row.activeDescendantCount }
   return {
     ...common, ...facts, tree, activeSource, profileLabel,
+    activeSourceCursor: wireActive && activeSource === wireActive ? cursor : undefined,
     bucket: row.bucket, hasWaiting: row.hasWaiting, hasError: row.hasError,
     waitingConversationId: row.waitingConversationId, waitingSince: row.waitingSince, runningSince: row.runningSince,
     automated: root.ownedBy === 'helmx', summaryText: composeHonestTreeSummary({ ...facts, t }),

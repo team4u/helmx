@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useSyncExternalStore } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import { useStore } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 import { createStore, type StoreApi } from 'zustand/vanilla'
@@ -14,7 +14,7 @@ import type {
   AuthSlice, ConversationBackgroundSlice, HelmxExternalStore, HelmxStoreActions, HelmxZustandState,
   LocationTargetsSlice, PluginsUiSlice, PrefsSlice, ProfilesSlice, WorkbenchParamsState, WorkbenchSlice,
 } from './helmx-store.js'
-import { isPluginSummaryActive } from './live-state.js'
+import { isPluginSummaryActive, type SseCursor } from './live-state.js'
 import { conversationIndex } from './conversation-index.js'
 import type { SessionDocKey } from './session-docs.js'
 import { EMPTY_TREE_WORKSPACES, selectLocationTargets } from './store/zustand-state.js'
@@ -132,6 +132,18 @@ export const useNotices = (): ToastNotice[] => useHelmxSelector((s) => s.notices
 export const useConversationBackgroundSlice = (): ConversationBackgroundSlice => useHelmxSelector((s) => s.conversationBackground)
 export const useConversationSummary = (id: number | undefined): ConversationSummary | undefined => useHelmxSelector((s) => (id !== undefined ? s.summaryById.get(id) : undefined))
 export const useOptionalConversationSummary = (id: number | undefined): ConversationSummary | undefined => useHelmxSelector((s) => (id !== undefined ? s.summaryById.get(id) : undefined), () => undefined)
+
+// A list snapshot may omit usage. Never replace a scoped projection with the full live summary.
+export function useConversationPluginSummary(summary: ConversationSummary, cursor: SseCursor | undefined, enabled: boolean) {
+  const usage = useStoreSelection(s => {
+    if (cursor) {
+      if (s.live.seq < cursor.seq || (s.auth.kernelBootId !== null && s.auth.kernelBootId !== cursor.bootId)) return summary.contextUsage
+    } else if (conversationIndex(s.conversationList).get(summary.id) !== summary) return summary.contextUsage
+    const current = s.summaryById.get(summary.id)
+    return current?.stateChangeSeq === summary.stateChangeSeq ? current.contextUsage : summary.contextUsage
+  }, undefined, enabled ? undefined : () => summary.contextUsage)
+  return useMemo(() => usage === summary.contextUsage ? summary : { ...summary, contextUsage: usage }, [summary, usage])
+}
 
 export function useConversationSummaryState(id: number | undefined, view: 'full' | 'list' = 'full') {
   const summaries = useHelmxExternalStore()?.requestActions.conversationSummaries

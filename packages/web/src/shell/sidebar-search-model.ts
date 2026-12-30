@@ -45,7 +45,7 @@ export function buildSidebarLiveCards(input: {
   return projectViewedOverviewCards(cards.sort(compareSidebarCards), viewed, compareSidebarCards)
 }
 
-export interface SidebarSearchResult { latest: ReturnType<typeof querySummaries>; rows: readonly QueryRow[]; total: number; stale?: boolean }
+export interface SidebarSearchResult { bootId: string; latest: ReturnType<typeof querySummaries>; rows: readonly QueryRow[]; total: number; stale?: boolean }
 
 export function mergeSidebarSearchCards(input: {
   liveCards: readonly OverviewCard[]
@@ -79,7 +79,7 @@ export function mergeSidebarSearchCards(input: {
         continue
       }
     }
-    const card = projectQueryCard(row, seq, read, local?.tree.members ?? [], background, t, local?.profileLabel)
+    const card = projectQueryCard(row, { bootId: result.bootId, seq }, read, local?.tree.members ?? [], background, t, local?.profileLabel)
     // Missing siblings may still own a failure or request. Only add positive live evidence.
     if (validating && local?.root === root && (local.bucket === 'needs_attention' || local.bucket === 'running')) {
       const hasError = card.hasError || local.hasError
@@ -89,6 +89,7 @@ export function mergeSidebarSearchCards(input: {
         representative: local.hasError ? local.representative : card.representative,
         targetConversationId: local.hasWaiting ? local.targetConversationId : card.targetConversationId,
         activeSource: local.activeSource ?? card.activeSource,
+        activeSourceCursor: local.activeSource ? local.activeSourceCursor : card.activeSourceCursor,
         activeDescendantCount: Math.max(card.activeDescendantCount, local.activeDescendantCount),
         backgroundActive: local.backgroundActive || card.backgroundActive,
         backgroundSummary: local.backgroundSummary || card.backgroundSummary,

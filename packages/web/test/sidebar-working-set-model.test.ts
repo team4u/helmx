@@ -83,14 +83,14 @@ test('最近八条和同状态置顶按交流、创建、编号降序，搜索�
     .groups.map(group => group.cards.map(card => card.root.id))
   const pinnedOrder = [15, 11, 14, 13, 12]
   assert.deepEqual(ids(liveCards(conversations)), [pinnedOrder, [1, 2, 3, 4, 5, 6, 7, 8]])
-  const { page, seq } = archiveQueryResponse({ bucket: 'idle', rootsOnly: true }, { conversations: roots })
+  const { page, seq, bootId } = archiveQueryResponse({ bucket: 'idle', rootsOnly: true }, { conversations: roots })
   assert.deepEqual(page!.rows.map(row => row.rowId), [10, 9, 8, 7, 6, 5, 4, 3, 2, 1])
   const recent = archiveQueryResponse({ recentIdle: true, limit: 8 }, { conversations })
   assert.deepEqual(recent.page!.rows.map(row => row.rowId), [1, 2, 3, 4, 5, 6, 7, 8])
   const latest = { ...roots[9]!, touchedAt: 250, stateChangeSeq: 2 }
   const retained = new Map([[latest.id, latest]])
   const merged = mergeSidebarSearchCards({ liveCards: liveCards([latest]), retained, background: new Map(), t: enT,
-    result: { rows: page!.rows.map(row => ({ row, seq })), total: 10, latest: querySummaries(retained, seq + 1) } })
+    result: { bootId, rows: page!.rows.map(row => ({ row, seq })), total: 10, latest: querySummaries(retained, seq + 1) } })
   assert.deepEqual(merged.map(card => card.root.id), [10, 1, 2, 3, 4, 5, 6, 7, 8, 9])
   assert.deepEqual(ids(merged), [[10, 1, 2, 3, 4, 5, 6, 7]])
   assert.deepEqual(ids(merged, '会话'), [[10, 1, 2, 3, 4, 5, 6, 7, 8, 9]])
@@ -102,12 +102,12 @@ test('sidebar keeps server root matches while refreshing live display fields and
     conv({ id: 6, title: 'Release', ownedBy: 'helmx' }), conv({ id: 7, title: 'Release', tags: [ARCHIVED_TAG] })]
   const latest = { ...root, title: 'Updated', stateChangeSeq: root.stateChangeSeq + 1 }
   const find = (query: string, profileId?: string) => {
-    const { page, counts, seq } = archiveQueryResponse({ q: query, profileId, rootsOnly: true, includeDirectoryMatches: false,
+    const { page, counts, seq, bootId } = archiveQueryResponse({ q: query, profileId, rootsOnly: true, includeDirectoryMatches: false,
       source: 'human', includeOptions: false }, { conversations })
     const rows = page?.rows.map(row => ({ row, seq })) ?? []
     assert.equal(rows.length, counts.all)
     const cards = mergeSidebarSearchCards({ liveCards: [],
-      result: { rows, total: counts.all, latest: querySummaries(new Map([[5, latest]]), seq + 1) }, background: new Map(), t: enT })
+      result: { bootId, rows, total: counts.all, latest: querySummaries(new Map([[5, latest]]), seq + 1) }, background: new Map(), t: enT })
     return buildSidebarGroupedWorkingSet({ cards, query, profileId, t: enT })
   }
   const match = find('Release')
@@ -126,18 +126,18 @@ test('sidebar search respects a newer child projection even when the local tree 
   const root = conv({ id: 1, status: 'done', unread: true })
   const child = conv({ id: 2, parentConversationId: 1, status: 'idle', stateChangeSeq: 2 })
   const running: ConversationSummary = { ...child, status: 'working', quiet: true, stateChangeSeq: 3 }
-  const { page, seq } = archiveQueryResponse({ rootsOnly: true }, { conversations: [root, running] })
+  const { page, seq, bootId } = archiveQueryResponse({ rootsOnly: true }, { conversations: [root, running] })
   const rows = page!.rows.map(row => ({ row, seq }))
   const retained = new Map([[1, root], [2, child]])
   const latest = querySummaries(retained, seq)
-  const [card] = mergeSidebarSearchCards({ liveCards: liveCards([root, child]), retained, result: { latest, rows, total: 1, stale: true }, background: new Map(), t: enT })
+  const [card] = mergeSidebarSearchCards({ liveCards: liveCards([root, child]), retained, result: { bootId, latest, rows, total: 1, stale: true }, background: new Map(), t: enT })
   assert.equal(card?.bucket, 'running')
   assert.equal(card?.activeSource?.id, child.id)
   assert.equal(card?.activeDescendantCount, 1)
   const finished = { ...child, stateChangeSeq: 4 }
   retained.set(child.id, finished)
   const [updated] = mergeSidebarSearchCards({ liveCards: liveCards([root, finished]), retained,
-    result: { latest: querySummaries(retained, seq + 1), rows, total: 1, stale: true }, background: new Map(), t: enT })
+    result: { bootId, latest: querySummaries(retained, seq + 1), rows, total: 1, stale: true }, background: new Map(), t: enT })
   assert.equal(updated?.bucket, 'unread_done')
 })
 
@@ -147,12 +147,12 @@ test('a stale sparse sidebar page cannot hide new child activity or withdraw an 
   const other = conv({ id: 3, parentConversationId: 1 })
   const running = conv({ ...child, status: 'working', quiet: true, stateChangeSeq: child.stateChangeSeq + 1 })
   const merge = (remaining = other, ask = false) => {
-    const { page, seq } = archiveQueryResponse({ rootsOnly: true }, { conversations: [root, child, remaining] })
+    const { page, seq, bootId } = archiveQueryResponse({ rootsOnly: true }, { conversations: [root, child, remaining] })
     const rows = page!.rows.map(row => ({ row, seq, stale: ask }))
     const retained = new Map([[1, root], [2, running]])
     const asks = ask ? new Map([[2, [makeAsk({ conversationId: 2 })]]]) : undefined
     return mergeSidebarSearchCards({ liveCards: liveCards([root, running], { asks }), retained,
-      result: { latest: querySummaries(retained, seq + 1), rows, total: 1, stale: !ask }, background: new Map(), t: enT })[0]!
+      result: { bootId, latest: querySummaries(retained, seq + 1), rows, total: 1, stale: !ask }, background: new Map(), t: enT })[0]!
   }
   assert.equal(merge().bucket, 'running')
   assert.equal(merge().activeDescendantCount, 1)

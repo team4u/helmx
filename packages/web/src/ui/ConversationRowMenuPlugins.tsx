@@ -2,7 +2,8 @@ import { useCallback, useLayoutEffect, useState, type ReactNode } from 'react'
 import { CONVERSATION_HEADER_SLOT, type ConversationHeaderSlotProps } from '@helmx/protocol/browser'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isPluginSummaryActive } from '../lib/live-state.js'
-import { useGroupedUi, useHelmxSelector, useStoreActions } from '../lib/store-context.js'
+import type { OverviewCard } from '../overview/overview-model.js'
+import { useConversationPluginSummary, useGroupedUi, useHelmxSelector, useStoreActions } from '../lib/store-context.js'
 import { matchesUiScope, SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import { useScreenSidebarSlot } from '../shell/screen-sidebar-slot-context.js'
@@ -34,8 +35,8 @@ interface Menu {
 }
 
 // Status updates can move a row between sections while its picker or request is still active.
-export function ConversationRowMenuHost({ roots, isSplit = false, sidebar = false, children }: {
-  roots: readonly ConversationHeaderSlotProps['conversation'][]; isSplit?: boolean; sidebar?: boolean; children: ReactNode
+export function ConversationRowMenuHost({ cards, isSplit = false, sidebar = false, children }: {
+  cards: readonly Pick<OverviewCard, 'root' | 'rootCursor'>[]; isSplit?: boolean; sidebar?: boolean; children: ReactNode
 }) {
   const [menus, setMenus] = useState<Menu[]>([])
   const mount = useCallback((id: number, register: RegisterMenuItems) => {
@@ -52,19 +53,20 @@ export function ConversationRowMenuHost({ roots, isSplit = false, sidebar = fals
   return <RowMenuContext.Provider value={mount}>
     {children}
     {menus.map(menu => {
-      const conversation = roots.find(root => root.id === menu.id)
-      return conversation && <ConversationRowMenuPlugins key={menu.id} conversation={conversation} isSplit={isSplit}
+      const card = cards.find(card => card.root.id === menu.id)
+      return card && <ConversationRowMenuPlugins key={menu.id} conversation={card.root} cursor={card.rootCursor} isSplit={isSplit}
         rowMenuSurface={sidebar ? 'sidebar' : 'overview'} menuOpen={menu.open} registerMenuItems={menu.register} retainMenu={menu.retain} />
     })}
   </RowMenuContext.Provider>
 }
 
-function ConversationRowMenuPlugins(props: RowProps) {
+function ConversationRowMenuPlugins({ cursor, ...props }: RowProps & { cursor?: OverviewCard['rootCursor'] }) {
   const { pluginSlots } = useGroupedUi()
   const plugins = useHelmxSelector(state => state.pluginById)
   const mobile = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
   const sidebar = useScreenSidebarSlot()
   const items = collectSlotItems(pluginSlots, CONVERSATION_HEADER_SLOT, scope => matchesUiScope(props.conversation, scope))
+  const conversation = useConversationPluginSummary(props.conversation, cursor, items.length > 0)
   return <>
     {items.map(({ pluginId, spec }) => {
       const plugin = plugins.get(pluginId)
@@ -74,7 +76,7 @@ function ConversationRowMenuPlugins(props: RowProps) {
         loading={() => null}
         error={message => props.menuOpen && <MenuLoadError pluginId={pluginId} message={message} registerMenuItems={props.registerMenuItems} />}
         ready={Header => 'supportsMenuOnly' in Header && Header.supportsMenuOnly === true && (
-          <Header {...props} menuOnly mobile={mobile} onNavigate={mobile ? sidebar?.closeMobileSidebar : undefined} />
+          <Header {...props} conversation={conversation} menuOnly mobile={mobile} onNavigate={mobile ? sidebar?.closeMobileSidebar : undefined} />
         )} />
     })}
   </>

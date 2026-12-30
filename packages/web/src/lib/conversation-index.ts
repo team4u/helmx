@@ -84,7 +84,7 @@ export function changeSummary(list: ConversationSummary[], id: number, after?: C
 }
 
 // Token counts belong to the composer. Lists need compaction, every version field and all other summary facts.
-function sameListSummary(a: ConversationSummary, b: ConversationSummary) {
+export function sameListSummary(a: ConversationSummary, b: ConversationSummary) {
   if (a === b) return true
   if ((a.contextUsage?.compacting === true) !== (b.contextUsage?.compacting === true)) return false
   return sameJsonValue(a, { ...b, contextUsage: a.contextUsage })
