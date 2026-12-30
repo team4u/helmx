@@ -100,6 +100,18 @@ import type { Screen } from '@helmx/ui'
 // @ts-expect-error Screen layouts must stay constrained in offline clients.
 const badLayout: Parameters<typeof Screen>[0]['layout'] = 'invalid-layout'
 export const plugin: PluginDefinition = { id: 'test', name: 'test', version: '1', definePlugin(ctx) {
+  ctx.doc('entries', { names: ['one'] }, { public: true, project: value => ({ names: value.names.slice(0, 1) }) })
+  ctx.action({
+    id: 'entry', description: 'Read an entry', inputSchema: { type: 'object' }, outputSchema: { type: 'object' },
+    resource: { kind: 'entry', tick: 'read', resolve: () => [{ provider: ctx.pluginId, kind: 'entry', id: 'one' }] },
+    async handler(_, { conversationId }) {
+      const original = ctx.host.captureDelegation()
+      const recheck = conversationId && ctx.host.guardConversationAccess(conversationId, 'read', original)
+      const names: string[] = await ctx.host.withDelegation(original, async () => ['one'])
+      if (recheck) recheck()
+      return { names }
+    },
+  })
   ctx.action({
     // @ts-expect-error Action identifiers must be strings.
     id: 42,

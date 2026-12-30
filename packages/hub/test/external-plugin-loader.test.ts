@@ -148,6 +148,49 @@ test('无有效 manifest 零执行，命名空间被拒绝后无运行数据', (
   assert.equal(existsSync(join(sharedDataDir, 'plugins', 'vendor%3Aplugin')), false)
 })
 
+test('外部 SDK 插件的资源操作、公开文档和治理权限随调用主体独立生效', async t => {
+  const dataDir = useTempDir(t, 'helmx-ext-policy-')
+  const id = 'shared-library'
+  writeExternalPlugin(join(dataDir, 'installed-plugins'), id, `export default {
+    id: '${id}', definePlugin(ctx) {
+      const item = { provider: ctx.pluginId, kind: 'library', id: 'one' }
+      const doc = ctx.doc('items', { count: 0 }, { public: true, project(value) {
+        try { ctx.host.assertResourceAccess([item], 'read'); return value }
+        catch (error) { if (error.code === 'resource_forbidden') return {count: null}; throw error }
+      } })
+      ctx.action({ id: 'increment', description: 'Increment count',
+        resource: { kind: item.kind, tick: 'write', resolve: () => [item] },
+        inputSchema: { type: 'object' }, outputSchema: { type: 'object' },
+        handler() {
+          const caller = ctx.host.captureDelegation()
+          return ctx.host.withDelegation(caller, () => {
+            ctx.host.assertResourceAccess([item], 'write')
+            doc.update(v => ({ count: v.count + 1 }))
+            return doc.get()
+          })
+        },
+      })
+    },
+  }`)
+  const { kernel: { plugins }, app } = await createHubTestApp({ builtinFactories: [], dataDir, cwd: dataDir })
+  t.onTestFinished(() => app.close())
+  await plugins.enable(id)
+  const invoke = (plugin: string, action: string, input: object) => plugins.invokeAction(plugin, action, input, { conversationId: 1 }, { surface: 'run_action' })
+  const project = () => invoke('core:plugins', 'doc', { pluginId: id, name: 'items' })
+  const setRole = (role: string) => writeTree(join(dataDir, 'resource-access'), { 'policy.json': JSON.stringify({ version: 1, groups: [], subjects: [
+    { id: 'agent:1', groups: [], grants: [{ scope: { provider: id, kind: 'library', id: 'one' }, role }] },
+  ] }) })
+  setRole('Editor')
+  assert.deepEqual(await invoke(id, 'increment', {}), { count: 1 })
+  await assert.rejects(invoke('core:plugins', 'disable', { id, force: true }), { code: 'resource_forbidden' })
+  setRole('Viewer')
+  await assert.rejects(invoke(id, 'increment', {}), { code: 'resource_forbidden' })
+  assert.deepEqual(await project(), { pluginId: id, name: 'items', value: { count: 1 } })
+  setRole('None')
+  assert.deepEqual(await project(), { pluginId: id, name: 'items', value: { count: null } })
+  assert.deepEqual(plugins.getPublicDoc(id, 'items').value, { count: 1 })
+})
+
 test('scanExternalPlugins 直调与 pluginEnabled 跨重启恢复', async (t) => {
   writeExternalPlugin(join(sharedDataDir, 'installed-plugins'), 'direct-loader', PING_SRC('direct-loader', "name: 'direct',"))
   const registered = await scanExternalPlugins({ dataDir: sharedDataDir, host: sharedApp.kernel.plugins, buildProvider: sharedApp.kernel.plugins.getBuildProvider() })

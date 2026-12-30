@@ -308,6 +308,7 @@ export function createTemplateCommands(deps: TemplateCommandsDeps): CoreOperatio
 }
 
 type PluginCommandsHost = Pick<PluginHost,
+  | 'assertResourceAccess'
   | 'list' | 'get' | 'listConfigCatalog' | 'getManifest' | 'getPublicDoc' | 'getPublicSessionDoc' | 'readConversationGroupMemberships'
   | 'getConfig' | 'getConfigSchema' | 'getConfigSources' | 'setConfig' | 'enable' | 'disable' | 'assertConversationGroupScope'
 > & Partial<Pick<PluginHost, 'listManifests'>>
@@ -331,6 +332,15 @@ export function createPluginCommands(
   },
 ): CoreOperationCommands<typeof PLUGIN_CORE_OPERATIONS> {
   const { plugins } = deps
+  // Enabling trusted code or changing its configuration can affect every conversation on the Hub.
+  const check = (id: string | undefined, tick: 'read' | 'manage') => {
+    const catalog = { provider: 'core:plugins', kind: 'catalog', id: 'all' }
+    plugins.assertResourceAccess(id === undefined ? [catalog] : [{ provider: catalog.provider, kind: 'plugin', id }, catalog], tick)
+  }
+  const manage = <T>(id: string | undefined, operation: () => T) => {
+    check(id, 'manage')
+    return operation()
+  }
   return {
     'plugins.list': () => plugins.list(),
     'plugins.config_catalog': () => plugins.listConfigCatalog(),
@@ -342,31 +352,39 @@ export function createPluginCommands(
         : plugins.getPublicDoc(input.pluginId, name)
     },
     'plugins.group_memberships': input => plugins.readConversationGroupMemberships(input.pluginId, input.name, input.conversationIds),
-    'plugins.config_get': (input) => readSanitizedPluginConfig(plugins, input.id, options.redact),
+    'plugins.config_get': (input) => {
+      check(input.id, 'read')
+      return readSanitizedPluginConfig(plugins, input.id, options.redact)
+    },
     'plugins.doctor': async (input) => {
       const target = resolvePluginDoctorTarget(input, { allowTarget: options.doctorAllowsTarget })
+      if ('id' in target) check(target.id, 'read')
+      else check(undefined, 'manage')
       return requirePluginManagement(deps).doctor(target)
     },
     'plugins.config_set': async (input) => {
+      check(input.id, 'manage')
       await plugins.setConfig(input.id, input.values)
       return { ok: true }
     },
     'plugins.enable': async (input) => {
+      check(input.id, 'manage')
       await plugins.enable(input.id)
       return plugins.list()
     },
     'plugins.disable': async (input) => {
+      check(input.id, 'manage')
       await plugins.disable(input.id, input.force === true ? { force: true } : undefined)
       return plugins.list()
     },
-    'plugins.reload': (input) => requirePluginManagement(deps).reload(input.id),
-    'plugins.rescan': () => requirePluginManagement(deps).rescan(),
-    'plugins.install': (input) => requirePluginManagement(deps).install(input.source, pickDefinedFields(input, 'enable')),
-    'plugins.update': (input) => requirePluginManagement(deps).update(input.id, pickDefinedFields(input, 'source')),
-    'plugins.remove': (input) => {
+    'plugins.reload': (input) => manage(input.id, () => requirePluginManagement(deps).reload(input.id)),
+    'plugins.rescan': () => manage(undefined, () => requirePluginManagement(deps).rescan()),
+    'plugins.install': (input) => manage(undefined, () => requirePluginManagement(deps).install(input.source, pickDefinedFields(input, 'enable'))),
+    'plugins.update': (input) => manage(input.id, () => requirePluginManagement(deps).update(input.id, pickDefinedFields(input, 'source'))),
+    'plugins.remove': (input) => manage(input.id, () => {
       assertPluginOptional(input.id, plugins.get(input.id), 'unregister')
       return requirePluginManagement(deps).remove(input.id)
-    },
+    }),
   }
 }
 
