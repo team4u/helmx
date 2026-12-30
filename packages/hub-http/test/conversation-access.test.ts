@@ -58,6 +58,7 @@ test('HTTP derives the caller from verified credentials, including the scoped ac
   request.headers.set('x-helmx-caller-principal', 'user:owner')
   request.headers.set('x-helmx-conversation-id', '2')
   await expectHttpError(await handle(request), 403, 'resource_forbidden')
+  deny(2, 'service:host')
   await expectHttpError(await handle(get('conversations/2', process.token)), 403, 'resource_forbidden')
   assert.equal(detail.mock.calls.length, 0)
   assert.equal((await handle(get('conversations/2', 'owner'))).status, 200)

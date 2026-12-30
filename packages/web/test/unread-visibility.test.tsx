@@ -11,6 +11,7 @@ import type { ConversationSummary } from '@helmx/protocol'
 import { flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
 import { mountLiveStore } from './helpers/live-store-harness.js'
 import { createQueuedEventStreams } from './helpers/queued-sse.js'
+import { ACTION_CATALOG_HEADERS } from '@helmx/protocol/browser'
 import { jsonOk, stubFetch } from './helpers/fetch-stub.js'
 import { deferred, makeAssistantEntry, makeConversation, makeSnapshotFrame, makeUserEntry } from './helpers/fixtures.js'
 import { patchSseClientTimings, resetSseClientTimings } from '../src/lib/live-state.js'
@@ -60,6 +61,7 @@ async function mountProvider(options: MountOpts = {}) {
     const path = String(input); const method = (init?.method ?? 'GET').toUpperCase()
     if (path === '/api/auth/status') return jsonOk({ configured: true, authenticated: true })
     if (path === '/api/models') return jsonOk({ models: [] })
+    if (path === '/api/actions') return jsonOk([], { headers: ACTION_CATALOG_HEADERS })
     if (path === '/api/events' || path.startsWith('/api/events?')) {
       return events.respond(path, init?.signal)
     }

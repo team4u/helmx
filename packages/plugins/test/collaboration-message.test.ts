@@ -74,7 +74,7 @@ function fixture(t: Pick<TestContext, 'onTestFinished'>) {
     const h = await openPluginHostHarness(t, {
       kv, sessionDocs, seedConversations: [...conversations.values()], seedProfiles: [{ id: 'assistant' }, { id: 'reviewer' }], onlineNodes: new Set(['remote']),
       backend: {
-        scopedFs: ({ rootPath }) => ({ canonicalRoot: async () => {
+        scopedFs: ({ rootPath, nodeId }) => ({ nodeId, rootPath, canonicalRoot: async () => {
           options.onCanonicalRoot()
           if (options.missingPath) throw new HelmxError('not_a_directory', 'bad cwd', 400)
           return rootPath

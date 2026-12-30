@@ -133,6 +133,7 @@ test('T10 workflow MCP parity actions: native tools, human background default + 
   let mode: 'deferred' | 'capacity_429' | 'immediate' = 'deferred'
 
   const mockHost = {
+    assertResourceAccess() {}, assertReceiptAccess() {}, captureDelegation: () => ({ subjects: ['plugin:builtin:workflow'], query: false }),
     isClosing: false, redact: (s: string) => s, visitConversations: (o: ConversationVisit) => visitTestConversations(convs.values(), o),
     getConversation: (id: number) => { const c = convs.get(id); if (!c) throw new HelmxError('not_found', `conv ${id}`, 404); return c },
     getConversationOwnership: (id: number) => convs.get(id)?.ownedBy ?? 'human',

@@ -70,7 +70,7 @@ async function openPlanHarness(t: TestContext, options: PlanHarnessOptions = {})
     ...hostOptions,
     seedConversations: hostOptions.seedConversations ?? [makeConversationSummary({ id: 1, stateChangeSeq: 5 })],
     redact: (text) => text.replaceAll('SECRET_TOKEN', '[REDACTED]'),
-    registerCoreSendDelete: true,
+    registerGuardedDelivery: true,
     backend: {
       ...(complete && {
         completeText(input: CompleteTextCall) {
@@ -906,7 +906,7 @@ test('cross-profile approve_handoff and standalone builtin:plan.handoff', async 
 
   // Successful cross-profile approve_handoff
   const resOk = await h.decide(5, 'Approve cross-profile handoff', { decision: 'approve_handoff', answers: { executionProfileId: 'reviewer', executionModel: 'tier/strong', executionThinkingLevel: 'high', feedback: 'Check SECRET_TOKEN handling' } })
-  assert.equal(resOk.isError, undefined)
+  assert.equal(resOk.isError, undefined, String(resOk.output))
   assert.equal(resOk.control, undefined)
   assert.equal(h.runtimeModelCalls.length, 0)
   assert.equal(h.createdArtifacts[0]!.name, 'plan-v1.md')

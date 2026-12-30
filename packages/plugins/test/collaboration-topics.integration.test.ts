@@ -143,7 +143,7 @@ test('explicit discussion endpoints support remote edits while preserving scoped
   const sourceAnswer = (await conversations.getConversationDetail(source)).entries.find(e => e.kind === 'pi.assistant')!
   const question = (await conversations.getConversationDetail(target)).entries.find(e => e.kind === 'helmx.input')!
   const scoped = (conversationId: number, patch = {}) => plugins.invokeAction(work, 'bring_back', { ...input, ...patch }, { conversationId },
-    { surface: 'http', authKind: 'process', callerPrincipal: 'acp' })
+    { surface: 'http', authKind: 'process', callerPrincipal: 'plugin:builtin:acp:worker' })
   await assertRejectsCode(() => scoped(source), 'validation_error')
   const first = await bring({ entryId }, outsider)
   const edit = { text: 'Add Windows builds.', entryId, expectedCreatedAt: first.conclusion!.createdAt, requestId: 'source-edit' }

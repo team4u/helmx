@@ -440,6 +440,9 @@ importers:
       '@helmx/env-io':
         specifier: workspace:*
         version: link:../env-io
+      '@helmx/plugins':
+        specifier: workspace:*
+        version: link:../plugins
     devDependencies:
       '@earendil-works/chord':
         specifier: 1.12.0
@@ -462,9 +465,6 @@ importers:
       '@helmx/node':
         specifier: workspace:*
         version: link:../node
-      '@helmx/plugins':
-        specifier: workspace:*
-        version: link:../plugins
       '@helmx/web':
         specifier: workspace:*
         version: link:../web

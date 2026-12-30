@@ -57,6 +57,8 @@ export class InvocationScope {
     if (caller.surface === 'http' && caller.authKind !== 'process' && !parent) subjects.add('user:owner')
     if (conversationId !== undefined && caller.authKind !== 'user') subjects.add(`agent:${conversationId}`)
     if (caller.authKind === 'process' && principal) subjects.add(principal.startsWith('plugin:') ? principal : `service:${principal}`)
+    // The host's own verified process handle has neither an agent nor a restricted grant.
+    if (!parent && caller.authKind === 'process' && !principal && conversationId === undefined && !caller.allowActions) subjects.add('service:host')
     const query = parent?.query === true || caller.intent === 'query' || ceiling?.query === true
     let allowActions = parent?.allowActions
     for (const limit of [caller.allowActions, ceiling?.allowActions]) {

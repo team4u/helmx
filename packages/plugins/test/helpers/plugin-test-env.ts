@@ -447,7 +447,7 @@ export interface OpenPluginHostHarnessOptions {
   onlineNodes?: Set<string>
   conversationEntries?: Map<number, ConversationEntry[]>
   redact?: (text: string) => string
-  registerCoreSendDelete?: boolean
+  registerGuardedDelivery?: boolean
   backend?: Partial<PluginHostBackend>
   beforeRegister?: (host: PluginHost) => Promise<void> | void
 }
@@ -647,6 +647,17 @@ export async function openPluginHostHarness(t: CleanupRegistrar, opts: OpenPlugi
     emitEvent(type: string, payload: unknown) {
       emittedEvents.push({ type, payload: structuredClone(payload) })
     },
+    ...(opts.registerGuardedDelivery && {
+      async submitInputGuarded(conversationId: number, text: string) {
+        if (hooks.send) { await hooks.send({ conversationId, text }); return }
+        if (!conversations.has(conversationId)) throw new HelmxError('not_found', `Conversation ${conversationId} not found`, 404)
+        sentInputs.push({ conversationId, text })
+      },
+      async deleteConversationGuarded(conversationId: number) {
+        conversations.delete(conversationId)
+        deletedConversations.push(conversationId)
+      },
+    }),
     ...opts.backend,
   }
 
@@ -655,34 +666,6 @@ export async function openPluginHostHarness(t: CleanupRegistrar, opts: OpenPlugi
     buildProvider: createPluginBuildProvider(),
     deferServices: opts.deferServices ?? false,
   })
-
-  if (opts.registerCoreSendDelete) {
-    host.registerCoreAction('core:conversations', {
-      id: 'send', description: 'Mock send input', visibility: 'public', exposeToPrompt: false,
-      cli: { command: ['send'] },
-      inputSchema: { type: 'object', properties: { conversationId: { type: 'integer', minimum: 1 }, text: { type: 'string' } }, required: ['conversationId', 'text'] },
-      outputSchema: { type: 'object', properties: { status: { const: 'accepted' }, submissionId: { type: 'integer' } }, required: ['status', 'submissionId'] },
-      async handler(raw) {
-        const input = raw as { conversationId: number; text: string }
-        if (hooks.send) return hooks.send(input)
-        if (!conversations.has(input.conversationId)) throw new HelmxError('not_found', `Conversation ${input.conversationId} not found`, 404)
-        sentInputs.push({ conversationId: input.conversationId, text: input.text })
-        return { status: 'accepted', submissionId: sentInputs.length }
-      },
-    })
-    host.registerCoreAction('core:conversations', {
-      id: 'delete', description: 'Mock delete conversation', visibility: 'public', exposeToPrompt: false,
-      cli: { hidden: true },
-      inputSchema: { type: 'object', properties: { conversationId: { type: 'integer', minimum: 1 } }, required: ['conversationId'] },
-      outputSchema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
-      handler(raw) {
-        const { conversationId } = raw as { conversationId: number }
-        conversations.delete(conversationId)
-        deletedConversations.push(conversationId)
-        return { ok: true }
-      },
-    })
-  }
 
   if (opts.beforeRegister) await opts.beforeRegister(host)
   for (const plugin of opts.plugins ?? []) await host.register(plugin)

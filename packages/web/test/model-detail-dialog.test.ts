@@ -4,6 +4,7 @@ import { test } from 'vitest'
 import { act, createElement as e } from 'react'
 import { MODEL_PROVIDER_DETAIL_SECTION_SLOT } from '@helmx/protocol'
 import { actClick, actKey, actType, buttonByText } from './helpers/dom-harness.js'
+import { ACTION_CATALOG_HEADERS } from '@helmx/protocol/browser'
 import { withApiStubs, jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { deferred, stubStoreActions } from './helpers/fixtures.js'
 import { assertHas, renderHtml, withTestStore } from './helpers/center-harness.js'
@@ -182,7 +183,10 @@ test('ModelDetailDialog DOM: filtered bulk toggles, expand/collapse, chip badges
   )
 
   await withApiStubs(assetsApi, { setCredential: async () => ({ ok: true }) }, async () => {
-    await withFetchStub(async (input) => (String(input) === '/api/models' ? jsonOk({ models: [], thinkingLevels: {} }) : jsonOk([])), async () => {
+    await withFetchStub(async (input) => {
+      if (String(input) === '/api/actions') return jsonOk([], { headers: ACTION_CATALOG_HEADERS })
+      return String(input) === '/api/models' ? jsonOk({ models: [], thinkingLevels: {} }) : jsonOk([])
+    }, async () => {
       await withDrawer({ provider: makeProvider() }, {}, async ({ container, store }) => {
         const delCred = buttonByText(container, 'Delete credentials')!
         assert.ok(delCred.classList.contains('btn-danger') && delCred.classList.contains('btn-sm') && !delCred.classList.contains('text-err'))

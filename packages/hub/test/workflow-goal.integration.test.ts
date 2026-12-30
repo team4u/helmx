@@ -189,7 +189,8 @@ return { a, b }`
 
       const actionEntries = j1.filter((e) => e.type === 'action')
       assert.equal(actionEntries.length, PROCESS_SCAN_SUPPORTED ? 3 : 2)
-      assert.ok(actionEntries.every((e) => e.ok === true && e.idempotent === true))
+      // Neither shell execution nor worktree removal can be promoted to retryable by the script.
+      assert.ok(actionEntries.every((e) => e.ok === true && e.idempotent !== true))
       assert.equal(readFileSync(signalPath, 'utf8'), 'x\n')
       assert.match(execFileSync('git', ['log', '--oneline', 'main'], { cwd: repo, encoding: 'utf8' }), /feat: mod-a/)
       if (PROCESS_SCAN_SUPPORTED) {

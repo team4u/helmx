@@ -2,7 +2,8 @@ import * as React from 'react'
 import type { ConversationSummary, HelmxSnapshot, Profile } from '@helmx/protocol'
 import { resetStandbyDrafts } from '../../src/conversation/agent-standby/standby-drafts.js'
 import { mockMatchMedia, withMountedRoot } from './dom-harness.js'
-import { stubFetchJson, type FetchJsonRouteEntry } from './fetch-stub.js'
+import { ACTION_CATALOG_HEADERS } from '@helmx/protocol/browser'
+import { jsonOk, stubFetchJson, type FetchJsonRouteEntry } from './fetch-stub.js'
 import { snapshotRoute, modelRoutes } from './shell-api.js'
 import type { SseFrameSender } from './sse-stream.js'
 
@@ -37,6 +38,7 @@ export async function withMobileApp(opts: MobileAppOptions, fn: (ctx: { containe
     { match: '/api/profiles', respond: opts.profiles ?? [{ id: 'assistant', name: 'Assistant' }] },
     ...(opts.models === 'available' ? modelRoutes : opts.models === 'unconfigured' ? [] : [{ match: '/api/models', respond: { models: [], thinkingLevels: ['off'] } }]),
     ...(opts.extraRoutes ?? []),
+    { match: '/api/actions', respond: () => jsonOk([], { headers: ACTION_CATALOG_HEADERS }) },
   ], { fallback: [] })
   try {
     await withMountedRoot(React.createElement(App, opts.appProps), fn)

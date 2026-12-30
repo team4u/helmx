@@ -73,6 +73,7 @@ describe('triggers and cascading deletion', () => {
         },
       },
       assertNotDeleting() {},
+      guardConversationAccess: () => () => {},
       withMutationGates(ids: readonly number[]) {
         assert.deepEqual(ids, [...Array.from({ length: depth - 1 }, (_, i) => depth - i), depth + 1, 1])
         throw stop

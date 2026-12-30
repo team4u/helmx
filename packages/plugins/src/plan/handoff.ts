@@ -315,17 +315,18 @@ async function createAndSubmitHandoffConversation<T extends { prompt: string }>(
     title, scope: resolved.scope, profileId: resolved.profile.id, ownedBy: 'human', nodeId: resolved.nodeId, cwd: resolved.cwd,
     ...(model ? { model } : {}),
   })
+  let target = targetConv
   try {
-    const target = thinkingLevel !== undefined ? await ctx.host.updateConversation(targetConv.id, { thinkingLevel }) : targetConv
+    if (thinkingLevel !== undefined) target = await ctx.host.updateConversation(targetConv.id, { thinkingLevel })
     const prepared = await prepare()
     resolved.assertCurrent()
-    await ctx.host.invokeAction('core:conversations', 'send', {
-      conversationId: target.id, expectedStateSeq: target.stateChangeSeq, text: prepared.prompt,
+    // Only the newly created conversation can receive this handoff. Keep the source in Plan Mode until delivery succeeds.
+    await ctx.host.submitInputGuarded(target.id, prepared.prompt, {
       meta: { [resolved.scope.pluginId]: { scopeId: resolved.scope.id } },
-    })
+    }, { expectedStateSeq: target.stateChangeSeq })
     return { conversation: targetConv, ...prepared }
   } catch (err) {
-    try { await ctx.host.invokeAction('core:conversations', 'delete', { conversationId: targetConv.id }) } catch { /* best-effort rollback */ }
+    try { await ctx.host.deleteConversationGuarded(target.id, { expectedStateSeq: target.stateChangeSeq }) } catch { /* Preserve a target that has already advanced. */ }
     throw err
   }
 }

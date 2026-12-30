@@ -15,7 +15,6 @@
     "@helmx/hub-http": "workspace:*",
     "@helmx/kernel": "workspace:*",
     "@helmx/node": "workspace:*",
-    "@helmx/plugins": "workspace:*",
     "@helmx/web": "workspace:*",
     "birpc": "^2.9.0",
     "esbuild": "0.28.2",
@@ -23,6 +22,7 @@
     "ws": "^8.18.0"
   },
   "dependencies": {
-    "@helmx/env-io": "workspace:*"
+    "@helmx/env-io": "workspace:*",
+    "@helmx/plugins": "workspace:*"
   }
 }

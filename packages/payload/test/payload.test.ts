@@ -251,7 +251,7 @@ test('offline payload: real CLI, Hub, read-only WAL check, handoff and failure a
     });
     const plugin = path.join(dataDir, 'installed-plugins', 'write-proof');
     mkdirSync(plugin);
-    writeFileSync(path.join(plugin, 'plugin.json'), JSON.stringify({ id: 'write-proof', main: 'index.mjs' }));
+    writeFileSync(path.join(plugin, 'plugin.json'), JSON.stringify({ id: 'write-proof', main: 'index.mjs', sdk: { min: 1, max: 1 } }));
     writeFileSync(path.join(plugin, 'index.mjs'), `import { readFileSync } from 'node:fs'
 export default { id: 'write-proof', async definePlugin(ctx) {
   const journal = JSON.parse(readFileSync(${JSON.stringify(path.join(root, 'hub-switch.json'))}, 'utf8'))
@@ -496,7 +496,7 @@ test('payload prebuilt mermaid: unpacked plugins.tgz serves mermaid & chunks wit
   }
   assert.ok(existsSync(path.join(isoPlugins, 'dist/mermaid/dist-client/manifest.json')));
   assert.ok(existsSync(path.join(isoPlugins, 'dist/notes/dist-client/manifest.json')));
-  cpSync(realpathSync(path.join(H.repoRoot, 'packages/protocol/node_modules/typebox')), path.join(isoPlugins, 'node_modules/typebox'), { recursive: true });
+  for (const dep of ['typebox', 'fast-sha256']) cpSync(realpathSync(path.join(H.repoRoot, 'packages/protocol/node_modules', dep)), path.join(isoPlugins, 'node_modules', dep), { recursive: true });
   cpSync(realpathSync(path.join(H.repoRoot, 'packages/env-io/node_modules/diff')), path.join(isoPlugins, 'node_modules/diff'), { recursive: true });
 
   const [def, notesDef] = [

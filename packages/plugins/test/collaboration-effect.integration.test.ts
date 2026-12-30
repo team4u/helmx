@@ -90,7 +90,9 @@ test('effect pins a real approval and caller, blocks self-approval, duplicate su
   const first = await pending
   assert.equal(first.status, 'confirmed')
   assert.equal(first.receiptId, 'out-1')
-  assert.deepEqual(f.submitted, [{ askId: ask.id, params: input, context: { conversationId: f.conversationId } }])
+  assert.equal(typeof f.submitted[0]?.context.assertResourceAccess, 'function')
+  assert.deepEqual(f.submitted.map(({ context: { assertResourceAccess: _guard, ...context }, ...item }) => ({ ...item, context })),
+    [{ askId: ask.id, params: input, context: { conversationId: f.conversationId } }])
   await assertRejectsCode(() => f.host.invokeAction('core:asks', 'answer', answer), 'ask_already_settled')
   assert.deepEqual(await f.submit({ input: { days: 7, to: input.to } }), first)
   assert.deepEqual(await f.submit({ requestId: 'replay' }), first)

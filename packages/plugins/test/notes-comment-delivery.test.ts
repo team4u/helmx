@@ -26,6 +26,7 @@ async function fixture(t: TestContext) {
   const rpc = createCoreRpcClient({
     baseUrl: 'http://localhost', getToken: () => token, fetch: (url, init) => handle(new Request(url, init)),
   })
+  await rpc.listActions()
   const { id } = await rpc.invokeAction<ConversationSummary>('core:conversations', 'create', { profileId: NOTES_PROFILE_ID })
   const read = () => rpc.invokeAction<NoteReadResult>(NOTES_PLUGIN_ID, 'read_text', { path }, undefined, { intent: 'query' })
   const note = await read()

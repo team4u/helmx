@@ -232,7 +232,8 @@ export function normalizeContextReferences(raw: unknown): ContextReference[] | u
     const key = contextReferenceKey(ref)
     if (seen.has(key)) continue
     seen.add(key)
-    out.push(structuredClone(ref))
+    // Durable transaction documents can be proxies, so copy the two nested value objects explicitly.
+    out.push({ ...ref, ...(ref.range && { range: { ...ref.range } }), ...(ref.quote && { quote: { ...ref.quote } }) })
   }
   return out.length > 0 ? out : undefined
 }
