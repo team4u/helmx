@@ -102,7 +102,7 @@ export function registerProjectReferences(ctx: HelmxPluginContext, store: Direct
     },
   })
 
-  function active({ provider, kind, id, range, expectedRevision, quote }: ContextReference, conversationId: number) {
+  function active({ provider, kind, id, range, expectedRevision, quote }: ContextReference, conversationId?: number) {
     if (provider !== PROJECTS_PLUGIN_ID || kind !== 'project' || range || expectedRevision || quote || !checkSchema(projectIdSchema, id)) {
       throw new HelmxError('validation_error', 'Invalid project reference', 400)
     }

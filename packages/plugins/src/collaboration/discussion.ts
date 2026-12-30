@@ -148,6 +148,7 @@ export function registerDiscussion(ctx: HelmxPluginContext) {
   ctx.provide<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
     requireFullContent: true,
     assertBeforeCommit({ reference, conversationId }) {
+      if (conversationId === undefined) throw new HelmxError('resource_forbidden', 'Discussion references require a target conversation', 403)
       discussionSource(ctx, conversationId, reference)
     },
     async resolve({ reference, conversation }) {

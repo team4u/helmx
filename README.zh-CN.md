@@ -119,6 +119,8 @@ helmx-node service install --hub 'https://hub.example.com' --token '<nodeId>:<se
 
 ## 五端契约一致与安全边界
 
+通过[资源授权策略](docs/guides/resource-access.md)限制会话、节点、项目、笔记或工作流的操作。直接调用笔记 `read_text`、`save` 时请先[绑定动作契约](docs/cli/reference.md#action-契约-v1)。升级前请检查[数据格式和启动顺序](docs/guides/remote-nodes-and-ops.md#4-数据基线与更新失败处理)。
+
 在扩展插件中心启用[隐私掩码](docs/plugins/privacy.md)，可预览脱敏规则、按供应商控制发送内容，并授权指定的文件写入和命令使用原值。插件默认关闭。
 
 通过 `ctx.action` 声明的能力会自动映射到 HTTP 接口、`helmx` CLI 子命令（`--json`、`--current`、`helmx conversations get --view compact`）、智能体 `run_action`（支持 `discover: true` 与 `describe: true`）、工作流与 Web 界面（可在「扩展插件中心」查看内核能力目录）。

@@ -150,6 +150,6 @@ export interface PluginContextResolver {
   /** Reject the input if truncation would omit required instructions. */
   requireFullContent?: boolean
   /** Recheck mutable constraints synchronously. May run repeatedly, even for references beyond the byte budget. Throw to reject. */
-  assertBeforeCommit?(input: { reference: ContextReference; conversationId: number }): undefined
+  assertBeforeCommit?(input: { reference: ContextReference; conversationId?: number }): undefined
   resolve(input: PluginContextResolverInput): Promise<ResolvedContextReferenceContent>
 }

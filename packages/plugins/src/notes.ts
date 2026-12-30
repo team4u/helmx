@@ -1043,7 +1043,7 @@ export function createNotesPlugin(): PluginDefinition {
         },
       })
 
-      const checkReference = (reference: ContextReference, conversationId: number) => {
+      const checkReference = (reference: ContextReference, conversationId?: number) => {
         const location = readNoteReference(reference)
         if (!location) throw new HelmxError('validation_error', 'Invalid note reference. Reselect the note or section.', 400)
         const binding = registry.resolveVaultBinding(location.vaultId, location.bindingId)

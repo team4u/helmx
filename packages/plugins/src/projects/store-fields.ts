@@ -59,7 +59,7 @@ export function assertReferenceReadable(ctx: HelmxPluginContext, { reference }: 
   const resolver = referenceResolver(ctx, ref.provider)
   if (!resolver) throw new HelmxError('reference_provider_unavailable', '资料提供方不可用', 409)
   // Only the provider knows the owning chain of a conversation-bound reference.
-  if (conversationId !== undefined && resolver.assertBeforeCommit) {
+  if (resolver.assertBeforeCommit) {
     resolver.assertBeforeCommit({ reference, conversationId })
   } else {
     ctx.host.assertResourceAccess([ref], 'read', conversationId)

@@ -119,6 +119,8 @@ Nodes open outbound connections to the Hub—no inbound SSH required. Bind conve
 
 ## CLI / API / Web parity and trust boundaries
 
+Use a [local access policy](docs/guides/resource-access.md) to limit operations on conversations, nodes, projects, notes and workflows. Direct HTTP clients must [bind the action contract](docs/cli/reference.md#action-契约-v1) before calling Notes `read_text` or `save`. Check [data formats and upgrade order](docs/guides/remote-nodes-and-ops.md#4-数据基线与更新失败处理) before updating.
+
 Enable [Privacy masking](docs/plugins/privacy.md) in Plugin Center to protect sensitive text, preview rules, and authorize specific file writes and commands. The plugin is off by default.
 
 Every domain action defined via `ctx.action` exposes unified HTTP endpoints, `helmx` CLI subcommands (`--json`, `--current`, `helmx conversations get --view compact`), agent `run_action` calls (`discover: true` / `describe: true`), and Web UI controls (inspectable in **Plugin Center** under Core Capabilities).

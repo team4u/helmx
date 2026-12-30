@@ -81,7 +81,7 @@ export function registerWorkflowReferences(ctx: HelmxPluginContext, workflows: W
     },
   })
 
-  function checkDefinition({ provider, kind, id, range, expectedRevision, quote }: ContextReference, conversationId: number) {
+  function checkDefinition({ provider, kind, id, range, expectedRevision, quote }: ContextReference, conversationId?: number) {
     const definition = workflowDefinitionRef(id)
     if (provider !== definition.provider || kind !== definition.kind || range || expectedRevision || quote || !SAFE_NAME.test(id)) {
       throw new HelmxError('validation_error', 'Invalid workflow definition reference', 400)
