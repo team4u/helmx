@@ -186,8 +186,12 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps) {
   store.syncHost(host)
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
 
-  const { document: activeSession, ...workspace } = state
-  const activeIsDirty = isNoteSessionDirty(activeSession)
+  const { document, ...workspace } = state
+  const activeIsDirty = isNoteSessionDirty(document)
+  // The host can reuse a vault/path tab for a link from a different mount.
+  const activeSession = params['binding'] !== undefined && document?.note && document.note.bindingId !== params['binding']
+    ? { ...document, note: undefined, editing: false, error: resolveLocalizedText(NOTES_COPY.invalidReference, host.locale) }
+    : document
   useEffect(() => { store.markMounted(); return () => store.pause() }, [store, hostTabActive])
   useKeepAliveCleanup(() => store.dispose())
   useEffect(() => {

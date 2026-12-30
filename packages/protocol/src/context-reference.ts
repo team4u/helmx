@@ -33,6 +33,7 @@ export const contextReferenceSchema = s.object({
     text: s.string({ pattern: /\S/, maxLength: CONTEXT_REF_MAX_SINGLE_BYTES }),
     sourceProvider: s.optional(s.string({ pattern: TrimmedNoControl, minLength: 1, maxLength: 128 })),
     conversationId: s.optional(SCHEMA_PRIMITIVES.safePositiveInt),
+    column: s.optional(SCHEMA_PRIMITIVES.safePositiveInt),
   })),
   target: s.optional(s.string({ pattern: NoControlChars, maxLength: 512 })),
 })
@@ -116,7 +117,7 @@ export function selectionReference(text: string, source: Omit<ContextReference, 
 export function contextReferenceKey(ref: ResourceRef & Pick<ContextReference, 'range' | 'quote'>): string {
   const { range, quote } = ref
   return JSON.stringify([resourceKey(ref), range?.startLine, range?.endLine ?? range?.startLine,
-    quote?.sourceProvider, quote?.conversationId, quote?.text])
+    quote?.sourceProvider, quote?.conversationId, quote?.column, quote?.text])
 }
 
 export function selectionSizeIssue(ref: ContextReference, locale: string): string | undefined {

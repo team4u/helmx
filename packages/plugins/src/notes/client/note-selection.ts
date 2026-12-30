@@ -1,20 +1,16 @@
 import type { TreeSelectNode } from '@helmx/ui'
 import type { NoteScopeChoice, NoteSelection, NotesVaultInfo, NoteTreeNode } from '../contracts.js'
-import { buildNoteTarget, withNoteBinding, formatNoteReferenceId, NOTE_LINE_FRAGMENT_RE, NOTES_DEFAULT_VAULT_ID, NOTES_PLUGIN_ID } from '../navigation.js'
+import { NOTES_PLUGIN_ID } from '../navigation.js'
+import { noteReference, readNoteReference } from '../reference.js'
 
 export function choiceVaultId(choice: NoteSelection) {
   if ('kind' in choice) return choice.vault
-  const { id } = choice.reference
-  const separator = id.indexOf(':')
-  return separator < 0 ? NOTES_DEFAULT_VAULT_ID : id.slice(0, separator)
+  return readNoteReference(choice.reference)?.vaultId ?? ''
 }
 
 export function choicePath(choice: NoteSelection) {
   if ('kind' in choice) return choice.folder
-  const { id } = choice.reference
-  const path = id.slice(id.indexOf(':') + 1)
-  const hash = path.lastIndexOf('#')
-  return hash >= 0 && NOTE_LINE_FRAGMENT_RE.test(path.slice(hash + 1)) ? path.slice(0, hash) : path
+  return readNoteReference(choice.reference)?.relPath ?? ''
 }
 
 export function choiceId(choice: NoteSelection) {
@@ -22,20 +18,20 @@ export function choiceId(choice: NoteSelection) {
 }
 
 export function inVault(choice: NoteSelection, vault: NotesVaultInfo) {
-  return choiceVaultId(choice) === vault.id && (choice.nodeId ?? vault.nodeId) === vault.nodeId && (choice.vaultPath ?? vault.path) === vault.path
+  if ('kind' in choice) return choice.vault === vault.id && choice.nodeId === vault.nodeId && choice.vaultPath === vault.path
+  const source = readNoteReference(choice.reference)
+  return source?.vaultId === vault.id && source.nodeId === vault.nodeId && source.bindingId === vault.bindingId &&
+    (choice.vaultPath === undefined || choice.vaultPath === vault.path)
 }
 
-export function unavailableChoices(value: readonly NoteSelection[], vaults?: NotesVaultInfo[], initial?: NotesVaultInfo[]) {
+export function unavailableChoices(value: readonly NoteSelection[], vaults?: NotesVaultInfo[]) {
   const unavailable = new Set<NoteSelection>()
   if (!vaults) return unavailable
   for (const choice of value) {
     if ('reference' in choice && choice.reference.provider !== NOTES_PLUGIN_ID) continue
     const id = choiceVaultId(choice)
     const vault = vaults.find(v => v.id === id)
-    // A persisted reference has no picker coordinates. Bind it to the first observed source for this edit.
-    const original = initial?.find(v => v.id === id)
-    if (!vault?.online || !vault.exists || vault.nodeId !== (choice.nodeId ?? original?.nodeId)
-      || vault.path !== (choice.vaultPath ?? original?.path)) unavailable.add(choice)
+    if (!vault?.online || !vault.exists || !inVault(choice, vault)) unavailable.add(choice)
   }
   return unavailable
 }
@@ -85,18 +81,17 @@ export function noteBranches(vault: NotesVaultInfo, nodes: NoteTreeNode[], optio
       continue
     }
     if (matches && !matches.has(path)) continue
-    const id = formatNoteReferenceId(vault.id, path)
+    const source = noteReference(vault, path)
     const label = compact(node.title ?? '', 256) || compact(node.name, 256)
     const hint = compact(vault.isDefault ? path : `${vault.label} · ${path}`, 512)
-    const link = withNoteBinding(buildNoteTarget(path, vault.id), vault.bindingId)
-    const reference = { provider: NOTES_PLUGIN_ID, id, label, hint, icon: 'file-text', target: link }
-    const invalidPath = link.length > 512 || /[\x00-\x1f\x7f#]/.test(path) || (vault.isDefault && path.includes(':'))
+    const reference = { ...source, label, hint, icon: 'file-text' }
+    const invalidPath = source.target.length > 512 || !readNoteReference(reference)
     const file = path.split('/').at(-1)!
     branches.push({
       label, title, icon: 'file-text', value: { reference, nodeId: vault.nodeId, vaultPath: vault.path },
       detail: label !== file && label !== file.replace(/\.md$/i, '') ? file : undefined,
       included: inherited === 'selected',
-      disabledReason: inherited === 'saved' || disabled.has(id) ? disabledReason : invalidPath ? invalid : undefined,
+      disabledReason: inherited === 'saved' || disabled.has(reference.id) ? disabledReason : invalidPath ? invalid : undefined,
     })
   }
   return branches

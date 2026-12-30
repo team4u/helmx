@@ -185,6 +185,18 @@ describe('notes-client-editor', () => {
     })
   })
 
+  test('a bound note link pins the read to the original vault and hides responses from another mount', async () => {
+    const mem = createNotesMemoryActions()
+    const binding = 'b'.repeat(32)
+    const path = 'topics/overview.md'
+    await withNotesMounted({ locale: 'en', onAction: mem.onAction }, { path, binding }, async ({ harness, stageHost }) => {
+      assert.equal(harness.calls('read', path)[0]?.input.expectedBindingId, binding)
+      assert.ok(!stageHost.textContent?.includes('Linked Guide'))
+      await act(async () => dispatchNotesCommand('ask-ai-note'))
+      assert.equal(harness.logs.standbyCalls.length, 0)
+    })
+  })
+
   test('Ask AI shortcut: available in the reading menu, passes structured fileRefs with special paths/titles, hides while editing, and preserves split=true', async () => {
     const specialPath = 'inbox/2026-12/架构 & 方案 (v1) 100%.md'
     const mem = createNotesMemoryActions()
@@ -240,7 +252,7 @@ describe('notes-client-editor', () => {
       await selectNoteText(anchor.firstChild!)
       assert.ok(stageHost.querySelector('[data-helmx-selection-bar="true"]') !== null)
       await act(async () => dispatchNotesCommand('ask-ai-note'))
-      assert.deepEqual(harness.logs.standbyCalls[1], makeStandbyCall('topics/overview.md#L3', 'Vault Overview (L3)', 'topics/overview.md#L3', 'screen:builtin:notes/library?path=topics%2Foverview.md&anchor=L3', 'Linked Guide'))
+      assert.deepEqual(harness.logs.standbyCalls[1], makeStandbyCall('topics/overview.md', 'Vault Overview (L3)', 'topics/overview.md#L3', 'screen:builtin:notes/library?path=topics%2Foverview.md&anchor=L3', { text: 'Linked Guide', location: { line: 3, revision: mem.noteStore['topics/overview.md']!.sha256 } }))
       assert.ok(stageHost.querySelector('[data-helmx-selection-bar="true"]') === null)
 
       await act(async () => dispatchNotesCommand('edit-note'))
@@ -736,7 +748,7 @@ describe('notes-client-editor', () => {
   })
 
   test('Edit-mode unified SelectionAskBar: saves body & title, preserves reading viewport, opens @notes standby with exact final line ref or excerpt fallback (and ignores IME/non-prose)', async () => {
-    const mem = createNotesMemoryActions({ shaPrefix: 'sha-ask-edit' })
+    const mem = createNotesMemoryActions()
     const selectInProseMirror = async (pm: HTMLElement, text: string) => {
       const walker = document.createTreeWalker(pm, NodeFilter.SHOW_TEXT)
       let node: Node | null = null
@@ -774,7 +786,7 @@ describe('notes-client-editor', () => {
       assert.equal(getParams()['path'], 'topics/Renamed Overview.md')
       assert.equal(readerBody.scrollTop, 640)
       assert.deepEqual(harness.logs.standbyCalls, [
-        makeStandbyCall('topics/Renamed Overview.md#L5', 'Renamed Overview (L5)', 'topics/Renamed Overview.md#L5', 'screen:builtin:notes/library?path=topics%2FRenamed%20Overview.md&anchor=L5', 'Unique caching rule for line five.'),
+        makeStandbyCall('topics/Renamed Overview.md', 'Renamed Overview (L5)', 'topics/Renamed Overview.md#L5', 'screen:builtin:notes/library?path=topics%2FRenamed%20Overview.md&anchor=L5', { text: 'Unique caching rule for line five.', location: { line: 5, revision: mem.noteStore['topics/Renamed Overview.md']!.sha256 } }),
       ])
 
       // Duplicate text cannot be uniquely located -> falls back to excerpt quote (no auto-send)
@@ -784,13 +796,8 @@ describe('notes-client-editor', () => {
       await waitForCondition(() => stageHost.querySelector('[data-helmx-selection-bar="true"]') !== null)
       await actClick(stageHost.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button'))
       await waitForReader(stageHost)
-      assert.deepEqual(harness.logs.standbyCalls[1], {
-        profileId: 'notes',
-        options: {
-          split: true,
-          references: [{ provider: 'core:selection', quote: { text: 'Repeated sentence here.', sourceProvider: 'builtin:notes' }, id: 'topics/Renamed Overview.md', label: 'Renamed Overview', hint: 'topics/Renamed Overview.md', icon: 'file-text', target: 'screen:builtin:notes/library?path=topics%2FRenamed%20Overview.md' }],
-        },
-      })
+      assert.deepEqual(harness.logs.standbyCalls[1], makeStandbyCall('topics/Renamed Overview.md', 'Renamed Overview',
+        'topics/Renamed Overview.md', 'screen:builtin:notes/library?path=topics%2FRenamed%20Overview.md', { text: 'Repeated sentence here.' }))
     })
   })
 
@@ -834,7 +841,7 @@ describe('notes-client-editor', () => {
   })
 
   test('Edit-mode concurrency races: blur rename in-flight + typing (Chrome repro), in-flight rename + Ask AI handoff, and typing during save + duplicate click guard', async () => {
-    const mem = createNotesMemoryActions({ shaPrefix: 'sha-race' })
+    const mem = createNotesMemoryActions()
 
     await mountNote('topics/overview.md', { autoSaveDelayMs: 25, onAction: mem.onAction }, async ({ stageHost, getParams, harness }) => {
       // Case 1: Blur rename in-flight -> user types in body -> NO save to old path -> rename resolves -> new text preserved & auto-saves to new path
@@ -866,7 +873,7 @@ describe('notes-client-editor', () => {
       assert.equal(getParams()['path'], 'topics/Final Ask Target.md')
       assert.equal(mem.noteStore['topics/Final Ask Target.md']?.content, '# Final Ask Target\n\nFreshly typed selected line.')
       assert.deepEqual(harness.logs.standbyCalls, [
-        makeStandbyCall('topics/Final Ask Target.md#L3', 'Final Ask Target (L3)', 'topics/Final Ask Target.md#L3', 'screen:builtin:notes/library?path=topics%2FFinal%20Ask%20Target.md&anchor=L3', 'Freshly typed selected line.'),
+        makeStandbyCall('topics/Final Ask Target.md', 'Final Ask Target (L3)', 'topics/Final Ask Target.md#L3', 'screen:builtin:notes/library?path=topics%2FFinal%20Ask%20Target.md&anchor=L3', { text: 'Freshly typed selected line.', location: { line: 3, revision: mem.noteStore['topics/Final Ask Target.md']!.sha256 } }),
       ])
 
       // Case 3: Body and title edits made during the handoff save are committed before it opens the assistant.
@@ -886,7 +893,7 @@ describe('notes-client-editor', () => {
       assert.equal(getParams()['path'], 'topics/Latest Title.md')
       assert.equal(mem.noteStore['topics/Latest Title.md']?.content, '# Final Ask Target\n\nVersion one during save.\n\nVersion two typed mid-save.')
       assert.equal(harness.logs.standbyCalls.length, 2)
-      assert.deepEqual(harness.logs.standbyCalls[1], makeStandbyCall('topics/Latest Title.md#L3', 'Latest Title (L3)', 'topics/Latest Title.md#L3', 'screen:builtin:notes/library?path=topics%2FLatest%20Title.md&anchor=L3', 'Version one during save.'))
+      assert.deepEqual(harness.logs.standbyCalls[1], makeStandbyCall('topics/Latest Title.md', 'Latest Title (L3)', 'topics/Latest Title.md#L3', 'screen:builtin:notes/library?path=topics%2FLatest%20Title.md&anchor=L3', { text: 'Version one during save.', location: { line: 3, revision: mem.noteStore['topics/Latest Title.md']!.sha256 } }))
     })
   })
 
@@ -894,11 +901,10 @@ describe('notes-client-editor', () => {
     const workPath = 'specs/cache.md'
     const initialMd = '```ts\nconst ttl = 60\n```\n\nUse **two-tier** lookup for hot keys.'
     const workNotes: Record<string, ReturnType<typeof makeNoteFixture>> = {
-      [workPath]: makeNoteFixture(workPath, 'cache', initialMd, { sha256: 'sha-work-1' }),
+      [workPath]: makeNoteFixture(workPath, 'cache', initialMd, { sha256: 'f'.repeat(64) }),
     }
     const mem = createNotesMemoryActions({
       notes: workNotes,
-      shaPrefix: 'sha-work',
       onAction: (id) => {
         if (id === 'vaults') return { vaults: [makeVault('default', 'Default Vault', '/tmp-vault/notes'), makeVault('work', 'Work Docs', '/tmp-vault/work')] }
         return undefined
@@ -927,7 +933,7 @@ describe('notes-client-editor', () => {
         await actClick(stageHost.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button'))
         await waitForReader(stageHost)
         assert.deepEqual(harness.logs.standbyCalls, [
-          makeStandbyCall('work:specs/Cache Spec.md#L5', 'Cache Spec (L5)', 'Work Docs · specs/Cache Spec.md#L5', 'screen:builtin:notes/library?vault=work&path=specs%2FCache%20Spec.md&anchor=L5', 'Use two-tier lookup for hot keys.'),
+          makeStandbyCall('specs/Cache Spec.md', 'Cache Spec (L5)', 'Work Docs · specs/Cache Spec.md#L5', 'screen:builtin:notes/library?vault=work&path=specs%2FCache%20Spec.md&anchor=L5', { text: 'Use two-tier lookup for hot keys.', location: { line: 5, revision: workNotes['specs/Cache Spec.md']!.sha256 } }),
         ])
       },
     )

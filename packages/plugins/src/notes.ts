@@ -14,7 +14,6 @@ import {
   HelmxError,
   PREVIEW_TOOLBAR_SLOT,
   REFERENCE_PREVIEW_SLOT, PROFILE_RESOURCE_PICKER_SLOT,
-  parseNavigationTarget,
   type CommandSpec,
   type ConversationEntry,
   type ContextReference,
@@ -42,7 +41,8 @@ import { normalizeNoteFolderRelPath, normalizeNoteRelPath } from './notes/vault-
 import * as V from './notes/vault.js'
 import { editVaultNoteWithFs } from './notes/edit.js'
 import { grepVaultNoteWithFs } from './notes/grep.js'
-import { noteLocationContent, validateNoteRevision } from './notes/navigation.js'
+import { noteLocationContent } from './notes/navigation.js'
+import { readNoteReference } from './notes/reference.js'
 import { importVaultNoteWithFs, readImportNoteSource } from './notes/import-note.js'
 import { buildMarkdownSections, extractRawMarkdownHeadings, formatRemainingSectionsOutline, truncateLinesToUtf8Budget } from './notes/markdown-headings.js'
 import { createNotesScopeReader } from './notes/scope.js'
@@ -1042,35 +1042,29 @@ export function createNotesPlugin(): PluginDefinition {
       })
 
       const checkReference = (reference: ContextReference, conversationId: number) => {
-        const { vaultId, relPath, lineRange } = Src.parseNoteReferenceIdWithLines(reference.id)
-        const link = parseNavigationTarget(reference.target)
-        const params = link?.kind === 'screen' && link.pluginId === C.NOTES_PLUGIN_ID && link.screenId === C.NOTES_SCREEN_ID ? link.params : undefined
-        const matches = params?.['path'] === relPath && (params['vault'] ?? C.NOTES_DEFAULT_VAULT_ID) === vaultId
-        const locationOnly = params?.['context'] === 'location'
-        const reviewedRevision = validateNoteRevision(params?.['revision'])
-        if ((reference.target !== undefined && !matches) || (params?.['revision'] !== undefined && !reviewedRevision) ||
-            (locationOnly && (!lineRange || !reviewedRevision))) {
-          throw new HelmxError('validation_error', 'A matching note location and valid revision are required.', 400)
-        }
-        const binding = registry.resolveVaultBinding(vaultId, params?.['binding'])
+        const location = readNoteReference(reference)
+        if (!location) throw new HelmxError('validation_error', 'Invalid note reference. Reselect the note or section.', 400)
+        const binding = registry.resolveVaultBinding(location.vaultId, location.bindingId)
+        if (binding.nodeId !== location.nodeId) throw new HelmxError('resource_changed', 'Notes Vault node changed. Reselect the note.', 409)
         registry.assertNodeOnline(binding.nodeId)
-        ctx.host.assertResourceAccess(noteResourceChain(binding, relPath), 'read', conversationId)
-        return { vaultId, relPath, lineRange, locationOnly, reviewedRevision, binding }
+        ctx.host.assertResourceAccess(noteResourceChain(binding, location.relPath), 'read', conversationId)
+        return { ...location, binding }
       }
 
       ctx.provide<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
         assertBeforeCommit({ reference, conversationId }) { checkReference(reference, conversationId) },
         async resolve({ reference, conversation, maxBytes, signal }) {
           if (signal?.aborted) throw new HelmxError('aborted', 'Context reference resolution aborted', 499)
-          const { vaultId, relPath, lineRange, locationOnly, reviewedRevision, binding } = checkReference(reference, conversation.id)
+          const { vaultId, relPath, lineRange, locationOnly, expectedRevision, binding } = checkReference(reference, conversation.id)
           const target = await registry.resolveVaultTarget(vaultId, binding.bindingId)
           const note = await V.readVaultNoteWithFs(target.fs, relPath, { signal })
           assertCurrentBinding(registry, target)
           ctx.host.assertResourceAccess(noteResourceChain(target, relPath), 'read', conversation.id)
+          if (expectedRevision && expectedRevision !== note.sha256) {
+            throw new HelmxError('notes_stale_reference', 'The note changed. Select the note or section again.', 409, { vault: vaultId, path: relPath })
+          }
           if (lineRange) {
-            if (reviewedRevision && reviewedRevision !== note.sha256) {
-              throw new HelmxError('notes_stale_reference', 'The note changed after this section was referenced. Select the section again to attach its current contents.', 409, { vault: vaultId, path: relPath })
-            }
+            if (lineRange.endLine > note.totalLines) throw new HelmxError('validation_error', 'Note range is out of bounds. Reselect the section.', 400)
             // A comment batch already carries frozen selections. Check the shared revision once
             // without disclosing unselected text on the same lines.
             if (locationOnly) {
@@ -1098,12 +1092,9 @@ export function createNotesPlugin(): PluginDefinition {
             return { content: truncated.content, totalBytes: note.size, readMoreHint: outline ? `${baseHint} ${outline}` : baseHint }
           }
 
-          const startIdx = Math.max(0, lineRange.startLine - 1)
-          const endIdx = Math.min(totalLines, lineRange.endLine)
-          const slicedLines = startIdx >= totalLines ? [] : rawLines.slice(startIdx, endIdx)
+          const { startLine: actualStart, endLine: actualEnd } = lineRange
+          const slicedLines = rawLines.slice(actualStart - 1, actualEnd)
           const sliced = slicedLines.join('\n')
-          const actualStart = slicedLines.length > 0 ? lineRange.startLine : 0
-          const actualEnd = slicedLines.length > 0 ? endIdx : 0
           const fullBytes = Buffer.byteLength(sliced, 'utf-8')
           const rangeTag = lineRange.startLine === lineRange.endLine ? `L${lineRange.startLine}` : `L${lineRange.startLine}-L${lineRange.endLine}`
 
@@ -1115,8 +1106,8 @@ export function createNotesPlugin(): PluginDefinition {
             return { content: truncated.content, totalBytes: fullBytes, readMoreHint: `${intro} Use run_action with builtin:notes.read_text ${readCmdOf(truncated.nextOffset)} to continue reading ${NOTES_TOOLS_SUFFIX}.` }
           }
 
-          const isProperSubset = totalLines > 0 && (actualStart === 0 || actualStart > 1 || actualEnd < totalLines)
-          const readCmd = readCmdOf(actualStart === 0 ? 1 : actualStart > 1 ? Math.max(1, actualStart - 20) : Math.min(totalLines, actualEnd + 1))
+          const isProperSubset = actualStart > 1 || actualEnd < totalLines
+          const readCmd = readCmdOf(actualStart > 1 ? Math.max(1, actualStart - 20) : Math.min(totalLines, actualEnd + 1))
           return {
             content: sliced,
             totalBytes: fullBytes,

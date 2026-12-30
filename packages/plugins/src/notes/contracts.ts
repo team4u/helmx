@@ -2,7 +2,7 @@
  * Shared backend contracts, constants, and JSON Schemas for `builtin:notes`.
  * All JSON Schema `description` fields remain plain English (no Chinese).
  */
-import { READ_TOOL_TRUNCATION_SCHEMA, s, SCHEMA_PRIMITIVES, TOOL_EDIT_DIFF_SCHEMA, type ContextReference, type Infer } from '@helmx/protocol/browser'
+import { contextReferenceSchema, READ_TOOL_TRUNCATION_SCHEMA, s, SCHEMA_PRIMITIVES, TOOL_EDIT_DIFF_SCHEMA, type ContextReference, type Infer } from '@helmx/protocol/browser'
 import type { NotesScope } from './scope-contract.js'
 
 export { NOTES_PLUGIN_ID, NOTES_PROFILE_ID, NOTES_SCREEN_ID, NOTES_META_DOC, NOTES_SOURCES_DOC, NOTES_DEFAULT_VAULT_ID, NOTES_VAULT_ID_RE } from './navigation.js'
@@ -153,19 +153,12 @@ export const COMPLETE_NOTES_INPUT_SCHEMA = s.object({
 export const COMPLETE_NOTES_OUTPUT_SCHEMA = s.object({
   items: s.array(
     s.object({
-      id: s.string({ description: 'Canonical note reference ID (path or vaultId:path)' }),
+      id: s.string({ description: 'Completion item key for the note or section' }),
       label: s.string({ description: 'Note display title' }),
       insertText: s.string({ description: 'Empty string because selection attaches a structured ContextReference chip' }),
       hint: s.string({ description: 'Relative note path (prefixed with vault label for external vaults)' }),
       icon: s.string({ description: 'Display icon name' }),
-      reference: s.object({
-        provider: s.string({ description: 'Context reference provider plugin ID' }),
-        id: s.string({ description: 'Canonical note reference ID (path or vaultId:path), with a #L<start> or #L<start>-L<end> suffix for a section' }),
-        label: s.string({ description: 'Note display title ("<title>#<section>" for a section)' }),
-        hint: s.optional(s.string({ description: 'Note path hint (with the line range for a section)' })),
-        icon: s.optional(s.string({ description: 'Display icon name' })),
-        target: s.optional(s.string({ description: 'Deep-link screen target to open the note (with &anchor=L<start>[-L<end>] and &revision=<sha256> for a section)' })),
-      }),
+      reference: contextReferenceSchema,
     }),
     { description: 'Matching notes across all available vaults formatted for composer @ completion' },
   ),

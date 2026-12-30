@@ -28,13 +28,11 @@ function usePickerVaults() {
   // A source edit or a reconnect can publish both a doc change and a meta revision.
   const query = usePluginQuery<NotesVaultsResult>('vaults', {}, { revision: request.revision, delay: request.revision ? 80 : 0, retainData: true })
   const vaults = query.data?.vaults
-  const [initial, setInitial] = useState(vaults)
-  if (vaults && !initial) setInitial(vaults)
   if (request.version !== version || vaults?.some(v => nodeOnline(v, nodes) !== nodeOnline(v, request.nodes))) {
     setRequest({ version, nodes, revision: request.revision + 1 })
   }
   const rows = useMemo(() => vaults?.map(v => v.online && !nodeOnline(v, request.nodes) ? { ...v, online: false } : v), [vaults, request.nodes])
-  return { ...query, rows, initial, revision: request.revision }
+  return { ...query, rows, revision: request.revision }
 }
 
 type IndexIssues = Map<string, 'pending' | readonly NoteSelection[]>
@@ -153,7 +151,7 @@ export function NotesPicker(props: NotesPickerProps) {
   const search = usePluginQuery<SearchNotesResult>('search', { query: text, limit: 100 }, {
     revision: vaults.revision, enabled: vaults.ready && !!text, delay: 200, retainData: true,
   })
-  const unavailable = unavailableChoices(value, vaults.ready ? vaults.rows : undefined, vaults.initial)
+  const unavailable = unavailableChoices(value, vaults.ready ? vaults.rows : undefined)
   const [issues, setIssues] = useState<IndexIssues>(() => new Map())
   for (const issue of issues.values()) {
     if (issue !== 'pending') for (const c of issue) unavailable.add(c)
@@ -184,7 +182,7 @@ export function NotesPicker(props: NotesPickerProps) {
     <div className="notes-picker-tree" role="group" aria-label={t('Notes', '笔记')} aria-busy={!ready && !vaults.error && !search.error}>
       <PluginQueryState query={vaults} />
       {!!text && <PluginQueryState query={search} />}
-      {vaults.rows?.map(vault => <Vault key={vault.id} vault={vault} revision={vaults.revision} setIssues={setIssues}
+      {vaults.rows?.map(vault => <Vault key={vault.bindingId} vault={vault} revision={vaults.revision} setIssues={setIssues}
         ready={ready} includeScopes={includeScopes} disabledScopes={props.includeScopes ? props.disabledScopes : undefined}
         filterKey={text} value={value} onChange={onChange} disabled={disabled} disabledReason={disabledReason} multiple={multiple}
         matches={text ? matches.get(vault.id) ?? noMatches : undefined} />)}

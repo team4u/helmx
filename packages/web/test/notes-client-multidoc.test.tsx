@@ -517,7 +517,7 @@ Unsaved draft`)
   })
 
   test('typing during rename preserves the draft and Ask AI uses the saved final path', async () => {
-    const mem = createNotesMemoryActions({ shaPrefix: 'sha-md-race' })
+    const mem = createNotesMemoryActions()
 
     // 1. Keep the title rename pending while typing in the body.
     await withNotesMounted({ ...frame, onAction: (id, input) => {
@@ -568,8 +568,9 @@ Unsaved draft`)
         options: { tabMode: 'pinned', history: 'replace', replaceTarget: 'screen:builtin:notes/library?path=topics%2FChrome%20Repro%20Note.md' },
       })
       assert.deepEqual(harness.logs.standbyCalls[0], makeStandbyCall(
-        'topics/MultiDoc Ask Final.md#L3', 'MultiDoc Ask Final (L3)', 'topics/MultiDoc Ask Final.md#L3',
-        'screen:builtin:notes/library?path=topics%2FMultiDoc%20Ask%20Final.md&anchor=L3', 'Handoff line in renamed multiDoc tab.',
+        'topics/MultiDoc Ask Final.md', 'MultiDoc Ask Final (L3)', 'topics/MultiDoc Ask Final.md#L3',
+        'screen:builtin:notes/library?path=topics%2FMultiDoc%20Ask%20Final.md&anchor=L3',
+        { text: 'Handoff line in renamed multiDoc tab.', location: { line: 3, revision: mem.noteStore['topics/MultiDoc Ask Final.md']!.sha256 } },
       ))
     })
 

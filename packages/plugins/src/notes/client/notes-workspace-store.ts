@@ -1,19 +1,17 @@
 import type { DeleteFolderResult, NoteRenameResult, RenameFolderResult } from '../contracts.js'
 import type { ActionInput, ActionOutput, NoteAction } from '../actions.js'
-import { withNoteBinding } from '../navigation.js'
+import { noteReference } from '../reference.js'
 import { splitNoteLines } from '../text-primitives.js'
 import type { MouseEvent } from 'react'
 import type { ContextReference, ConversationListPage, ConversationListQuery } from '@helmx/protocol/browser'
 import { copyToClipboard, resolveLocalizedText } from '@helmx/ui'
 import { formatErrorMessage, parseNavigationTarget, selectionReference, selectionSizeIssue, type MarkdownViewProps } from '@helmx/plugin-client'
 import {
-  NOTES_PLUGIN_ID,
   NOTES_PROFILE_ID,
   NOTES_DEFAULT_VAULT_ID,
   buildClientNoteDeepLinkTarget,
   buildClientNotesListTarget,
   collectAncestorDirPaths,
-  formatNoteReferenceId,
   getNoteBasenameTitle,
   getParentFolder,
   hasNoteSaveFailure,
@@ -28,7 +26,6 @@ import {
   normalizeFolderParam,
   parseNoteTabKey,
   resolveNoteLink,
-  validateNoteRevision,
   vaultActionParam,
   type CreateFolderResult,
   type NoteLinkTarget,
@@ -719,6 +716,7 @@ export class NotesWorkspaceStore {
     const live = mode === 'live'
     const uploaded = mode === 'reload' ? [...doc.uploadedAssets] : []
     const baseSha256 = initial.note?.sha256
+    const expectedBindingId = this.host.params?.['binding'] ?? initial.note?.bindingId
     const currentSession = () => {
       if (doc.readSeq !== reqId) return
       const current = this.currentVersion(initial)
@@ -736,9 +734,11 @@ export class NotesWorkspaceStore {
     try {
       const note = await this.call('read', {
         ...vaultActionParam(initial.vaultId), path: initial.path, ...(live && { live }),
+        ...(expectedBindingId !== undefined && { expectedBindingId }),
       })
       const session = currentSession()
       if (!session) return
+      if (expectedBindingId !== undefined && note.bindingId !== expectedBindingId) throw new Error(resolveLocalizedText(NOTES_COPY.invalidReference, this.host.locale))
       if (session.editing && mode !== 'reload') return this.reconcileRemoteIntoEditing(doc, note, baseSha256)
       const changed = session.note && session.note.content !== note.content
       if (!session.editing && changed) {
@@ -1376,20 +1376,18 @@ export class NotesWorkspaceStore {
     this.host.ctx.notify(resolveLocalizedText(ok ? NOTES_COPY.pathCopied : NOTES_COPY.copyPathFailed, this.host.locale), ok ? 'success' : 'error')
   }
 
-  private buildNoteContextRef(vaultId: string, relPath: string, title: string | undefined, anchor?: string, revision?: string): ContextReference {
+  private buildNoteContextRef(vaultId: string, relPath: string, note: NoteReadResult, range?: { startLine: number; endLine: number }): ContextReference {
+    const { title, nodeId, bindingId } = note
+    const anchor = noteLineAnchor(range?.startLine, range?.endLine)
     const label = (title ?? '').replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s{2,}/g, ' ').trim().slice(0, 256) || getNoteBasenameTitle(relPath)
     const vaultLabel = this.vaultLabel(vaultId)
     const suffix = anchor ? `#${anchor}` : ''
-    const target = buildClientNoteDeepLinkTarget(relPath, vaultId, anchor, validateNoteRevision(revision))
-    const bindingId = this.getSession(makeNoteTabKey(vaultId, relPath))?.note?.bindingId
     const baseHint = vaultId === NOTES_DEFAULT_VAULT_ID ? relPath : `${vaultLabel} · ${relPath}`
     return {
-      provider: NOTES_PLUGIN_ID,
-      id: formatNoteReferenceId(vaultId, relPath) + suffix,
-      label: anchor ? `${label} (${anchor})` : label,
-      hint: baseHint + suffix,
+      ...noteReference({ id: vaultId, nodeId, bindingId }, relPath, range && { range, expectedRevision: note.sha256 }),
+      label: (anchor ? `${label} (${anchor})` : label).slice(0, 256).trimEnd(),
+      hint: (baseHint + suffix).slice(0, 512),
       icon: 'file-text',
-      target: bindingId ? withNoteBinding(target, bindingId) : target,
     }
   }
 
@@ -1415,10 +1413,10 @@ export class NotesWorkspaceStore {
 
   askAiForNote = (tabKey: string): void => {
     const sess = this.getSession(tabKey)
-    if (sess?.editing) return
+    if (sess?.editing || !sess?.note) return
     const { vaultId, relPath } = parseNoteTabKey(tabKey)
-    const title = sess?.note?.title ?? this.host.allNotes.find((n) => n.path === relPath)?.title
-    this.host.ctx.openAgentStandby(NOTES_PROFILE_ID, { split: true, references: [this.buildNoteContextRef(vaultId, relPath, title)] })
+    const ref = this.buildNoteContextRef(vaultId, relPath, sess.note)
+    this.host.ctx.openAgentStandby(NOTES_PROFILE_ID, { split: true, references: [ref] })
   }
 
   async askAiForSelection(key: string, selectionText: string): Promise<void> {
@@ -1430,8 +1428,8 @@ export class NotesWorkspaceStore {
     const { note, vaultId } = result
     const path = session.editing ? note.path : session.path
     const location = locateSelectionLineRange(note.content, trimmed)
-    const anchor = location.kind === 'exact' ? noteLineAnchor(location.startLine, location.endLine) : undefined
-    const ref = selectionReference(selectionText, this.buildNoteContextRef(vaultId, path, note.title, anchor, note.sha256))
+    const range = location.kind === 'exact' ? { startLine: location.startLine, endLine: location.endLine } : undefined
+    const ref = selectionReference(selectionText, this.buildNoteContextRef(vaultId, path, note, range))
     const issue = selectionSizeIssue(ref, this.host.locale)
     if (issue) { this.host.ctx.notify(issue, 'error'); return }
     this.host.ctx.openAgentStandby(NOTES_PROFILE_ID, { split: true, references: [ref] })

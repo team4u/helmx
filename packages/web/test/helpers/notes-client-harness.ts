@@ -2,6 +2,7 @@
  * Shared DOM harness, fixtures, and deterministic WYSIWYG loader for `builtin:notes` client tests.
  */
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import * as React from 'react'
 import { act, useEffect, useState } from 'react'
 import { beforeAll, beforeEach } from 'vitest'
@@ -263,10 +264,19 @@ export async function expandSidebarDir(sidebar: ParentNode, name: string): Promi
 export const dispatchNotesCommand = (commandId: 'new-note' | 'edit-note' | 'ask-ai-note' | 'note-history', panel: 'primary' | 'split' = 'primary'): void => {
   window.dispatchEvent(new CustomEvent('helmx:shortcut', { detail: { action: 'run-plugin-command', panel, pluginId: 'builtin:notes', commandId } }))
 }
-export const makeStandbyCall = (id: string, label: string, hint: string, target: string, text?: string) => ({
-  profileId: 'notes', options: { split: true, references: [{ provider: text ? 'core:selection' : 'builtin:notes', id, label, hint, icon: 'file-text', target,
-    ...(text && { quote: { text, sourceProvider: 'builtin:notes' } }) }] },
-})
+const testBinding = (vault: string) => createHash('sha256').update(vault).digest('hex').slice(0, 32)
+export function makeStandbyCall(path: string, label: string, hint: string, target: string, selection?: { text: string; location?: { line: number; revision: string } }) {
+  const vault = new URL(target).searchParams.get('vault') ?? 'default'
+  const bindingId = testBinding(vault)
+  const id = JSON.stringify(['local', vault, bindingId, path])
+  const location = selection?.location
+  return { profileId: 'notes', options: { split: true, references: [{
+    provider: selection ? 'core:selection' : 'builtin:notes', kind: 'note', id, label, hint, icon: 'file-text',
+    target: `${target}${location ? `&revision=${location.revision}` : ''}&binding=${bindingId}`,
+    ...(selection && { quote: { text: selection.text, sourceProvider: 'builtin:notes' } }),
+    ...(location && { range: { startLine: location.line, endLine: location.line }, expectedRevision: location.revision }),
+  }] } }
+}
 export async function askAboutParagraph(stageHost: HTMLElement, pm: HTMLElement, text: string) {
   const node = pm.querySelector('p')!.firstChild!
   await selectNoteText(node, text)
@@ -341,7 +351,7 @@ export function makeNotesIndex(vaultDir: string, notes: SampleNoteEntry[], tags?
   sortTree(root)
   return { vaultDir, notes, tree: root, ...(tags !== undefined ? { tags } : {}) }
 }
-export const makeVault = (id: string, label: string, path: string, extra: Record<string, unknown> = {}) => ({ id, label, nodeId: 'local', path, isDefault: id === 'default', exists: true, online: true, ...extra })
+export const makeVault = (id: string, label: string, path: string, extra: Record<string, unknown> = {}) => ({ id, label, nodeId: 'local', bindingId: testBinding(id), path, isDefault: id === 'default', exists: true, online: true, ...extra })
 export const SAMPLE_INDEX: SampleIndex = makeNotesIndex('/tmp-vault/notes', [
   { path: 'topics/overview.md', title: 'Vault Overview', excerpt: 'Read the linked guide for details.', modifiedAt: MODIFIED_OVERVIEW_MS, size: 180, folder: 'topics' },
   { path: 'inbox/2026-04/20260412-1030-idea.md', title: 'Quick Architecture Idea', excerpt: 'Separate mechanism from policy cleanly.', modifiedAt: MODIFIED_IDEA_MS, size: 240, folder: 'inbox/2026-04' },
@@ -359,7 +369,7 @@ export const makeNoteFixture = (path: string, title: string, content: string, ov
 export const SAMPLE_NOTES: Record<string, SampleNoteFixture> = {
   'inbox/2026-04/20260412-1030-idea.md': makeNoteFixture('inbox/2026-04/20260412-1030-idea.md', 'Quick Architecture Idea', 'Separate mechanism from policy cleanly.\n\n---\n\n### 原始记录\n\nOriginal spoken ramble verbatim.', { modifiedAt: MODIFIED_IDEA_MS, size: 240, sha256: 'sha-idea-1' }),
   'inbox/2026-04/20260411-0800-book.md': makeNoteFixture('inbox/2026-04/20260411-0800-book.md', 'Reading Clipping', '# Reading Clipping\n\nShort quote worth revisiting later.', { modifiedAt: MODIFIED_BOOK_MS, size: 120, sha256: 'sha-book-1' }),
-  'topics/overview.md': makeNoteFixture('topics/overview.md', 'Vault Overview', '# Vault Overview\n\nSee [Linked Guide](./linked.md) and [External](https://example.com).', { modifiedAt: MODIFIED_OVERVIEW_MS, size: 180, sha256: 'sha-overview-1' }),
+  'topics/overview.md': makeNoteFixture('topics/overview.md', 'Vault Overview', '# Vault Overview\n\nSee [Linked Guide](./linked.md) and [External](https://example.com).', { modifiedAt: MODIFIED_OVERVIEW_MS, size: 180, sha256: 'a'.repeat(64) }),
   'topics/linked.md': makeNoteFixture('topics/linked.md', 'Linked Guide', '# Linked Guide\n\nArrived via relative Markdown link.', { modifiedAt: MODIFIED_LINKED_MS, size: 90, sha256: 'sha-linked-1' }),
 }
 export const getNotesComponents = (): NotesClientComponents => components
@@ -533,7 +543,7 @@ export function createNotesMemoryActions(opts: {
   const noteStore = opts.notes ?? structuredClone(SAMPLE_NOTES)
   const indexData = opts.index ?? structuredClone(SAMPLE_INDEX)
   let [saveSeq, createSeq] = [0, 0]
-  const shaPrefix = opts.shaPrefix ?? 'sha-saved'
+  const shaPrefix = opts.shaPrefix
 
   const pending = new Map<string, Promise<void>>()
   const holdNext = (action: 'read' | 'save' | 'rename') => {
@@ -557,11 +567,17 @@ export function createNotesMemoryActions(opts: {
       }
       return base
     }
-    if (actionId === 'read') return structuredClone(noteStore[String(input['path'] ?? '')])
+    if (actionId === 'read') {
+      const vault = String(input['vault'] ?? 'default')
+      const note = noteStore[String(input['path'] ?? '')]
+      return note && { vault, nodeId: 'local', bindingId: testBinding(vault), ...structuredClone(note) }
+    }
     if (actionId === 'save') {
       if (opts.onSave) return opts.onSave(input, noteStore)
       if (opts.beforeSave) await opts.beforeSave(input, noteStore)
-      const [p, content, sha] = [String(input['path'] ?? ''), String(input['content'] ?? ''), `${shaPrefix}-${++saveSeq}`]
+      const [p, content] = [String(input['path'] ?? ''), String(input['content'] ?? '')]
+      saveSeq++
+      const sha = shaPrefix ? `${shaPrefix}-${saveSeq}` : createHash('sha256').update(content).digest('hex')
       noteStore[p] = { ...noteStore[p]!, content, ...noteLineMeta(content), sha256: sha }
       return { path: p, content, sha256: sha, modifiedAt: MODIFIED_OVERVIEW_MS + saveSeq * 1000, size: content.length }
     }
