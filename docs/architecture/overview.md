@@ -167,6 +167,8 @@ flowchart LR
 
 ## 5. 统一能力映射与接口一致性
 
+资源操作沿用 Action 注册表。提供方解析 `ResourceRef` 归属链，内核通过 `ResourceAccessPort` 复核当前主体和上游委托。`createPlatform` 提供[个人授权策略](../guides/resource-access.md)。稳定调用绑定版本和指纹，Workflow 将执行回执与结果读取分开。已接入入口、快照与限制见[第三阶段实施报告](resource-implementation.md)。
+
 插件与内核遵循"一处声明、多端同步投影"的契约原则，避免各端各自维护一套重复参数定义：
 
 ```mermaid
