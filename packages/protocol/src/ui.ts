@@ -893,7 +893,7 @@ export const UI_SHARED_EXPORTS = [
   'WORKING_SET_SECTION_HEAD_SELECTOR', 'WORKING_SET_SECTION_TOGGLE_SELECTOR', 'WORKING_SET_ROW_SELECTOR', 'WORKING_SET_ROW_TRIGGER_SELECTOR', 'WORKING_SET_ROW_ACTION_SELECTOR',
   'MonoId', 'SearchBox', 'EmptyState', 'LoadingState',
   'Screen', 'useScreenSidebarHosted', 'useScreenTabHost', 'ScreenSection', 'ScreenToolbar', 'PaneToolbar',
-  'SelectionAskBar', 'useSelectionAsk', 'MasterDetail', 'BatchBar', 'DataTable', 'KvGrid', 'DockTray', 'DockTrayRow',
+  'SelectionAskBar', 'useSelectionAsk', 'indexTextRanges', 'highlightTextRanges', 'MasterDetail', 'BatchBar', 'DataTable', 'KvGrid', 'DockTray', 'DockTrayRow',
   'HtmlSandbox', 'ZoomPanStage', 'DiffView', 'buildTextDiffHunks', 'computeWordDiffSegments', 'decorateDiffHunks',
   'CopyButton', 'copyToClipboard', 'HelmxIcon',
   'formatTime', 'formatCompactTimestamp', 'formatDurationMs', 'formatStopwatchMs', 'formatOffsetMs', 'resolveConversationTiming', 'formatBytes',

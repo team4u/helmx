@@ -128,6 +128,7 @@ export { SearchBox, type SearchBoxProps, type SearchBoxSize, type SearchBoxSurfa
 export * from './primitives.js'
 export * from './primitives/PaneToolbar.js'
 export * from './primitives/SelectionAskBar.js'
+export * from './primitives/text-ranges.js'
 export {
   useSelectionAsk,
   type SelectionAskExtracted, type UseSelectionAskOptions, type UseSelectionAskContainerProps, type UseSelectionAskResult,

@@ -35,7 +35,14 @@ export interface SelectionAskAction {
   readonly onSelect: () => void
 }
 
+export interface SelectionTextAction extends Omit<SelectionAskAction, 'onSelect'> {
+  readonly onSelect: (text: string, range: Range) => void
+}
+
 export interface SelectionAskBarProps {
+  selectionRange?: Range | null
+  /** Labeled text actions dismiss the selection after receiving its original range. */
+  textActions?: readonly SelectionTextAction[]
   open: boolean
   selectionText: string
   placement?: SelectionAskBarPlacement
@@ -86,7 +93,7 @@ const selectionButtonProps = {
 
 export function SelectionAskBar({
   open, selectionText, placement = 'floating', anchorRect = null, locale: localeProp,
-  askLabel, askTitle, issue, active = true, onAskSelection, actions, showActionLabels, onDismiss, className,
+  askLabel, askTitle, issue, active = true, onAskSelection, actions, textActions, selectionRange, showActionLabels, onDismiss, className,
 }: SelectionAskBarProps): ReactNode {
   const viewportTop = useWindowControlsBottom()
   const contextLocale = useUiLocale()
@@ -97,7 +104,8 @@ export function SelectionAskBar({
   const [viewportTick, setViewportTick] = useState(0)
 
   const trimmed = selectionText.trim()
-  const visible = open && trimmed !== '' && (onAskSelection !== undefined || (actions?.length ?? 0) > 0)
+  const hasLabels = showActionLabels || !!textActions?.length
+  const visible = open && trimmed !== '' && (onAskSelection !== undefined || (actions?.length ?? 0) > 0 || !!(selectionRange && textActions?.length))
   const isTouchPlacement = placement === 'touch-floating' || placement === 'bottom-dock'
   const isDesktopFloating = placement === 'floating' && anchorRect !== null
   const needsMeasure = isDesktopFloating || isTouchPlacement
@@ -112,7 +120,7 @@ export function SelectionAskBar({
     const width = el.offsetWidth
     const height = el.offsetHeight
     setMeasuredSize((prev) => (prev && prev.width === width && prev.height === height ? prev : { width, height }))
-  }, [visible, needsMeasure, locale, askLabel, issue, actions, showActionLabels, viewportTick])
+  }, [visible, needsMeasure, locale, askLabel, issue, actions, textActions, showActionLabels, viewportTick])
 
   useEffect(() => {
     if (!visible || !isTouchPlacement || typeof window === 'undefined') return
@@ -167,10 +175,10 @@ export function SelectionAskBar({
       role="toolbar"
       aria-label={resolveLocalizedText(uiCopy.selectionActions, locale)}
       className={joinClass('helmx-selection-ask-bar', placementClass, className)}
-      style={showActionLabels && viewport ? { ...barStyle, maxWidth: `calc(${viewport.width}px - 24px)` } : barStyle}
+      style={hasLabels && viewport ? { ...barStyle, maxWidth: `calc(${viewport.width}px - 24px)` } : barStyle}
       data-helmx-selection-bar="true"
       data-placement={effectivePlacement}
-      data-action-labels={showActionLabels || undefined}
+      data-action-labels={hasLabels || undefined}
       tabIndex={-1}
       onKeyDown={nav.onKeyDown}
       onFocusCapture={nav.onFocusCapture}
@@ -185,6 +193,12 @@ export function SelectionAskBar({
           {label}
         </Button>
       ) : null}
+      {!issue && selectionRange && textActions?.map(action => !action.disabled && (
+        <Button key={action.id} {...selectionButtonProps} icon={action.icon} title={action.title ?? action.label}
+          data-selection-action={action.id} aria-pressed={action.active}
+          onClick={() => { action.onSelect(selectionText, selectionRange); onDismiss?.() }}
+        >{action.label}</Button>
+      ))}
       {!issue && visibleActions.map((action) => showActionLabels ? (
         <Button
           key={action.id} {...selectionButtonProps} icon={action.icon} title={action.title ?? action.label}

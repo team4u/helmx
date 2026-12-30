@@ -10,6 +10,8 @@ import {
   splitFolderSegments,
 } from './models.ts'
 import { NoteBodySurface } from './NoteBodySurface.tsx'
+import { NoteCommentTray } from './NoteCommentTray.tsx'
+import { useNoteComments } from './use-note-comments.ts'
 import type { NotesLibraryModel } from './useNotesLibraryModel.ts'
 import { NOTES_COPY } from './copy.ts'
 import { captureNoteViewportSnapshot, computeEditorFocusTarget, parseStoredNoteViewport, recordNoteReadingCaret, resolveNoteEditorSelection, restoreNoteViewportSnapshot, type NoteViewportSnapshot } from './viewport-anchor.ts'
@@ -29,6 +31,7 @@ export function NoteReaderPane(props: NoteReaderPaneProps): ReactNode {
   const initialFocus = activeSession?.initialEditFocus
   const activeNote = activeSession?.note
   const t = usePluginTranslator()
+  const comments = useNoteComments(props.model)
   const paperRef = useRef<HTMLDivElement | null>(null)
   const lastEditSnapshot = useRef<NoteViewportSnapshot | null>(null)
   const pendingFrame = useRef<number | undefined>(undefined)
@@ -129,7 +132,7 @@ export function NoteReaderPane(props: NoteReaderPaneProps): ReactNode {
             </header>
           ) : null}
 
-          {activeSession && <NoteBodySurface {...props} session={activeSession} onBodyEditorReady={handleBodyEditorReady} />}
+          {activeSession && <NoteBodySurface {...props} textActions={comments.textActions} session={activeSession} onBodyEditorReady={handleBodyEditorReady} />}
           {!editing && (parentSegments.length > 0 || shortModifiedTs !== '') ? (
             <div className="notes-reader-meta flex-row flex-wrap min-w-0 text-muted">
               {parentSegments.length > 0 ? (
@@ -152,6 +155,7 @@ export function NoteReaderPane(props: NoteReaderPaneProps): ReactNode {
           ) : null}
         </div>
       </div>
+      <NoteCommentTray key={`${activeSession?.mountId}:${comments.source}`} state={comments} />
     </div>
   )
 }

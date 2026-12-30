@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Button, Callout, LoadingState, SelectionAskBar, Stack, useSelectionAsk,
-  type MarkdownEditorHandle,
+  type MarkdownEditorHandle, type SelectionTextAction,
 } from '@helmx/ui'
 import { usePluginTranslator } from '@helmx/plugin-client'
 import type { NoteReaderPaneProps } from './NoteReaderPane.tsx'
@@ -19,8 +19,9 @@ import { NoteDocument } from './NoteDocument.tsx'
 import { NoteMarkdownView } from './NoteMarkdownView.tsx'
 import { NOTES_COPY } from './copy.ts'
 
-export function NoteBodySurface({ model, session, onBodyEditorReady, portalContainer, showExternalChanges, onCloseExternalChanges }: NoteReaderPaneProps & {
+export function NoteBodySurface({ model, session, textActions, onBodyEditorReady, portalContainer, showExternalChanges, onCloseExternalChanges }: NoteReaderPaneProps & {
   session: NoteTabSession
+  textActions: readonly SelectionTextAction[]
   onBodyEditorReady: (editor: MarkdownEditorHandle) => void
 }): ReactNode {
   const { store, locale, hostTabActive: isActiveTab, vaultLabels } = model
@@ -92,7 +93,7 @@ export function NoteBodySurface({ model, session, onBodyEditorReady, portalConta
         {compareOpen ? <NoteChangesDialog base={note.content} draft={draftContent} note={note} vaultId={vaultId}
           onClose={() => setCompareOpen(false)} onReload={() => { setCompareOpen(false); onReloadFromDisk() }}
           onKeepDraft={(sha) => { setCompareOpen(false); void store.overwriteSave(key, sha) }} /> : null}
-        <NoteWysiwygEditor key={session.mountId} session={session} note={note} store={store} editorRef={model.editorRef}
+        <NoteWysiwygEditor textActions={textActions} key={session.mountId} session={session} note={note} store={store} editorRef={model.editorRef}
           isActiveTab={isActiveTab} onBodyEditorReady={onBodyEditorReady} loader={model.editorLoader} loadingContent={loadingContent} />
       </div>
     )
@@ -108,6 +109,7 @@ export function NoteBodySurface({ model, session, onBodyEditorReady, portalConta
       </div>
       <SelectionAskBar
         open={selectionAsk.open} selectionText={selectionAsk.text} placement={selectionAsk.placement}
+        selectionRange={selectionAsk.range} textActions={textActions}
         anchorRect={selectionAsk.anchorRect} locale={locale} askTitle={`${t(NOTES_COPY.askAi)} (A)`} active={isActiveTab}
         onAskSelection={(selected) => { selectionAsk.clear(true); void store.askAiForSelection(key, selected) }}
         onDismiss={() => selectionAsk.clear(true)}

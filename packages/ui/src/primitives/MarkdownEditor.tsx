@@ -31,7 +31,7 @@ import { MarkdownSlashMenu } from './MarkdownSlashMenu.js'
 import { MarkdownFindBar } from './MarkdownFindBar.js'
 import { CodeLanguagePicker } from './CodeLanguagePicker.js'
 import { isPlainNavKey, useArrowItemNavigation } from './roving-nav.js'
-import { SelectionAskBar, type SelectionAskAction } from './SelectionAskBar.js'
+import { SelectionAskBar, type SelectionAskAction, type SelectionTextAction } from './SelectionAskBar.js'
 import { useSelectionAsk, type SelectionAskExtracted } from './use-selection-ask.js'
 import {
   BLOCK_TOOLBAR_GROUPS, INLINE_ACTIONS, MARKDOWN_EDITOR_COPY, MARKDOWN_TOOLBAR_GROUPS, MARKDOWN_TOOLBAR_LINK_SHORTCUT,
@@ -109,6 +109,7 @@ export interface MarkdownEditorProps {
   toolbarLayout?: MarkdownEditorToolbarLayout
   /** Show the shared floating selection bar in WYSIWYG mode: inline formatting actions while editable plus "Ask AI" when `onAskSelection` is set. */
   enableSelectionBar?: boolean
+  additionalSelectionActions?: readonly SelectionTextAction[]
   onAskSelection?: (selectionText: string) => void
   askSelectionLabel?: string
   askSelectionTitle?: string
@@ -176,7 +177,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       className, minRows, maxHeight, promptSafe = false, hardBreakStyle, highlightTemplateSlots = false,
       enableTemplateSlotInserter = false, enableSlashCommands, additionalSlashCommands, enableFindReplace, templateSlotFormats,
       toolbarVisible, toolbarLayout = 'full', allowSourceMode = true, forceSourceFallback = false,
-      enableSelectionBar = false, onAskSelection, askSelectionLabel, askSelectionTitle, loadingContent,
+      enableSelectionBar = false, additionalSelectionActions, onAskSelection, askSelectionLabel, askSelectionTitle, loadingContent,
       headerSlot, belowEditorSlot, footerSlot, warningSlot,
       onLinkClick, onUploadFiles, uploading: externalUploading = false,
       onEditorKeyDown, onCursorContextChange, loader,
@@ -300,7 +301,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
     const linkEnabled = canEdit && showToolbar && effectiveMode === 'wysiwyg' && !editorLoading
     if (!linkEnabled && linkTarget) setLinkTarget(null)
     const selectionBarEnabled = enableSelectionBar && effectiveMode === 'wysiwyg' && !editorLoading && !linkTarget && !completions.open
-      && codeLangPicker === null && (canEdit || onAskSelection !== undefined)
+      && codeLangPicker === null && (canEdit || onAskSelection !== undefined || !!additionalSelectionActions?.length)
     const extractWysiwygSelection = useCallback((_container: HTMLElement, selection: Selection, range: Range): SelectionAskExtracted<string> | null => {
       const prose = hostRef.current?.querySelector<HTMLElement>('.helmx-md-prosemirror')
       if (!prose || !prose.contains(range.startContainer) || !prose.contains(range.endContainer)) return null
@@ -693,6 +694,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
             open={selectionAsk.open} selectionText={selectionAsk.text} placement={selectionAsk.placement} anchorRect={selectionAsk.anchorRect}
             locale={locale} askLabel={askSelectionLabel} askTitle={askSelectionTitle} active={selectionBarEnabled}
             onAskSelection={onAskSelection !== undefined ? handleAskSelection : undefined}
+            selectionRange={selectionAsk.range} textActions={additionalSelectionActions}
             actions={selectionActions} onDismiss={dismissSelectionBar}
           />
         ) : null}

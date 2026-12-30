@@ -133,13 +133,14 @@ export interface UseSelectionAskResult<TData = string> extends SelectionAskState
 }
 
 interface SelectionAskState<TData> {
+  readonly range: Range | null
   readonly text: string
   readonly data: TData | null
   readonly placement: SelectionAskBarPlacement
   readonly anchorRect: SelectionAnchorRect | null
 }
 
-const emptyState = <TData,>(): SelectionAskState<TData> => ({ text: '', data: null, placement: 'floating', anchorRect: null })
+const emptyState = <TData,>(): SelectionAskState<TData> => ({ text: '', data: null, range: null, placement: 'floating', anchorRect: null })
 const toAnchorRect = (first: DOMRect, last: DOMRect = first): SelectionAnchorRect => ({
   top: first.top,
   bottom: first.bottom,
@@ -253,7 +254,7 @@ export function useSelectionAsk<TData = string>({ containerRef, enabled, extract
     const placement = isTouchOrNarrowContext()
       ? computeTouchSelectionLayout(anchorRect, readSelectionVisualViewport(win), null).mode
       : 'floating'
-    setState({ text, data, placement, anchorRect })
+    setState({ text, data, range: range.cloneRange(), placement, anchorRect })
   }, [clear, containerRef, enabled, isTouchOrNarrowContext])
 
   const onPointerUp = useCallback(() => {
