@@ -2,7 +2,7 @@
 export { createEnvFabric } from './fabric.js'
 export type { EnvFabric, ExecutionPort, NodeControlPort, NodeGatewayHandle, NodeUpgradeCallOutcome } from './fabric.js'
 export type { EnvOptionsComposer } from './env-types.js'
-export { createScopedExecutionEnv, composeExecutionEnv, MANAGED_EXEC_ENV_VARS } from './scoped-env.js'
+export { composeExecutionEnv, MANAGED_EXEC_ENV_VARS } from './scoped-env.js'
 export type { EnvTarget, ScopedExecutionEnv } from './scoped-env.js'
 export { createLocalExecutionEnv } from './local-host-env.js'
 export { envWithFileMutationQueue, localWithFileMutationQueue } from './file-mutation-queue.js'

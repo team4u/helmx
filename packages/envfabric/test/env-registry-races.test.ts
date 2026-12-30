@@ -71,7 +71,7 @@ test('local ScopedEnv env isolation: strips host HELMX_* vars, blocks forged/cas
   }
 })
 
-test('two fabrics sharing a target descriptor isolate cwd, exec bindings, caches and node disposal', async t => {
+test('two fabrics sharing a target descriptor isolate cwd, exec bindings and node disposal', async t => {
   const target = { nodeId: 'box', cwd: '/work', conversationId: 42 }
   async function open(name: string) {
     const fabric = createTestFabric(t, {
@@ -102,16 +102,10 @@ test('two fabrics sharing a target descriptor isolate cwd, exec bindings, caches
   await check(a, 'a', '/work', shared)
   await check(a, 'a', '/work', a.fabric.execution.envForTarget(target))
 
-  a.fabric.execution.evictConversation(target.conversationId)
-  shared.cwd = '/evicted'
-  assert.deepEqual([a.fabric.debugBaseCount(), b.fabric.debugBaseCount()], [0, 1])
-  const active = a.fabric.execution.envForTarget(target)
   const waiting = a.fabric.execution.waitForOnline('absent', BACKGROUND_CONTEXT)
   await a.fabric.dispose()
-  active.cwd = '/disposed'
   assert.equal(await waiting, false)
   assert.deepEqual([a.socket.readyState, b.socket.readyState], [a.socket.CLOSED, b.socket.OPEN])
-  assert.deepEqual([a.fabric.debugBaseCount(), b.fabric.debugBaseCount()], [0, 1])
   assert.equal(b.fabric.control.get('box')?.hostname, 'b')
   await check(b, 'b', '/work')
   assert.equal(b.calls.length, 2)
@@ -186,7 +180,7 @@ test.for(['/a', '/b'])('cleanup owns watches and command output across cwd chang
   }
 })
 
-test('fabric disposal releases a running command after cache eviction and a sibling command finishing', async t => {
+test('fabric disposal releases a running command after changing directory and a sibling command finishing', async t => {
   const fabric = createTestFabric(t, { authenticate: () => true })
   const started = deferred<string>(), finish = deferred()
   const aborted: string[] = []
@@ -204,7 +198,6 @@ test('fabric disposal releases a running command after cache eviction and a sibl
     const id = await started.promise
     env.cwd = '/b'
     assert.ok((await env.exec('short', {}, BACKGROUND_CONTEXT)).ok)
-    fabric.execution.evictConversation(42)
     assert.equal(env.outputHub.size, 1)
     await fabric.dispose()
     assert.equal(env.outputHub.size, 0)

@@ -270,8 +270,6 @@ export function createSimulatedRemoteFabricFactory(specs: SimulatedRemoteNodeSpe
           return () => { nodeListeners.delete(listener); u() }
         },
       },
-      debugBaseCount: () => base.debugBaseCount(),
-      debugBases: () => base.debugBases(),
       dispose: () => base.dispose(),
     }
   }

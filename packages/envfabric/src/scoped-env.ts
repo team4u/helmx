@@ -48,17 +48,13 @@ export function createScopedExecutionEnv(
   owner: ExecutionEnv,
   input: EnvTarget,
   composer: EnvOptionsComposer | undefined,
-  options: { cliBinDir?: () => string | undefined; filesForCwd?: (cwd: string, previous?: ExecutionEnv) => ExecutionEnv } = {},
+  options: { cliBinDir?: () => string | undefined } = {},
 ): ScopedExecutionEnv {
-  // A cached directory can serve file operations, but leases and commands belong to the creating scope.
-  let files = options.filesForCwd?.(owner.cwd) ?? owner
+  const run = owner.exec.bind(owner)
   const target = {
     ...input,
     get cwd() { return owner.cwd },
-    set cwd(cwd: string) {
-      if (options.filesForCwd) files = options.filesForCwd(cwd, files)
-      owner.cwd = cwd
-    },
+    set cwd(cwd: string) { owner.cwd = cwd },
   }
   const exec = async (
     command: string | readonly string[],
@@ -75,19 +71,8 @@ export function createScopedExecutionEnv(
       inheritEnv: execOpts?.inheritEnv,
       cliBinDir: options.cliBinDir?.(),
     })
-    return owner.exec(command, { ...execOpts, cwd: execOpts?.cwd ?? cwd, ...(target.nodeId === 'local' ? { inheritEnv: false } : {}), env }, context)
+    return run(command, { ...execOpts, cwd: execOpts?.cwd ?? cwd, ...(target.nodeId === 'local' ? { inheritEnv: false } : {}), env }, context)
   }
 
-  return new Proxy(owner, {
-    get(_, prop) {
-      if (prop === 'target') return target
-      if (prop === 'exec') return exec
-      const source = prop === 'watch' || prop === 'cleanup' || prop === 'outputHub' || prop === 'onEnvExecOutput' ? owner : files
-      const value = Reflect.get(source, prop)
-      return typeof value === 'function' ? value.bind(source) : value
-    },
-    set(_, prop, value) {
-      return Reflect.set(prop === 'cwd' ? target : owner, prop, value)
-    },
-  }) as ScopedExecutionEnv
+  return Object.assign(owner, { target, exec })
 }

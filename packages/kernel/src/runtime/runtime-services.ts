@@ -419,7 +419,6 @@ export function assembleRuntimeServices(
       stash: stashService,
       contentProtection,
       toolDeps: { defaultCwd: init.cwd, loadSkillForConversation: toolDeps.loadSkillForConversation },
-      evictConversationBase: (id) => envFabric.evictConversation(id),
       onConversationDeleted: (id) => {
         hookBridge.clearPromptPrefix(id)
         late.agentSpawn.get().deleteConversationSessions(id)

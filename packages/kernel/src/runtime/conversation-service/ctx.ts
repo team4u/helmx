@@ -50,7 +50,6 @@ export interface ConversationServiceOptions {
   readonly artifactsSvc: SvcArtifactService
   readonly stash: SecretStash
   readonly toolDeps: Pick<HelmxToolDeps, 'defaultCwd' | 'loadSkillForConversation'>
-  readonly evictConversationBase: (conversationId: number) => void
   readonly onConversationDeleted?: (conversationId: number) => void
   readonly initializeConversation: PluginHost['initializeConversation']
   readonly inDefaultGroup: PluginHost['inDefaultGroup']

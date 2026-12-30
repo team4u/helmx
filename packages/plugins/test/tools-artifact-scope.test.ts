@@ -121,7 +121,7 @@ const makeFabric = (options: { platform?: string; online?: boolean; env?: unknow
   hubPlatform: () => process.platform, envFor: () => options.env as never, envForTarget: () => options.env as never,
   isOnline: () => options.online ?? true, waitForOnline: () => Promise.resolve(true), getNodeHubUrl: () => undefined,
   nodePlatformOf: (nodeId: string) => (nodeId === 'local' ? process.platform : options.platform),
-  openTunnel: () => { throw new Error('unused') }, inspectPathUsage: () => { throw new Error('unused') }, evictConversation: () => undefined,
+  openTunnel: () => { throw new Error('unused') }, inspectPathUsage: () => { throw new Error('unused') },
 }) as never
 
 const BINARY_SAMPLE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff, 0xfe, 0x80, 0xbf, 0xc3, 0x28, 0xf0, 0x9f, 0x98, 0x80, 0x0a])

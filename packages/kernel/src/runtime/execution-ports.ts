@@ -7,9 +7,8 @@
  * kernel imports the execution contract without importing the concrete `createEnvFabric`.
  * Keep an explicit allowlist so new fabric operations do not automatically become kernel ports.
  *
- * `envFor` is short-lived and uncached (gates / unscoped HTTP exec). `envForTarget` shares transport
- * and caches the conversation target but refreshes token, id and secrets per command. Eviction drops
- * the cache entry only, allowing in-flight operations to finish.
+ * Each environment owns its cwd, commands and watch leases. `envForTarget` additionally binds
+ * the conversation and refreshes token, id and secrets per command.
  *
  * Local is always online. Remote operations never fall back to Hub disk. `waitForOnline` is cancellable.
  * `getNodeHubUrl` is the registered endpoint for remote child processes. `hubPlatform` is injected,
@@ -23,7 +22,7 @@
 import type { ExecutionPort } from '@helmx/envfabric'
 
 export interface ExecutionTargetPort extends Pick<ExecutionPort,
-  | 'envFor' | 'envForTarget' | 'evictConversation'
+  | 'envFor' | 'envForTarget'
   | 'isOnline' | 'waitForOnline' | 'getNodeHubUrl' | 'hubPlatform' | 'nodePlatformOf'
   | 'openTunnel' | 'openPipeProcess' | 'inspectPathUsage' | 'scanTree'
   | 'withTargetLock' | 'scopedFs' | 'readOnlyGitHistory'

@@ -164,7 +164,6 @@ export function makePlatformFabric(opts: {
     nodePlatformOf: (nodeId: string) => nodeId === 'local' ? process.platform : opts.platform,
     openTunnel: () => { throw new Error('unused') },
     inspectPathUsage: () => { throw new Error('unused') },
-    evictConversation: () => undefined,
   }
   return fabric as ExecutionTargetPort
 }

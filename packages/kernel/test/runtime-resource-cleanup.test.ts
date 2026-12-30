@@ -1,6 +1,6 @@
 /**
  * Kernel resource reclamation and `diagnostics.collect` regressions:
- * diagnostics aggregation, `EnvFabric.evictConversation`, `close()` single-flight, and bootstrap failure cleanup.
+ * diagnostics aggregation, execution targets, `close()` single-flight, and bootstrap failure cleanup.
  */
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { describe, it } from 'vitest'
 import { HelmxError } from '@helmx/protocol'
 import { ProcessTokenAuthority } from '../src/shared/process-token-authority.js'
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { createEnvFabric } from '@helmx/envfabric'
 import { assertRejectsCode, createBarrier, sleep, useTempDir } from './helpers.js'
 import { openRuntime, openTestRuntime } from './helpers/runtime-fixture.js'
@@ -41,79 +42,43 @@ describe('diagnostics.collect external aggregation', () => {
   })
 })
 
-describe('EnvFabric.evictConversation', () => {
-  it('evicts cached target bases strictly by conversation, bypasses un-scoped targets, and lets in-flight exec finish', async (t) => {
-    const root = useTempDir(t, 'helmx-resclean-')
-    const fabric = createEnvFabric({ envOptions: () => ({ HELMX_CONVERSATION_ID: '42' }) })
+describe('execution target ownership', () => {
+  it('keeps relative file operations local to the selected directory even for identical targets', async t => {
+    const cwd = useTempDir(t, 'helmx-resclean-')
+    const fabric = createEnvFabric({})
     t.onTestFinished(() => fabric.dispose())
-
-    assert.equal(fabric.debugBaseCount(), 0)
-    const a = fabric.execution.envForTarget({ conversationId: 42, nodeId: 'local', cwd: root })
-    fabric.execution.evictConversation(42)
-    const b = fabric.execution.envForTarget({ conversationId: 42, nodeId: 'local', cwd: root })
-    assert.equal((a as unknown as { id: string }).id, (b as unknown as { id: string }).id)
-
-    const c1 = fabric.execution.envForTarget({ conversationId: 43, nodeId: 'local', cwd: root })
-    fabric.execution.evictConversation(42)
-    assert.equal((c1 as unknown as { id: string }).id, (fabric.execution.envForTarget({ conversationId: 43, nodeId: 'local', cwd: root }) as unknown as { id: string }).id)
-
-    // In-flight exec on evicted instance finishes normally
-    const scoped = fabric.execution.envForTarget({ conversationId: 50, nodeId: 'local', cwd: root })
-    fabric.execution.evictConversation(50)
-    const result = await scoped.exec('echo alive', undefined, { abortSignal: undefined } as never)
-    assert.ok(result.ok && result.value.exitCode === 0)
-
-    // Strict per-conversation accounting & un-scoped bypass
-    fabric.execution.evictConversation(43)
-    assert.equal(fabric.debugBaseCount(), 0)
-    fabric.execution.envForTarget({ conversationId: 7, nodeId: 'offline-node', cwd: '/srv' })
-    fabric.execution.envForTarget({ conversationId: 7, nodeId: 'offline-node', cwd: '/other' })
-    fabric.execution.envForTarget({ conversationId: 8, nodeId: 'offline-node', cwd: '/srv' })
-    assert.equal(fabric.debugBaseCount(), 3)
-
-    fabric.execution.envFor('offline-node', '/srv')
-    fabric.execution.envForTarget({ nodeId: 'offline-node', cwd: '/srv' })
-    fabric.execution.envForTarget({ nodeId: 'local', cwd: root })
-    assert.equal(fabric.debugBaseCount(), 3, 'targets without conversationId never enter cache')
-
-    fabric.execution.evictConversation(7)
-    assert.equal(fabric.debugBaseCount(), 1)
-    fabric.execution.evictConversation(7)
-    assert.equal(fabric.debugBaseCount(), 1)
-    fabric.execution.evictConversation(8)
-    assert.equal(fabric.debugBaseCount(), 0)
-
-    fabric.execution.envForTarget({ conversationId: 9, nodeId: 'n', cwd: '/x' })
-    const bases = fabric.debugBases()
-    assert.equal(bases.length, 1)
-    assert.deepEqual(
-      { conversationId: bases[0]!.conversationId, nodeId: bases[0]!.nodeId, cwd: bases[0]!.cwd },
-      { conversationId: 9, nodeId: 'n', cwd: '/x' },
-    )
+    const target = { conversationId: 42, nodeId: 'local', cwd }
+    const a = fabric.execution.envForTarget(target)
+    const b = fabric.execution.envForTarget(target)
+    const moved = join(cwd, 'moved')
+    mkdirSync(moved)
+    a.cwd = moved
+    assert.ok((await a.writeFile('a', 'first', BACKGROUND_CONTEXT)).ok)
+    await a.cleanup(BACKGROUND_CONTEXT)
+    assert.ok((await b.writeFile('b', 'second', BACKGROUND_CONTEXT)).ok)
+    assert.ok(existsSync(join(moved, 'a')) && existsSync(join(cwd, 'b')))
+    assert.equal(target.cwd, cwd)
+    await b.cleanup(BACKGROUND_CONTEXT)
   })
 
-  it('deleteConversation and cwd update release stale target cache without affecting others', async (t) => {
+  it('resolves commands against current conversation metadata and rejects deleted targets', async t => {
     const kernel = await openTestRuntime(t, { autoResume: false, prefix: 'helmx-resclean-' })
-    const conv = await kernel.conversations.createConversation({})
-    const other = await kernel.conversations.createConversation({})
-    const fabric = kernel.__fabric
-    const before = fabric.debugBaseCount()
-
-    assert.equal((await kernel.nodes.execEnv({ command: 'echo one', conversationId: conv.id })).ok, true)
-    assert.equal((await kernel.nodes.execEnv({ command: 'echo two', conversationId: other.id })).ok, true)
-    assert.equal(fabric.debugBaseCount(), before + 2)
-
-    await kernel.conversations.updateConversation(conv.id, { cwd: join(kernel.dataDir, 'evict-2-new-cwd') })
-    assert.equal(fabric.debugBaseCount(), before + 1)
-    assert.ok(fabric.debugBases().every((b) => b.conversationId !== conv.id))
-    assert.ok(fabric.debugBases().some((b) => b.conversationId === other.id))
-
-    const count = fabric.debugBaseCount()
-    await kernel.conversations.updateConversation(other.id, { title: 'only title' })
-    assert.equal(fabric.debugBaseCount(), count)
-
+    const cwd = kernel.dataDir
+    const moved = join(cwd, 'moved')
+    mkdirSync(moved)
+    const conv = await kernel.conversations.createConversation({ cwd })
+    const other = await kernel.conversations.createConversation({ cwd })
+    const run = async (conversationId: number) => {
+      const result = await kernel.nodes.execEnv({ command: 'node -p "process.cwd()"', conversationId })
+      assert.ok(result.ok, result.output)
+      return result.output.trim()
+    }
+    assert.equal(await run(conv.id), cwd)
+    await kernel.conversations.updateConversation(conv.id, { cwd: moved })
+    assert.equal(await run(conv.id), moved)
     await kernel.conversations.deleteConversation(conv.id)
-    await assertRejectsCode(() => kernel.nodes.execEnv({ command: 'echo again', conversationId: conv.id }), 'not_found')
+    await assertRejectsCode(() => run(conv.id), 'not_found')
+    assert.equal(await run(other.id), cwd)
   })
 })
 

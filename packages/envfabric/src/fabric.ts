@@ -58,13 +58,6 @@ interface EnvFabricOptions {
   logReleaseError?: (message: string) => void
 }
 
-interface EnvTargetSnapshot {
-  key: string
-  nodeId: string
-  cwd: string
-  conversationId: number
-}
-
 export interface ExecutionPort {
   envFor(nodeId: string, cwd: string): ExecutionEnv
   envForTarget(target: EnvTarget): ScopedExecutionEnv
@@ -80,7 +73,6 @@ export interface ExecutionPort {
   withTargetLock<T>(target: TargetPathRef, fn: () => Promise<T>, opts?: { signal?: AbortSignal }): Promise<T>
   scopedFs(target: ScopedFsTarget): ScopedNodeFs
   readonly readOnlyGitHistory: HelmxHostReadOnlyGitHistoryApi
-  evictConversation(conversationId: number): void
 }
 
 export interface NodeGatewayHandle {
@@ -105,8 +97,6 @@ export interface NodeControlPort extends Pick<NodeRegistry,
 export interface EnvFabric {
   readonly execution: ExecutionPort
   readonly control: NodeControlPort
-  debugBaseCount(): number
-  debugBases(): EnvTargetSnapshot[]
   dispose(): Promise<void>
 }
 
@@ -183,7 +173,6 @@ const isBirpcMethodNotFound = (error: unknown): error is Error =>
 export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
   const { envOptions, cliBinDir } = options
   const logReleaseError = options.logReleaseError ?? ((m: string) => console.error(`[helmx] env fabric: ${m}`))
-  const bases = new Map<string, ExecutionEnv>()
   const closing = new AbortController()
   const localTunnels = new Set<Duplex>()
   const localPipes = new Set<PipeProcessHandle>()
@@ -198,7 +187,7 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
     ? createLocalExecutionEnv({ cwd })
     : new RemoteExecutionEnv(registry, { nodeId, cwd, rpcWaitTimeoutMs: options.remoteRpcWaitTimeoutMs })
   const watches = createWatchPool(logReleaseError, createBackend)
-  // Eviction can drop a directory while commands are still running. Retain only active owners for shutdown.
+  // Retain only owners with active commands for shutdown.
   const running = new Set<ExecutionEnv>()
   const freshBase = (nodeId: string, cwd: string) => {
     const owner = watches.bind(nodeId, createBackend(nodeId, cwd))
@@ -223,19 +212,7 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
   const execution: ExecutionPort = {
     envFor: freshBase,
     envForTarget(target) {
-      const { nodeId, conversationId } = target
-      const owner = freshBase(nodeId, target.cwd)
-      if (conversationId === undefined) return createScopedExecutionEnv(owner, target, envOptions, { cliBinDir })
-      const keyFor = (cwd: string) => `${nodeId}\u0000${cwd}\u0000${conversationId}`
-      const filesForCwd = (cwd: string, previous?: ExecutionEnv) => {
-        // A retained scope must not repopulate the cache after eviction or disposal.
-        if (closing.signal.aborted || (previous && bases.get(keyFor(previous.cwd)) !== previous)) return createBackend(nodeId, cwd)
-        const key = keyFor(cwd)
-        const base = bases.get(key) ?? createBackend(nodeId, cwd)
-        bases.set(key, base)
-        return base
-      }
-      return createScopedExecutionEnv(owner, target, envOptions, { cliBinDir, filesForCwd })
+      return createScopedExecutionEnv(freshBase(target.nodeId, target.cwd), target, envOptions, { cliBinDir })
     },
     isOnline: (nodeId) => nodeId === 'local' || registry.getNodeEnvRpc(nodeId) !== undefined,
     waitForOnline: async (nodeId, ctx) => nodeId === 'local' || (await registry.waitForNodeOnline(nodeId, ctx)) !== undefined,
@@ -332,10 +309,6 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
       return validatePathUsageSnapshot(nodeId, expectedPath, env.value)
     },
 
-    evictConversation(conversationId) {
-      for (const [key] of [...bases]) if (Number(key.split('\u0000')[2]) === conversationId) bases.delete(key)
-    },
-
     scanTree: (nodeId, rootPath, opts, signal) =>
       scanNodeTree({
         isOnline: (id) => id === 'local' || isNodeTransportOpen(id),
@@ -426,11 +399,6 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
   const fabric: EnvFabric = {
     execution,
     control,
-    debugBaseCount: () => bases.size,
-    debugBases: () => [...bases].map(([key]) => {
-      const [nodeId, cwd, conv] = key.split('\u0000')
-      return { key, nodeId: nodeId!, cwd: cwd!, conversationId: Number(conv) }
-    }),
     async dispose() {
       closing.abort()
       for (const d of localTunnels) d.destroy()
@@ -439,7 +407,6 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
       localPipes.clear()
       await watches.dispose()
       await registry.close()
-      bases.clear()
       const owners = [...running]
       running.clear()
       await Promise.all(owners.map(owner => owner.cleanup(BACKGROUND_CONTEXT).catch((err: unknown) =>

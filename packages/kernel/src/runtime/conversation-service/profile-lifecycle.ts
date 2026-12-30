@@ -371,7 +371,6 @@ export function updateConversationConfiguration(
       ...flags,
       stateChangeSeq: latest.stateChangeSeq + 1,
     })
-    if (patch.nodeId !== undefined || patch.cwd !== undefined) ctx.evictConversationBase(id)
     if (patch.model !== undefined || profileId !== undefined || patch.thinkingLevel !== undefined) {
       ctx.runtimeModelOverrides.delete(id)
       ctx.tracker.scheduleContextUsageRefresh(id)
@@ -598,7 +597,6 @@ async function deleteOneConversation(ctx: ConversationCtx, id: number, assertGua
   ctx.setEffectiveModelRef(id, undefined)
   ctx.store.deleteConv(id, preserveOwnArtifacts ? { preserveArtifacts: true } : undefined)
   await ctx.store.flushPublic()
-  ctx.evictConversationBase(id)
   ctx.onConversationDeleted?.(id)
   ctx.events.publish('conversation.deleted', { conversationId: id })
   if (!parents.some(cid => cid !== undefined && ctx.store.isDeleted(cid))) return
