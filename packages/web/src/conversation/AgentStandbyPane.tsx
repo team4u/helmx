@@ -60,7 +60,7 @@ import type { TemplateSlotComposerHandle } from './TemplateSlotComposer.js'
 export interface AgentStandbyPaneProps extends Omit<AgentTarget, 'kind'> {
   isSplit?: boolean
   embedded?: boolean
-  purpose?: { key: string; action?: ConversationDraftAction; isDialogOpen?: () => boolean; select: (target: AgentTarget) => void; onAccepted: (id: number) => void }
+  purpose?: { key: string; changeProject?: (target: AgentTarget) => void; action?: ConversationDraftAction; isDialogOpen?: () => boolean; select: (target: AgentTarget) => void; onAccepted: (id: number) => void }
 }
 
 export function AgentStandbyPane(props: AgentStandbyPaneProps) {
@@ -329,7 +329,7 @@ function StandbyPaneContent({ profileId, nodeId, cwd, workspaceId, draftScope, d
               </div>
             )}
             <div className="agent-standby-intro">
-              {standbyReady && !purpose && <PluginSlot name={COMPOSER_SCOPE_SLOT} ownerPluginId="builtin:composer" mode="single"
+              {standbyReady && (!purpose || purpose.changeProject) && <PluginSlot name={COMPOSER_SCOPE_SLOT} ownerPluginId="builtin:composer" mode="single"
                 scopeTarget={standbyScopeTarget} slotProps={{
                   profileId, draftScope: scope, setDraftScope, carryDraft, disabled: configLocked || commands.runningCommand !== null,
                   editorFocused: topicSlot ? editorFocused : undefined, onReturnFocus: focus,

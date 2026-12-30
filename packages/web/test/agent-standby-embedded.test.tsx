@@ -13,7 +13,7 @@ import type { AgentTarget } from '../src/lib/target-path-model.js'
 import { makePlugin } from './helpers/fixtures.js'
 import { makeTestStore } from './helpers/store.js'
 import {
-  DEFAULT_STANDBY_PROFILES, hasNotice, installStandbyFetch, makeGate, resetStandbyHarness, standbyState as state,
+  DEFAULT_STANDBY_PROFILES, dropFiles, hasNotice, installStandbyFetch, makeGate, resetStandbyHarness, standbyState as state,
 } from './helpers/standby-app-harness.js'
 
 const { HostStoreProviders } = await import('./helpers/host-store.js')
@@ -255,6 +255,79 @@ async function switchToCoder() {
   await actClick(q('.agent-standby-profile-trigger'))
   await actClick(q('.agent-standby-profile-item[data-profile-id="coder"]'))
 }
+
+test('question dialog keeps the quote across project and profile changes and previews the accepted conversation', async () => {
+  const { ConversationDraftDialog } = await import('../src/conversation/EmbeddedConversation.js')
+  const { createPluginClientHostPort } = await import('../src/lib/plugin-client-host.js')
+  const { importBuiltinClientModule } = await import('./helpers/builtin-clients.js')
+  const { seedPluginClientModule } = await import('../src/lib/plugin-client.js')
+  const { useActiveModal } = await import('../src/lib/store-context.js')
+  const { COMPOSER_SCOPE_SLOT } = await import('@helmx/protocol/browser')
+  const pluginId = 'builtin:projects', module = 'composer.tsx'
+  installStandbyFetch()
+  seedPluginClientModule(pluginId, module, await importBuiltinClientModule(pluginId, module))
+  const store = makeTestStore({
+    profiles: DEFAULT_STANDBY_PROFILES, conversations: state.conversations, primaryTarget: project,
+    models: [{ id: 'test/model', provider: 'test', modelId: 'model', available: true, thinkingLevels: ['off'] }],
+    modelDefaults: { defaultModel: 'test/model' },
+    plugins: [makePlugin({ id: pluginId, clientHashes: { [module]: 'seeded' } })],
+    actionOverrides: { invokePluginAction: async () => ({ resources: [] }) },
+    uiContributions: [
+      { pluginId, surface: 'sidebar.item', spec: { id: 'projects', label: 'Projects', target: `screen:${pluginId}/projects`, conversationGroups: { doc: 'directory', label: 'Project', groupParam: 'projectId' } } },
+      { pluginId, surface: 'plugin.slot', spec: { id: 'picker', target: COMPOSER_SCOPE_SLOT, client: { module, export: 'ProjectComposer' } } },
+    ],
+    pluginDocs: { [`${pluginId}/directory`]: { revision: 1, defaultGroupId: 'personal', groups: [{ id: 'personal', label: 'Personal' }, { id: 'alpha', label: 'Alpha', profileId: 'coder', nodeId: 'remote-1', cwd: '/project' }], byConversation: {} } },
+    nodes: [{ id: 'remote-1', kind: 'byom', online: true }],
+  })
+  const { makeStandbyCall } = await import('./helpers/notes-client-harness.js')
+  const { references } = makeStandbyCall('guide.md', 'Guide', 'guide.md#L3', 'screen:builtin:notes/library?path=guide.md&anchor=L3',
+    { text: 'A line', location: { line: 3, revision: 'a'.repeat(64) } }).options
+  const other = resolveTopicDraft({ kind: 'agent', profileId: 'assistant', draftScope: { pluginId, id: 'alpha' } })
+  updateStandbyDraft(other.draftId, { text: 'existing topic' })
+  assert.ok(createPluginClientHostPort(store).openAgentStandby(undefined, { dialogTitle: 'Ask AI', references }))
+  const request = store.getActiveModal()
+  assert.ok(request?.kind === 'draft')
+  function Dialog() {
+    const modal = useActiveModal()
+    return modal?.kind === 'draft' && <ConversationDraftDialog request={modal} onClose={() => store.actions.setActiveModal(null)} />
+  }
+  mounted = await mountDomRoot(<HostStoreProviders value={store}><Dialog /></HostStoreProviders>)
+  await actType(await waitForComposerEditor(), 'Which design?')
+  assert.ok(q('[data-agent="assistant"]'))
+  await actClick(q('[role="dialog"] button[aria-label="Close"]'))
+  assert.ok(q('[role="alertdialog"]'))
+  await actClick(q('[role="alertdialog"] button.btn-ghost'))
+  assert.ok(store.getActiveModal() === request)
+  await act(async () => { dropFiles(q('.composer-box'), [new File(['hello'], 'note.txt', { type: 'text/plain' })]) })
+  await waitForCondition(() => !!q('.project-composer-trigger'))
+  await actClick(q('.project-composer-trigger'))
+  await actClick(q('[role="option"]'))
+  assert.equal(q('.project-composer-trigger').textContent, 'Alpha')
+  assert.ok(q('[data-agent="coder"]'))
+  assert.equal(q('.agent-standby-env-bar').title, 'remote-1 · /project')
+  await actClick(q('.agent-standby-profile-trigger'))
+  await actClick(q('.agent-standby-profile-item[data-profile-id="assistant"]'))
+  assert.equal((await waitForComposerEditor()).value, 'Which design?')
+  assert.equal(state.createCalls.length, 0)
+  state.submitFailures = 1
+  await actClick(q('.btn-send'))
+  await waitForCondition(() => !!q('.agent-standby-error'))
+  assert.ok(!q('.conversation-preview'))
+  await actClick(q('.agent-standby-error button'))
+  await waitForCondition(() => !!q('.conversation-preview[role="dialog"]'))
+  assert.deepEqual(state.createCalls, [{ profileId: 'assistant', scope: { pluginId, id: 'alpha' } }])
+  assert.equal(getStandbyDraft(other.draftId).text, 'existing topic')
+  assert.deepEqual(state.submitCalls[1], state.submitCalls[0])
+  assert.deepEqual(state.submitCalls[0]?.body.attachments, ['art-1'])
+  assert.deepEqual(state.submitCalls[0]?.body.references, references)
+  assert.equal(state.submitCalls[0]?.body.text, 'Which design?')
+  assert.equal(state.submitCalls[1]?.id, 9)
+  await actClick(q('.conversation-preview button[aria-label="Close"]'))
+  assert.ok(!q('.conversation-preview'))
+  assert.equal(store.getRightTarget(), null)
+  assert.equal(store.getActiveModal(), null)
+  assert.deepEqual(store.getPrimaryTarget(), project)
+})
 
 test('explicit profile selection from an embed transfers the scoped draft and keeps the project tab', async () => {
   const { store, key } = await mountProject()

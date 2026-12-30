@@ -22,7 +22,7 @@ export interface StoreBootLocation {
   bareRoot: boolean
 }
 
-type PersistedModal = Exclude<ActiveModal, null | { kind: 'command-palette' } | { kind: 'shortcuts' } | { kind: 'hub-changelog' }>
+type PersistedModal = Exclude<ActiveModal, null | { kind: 'draft' } | { kind: 'command-palette' } | { kind: 'shortcuts' } | { kind: 'hub-changelog' }>
 const DEFAULT_PRIMARY: ResolvedTarget = { kind: 'profiles' }
 
 function normalizeHashWorkspacePath(raw: string): string | null {
@@ -240,7 +240,7 @@ function readLocation(target: ResolvedTarget | null, params: URLSearchParams): W
 }
 
 export const persistedModal = (m: ActiveModal): PersistedModal | null =>
-  !m || m.kind === 'command-palette' || m.kind === 'shortcuts' || m.kind === 'hub-changelog' ? null : m
+  !m || m.kind === 'draft' || m.kind === 'command-palette' || m.kind === 'shortcuts' || m.kind === 'hub-changelog' ? null : m
 
 export function formatLocationHash(state: WorkspaceLocationState): string {
   const query: Array<[string, string]> = [

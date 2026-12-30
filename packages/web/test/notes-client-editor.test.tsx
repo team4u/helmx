@@ -197,7 +197,7 @@ describe('notes-client-editor', () => {
     })
   })
 
-  test('Ask AI shortcut: available in the reading menu, passes structured fileRefs with special paths/titles, hides while editing, and preserves split=true', async () => {
+  test('Ask AI shortcut: available in the reading menu, passes structured fileRefs with special paths/titles, hides while editing, and requests a dialog', async () => {
     const specialPath = 'inbox/2026-12/架构 & 方案 (v1) 100%.md'
     const mem = createNotesMemoryActions()
     mem.noteStore[specialPath] = makeNoteFixture(specialPath, '架构 [v1]\n草稿', '# 架构 [v1] 草稿\n\nBody.', { size: 64, sha256: 'sha-special-1' })
@@ -219,7 +219,7 @@ describe('notes-client-editor', () => {
       const more = stageHost.querySelector<HTMLButtonElement>('button[aria-label="笔记操作"], button[aria-label="Note actions"]')!
       await openDropdownMenu(more)
       await clickMenuItemByText(stageHost, '问 AI')
-      assert.deepEqual(harness.logs.standbyCalls, [makeStandbyCall(specialPath, '架构 [v1] 草稿', specialPath, `screen:builtin:notes/library?path=${encodeURIComponent(specialPath)}`)])
+      assert.deepEqual(harness.logs.standbyCalls, [makeStandbyCall(specialPath, '架构 [v1] 草稿', specialPath, `screen:builtin:notes/library?path=${encodeURIComponent(specialPath)}`, undefined, '问 AI')])
     })
   })
 
@@ -747,7 +747,7 @@ describe('notes-client-editor', () => {
     })
   })
 
-  test('Edit-mode unified SelectionAskBar: saves body & title, preserves reading viewport, opens @notes standby with exact final line ref or excerpt fallback (and ignores IME/non-prose)', async () => {
+  test('Edit-mode unified SelectionAskBar: saves body & title, preserves reading viewport, opens the question dialog with exact final line ref or excerpt fallback (and ignores IME/non-prose)', async () => {
     const mem = createNotesMemoryActions()
     const selectInProseMirror = async (pm: HTMLElement, text: string) => {
       const walker = document.createTreeWalker(pm, NodeFilter.SHOW_TEXT)
@@ -780,7 +780,7 @@ describe('notes-client-editor', () => {
       assert.equal(aEv.defaultPrevented, false)
       assert.equal(harness.logs.standbyCalls.length, 0)
 
-      // Clicking Ask AI saves latest body + renames title, exits edit preserving scrollTop, and opens @notes split standby referencing final path#L5
+      // Clicking Ask AI saves latest body + renames title, exits edit preserving scrollTop, and opens the question dialog referencing final path#L5
       await actClick(stageHost.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button'))
       await waitForReader(stageHost)
       assert.equal(getParams()['path'], 'topics/Renamed Overview.md')

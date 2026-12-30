@@ -34,6 +34,7 @@ import { ConversationWindowStage } from './conversation/ConversationWindowStage.
 import { RightStageShell, type RightStageShellProps, type RightStageTargetRenderOptions } from './conversation/RightStageShell.js'
 import { resolveInitialRightStageRatio, shouldAutoWidenRightStage } from './conversation/right-stage-view-model.js'
 import { useWebLocale } from './i18n/use-web-locale.js'
+import { ConversationDraftDialog } from './conversation/EmbeddedConversation.js'
 import { ConversationPreviews } from './conversation/ConversationPreviews.js'
 import { HelmxStoreProvider } from './lib/HelmxStoreProvider.js'
 import { activeRightStageFrame } from './lib/right-stage-model.js'
@@ -582,6 +583,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
           )}
         </main>
         <ViewerWindowStage HubChangelogModal={HubChangelogModal} SkillPreviewModal={SkillPreviewModal} />
+        {activeModal?.kind === 'draft' && <ConversationDraftDialog request={activeModal} onClose={closeModal} />}
         {activeModal?.kind === 'command-palette' && (
           isDrawerViewport && activeModal.initialScope === 'activity' ? <TaskView onClose={closeModal} /> : (
             <Suspense fallback={<div className="screen-loading screen-loading-overlay"><LoadingState label={t('conv.shell.loadingCommandPalette')} iconSize={13} /></div>}>

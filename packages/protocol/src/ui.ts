@@ -797,6 +797,8 @@ export interface PluginNotifyOptions {
 }
 
 export interface OpenAgentStandbyOptions {
+  /** Compose in an isolated project-selectable dialog. Preview the conversation after sending. */
+  dialogTitle?: string
   draftScope?: DraftScope
   split?: boolean
   references?: ReadonlyArray<ContextReference>
