@@ -28,7 +28,9 @@ export function CounterScreen() {
 }
 ```
 
-`ctx.openArtifact(id, { conversationId, mode })` and `ctx.openWorkspaceFile({ path })` default to dialogs in chat and preview tabs in Workbench. Artifact options are optional. Modes are `'modal'`, `'preview'`, `'pinned'`. `useWorkbenchNavigation(panelId)` provides `active`, `toggle()` and `openIfEmpty()` (no focus change, true on open). In a component bind `const preview = useConversationPreview(), jump = useConversationLink()`. On click call `preview(42, 7)` (entry optional) or `jump('conversation:42?entry=7')`. The host checks layout, locks and drafts. `useConversationComparison()` reports split availability.
+`ctx.openArtifact(id, { conversationId, mode })` and `ctx.openWorkspaceFile({ path })` default to dialogs in chat and preview tabs in Workbench. Modes are `'modal'`, `'preview'`, `'pinned'`. `useWorkbenchNavigation(panelId)` provides `active`, `toggle()` and `openIfEmpty()` for automatic reveals without focus changes. `useConversationComparison()` checks split availability.
+
+Bind `const preview = useConversationPreview(), jump = useConversationLink()`. Both `preview(42, 7)` and `jump('conversation:42?entry=7')` follow the current preview path. If an operation deletes its source, bind `const replace = useConversationReplacement(ctx.openConversationInSplit)` and pass the pending ID promise to `await replace(idPromise)`. Explicit `ctx.openScreen`, `ctx.openSplitScreen` and `ctx.openWorkbench` calls leave the preview on navigation commit.
 
 ## Frontend 10 ctx.ui registration methods
 
