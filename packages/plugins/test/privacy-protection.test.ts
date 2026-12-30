@@ -25,7 +25,7 @@ test('占位符归会话所有，预览、跨会话与已释放的引用均不�
   }
   assert.equal(approvals, 0)
   for (const nodeId of ['worker', 'worker', 'worker2']) {
-    assert.equal((await guard.authorize({ ...use, nodeId }, [own])).get(own), value)
+    assert.equal((await guard.authorize({ ...use, nodeId }, [own])).values.get(own), value)
   }
   assert.equal(approvals, 2)
   guard.forget(1)
@@ -85,12 +85,12 @@ test('重置只保留新交接内容的映射，同时撤销旧会话投影及�
   const request = guard.request({ conversationId: 1, provider: 'remote' })
   const handoff = guard.prepareReset(1, value)
   assert.ok(handoff !== old && handoff !== value)
-  assert.equal((await guard.authorize(use, [old])).get(old), value)
+  assert.equal((await guard.authorize(use, [old])).values.get(old), value)
   stored = staged
   contextId++
   assert.throws(() => request.finish(), { code: 'privacy_reference_expired' })
   await assert.rejects(guard.authorize(use, [old]), { code: 'privacy_reference_expired' })
-  assert.equal((await guard.authorize(use, [handoff])).get(handoff), value)
+  assert.equal((await guard.authorize(use, [handoff])).values.get(handoff), value)
 })
 
 test('更改网关端点后，旧授权不能将原值发送到新地址', () => {

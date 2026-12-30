@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { checkSchema, compileLiteralRedactor, ContentProtectionRejection, contentReferences, HelmxError, s, type ContentProtection, type ContentRequestScope, type ContentUse } from '@helmx/protocol'
+import { checkSchema, compileLiteralRedactor, ContentProtectionRejection, contentReferences, HelmxError, s, type ContentAuthorization, type ContentProtection, type ContentRequestScope, type ContentUse } from '@helmx/protocol'
 import { compilePrivacy, type PrivacyAction, type PrivacyConfig, type PrivacyKind } from './engine.js'
 import type { PrivacyAccess } from './access.js'
 import { fieldKind } from './engine-credentials.js'
@@ -307,11 +307,11 @@ export class PrivacyProtection implements ContentProtection {
     }
   }
 
-  async authorize(use: ContentUse, references: readonly string[]): Promise<ReadonlyMap<string, string>> {
+  async authorize(use: ContentUse, references: readonly string[]): Promise<ContentAuthorization> {
     const { conversationId, nodeId, target, signal } = use
     const policy = this.current
     const refs = [...new Set(references)].sort()
-    if (!refs.length) return new Map()
+    if (!refs.length) return { values: new Map(), assertCurrent() {} }
     const { subject, check } = this.services.access.use(use)
     check()
     const dict = this.dictionary(conversationId)
@@ -329,11 +329,18 @@ export class PrivacyProtection implements ContentProtection {
       }
       return result
     }
+    const authorize = (resolved: Map<string, string>): ContentAuthorization => ({
+      values: resolved,
+      assertCurrent() {
+        check()
+        for (const [ref, value] of values()) if (resolved.get(ref) !== value) throw expired()
+      },
+    })
     const resolved = values()
     const previous = dict.grants.get(grant)
     if (previous) {
       try { previous() } catch (error) { dict.grants.delete(grant); throw error }
-      return resolved
+      return authorize(resolved)
     }
     const key = randomBytes(12).toString('hex')
     this.pending.add(key)
@@ -345,7 +352,7 @@ export class PrivacyProtection implements ContentProtection {
       check()
       const authorized = values()
       if (remember) dict.grants.set(grant, check)
-      return authorized
+      return authorize(authorized)
     } finally { this.pending.delete(key) }
   }
 }

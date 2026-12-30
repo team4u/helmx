@@ -193,7 +193,8 @@ export function createWriteTool(deps: HelmxToolDeps): ToolRegistration<typeof wr
       const protection = deps.contentProtection?.()
       const references = contentReferences(args.content)
       return mutateFile(deps, api, context, 'write', args.path, protection, references.length > 0, async (env, path, nodeId, confirmTarget) => {
-        const values = references.length ? await authorizeFileReferences(deps, protection, api.conversationId, nodeId, path, context, references) : undefined
+        const approval = references.length ? await authorizeFileReferences(deps, protection, api.conversationId, nodeId, path, context, references) : undefined
+        const values = approval?.values
         const redact = redactAuthorizedValues(values, deps.redact)
         const capture = protection ? (text: string) => captureToolText(deps, protection, api.conversationId, redact, text) : deps.redact
         const content = values ? materializeFileReferences(args.content, values) : args.content
@@ -204,8 +205,10 @@ export function createWriteTool(deps: HelmxToolDeps): ToolRegistration<typeof wr
           { label: 'write', redact: capture, schema: WRITE_TOOL_META_SCHEMA },
         )
         await confirmTarget()
+        approval?.assertCurrent()
         fileValue(await env.createDir(dirnameForShape(path), { recursive: true }, context))
         await confirmTarget()
+        approval?.assertCurrent()
         await persistFileContent(env, path, content, context, protection !== undefined)
         if (deps.contentProtection?.() !== protection) {
           return toolTextError('write_failed: file was written, but content protection changed before the result could be published')
@@ -276,7 +279,8 @@ export function createEditTool(deps: HelmxToolDeps): ToolRegistration<typeof edi
           protectedRanges: projection?.protectedRanges, diagnosticText: projection?.text.replace(/\r\n?/g, '\n'),
         })
         if (!applied.ok) return editFailure(applied.error, capture)
-        const values = references.length ? await authorizeFileReferences(deps, protection, api.conversationId, nodeId, path, context, references) : undefined
+        const approval = references.length ? await authorizeFileReferences(deps, protection, api.conversationId, nodeId, path, context, references) : undefined
+        const values = approval?.values
         const content = values ? materializeFileReferences(applied.updatedContent, values, applied.insertedRanges) : applied.updatedContent
         const redact = redactAuthorizedValues(values, deps.redact)
         const present = protection ? (text: string) => captureToolText(deps, protection, api.conversationId, redact, text) : deps.redact
@@ -302,6 +306,7 @@ export function createEditTool(deps: HelmxToolDeps): ToolRegistration<typeof edi
           assertCurrentProtection(deps, protection)
           deps.assertNodeAccess(nodeId, 'write', api.conversationId)
           if (changed !== undefined) return conflict(changed)
+          approval?.assertCurrent()
           const written = await persistFileContent(env, path, content, context, protection !== undefined,
             protection ? snapshot.bytes ?? snapshot.text : undefined)
           if (!written) {

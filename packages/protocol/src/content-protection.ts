@@ -18,6 +18,11 @@ export interface ContentUse {
   signal?: AbortSignal
   target: { kind: 'file'; path: string } | { kind: 'shell'; cwd: string; command: string }
 }
+export interface ContentAuthorization {
+  values: ReadonlyMap<string, string>
+  /** Recheck the exact approval and its sources after any asynchronous target validation. */
+  assertCurrent(): void
+}
 export interface ContentProtection {
   readonly revision?: string
   /** Prepare and stage private references for the handoff before the reset can be stored. */
@@ -29,7 +34,7 @@ export interface ContentProtection {
   /** Project a private copy for just this provider. Call finish before sending, even on a blocked request. */
   request(scope: ContentRequestScope): { project(text: string, field?: string): string; finish(): void }
   /** Resolve only explicitly granted uses. Never insert values into shell source. */
-  authorize(use: ContentUse, references: readonly string[]): Promise<ReadonlyMap<string, string>>
+  authorize(use: ContentUse, references: readonly string[]): Promise<ContentAuthorization>
 }
 
 /** Reserved even after disposal. Never execute an orphaned reference as literal data. */
