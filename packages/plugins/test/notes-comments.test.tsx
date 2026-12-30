@@ -21,7 +21,7 @@ const dom = createReactDomHarness({ react: React, act: fn => React.act(fn), load
 afterEach(() => { resetHappyDom(); resetNotesCacheForTests() })
 const path = 'review.md'
 const key = makeNoteTabKey('work', path)
-const note = { vault: 'work', nodeId: 'local', path, title: 'review', content: 'New plan', sha256: 'v1', modifiedAt: 1, size: 8,
+const note = { vault: 'work', nodeId: 'local', bindingId: '1'.repeat(32), path, title: 'review', content: 'New plan', sha256: 'v1', modifiedAt: 1, size: 8,
   startLine: 1, endLine: 1, totalLines: 1, hasMore: false, target: key }
 const noop = () => {}
 

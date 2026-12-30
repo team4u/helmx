@@ -49,7 +49,7 @@ export interface VaultAssetReferenceScanResult {
 type ReadVaultNoteOptions = { offset?: number; limit?: number; signal?: AbortSignal } & (
   { editable: true; redact: (text: string) => string } | { editable?: false }
 )
-export type RawNoteReadResult = Omit<NoteReadResult, 'vault' | 'nodeId' | 'target'>
+export type RawNoteReadResult = Omit<NoteReadResult, 'vault' | 'nodeId' | 'target' | 'bindingId'>
 export type RawNoteSaveResult = Omit<NoteSaveResult, 'vault' | 'nodeId' | 'target'>
 export type RawNoteRenameResult = Omit<NoteRenameResult, 'vault' | 'nodeId' | 'target'> & {
   updatedNotes: NoteDocSnapshot[]
@@ -256,6 +256,7 @@ function notePage(raw: string, offset?: number, limit?: number) {
   return {
     content, totalLines, startLine: start < totalLines ? start + 1 : 0,
     endLine: start < totalLines ? end : 0, hasMore: end < totalLines,
+    ...(end < totalLines && { nextOffset: end + 1 }),
   }
 }
 
@@ -304,20 +305,21 @@ export async function readVaultNoteWithFs(
 
 export async function saveVaultNoteWithFs(
   fs: ScopedNodeFs,
-  input: { path: string; content: string; expectedSha256?: string },
-  deps: { redact: (text: string) => string; signal?: AbortSignal },
+  input: { path: string; content: string; expectedSha256: string },
+  deps: { redact: (text: string) => string; signal?: AbortSignal; assertBeforeCommit: () => void },
 ): Promise<RawNoteSaveResult> {
   const relPath = normalizeNoteRelPath(input.path)
   assertNoteByteLimit(input.content, relPath)
   const safeContent = deps.redact(input.content)
   assertNoteByteLimit(safeContent, relPath)
-  const written = await fs
-    .writeTextCas(relPath, safeContent, {
-      ...(input.expectedSha256 !== undefined ? { expectedSha256: input.expectedSha256 } : {}),
-      maxBytes: NOTES_MAX_FILE_BYTES,
-      mkdirParents: true,
-      signal: deps.signal,
-    })
+  if (typeof input.expectedSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(input.expectedSha256)) {
+    throw new HelmxError('validation_error', 'Expected a full SHA-256 revision', 400)
+  }
+  // Run the guard inside the target lock, after snapshot validation. The node still checks the digest on write.
+  const written = await fs.updateTextCas(relPath, () => {
+    deps.assertBeforeCommit()
+    return safeContent
+  }, { expectedSha256: input.expectedSha256, maxBytes: NOTES_MAX_FILE_BYTES, signal: deps.signal })
     .catch((err) => mapScopedFsNoteError(err, relPath))
   return { path: relPath, content: safeContent, sha256: written.sha256, modifiedAt: Math.round(written.mtimeMs), size: written.size }
 }

@@ -53,7 +53,7 @@ export const NOTES_BACKLINK_EXCERPT_MAX_CHARS = 240 as const
 
 export interface NotesPluginConfig { vaultNodeId?: string; vaultDir?: string }
 export interface NotesMetaDoc { rev: number }
-export interface NotesVaultSource { id: string; label: string; nodeId: string; path: string }
+export interface NotesVaultSource { id: string; label: string; nodeId: string; path: string; bindingId: string }
 export interface NotesSourcesDoc { vaults: NotesVaultSource[] }
 
 // Composable schema primitives
@@ -64,6 +64,9 @@ const FOLDER_OPT = s.optional(s.string({
   description: 'Optional Vault-relative POSIX folder path (defaults to inbox/YYYY-MM in default vault, or vault root in external vaults)',
 }))
 const REVISION_OPT = s.optional(s.string({ pattern: '^[0-9a-f]{64}$', description: 'Canonical file revision from an editable read or a successful edit' }))
+const BINDING_ID = s.string({ pattern: '^[0-9a-f]{32}$', description: 'Vault binding ID. Changes when a vault is mounted again or redirected.' })
+const EXPECTED_BINDING = s.optional(BINDING_ID)
+const EXPECTED_SHA = s.string({ pattern: '^[a-f0-9]{64}$', description: 'SHA-256 of the entire file from a previous read' })
 const CAS_SHA_OPT = s.optional(s.string({
   minLength: 1,
   description: 'Optional SHA-256 digest of the previous file content for optimistic CAS conflict checks',
@@ -105,6 +108,7 @@ export const NOTE_TREE_NODE_SCHEMA = s.object({
 })
 
 export const VAULT_INFO_SCHEMA = s.object({
+  bindingId: BINDING_ID,
   id: s.string({ description: 'Unique Vault identifier ("default" or external vault ID)' }),
   label: s.string({ description: 'Display name of the Vault' }),
   nodeId: s.string({ description: 'Compute node ID hosting this Vault ("local" or registered remote node ID)' }),
@@ -196,6 +200,8 @@ export const INDEX_OUTPUT_SCHEMA = s.object({
 
 export const READ_TEXT_INPUT_SCHEMA = s.object({
   ...VAULT_OPT,
+  expectedBindingId: EXPECTED_BINDING,
+  expectedSha256: s.optional(EXPECTED_SHA),
   path: NOTE_PATH_PROP,
   editable: s.optional(s.boolean({ description: 'Return complete numbered lines and a revision for line-based edits' })),
   offset: s.optional(s.integer({ minimum: 1, description: 'Optional 1-based starting line number in the Markdown file' })),
@@ -219,6 +225,7 @@ export const NOTE_BACKLINK_SCHEMA = s.object({
 
 export const READ_OUTPUT_SCHEMA = s.extend(VAULT_TARGET_OUT, {
   ...FILE_SHA_STAT_PROPS,
+  bindingId: BINDING_ID,
   title: s.string({ description: 'Resolved note display title' }),
   content: s.string({ description: 'Markdown source (full file or line slice), with display-only line numbers when editable is true' }),
   revision: REVISION_OPT,
@@ -272,6 +279,7 @@ const NOTE_TEXT_EDIT_SCHEMA = s.object(NOTE_EDIT_FIELDS)
 
 export const EDIT_INPUT_SCHEMA = s.object({
   ...VAULT_OPT,
+  expectedBindingId: EXPECTED_BINDING,
   path: NOTE_PATH_PROP,
   revision: REVISION_OPT,
   ...NOTE_EDIT_FIELDS,
@@ -302,7 +310,8 @@ export const SAVE_INPUT_SCHEMA = s.object({
   ...VAULT_OPT,
   path: s.string({ minLength: 1, description: 'Vault-relative POSIX path to save' }),
   content: s.string({ description: 'Full Markdown document text to persist' }),
-  expectedSha256: CAS_SHA_OPT,
+  expectedBindingId: EXPECTED_BINDING,
+  expectedSha256: EXPECTED_SHA,
 })
 
 export const SAVE_OUTPUT_SCHEMA = s.extend(VAULT_TARGET_OUT, {

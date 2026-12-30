@@ -4,11 +4,13 @@
  */
 import { asRecord, pad2 } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/protocol/browser'
-import type { NoteReadResult, NoteSummary, NoteTreeNode, NotesVaultInfo } from '../contracts.js'
+import type { NoteReadResult, NoteSummary, NoteTreeNode, NotesVaultInfo as RegisteredVault } from '../contracts.js'
 import { buildNoteTarget, buildVaultDeepLinkTarget, formatNoteReferenceId, NOTE_LINE_FRAGMENT_RE, NOTES_DEFAULT_VAULT_ID, NOTES_VAULT_ID_RE, readNoteTargetParams, validateNoteRevision } from '../navigation.js'
 import { MARKDOWN_EXT_RE, RESERVED_FOLDER_SEGMENTS, resolveRelativeHrefPath } from '../text-primitives.js'
 
-export type { NoteReadResult, NoteSummary, NoteTreeNode, NotesVaultInfo, NoteBacklink, CreateFolderResult } from '../contracts.js'
+// The library can display its default entry before the vault catalog loads.
+export type NotesVaultInfo = Omit<RegisteredVault, 'bindingId'> & { bindingId?: string }
+export type { NoteReadResult, NoteSummary, NoteTreeNode, NoteBacklink, CreateFolderResult } from '../contracts.js'
 export {
   NOTES_DEFAULT_VAULT_ID, noteLineAnchor, validateNoteRevision, NOTES_PLUGIN_ID, NOTES_PROFILE_ID,
   NOTES_META_DOC, NOTES_SOURCES_DOC, formatNoteReferenceId, readVaultSources,
