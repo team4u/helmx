@@ -141,6 +141,7 @@ export const UI_SPEC_SCHEMAS = Object.freeze({
     placement: s.optional(field.choice(TOOL_VIEW_PLACEMENTS)),
     line: s.optional(s.array(ToolLineSource, { minItems: 1, maxItems: 8 })),
     replaceRow: field.optBool,
+    change: s.optional(s.enum(['create', 'edit'] as const)),
     toolNames: s.array(field.nonEmpty, { minItems: 1 }),
     actionId: s.optional(field.pattern(UI_SPEC_PATTERNS.commandActionId)),
     detailClient: s.optional(s.object({ module: field.nonEmpty, export: field.nonEmpty })),

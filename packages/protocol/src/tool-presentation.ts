@@ -1,5 +1,8 @@
 /** Tool presentation metadata schemas, limits, and browser-safe edit result validator. */
 import type { JsonSchema } from './plugin-dto.js'
+import type { ToolViewSpec } from './ui.js'
+import { contextReferenceSchema } from './context-reference.js'
+import { parseNavigationTarget } from './navigation-target.js'
 import { s, SCHEMA_PRIMITIVES, type Infer, type Schema } from './schema-builder.js'
 import { validateMiniSchemaNode } from './mini-schema.js'
 
@@ -33,6 +36,31 @@ export const TOOL_EDIT_DIFF_SCHEMA = s.object({
 })
 
 export type ToolEditDiff = Infer<typeof TOOL_EDIT_DIFF_SCHEMA>
+
+const changedDocument = { reference: contextReferenceSchema, path: nonEmpty }
+export const TOOL_CREATE_CHANGE_SCHEMA = s.object({ ...changedDocument, openInWorkbench: s.boolean() })
+export const TOOL_EDIT_CHANGE_SCHEMA = s.object({
+  ...changedDocument, replaced: s.boolean(), diff: TOOL_EDIT_DIFF_SCHEMA,
+  hints: s.optional(s.array(s.string(), { maxItems: 3 })),
+})
+export type ToolChange = Infer<typeof TOOL_CREATE_CHANGE_SCHEMA> | Infer<typeof TOOL_EDIT_CHANGE_SCHEMA>
+
+/** Only an active view can attribute a whole-document change to its own provider. */
+export function readToolChange(meta: unknown, view: { pluginId: string; spec: ToolViewSpec } | undefined): ToolChange | undefined {
+  const kind = view?.spec.change
+  if (!view || !kind || !meta) return
+  const schema = kind === 'edit' ? TOOL_EDIT_CHANGE_SCHEMA : TOOL_CREATE_CHANGE_SCHEMA
+  if (validateMiniSchemaNode(schema, meta, 'change')) return
+  const change = meta as ToolChange
+  const { reference } = change
+  if (reference.provider !== view.pluginId || reference.quote || reference.range || !change.path.trim()) return
+  if (reference.target !== undefined) {
+    const route = parseNavigationTarget(reference.target)
+    if (route?.kind !== 'screen' || route.pluginId !== view.pluginId) return
+  }
+  if ('diff' in change && change.diff.rows.reduce((sum, row) => sum + row.text.length, 0) > TOOL_DIFF_MAX_TEXT_CHARS) return
+  return change
+}
 
 /** `replaced: false` marks an explicit noop (byte-identical result; the file was not written). */
 export const EDIT_TOOL_RESULT_SCHEMA = s.object({

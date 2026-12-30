@@ -6,11 +6,27 @@ import {
   READ_TOOL_TRUNCATION_SCHEMA, REQUEST_SCHEMAS, REQUEST_SCHEMA_PATTERNS, TOOL_DIFF_MAX_ROWS, TOOL_DIFF_MAX_ROW_CHARS,
   TOOL_PRESENTATION_META_MAX_BYTES, TOOL_PRESENTATION_META_MAX_DEPTH, TOOL_PRESENTATION_META_MAX_NODES, WRITE_TOOL_META_SCHEMA,
   s, assertBoundedPresentationMeta, assertJsonSafe, assertSchemaCompilable, validateEditToolResult, validateOrThrow,
-  type EditToolResult, type KernelToolName,
+  readToolChange, type EditToolResult, type KernelToolName, type ToolViewSpec,
 } from '../src/index.js'
 import { assertHelmxError, defProp } from './helpers/assert.js'
 
 const redact = (t: string): string => t.replaceAll('SECRET', '[REDACTED]')
+
+test('document receipts require a matching active view, resource owner and operation', () => {
+  const pluginId = 'example:docs'
+  const spec: ToolViewSpec = { id: 'document', toolNames: ['edit_doc'], change: 'edit' }
+  const view = { pluginId, spec }
+  const reference = { provider: pluginId, kind: 'doc', id: 'one', label: 'One', target: 'screen:example:docs/library' }
+  const edit = { reference, path: 'one.md', replaced: true, diff: editResult().diff }
+  const create = { reference, path: 'one.md', openInWorkbench: true }
+  assert.equal(readToolChange(edit, view), edit)
+  assert.equal(readToolChange(create, { pluginId, spec: { ...spec, change: 'create' } }), create)
+  assert.equal(readToolChange(edit, undefined), undefined)
+  for (const invalid of [create, { ...edit, diff: {} }, { ...edit, reference: { ...reference, provider: 'another' } },
+    { ...edit, reference: { ...reference, target: 'screen:another/view' } }, { ...edit, reference: { ...reference, quote: { text: 'x' } } }]) {
+    assert.equal(readToolChange(invalid, view), undefined)
+  }
+})
 
 function editResult(over?: Partial<EditToolResult>): EditToolResult {
   return {
