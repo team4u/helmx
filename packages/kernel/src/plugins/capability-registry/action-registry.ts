@@ -49,6 +49,7 @@ export interface ActionCallerIdentity {
 
 export interface ActionEntry {
   manifest: RegisteredManifest;
+  assertCurrent?: ResourceReceiptSpec['assertCurrent'];
   resolve?: NonNullable<PluginActionSpec<unknown, unknown>['resource']>['resolve'];
   tool?: Pick<PluginActionToolSpec, 'description' | 'replay' | 'formatOutput'>;
   sharePresentationMetaWithMcp?: boolean;
@@ -95,13 +96,14 @@ export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
 
   registerReceipt(pluginId: string, spec: ResourceReceiptSpec): void {
     const pin = spec?.contract;
-    if (!pin || pin.pluginId !== pluginId || !identifier(pin.actionId) || !identifier(spec.kind) || typeof spec.resolve !== 'function') {
+    if (!pin || pin.pluginId !== pluginId || !identifier(pin.actionId) || !identifier(spec.kind) || typeof spec.resolve !== 'function' ||
+        (spec.assertCurrent !== undefined && typeof spec.assertCurrent !== 'function')) {
       throw new HelmxError('invalid_resource', `Invalid receipt locator for ${pluginId}`, 400);
     }
     assertPin(pin, pin);
     const key = `${pluginId}/${pin.fingerprint}`;
     if (this.receipts.has(key)) throw new HelmxError('contract_mismatch', 'Duplicate receipt locator', 409);
-    this.receipts.set(key, { contract: { ...pin }, kind: spec.kind, resolve: spec.resolve });
+    this.receipts.set(key, { contract: { ...pin }, kind: spec.kind, resolve: spec.resolve, assertCurrent: spec.assertCurrent });
   }
 
   receipt(pluginId: string, fingerprint: string) { return this.receipts.get(`${pluginId}/${fingerprint}`); }
@@ -184,6 +186,7 @@ export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
     if (binding !== undefined) {
       const method = binding?.interface;
       if (!binding || !identifier(binding.kind) || !RESOURCE_TICKS.includes(binding.tick) || typeof binding.resolve !== 'function' ||
+          (binding.assertCurrent !== undefined && typeof binding.assertCurrent !== 'function') ||
           (method !== undefined && (!method || !identifier(method.id) || !identifier(method.method) || !Number.isSafeInteger(method.version) || method.version < 1))) {
         throw new HelmxError('invalid_action_spec', `Invalid resource binding for ${pluginId}.${spec.id}`, 400);
       }
@@ -205,7 +208,7 @@ export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
     };
     this.setEntry(pluginId, spec.id, {
       manifest: { ...manifest, contract: pinAction(manifest, spec.contractVersion) },
-      resolve: binding?.resolve,
+      resolve: binding?.resolve, assertCurrent: binding?.assertCurrent,
       tool: tool && pickDefinedFields(tool, 'description', 'replay', 'formatOutput'),
       sharePresentationMetaWithMcp: spec.sharePresentationMetaWithMcp,
       projectPresentationMeta: spec.projectPresentationMeta,

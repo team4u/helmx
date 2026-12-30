@@ -37,6 +37,7 @@ import {
   type LocalizedText,
   type MaybePromise,
   type PluginActionContext,
+  type PreparedPluginAction,
   type PluginActionSpec,
   type PluginBuildProvider,
   type PluginDoctorHost,
@@ -831,7 +832,7 @@ export class PluginHost {
     if (policy) assertActionPolicy(policy, binding ?? input, input.conversationId, qualifiedId);
   }
 
-  prepareAction(pluginId: string, actionId: string, input: unknown, context: PluginActionContext = {}, caller: ActionCallerIdentity = { surface: 'http' }): { idempotent: boolean; readOnly: boolean; target?: string } {
+  prepareAction(pluginId: string, actionId: string, input: unknown, context: PluginActionContext = {}, caller: ActionCallerIdentity = { surface: 'http' }): PreparedPluginAction {
     this.assertNotDisposed();
     return this.invocation.run(caller, context.conversationId, (identity, conversationId) => {
       this.invocation.assertAction(pluginId, actionId);
@@ -1006,6 +1007,10 @@ export class PluginHost {
         list: () => this.list(), listUi: () => this.listUi(), listActions: () => this.listActions(),
         captureDelegation: () => this.invocation.capture(pluginId),
         assertConversationRead: id => this.invocation.run(caller, undefined, () => this.assertConversationAccess(id, 'read')),
+        assertReceiptAccess: (pin, resources, target, id, limit) => this.invocation.run(caller, id, () => {
+          this.invocation.assertAction(pin.pluginId, pin.actionId);
+          this.capabilityRegistry.assertReceiptAccess(pin, resources, target, this.capabilityExecOpts());
+        }, limit),
         assertResourceAccess: (chain, tick, id, limit) => this.invocation.run(caller, id, () => this.assertResourceAccess(chain, tick, id), limit),
         invokeAction: (t, a, i, c) => this.invokeAction(t, a, i, c, caller),
         prepareAction: (t, a, i, c) => this.prepareAction(t, a, i, c, caller),
