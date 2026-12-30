@@ -33,12 +33,15 @@ export function ownerAlive(pid, birth) {
 
 function removeOwner(dir, owner) {
   // Concurrent reapers may only unlink the exact owner they observed. A successor's
-  // nonempty directory cannot be removed, even if the name has since been reused.
+  // nonempty directory cannot be removed, even if the name has since been reused. Windows reports a
+  // concurrent release's delete-pending file or directory as EPERM instead of ENOENT.
   try {
     if (owner) unlinkSync(join(dir, owner));
     rmdirSync(dir);
   } catch (error) {
-    if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code)) throw error;
+    if (['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code)) return;
+    if (error.code === 'EPERM' && vanishing(error.syscall === 'unlink' ? join(dir, owner ?? '') : dir)) return;
+    throw error;
   }
 }
 

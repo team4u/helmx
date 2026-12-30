@@ -48,6 +48,16 @@ async function bootHub(t: TestContext, envOverrides?: Record<string, string>, da
   return { child, dataDir, record }
 }
 
+// Windows kill() terminates without a signal event, so the Hub's SIGTERM handler never runs there and the exit code is
+// null; the verified control stop is the one graceful shutdown that exits 0 on every platform.
+const stopHub = async ({ child, record }: Awaited<ReturnType<typeof bootHub>>) => {
+  if (process.platform === 'win32') {
+    const stop = await controlRequest(record.endpoint, { type: 'stop', instanceId: record.instanceId }, 30_000, { pid: record.pid, instanceId: record.instanceId })
+    assert.deepEqual([stop?.ok, stop?.state], [true, 'stopping'])
+  } else child.kill('SIGTERM')
+  assert.equal(await waitExit(child), 0, stderrOf(child).slice(-400))
+}
+
 async function createDeadUnixSocket(sockPath: string): Promise<number> {
   await mkdir(path.dirname(sockPath), { recursive: true })
   const child = spawn(process.execPath, ['-e', 'const net = require("node:net"); net.createServer().listen(process.argv[1], () => console.log("READY"));', sockPath], { stdio: ['ignore', 'pipe', 'pipe'] })
@@ -102,9 +112,7 @@ test('main accepts the current unmarked schema, and read-only checks reject unkn
   await assert.rejects(inspect(), { code: 'config_corrupt' })
   await atomicWriteJson(path.join(policies, 'policy.json'), { version: 1, subjects: [], groups: [] })
   assert.equal(await inspect(), null)
-  const first = await bootHub(t, {}, dataDir)
-  first.child.kill('SIGTERM')
-  assert.equal(await waitExit(first.child), 0)
+  await stopHub(await bootHub(t, {}, dataDir))
   const marker = path.join(dataDir, HUB_DATA_FILE)
   await rm(marker)
   assert.equal(await inspect(), null)
@@ -117,9 +125,7 @@ test('main accepts the current unmarked schema, and read-only checks reject unkn
     assert.equal(existsSync(marker), false)
     db.prepare('DELETE FROM helmx_plugin_session_docs WHERE plugin_id = ? AND name = ? AND conversation_id = ?').run(...row)
   } finally { db.close() }
-  const second = await bootHub(t, {}, dataDir)
-  second.child.kill('SIGTERM')
-  assert.equal(await waitExit(second.child), 0)
+  await stopHub(await bootHub(t, {}, dataDir))
   const generation = await readHubGeneration(dataDir)
   assert.ok(generation)
   await atomicWriteJson(marker, { generation, formats: { ...HUB_DATA_FORMATS, baseline: 2 } })
