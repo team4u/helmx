@@ -2,14 +2,13 @@ import { useRef, useState } from 'react'
 import type { ContextReference, ConversationSelectionSlotProps, ConversationSummary, ConversationTreeCardConversation, DraftScope } from '@helmx/protocol/browser'
 import {
   ConversationPreview, selectionReference, formatErrorMessage, isConversationArchived, PluginQueryState, useDirectoryMembership,
-  useConversationQuery, useConversationAttention, useConversationSummaries,
+  useConversationQuery, useConversationSummaries,
   usePluginAction, usePluginClientHost, usePluginContext, usePluginDocState, usePluginQuery,
 } from '@helmx/plugin-client'
-import { Badge, Button, Callout, CopyButton, Select, Stack, ToolDetailText } from '@helmx/ui'
+import { Button, Callout, CopyButton, Select, Stack, ToolDetailText } from '@helmx/ui'
 import type { CollaborationRevision } from '../../collaboration.ts'
 import type { DiscussionSource, ScopeDirectory } from '../discussion.ts'
 import { sameScope, useConversationLink, useRootSummary, useText } from './model.ts'
-import { discussionStatus } from './discussion-status.ts'
 import { Artifacts } from './topic-card.tsx'
 import type { Directory } from './topic-model.ts'
 
@@ -89,8 +88,6 @@ export function DiscussionDialog({ retained, mobile, conversationId, expectedSco
   const [target, setTarget] = useState<number>()
   const [view, setView] = useState<'chat' | 'artifacts'>('chat')
   const peer = useRootSummary(target, summary => summary)
-  const facts = useConversationAttention(peer && canVerify && !issue && sameScope(scope, choice.scope) ? peer.id : null)
-  const status = peer && discussionStatus(facts, peer, t)
   const route = {
     ...(choice.scope && (targetScope || !sameScope(choice.scope, scope)) && { targetScope: choice.scope }),
     ...(recipient && { targetConversationId: recipient }),
@@ -190,7 +187,6 @@ export function DiscussionDialog({ retained, mobile, conversationId, expectedSco
               }}>{go}</Button></Stack>
           </> : <div inert={!!problem || !canVerify}>{editor}</div>)}
         </Stack>}
-        status={status && <Badge tone={status.tone}>{status.label}</Badge>}
         artifacts={target && <DiscussionFiles conversationId={target} close={close} />} />
     }}
   </Draft>

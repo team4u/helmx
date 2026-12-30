@@ -16,7 +16,6 @@ export type ConversationPreviewProps = {
   askId?: string
   title: string
   mobile?: boolean
-  status?: ReactNode
   actions?: ReactNode
   openLabel?: string
   suspended?: boolean
@@ -28,7 +27,7 @@ export type ConversationPreviewProps = {
   | { view: 'chat'; artifacts?: never; onViewChange?: never }
 )
 
-export function ConversationPreview({ conversationId, draft, closeDisabled, entryId, askId, title, status, actions, openLabel, suspended, onSuspendedChange, mobile, view, artifacts, onViewChange, onClose, onCloseAutoFocus }: ConversationPreviewProps) {
+export function ConversationPreview({ conversationId, draft, closeDisabled, entryId, askId, title, actions, openLabel, suspended, onSuspendedChange, mobile, view, artifacts, onViewChange, onClose, onCloseAutoFocus }: ConversationPreviewProps) {
   const zh = usePluginLocale() === 'zh-CN'
   const filesLabel = zh ? '产物' : 'Artifacts'
   const host = usePluginClientHost()
@@ -135,7 +134,6 @@ export function ConversationPreview({ conversationId, draft, closeDisabled, entr
       { value: 'chat', label: zh ? '对话' : 'Conversation' },
       { value: 'artifacts', label: filesLabel },
     ]} />}
-    {!nested && status}
     {mobile && tools}
   </>
   return <ConversationPreviewContext.Provider value={{ ...parent, dismiss, open, reveal }}>
