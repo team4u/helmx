@@ -271,6 +271,7 @@ export function createWorkflowPlugin(): PluginDefinition {
         runsSignalDoc,
         taskScopeDoc,
         listRuns: () => workflows.listRuns(),
+        projectionOf: (run) => workflows.projectionOf(run),
         taskNodes: (run) => workflows.taskNodes(run),
         visitChildren: visit => ctx.host.visitConversations({ parent: id => visit(ctx.host.getConversation(id)) }),
         getConversation: id => ctx.host.getConversation(id),
@@ -305,6 +306,7 @@ export function createWorkflowPlugin(): PluginDefinition {
           host: {
             spawnAgent: (r) => ctx.host.spawnAgent(r),
             assertResourceAccess: (...args) => ctx.host.assertResourceAccess(...args),
+            assertReceiptAccess: (...args) => ctx.host.assertReceiptAccess(...args),
             captureDelegation: () => ctx.host.captureDelegation(),
             invokeAction: (p, a, i, c) => ctx.host.invokeAction(p, a, i, c),
             prepareAction: (p, a, i, c) => ctx.host.prepareAction(p, a, i, c),

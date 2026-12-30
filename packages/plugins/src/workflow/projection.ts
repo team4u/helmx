@@ -209,6 +209,7 @@ export function createRunsProjection(deps: {
   runsSignalDoc?: PluginDocHandle<WorkflowRunsSignalDocState>
   taskScopeDoc: PluginSessionDocHandle<WorkflowTaskScope>
   listRuns: () => WorkflowRunSummary[]
+  projectionOf?: (run: WorkflowRunSummary) => WorkflowRunSummary
   taskNodes: (run: WorkflowRunSummary) => WorkflowRunSummary['nodes']
   visitChildren: (visit: (child: ConversationSummary) => void) => void
   getConversation: (id: number) => ConversationSummary
@@ -376,6 +377,7 @@ export function createRunsProjection(deps: {
   }
 
   function indexRun(run: WorkflowRunSummary): number | undefined {
+    if (deps.projectionOf) run = deps.projectionOf(run)
     const prev = runsById.get(run.id)
     const prevConvId = prev !== undefined && prev.conversationId !== run.conversationId ? prev.conversationId : undefined
     if (prevConvId !== undefined) removeDirectRun(prevConvId, run.id)

@@ -13,10 +13,12 @@ import type {
   EnvExecResponse,
   HostSkillReadOptions,
   PluginActionContext,
+  PreparedPluginAction,
   ResourceDelegation,
 } from '@helmx/protocol'
 import type { SpawnParent, WorkflowNesting } from '../action-origin.js'
 import type { WorkflowRunSummary } from '../../contracts.js'
+import type { ActionBinding } from '../dsl/types.js'
 import type { RunProgress, RunProgressSnapshot } from '../dsl/progress.js'
 
 export interface BackgroundReportInfo {
@@ -28,7 +30,7 @@ export interface BackgroundReportInfo {
 }
 
 /** Test-injectable host seam for WorkflowService (shared leaf breaking spawn-bridge <-> action-bridge cycle). */
-export interface WorkflowServiceHost extends Pick<HelmxHostApi, 'spawnAgent' | 'listActions' | 'getConversation' | 'assertResourceAccess' | 'captureDelegation'> {
+export interface WorkflowServiceHost extends Pick<HelmxHostApi, 'spawnAgent' | 'listActions' | 'getConversation' | 'assertResourceAccess' | 'assertReceiptAccess' | 'captureDelegation'> {
   abortConversationGuarded(id: number, lateChild?: { parentConversationId: number }, runId?: string): Promise<void>
   invokeAction(
     pluginId: string,
@@ -41,7 +43,7 @@ export interface WorkflowServiceHost extends Pick<HelmxHostApi, 'spawnAgent' | '
     actionId: string,
     input: unknown,
     context?: PluginActionContext,
-  ): { idempotent?: boolean; target?: string }
+  ): Omit<PreparedPluginAction, 'readOnly'>
   execEnv?(req: Omit<EnvExecRequest, 'stream'>, signal?: AbortSignal): Promise<EnvExecResponse>
   executionEnv?(nodeId: string, cwd: string): ExecutionEnv
   isNodeOnline?(nodeId: string): boolean
@@ -128,6 +130,7 @@ export interface DslWorkflowRunHeader extends RunHeaderBase, Pick<WorkflowRunSum
   nesting?: WorkflowNesting
   automationSourceHash?: string
   dispatchKey?: string
+  receiptDigest?: string
   settledNodeCount?: number
   journalPath: string
   scriptPath?: string
@@ -144,6 +147,7 @@ export interface RunDetail extends RunProgressSnapshot, Pick<WorkflowRunSummary,
   script?: string
   dslVersion?: number
   delegation?: ResourceDelegation
+  receiptKeys?: string[]
   args?: unknown
   /** True when `args` contained registered secrets replaced with `[REDACTED]` during persistence. */
   argsRedacted?: boolean
@@ -179,6 +183,7 @@ export interface ActiveRun<H extends RunHeader = RunHeader> {
   readonly carrierConversationId?: number
   carrierCreatePromise?: Promise<number>
   readonly progress: RunProgress
+  receipts?: Map<string, ActionBinding>
   pendingAborts: PendingTasks
   pendingExecs: PendingTasks
   childConversations: Set<number>

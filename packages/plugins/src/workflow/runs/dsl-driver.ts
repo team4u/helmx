@@ -16,6 +16,7 @@ import { runWorkflowWithProgress } from '../dsl/runtime.js'
 import { MAX_JOURNAL_BYTES, MAX_JOURNAL_ROWS } from '../budgets.js'
 import { runTargetNodeScript, type RunNodeScriptOutput } from './node-script-runner.js'
 import { classifyRunFailureCode, type RecoveryJournal } from './recovery.js'
+import { receiptBindings } from './access.js'
 import { writeRedactedStderr } from './diagnostics.js'
 import type { RunCoordinatorCore } from './run-coordinator.js'
 import { compactObj } from './run-repository.js'
@@ -110,6 +111,7 @@ export class DslRunDriver {
       maxRows: MAX_JOURNAL_ROWS - (journal.historyRows - journal.rows),
     })
     const run = this.core.createActiveRun(header, detail)
+    if (detail.receiptKeys) run.receipts = receiptBindings(journal.entries)
     this.core.registerActiveRun(run)
 
     const horizon = deferredTask()

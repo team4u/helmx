@@ -17,7 +17,7 @@ import {
 } from '../dsl/index.js'
 import { executionResumeRef } from '../dsl/boundary.js'
 import { MAX_JOURNAL_ANCESTORS, MAX_JOURNAL_BYTES, MAX_JOURNAL_ROWS } from '../budgets.js'
-import { assertRunAccess, DSL_VERSION } from './access.js'
+import { assertRunAccess, DSL_VERSION, receiptBindings, receiptDigest } from './access.js'
 import type { DslRunDriver } from './dsl-driver.js'
 import { writeRedactedStderr } from './diagnostics.js'
 import type { RunCoordinatorCore } from './run-coordinator.js'
@@ -140,7 +140,7 @@ function mergeInheritedJournalEntries(
   return merged
 }
 
-function workflowResumableVerdict(
+export function workflowResumableVerdict(
   header: DslWorkflowRunHeader,
   source: Partial<ResolvedWorkflowScriptSource>,
   ctx: ResumabilityContext,
@@ -251,7 +251,8 @@ export function inspectRunResumability(
       return notResumable('not_resumable_status', `状态为 ${header.status}（仅 failed/aborted 支持续跑）`)
     }
     if (header.status === 'failed' && header.errorCode !== undefined && NON_RETRYABLE_ERROR_CODES.has(header.errorCode)) {
-      return notResumable(header.errorCode, `不可自动恢复错误：${header.error ?? header.errorCode}`)
+      const reason = header.kind === 'workflow' && header.receiptDigest !== undefined ? header.errorCode : header.error ?? header.errorCode
+      return notResumable(header.errorCode, `不可自动恢复错误：${reason}`)
     }
     const takenOverBy = ctx.getTakenOverBy?.(header.id)
     if (takenOverBy !== undefined) return notResumable('already_resumed', `已被 ${takenOverBy} 接管续跑`)
@@ -272,6 +273,10 @@ export function inspectRunResumability(
   if (typeof script !== 'string') return notResumable('missing_script_source', `工作流 ${header.id} 缺少脚本快照`)
   if (detail.dslVersion !== DSL_VERSION || !delegation || !Array.isArray(delegation.subjects) || !delegation.subjects.length || typeof delegation.query !== 'boolean') {
     return notResumable('validation_error', `工作流 ${header.id} 缺少有效的 DSL 版本或委托快照`)
+  }
+  if (mode !== 'startup_in_place' && (header.receiptDigest !== undefined || detail.receiptKeys !== undefined) &&
+      (!Array.isArray(detail.receiptKeys) || receiptDigest(detail) !== header.receiptDigest)) {
+    return notResumable('workflow_record_corrupt', `工作流 ${header.id} 的回执索引或委托快照不一致`)
   }
   if (override) return workflowResumableVerdict(header, {}, ctx)
   const hash = automationSourceHash(script)
@@ -359,6 +364,17 @@ export class StartupRecoveryCoordinator {
     if (!verdict.resumable) throw new HelmxError(verdict.code, verdict.reason, 409)
     if (header.kind === 'subagent') return { kind: 'subagent', header, detail }
     if (verdict.kind === 'workflow' && verdict.script !== undefined) {
+      if (header.receiptDigest !== undefined || detail.receiptKeys !== undefined) {
+        // A crash can leave the progress header ahead of the last full checkpoint.
+        const bindings = receiptBindings(verdict.journal.entries)
+        if ((header.snapshotSeq ?? 0) > (detail.snapshotSeq ?? 0) &&
+            (!Array.isArray(detail.receiptKeys) || receiptDigest(detail) !== header.receiptDigest)) {
+          detail.receiptKeys = [...bindings.keys()]
+        }
+        if (!Array.isArray(detail.receiptKeys) || receiptDigest(detail) !== header.receiptDigest || detail.receiptKeys.some(key => !bindings.has(key))) {
+          throw new HelmxError('workflow_record_corrupt', '无法核实恢复前的回执索引与委托', 409)
+        }
+      }
       return { kind: 'workflow', header, detail, script: verdict.script, journal: verdict.journal }
     }
     throw new HelmxError('missing_script_source', 'run interrupted by process restart（未持久化脚本源，无法原位续跑）', 409)
@@ -652,11 +668,11 @@ export class StartupRecoveryCoordinator {
       if (settledDuringRecovery) await host.onRunSettled?.(summary)
       await this.core.notifyStandaloneSettlement(header.id, () => {
         if (header.status !== 'completed' || !header.hasResult || notify === 'never') return summary
-        const { result } = this.loadOutboxDetail(header)
-        if (result === undefined && notify === 'auto') {
+        const detail = this.loadOutboxDetail(header)
+        if (detail.result === undefined && notify === 'auto') {
           throw new HelmxError('workflow_record_corrupt', `workflow ${header.id}: outbox result unavailable`, 500)
         }
-        return { ...summary, result }
+        return repo.fullSummaryOf(header, detail, false)
       })
       return
     }

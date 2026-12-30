@@ -1,4 +1,9 @@
 import { HelmxError, type HelmxHostApi, type ResourceDelegation, type ResourceTick } from '@helmx/protocol'
+import { createHash } from 'node:crypto'
+import type { WorkflowRunSummary } from '../../contracts.js'
+import { canonicalJsonStringify, omitUndefined } from '../dsl/boundary.js'
+import type { ActionBinding, WorkflowJournalEntry } from '../dsl/types.js'
+import type { ActiveRun, RunDetail } from './types.js'
 import { WORKFLOW_PLUGIN_ID } from '../reference-model.js'
 
 export const DSL_VERSION = 1
@@ -19,6 +24,49 @@ export function canReadRun(host: AccessHost, runId: string, conversationId?: num
     if (error instanceof HelmxError && error.code === 'resource_forbidden') return false
     throw error
   }
+}
+
+// A script can copy any received value into a label, log, later node or its final return.
+// Keep the presentation independent from the evidence so restored access works immediately.
+export function statusOnly(run: WorkflowRunSummary, denied = false): WorkflowRunSummary {
+  const { result: _result, resultPreview: _preview, progress: _progress, liveOutput: _live,
+    error: _error, errorCode: _code, args: _args, journalIoErrors: _io, nodes, ...status } = run
+  return omitUndefined({
+    ...status,
+    nodes: nodes?.map(({ id, kind, status, cached, conversationId, startedAt, settledAt, durationMs }) =>
+      omitUndefined({ id, label: id, kind, status, cached, conversationId, startedAt, settledAt, durationMs })),
+    ...(denied && {
+      errorCode: 'workflow_delivery_failed',
+      error: '[workflow_delivery_failed] 无法确认原资源的当前读取权限，已隐藏运行结果与步骤内容。',
+    }),
+  })
+}
+
+const digest = (value: unknown) => createHash('sha256').update(canonicalJsonStringify(value)).digest('hex')
+export const receiptKey = (binding: ActionBinding) => digest([binding.runId, binding.pin, binding.target])
+export const receiptDigest = (detail: RunDetail) => digest([detail.id, detail.delegation, detail.receiptKeys?.slice().sort()])
+
+export function receiptBindings(entries: readonly WorkflowJournalEntry[]): Map<string, ActionBinding> {
+  const bindings = new Map<string, ActionBinding>()
+  for (const row of entries) {
+    if (row.type !== 'action' || !row.ok || typeof row.binding !== 'object' || !row.binding.manifest.resource) continue
+    bindings.set(receiptKey(row.binding), row.binding)
+  }
+  return bindings
+}
+
+// Index only results actually disclosed to this run. A replay can consume a subset of its ancestors.
+export function rememberReceipt(run: ActiveRun, binding: ActionBinding): void {
+  if (run.header.kind !== 'workflow' || !binding.resources?.length || !binding.target) {
+    throw new HelmxError('resource_changed', '缺少动作回执定位信息', 409)
+  }
+  const receipts = run.receipts ??= new Map()
+  const key = receiptKey(binding)
+  // An in-place replay can retain logs from steps it has not reached yet.
+  receipts.set(key, binding)
+  if (run.detail.receiptKeys?.includes(key)) return
+  run.detail.receiptKeys = [...(run.detail.receiptKeys ?? []), key]
+  run.header.receiptDigest = receiptDigest(run.detail)
 }
 
 // An explicit resume must retain both callers' restrictions across the next restart.
