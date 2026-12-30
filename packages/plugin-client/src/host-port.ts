@@ -8,7 +8,7 @@ import type {
   ActionManifest, AskSpec, CloseScreenOptions, ComposerController, ContextReference, ConversationDetail, ConversationLive,
   ConversationGroupMembershipRequest, ConversationTreeQuery, ConversationTreeRow, ConversationScopeTarget, ConversationSummary, DraftScope, HelmxLocale, HostModelsSlice, HostNodesSlice,
   HostProfilesSlice, LocaleTranslator, ModelProvidersRefreshResult, NodeDirectoryListing, OpenAgentStandbyOptions,
-  OpenScreenOptions, PluginNotifyOptions, PluginSlotContributionSpec, UiNoticeLevel, UsePluginsResult, WhenBusy,
+  OpenScreenOptions, PluginNotifyOptions, PluginSlotContributionSpec, ToolEditDiff, UiNoticeLevel, UsePluginsResult, WhenBusy,
 } from '@helmx/protocol/browser'
 
 export interface PluginSessionDocKey { pluginId: string; docName: string; conversationId: number }
@@ -67,7 +67,44 @@ export interface ConversationSummaryState {
   readonly loadError?: string
 }
 
+export interface TurnTouchedFileEdit {
+  readonly diff: ToolEditDiff
+  readonly hints?: readonly string[]
+  readonly startLine?: number
+  readonly deferredResult?: { readonly entryId: number; readonly callId: string; readonly toolName: string }
+}
+
+export interface TurnTouchedFile {
+  /** Opaque selection key. A resource path is a display label, never a workspace address. */
+  readonly key: string
+  readonly reference?: ContextReference
+  readonly conversationId: number
+  readonly path: string
+  readonly displayPath: string
+  readonly outsideCwd: boolean
+  readonly kind: 'edit' | 'write' | 'create'
+  readonly addedLines?: number
+  readonly removedLines?: number
+  readonly lineCount?: number
+  readonly writeContent?: string
+  readonly startLine?: number
+  readonly artifactId?: string
+  readonly edits?: readonly TurnTouchedFileEdit[]
+}
+
+export interface TurnChangeGroup {
+  readonly turnNumber: number
+  readonly turnEntryId: number
+  readonly entryIds: readonly number[]
+  readonly promptPreview?: string
+  readonly files: readonly TurnTouchedFile[]
+  readonly additions: number
+  readonly deletions: number
+}
+
 export interface PluginClientConversationPort extends PluginClientLoadErrorPort {
+  useTurnChanges(detail: ConversationDetail | undefined): readonly TurnChangeGroup[]
+  loadTurnEditDiff(conversationId: number, file: TurnTouchedFile, edit: TurnTouchedFileEdit, signal: AbortSignal): Promise<ToolEditDiff>
   useConversationPage(input: ConversationTreeQuery | undefined): {
     rows?: ConversationTreeRow[]; pending: boolean; error?: string; retry(): void; previous?: () => void; next?: () => void
   }

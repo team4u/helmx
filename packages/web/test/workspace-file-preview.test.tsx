@@ -754,7 +754,7 @@ describe('File preview & AssistantTurnView touched files', () => {
   test('closing the host file preview restores the same Diff, scroll position and focus on desktop and in a narrow pane', async () => {
     const conversation = conv(40, '/repo')
     const file = {
-      conversationId: 40, path: 'src/app.ts', displayPath: 'src/app.ts', outsideCwd: false,
+      key: 'src/app.ts', conversationId: 40, path: 'src/app.ts', displayPath: 'src/app.ts', outsideCwd: false,
       kind: 'edit' as const, startLine: 3,
       edits: [{ diff: { rows: [{ kind: 'add' as const, newLine: 3, text: 'added line' }], addedLines: 1, removedLines: 0, firstChangedLine: 3, truncated: false } }],
     }

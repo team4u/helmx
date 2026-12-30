@@ -94,6 +94,14 @@ export function useHostProfiles(): HostProfilesSlice | undefined {
   return useHostSubscription(port, port.subscribeProfiles, port.getProfiles, undefined, UNDEFINED_SNAPSHOT)
 }
 
+export function useTurnChanges(detail: ConversationDetail | undefined) {
+  return usePluginClientHost().useTurnChanges(detail)
+}
+
+export function useLoadTurnEditDiff() {
+  return usePluginClientHost().loadTurnEditDiff
+}
+
 export function usePlugins(): UsePluginsResult {
   const port = usePluginClientHost()
   return useSyncExternalStore(port.subscribePlugins, port.getPluginsSnapshot, port.getPluginsSnapshot)

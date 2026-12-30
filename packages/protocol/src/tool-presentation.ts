@@ -46,7 +46,7 @@ export const TOOL_EDIT_CHANGE_SCHEMA = s.object({
 export type ToolChange = Infer<typeof TOOL_CREATE_CHANGE_SCHEMA> | Infer<typeof TOOL_EDIT_CHANGE_SCHEMA>
 
 /** Only an active view can attribute a whole-document change to its own provider. */
-export function readToolChange(meta: unknown, view: { pluginId: string; spec: ToolViewSpec } | undefined): ToolChange | undefined {
+export function readToolChange(meta: unknown, view: { pluginId: string; spec: Pick<ToolViewSpec, 'change'> } | undefined): ToolChange | undefined {
   const kind = view?.spec.change
   if (!view || !kind || !meta) return
   const schema = kind === 'edit' ? TOOL_EDIT_CHANGE_SCHEMA : TOOL_CREATE_CHANGE_SCHEMA

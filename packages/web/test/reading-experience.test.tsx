@@ -347,7 +347,7 @@ describe('reading-experience', () => {
     const longDiff = ['--- a/src/feature.ts', '+++ b/src/feature.ts', '@@ -1,3 +1,3 @@', ...Array.from({ length: 40 }, (_, i) => `+line ${i + 1}`)].join('\n')
     try {
       await withMountedRoot(e(HostStoreProviders, { value: cbStore },
-        e(TurnTouchedFilesContext.Provider, { value: [{ conversationId: 1, path: 'src/feature.ts', displayPath: 'src/feature.ts', outsideCwd: false, kind: 'edit' as const, addedLines: 40, removedLines: 0 }] },
+        e(TurnTouchedFilesContext.Provider, { value: [{ key: 'src/feature.ts', conversationId: 1, path: 'src/feature.ts', displayPath: 'src/feature.ts', outsideCwd: false, kind: 'edit' as const, addedLines: 40, removedLines: 0 }] },
           e('div', { className: 'fake-scroller', style: { overflowY: 'auto' } }, e(StandardCodeBlock, { language: 'diff', code: longDiff, conversationId: 1 })))), async ({ host }) => {
         const wrap = host.querySelector<HTMLElement>('.code-block-wrap')!
         const body = host.querySelector<HTMLElement>('.code-block-body')!
