@@ -92,7 +92,7 @@ flowchart TD
 
 ### 5. `plan_propose` 审批、产物归档与上下文/模型交接
 
-调用 `plan_propose({ summary })`（`summary` 为 1..300 字符纯文本，拒绝 ```` ``` ```` 代码围栏）会生成 `kind: 'approval'` 的 `AskDoc` 审批单，并在桌面端（`innerWidth > 900`）当 `awaitingApproval` 变为 `true` 时自动展开右侧「执行计划」面板。审批单绑定提交时的草稿版本、标题、正文及会话的 `expectedStateSeq`。
+调用 `plan_propose({ summary })`（`summary` 为 1..300 字符纯文本，拒绝 ```` ``` ```` 代码围栏）会生成 `kind: 'approval'` 的 `AskDoc` 审批单。当 `awaitingApproval` 变为 `true` 时，宿主仅在桌面主会话可见、工作台空闲且无弹窗或待保护草稿时自动展示「执行计划」。在会话预览内可主动点击「查看计划」打开工作台。审批单绑定提交时的草稿版本、标题、正文及会话的 `expectedStateSeq`。
 
 审批期间，修改草稿标题或正文会作废旧审批，保留计划模式。修改后的草稿需要重新提交审批。保存相同内容会保留原审批。并发改稿和批准按 Plan 会话队列结算。改稿先结算时，已收到的旧答复也会作废。批准先结算时，仅归档并继续执行已提交的版本。
 

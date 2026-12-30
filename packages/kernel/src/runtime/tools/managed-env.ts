@@ -12,9 +12,11 @@ import { createHash } from 'node:crypto'
 import { composeExecutionEnv } from '@helmx/envfabric'
 import type { HelmxToolDeps } from '../tool-deps.js'
 
+type EnvDeps = Pick<HelmxToolDeps, 'dataDir' | 'cliBinDir' | 'processToken' | 'hubUrl' | 'envFabric'>
+
 /** Assemble tool env: `process.env < options.env < managed vars` (pinned overrides; see `buildManagedEnv`). */
 export function buildToolEnv(
-  deps: HelmxToolDeps,
+  deps: EnvDeps,
   cwd: string,
   conversationId?: number,
   extraEnv?: Record<string, string>,
@@ -57,7 +59,7 @@ export function executionScopeHash(
  *   (honesty boundary: tokens exist in remote child memory/env just like local children — zero-leakage is not promised).
  */
 export function buildManagedEnv(
-  deps: HelmxToolDeps,
+  deps: EnvDeps,
   cwd: string,
   conversationId?: number,
   nodeId: string = 'local',

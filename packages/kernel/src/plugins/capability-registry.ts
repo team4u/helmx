@@ -5,6 +5,9 @@ import {
   assertPin,
   resourceKey,
   type ResourceInterfaceSpec,
+  type ResourceReceiptSpec,
+  type PreparedPluginAction,
+  type ActionPin,
   type ResourceRef,
   type ResourceTick,
   FORBIDDEN_JSON_KEY_SET,
@@ -112,6 +115,13 @@ function actionDescriptor({ manifest, tool, projectPresentationMeta }: ActionEnt
     ...clonePromptAndScope(manifest),
     sourcePluginId: manifest.pluginId, sourceKind: 'action', qualifiedId: `${manifest.pluginId}.${manifest.id}`,
   };
+}
+
+function resourceTarget(chain: readonly ResourceRef[], pluginId: string, kind: string) {
+  if (!Array.isArray(chain) || chain[0]?.provider !== pluginId || chain[0].kind !== kind) {
+    throw new HelmxError('invalid_resource', `Invalid ${kind} target for ${pluginId}`, 400);
+  }
+  return createHash('sha256').update(JSON.stringify(chain.map(resourceKey))).digest('hex');
 }
 
 function actionFlags(manifest: ActionManifest) {
@@ -254,6 +264,7 @@ export class CapabilityRegistry {
   private readonly routes = new RouteRegistry();
   private cachedUnscopedTools?: { activeKey: string; list: CapabilityDescriptor[] };
 
+  registerReceipt(pluginId: string, spec: ResourceReceiptSpec): void { this.actions.registerReceipt(pluginId, spec); }
   registerInterface(pluginId: string, spec: ResourceInterfaceSpec): void { this.actions.registerInterface(pluginId, spec); }
   assertInterfaceBindings(pluginId: string, dependencies: readonly string[]): void { this.actions.assertInterfaceBindings(pluginId, dependencies); }
   registerAction<TIn, TOut>(pluginId: string, spec: PluginActionSpec<TIn, TOut>): void {
@@ -314,11 +325,43 @@ export class CapabilityRegistry {
     return out;
   }
 
+  assertReceiptAccess(pin: ActionPin, resources: readonly ResourceRef[], target: string, options: ActionChecks): void {
+    const { pluginId, actionId } = pin;
+    options.assertActive(pluginId);
+    const retained = this.actions.receipt(pluginId, pin.fingerprint);
+    const active = this.actions.get(pluginId, actionId);
+    const contract = retained?.contract ?? active?.manifest.contract;
+    const kind = retained?.kind ?? active?.manifest.resource?.kind;
+    if (!contract || !kind) throw new HelmxError('contract_mismatch', 'Receipt locator unavailable', 409);
+    assertPin(pin, contract);
+    if (resourceTarget(resources, pluginId, kind) !== target) throw new HelmxError('resource_changed', 'Receipt target changed', 409);
+    if (!options.assertResourceAccess) throw new HelmxError('platform_unavailable', 'Missing resource access port', 503);
+    options.assertResourceAccess(resources, 'read');
+    const check = retained ? retained.assertCurrent : active?.assertCurrent;
+    if (check && check(resources) !== undefined) throw new HelmxError('invalid_resource', 'Receipt checks must be synchronous', 500);
+  }
+
   prepareAction(
     pluginId: string, actionId: string, input: unknown, context: PluginActionContext, options: ActionChecks,
-  ): { idempotent: boolean; readOnly: boolean; target?: string } {
-    const { flags, target } = this.admitAction(pluginId, actionId, input, context, options);
-    return target ? { ...flags, target } : flags;
+  ): PreparedPluginAction {
+    const trusted = options.caller?.surface === 'plugin' && isBuiltinNamespace(options.caller.callerPluginId ?? '');
+    const coordinates = (chain: readonly ResourceRef[]) => trusted ? { resources: chain.map(({ provider, kind, id }) => ({ provider, kind, id })) } : {};
+    const pin = context.expectedContract;
+    if (context.readResult && pin && trusted) {
+      const retained = this.actions.receipt(pluginId, pin.fingerprint);
+      if (retained) {
+        options.assertActive(pluginId);
+        assertPin(pin, retained.contract);
+        if (pin.actionId !== actionId) throw new HelmxError('contract_mismatch', 'Receipt action identity mismatch', 409);
+        const chain = retained.resolve(input, context);
+        const target = context.expectedTarget;
+        if (!target) throw new HelmxError('resource_changed', 'Missing receipt target', 409);
+        this.assertReceiptAccess(pin, chain, target, options);
+        return { idempotent: false, readOnly: true, target, ...coordinates(chain) };
+      }
+    }
+    const { flags, target, resources } = this.admitAction(pluginId, actionId, input, context, options);
+    return target && resources ? { ...flags, target, ...coordinates(resources) } : flags;
   }
 
   private admitAction(
@@ -369,21 +412,19 @@ export class CapabilityRegistry {
     }
     const binding = entry.manifest.resource;
     let target: string | undefined;
+    let resources: readonly ResourceRef[] | undefined;
     const resolve = entry.resolve;
     let recheck: (() => void) | undefined;
     if (binding && resolve) {
       const authorize = options.assertResourceAccess;
       if (!authorize) throw new HelmxError('platform_unavailable', 'Missing resource access port', 503);
       const chain = resolve(input, context);
-      if (!Array.isArray(chain) || chain[0]?.provider !== pluginId || chain[0].kind !== binding.kind) {
-        throw new HelmxError('invalid_resource', `Invalid target for ${pluginId}.${actionId}`, 400);
-      }
-      const keys = chain.map(resourceKey);
-      target = createHash('sha256').update(JSON.stringify(keys)).digest('hex');
+      resources = chain;
+      target = resourceTarget(chain, pluginId, binding.kind);
       authorize(chain, context.readResult ? 'read' : binding.tick);
       recheck = () => {
         const current = resolve(input, context);
-        if (current.length !== keys.length || current.some((ref, i) => resourceKey(ref) !== keys[i])) {
+        if (resourceTarget(current, pluginId, binding.kind) !== target) {
           throw new HelmxError('resource_changed', 'Resource binding changed during execution', 409);
         }
         authorize(current, 'read');
@@ -392,7 +433,7 @@ export class CapabilityRegistry {
     if (context.expectedTarget !== undefined && context.expectedTarget !== target) {
       throw new HelmxError('resource_changed', 'Resource target no longer matches the prepared action', 409);
     }
-    return { entry, caller, flags, recheck, target };
+    return { entry, caller, flags, recheck, target, resources };
   }
 
   async invokeAction(

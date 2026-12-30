@@ -197,6 +197,8 @@ export interface PluginActionSpec<TIn, TOut> extends Omit<ActionManifest, 'plugi
   readonly contractVersion?: number
   readonly resource?: ResourceOperation & {
     resolve(input: TIn, context: PluginActionContext): readonly ResourceRef[]
+    /** Position-based identities must reject stale ownership or location before disclosing a receipt. */
+    assertCurrent?(resources: readonly ResourceRef[]): void
   }
   exposeAsTool?: boolean | PluginActionToolSpec<NoInfer<TIn>, NoInfer<TOut>>
   /** Also send the projection to authorized MCP clients in the result's _meta field. */
@@ -663,10 +665,19 @@ export interface HelmxHostAgentApi {
   listActiveSpawnExecutions(): AgentExecutionInfo[]
 }
 
+export interface PreparedPluginAction {
+  idempotent: boolean
+  readOnly: boolean
+  target?: string
+  /** Only trusted built-in journal consumers receive canonical identities. */
+  resources?: readonly ResourceRef[]
+}
+
 export interface HelmxHostActionApi {
   captureDelegation(): ResourceDelegation
   assertResourceAccess(chain: readonly ResourceRef[], tick: ResourceTick, conversationId?: number, delegation?: ResourceDelegation): void
-  prepareAction(pluginId: string, actionId: string, input: unknown, context?: PluginActionContext): { idempotent: boolean; readOnly: boolean; target?: string }
+  assertReceiptAccess(pin: ActionPin, resources: readonly ResourceRef[], target: string, conversationId?: number, delegation?: ResourceDelegation): void
+  prepareAction(pluginId: string, actionId: string, input: unknown, context?: PluginActionContext): PreparedPluginAction
   invokeAction(pluginId: string, actionId: string, input: unknown, context?: PluginActionContext): Promise<unknown>
   listActions(): ActionManifest[]
   /** Presence only, even while the owner is inactive. Undefined if durable session storage is unavailable. */
@@ -738,6 +749,14 @@ export interface ResourceInterfaceSpec {
   readonly methods: Readonly<Record<string, string>>
 }
 
+/** Explicitly retain the locator for a journaled contract without exposing its old action. */
+export interface ResourceReceiptSpec {
+  assertCurrent?(resources: readonly ResourceRef[]): void
+  readonly contract: ActionPin
+  readonly kind: string
+  resolve(input: unknown, context: PluginActionContext): readonly ResourceRef[]
+}
+
 export interface HelmxPluginContext<TConfig = Record<string, unknown>> {
   readonly pluginId: string
   readonly dataDir: string
@@ -746,6 +765,7 @@ export interface HelmxPluginContext<TConfig = Record<string, unknown>> {
   hook: PluginHookRegistry
   action<TIn, TOut>(spec: PluginActionSpec<TIn, TOut>): void
   resourceInterface(spec: ResourceInterfaceSpec): void
+  resourceReceipt(spec: ResourceReceiptSpec): void
   tool<TIn>(spec: PluginToolSpec<TIn>): void
   route(spec: PluginRouteSpec): void
   channel<TScope = unknown>(spec: PluginChannelSpec<TScope>): void

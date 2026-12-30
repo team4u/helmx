@@ -9,6 +9,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { lstat, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import net from 'node:net'
+import { DatabaseSync } from 'node:sqlite'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test, vi, type TestContext } from 'vitest'
@@ -108,6 +109,14 @@ test('main accepts the current unmarked schema, and read-only checks reject unkn
   await rm(marker)
   assert.equal(await inspect(), null)
   assert.equal(existsSync(marker), false)
+  const db = new DatabaseSync(path.join(dataDir, 'state.sqlite'))
+  const row = ['builtin:projects', 'membership', 987654] as const
+  try {
+    db.prepare('INSERT INTO helmx_plugin_session_docs VALUES (?, ?, ?, ?, ?)').run(...row, '{}', 1)
+    await assert.rejects(inspect(), /unsupported project membership format/)
+    assert.equal(existsSync(marker), false)
+    db.prepare('DELETE FROM helmx_plugin_session_docs WHERE plugin_id = ? AND name = ? AND conversation_id = ?').run(...row)
+  } finally { db.close() }
   const second = await bootHub(t, {}, dataDir)
   second.child.kill('SIGTERM')
   assert.equal(await waitExit(second.child), 0)

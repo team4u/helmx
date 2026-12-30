@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useState } from 'react'
 import type { ConversationHeaderSlotProps, ConversationMenuItem } from '@helmx/protocol/browser'
-import { ConversationPreviewContext, GroupActivity, PaneShortcutContext, useDirectoryMembership, useWorkbenchNavigation, usePluginContext, usePluginDocState, usePluginLocale } from '@helmx/plugin-client'
+import { GroupActivity, PaneShortcutContext, useDirectoryMembership, useWorkbenchNavigation, usePluginContext, usePluginDocState, usePluginLocale } from '@helmx/plugin-client'
 import { Button, HelmxIcon, ModalDialog } from '@helmx/ui'
 import type { ProjectDirectory } from '../contracts.js'
 import { AssignmentPicker } from './assignment.tsx'
@@ -51,10 +51,9 @@ export function ProjectHeader({ conversation, isSplit, mobile, menuOnly, rowMenu
   const unavailable = membership.status(conversationId) === 'missing' || membership.status(conversationId) === 'child'
   const group = data?.groups.find(g => g.id === projectId)
   const pane = useContext(PaneShortcutContext)
-  const { dismiss } = useContext(ConversationPreviewContext)
   const navigateToConversations = !mobile && pane !== undefined
   const navigate = isSplit ? ctx.openSplitScreen : ctx.openScreen
-  const openScreen = useCallback((target: string) => { navigate(target); dismiss?.(); onNavigate?.() }, [navigate, dismiss, onNavigate])
+  const openScreen = useCallback((target: string) => { navigate(target); onNavigate?.() }, [navigate, onNavigate])
   const [picker, setPicker] = useState<number>()
   if (picker !== undefined && picker !== conversationId) setPicker(undefined)
   const showProject = group && data?.groups.some(g => !g.archived && g.id !== group.id)

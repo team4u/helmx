@@ -67,6 +67,12 @@ export function resolveBtwCrossProfileId(pointer: BtwSessionState | null, fallba
 export const extractBtwConversationId = (raw: unknown): number | undefined =>
   isPlainObject(raw) && isPositiveSafeInt(raw['btwConversationId']) ? raw['btwConversationId'] : undefined
 
+export function requireBtwConversationId(result: unknown, sourceId: number, zh: boolean) {
+  const id = extractBtwConversationId(result)
+  if (!id || id === sourceId) throw new Error(zh ? '未收到临时会话编号。' : 'Missing side conversation ID.')
+  return id
+}
+
 export function btwInterruptionHint(pointer: BtwSessionState | null, summary: ConversationSummary | undefined) {
   if (summary?.status !== 'idle' || !pointer?.interruption) return undefined
   return pointer.interruption === 'timeout' ? BTW_COPY.statusTimeout : BTW_COPY.statusAborted

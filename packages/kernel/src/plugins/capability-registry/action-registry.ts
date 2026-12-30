@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import {
   pickDefinedFields,
   pinAction,
+  assertPin,
+  type ResourceReceiptSpec,
   RESOURCE_TICKS,
   type ResourceOperation,
   type ResourceInterfaceSpec,
@@ -47,6 +49,7 @@ export interface ActionCallerIdentity {
 
 export interface ActionEntry {
   manifest: RegisteredManifest;
+  assertCurrent?: ResourceReceiptSpec['assertCurrent'];
   resolve?: NonNullable<PluginActionSpec<unknown, unknown>['resource']>['resolve'];
   tool?: Pick<PluginActionToolSpec, 'description' | 'replay' | 'formatOutput'>;
   sharePresentationMetaWithMcp?: boolean;
@@ -84,10 +87,38 @@ export function parseQualifiedActionId(qualified: string): { pluginId: string; a
   return { pluginId: qualified.slice(0, dot), actionId: qualified.slice(dot + 1) };
 }
 
+// The validator and the published fingerprint must see the same data for the whole registration.
+function snapshot<T>(value: T): T {
+  const freeze = (node: unknown) => {
+    if (!node || typeof node !== 'object' || Object.isFrozen(node)) return;
+    Object.freeze(node);
+    for (const child of Object.values(node)) freeze(child);
+  };
+  const copy = structuredClone(value);
+  freeze(copy);
+  return copy;
+}
+
 const identifier = (v: unknown) => typeof v === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(v);
 
 export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
   private readonly interfaces = new Map<string, ResourceInterfaceSpec & { owner: string }>();
+
+  private readonly receipts = new Map<string, ResourceReceiptSpec>();
+
+  registerReceipt(pluginId: string, spec: ResourceReceiptSpec): void {
+    const pin = spec?.contract;
+    if (!pin || pin.pluginId !== pluginId || !identifier(pin.actionId) || !identifier(spec.kind) || typeof spec.resolve !== 'function' ||
+        (spec.assertCurrent !== undefined && typeof spec.assertCurrent !== 'function')) {
+      throw new HelmxError('invalid_resource', `Invalid receipt locator for ${pluginId}`, 400);
+    }
+    assertPin(pin, pin);
+    const key = `${pluginId}/${pin.fingerprint}`;
+    if (this.receipts.has(key)) throw new HelmxError('contract_mismatch', 'Duplicate receipt locator', 409);
+    this.receipts.set(key, { contract: { ...pin }, kind: spec.kind, resolve: spec.resolve, assertCurrent: spec.assertCurrent });
+  }
+
+  receipt(pluginId: string, fingerprint: string) { return this.receipts.get(`${pluginId}/${fingerprint}`); }
 
   registerInterface(owner: string, spec: ResourceInterfaceSpec): void {
     if (!spec || !identifier(spec.id) || !Number.isSafeInteger(spec.version) || spec.version < 1 ||
@@ -103,6 +134,7 @@ export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
 
   override removePlugin(pluginId: string): void {
     for (const [key, spec] of this.interfaces) if (spec.owner === pluginId) this.interfaces.delete(key);
+    for (const [key, spec] of this.receipts) if (spec.contract.pluginId === pluginId) this.receipts.delete(key);
     super.removePlugin(pluginId);
   }
 
@@ -166,6 +198,7 @@ export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
     if (binding !== undefined) {
       const method = binding?.interface;
       if (!binding || !identifier(binding.kind) || !RESOURCE_TICKS.includes(binding.tick) || typeof binding.resolve !== 'function' ||
+          (binding.assertCurrent !== undefined && typeof binding.assertCurrent !== 'function') ||
           (method !== undefined && (!method || !identifier(method.id) || !identifier(method.method) || !Number.isSafeInteger(method.version) || method.version < 1))) {
         throw new HelmxError('invalid_action_spec', `Invalid resource binding for ${pluginId}.${spec.id}`, 400);
       }
@@ -176,10 +209,11 @@ export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
     }
     const manifest: RegisteredManifest = {
         pluginId, id: spec.id, description: spec.description,
-        inputSchema: spec.inputSchema, outputSchema: spec.outputSchema,
+        inputSchema: snapshot(spec.inputSchema), outputSchema: snapshot(spec.outputSchema),
         visibility, exposeAsTool: !!tool,
         ...(toolName !== undefined ? { toolName } : {}),
-        ...pickDefinedFields(spec, 'acceptsFiles', 'presentationMetaSchema', 'exposeToPrompt', 'idempotent', 'readOnly', 'scope'),
+        ...pickDefinedFields(spec, 'acceptsFiles', 'presentationMetaSchema', 'exposeToPrompt', 'idempotent', 'readOnly'),
+        ...(spec.scope && { scope: snapshot(spec.scope) }),
         ...prompt,
         ...(spec.cli ? { cli: jsonClone(spec.cli) } : {}),
         ...(resource && { resource }),
@@ -187,7 +221,7 @@ export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
     };
     this.setEntry(pluginId, spec.id, {
       manifest: { ...manifest, contract: pinAction(manifest, spec.contractVersion) },
-      resolve: binding?.resolve,
+      resolve: binding?.resolve, assertCurrent: binding?.assertCurrent,
       tool: tool && pickDefinedFields(tool, 'description', 'replay', 'formatOutput'),
       sharePresentationMetaWithMcp: spec.sharePresentationMetaWithMcp,
       projectPresentationMeta: spec.projectPresentationMeta,

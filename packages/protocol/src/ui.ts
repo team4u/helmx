@@ -930,7 +930,7 @@ export const PLUGIN_CLIENT_SHARED_EXPORTS = [
   'extractSchemaFormFields', 'buildSchemaFormInitialState', 'buildSchemaFormInitialValues',
   'validateAndBuildSchemaFormPayload', 'schemaFormThinkingLevelFields', 'serializeSchemaFormValuesToJson', 'hydrateSchemaFormValuesFromJson', 'schemaFormErrorsFrom', 'isSchemaTimezoneValue', 'readSchemaValuePath', 'schemaValuePath',
   'resolveBrowseNodeTarget', 'resolveDirectoryPickerCopy', 'cleanStringListValues',
-  'PaneShortcutContext', 'usePanelShortcut', 'usePluginCommand', 'useComposerCommand', 'useWorkbenchNavigation', 'useConversationLink', 'useConversationPreview', 'useConversationComparison', 'isConversationArchived',
+  'PaneShortcutContext', 'usePanelShortcut', 'usePluginCommand', 'useComposerCommand', 'useWorkbenchNavigation', 'useConversationLink', 'useConversationPreview', 'useConversationReplacement', 'useConversationComparison', 'isConversationArchived',
   'PluginSlot', 'PluginScope', 'MarkdownView', 'MarkdownText', 'CodeBlockView', 'ConversationActivityLine', 'ConversationPreview', 'GroupActivity', 'GroupComposer', 'ToolCallDetails', 'PresentedCard', 'CardLayoutPreview',
   'formatNavigationTargetHash', 'parseNavigationTarget', 'parseMarkdownAst', 'readMarkdownDocumentHeadings', 'slugifyMarkdownHeading',
   'newConversationRequestId', 'containsSensitiveCredentialPattern', 'isPluginSummaryActive', 'CONTEXT_REF_MAX_TOTAL_BYTES', 'MAX_CONTEXT_REFERENCES_PER_INPUT',

@@ -437,6 +437,7 @@ export class StoreWorkspaceTabsController {
       screens: this.screens, protectedKeys: dirtyRightKeys(this.state), inline: isInlineRightStageViewport(), replace: replaceTabKey,
     })
     this.commitLayout({ ...transition, tabs: next })
+    intent.onNavigate?.()
   }
 
   private commitLayout(

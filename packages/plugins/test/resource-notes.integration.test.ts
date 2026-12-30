@@ -14,6 +14,7 @@ import { createProjectsPlugin, PROJECTS_PLUGIN_ID } from '../src/projects.js'
 import type { CurrentProject } from '../src/projects/actions.js'
 import type { Project } from '../src/projects/contracts.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
+import { STABLE_ACTIONS } from '../src/contracts.js'
 import { openNotesTestDir, openNotesTestVault } from './helpers/notes-test-harness.js'
 import { assertRejectsCode, deferred } from './helpers/plugin-test-env.js'
 
@@ -22,6 +23,8 @@ const subject = 'agent:1'
 const file = 'topics/design.md'
 
 type Grant = ResourceAccessPolicy['subjects'][number]['grants'][number]
+const nodeRead: Grant = { scope: { provider: 'core:nodes', kind: 'node', id: 'local' }, role: 'Viewer' }
+const nodeEdit: Grant = { ...nodeRead, role: 'Editor' }
 function grant(h: VaultRuntime, id: string, grants: Grant[], groups: ResourceAccessPolicy['groups'] = []) {
   const policy: ResourceAccessPolicy = { version: 1, subjects: [{ id, grants, groups: groups.map(g => g.id) }], groups }
   atomicWriteFileSync(join(h.dataDir, 'resource-access', 'policy.json'), JSON.stringify(policy))
@@ -81,6 +84,8 @@ test('DocumentText: Chord v1 and v2 use the same Notes actions, including pagina
   const vault = (await h.invoke('vaults')).vaults.find(v => v.id === NOTES_DEFAULT_VAULT_ID)!
   const doc = bindDocument(h, vault, file)
   grant(h, subject, [{ scope: doc.ref, role: 'Editor' }])
+  await assertRejectsCode(() => doc.read({}), 'resource_forbidden', 403)
+  grant(h, subject, [nodeEdit, { scope: doc.ref, role: 'Editor' }])
   const invoke = vi.spyOn(h.kernel.plugins, 'invokeAction')
   const calls = (id: string) => invoke.mock.calls.filter(([plugin, action]) => plugin === NOTES_PLUGIN_ID && action === id).length
   const ctx = BACKGROUND_CONTEXT
@@ -129,7 +134,7 @@ test('Notes: moving the same vault ID to another root invalidates a grant even f
   const newPath = await openNotesTestDir(t, 'notes-new-', { [file]: 'other' })
   const before = await h.invoke('add_vault', { id: 'team', path: oldPath })
   const doc = bindDocument(h, before, file)
-  grant(h, subject, [{ scope: locate(before, file).root, role: 'Editor' }])
+  grant(h, subject, [nodeRead, { scope: locate(before, file).root, role: 'Editor' }])
   const { revision } = await doc.read({})
   await h.invoke('remove_vault', { id: before.id })
   const after = await h.invoke('add_vault', { id: before.id, path: newPath })
@@ -139,7 +144,7 @@ test('Notes: moving the same vault ID to another root invalidates a grant even f
   await assertRejectsCode(() => doc.save({ content: 'wrong', revision }), 'resource_changed', 409)
   await assertRejectsCode(() => other.read({}), 'resource_forbidden', 403)
   assert.equal(await readFile(join(newPath, file), 'utf8'), 'other')
-  grant(h, subject, [{ scope: other.ref, role: 'Viewer' }])
+  grant(h, subject, [nodeRead, { scope: other.ref, role: 'Viewer' }])
   assert.equal((await other.read({})).content, 'other')
   await h.kernel.plugins.disable(NOTES_PLUGIN_ID, { force: true })
   await assertRejectsCode(() => other.read({}), 'provider_unavailable', 409)
@@ -166,9 +171,10 @@ test('Notes publishes distinct document methods, keeps range out of identity and
   const page = { vault: vault.id, path: file, offset: first.nextOffset, expectedSha256: first.sha256, expectedBindingId: first.bindingId }
   assert.equal((await h.invoke('read_text', page)).content, 'two\nthree')
   const { ref, root } = locate(vault, file)
-  assert.ok(access.mock.calls.length > 0)
+  assert.ok(access.mock.calls.some(([chain]) => chain[0]?.provider === NOTES_PLUGIN_ID))
+  assert.ok(access.mock.calls.some(([chain]) => chain[0]?.provider === 'core:nodes'))
   for (const [chain, tick] of access.mock.calls) {
-    assert.deepEqual(chain, [ref, root])
+    assert.deepEqual(chain, chain[0]?.provider === 'core:nodes' ? [nodeRead.scope] : [ref, root])
     assert.equal(tick, 'read')
   }
   await assert.rejects(h.invoke('read', { path: file }, {}, { surface: 'http', intent: 'query' }), { code: 'action_not_read_only' })
@@ -191,7 +197,7 @@ test('Notes applies the same per-note visibility before pagination, completion, 
   const { root } = locate(vault, file)
   const { ref } = locate(vault, privatePath)
   const context = { conversationId: 1 }
-  grant(h, subject, [{ scope: root, role: 'Viewer' }, { scope: ref, role: 'None' }])
+  grant(h, subject, [nodeRead, { scope: root, role: 'Viewer' }, { scope: ref, role: 'None' }])
   await assert.rejects(h.invoke('read_text', { path: privatePath }, context), { code: 'resource_forbidden' })
   const note = await h.invoke('read', { path: file }, context)
   assert.deepEqual(note.backlinks, [])
@@ -327,16 +333,16 @@ test('Conversation → Workflow → Notes: project run permission and note acces
     return run.result
   }
   const runs = { provider: 'builtin:workflow', kind: 'runs', id: 'all' }
-  grant(h, agent, [{ scope: project, role: 'Participant' }])
+  grant(h, agent, [nodeRead, { scope: project, role: 'Participant' }])
   await assertRejectsCode(launch, 'resource_forbidden', 403)
-  grant(h, agent, [{ scope: project, role: 'Participant' }, { scope: runs, role: 'Participant' }])
+  grant(h, agent, [nodeRead, { scope: project, role: 'Participant' }, { scope: runs, role: 'Participant' }])
   const denied = await launch()
   assert.equal(denied.ok, false)
   assert.match(denied.error!, /Resource operation denied/)
   assert.ok(!JSON.stringify(denied).includes('private text'))
-  grant(h, agent, [{ scope: project, role: 'Participant' }, { scope: runs, role: 'Participant' }, { scope: ref, role: 'Viewer' }])
+  grant(h, agent, [nodeRead, { scope: project, role: 'Participant' }, { scope: runs, role: 'Participant' }, { scope: ref, role: 'Viewer' }])
   assert.deepEqual((await launch()).output, { content: 'private text' })
-  grant(h, agent, [{ scope: project, role: 'Viewer' }, { scope: runs, role: 'Participant' }, { scope: ref, role: 'Viewer' }])
+  grant(h, agent, [nodeRead, { scope: project, role: 'Viewer' }, { scope: runs, role: 'Participant' }, { scope: ref, role: 'Viewer' }])
   await assertRejectsCode(launch, 'resource_forbidden', 403)
   assert.deepEqual(seen, [conversation.id, conversation.id])
 })
@@ -388,6 +394,8 @@ test('Notes: stable Action identity ignores key order and display metadata but b
   const h = await openNotesTestVault(t)
   const manifest = resolveAction(h, 'read_text')
   const original = pinAction(manifest)
+  assert.deepEqual(h.kernel.plugins.listActions().filter(m => m.stable).map(m => m.contract), STABLE_ACTIONS)
+  await assert.rejects(h.invoke('read_text', { path: file }, {}, { surface: 'http', authKind: 'user' }), { code: 'contract_required' })
   const reordered = Object.fromEntries(Object.entries(manifest.inputSchema).reverse())
   reordered.description = 'New annotation'
   assertPin(original, pinAction({ ...manifest, inputSchema: reordered, description: 'New wording' }))

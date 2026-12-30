@@ -9,7 +9,6 @@ export function useConversationReference() {
   const { openTarget, setActiveModal } = useStoreActions()
   const preview = useContext(ConversationPreviewContext)
   return {
-    dismiss: preview.dismiss,
     open(route: string, origin: HTMLElement, direct: boolean, surface?: 'composer' | 'message') {
       const target = !direct && store && route.startsWith('conversation:')
         ? resolveTargetString(route, store.getConversationWorkingSet()) : null
@@ -18,9 +17,9 @@ export function useConversationReference() {
         preview.open(target.conversationId, target.entryId, origin)
         return
       }
-      preview.dismiss?.()
       if (origin.closest('.preview-modal')) setActiveModal(null)
-      openTarget(route, direct && surface !== 'composer' ? { tabMode: 'pinned', history: 'push' } : { split: true })
+      if (!direct) openTarget(route, { split: true })
+      else openTarget(route, surface === 'composer' ? { split: true, tabMode: 'pinned' } : { tabMode: 'pinned', history: 'push' })
     },
   }
 }

@@ -8,16 +8,15 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { ComposerScopeProps } from '@helmx/protocol/browser'
 import { Button, DockTray } from '@helmx/ui'
-import { MarkdownView, usePluginContext } from '@helmx/plugin-client'
+import { MarkdownView, usePluginContext, useWorkbenchNavigation } from '@helmx/plugin-client'
 import { PLAN_COPY } from './copy.ts'
 import { isPlanEligibleConversation } from './models.ts'
 import { PLAN_PANEL_ID } from './types.ts'
 import { usePlanSessionView } from './use-plan-toggle.ts'
 
-const DESKTOP_AUTO_OPEN_MIN_WIDTH = 900
-
 function PlanActiveTrayInner({ conversationId }: { conversationId: number }): ReactNode {
   const ctx = usePluginContext()
+  const { openIfEmpty } = useWorkbenchNavigation(PLAN_PANEL_ID)
   const { t, docState, docView, effectiveView } = usePlanSessionView(conversationId)
 
   const [expanded, setExpanded] = useState(false)
@@ -27,10 +26,8 @@ function PlanActiveTrayInner({ conversationId }: { conversationId: number }): Re
     if (docState.status === 'loading' && docView === undefined) return
     const previous = settledApproval.current
     settledApproval.current = awaitingApproval
-    if (previous === false && awaitingApproval && typeof window !== 'undefined' && window.innerWidth > DESKTOP_AUTO_OPEN_MIN_WIDTH) {
-      ctx.openWorkbench(PLAN_PANEL_ID)
-    }
-  }, [docState.status, docView, awaitingApproval, ctx])
+    if (previous === false && awaitingApproval) openIfEmpty()
+  }, [docState.status, docView, awaitingApproval, openIfEmpty])
 
   if (effectiveView.mode !== 'planning' || (!draft && !awaitingApproval)) return null
 

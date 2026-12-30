@@ -356,6 +356,7 @@ test('受限插件不能从 Host 读取详情、回执、产物或经 Core 读�
     () => invoke(host => host.invokeAction('core:conversations', 'entry', { conversationId: id, entryId })),
   ]
   role('None')
+  assert.throws(() => invoke(host => host.getConversation(id)), { code: 'resource_forbidden' })
   assert.throws(() => invoke(host => host.isConversationBusy(id)), { code: 'resource_forbidden' })
   assert.throws(() => invoke(host => host.getConversationOwnership(id)), { code: 'resource_forbidden' })
   for (const read of reads) await assertRejectsCode(read, 'resource_forbidden', 403)

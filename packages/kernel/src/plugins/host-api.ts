@@ -63,7 +63,8 @@ export interface HostApiDependencies {
   assertConversationRead(id: number): void;
   captureDelegation: HelmxHostApi['captureDelegation'];
   invokeAction(targetPluginId: string, actionId: string, input: unknown, context?: PluginActionContext): Promise<unknown>;
-  prepareAction(targetPluginId: string, actionId: string, input: unknown, context?: PluginActionContext): { idempotent: boolean; readOnly: boolean; target?: string };
+  prepareAction: HelmxHostApi['prepareAction'];
+  assertReceiptAccess: HelmxHostApi['assertReceiptAccess'];
   assertContextUsable(what: string): void;
 }
 
@@ -555,6 +556,11 @@ export function wrapHostApi(state: PluginState, deps: HostApiDependencies): Helm
     },
     listActions: () => { guard('host.listActions'); return deps.listActions(); },
     captureDelegation: () => { guard('host.captureDelegation'); return deps.captureDelegation(); },
+    assertReceiptAccess: (...args: Parameters<HelmxHostApi['assertReceiptAccess']>) => {
+      guard('host.assertReceiptAccess');
+      if (!isBuiltinNamespace(pluginId)) throw new HelmxError('forbidden', 'A receipt requires a trusted journal', 403);
+      deps.assertReceiptAccess(...args);
+    },
     assertResourceAccess: (...args: Parameters<HelmxHostApi['assertResourceAccess']>) => {
       guard('host.assertResourceAccess');
       deps.assertResourceAccess(...args);
