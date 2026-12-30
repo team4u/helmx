@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { mkdir, readdir, readFile, rm, symlink, utimes } from 'node:fs/promises'
 import path from 'node:path'
+import { setTimeout } from 'node:timers/promises'
 import { test } from 'vitest'
 import {
   DELETE_ASSET_INPUT_SCHEMA, DELETE_ASSET_OUTPUT_SCHEMA, IMPORT_ASSET_INPUT_SCHEMA, IMPORT_ASSET_OUTPUT_SCHEMA,
@@ -375,15 +376,17 @@ test('note attachment inspection bounds open streams and retains reference order
   const fs = host.fsFor(root)
   const open = fs.openBinaryStream.bind(fs)
   let active = 0, peak = 0
-  const release = deferred<void>()
+  // Every opener waits until the pool is saturated (bounded, so a lower limit still fails the peak assertion):
+  // otherwise the peak depends on the order in which closers and late starters are scheduled under load.
+  const saturated = deferred<void>()
   fs.openBinaryStream = async (path, options) => {
     peak = Math.max(peak, ++active)
-    if (path === paths[0]) await release.promise
+    if (active >= FS_CONCURRENT_READS) saturated.resolve()
+    await Promise.race([saturated.promise, setTimeout(2_000, undefined, { ref: false })])
     const stream = await open(path, options)
     return { ...stream, async close() {
       await stream.close()
       active--
-      release.resolve()
     } }
   }
   const { assets } = await queryVaultAssetsWithFs(fs, host.scanNodeTree, { notePath: 'a.md' })
