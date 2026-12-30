@@ -41,35 +41,52 @@ export type ProcessTokenVerification =
   | { readonly kind: 'invalid' }
 
 export class ProcessTokenAuthority implements ProcessTokenIssuer {
+  // Verification is shared by directory, but each issuer owns its registrations.
+  private readonly revocations = new Set<() => void>()
+  private disposed = false
+
   constructor(private readonly dataDir: string) {}
 
+  private assertOpen(): void {
+    if (this.disposed) throw new HelmxError('runtime_closed', 'process token authority has been disposed', 503)
+  }
+
+  private track(revoke: () => void): () => void {
+    const dispose = () => { if (this.revocations.delete(dispose)) revoke() }
+    this.revocations.add(dispose)
+    return dispose
+  }
+
+  dispose(): void {
+    this.disposed = true
+    for (const revoke of this.revocations) revoke()
+  }
+
   createProcessToken(): ProcessTokenHandle {
+    this.assertOpen()
     const token = randomBytes(TOKEN_BYTES).toString('hex')
     const signingKey = randomBytes(SIGNING_KEY_BYTES)
     const entry: ProcessTokenEntry = { tokenIdDigest: sha256Hex(token), signingKey }
     let entries = processTokenRegistry.get(this.dataDir)
     if (!entries) { entries = new Set(); processTokenRegistry.set(this.dataDir, entries) }
     entries.add(entry)
-    let disposed = false
+    const dispose = this.track(() => {
+      entries.delete(entry)
+      if (!entries.size) processTokenRegistry.delete(this.dataDir)
+    })
     return {
-      token,
+      token, dispose,
       tokenForScope: (scope: ProcessTokenScope): string => {
-        if (disposed) throw new HelmxError('unauthorized', 'process token has been disposed', 401)
+        if (!this.revocations.has(dispose)) throw new HelmxError('unauthorized', 'process token has been disposed', 401)
         assertBaseScope(scope, 'process token scope')
         const convId = scope.conversationId ?? 0
         return `${SCOPED_PREFIX}~${scope.nodeId}~${convId}~${token}~${hmacSha256Hex(signingKey, `${scope.nodeId}~${convId}~${token}`)}`
-      },
-      dispose: () => {
-        if (disposed) return
-        disposed = true
-        const set = processTokenRegistry.get(this.dataDir)
-        set?.delete(entry)
-        if (set?.size === 0) processTokenRegistry.delete(this.dataDir)
       },
     }
   }
 
   createScopedProcessToken(scope: ProcessTokenScope): ScopedProcessTokenHandle {
+    this.assertOpen()
     assertBaseScope(scope, 'scoped process token')
     if (typeof scope.principal !== 'string' || !SCOPED_PRINCIPAL_RE.test(scope.principal)) {
       throw new HelmxError('validation_error', `scoped process token principal must match ${SCOPED_PRINCIPAL_RE.source} (no '~' or whitespace)`, 400)
@@ -110,22 +127,21 @@ export class ProcessTokenAuthority implements ProcessTokenIssuer {
     let map = restrictedTokenRegistry.get(this.dataDir)
     if (!map) { map = new Map(); restrictedTokenRegistry.set(this.dataDir, map) }
     map.set(tokenIdDigest, entry)
-    let disposed = false
     return {
       token, principal: scope.principal,
-      dispose: () => {
-        if (disposed) return
-        disposed = true
-        const m = restrictedTokenRegistry.get(this.dataDir)
-        m?.delete(tokenIdDigest)
-        if (m?.size === 0) restrictedTokenRegistry.delete(this.dataDir)
-      },
+      dispose: this.track(() => {
+        map.delete(tokenIdDigest)
+        if (!map.size) restrictedTokenRegistry.delete(this.dataDir)
+      }),
     }
   }
 
   verify(token: string): ProcessTokenVerification {
     if (typeof token !== 'string' || !token) return { kind: 'not_process' }
-    if (token.startsWith(`${RESTRICTED_PREFIX}~`)) {
+    const restricted = token.startsWith(`${RESTRICTED_PREFIX}~`)
+    const scoped = token.startsWith(`${SCOPED_PREFIX}~`)
+    if (this.disposed) return { kind: restricted || scoped ? 'invalid' : 'not_process' }
+    if (restricted) {
       const parts = token.split('~')
       if (parts.length !== 3 || !TOKEN_HEX_RE.test(parts[1]!) || !TOKEN_HEX_RE.test(parts[2]!)) return { kind: 'invalid' }
       const [, tokenId, mac] = parts
@@ -141,7 +157,7 @@ export class ProcessTokenAuthority implements ProcessTokenIssuer {
         },
       }
     }
-    if (token.startsWith(`${SCOPED_PREFIX}~`)) {
+    if (scoped) {
       const parts = token.split('~')
       if (parts.length !== 5) return { kind: 'invalid' }
       const [, nodeId, rawConvId, tokenId, mac] = parts

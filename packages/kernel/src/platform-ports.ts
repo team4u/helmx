@@ -337,7 +337,7 @@ export interface PlatformServices {
   readonly gateways: ProviderCatalogPort
   readonly providerKeys: ProviderKeyStore
   readonly pluginSecrets: PluginSecretStore
-  readonly accounts: AccountPort
+  readonly accounts: AccountPort & { dispose(): void }
   readonly modelSource: ModelSource
   /** Node join-token credentials for the node control plane and the EnvFabric authenticator. */
   readonly nodeCredentials: NodeCredentialPort

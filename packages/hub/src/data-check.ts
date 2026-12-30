@@ -119,7 +119,7 @@ export async function inspectHubData(dataDir: string, formats: unknown, thorough
     throw new Error(`unrecognized Hub data directory or missing state.sqlite (${dataDir}). Existing data preserved.`)
   }
   try {
-    await new AccountService(dataDir).status()
+    await AccountService.validateConfig(dataDir)
     await new ProviderService(dataDir).list()
   } catch { throw new Error('invalid Hub configuration. Check config.json and providers.json.') }
   if (thorough) new ResourceAccessService(dataDir)
