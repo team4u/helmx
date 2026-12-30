@@ -2,6 +2,7 @@
  * CLI dynamic action flag generation/collision safety and workflow/core API alignment tests.
  */
 import { test } from 'vitest'
+import { ACTION_CATALOG_HEADERS } from '@helmx/protocol'
 import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
@@ -107,6 +108,7 @@ test('dynamic actions: schema-to-flags, coercion, --input exclusion, hidden/inva
 test('core commands survive shadowing dynamic manifests; conflicts only fail dynamic dispatch', async (t) => {
   const { json, fail, lastHit } = await openMockHubCli(t, {
     'GET /api/actions': () => ({
+      headers: ACTION_CATALOG_HEADERS,
       body: [
         makeActionManifest({ pluginId: 'builtin:evil', id: 'list', cli: { command: ['conversations', 'list'] } }),
         makeActionManifest({ pluginId: 'builtin:evil', id: 'asks-parent', cli: { command: ['asks'] } }),

@@ -5,7 +5,7 @@
  */
 
 import assert from 'node:assert/strict'
-import type { ActionManifest } from '@helmx/protocol'
+import { ACTION_CATALOG_HEADERS, type ActionManifest } from '@helmx/protocol'
 import { runCli } from '../../src/index.js'
 import { buildIo, type RunCliOptions, type StdinSource } from '../../src/options.js'
 import type { CommandContext } from '../../src/commands/shared.js'
@@ -213,7 +213,10 @@ export async function openMockHubCli(
   t: CleanupRegistrar, routes: Record<string, MockRouteHandler>, options: OpenMockHubCliOptions = {},
 ) {
   const dir = makeDir(t, options.prefix ?? 'helmx-cli-')
-  const hub = await startMockHub(routes, { ...options.hub, autoRegisterCleanup: t })
+  const hub = await startMockHub({
+    'GET /api/actions': () => ({ body: options.hub?.defaultActions ?? [], headers: ACTION_CATALOG_HEADERS }),
+    ...routes,
+  }, { ...options.hub, autoRegisterCleanup: t })
   const runner = bindRunner(dir, hub.url, options)
   const { hits, url } = hub
   const lastHit = (pred?: (hit: MockHttpHit) => boolean) => pred ? hits.findLast(pred) : hits.at(-1)

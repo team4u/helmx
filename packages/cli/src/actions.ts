@@ -167,16 +167,10 @@ export function dynamicCommandOf(manifest: ActionManifest): CommandSpec {
       if (resultOnly && resultExtract.requiresFlag !== undefined) {
         if (extractResponsePath(input, [resultExtract.requiresFlag]) !== true) throw new CliError(`--result-only requires --${kebabCase(resultExtract.requiresFlag)}`, 'missing_required_flag')
       }
-      const body: Record<string, unknown> = { input }
-      if (currentId !== undefined) body.conversationId = currentId
       const output = supportsFiles ? flagValue<string>(ctx.flags, 'write-files') : undefined
       if (output !== undefined && resultOnly) throw new CliError('--write-files conflicts with --result-only', 'conflicting_flags')
       const target = output === undefined ? undefined : resolveOutputDirectory(ctx.cwd, output)
-      const result = await (await ctx.hub()).request<unknown>(
-        'POST',
-        `/api/actions/${encodeURIComponent(pluginId)}/${encodeURIComponent(actionId)}`,
-        { body, ...(timeoutMs !== undefined ? { timeoutMs } : {}) },
-      )
+      const result = await (await ctx.hub()).invokeAction(manifest, input, currentId, timeoutMs)
       if (resultOnly) {
         const extracted = extractResponsePath(result, resultExtract.path)
         if (extracted === undefined) { if (ctx.json) ctx.io.out('null\n') }
@@ -244,8 +238,7 @@ export interface DynamicRegistry {
 }
 
 export async function loadDynamicCommands(hub: HubClient, core: CommandRegistry): Promise<DynamicRegistry> {
-  const manifests = await hub.get<ActionManifest[]>('/api/actions')
-  if (!Array.isArray(manifests)) throw new CliError('GET /api/actions response must be an array', 'invalid_response')
+  const manifests = await hub.listActions()
   const registry = new CommandRegistry()
   const skipped: SkippedAction[] = []
   for (const manifest of manifests) {

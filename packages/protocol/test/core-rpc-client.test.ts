@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'vitest'
-import { CORE_OPERATIONS } from '../src/index.js'
+import { CORE_OPERATIONS, pinAction } from '../src/index.js'
 import {
+  ACTION_CATALOG_HEADERS,
+  ACTION_FINGERPRINT_HEADER,
+  ACTION_VERSION_HEADER,
   buildCoreHttpRequestTarget,
   CORE_HTTP_ROUTES,
   CoreRpcError,
@@ -92,6 +95,51 @@ describe('createCoreRpcClient (@helmx/protocol/browser)', () => {
     const rawRes = await rpc.requestRaw('GET', '/api/raw')
     assert.deepEqual(new Uint8Array(await rawRes.arrayBuffer()), new Uint8Array([1, 2, 3]))
     assert.deepEqual(Object.keys(CORE_HTTP_ROUTES).sort(), CORE_OPERATIONS.map(op => op.key).sort())
+  })
+
+  test('catalog pins are instance-local, survive DTO mutation, and refuse drift or partial refresh', async () => {
+    const action = { pluginId: 'core:nodes', id: 'list', description: 'List', inputSchema: {}, outputSchema: {}, stable: true as const }
+    const contract = pinAction(action)
+    const changed = pinAction({ ...action, readOnly: true })
+    const entry = { ...action, contract }
+    let catalog: unknown[] = [entry]
+    let headers: HeadersInit = ACTION_CATALOG_HEADERS
+    const mock = makeMockFetch(url => url === '/api/actions' ? Response.json(catalog, { headers }) : Response.json({ ok: true }))
+    const rpc = createCoreRpcClient({ fetch: mock.fetch })
+    const [listed] = await rpc.listActions()
+    for (const [name, value] of Object.entries(ACTION_CATALOG_HEADERS)) assert.equal(mock.requests[0]!.headers.get(name), value)
+    Object.assign(listed!.contract!, changed)
+    const invoke = () => rpc.invokeAction(action.pluginId, action.id, {}, 7, { intent: 'query' })
+    await invoke()
+    const post = mock.requests[1]!
+    assert.equal(post.url, '/api/actions/core%3Anodes/list?intent=query')
+    assert.equal(post.headers.get(ACTION_VERSION_HEADER), '1')
+    assert.equal(post.headers.get(ACTION_FINGERPRINT_HEADER), contract.fingerprint)
+    assert.deepEqual(JSON.parse(post.body!), { input: {}, conversationId: 7 })
+    const mismatch = { name: 'CoreRpcError', code: 'contract_mismatch', status: 409 }
+    for (catalog of [
+      [action], [{ ...action, stable: undefined }], [entry, entry], [{ ...action, contract: changed }],
+      [{ ...action, contract: pinAction(action, 2) }], [{ ...entry, id: 'other' }],
+    ]) {
+      await assert.rejects(rpc.listActions(), mismatch)
+    }
+    headers = {}
+    catalog = [entry]
+    await assert.rejects(rpc.listActions(), mismatch)
+    const before = mock.requests.length
+    for (const expectedContract of [changed, { ...contract, pluginId: 'ext:nodes' }, { ...contract, fingerprint: '' }]) {
+      await assert.rejects(rpc.invokeAction(action.pluginId, action.id, {}, undefined, { expectedContract }), mismatch)
+    }
+    await assert.rejects(rpc.invokeAction(action.pluginId, action.id, {}, undefined, { headers: { 'X-Helmx-Action-Version': '2' } }), mismatch)
+    assert.equal(mock.requests.length, before)
+    await invoke()
+    assert.equal(mock.requests.at(-1)!.headers.get(ACTION_FINGERPRINT_HEADER), contract.fingerprint)
+    const other = createCoreRpcClient({ fetch: mock.fetch })
+    await other.invokeAction(action.pluginId, action.id)
+    assert.equal(mock.requests.at(-1)!.headers.has(ACTION_VERSION_HEADER), false)
+    await other.invokeAction(action.pluginId, action.id, {}, undefined, { expectedContract: changed, files: [new File(['test'], 'a.txt')] })
+    assert.equal(mock.requests.at(-1)!.headers.get(ACTION_FINGERPRINT_HEADER), changed.fingerprint)
+    assert.equal(mock.requests.at(-1)!.headers.has('content-type'), false)
   })
 
   test('buildCoreHttpRequestTarget: shares path/query/body construction, controlBodyFields, and custom error mapper', () => {

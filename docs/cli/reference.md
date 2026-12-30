@@ -274,6 +274,28 @@ helmx env exec --node gpu-1 --cwd /srv/project --timeout 300000 --stream -- pnpm
 
 除上述核心命令外，任何**已启用**且未标注 `visibility: 'ui' | 'internal'` 或 `cli.hidden: true` 的插件 `ctx.action`，均会在调用非静态核心命令时动态拉取 `/api/actions` 并映射为 `helmx <组> <子命令>`。所有顶层 `inputSchema.properties` 自动转换为 `--kebab-case` 标志，也可使用通用参数 `--input '<json>'` 与 `--current`。单个坏清单触发边界校验失败时仅隔离自身输出警告，不影响核心与其余插件命令。
 
+### Action 契约 v1
+
+`helmx actions list --json` 返回当前身份可见的目录。`contract` 含 `pluginId`、`actionId`、`version` 和 `fingerprint`。`stable: true` 表示调用时必须绑定契约。动态 CLI 在同一客户端上发现并调用动作，按所选清单重新计算指纹，给已公布契约的动作发送版本和指纹。契约校验失败时命令退出，`--json` 在 stderr 保留错误码，不会去掉请求头重试。
+
+v1 适用于 `POST /api/actions/:pluginId/:actionId`，包括通过该路径调用的 `core:*`。专用 Core HTTP 路由、静态 CLI 和 `CoreRpcClient.call` 尚未声明稳定契约。专用 Core 操作收到 Action 契约头会拒绝请求。需要绑定时，请使用目录中提供的通用 Action 入口。
+
+- 直接使用 HTTP 时，先用 `@helmx/protocol/browser` 导出的 `ACTION_CATALOG_HEADERS` 请求 `GET /api/actions`，核对响应中同名的两个头。该引导契约固定为版本 `1`、指纹 `d75d569b9b8d8e3725f2ba6e7db5d1379f9e17c3cef2f5a8172858d359edb81f`。
+- 调用时用目标动作的 `contract` 设置 `X-Helmx-Action-Version` 和 `X-Helmx-Action-Fingerprint`。版本为 `1`，指纹为 64 位小写十六进制字符串。JSON、multipart 和 `?intent=query` 都使用这两个头。开发期未标为稳定的动作仍可省略两个头。
+- 只传一个头、重复传头或格式错误返回 `400 validation_error`。稳定动作缺少绑定返回 `409 contract_required`。版本或指纹不匹配返回 `409 contract_mismatch`。受限进程转调白名单外的动作返回 `403 process_token_action_forbidden`。
+
+SDK 用 `listActions()` 核对引导契约，在客户端实例中固定目录公布的契约。后续刷新不能覆盖已有指纹。已有独立保存的 `ActionPin` 时，可在 `invokeAction` 第五个参数传 `{ expectedContract: pin }`。以下示例使用同一个实例发现并调用动作。
+
+```ts
+const rpc = createCoreRpcClient({ baseUrl, getToken })
+const actions = await rpc.listActions()
+const target = actions.find(a => a.pluginId === 'core:nodes' && a.id === 'list')
+if (!target?.contract) throw new Error('core:nodes.list 未公布契约')
+const nodes = await rpc.invokeAction(target.pluginId, target.id, {})
+```
+
+### 动态命令参数
+
 `--current` 把 `HELMX_CONVERSATION_ID` 作为调用上下文传给 Hub。声明 `cli.currentConversation: true` 的动作还会把该值填入 `input.conversationId`，此时不能再显式传 `conversationId`。
 
 插件可通过 `cli.summaryFields` 声明普通终端展示的字段路径。路径按点分隔，遇到数组逐项投影。`--json` 保留完整结果。
