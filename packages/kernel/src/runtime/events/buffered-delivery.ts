@@ -1,4 +1,19 @@
+import { HelmxError } from '@helmx/protocol'
 import { MAX_PENDING_EVENTS } from './constants.js'
+
+export function assertStreamOpen(closed: boolean): void {
+  if (closed) throw new HelmxError('runtime_closed', 'Event hub is closed', 503)
+}
+
+/** A transport can throw or re-enter during close. Finish draining its peers before reporting failures. */
+export function closeStreams(closers: Iterable<() => void>): void {
+  const failures: unknown[] = []
+  for (const close of [...closers]) {
+    try { close() } catch (error) { failures.push(error) }
+  }
+  if (failures.length === 1) throw failures[0]
+  if (failures.length) throw new AggregateError(failures, 'Multiple event streams failed to close')
+}
 
 /** Subscribe before sampling. Each multiplexed target has its own snapshot watermark. */
 export function bufferedDelivery<T>(

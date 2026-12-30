@@ -4,7 +4,7 @@ import {
   type SessionDocMultiplexFrame, type SessionDocSubscription,
 } from '@helmx/protocol'
 import { assertSessionDocUpdateShape } from '../event-validation.js'
-import { bufferedDelivery } from './buffered-delivery.js'
+import { assertStreamOpen, bufferedDelivery, closeStreams } from './buffered-delivery.js'
 import { eventStreamFrameBytes, serializeEventFrame, type CaptureDocument, type EventStreamFrame, type EventStreamHandle, type EventStreamSink } from './event-stream-port.js'
 
 export interface SessionDocSnapshot extends PluginSessionDocSnapshot {}
@@ -26,6 +26,7 @@ function multiplex(target: SessionDocTarget, seq: number, doc: PublicPluginSessi
 /** Session updates have their own sequence and only reach subscribers to the exact tuple. */
 export class SessionDocEventHub {
   private seqValue = 0
+  private closed = false
   private readonly subscribers = new Map<string, Set<Listener>>()
   private readonly streams = new Map<() => void, readonly SessionDocTarget[]>()
   private redactFn = (text: string) => text
@@ -47,10 +48,12 @@ export class SessionDocEventHub {
   }
 
   close(): void {
-    for (const close of [...this.streams.keys()]) close()
+    if (this.closed) return
+    this.closed = true
     // Unsubscribe closures capture their own set: empty it so a retained closure cannot pin listeners.
     for (const set of this.subscribers.values()) set.clear()
     this.subscribers.clear()
+    closeStreams(this.streams.keys())
   }
 
   closeForPlugin(pluginId: string): void {
@@ -62,9 +65,7 @@ export class SessionDocEventHub {
   }
 
   private closeMatching(match: (target: SessionDocTarget) => boolean): void {
-    for (const [close, targets] of [...this.streams]) {
-      if (targets.some(match)) close()
-    }
+    closeStreams([...this.streams].flatMap(([close, targets]) => targets.some(match) ? [close] : []))
   }
 
   dispatch(payload: unknown): void {
@@ -87,6 +88,7 @@ export class SessionDocEventHub {
   }
 
   private listen(target: SessionDocTarget, listener: Listener): () => void {
+    assertStreamOpen(this.closed)
     const key = keyOf(target)
     const set = this.subscribers.get(key) ?? new Set<Listener>()
     this.subscribers.set(key, set)

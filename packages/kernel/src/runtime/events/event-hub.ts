@@ -7,7 +7,7 @@ import {
 } from '@helmx/protocol'
 import type { KernelDiagnosticEmitter } from '../diagnostics.js'
 import { assembleHelmxEvent, validateAndRedactConversationLive, validateConversationLive, validateConversationStreamEvent, validateConversationTurnContextEvent } from '../event-validation.js'
-import { bufferedDelivery } from './buffered-delivery.js'
+import { assertStreamOpen, bufferedDelivery, closeStreams } from './buffered-delivery.js'
 import { boundLiveView } from './live-view.js'
 import { snapshotFrames } from './snapshot-frames.js'
 import { eventStreamFrameBytes, serializeEventFrame, type CaptureDocument, type EventResumeCredentials, type EventStreamFrame, type EventStreamHandle, type EventStreamSink } from './event-stream-port.js'
@@ -30,6 +30,7 @@ export class EventHub {
   readonly bootId: string
   private readonly options
   private seqValue: number
+  private closed = false
   private readonly ring: Array<{ seq: number; frame: EventStreamFrame }> = []
   private ringBytes = 0
   private readonly subscribers = new Set<Subscriber>()
@@ -58,9 +59,12 @@ export class EventHub {
   setHostDispatcher(dispatch: HostEventDispatcher): void { this.hostDispatcher = dispatch }
 
   close(): void {
-    for (const stop of [...this.streamClosers]) stop()
+    if (this.closed) return
+    this.closed = true
+    this.ring.length = 0; this.ringBytes = 0
     this.subscribers.clear(); this.transientStreamSenders.clear(); this.transientListeners.clear()
     this.latestLives.clear(); this.deltaIds.clear(); this.hostDispatcher = undefined
+    closeStreams(this.streamClosers)
   }
 
   private report(source: string, message: string, error: unknown, conversationId?: number): void {
@@ -78,8 +82,10 @@ export class EventHub {
       : serialized
     this.options.persistSeq?.(seq)
     this.seqValue = seq
-    this.pushRing(seq, bytes)
-    this.reconcileLive(event)
+    if (!this.closed) {
+      this.pushRing(seq, bytes)
+      this.reconcileLive(event)
+    }
     const cid = conversationOf(event)
     for (const deliver of [...this.subscribers]) {
       try { deliver(frame, bytes) } catch (err) { this.report('events.subscriber', `Event subscriber failed while handling ${event.type}`, err, cid) }
@@ -98,6 +104,7 @@ export class EventHub {
   }
 
   publishTransientLive(live: ConversationLive): MaybePromise<void> | undefined {
+    if (this.closed) return
     const view = this.publicLive(live)
     const { conversationId: id } = view
     const rev = ++this.liveRevision
@@ -123,6 +130,7 @@ export class EventHub {
   }
 
   subscribeTransientLive(listener: (frame: HelmxTransientLiveFrame) => void): () => void {
+    assertStreamOpen(this.closed)
     this.transientListeners.add(listener)
     return () => { this.transientListeners.delete(listener) }
   }
@@ -213,11 +221,13 @@ export class EventHub {
   }
 
   subscribe(listener: (frame: HelmxEventFrame) => void): () => void {
+    assertStreamOpen(this.closed)
     this.subscribers.add(listener)
     return () => { this.subscribers.delete(listener) }
   }
 
   private buffered(send: (frame: HelmxEventFrame, bytes: EventStreamFrame) => boolean, sink?: EventStreamSink) {
+    assertStreamOpen(this.closed)
     const transient = (frame: EventStreamFrame) => {
       try { if (sink && !sink.send(frame)) stream.close() } catch (err) { stream.close(); throw err }
     }

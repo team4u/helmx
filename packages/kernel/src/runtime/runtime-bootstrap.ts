@@ -441,7 +441,7 @@ export async function teardownKernelRuntime(deps: {
 }): Promise<void> {
   const emitDiagnostic = deps.emitDiagnostic ?? createDiagnosticEmitter()
   const failures: string[] = []
-  const step = async (name: string, run: () => Promise<void>): Promise<void> => {
+  const step = async (name: string, run: () => void | Promise<void>): Promise<void> => {
     try {
       await run()
     } catch (error) {
@@ -471,9 +471,9 @@ export async function teardownKernelRuntime(deps: {
     emitDiagnostic({ level: 'error', source: 'teardown', message: `Teardown step 'store.close' failed (continuing to close remaining resources)`, error })
   }
   await step('database.close', () => deps.database.close())
-  deps.events.close()
-  deps.sessionDocLifecycleRelease?.()
-  deps.sessionDocStreams.close()
+  await step('events.close', () => deps.events.close())
+  await step('sessionDocLifecycleRelease', () => deps.sessionDocLifecycleRelease?.())
+  await step('sessionDocStreams.close', () => deps.sessionDocStreams.close())
   deps.stashService.clear()
   if (storeError !== undefined || failures.length > 0) {
     const detail = failures.join('; ')

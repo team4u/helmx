@@ -26,12 +26,12 @@ function openModeStream(mode: 'global' | 'single' | 'multiplex', sink: Recording
   const target = { pluginId: 'p', name: 'state', conversationId: 1 }
   const snapshot = () => ({ seq: 0, doc: { ...target, value: null } })
   const publish = () => (mode === 'global' ? hub.publish('demo', {}) : docs.dispatch({ doc: { ...target, value: null } }))
-  const stream = mode === 'global'
-    ? hub.openStream(sink)
+  const open = (targetSink: RecordingEventSink) => mode === 'global'
+    ? hub.openStream(targetSink)
     : mode === 'single'
-      ? docs.openStream(sink, { target, snapshot })
-      : docs.openMultiplexStream(sink, [target], { snapshot })
-  return { hub, docs, publish, stream }
+      ? docs.openStream(targetSink, { target, snapshot })
+      : docs.openMultiplexStream(targetSink, [target], { snapshot })
+  return { hub, docs, publish, open, stream: open(sink) }
 }
 
 const deliveredSeqs = (sink: RecordingEventSink): number[] => sink.frames.map(({ data }) => (data as { seq: number }).seq)
@@ -58,6 +58,22 @@ describe('event stream handoff, backpressure, and fault isolation', () => {
       assert.deepEqual(deliveredSeqs(sink), Array.from({ length: last + 1 }, (_, i) => i))
       assert.equal(hub.subscriberCount + docs.subscriberCount, 0)
     })
+  })
+
+  it.each(['global', 'single', 'multiplex'] as const)('%s shutdown releases other streams even when a sink fails to close', mode => {
+    const broken = new RecordingEventSink()
+    broken.close = () => { throw new Error('transport close failed') }
+    const { hub, docs, publish, open } = openModeStream(mode, broken)
+    const owner = mode === 'global' ? hub : docs
+    const peer = new RecordingEventSink()
+    const handle = open(peer)
+    publish()
+    assert.throws(() => owner.close(), /transport close failed/)
+    assert.equal(peer.closed, true)
+    assert.equal(handle.goLive(), false)
+    assert.equal(owner.subscriberCount, 0)
+    assert.throws(() => open(new RecordingEventSink()), { code: 'runtime_closed' })
+    owner.close()
   })
 
   it('SessionDocEventHub: multiplex close during snapshot, throwing sink isolation, and shared-doc mutation safety', () => {
