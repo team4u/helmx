@@ -549,6 +549,7 @@ function PanelBody(): ReactNode {
 | `SKILL_BADGE_SLOT` | `builtin:skill/badge` | `none` | `SkillBadgeSlotProps` 接收 `scope`、`skill` 和 `placement`（`card` 或 `detail`）。只展示徽标，复用目录查询结果。 |
 | `SKILL_DETAIL_SECTION_SLOT` | `builtin:skill/detail-section` | `none` | `SkillDetailSlotProps` 接收 `scope` 和 `skill`，在详情弹窗展示附加信息和操作。 |
 | `COMPOSER_STATUS_SLOT` | `builtin:composer/status` | `optional` | `ComposerStatusSlotProps`（已持久化会话传 `conversation` + `composer`，待命页草稿传 `effectiveModel` + `profileId`）；只读指标用纯文本。可点击指标用 `.helmx-toolbar-pill` 直接显示读数，详情放在 Popover。容量告警和异常使用对应的状态色或状态点 |
+| `COMPOSER_SCOPE_SLOT` | `builtin:composer/scope` | `none` | `ComposerScopePickerSlotProps`，新话题角色左侧的范围选择器，单项，支持 `toggle-scope-picker` |
 | `COMPOSER_TOOLBAR_SLOT` | `builtin:composer/toolbar` | `optional` | `ComposerToolbarSlotProps`（含 `draftMeta`、`setDraftMeta`、`disabled`）；仅放紧凑激活态胶囊或微控件 |
 | `COMPOSER_MENU_SLOT` | `builtin:composer/menu` | `optional` | `ComposerMenuSlotProps`（在 `ComposerToolbarSlotProps` 基础上增加 `onCloseMenu`）；挂载进输入框 `+` 菜单，优先用 `<DropdownMenuItem>` |
 | `COMPOSER_ENV_SLOT` | `builtin:composer/environment` | `required` | `ComposerEnvSlotProps` 提供 `conversationId`、`nodeId`、`cwd` 和 `offline`。环境锁定后可返回只读 `<Badge>`，宿主同时显示目录。无内容时返回 `null`。 |
@@ -589,7 +590,7 @@ ctx.ui.command({
 ```
 
 - **快捷键格式与校验**：必须为单个组合键 `<Mod|Ctrl>[+Alt][+Shift]+<Key>`（上限 32 字符；`<Key>` 支持 `A-Z`、`0-9` 及标点 `` . , / ; [ ] ' ` - = \ ``）。
-- **宿主保留组合禁占**：`RESERVED_PLUGIN_COMMAND_SHORTCUTS`（`Mod+K`、`Mod+/`、`Mod+J`、`Mod+I`、`Mod+B`、`Mod+Shift+O`、`Ctrl+;`、`Ctrl+L`、`Ctrl+O`）不可占用，注册期按冲突桶拦截（由于在 Linux/Windows 上 `Mod` 解析为 `Ctrl`，同修饰键与物理键的 `Mod+*` 与 `Ctrl+*` 视为冲突）。
+- **宿主保留组合禁占**：`RESERVED_PLUGIN_COMMAND_SHORTCUTS`（`Mod+K`、`Mod+/`、`Mod+J`、`Mod+I`、`Mod+B`、`Mod+G`、`Mod+Shift+O`、`Ctrl+;`、`Ctrl+Shift+;`、`Ctrl+L`、`Ctrl+O`）不可占用，注册期按冲突桶拦截（由于在 Linux/Windows 上 `Mod` 解析为 `Ctrl`，同修饰键与物理键的 `Mod+*` 与 `Ctrl+*` 视为冲突）。
 - **IME 防误触**：全局派发使用 `matchesPluginCommandShortcut`，在 `event.isComposing` 期间抑制触发，并兼容中文输入法下按 `event.code`（如 `Period`、`KeyP`）精确匹配。
 - **待命页（Standby）完全对齐**：在新建话题未发送首条消息的待命页（`#/a/<profileId>`），宿主构造 `standbyScopeTarget`（`{ profileId, tags: [], ownedBy: 'human', model? }`）过滤指令与 `+` 菜单项，并通过 `draftMeta` / `setDraftMeta` 将模式状态随首条消息写入 `inputMeta`。输入区插槽组件可使用 `useComposerCommand(commandId, handler)` 接管命令在当前面板（含待命页）的本地切换，或用 `usePanelShortcut` 按 `[data-helmx-panel]` 面板隔离响应快捷键（左右分屏互不串台）。
 - **Omnibox 界面亲和（`surfaces` / `screenIds`）**：`ctx.ui.command` 支持声明可选 `surfaces?: OmniboxSurfaceKind[]`（非空去重）与 `screenIds?: string[]`（非空去重，匹配本插件 `ctx.ui.screen` ID）。匹配当前激活界面时命令提升到 Omnibox 上下文分组；仅针对特定界面声明的命令不会出现在无关页面的空态快捷操作中，但输入关键词时仍可全局 0ms 搜出。

@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { isElementVisibleInDocument, Button, HelmxIcon, useScreenTabHost } from '@helmx/ui'
 import { usePanelShortcut } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { formatModShiftShortcut } from '../shell/shortcuts-model.js'
+import { PROFILE_PICKER_SHORTCUT, type HelmxShortcutDetail } from '../shell/shortcuts-model.js'
 import { ProfilePickerRoot } from '../profiles/ProfilePicker.js'
 import type { StandbyProfileOption } from './agent-standby/standby-model.js'
 
@@ -35,13 +35,14 @@ export function StandbyProfilePicker({
   const [open, setOpen] = useState(false)
   const rootRef = useRef<HTMLDivElement | null>(null)
   useEffect(() => { if (!canSwitch) setOpen(false) }, [canSwitch])
-  usePanelShortcut(rootRef, 'toggle-profile-picker', () => {
+  usePanelShortcut(rootRef, 'toggle-profile-picker', event => {
     const root = rootRef.current
     if (!active || !root || !isElementVisibleInDocument(root, { checkInert: true, checkVisibilityStyle: true })) return
     // The mobile picker hides its own trigger from assistive technology while open.
     if (!open && root.closest('[aria-hidden="true"]')) return
-    // Enter an embedded editor first. Repeating New Topic there still offers role selection.
-    if (!canSwitch || (!open && editorFocused && !editorFocused())) { setOpen(false); onFallbackFocusComposer() }
+    const direct = (event as CustomEvent<HelmxShortcutDetail>).detail.source === 'shortcut'
+    if (direct && !canSwitch) return
+    if (!canSwitch || (!direct && !open && editorFocused && !editorFocused())) { setOpen(false); onFallbackFocusComposer() }
     else setOpen((p) => !p)
     return true
   }, panel)
@@ -63,7 +64,7 @@ export function StandbyProfilePicker({
               size="sm"
               className="agent-standby-profile-trigger"
               aria-label={t('composer.standby.switchProfileAria', { name: label })}
-              title={t('composer.standby.switchProfileTitleWithShortcut', { shortcut: formatModShiftShortcut('O') })}
+              title={t('composer.standby.switchProfileTitleWithShortcut', { shortcut: PROFILE_PICKER_SHORTCUT })}
               icon="bot"
             >
               <span className="agent-standby-profile-trigger-label">{label}</span>

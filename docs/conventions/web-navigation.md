@@ -99,9 +99,9 @@ flowchart LR
   Start --> Standby --> DraftEdit --> FirstSend --> Commit
 ```
 
-- 在会话侧栏点击「新话题」即可输入。输入框上方显示角色和执行环境。桌面、手机和分栏共用一个 `+` 菜单（`Ctrl+;`）。「全部命令」与直接输入 `/` 共用命令、技能、模板、收藏、最近使用和固定项。前者单独搜索，开关和搜索不修改正文与选区。直接输入 `/` 或 `@` 仍在光标处补全。「提示模板」按选区插入，带变量的模板要求选区外正文为空，拒绝时保留原稿。模板选择器在空列表时也提供「管理提示模板」。长文自动显示展开按钮，短文也能按 `Mod+Shift+E` 展开。
+- 在会话侧栏点击「新话题」即可输入。输入框上方依次显示项目、角色和执行环境。桌面、手机和分栏共用一个 `+` 菜单（`Ctrl+;`）。「全部命令」与直接输入 `/` 共用命令、技能、模板、收藏、最近使用和固定项。前者单独搜索，开关和搜索不修改正文与选区。直接输入 `/` 或 `@` 仍在光标处补全。「提示模板」按选区插入，带变量的模板要求选区外正文为空，拒绝时保留原稿。模板选择器在空列表时也提供「管理提示模板」。长文自动显示展开按钮，短文也能按 `Mod+Shift+E` 展开。
 - **新建会话的上下文**由 [startNewTopic](../../packages/web/src/shell/contextual-new-topic.ts) 解析。侧栏和总览沿用项目与角色筛选，标签栏 `+`、`Mod+Shift+O`、移动端底栏和命令面板跟随当前窗格。会话入口沿用角色及根会话的项目。没有项目上下文时进入个人空间。只有个人空间可选时省略项目选择器。角色按显式选择、项目默认、系统默认的顺序解析，环境按显式选择、项目默认工作区、系统默认环境的顺序解析。显式目标无效时提示改选，临时工作树只属于原会话。
-- **显式选角与环境**可以使用侧栏、总览的「新话题」下拉按钮或待命页的角色选择器。空项目输入框与新话题的项目和角色相同时，优先聚焦当前窗格的现有编辑器，其次检查另一可见窗格，保留两栏页面和草稿。空项目的会话总览在编辑器外按 `Mod+Shift+O` 先聚焦，已聚焦时与待命页一样，多角色打开角色选择器，单角色聚焦输入框。「更多会话操作」里的「新建话题 (/new)」与输入 `/new` 共用当前会话的上下文，在当前面板打开待命页。
+- **显式选角与环境**可以使用侧栏、总览的「新话题」下拉按钮或待命页的角色选择器。空项目输入框与新话题的项目和角色相同时，优先聚焦当前窗格的现有编辑器，其次检查另一可见窗格，保留两栏页面和草稿。空项目的会话总览在编辑器外按 `Mod+Shift+O` 先聚焦，已聚焦时与待命页一样，优先打开项目选择器。只有个人空间时，多角色打开角色选择器，单角色聚焦输入框。`Ctrl+Shift+;` 直接切换角色。「更多会话操作」里的「新建话题 (/new)」与输入 `/new` 共用当前会话的上下文，在当前面板打开待命页。
 - **会话对照**从主会话的更多菜单进入，复用全局搜索的会话范围。在选择目标时重新检查工作台锁定、布局和草稿。目标已有草稿时复用原窗格。原文链接携带 `entry`，窄屏或最大化面板遮挡主会话时无损折叠右侧。插件使用 `useConversationLink()`，不自行拼接右侧路由。
 - **项目入口**按公开分组目录解析。项目名进入固定项目范围的会话总览。固定范围总览把分组目录的首个可用链接放在顶栏，其余链接放进列表工具栏菜单。项目总览顶栏直达项目设置。列表菜单的「移入会话」与会话菜单「移动到其他项目」共用移动确认，显示来源、目标和历史检索范围变化。项目插件页面的 `projectId` 打开单页项目设置，`section=memory` 展开并定位到项目记忆，`dialog` 和 `q` 分别标记当前弹窗与历史搜索。侧栏会话在主区域打开，右侧总览和时间线中的显式跳转在允许对照时经 `openSplitScreen` 打开，保留原文定位 `entry`。
 - **项目页直接输入**通过 `@helmx/plugin-client` 的 `<GroupComposer groupId={id} />` 嵌入待命编辑器，由宿主按提供方公开目录校验归属。相同项目、角色与环境复用同一份待命草稿，跨面板也只允许一个可见编辑器。创建时提交项目范围和所选工作区。首发只校验预期归属。归属已变时保留草稿并提示核对，成功后打开会话并保留项目页的返回路径。
@@ -109,7 +109,7 @@ flowchart LR
 - **本地恢复**。正式会话继续使用 `conv:<id>`。待命草稿按 `standby:<draftId>` 使用同一套会话级 `UiStateStore` 配额和敏感信息检查。正文超过 16,000 个字符或记录超过存储上限时只保留内存版本。未上传的本地文件、模板编辑状态、插件私有数据和受保护的输入无法保证刷新恢复，存在这些内容时请求浏览器提示离开。标签摘要只在展示时提取，布局不保存正文。
 - 插件通过 `openAgentStandby(profileId, { draftScope, references, appendText })` 指定分组、引用和待命页预填内容。默认合并引用并追加正文。传入 `onlyIfEmpty: true` 后，目标已有草稿、附件、模板、插件元数据、自定义环境或正在首发时保留原稿，并提示未插入新内容。预填建议在用户修改正文或引用后才写入会话存储，避免挤掉其他草稿。首次发送时宿主随正文一并提交引用。
 - **待命页首发**。打开页面只准备本地草稿。首次发送时创建会话，配置思考等级、上传附件，再提交首条消息。中途失败保留会话与已上传的附件。成功后按草稿 ID 原地替换主标签、工作台或最近关闭记录，可见地址使用 `replace`。后台结算保留当前焦点。其他窗口的会话创建事件不会替换本地草稿。
-- **与已落库会话能力对齐**：待命页完整挂载插件斜杠命令、快捷键触发、`COMPOSER_STATUS_SLOT`、`COMPOSER_TOOLBAR_SLOT` 与 `COMPOSER_MENU_SLOT`，支持通过 `DirectoryPickerModal` 选择远端节点工作目录并在首发瞬间同步生效。
+- **与已落库会话能力对齐**：待命页完整挂载插件斜杠命令、快捷键触发、`COMPOSER_SCOPE_SLOT`、`COMPOSER_STATUS_SLOT`、`COMPOSER_TOOLBAR_SLOT` 与 `COMPOSER_MENU_SLOT`，支持通过 `DirectoryPickerModal` 选择远端节点工作目录并在首发瞬间同步生效。
 
 ---
 
@@ -227,7 +227,7 @@ flowchart LR
 
 ## 6. 全局导航快捷键体系
 
-[use-global-shortcuts.ts](../../packages/web/src/lib/use-global-shortcuts.ts) 与 [shortcuts-model.ts](../../packages/web/src/shell/shortcuts-model.ts) 集中维护宿主单源快捷键，并与协议层 [shortcut.ts](../../packages/protocol/src/shortcut.ts) 的 `RESERVED_PLUGIN_COMMAND_SHORTCUTS`（`Mod+K`、`Mod+/`、`Mod+J`、`Mod+I`、`Mod+B`、`Mod+G`、`Mod+Shift+O`、`Ctrl+;`、`Ctrl+L`、`Ctrl+O`）严格对齐：
+[use-global-shortcuts.ts](../../packages/web/src/lib/use-global-shortcuts.ts) 与 [shortcuts-model.ts](../../packages/web/src/shell/shortcuts-model.ts) 集中维护宿主单源快捷键，并与协议层 [shortcut.ts](../../packages/protocol/src/shortcut.ts) 的 `RESERVED_PLUGIN_COMMAND_SHORTCUTS`（`Mod+K`、`Mod+/`、`Mod+J`、`Mod+I`、`Mod+B`、`Mod+G`、`Mod+Shift+O`、`Ctrl+;`、`Ctrl+Shift+;`、`Ctrl+L`、`Ctrl+O`）严格对齐：
 
 - **严格平台 `Mod` 语义（`isModModifier`）**：Apple 平台仅匹配 `Cmd`（`metaKey && !ctrlKey`），Linux/Windows 仅匹配 `Ctrl`（`ctrlKey && !metaKey`）——绝不劫持 macOS 下的 POSIX `Ctrl+<key>` 终端/编辑和弦；输入法组合期（IME `isComposing`）自动抑制快捷键触发，系统保留按键在插件注册阶段由内核提前拒绝冲突；
 - **全局导航与视图控制和弦**：
@@ -238,7 +238,7 @@ flowchart LR
   - **`Alt+↑` / `Alt+↓`（工作集相邻会话扫读）**：按侧栏工作集显示顺序切换上一条 / 下一条会话（`SidebarConversationList` 经 `store.setSidebarWorkingSet` 发布可见根会话顺序，`resolveAdjacentConversationId` 纯函数解析、不回绕；未打开的目标会话以单槽 `preview` 打开避免扫读爆标签），导航后把焦点交回目标会话输入框；
   - **裸 `/`（当前面板工具栏检索聚焦）**：焦点不在可编辑控件且无打开浮层时，依次命中：当前聚焦面板内 `<ScreenToolbar>` 的可见 `<SearchBox>` 输入框 → 本栏折叠搜索的切换按钮（`.screen-toolbar [data-search-toggle]:not([disabled])`，点击展开并聚焦，不借用另一栏）→ 可见侧栏过滤输入框或筛选切换按钮；
   - **`Mod+G`（大纲浮层切换）**。宿主向当前聚焦面板派发一次可取消的 `helmx:shortcut`（`action: 'toggle-outline'`），窄屏覆盖层打开时派发给 `split`。会话、Markdown 文件与产物预览、插件视图通过 `usePanelShortcut` 认领可见的大纲，插件浮层标注 `[data-helmx-outline-popover="true"]`。处理后调用 `preventDefault`，其他消费者跳过。无人认领时保留浏览器快捷键。会话大纲始终锚定顶栏的大纲按钮。按 `Esc` 或快捷键关闭后焦点回到该按钮，点选外部控件时焦点留在所选控件。
-  - **`Mod+K` / `Mod+/` / `Mod+B` / `Mod+J` / `Mod+I` / `Mod+Shift+O` / `Ctrl+L` / `Ctrl+;` / `Ctrl+O`**：分别对应命令面板、快捷键总览、折叠侧栏、展开/收起右侧舞台（右舞台为空且主屏为会话时默认打开工作台，非会话页打开分屏模式命令面板 `splitMode: true`）、聚焦输入框（先向当前聚焦的 `screen` / `workbench` 面板派发可取消的 `focus-composer` 事件以允许终端等交互式画布认领焦点，未被认领时回落至当前会话/待命页对话框；Linux/Windows 终端已聚焦时原始 `Ctrl+I` 仍由 xterm 直达 PTY）、新建话题/待命页切角色、模型切换器、输入框 `+` 菜单与过程分组折叠。
+  - **`Mod+K` / `Mod+/` / `Mod+B` / `Mod+J` / `Mod+I` / `Mod+Shift+O` / `Ctrl+L` / `Ctrl+;` / `Ctrl+O`**：分别对应命令面板、快捷键总览、折叠侧栏、展开/收起右侧舞台（右舞台为空且主屏为会话时默认打开工作台，非会话页打开分屏模式命令面板 `splitMode: true`）、聚焦输入框（先向当前聚焦的 `screen` / `workbench` 面板派发可取消的 `focus-composer` 事件以允许终端等交互式画布认领焦点，未被认领时回落至当前会话/待命页对话框；Linux/Windows 终端已聚焦时原始 `Ctrl+I` 仍由 xterm 直达 PTY）、新建话题/待命页优先切项目、模型切换器、输入框 `+` 菜单与过程分组折叠。
 - **统一 `Escape` 分层退出栈**：自顶向下按确定优先级消费，任一层命中即停止向下泄漏——① IME 组合态 / 已被子组件 `defaultPrevented` / 已打开模态与弹层（`hasAnyOpenOverlay`）/ 顶栏行内重命名输入（`isInlineInputEscapeTarget`）仅清空 `Esc × 2` 预备态而不穿透；② 右侧舞台放大态（`rightMaximized`，且焦点不在右侧可编辑控件内）优先还原分屏；③ 焦点在工作台面板标签或斜体预览标签（且非右侧可编辑控件）时关闭该右侧标签；④ 当前聚焦面板为运行中/阻塞/压缩中的会话时触发 `Esc × 2` 两次确认中止；⑤ 主舞台聚焦但右侧存在斜体预览标签（且非右侧可编辑控件）时关闭该预览标签。
 - **作用域化插件命令（`CommandSpec`）与 `ShortcutsModal` 当前视图投影**：
   - 插件通过 `ctx.ui.command({ id, title, shortcut, screenIds?, surfaces?, target?: 'command:<id>' | ... })` 声明快捷键：声明非空 `screenIds` 时允许页面作用域裸单键（如 `N`），仅当激活面板停留在所属插件的对应 Screen 且焦点不在可编辑控件/浮层内时触发；`target: 'command:<id>'` 声明纯前端命令路由，宿主触发快捷键或 Omnibox 执行时统一派发 `helmx:shortcut`（`action: 'run-plugin-command'`, `panel`, `pluginId`, `commandId`），客户端通过 `@helmx/plugin-client` 的 `usePluginCommand(commandId, handler, { enabled?, containerRef? })` 消费（自动门控 `useScreenTabHost().active` 与 `[data-helmx-panel]` 面板归属，确保 `<Activity mode="hidden">` 后台页签与另一分栏永不误触发）；

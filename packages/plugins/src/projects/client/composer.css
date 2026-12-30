@@ -1,4 +1,6 @@
-.project-composer-trigger { max-width: min(12em, 36vw); min-width: 0; }
+.project-composer-trigger { max-width: min(16em, 35%); min-width: 0; padding-inline: 7px; gap: 6px; }
+.project-composer-trigger svg { flex-shrink: 0; color: var(--fg-muted); }
+.project-composer-trigger[aria-expanded="true"] { background: var(--bg-muted); }
 .project-title-prefix { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 3px; min-width: 0; max-width: min(40%, 16em); color: var(--fg-muted); }
 .project-title-prefix .project-title-trigger { min-width: 0; padding-inline: 4px; gap: 4px; color: var(--fg-secondary); }
 .project-title-trigger svg { color: var(--fg-muted); }

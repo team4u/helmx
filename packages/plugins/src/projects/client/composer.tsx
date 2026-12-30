@@ -1,9 +1,9 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
-import type { ComposerToolbarSlotProps } from '@helmx/protocol/browser'
-import { PluginQueryState, formatErrorMessage, usePluginClientHost, usePluginContext, usePluginDocState, type PluginDocState } from '@helmx/plugin-client'
+import type { ComposerScopePickerSlotProps } from '@helmx/protocol/browser'
+import { PluginQueryState, formatErrorMessage, usePanelShortcut, usePluginClientHost, usePluginContext, usePluginDocState, type PluginDocState } from '@helmx/plugin-client'
 import {
   Button, Callout, CompletionPopoverShell, ConfirmDialog, Dialog, DialogTitle, EmptyState, HelmxIcon, KvGrid, MobileSheet, PopoverHeader,
-  PopoverItem, SearchBox, useListKeyboardNav,
+  PopoverItem, SearchBox, formatShortcutDisplay, isElementVisibleInDocument, useListKeyboardNav, useScreenTabHost,
 } from '@helmx/ui'
 import { projectsTarget, useText } from './project-model.ts'
 import type { Project, ProjectDirectory } from '../contracts.js'
@@ -12,14 +12,14 @@ import './composer.css'
 export { ProjectHeader } from './navigation.tsx'
 
 type Group = ProjectDirectory['groups'][number]
-type DraftActions = Pick<ComposerToolbarSlotProps, 'carryDraft'> & { setDraftScope: NonNullable<ComposerToolbarSlotProps['setDraftScope']> }
+type DraftActions = Pick<ComposerScopePickerSlotProps, 'carryDraft'> & { setDraftScope: NonNullable<ComposerScopePickerSlotProps['setDraftScope']> }
 
-export function ProjectComposer({ conversation, draftScope, setDraftScope, carryDraft, disabled, profileId }: ComposerToolbarSlotProps) {
-  if (conversation || !setDraftScope) return null
-  return <DraftProjectPicker key={profileId} draftScope={draftScope} setDraftScope={setDraftScope} carryDraft={carryDraft} disabled={disabled} />
+export function ProjectComposer({ profileId, setDraftScope, ...props }: ComposerScopePickerSlotProps) {
+  if (!setDraftScope) return null
+  return <DraftProjectPicker key={profileId} {...props} setDraftScope={setDraftScope} />
 }
 
-function DraftProjectPicker({ draftScope, setDraftScope, carryDraft, disabled }: ComposerToolbarSlotProps & DraftActions) {
+function DraftProjectPicker({ draftScope, setDraftScope, carryDraft, disabled, editorFocused, onReturnFocus }: ComposerScopePickerSlotProps & DraftActions) {
   const ctx = usePluginContext(), t = useText()
   const directory = usePluginDocState<ProjectDirectory>('directory')
   const [open, setOpen] = useState(false)
@@ -38,18 +38,26 @@ function DraftProjectPicker({ draftScope, setDraftScope, carryDraft, disabled }:
   const visible = directory.status === 'error' || (directory.status === 'ready' && (!group || group.archived ||
     directory.data?.groups.some(g => !g.archived && g.id !== scopeId)))
   useEffect(() => { if (!visible || disabled) setOpen(false) }, [visible, disabled])
+  const { active } = useScreenTabHost()
+  usePanelShortcut(triggerRef, 'toggle-scope-picker', () => {
+    if (!active || !visible || disabled || !isElementVisibleInDocument(triggerRef.current, { checkInert: true, checkAriaHidden: !open, checkVisibilityStyle: true })) return
+    if (!open && editorFocused && !editorFocused()) return
+    setOpen(value => !value)
+    return true
+  })
   if (!visible) return null
   const title = t('Switch project', '切换项目')
   const missing = directory.status === 'loading' ? t('Loading project…', '正在加载项目…') : t('Project unavailable', '项目不可用')
   const label = group?.archived ? `${t('Archived', '已归档')} · ${group.label}` : group?.label ?? (scopeId ? missing : title)
   return <>
-    <button ref={triggerRef} className="helmx-toolbar-pill project-composer-trigger" type="button" aria-label={label} title={label} disabled={disabled}
+    <Button ref={triggerRef} variant="ghost" size="sm" icon="folder" className="project-composer-trigger" aria-label={label}
+      title={`${label} · ${title} (${formatShortcutDisplay('Mod+Shift+O')})`} disabled={disabled}
       aria-haspopup="dialog" aria-expanded={open} data-state={open ? 'open' : 'closed'} onClick={() => setOpen(!open)}>
-      <HelmxIcon name="folder" size={12}/><span className="truncate">{label}</span><HelmxIcon name="chevron-down" size={12}/>
-    </button>
+      <span className="truncate">{label}</span><HelmxIcon name="chevron-down" size={13}/>
+    </Button>
     {open && !disabled && <DraftOptions key={scopeId} triggerRef={triggerRef} title={title} mobile={mobile} directory={directory}
       scopeId={scopeId} group={group?.archived ? undefined : group} source={group ? label : scopeId ?? missing}
-      close={() => setOpen(false)} setDraftScope={setDraftScope} carryDraft={draftScope && !scopeId ? undefined : carryDraft}/>}
+      close={() => setOpen(false)} onReturnFocus={onReturnFocus} setDraftScope={setDraftScope} carryDraft={draftScope && !scopeId ? undefined : carryDraft}/>}
   </>
 }
 
@@ -102,7 +110,8 @@ function DraftMoveDialog({ review, cancel, confirm }: {
   </ConfirmDialog>
 }
 
-function DraftOptions({ triggerRef, title, mobile, directory, scopeId, group, source, close, setDraftScope, carryDraft }: DraftActions & {
+function DraftOptions({ triggerRef, title, mobile, directory, scopeId, group, source, close, onReturnFocus, setDraftScope, carryDraft }: DraftActions & {
+  onReturnFocus?: () => boolean
   triggerRef: RefObject<HTMLButtonElement | null>; title: string; mobile: boolean; directory: PluginDocState<ProjectDirectory>
   scopeId?: string; group?: Group; source: string; close: () => void
 }) {
@@ -206,17 +215,17 @@ function DraftOptions({ triggerRef, title, mobile, directory, scopeId, group, so
     return active !== null && active !== document.body && active !== document.documentElement
   }
   return mobile ? <Dialog open onOpenChange={next => { if (!next) close() }}>
-    <MobileSheet heading={<DialogTitle>{heading}</DialogTitle>} headerActions={action}
+    <MobileSheet className="composer-scope-popover" heading={<DialogTitle>{heading}</DialogTitle>} headerActions={action}
       onCloseAutoFocus={event => { if (hasNewFocus()) event.preventDefault() }}
       onEscapeKeyDown={event => { if (query) { event.preventDefault(); setQuery('') } }}
       onKeyDown={onKeyDown}
       beforeBody={<div className="helmx-completion-search"><SearchBox {...search} ariaLabel={search.placeholder} size="sm" surface="subtle"/></div>}>
       {list}
     </MobileSheet>
-  </Dialog> : <CompletionPopoverShell open portalled anchor={triggerRef.current?.closest<HTMLElement>('.composer-box') ?? triggerRef.current}
+  </Dialog> : <CompletionPopoverShell open portalled className="composer-scope-popover" anchor={triggerRef.current}
     triggerRef={triggerRef} side="top" align="start" ariaLabel={heading} header={<PopoverHeader title={heading} trailing={action}/>}
     search={search} contentProps={{ onKeyDown }}
-    onReturnFocus={hasNewFocus} onClose={close}>
+    onReturnFocus={() => hasNewFocus() || !!onReturnFocus?.()} onClose={close}>
     {list}
   </CompletionPopoverShell>
 }

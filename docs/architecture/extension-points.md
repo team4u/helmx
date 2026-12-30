@@ -169,6 +169,7 @@ ctx.provide('helmx.context-resolver', { resolve: resolveDocumentReference })
 | `SKILL_BADGE_SLOT` | `builtin:skill/badge` | `SkillBadgeSlotProps` | `none` | 技能卡片和详情标题的只读徽标。 |
 | `SKILL_DETAIL_SECTION_SLOT` | `builtin:skill/detail-section` | `SkillDetailSlotProps` | `none` | 技能详情弹窗的补充信息和操作。 |
 | `COMPOSER_STATUS_SLOT` | `builtin:composer/status` | `ComposerStatusSlotProps` (`conversation?`, `composer?`, `effectiveModel?`, `profileId?`) | `optional` | 输入框**下方**遥测状态行（如 `builtin:token-speed` 解码速率、`builtin:magpie` 配额指示、`builtin:context-receipt` 上下文回执药丸；支持待命态与已有会话） |
+| `COMPOSER_SCOPE_SLOT` | `builtin:composer/scope` | `ComposerScopePickerSlotProps` | `none` | 新话题角色左侧的范围选择器（单项）。在可见且可操作时通过 `usePanelShortcut` 响应 `toggle-scope-picker`，内嵌输入框尚未聚焦时让宿主先聚焦 |
 | `COMPOSER_TOOLBAR_SLOT` | `builtin:composer/toolbar` | `ComposerToolbarSlotProps` (扩展 `draftScope?`、`setDraftScope?`、`draftMeta?`, `setDraftMeta?`, `disabled?`) | `optional` | 输入框底部 `.composer-toolbar-left` 内紧邻 `ModelPicker` 的紧凑状态胶囊或工具条按钮（支持待命态草稿绑定） |
 | `COMPOSER_MENU_SLOT` | `builtin:composer/menu` | `ComposerMenuSlotProps` (`onCloseMenu?` 等，继承 Toolbar Props) | `optional` | 输入框 `+` 统一菜单中的开关与动作项（支持待命态与已有会话） |
 | `COMPOSER_ENV_SLOT` | `builtin:composer/environment` | `ComposerEnvSlotProps` (`conversationId`, `nodeId`, `cwd`, `offline`) | `required` | 会话执行环境锁定后，在输入框上方的目录旁显示只读徽标。有徽标时宿主同时显示路径。 |
@@ -187,10 +188,10 @@ ctx.provide('helmx.context-resolver', { resolve: resolveDocumentReference })
 
 1. **快捷键语法与冲突拦截**：
    - `command` 注册的可选 `shortcut` 由 [shortcut.ts](../../packages/protocol/src/shortcut.ts) 严格校验：最大长度 **32 字符**，必须为单一修饰键和弦（`<Mod|Ctrl>[+Alt][+Shift]+<A-Z|0-9|标点>`），并由 `normalizeCommandSpec` 归一化；
-   - 碰撞系统保留快捷键集合 **`RESERVED_PLUGIN_COMMAND_SHORTCUTS`**（`Mod+K`、`Mod+/`、`Mod+J`、`Mod+I`、`Mod+B`、`Mod+Shift+O`、`Ctrl+;`、`Ctrl+L`、`Ctrl+O`）或跨插件占用同一冲突键（对比时不区分 `Mod` 与 `Ctrl`）时直接拒绝注册（`409 duplicate_command_shortcut`）；
+   - 碰撞系统保留快捷键集合 **`RESERVED_PLUGIN_COMMAND_SHORTCUTS`**（`Mod+K`、`Mod+/`、`Mod+J`、`Mod+I`、`Mod+B`、`Mod+G`、`Mod+Shift+O`、`Ctrl+;`、`Ctrl+Shift+;`、`Ctrl+L`、`Ctrl+O`）或跨插件占用同一冲突键（对比时不区分 `Mod` 与 `Ctrl`）时直接拒绝注册（`409 duplicate_command_shortcut`）；
    - 浏览器端执行自动拦截输入法组合输入状态（`event.isComposing`）并在非 ASCII 键位分布下回退核对 `event.code`。
 2. **待命态与落库会话交互对等**：
-   - [AgentStandbyPane.tsx](../../packages/web/src/conversation/AgentStandbyPane.tsx) 通过 `ComposerCommandContext`、`useStandbyPluginCommands` 与 `useStandbyCommandScope`（构建 `{ profileId, tags: [], ownedBy: 'human', model }` 待命范围上下文）完整接入插件命令、快捷键、`COMPOSER_STATUS_SLOT`、`COMPOSER_TOOLBAR_SLOT` 与 `COMPOSER_MENU_SLOT`；
+   - [AgentStandbyPane.tsx](../../packages/web/src/conversation/AgentStandbyPane.tsx) 通过 `ComposerCommandContext`、`useStandbyPluginCommands` 与 `useStandbyCommandScope`（构建 `{ profileId, tags: [], ownedBy: 'human', model }` 待命范围上下文）完整接入插件命令、快捷键、`COMPOSER_SCOPE_SLOT`、`COMPOSER_STATUS_SLOT`、`COMPOSER_TOOLBAR_SLOT` 与 `COMPOSER_MENU_SLOT`；
    - 用户在尚未落库的新建对话待命页面即可直接切换计划/工作树等插件草稿选项或执行快捷命令，随首条消息发送一次性同步生效。
 3. **命令面板上下文亲和（`CommandSpec.surfaces` / `screenIds`）**：
    - `ctx.ui.command` 支持声明可选 `surfaces?: OmniboxSurfaceKind[]`（非空去重、成员须在 `OMNIBOX_SURFACE_KINDS` 内）与 `screenIds?: string[]`（非空去重且经 trim 的 screen ID 列表），在注册期由 [ui-spec-validators.ts](../../packages/kernel/src/plugins/ui-spec-validators.ts) 强校验；

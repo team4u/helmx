@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test, vi } from 'vitest'
-import { COMPOSER_TOOLBAR_SLOT, CONVERSATION_INITIALIZER_CAPABILITY_ID, HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, type PluginContextResolver, type ConversationInitializerCapability, parseNavigationTarget, suggestResourceNames, type PluginActionContext, type PluginDefinition } from '@helmx/protocol'
+import { COMPOSER_SCOPE_SLOT, CONVERSATION_INITIALIZER_CAPABILITY_ID, HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, type PluginContextResolver, type ConversationInitializerCapability, parseNavigationTarget, suggestResourceNames, type PluginActionContext, type PluginDefinition } from '@helmx/protocol'
 import {
   DEFAULT_PROJECT_ID, PROJECT_CONTEXT_CAPABILITY_ID, PROJECT_DELETED_EVENT, PROJECT_DIRECTORY_DOC, PROJECT_MEMBERSHIP_DOC,
   PROJECTS_PLUGIN_ID as pluginId, PROJECT_QUERY_REVISION_DOC,
@@ -129,7 +129,7 @@ test('the command palette opens the project create dialog, mobile New omits it, 
   assert.ok(typeof command.spec.target === 'string')
   assert.deepEqual(parseNavigationTarget(command.spec.target), { kind: 'screen', pluginId, screenId: screen.id, params: { dialog: 'create' } })
   assert.ok(!ui.some(item => item.surface === 'commandPalette' && item.spec.create === true))
-  assert.ok(ui.some(item => item.surface === 'plugin.slot' && item.spec.target === COMPOSER_TOOLBAR_SLOT && item.spec.id === 'project-picker'))
+  assert.ok(ui.some(item => item.surface === 'plugin.slot' && item.spec.target === COMPOSER_SCOPE_SLOT && item.spec.id === 'project-picker'))
 })
 
 test('projects actions are public, query safe and expose only the three context reads', async t => {

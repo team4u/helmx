@@ -8,7 +8,7 @@ import {
   COMPOSER_ENV_SLOT,
   COMPOSER_MENU_SLOT,
   COMPOSER_STATUS_SLOT,
-  COMPOSER_TOOLBAR_SLOT,
+  COMPOSER_SCOPE_SLOT, COMPOSER_TOOLBAR_SLOT,
   CONVERSATION_HEADER_SLOT,
   CONVERSATION_SELECTION_SLOT,
   CONVERSATION_THREADS_SLOT,
@@ -55,13 +55,13 @@ import type {
 
 test('host slot constants, frozen HOST_SLOT_CATALOG, and PluginSlotContributionSpec contract', () => {
   assert.deepEqual(
-    [COMPOSER_STATUS_SLOT, COMPOSER_TOOLBAR_SLOT, COMPOSER_MENU_SLOT, COMPOSER_DOCK_SLOT, CONVERSATION_HEADER_SLOT, ASSISTANT_ANSWER_ACTIONS_SLOT, ASSISTANT_TURN_FOOTER_SLOT, CONVERSATION_THREADS_SLOT, CONVERSATION_SELECTION_SLOT, OVERVIEW_CARD_META_SLOT, OVERVIEW_CARD_PROGRESS_SLOT, PREVIEW_TOOLBAR_SLOT, REFERENCE_PREVIEW_SLOT, MODEL_PROVIDER_DETAIL_SECTION_SLOT],
-    ['builtin:composer/status', 'builtin:composer/toolbar', 'builtin:composer/menu', 'builtin:composer/dock', 'builtin:conversation/header', 'builtin:conversation/answer-actions', 'builtin:conversation/answer-footer', 'builtin:conversation/threads', 'builtin:conversation/selection', 'builtin:overview/card-meta', 'builtin:overview/card-progress', 'builtin:preview/toolbar', 'builtin:preview/reference', 'builtin:model/provider-detail-section'],
+    [COMPOSER_STATUS_SLOT, COMPOSER_SCOPE_SLOT, COMPOSER_TOOLBAR_SLOT, COMPOSER_MENU_SLOT, COMPOSER_DOCK_SLOT, CONVERSATION_HEADER_SLOT, ASSISTANT_ANSWER_ACTIONS_SLOT, ASSISTANT_TURN_FOOTER_SLOT, CONVERSATION_THREADS_SLOT, CONVERSATION_SELECTION_SLOT, OVERVIEW_CARD_META_SLOT, OVERVIEW_CARD_PROGRESS_SLOT, PREVIEW_TOOLBAR_SLOT, REFERENCE_PREVIEW_SLOT, MODEL_PROVIDER_DETAIL_SECTION_SLOT],
+    ['builtin:composer/status', 'builtin:composer/scope', 'builtin:composer/toolbar', 'builtin:composer/menu', 'builtin:composer/dock', 'builtin:conversation/header', 'builtin:conversation/answer-actions', 'builtin:conversation/answer-footer', 'builtin:conversation/threads', 'builtin:conversation/selection', 'builtin:overview/card-meta', 'builtin:overview/card-progress', 'builtin:preview/toolbar', 'builtin:preview/reference', 'builtin:model/provider-detail-section'],
   )
   assert.deepEqual(HOST_SLOT_TARGETS, [
     PROFILE_DETAIL_SECTION_SLOT, PROFILE_RESOURCE_PICKER_SLOT, MODEL_PROVIDER_DETAIL_SECTION_SLOT, NODE_DETAIL_SECTION_SLOT,
     SKILL_CATALOG_SLOT, SKILL_BADGE_SLOT, SKILL_DETAIL_SECTION_SLOT,
-    COMPOSER_STATUS_SLOT, COMPOSER_TOOLBAR_SLOT, COMPOSER_MENU_SLOT, COMPOSER_ENV_SLOT, COMPOSER_DOCK_SLOT,
+    COMPOSER_STATUS_SLOT, COMPOSER_SCOPE_SLOT, COMPOSER_TOOLBAR_SLOT, COMPOSER_MENU_SLOT, COMPOSER_ENV_SLOT, COMPOSER_DOCK_SLOT,
     CONVERSATION_HEADER_SLOT, ASSISTANT_ANSWER_ACTIONS_SLOT, ASSISTANT_TURN_FOOTER_SLOT, CONVERSATION_THREADS_SLOT, CONVERSATION_SELECTION_SLOT,
     OVERVIEW_CARD_META_SLOT, OVERVIEW_CARD_PROGRESS_SLOT, PREVIEW_TOOLBAR_SLOT, REFERENCE_PREVIEW_SLOT,
   ])
@@ -75,7 +75,7 @@ test('host slot constants, frozen HOST_SLOT_CATALOG, and PluginSlotContributionS
   const header = HOST_SLOT_CATALOG.find(entry => entry.target === CONVERSATION_HEADER_SLOT)
   assert.deepEqual([header?.conversationContext, header?.propsType], ['required', 'ConversationHeaderSlotProps'])
   assert.equal(Object.isFrozen(HOST_SLOT_CATALOG), true)
-  const singleSlots = new Set<string>([REFERENCE_PREVIEW_SLOT, PROFILE_RESOURCE_PICKER_SLOT, OVERVIEW_CARD_PROGRESS_SLOT])
+  const singleSlots = new Set<string>([COMPOSER_SCOPE_SLOT, REFERENCE_PREVIEW_SLOT, PROFILE_RESOURCE_PICKER_SLOT, OVERVIEW_CARD_PROGRESS_SLOT])
   const seen = new Set<string>()
   for (const entry of HOST_SLOT_CATALOG) {
     assert.ok(Object.isFrozen(entry) && !seen.has(entry.target))

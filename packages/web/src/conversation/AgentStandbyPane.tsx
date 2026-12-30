@@ -2,13 +2,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { flushSync } from 'react-dom'
 import { workspaceReferencesChanged } from './context-references.js'
-import { DEFAULT_PROFILE_ID, type ConversationScopeTarget } from '@helmx/protocol/browser'
+import { COMPOSER_SCOPE_SLOT, DEFAULT_PROFILE_ID, type ComposerScopePickerSlotProps, type ConversationScopeTarget } from '@helmx/protocol/browser'
 import {
   Button, HelmxIcon, isVisibleForInteraction, Stack, UiScopeContext, UiStateScopeContext, useScreenTabHost,
   useScreenTopbarNavigation, useScreenTopbarTrailing, useWindowHeader, useModelDisplay,
   isCoarseTouchViewport,
 } from '@helmx/ui'
-import { ComposerCommandContext, PluginClientContext, nodeIssue, useHostModels, type ConversationDraftAction } from '@helmx/plugin-client'
+import { ComposerCommandContext, PluginClientContext, PluginSlot, nodeIssue, useHostModels, type ConversationDraftAction } from '@helmx/plugin-client'
 import { ChangesButton } from '../assistant/AssistantActivity.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { defaultDraftScope, draftGroup, hasProjectChoice, readGroupCatalog } from '../lib/conversation-directory.js'
@@ -329,6 +329,11 @@ function StandbyPaneContent({ profileId, nodeId, cwd, workspaceId, draftScope, d
               </div>
             )}
             <div className="agent-standby-intro">
+              {standbyReady && !purpose && <PluginSlot name={COMPOSER_SCOPE_SLOT} ownerPluginId="builtin:composer" mode="single"
+                scopeTarget={standbyScopeTarget} slotProps={{
+                  profileId, draftScope: scope, setDraftScope, carryDraft, disabled: configLocked || commands.runningCommand !== null,
+                  editorFocused: topicSlot ? editorFocused : undefined, onReturnFocus: focus,
+                } satisfies ComposerScopePickerSlotProps} />}
               <StandbyProfilePicker
                 profileId={profileId}
                 label={label}
