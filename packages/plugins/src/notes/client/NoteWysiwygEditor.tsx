@@ -11,7 +11,7 @@ import {
 import {
   MarkdownEditor, UiLocaleProvider, isImeComposingEvent, resolveLocalizedText,
   type MarkdownEditorCursorContext, type MarkdownEditorHandle, type MarkdownEditorLoader,
-  type MarkdownEditorSlashCommand,
+  type MarkdownEditorSlashCommand, type SelectionTextAction,
 } from '@helmx/ui'
 import { usePluginLocale, usePluginQuery } from '@helmx/plugin-client'
 import { NOTES_COPY, NOTES_EDITOR_COPY } from './copy.ts'
@@ -30,6 +30,7 @@ export interface NoteWysiwygEditorProps {
   store: NotesWorkspaceStore
   editorRef: RefObject<MarkdownEditorHandle | null>
   isActiveTab: boolean
+  textActions: readonly SelectionTextAction[]
   onBodyEditorReady: (editor: MarkdownEditorHandle) => void
   loader?: MarkdownEditorLoader
   /** Shown inside the editor while Milkdown hydrates so the paper keeps its body during read -> edit switches. */
@@ -97,7 +98,7 @@ function LinkSuggestions({ search, store, choose, ...props }: {
     onChooseSection={mode === 'search' ? choose : undefined} />
 }
 
-export function NoteWysiwygEditor({ session, note, store, editorRef: hostEditorRef, isActiveTab, onBodyEditorReady, loader, loadingContent }: NoteWysiwygEditorProps): ReactNode {
+export function NoteWysiwygEditor({ session, note, store, editorRef: hostEditorRef, isActiveTab, onBodyEditorReady, loader, loadingContent, textActions }: NoteWysiwygEditorProps): ReactNode {
   const { vaultId, path: notePath, key, draftTitle, titleError, renamingTitle, draftContent, completing, reloadSeq } = session
   const locale = usePluginLocale()
   const titleErrorId = useId()
@@ -380,6 +381,7 @@ export function NoteWysiwygEditor({ session, note, store, editorRef: hostEditorR
         <MarkdownEditor
           ref={attachEditor} variant="document" className="notes-wysiwyg-root" allowSourceMode={false}
           toolbarLayout="blocks" additionalSlashCommands={additionalSlashCommands} enableSelectionBar={selectionBarEnabled} loadingContent={loadingContent}
+          additionalSelectionActions={textActions}
           onAskSelection={text => void store.askAiForSelection(key, text)} askSelectionTitle={resolveLocalizedText(NOTES_COPY.askAi, locale)}
           value={draftContent} placeholder={t(NOTES_EDITOR_COPY.bodyPlaceholder)} onChange={handleEditorChange}
           headerSlot={headerSlot}

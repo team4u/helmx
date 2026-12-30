@@ -46,6 +46,7 @@ import {
   vaultActionParam,
 } from './models.ts'
 import { NOTES_COPY } from './copy.ts'
+import { sourceConversationId, useCommentDrafts } from './comment-drafts.ts'
 import { extractVisibleCardPreviewText } from './card-markdown.ts'
 import {
   clearNotesVaultIndexOfflineState,
@@ -154,6 +155,7 @@ function useWorkspaceHost(props: NotesLibraryScreenProps) {
   )
   const allNotes = useMemo(() => index?.notes ?? [], [index])
   return {
+    ...useCommentDrafts(activeVaultId, sourceConversationId(params['sourceConversationId'])),
     ctx, locale, isSplit, hostTabActive, pinHostTab, closeHostTab, getConversationWorkingSet, previewConversation,
     activeVaultId, folder, selectedPath, anchor, revision, metaRev, sourcesKey, vaults, index, allNotes,
     activeVaultOffline, persistedExpandedDirs, writeExpandedDirs, setPersistedVaultId,

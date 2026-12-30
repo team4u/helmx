@@ -1,3 +1,6 @@
+::highlight(helmx-text-subtle) { background-color: color-mix(in srgb, var(--warn) 19%, transparent); }
+::highlight(helmx-text-active) { background-color: color-mix(in srgb, var(--accent) 30%, transparent); }
+
 /* SelectionAskBar — Unified floating / touch-floating / bottom-dock text-selection action bar */
 .helmx-selection-ask-bar {
   --helmx-sel-top: 8px; --helmx-sel-left: 8px;
@@ -6,7 +9,7 @@
   border: 1px solid var(--border); border-radius: var(--radius-sm); box-shadow: var(--shadow-md);
 }
 .helmx-selection-ask-bar--floating { top: var(--helmx-sel-top, 8px); left: var(--helmx-sel-left, 8px); }
-.helmx-selection-ask-button, .helmx-selection-ask-bar[data-action-labels] [data-selection-action] { padding-inline: 6px; }
+.helmx-selection-ask-button, .helmx-selection-ask-bar[data-action-labels] [data-selection-action]:not([aria-label]) { padding-inline: 6px; }
 .helmx-selection-ask-button { flex-shrink: 0; }
 .helmx-selection-ask-bar--touch-floating {
   top: var(--helmx-sel-top, 8px); left: var(--helmx-sel-left, 8px);

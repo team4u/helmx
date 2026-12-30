@@ -817,6 +817,7 @@ export class NotesWorkspaceStore {
     const doc = session.resources
     const key = makeNoteTabKey(session.vaultId, path)
     if (key !== session.key) {
+      if (session.vaultId === this.host.activeVaultId) this.host.moveCommentDraft(session.path, path)
       doc.replaceFrom ??= session.key
       doc.initialViewport = undefined
       doc.resolveImage = undefined
@@ -869,7 +870,9 @@ export class NotesWorkspaceStore {
       })
     }
     const old = parseNoteTabKey(origin)
-    this.openHostDocument(buildClientNoteDeepLinkTarget(session.path, session.vaultId), {
+    const source = this.host.commentSource
+    const target = buildClientNoteDeepLinkTarget(session.path, session.vaultId)
+    this.openHostDocument(typeof source === 'number' ? `${target}&sourceConversationId=${source}` : target, {
       tabMode: 'pinned', history: 'replace', replaceTarget: buildClientNoteDeepLinkTarget(old.relPath, old.vaultId),
     })
     return true
@@ -958,6 +961,17 @@ export class NotesWorkspaceStore {
     })
     if (!replaced && !closing) doc.recheck = true
     return { vaultId: next.vaultId, note: current.note }
+  }
+
+  async saveForComments(key: string): Promise<CompleteEditResult> {
+    const source = this.getSession(key)
+    if (!source?.note || source.error || source.saveConflict || source.completing || source.resources.reloading) return
+    if (source.editing && (!source.draftTitle?.trim() || !await this.flushSave(source.resources, undefined, {}))) return
+    // A title write can change the document key. Never submit an earlier revision or a replacement tab.
+    const current = this.state.document
+    if (!current?.note || current.resources !== source.resources || current.reloadSeq !== source.reloadSeq || current.error
+      || current.resources.composing || current.resources.reloading || isNoteSessionDirty(current) || hasNoteSaveFailure(current)) return
+    return { vaultId: current.vaultId, note: current.note }
   }
 
   saveEdit = async (key: string, overwriteSha256?: string): Promise<void> => {
@@ -1236,6 +1250,9 @@ export class NotesWorkspaceStore {
     if (!this.mounted) return res
     const finalNewFolder = res.path || newNorm
     if (this.host.activeVaultId === targetVaultId) {
+      for (const move of res.movedNotes ?? []) {
+        if (move.oldPath !== affected?.path) this.host.moveCommentDraft(move.oldPath, move.path)
+      }
       const { folder } = this.host
       if (folder === oldNorm || folder.startsWith(prefix)) this.host.updateParams({ folder: finalNewFolder + folder.slice(oldNorm.length) })
       this.expandDirAndAncestors(finalNewFolder)
@@ -1287,7 +1304,10 @@ export class NotesWorkspaceStore {
     )
     if (!this.mounted) return res
     const newTitle = res.title
-    if (this.host.activeVaultId === targetVaultId) this.expandDirAndAncestors(getParentFolder(res.path))
+    if (this.host.activeVaultId === targetVaultId) {
+      if (!source) this.host.moveCommentDraft(notePath, res.path)
+      this.expandDirAndAncestors(getParentFolder(res.path))
+    }
     this.host.ctx.notify(
       destFolderForNotice !== undefined ? notesNoteMovedNotice(newTitle, destFolderForNotice, this.host.locale) : notesNoteRenamedNotice(newTitle, this.host.locale),
       'success',
