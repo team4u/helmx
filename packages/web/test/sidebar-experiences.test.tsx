@@ -462,7 +462,7 @@ test('项目筛选保留会话上限、编号搜索和全局总览', async () =>
   await filterByProject(container, 'Alpha')
   const ids = [1, 2, 12, 11, 10, 9, 8, 7, 6, 5]
   assert.deepEqual(rootIds(container), ids)
-  assert.ok(findRowByTitle(container, 'Design').querySelector('.sidebar-pin-indicator'))
+  assert.ok(findRowByTitle(container, 'Design').closest('[data-group-key="pinned"]'))
   const input = container.querySelector<HTMLInputElement>('.sidebar-search-input')!
   await actType(input, 'Build')
   assert.equal(rootIds(container).length, 11)
@@ -704,7 +704,7 @@ test('recent rows keep role and time below the title, including matching role na
     const container = await renderList(store)
     assert.equal(container.querySelector<HTMLElement>('.sidebar-overview-section')?.dataset.groupKey, 'pinned')
     const pinnedRow = findRowByTitle(container, '后台构建')
-    assert.ok(pinnedRow.classList.contains('sidebar-overview-item-pinned') && pinnedRow.querySelector('.sidebar-pin-indicator'))
+    assert.ok(pinnedRow.closest('[data-group-key="pinned"]'))
     assert.ok(pinnedRow.querySelector('.status-dot-working') && !pinnedRow.querySelector('.status-dot-done, .conv-activity-line'))
     assert.match(pinnedRow.querySelector('.sidebar-overview-meta-time')?.textContent ?? '', /^\d+s$/)
     assert.doesNotMatch(pinnedRow.textContent!, /Internal build/)

@@ -463,7 +463,7 @@ const SidebarWorkingSetRootRow = memo(function SidebarWorkingSetRootRow({
           split={split}
           located={isLocatedRoot}
           renaming={isRenamingRoot}
-          className={`nav-item sidebar-overview-item sidebar-overview-item-${card.bucket}${singleLine ? ' sidebar-overview-item-single' : ''}${card.root.pinned ? ' sidebar-overview-item-pinned' : ''}${navClassSuffix}${swipeUi !== null ? ' is-swiping' : ''}`}
+          className={`nav-item sidebar-overview-item sidebar-overview-item-${card.bucket}${singleLine ? ' sidebar-overview-item-single' : ''}${navClassSuffix}${swipeUi !== null ? ' is-swiping' : ''}`}
           style={swipeUi !== null ? { transform: `translate3d(${swipeUi.offsetPx}px, 0, 0)` } : undefined}
           {...rowHandlers}
           {...contextMenu.triggerProps}
@@ -474,7 +474,6 @@ const SidebarWorkingSetRootRow = memo(function SidebarWorkingSetRootRow({
           headClassName="sidebar-overview-head"
           titleSlot={titleSlot}
           title={inlineProfile ? <><span className="truncate">{titleText}</span>{inlineProfile}</> : titleText}
-          titleLeading={card.root.pinned && <HelmxIcon name="pin" size={11} className="sidebar-pin-indicator" aria-hidden="true" />}
           triggerClassName="nav-item-main nav-open sidebar-overview-open"
           titleClassName={inlineProfile ? 'nav-item-label sidebar-inline-profile' : 'nav-item-label'}
           triggerProps={{
@@ -925,7 +924,6 @@ export function SidebarConversationList({ store, viewedConversationIds, onNaviga
         title={group.label}
         open={!collapsed}
         onToggle={() => toggleGroupCollapsed(group.key)}
-        leading={group.kind === 'pinned' ? <HelmxIcon name="pin" size={11} className="sidebar-overview-section-pin" /> : undefined}
         count={group.cards.length}
       >
         {children}
