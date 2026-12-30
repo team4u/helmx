@@ -124,7 +124,7 @@ test('unresolved references stay open and explicit composer and message links re
   for (const surface of ['composer', 'message'] as const) {
     const store = fixture()
     const chip = (label: string, target: string) => <ContextReferenceChip surface={surface}
-      reference={{ provider: 'core:conversation', id: label, label, target }}>{label}</ContextReferenceChip>
+      reference={{ provider: 'core:conversation', kind: 'conversation', id: label, label, target }}>{label}</ContextReferenceChip>
     const actions = <>{chip('Missing', 'conversation:tag:unknown')}{chip('Locate', 'conversation:4?entry=9')}</>
     await withStoreRoot(store, <Preview actions={actions} />, async () => {
       await actClick(buttonByText(dialog(), 'Missing'))

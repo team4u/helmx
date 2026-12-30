@@ -140,8 +140,9 @@ describe('prompt template autoSend', () => {
   })
 
   test('AgentStandbyPane auto-sends pinned autoSend chip with references/model preset, and skips send when zero models available', async () => {
-    vi.spyOn(coreRpc, 'call').mockResolvedValue(makeConv(901))
-    const create = vi.fn<typeof conversationsApi.create>(async () => makeConv(901))
+    const created = makeConv(901, { cwd: '/repo' })
+    vi.spyOn(coreRpc, 'call').mockResolvedValue(created)
+    const create = vi.fn<typeof conversationsApi.create>(async () => created)
     const { submit, submits } = autoSendSpy(() => 'sub-standby')
     const profile: Profile = {
       id: 'assistant', name: 'Assistant',

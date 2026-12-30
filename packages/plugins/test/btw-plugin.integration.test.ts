@@ -303,7 +303,10 @@ test('provider declarations protect direct tools, action aliases, discovery and 
     await assertRejectsCode(() => plugins.invokeAction(pluginId, 'reset', {}, context, caller), 'action_read_only_violation', 403)
     await assertRejectsCode(() => plugins.invokeAction(pluginId, 'dialog', {}, context, caller), 'conversation_scope_violation', 403)
   }
-  const invoke = (owner: string, action: string, input: object) => plugins.invokeAction(owner, action, input, context, { surface: 'run_action' })
+  const invoke = (owner: string, action: string, input: object) => {
+    const entry = plugins.listActions(context.conversationId).find(m => m.pluginId === owner && m.id === action)
+    return plugins.invokeAction(owner, action, input, { ...context, expectedContract: entry?.contract }, { surface: 'run_action' })
+  }
   for (const [owner, action, input] of [
     ['builtin:collaboration', 'send', { text: 'probe', requestId: 'probe' }],
     ['builtin:collaboration', 'send', { intent: 'result', replyTo: 'a'.repeat(32), text: 'probe', requestId: 'reply' }],
