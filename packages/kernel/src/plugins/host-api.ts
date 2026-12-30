@@ -501,9 +501,9 @@ export function wrapHostApi(state: PluginState, deps: HostApiDependencies): Helm
     },
     listActions: () => { guard('host.listActions'); return deps.listActions(); },
     captureDelegation: () => { guard('host.captureDelegation'); return deps.captureDelegation(); },
-    assertResourceAccess: (...[chain, tick, conversationId]: Parameters<HelmxHostApi['assertResourceAccess']>) => {
+    assertResourceAccess: (...args: Parameters<HelmxHostApi['assertResourceAccess']>) => {
       guard('host.assertResourceAccess');
-      deps.assertResourceAccess(chain, tick, conversationId);
+      deps.assertResourceAccess(...args);
     },
     listPlugins: () => { guard('host.listPlugins'); return deps.list(); },
     listUi: () => { guard('host.listUi'); return deps.listUi(); },

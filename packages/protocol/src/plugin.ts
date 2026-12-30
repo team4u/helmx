@@ -665,7 +665,7 @@ export interface HelmxHostAgentApi {
 
 export interface HelmxHostActionApi {
   captureDelegation(): ResourceDelegation
-  assertResourceAccess(chain: readonly ResourceRef[], tick: ResourceTick, conversationId?: number): void
+  assertResourceAccess(chain: readonly ResourceRef[], tick: ResourceTick, conversationId?: number, delegation?: ResourceDelegation): void
   prepareAction(pluginId: string, actionId: string, input: unknown, context?: PluginActionContext): { idempotent: boolean; readOnly: boolean; target?: string }
   invokeAction(pluginId: string, actionId: string, input: unknown, context?: PluginActionContext): Promise<unknown>
   listActions(): ActionManifest[]

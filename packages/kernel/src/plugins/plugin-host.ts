@@ -998,7 +998,7 @@ export class PluginHost {
         backend: this.options.host, tracker: this.tracker, options: this.options,
         list: () => this.list(), listUi: () => this.listUi(), listActions: () => this.listActions(),
         captureDelegation: () => this.invocation.capture(pluginId),
-        assertResourceAccess: (chain, tick, id) => this.invocation.run(caller, id, () => this.assertResourceAccess(chain, tick, id)),
+        assertResourceAccess: (chain, tick, id, limit) => this.invocation.run(caller, id, () => this.assertResourceAccess(chain, tick, id), limit),
         invokeAction: (t, a, i, c) => this.invokeAction(t, a, i, c, caller),
         prepareAction: (t, a, i, c) => this.prepareAction(t, a, i, c, caller),
       },
