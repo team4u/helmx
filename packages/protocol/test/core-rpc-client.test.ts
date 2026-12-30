@@ -105,6 +105,12 @@ describe('createCoreRpcClient (@helmx/protocol/browser)', () => {
     }
     const pin = () => pinAction({ ...action, inputSchema })
     const baseline = pin()
+    const shared = { title: 'Item', type: 'string' }
+    const aliased = { ...action, inputSchema: { type: 'object', properties: { schema: { const: shared }, item: shared } }, outputSchema: shared }
+    const original = pinAction(aliased)
+    assert.deepEqual(original, pinAction(JSON.parse(JSON.stringify(aliased))))
+    shared.title = 'Other'
+    assert.notDeepEqual(pinAction(aliased), original)
     assert.equal(inputSchema.properties.title.description, 'Name')
     inputSchema.title = 'Changed'
     inputSchema.properties.title.description = 'New name'
