@@ -10,6 +10,9 @@ import {
   ENV_EXEC_MAX_TIMEOUT_MS,
   HelmxError,
   agentGateResultMissingError,
+  assertPin,
+  pinAction,
+  type ActionManifest,
   errorMessageOf,
   isAbsoluteTargetPath,
   isCoreNamespace,
@@ -35,8 +38,11 @@ import type {
   WorkflowSpawnRequest,
   WorkflowSpawnResult,
 } from '../dsl/index.js'
+import { actionJournalKey } from '../dsl/journal.js'
+import type { ActionBinding, PreparedAction } from '../dsl/types.js'
 import type { RunsProjection } from '../projection.js'
 import { buildStandaloneLaunchNotification, buildStandaloneSettlementNotification } from '../standalone-notify.js'
+import { assertRunAccess } from './access.js'
 import { resolveWorkflowLocation } from './launch.js'
 import { runTargetNodeScript } from './node-script-runner.js'
 import { compactObj } from './run-repository.js'
@@ -174,45 +180,92 @@ function actionCaller(run: ActiveRun): number | undefined {
   return run.header.kind === 'workflow' ? run.header.callerConversationId ?? run.conversationId : run.conversationId
 }
 
-export async function prepareEngineAction(
+const envExecManifest: ActionManifest = {
+  pluginId: BUILTIN_ENV_EXEC_PLUGIN, id: BUILTIN_ENV_EXEC_ACTION, description: 'env.exec',
+  inputSchema: { type: 'object', required: ['command'] },
+  outputSchema: {
+    type: 'object', additionalProperties: false, required: ['ok', 'exitCode', 'output', 'timedOut'],
+    properties: { ok: { type: 'boolean' }, exitCode: { type: ['integer', 'null'] }, output: { type: 'string' }, timedOut: { type: 'boolean' } },
+  },
+}
+
+function actionTarget(host: WorkflowServiceHost, run: ActiveRun, qualified: string, input: unknown): string {
+  const target = run.header.kind === 'workflow' ? run.header : undefined
+  const env = qualified === 'env.exec'
+    ? resolveWorkflowLocation(validateEnvExecInput(host, input), run.conversationId === undefined ? target : host.getConversation(run.conversationId))
+    : undefined
+  // Store a digest only. Arguments can contain credentials and private resource paths.
+  return actionJournalKey(qualified, { input, caller: actionCaller(run), conversation: run.conversationId, env })
+}
+
+export function prepareEngineAction(
   host: WorkflowServiceHost,
   run: ActiveRun,
   actionId: string,
   input: unknown,
-): Promise<{ pluginId: string; actionId: string; idempotent?: boolean }> {
+  context: Parameters<NonNullable<WorkflowHost['prepareAction']>>[2],
+): PreparedAction {
   if (host.isHostClosing?.() === true) {
     run.abort.abort()
     throw new HelmxError('aborted', '宿主正在关停，中止动作调用', 409)
   }
-  const resolved = resolveActionId(host, actionId)
-  if (resolved.builtin === 'env.exec') {
-    validateEnvExecInput(host, input)
-    return { pluginId: resolved.pluginId, actionId: resolved.actionId, idempotent: false }
+  const { expected, readResult } = context
+  // Short names are for discovery only. Neither retry nor delivery can select a new provider.
+  const { pluginId, actionId: id } = expected?.pin ?? resolveActionId(host, actionId)
+  const qualified = `${pluginId}.${id}`
+  const request = actionTarget(host, run, qualified, input)
+  const conversationId = actionCaller(run)
+  const delegation = run.detail.delegation
+  if (expected && (expected.request !== request || (actionId !== id && actionId !== qualified))) {
+    throw new HelmxError('request_conflict', '工作流动作目标已改变', 409)
   }
-  if (host.prepareAction !== undefined) {
-    const conversationId = actionCaller(run)
-    const prep = host.prepareAction(
-      resolved.pluginId,
-      resolved.actionId,
-      input,
-      conversationId !== undefined ? { conversationId } : undefined,
-    )
-    return { pluginId: resolved.pluginId, actionId: resolved.actionId, idempotent: prep?.idempotent }
+  assertRunAccess(host, run.runId, readResult ? 'read' : 'run', conversationId, delegation)
+  if (readResult && expected && expected.runId !== run.runId) assertRunAccess(host, expected.runId, 'read', conversationId, delegation)
+  if (qualified === 'env.exec') {
+    if (delegation?.query || (delegation?.allowActions && !delegation.allowActions.includes(qualified))) {
+      throw new HelmxError('resource_forbidden', '当前委托未允许 env.exec', 403)
+    }
+    const pin = pinAction(envExecManifest)
+    if (expected) assertPin(expected.pin, pin)
+    return { binding: { pin, manifest: envExecManifest, request, runId: run.runId }, idempotent: false }
   }
-  const manifest = host.listActions().find((m) => m.pluginId === resolved.pluginId && m.id === resolved.actionId)
-  return { pluginId: resolved.pluginId, actionId: resolved.actionId, idempotent: manifest?.idempotent }
+  if (!host.prepareAction) throw new HelmxError('not_supported', '工作流宿主缺少动作预检端口', 501)
+  let binding: ActionBinding
+  if (readResult && expected) binding = expected
+  else {
+    const active = host.listActions().find(m => m.pluginId === pluginId && m.id === id)
+    if (!active?.contract || (active.visibility ?? 'public') !== 'public') throw new HelmxError('contract_mismatch', `动作 ${qualified} 缺少可用契约`, 409)
+    const pin = pinAction(active)
+    assertPin(active.contract, pin)
+    if (expected) assertPin(expected.pin, pin)
+    const { inputSchema, outputSchema, visibility, idempotent, readOnly, acceptsFiles, scope, resource } = active
+    const manifest = structuredClone(compactObj({ pluginId, id, description: '', inputSchema, outputSchema, visibility, idempotent, readOnly, acceptsFiles, scope, resource }))
+    binding = { pin, manifest, request, runId: run.runId }
+  }
+  const prepared = host.prepareAction(pluginId, id, structuredClone(input), compactObj({
+    conversationId, delegation, expectedContract: binding.pin, expectedTarget: expected?.target, readResult,
+  }))
+  if ((binding.manifest.resource && !prepared.target) || (expected && expected.target !== prepared.target)) {
+    throw new HelmxError('resource_changed', '无法核实原动作目标', 409)
+  }
+  return { binding: compactObj({ ...binding, target: prepared.target }), idempotent: prepared.idempotent === true }
 }
 
 export async function invokeEngineAction(
   host: WorkflowServiceHost,
   redact: (text: string) => string,
   run: ActiveRun,
-  actionId: string,
   input: unknown,
   context: Parameters<WorkflowHost['invokeAction']>[2],
-): Promise<{ pluginId: string; actionId: string; result: unknown }> {
-  const resolved = resolveActionId(host, actionId)
-  if (resolved.builtin === 'env.exec') {
+): Promise<void> {
+  const { pin, request, target } = context.binding
+  const conversationId = actionCaller(run)
+  const delegation = run.detail.delegation
+  assertRunAccess(host, run.runId, 'run', conversationId, delegation)
+  const { pluginId, actionId } = pin
+  const qualified = `${pluginId}.${actionId}`
+  if (request !== actionTarget(host, run, qualified, input)) throw new HelmxError('request_conflict', '工作流动作目标已改变', 409)
+  if (qualified === 'env.exec') {
     const parsed = validateEnvExecInput(host, input)
     const wfHeader = run.header.kind === 'workflow' ? run.header : undefined
     const execPromise = host.execEnv?.(
@@ -239,22 +292,24 @@ export async function invokeEngineAction(
         { exitCode: res.exitCode, timedOut: res.timedOut },
       )
     }
-    return { pluginId: 'env', actionId: 'exec', result: { ok: succeeded, exitCode: res.exitCode, output: redactedOutput, timedOut: res.timedOut } }
+    return context.onCommitted({ ok: succeeded, exitCode: res.exitCode, output: redactedOutput, timedOut: res.timedOut })
   }
-  const conversationId = actionCaller(run)
   const nesting = run.header.kind === 'workflow' ? run.header.nesting : undefined
-  const result = await withActionOrigin({
+  await withActionOrigin({
     source: { ...(run.header.source ?? compactObj({ conversationId })), upstreamExecutionId: run.runId },
     spawnParent: run.header.spawnParent,
     nesting: { depth: context.depth, scripts: nesting?.scripts ?? [] },
-  }, () => host.invokeAction(resolved.pluginId, resolved.actionId, input, compactObj({ conversationId, signal: context.signal })))
-  return { pluginId: resolved.pluginId, actionId: resolved.actionId, result }
+  }, () => host.invokeAction(pluginId, actionId, structuredClone(input), compactObj({
+    conversationId, delegation, signal: context.signal, expectedContract: pin, expectedTarget: target, onCommitted: context.onCommitted,
+  })))
 }
 
 type EngineHostPorts = Pick<
   HelmxHostApi,
   | 'spawnAgent'
   | 'invokeAction'
+  | 'assertResourceAccess'
+  | 'captureDelegation'
   | 'prepareAction'
   | 'execEnv'
   | 'listActions'
@@ -330,6 +385,8 @@ export function createWorkflowEngineHost(deps: {
 
   return compactObj({
     spawnAgent: (request) => host.spawnAgent(request),
+    captureDelegation: () => host.captureDelegation(),
+    assertResourceAccess: (...args) => host.assertResourceAccess(...args),
     invokeAction: (pluginId, actionId, input, invokeContext) => host.invokeAction(pluginId, actionId, input, invokeContext),
     prepareAction: (pluginId, actionId, input, prepareContext) => host.prepareAction(pluginId, actionId, input, prepareContext),
     execEnv: (req, signal) => host.execEnv(req, { signal }),
@@ -466,6 +523,7 @@ export function buildEngineHost(
 
     let parentConversationId: number
     try {
+      assertRunAccess(host, run.runId, 'run', actionCaller(run), run.detail.delegation)
       parentConversationId = await ensureParent()
       // A late child may have started cleanup after the previous spawn returned.
       const previousAbort = latestAttempt.get(request.agentId)?.timeoutAbort
@@ -576,6 +634,7 @@ export function buildEngineHost(
       },
     })
     try {
+      assertRunAccess(host, run.runId, 'run', actionCaller(run), run.detail.delegation)
       const raw = await host.spawnAgent(proto)
       refreshResolvedModel()
       if (timeout?.signal.aborted) {
@@ -619,15 +678,17 @@ export function buildEngineHost(
               try { carrierCwd = host.getConversation(run.carrierConversationId).cwd } catch { carrierCwd = undefined }
             }
             const wfCwd = run.header.kind === 'workflow' ? run.header.cwd : undefined
+            assertRunAccess(host, run.runId, 'run', actionCaller(run), run.detail.delegation)
             return host.runGate!(
               command,
               compactObj({ cwd: options.cwd ?? parent?.cwd ?? carrierCwd ?? wfCwd, conversationId: convId, signal: run.abort.signal, gateTimeoutMs: options.gateTimeoutMs }),
             )
           }
         : undefined,
-    prepareAction: (actionId, input) => prepareEngineAction(host, run, actionId, input),
-    invokeAction: (actionId, input, context) => invokeEngineAction(host, redact, run, actionId, input, context),
+    prepareAction: (actionId, input, context) => prepareEngineAction(host, run, actionId, input, context),
+    invokeAction: (_actionId, input, context) => invokeEngineAction(host, redact, run, input, context),
     runNodeScript: async (req) => {
+      assertRunAccess(host, run.runId, 'run', actionCaller(run), run.detail.delegation)
       const wfHeader = run.header.kind === 'workflow' ? run.header : undefined
       const location = resolveWorkflowLocation(req, parent ?? wfHeader)
       return runTargetNodeScript(

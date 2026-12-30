@@ -65,7 +65,7 @@ Inside Agent turns, manage saved definitions and runs via `run_action({ actionId
   - Use `builtin:workflow.task_page` to read the task tree of a conversation (`{ conversationId?, before?, focusRunId? }`). The first page includes active tasks. Pass `nextCursor` as `before` for older finished tasks.
   - Use `builtin:workflow.child_links` with `{ conversationId?, pairs: [{ parentConversationId, parentToolCallId }] }` to look up child conversations for exact tool calls in that tree. Each result is `none`, `unique` (with `conversationId`), or `multiple`, in input order.
   - Use `rerunFromRunId` on `builtin:workflow.run` (`helmx workflows run --rerun-from-run-id <runId>`) for a **fresh re-run** copying the source script/definition, target, and unredacted args with a clean ledger (repeatable unlimited times; refuses redacted args unless `args` is explicitly supplied).
-  - Use `resumeFromRunId` (on `SubagentWorkflow` or `builtin:workflow.run`) for ledger checkpoint replay. Completed idempotent nodes are reused without re-execution; uncertain side effects are refused explicitly.
+  - Use `resumeFromRunId` (on `SubagentWorkflow` or `builtin:workflow.run`) for ledger checkpoint replay. Completed actions require read access for delivery. Resume after restoring access to reuse the receipt. An unknown outcome blocks replay.
   - `agent(..., { resume })` continues an existing agent conversation. It is different from `resumeFromRunId` and should not be described as ledger replay.
   - Inspect failed runs before resuming. Do not double-trigger an automatic recovery or claim recovery when the underlying execution is unavailable.
 

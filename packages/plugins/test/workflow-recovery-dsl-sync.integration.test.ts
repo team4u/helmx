@@ -8,7 +8,7 @@ import type { WorkflowRunSummary } from '../src/contracts.js'
 import { readJournal } from '../src/workflow/dsl/index.js'
 import { createMemoryKvStore, WorkflowService, type RunHeader } from '../src/workflow/runs/index.js'
 import { deferred, fauxToolMsg, useTempDir, waitFor } from './helpers/plugin-test-env.js'
-import { makeWorkflowServiceHost, openWorkflowRuntime } from './helpers/workflow-plugin-host-harness.js'
+import { makeWorkflowServiceHost, openWorkflowRuntime, testDslSnapshot } from './helpers/workflow-plugin-host-harness.js'
 import {
   PI_AI_FAUX_URL,
   buildWorkflowSeederOpenSnippet,
@@ -123,7 +123,7 @@ process.kill(process.pid, 'SIGKILL')`, /^RUN=[^\s]+\r?$/m, { HELMX_DATA_DIR: dat
     const uJournalPath = join(uncertainDir, 'runs', 'wf_uncertain01.jsonl')
     mkdirSync(join(uncertainDir, 'runs'), { recursive: true })
     writeFileSync(uJournalPath, `${JSON.stringify({ type: 'action_started', scopePath: 'root', scopeCallIndex: 0, index: 0, key: 'k1', v: 1, seq: 0 })}\n`, 'utf8')
-    writeFileSync(join(uncertainDir, 'runs', 'wf_uncertain01.detail.json'), JSON.stringify({ id: 'wf_uncertain01', script: 'export const meta = { name: "u", description: "u" }\nreturn 1' }), 'utf8')
+    writeFileSync(join(uncertainDir, 'runs', 'wf_uncertain01.detail.json'), JSON.stringify({ id: 'wf_uncertain01', ...testDslSnapshot, script: 'export const meta = { name: "u", description: "u" }\nreturn 1' }), 'utf8')
     memKv.set('wf_uncertain01', { id: 'wf_uncertain01', kind: 'workflow', name: 'uncertain-wf', conversationId: 1, status: 'running', phase: 'running', createdAt: 1, updatedAt: 1, journalPath: uJournalPath, childConversationIds: [91] })
     const uSvc = new WorkflowService({ dataDir: uncertainDir, kv: memKv, host: makeWorkflowServiceHost({ cwd: uncertainDir, abortConversationGuarded: async (id) => { abortedChildren.push(id) } }) })
     await uSvc.init()

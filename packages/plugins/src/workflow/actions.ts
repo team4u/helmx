@@ -25,6 +25,7 @@ import {
   workflowToolInputSchema,
 } from './dispatch-core.js'
 import { actionOrigin } from './action-origin.js'
+import { assertRunAccess } from './runs/access.js'
 import { hasLaunchTarget } from './runs/launch.js'
 import { launchReferences, WORKFLOW_REFERENCE_INPUT } from './references.js'
 import type { RunsProjection } from './projection.js'
@@ -355,7 +356,9 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       const id = requireTargetConversationId(input.conversationId, context)
       ctx.host.getConversation(id)
       if (deps.projection === undefined) throw new HelmxError('workflow_projection_unavailable', '工作流任务索引不可用', 503)
-      return compactObj(deps.projection.taskPage(id, 20, input.before, input.focusRunId))
+      const page = deps.projection.taskPage(id, 20, input.before, input.focusRunId)
+      for (const run of page.runs) assertRunAccess(ctx.host, run.id, 'read', context.conversationId)
+      return compactObj(page)
     },
   })
 
@@ -373,7 +376,8 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     },
   })
 
-  function checkRunScope(context: PluginActionContext, runId: string) {
+  function checkRunScope(context: PluginActionContext, runId: string, tick: 'control' | 'read' = 'control') {
+    assertRunAccess(ctx.host, runId.trim(), tick, context.conversationId)
     if (context.callerPrincipal) checkScope(context, workflows.findRunHeader(runId.trim())?.conversationId)
   }
 
@@ -382,7 +386,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     idempotent: true, readOnly: true,
     cli: { description: 'Inspect a single workflow run', positional: RUN_ID_POSITIONAL },
     handler(input, context) {
-      checkRunScope(context, input.runId)
+      checkRunScope(context, input.runId, 'read')
       return runViewById(workflows, input.runId)
     },
   })
@@ -610,6 +614,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       if (hasRunId === hasAll) {
         throw new HelmxError('validation_error', 'Must specify exactly one of runId or all: true', 400, compactObj({ runId: input.runId, all: input.all }))
       }
+      if (hasRunId) assertRunAccess(ctx.host, trimmedRunId, 'read')
       return {
         cleared: hasAll ? (deps.projection?.markAllStandaloneRunsRead() ?? 0) : (deps.projection?.markStandaloneRunRead(trimmedRunId!) ?? 0),
       }

@@ -3,7 +3,7 @@
  * two-phase safe StartupRecovery (prepare -> init -> reconcile), and settlement outbox flushing.
  */
 import { HelmxError, compareCodeUnit, errorMessageOf } from '@helmx/protocol'
-import { isWorkflowNonResumableCode } from '../../contracts.js'
+import { isWorkflowNonResumableCode, type WorkflowNodeState } from '../../contracts.js'
 import { getConversationOrUndefined, isConversationNotFoundError } from '../../shared-helpers.js'
 import { automationSourceHash } from '../automation.js'
 import {
@@ -17,6 +17,7 @@ import {
 } from '../dsl/index.js'
 import { executionResumeRef } from '../dsl/boundary.js'
 import { MAX_JOURNAL_ANCESTORS, MAX_JOURNAL_BYTES, MAX_JOURNAL_ROWS } from '../budgets.js'
+import { assertRunAccess, DSL_VERSION } from './access.js'
 import type { DslRunDriver } from './dsl-driver.js'
 import { writeRedactedStderr } from './diagnostics.js'
 import type { RunCoordinatorCore } from './run-coordinator.js'
@@ -26,6 +27,13 @@ import type { SubagentRunDriver } from './subagent-driver.js'
 import type { DslWorkflowRunHeader, PersistedSubagentSpec, RunDetail, RunHeader, SubagentRunHeader } from './types.js'
 
 export const MAX_CRASH_RECOVERIES = 3
+
+// A recovered node can appear in a phase or failure event before its receipt is replayed.
+export function recoveredNode(node: WorkflowNodeState): WorkflowNodeState {
+  if (node.kind !== 'action') return { ...node }
+  const { output: _output, outputPreview: _preview, ...pending } = node
+  return pending
+}
 
 export const NON_RETRYABLE_ERROR_CODES: ReadonlySet<string> = new Set([
   'workflow_action_uncertain',
@@ -57,7 +65,7 @@ export function classifyRunFailureCode(cause: unknown, errorText?: string, fallb
 
 export interface ResumabilityContext {
   getTakenOverBy?(runId: string): string | undefined
-  readScriptFile?(scriptPath: string): string
+  assertRead?(runId: string): void
   getHeader?(runId: string): RunHeader | undefined
 }
 
@@ -144,16 +152,18 @@ function workflowResumableVerdict(
   let ioErrors = 0
   let current = header
   for (;;) {
+    ctx.assertRead?.(current.id)
     const journal = readJournal(current.journalPath, MAX_JOURNAL_BYTES - historyBytes, MAX_JOURNAL_ROWS - historyRows)
     const reject = (reason: string, id = header.id) =>
       notResumable('journal_read_failed', `[journal_read_failed] 工作流 ${id} ${reason}`, journal)
     if (journal.missing) return reject(`账本文件缺失（ENOENT）：${current.journalPath}，拒绝空账本盲重跑`, current.id)
     if (journal.readFailed) return reject(`账本不可读（${journal.readFailed.code}）：${journal.readFailed.message}`, current.id)
-    if (journal.actionUncertain) {
+    const wrongRun = journal.entries.some(row => (row.type === 'action' || row.type === 'action_started') &&
+      typeof row.binding === 'object' && row.binding.runId !== current.id)
+    if (wrongRun || journal.actionUncertain) {
       const why = journal.failedActions > 0 ? '存在失败（ok:false）的动作终态行' : '账本存在已开始但未确认完成或无法判定的动作调用'
       return notResumable('workflow_action_uncertain',
-        `[workflow_action_uncertain] 工作流 ${current.id} 的${why}（failedActions=${journal.failedActions}），无法安全恢复；` +
-        '请人工确认该动作副作用后，从其 journal 中移除对应 action 行或放弃 resume', journal)
+        `[workflow_action_uncertain] 工作流 ${current.id} ${wrongRun ? '动作回执归属不匹配' : why}（failedActions=${journal.failedActions}），请保留账本并核对提供方回执`, journal)
     }
     chain.push(journal)
     historyBytes += journal.bytes
@@ -236,7 +246,6 @@ export function inspectRunResumability(
       }
       return { resumable: true, kind: 'subagent', spec: detail.subagentSpec, resumeRef }
     }
-    if (options.hasExplicitScriptOverride) return workflowResumableVerdict(header, {}, ctx)
   } else {
     if (header.status !== 'failed' && header.status !== 'aborted') {
       return notResumable('not_resumable_status', `状态为 ${header.status}（仅 failed/aborted 支持续跑）`)
@@ -258,24 +267,21 @@ export function inspectRunResumability(
   }
 
   const { scriptPath, savedName, skillSource } = header
-  let script = detail.script
-  if (header.trigger !== undefined) {
-    if (typeof script !== 'string' || automationSourceHash(script) !== header.automationSourceHash) {
-      return notResumable('missing_script_source', `工作流 ${header.id} 缺少完整的自动触发源码快照`)
-    }
-    if (hasRedactedArgs(detail)) {
-      return notResumable('validation_error', `工作流 ${header.id} 的参数快照包含脱敏数据，无法按已批准参数恢复`)
-    }
+  const { script, delegation } = detail
+  const override = mode === 'explicit_resume' && options.hasExplicitScriptOverride
+  if (typeof script !== 'string') return notResumable('missing_script_source', `工作流 ${header.id} 缺少脚本快照`)
+  if (detail.dslVersion !== DSL_VERSION || !delegation || !Array.isArray(delegation.subjects) || !delegation.subjects.length || typeof delegation.query !== 'boolean') {
+    return notResumable('validation_error', `工作流 ${header.id} 缺少有效的 DSL 版本或委托快照`)
   }
-  if (script === undefined && scriptPath !== undefined) {
-    try { script = ctx.readScriptFile === undefined ? '' : ctx.readScriptFile(scriptPath) } catch { /* report the mode-specific failure below */ }
+  if (override) return workflowResumableVerdict(header, {}, ctx)
+  const hash = automationSourceHash(script)
+  if ((header.trigger && hash !== header.automationSourceHash) || (header.nesting && hash !== header.nesting.scripts.at(-1))) {
+    return notResumable('missing_script_source', `工作流 ${header.id} 的脚本快照与原运行不匹配`)
   }
-  if (script !== undefined) return workflowResumableVerdict(header, { script, scriptPath, savedName, skillSource }, ctx)
-  if (mode === 'explicit_resume') {
-    return notResumable('validation_error', `工作流 ${header.id} 未持久化脚本源，无法 resume；请显式提供 script/scriptPath/skill`)
+  if (header.trigger && hasRedactedArgs(detail)) {
+    return notResumable('validation_error', `工作流 ${header.id} 的参数快照包含脱敏数据，无法按已批准参数恢复`)
   }
-  return notResumable('missing_script_source', mode === 'startup_in_place'
-    ? 'run interrupted by process restart（未持久化脚本源，无法原位续跑）' : '未持久化脚本源')
+  return workflowResumableVerdict(header, { script, scriptPath, savedName, skillSource }, ctx)
 }
 
 export function applyTerminalResumability(header: RunHeader, detail: RunDetail, ctx: ResumabilityContext): void {
@@ -346,7 +352,10 @@ export class StartupRecoveryCoordinator {
   private readRecoverySource(header: RunHeader): RecoverySource {
     const { repo } = this.core
     const detail = repo.loadDetail(header)
-    const verdict = inspectRunResumability(header, detail, this.core.resumabilityContext(), { mode: 'startup_in_place' })
+    if (header.kind === 'workflow') {
+      assertRunAccess(this.core.host, header.id, 'read', header.callerConversationId ?? header.conversationId, detail.delegation)
+    }
+    const verdict = inspectRunResumability(header, detail, this.core.resumabilityContext(detail), { mode: 'startup_in_place' })
     if (!verdict.resumable) throw new HelmxError(verdict.code, verdict.reason, 409)
     if (header.kind === 'subagent') return { kind: 'subagent', header, detail }
     if (verdict.kind === 'workflow' && verdict.script !== undefined) {
@@ -492,7 +501,7 @@ export class StartupRecoveryCoordinator {
     header.settledAt ??= now
     if (code === 'crash_recovery_limit') header.crashRecoveries = (header.crashRecoveries ?? 0) + 1
     const settle = (nodes: RunHeader['nodes']) =>
-      nodes?.length ? settleInflightNodes(nodes, { status: 'failed', settledAt: now, error: header.error }) : undefined
+      nodes?.length ? settleInflightNodes(nodes.map(recoveredNode), { status: 'failed', settledAt: now, error: header.error }) : undefined
     // Keep the original file for diagnosis when the detail cannot safely be read or rewritten.
     const saveHeaderOnly = (errorCode: string, message: string) => {
       header.status = 'failed'

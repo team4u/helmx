@@ -384,12 +384,13 @@ describe('Skill × Workflow 伴生脚本直连与统一脚本来源集成', () =
         ctx.action({
           id: 'hold', description: 'gate', inputSchema: { type: 'object', properties: {} }, outputSchema: { type: 'string' }, idempotent: true,
           handler: hold
-            ? (_i, actionCtx) => new Promise<string>((_res, rej) => {
+            ? (_i, actionCtx) => new Promise<string>(resolve => {
                 enteredGate.resolve()
-                const fail = () => rej(new HelmxError('aborted', 'aborted', 409))
-                if (actionCtx?.signal?.aborted) fail(); else actionCtx?.signal?.addEventListener('abort', fail, { once: true })
+                // An accepted operation may complete while shutdown drains the receipt sink.
+                const finish = () => resolve('restarted-ok')
+                if (actionCtx.signal?.aborted) finish(); else actionCtx.signal?.addEventListener('abort', finish, { once: true })
               })
-            : async () => 'restarted-ok',
+            : async () => { throw new Error('Already committed') },
         })
       },
     })
@@ -409,6 +410,7 @@ describe('Skill × Workflow 伴生脚本直连与统一脚本来源集成', () =
 
     let recovered: WorkflowRunSummary | undefined
     await waitFor(async () => { recovered = await wfInspect(reopened, inFlight.id); return recovered.status !== 'running' }, { timeoutMs: 10_000, intervalMs: 25 })
+    assert.equal(recovered?.nodes?.[0]?.cached, true, recovered?.error)
     assert.deepEqual({ status: recovered?.status, result: recovered?.result, skillSource: recovered?.skillSource }, {
       status: 'completed', result: 'restarted-ok', skillSource: { skillId: 'pr-review', path: 'workflows/restartable.js' },
     })

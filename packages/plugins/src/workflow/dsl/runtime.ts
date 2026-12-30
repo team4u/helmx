@@ -7,7 +7,7 @@
 import { PendingTasks, wakeAfter } from '../../task-lifetime.js'
 import { RunProgress } from './progress.js'
 import { Worker } from 'node:worker_threads'
-import { errorMessageOf } from '@helmx/protocol'
+import { assertPin, errorMessageOf, HelmxError, pinAction, validateOrThrow } from '@helmx/protocol'
 import {
   encodeBoundedJson, MAX_PROGRESS_BYTES, MAX_RUN_NODES_BYTES, MAX_WORKER_MESSAGE_BYTES, MAX_WORKER_TRANSFER_BYTES,
   RUN_SETUP_TIMEOUT_MS, WorkflowBudgetError,
@@ -26,7 +26,7 @@ import {
 } from './journal.js'
 import { handleAgentCall } from './agent-execute.js'
 import type {
-  JournalScope, JournalWriteInput, RunWorkflowOptions, WorkerActionCallPayload, WorkerMessage,
+  ActionBinding, JournalScope, JournalWriteInput, PreparedAction, RunWorkflowOptions, WorkerActionCallPayload, WorkerMessage,
   WorkerSleepCallPayload, WorkerWorkflowCallPayload, WorkflowHost, WorkflowMeta, WorkflowRunResult,
 } from './types.js'
 import { MAX_WORKFLOW_NESTING_DEPTH, WORKER_SOURCE } from './worker-source.js'
@@ -292,16 +292,39 @@ export class WorkflowRunState {
     { index, node }: CallSlot,
     scope: JournalScope,
     key: string,
-    options: { idempotent?: boolean; withMeta?: boolean; prepare?: () => Promise<boolean | undefined> },
-    execute: () => Promise<Pick<WorkflowNodeState, 'output' | 'streamOutput' | 'nodeId' | 'effectiveCwd'>>,
+    options: { idempotent?: boolean; withMeta?: boolean; prepare?: (expected?: ActionBinding, readResult?: boolean) => PreparedAction },
+    execute: (binding: ActionBinding | 'node-script', commit: (result: unknown) => Promise<void>) =>
+      Promise<void | Pick<WorkflowNodeState, 'output' | 'streamOutput' | 'nodeId' | 'effectiveCwd'>>,
   ): Promise<void> {
     if (this.workerStopped) return
     const { prepare, withMeta } = options
     const coordinate = { index, key, ...scope }
     const script = node.kind === 'script'
     const kindLabel = script ? 'node script' : 'action'
-    const success = (result: unknown) => this.respond(callId, true,
-      script ? { kind: 'node', result } : withMeta ? { ok: true, output: result ?? null } : result ?? null)
+    const deliveryFailed = (error: unknown) => {
+      const code = error instanceof HelmxError ? error.code : 'delivery_denied'
+      this.respondError(callId, `[workflow_delivery_failed] ${code}: ${kindLabel} completed but its result cannot be delivered`, true)
+    }
+    const deliver = (binding: ActionBinding | 'node-script', result: unknown, cached = false) => {
+      if (this.workerStopped) return
+      try {
+        if (binding === 'node-script' ? !script : !prepare) throw new Error('Action binding mismatch')
+        if (binding !== 'node-script' && prepare) {
+          assertPin(binding.pin, pinAction(binding.manifest, binding.pin.version))
+          assertBoundarySafe(result, 'action result', false)
+          validateOrThrow(binding.manifest.outputSchema, result, 'Invalid recorded action output', 'contract_mismatch', 409)
+          prepare(binding, true)
+        }
+        node.status = 'done'
+        if (cached) { node.cached = true; this.replayedCount++ }
+        if (result !== undefined) node.output = result
+        this.emitNode(index, node)
+        if (this.workerStopped) return
+        // Synchronous event listeners can revoke access before the worker receives its response.
+        if (binding !== 'node-script' && prepare) prepare(binding, true)
+        this.respond(callId, true, script ? { kind: 'node', result } : withMeta ? { ok: true, output: result ?? null } : result ?? null)
+      } catch (error) { deliveryFailed(error) }
+    }
     const fail = (error: string, overBudget = false) => {
       node.status = 'failed'
       node.error = error
@@ -315,11 +338,13 @@ export class WorkflowRunState {
     if (replayed.conflictError !== undefined) { this.respondError(callId, replayed.conflictError, true); return }
     if (replayed.hit && replayed.entry?.type === 'action') {
       const entry = replayed.entry
+      if (entry.binding === 'preflight') return uncertain('Invalid preflight receipt')
+      const result = redactPlainValue(entry.result, this.redactText)
       if (this.shouldPersistReplay()) {
         try {
           await this.appendJournal?.({
-            type: 'action', ...coordinate, ok: true, result: redactPlainValue(entry.result, this.redactText),
-            ...((options.idempotent ?? entry.idempotent === true) ? { idempotent: true } : {}),
+            type: 'action', ...coordinate, binding: entry.binding, ok: true, result,
+            ...(entry.idempotent ? { idempotent: true } : {}),
           })
         } catch (error) {
           if (error instanceof WorkflowBudgetError) { this.fail(error); return }
@@ -328,25 +353,32 @@ export class WorkflowRunState {
           return
         }
       }
-      this.replayedCount++
-      const at = Date.now()
-      Object.assign(node, omitUndefined({ status: 'done' as const, cached: true as const, startedAt: at, settledAt: at, durationMs: 0, output: entry.result }))
-      this.emitNode(index, node)
+      node.startedAt = node.settledAt = Date.now()
+      node.durationMs = 0
       this.replay.consumeAction(entry)
-      return success(entry.result)
+      return deliver(entry.binding, result, true)
     }
 
     if (!(await this.acquireAgentPermit(callId, false)).ok) return
     try {
+      let binding: ActionBinding | 'node-script' = 'node-script'
       let idempotent = options.idempotent
       if (prepare) {
+        const previous = this.replay.history(scope)
+        const expected = previous?.type === 'action' && typeof previous.binding === 'object' ? previous.binding : undefined
         try {
-          const prepared = await prepare()
-          idempotent ??= prepared
+          const prepared = prepare(expected)
+          binding = prepared.binding
+          idempotent = prepared.idempotent && binding.manifest.idempotent === true && options.idempotent !== false
+          if (this.options.redact && JSON.stringify(redactPlainValue(binding, this.redactText)) !== JSON.stringify(binding)) {
+            throw new Error('Action contract contains a registered secret')
+          }
         } catch (error) {
           if (this.aborted || this.workerStopped) return this.respondAborted(callId)
           const message = this.redactText(errorMessageOf(error))
-          try { await this.appendJournal?.({ type: 'action', ...coordinate, ok: false, idempotent: true, error: message }) }
+          // A rejected retry must not overwrite the binding inherited from the previous run.
+          if (expected) return this.respondError(callId, message, true)
+          try { await this.appendJournal?.({ type: 'action', ...coordinate, binding: 'preflight', ok: false, idempotent: true, error: message }) }
           catch (writeError) { return uncertain(writeError) }
           node.startedAt = node.settledAt = Date.now()
           node.durationMs = 0
@@ -354,9 +386,9 @@ export class WorkflowRunState {
         }
         if (this.aborted || this.workerStopped) return this.respondAborted(callId)
       }
-      const idempotentTag = idempotent ? ({ idempotent: true } as const) : {}
+      const intent = { ...coordinate, binding, ...(idempotent ? { idempotent: true as const } : {}) }
       const startedAt = Date.now()
-      try { await this.appendJournal?.({ type: 'action_started', ...coordinate, ...idempotentTag }) }
+      try { await this.appendJournal?.({ type: 'action_started', ...intent }) }
       catch (error) {
         if (error instanceof WorkflowBudgetError) this.fail(error)
         else uncertain(error)
@@ -369,45 +401,47 @@ export class WorkflowRunState {
       if (this.workerStopped) return
 
       const task = (async () => {
-        let terminal: { ok: true; result: unknown } | { ok: false; error: string }
-        let update: Awaited<ReturnType<typeof execute>> | undefined
-        let overBudget = false
-        try {
-          update = await execute()
-          const json = encodeBoundedJson(update.output, MAX_WORKER_MESSAGE_BYTES, `${kindLabel} result`)
+        type Receipt = { ok: true; result: unknown } | { ok: false; error: string }
+        const persist = (receipt: Receipt) => this.inflightActionWrites.track(Promise.resolve().then(() =>
+          this.appendJournal?.({ type: 'action', ...intent, ...receipt })))
+        let committing = false
+        let committed = false
+        let result: unknown
+        // The host may still deny delivery after committing. Never append a second terminal row.
+        const commit = async (output: unknown) => {
+          if (committing || this.settled) throw new Error('Cannot accept this action receipt')
+          committing = true
+          const json = encodeBoundedJson(output, MAX_WORKER_MESSAGE_BYTES, `${kindLabel} result`)
           this.actionResultBytes += json === undefined ? 0 : Buffer.byteLength(json)
           if (this.actionResultBytes > MAX_WORKER_TRANSFER_BYTES) throw new WorkflowBudgetError('cumulative action and node script result budget exhausted')
-          const result = script ? update.output : redactPlainValue(update.output, this.redactText)
+          assertBoundarySafe(output, `${kindLabel} result`, script)
+          result = script ? output : redactPlainValue(output, this.redactText)
           if (!script) encodeBoundedJson(result, MAX_WORKER_MESSAGE_BYTES, `redacted ${kindLabel} result`)
-          terminal = { ok: true, result }
-        } catch (error) {
-          overBudget = error instanceof WorkflowBudgetError
-          terminal = { ok: false, error: this.redactText(errorMessageOf(error).slice(0, 8192)) }
-        } finally { this.openLaunches.delete(callId) }
-        if (this.settled || ((this.isSuspended() || this.aborted) && !terminal.ok)) return
-
-        const finishedAt = Date.now()
-        const writeTerminal = Promise.resolve().then(() => this.appendJournal?.({ type: 'action', ...coordinate, ...terminal, ...idempotentTag }))
-        try { await this.inflightActionWrites.track(writeTerminal) }
-        catch (error) {
-          const msg = errorMessageOf(error)
-          this.respondError(
-            callId,
-            terminal.ok
-              ? `workflow_action_uncertain: ${kindLabel} executed but its outcome could not be journaled (${msg}). The side effect may have happened; do not re-run blindly.`
-              : `workflow_action_uncertain: ${kindLabel} failed and the failure could not be journaled (${msg}).`,
-            true,
-          )
-          return
+          await persist({ ok: true, result })
+          committed = true
         }
-
-        node.settledAt = finishedAt
-        node.durationMs = script ? Math.max(0, finishedAt - startedAt) : finishedAt - startedAt
-        if (!terminal.ok) return fail(terminal.error, overBudget)
-        node.status = 'done'
-        Object.assign(node, update)
-        this.emitNode(index, node)
-        success(update?.output)
+        try {
+          const update = await execute(intent.binding, commit)
+          if (update) {
+            await commit(update.output)
+            Object.assign(node, update)
+          }
+          if (!committed) return uncertain('Host did not acknowledge the action receipt')
+        } catch (error) {
+          if (this.settled || this.aborted || this.isSuspended()) return
+          if (committed) return deliveryFailed(error)
+          if (committing) return uncertain(`${kindLabel} executed but its outcome could not be journaled (${errorMessageOf(error)}). The side effect may have happened; do not re-run blindly.`)
+          const message = this.redactText(errorMessageOf(error).slice(0, 8192))
+          if (error instanceof HelmxError && error.code === 'invalid_plugin_output') return uncertain('Host rejected action output after execution')
+          try { await persist({ ok: false, error: message }) }
+          catch (writeError) { return uncertain(writeError) }
+          node.settledAt = Date.now()
+          node.durationMs = node.settledAt - startedAt
+          return fail(message, error instanceof WorkflowBudgetError)
+        }
+        node.settledAt = Date.now()
+        node.durationMs = Math.max(0, node.settledAt - startedAt)
+        deliver(intent.binding, result)
       })()
 
       await this.inflightActions.track(task)
@@ -426,16 +460,14 @@ export class WorkflowRunState {
       throw new WorkflowRuntimeError('Invalid workflow action nesting depth')
     }
     const context = { index: slot.index, signal: this.executionAbort.signal, depth: payload.depth }
-    const prepare = async () => {
-      if (!this.host.prepareAction) return undefined
-      return (await this.host.prepareAction(opts.actionId, opts.input, context))?.idempotent === true
+    const prepare = (expected?: ActionBinding, readResult?: boolean) => {
+      if (!this.host.prepareAction) throw new Error('Action preparation is unavailable')
+      return this.host.prepareAction(opts.actionId, opts.input, { ...context, expected, readResult })
     }
     const options = { prepare, idempotent: opts.idempotent, withMeta: payload.withMeta === true }
-    await this.runJournaledAction(callId, slot, scope, key, options, async () => {
-      const { result } = await this.host.invokeAction(opts.actionId, opts.input, context)
-      encodeBoundedJson(result, MAX_WORKER_MESSAGE_BYTES, 'action result')
-      assertBoundarySafe(result, `action('${opts.actionId}') result`, false)
-      return { output: result }
+    await this.runJournaledAction(callId, slot, scope, key, options, async (binding, onCommitted) => {
+      if (binding === 'node-script') throw new Error('Missing action binding')
+      await this.host.invokeAction(opts.actionId, opts.input, { ...context, binding, onCommitted })
     })
   }
 
@@ -499,7 +531,7 @@ export class WorkflowRunState {
     const slot = this.allocateSlot(callId, 'script', label, payload, label, { nodeId: callOpts.nodeId, effectiveCwd: callOpts.cwd })
     if (slot === undefined) return
     const { index, node } = slot
-    const idempotent = callOpts.idempotent ?? childMeta.idempotent ?? false
+    const idempotent = childMeta.idempotent === true && callOpts.idempotent !== false
     const request = { name: childMeta.name, script: scriptSource, args: effectiveArgs, nodeId: callOpts.nodeId, cwd: callOpts.cwd }
     const key = nodeScriptJournalKey(request)
 
