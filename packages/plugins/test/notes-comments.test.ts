@@ -1,0 +1,121 @@
+import assert from 'node:assert/strict'
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
+import { createHubHandler } from '@helmx/hub-http'
+import {
+  createCoreRpcClient, selectionReference, type ConversationInput, type ConversationSubmissionResult, type ConversationSummary,
+} from '@helmx/protocol'
+import { test, type TestContext } from 'vitest'
+import type { NoteReadResult } from '../src/notes/contracts.js'
+import { buildNoteTarget, NOTES_PLUGIN_ID, NOTES_PROFILE_ID } from '../src/notes/navigation.js'
+import { openNotesTestVault } from './helpers/notes-test-harness.js'
+import { fauxToolMsg } from './helpers/plugin-test-env.js'
+
+const path = 'topics/发布计划.md'
+const first = '周一开始灰度。', second = '周五全量发布。'
+const original = `# 发布计划\n内部代号青禾。${first}值班人小陈。\n检查日志。\n保留中间段落。\n${second}\n`
+const userVersion = original + '用户补充了回滚条件。\n'
+const text = '笔记批注\n\n1 · L2\n改到周二。\n\n2 · L5\n改到周六。\n\n其余内容不变。'
+
+async function fixture(t: TestContext) {
+  const { kernel, faux } = await openNotesTestVault(t, { files: { [path]: original } })
+  const handle = createHubHandler(kernel)
+  const { token } = await kernel.auth.setup('notes-comments-test-passphrase')
+  const rpc = createCoreRpcClient({
+    baseUrl: 'http://localhost', getToken: () => token, fetch: (url, init) => handle(new Request(url, init)),
+  })
+  const { id } = await rpc.invokeAction<ConversationSummary>('core:conversations', 'create', { profileId: NOTES_PROFILE_ID })
+  const read = () => rpc.invokeAction<NoteReadResult>(NOTES_PLUGIN_ID, 'read_text', { path }, undefined, { intent: 'query' })
+  const { content, sha256, title } = await read()
+  assert.equal(content, original)
+  const source = (anchor: string, label: string) => ({
+    provider: NOTES_PLUGIN_ID, id: `${path}#${anchor}`, label, icon: 'file-text',
+    target: buildNoteTarget(path, undefined, anchor, sha256),
+  })
+  // Frozen selections never read the file. One live range checks the full note's SHA at admission.
+  const range = source('L2', title)
+  const references = [
+    { ...range, target: `${range.target}&context=location` },
+    selectionReference(first, source('L2', '1 · L2')), selectionReference(second, source('L5', '2 · L5')),
+  ]
+  // Only the payload names the destination. An outer conversationId identifies an agent caller.
+  const send = () => rpc.invokeAction<ConversationSubmissionResult>('core:conversations', 'send', {
+    conversationId: id, text, references, whenPendingAsk: 'reject',
+  })
+  const inputs = async () => (await kernel.conversations.getConversationDetail(id)).entries
+    .filter(e => e.kind === 'helmx.input').map(e => e.data as ConversationInput)
+  const save = () => rpc.invokeAction(NOTES_PLUGIN_ID, 'save', { path, content: userVersion, expectedSha256: sha256 })
+  const edit = (secondMatch = second) => fauxToolMsg('run_action', {
+    actionId: 'builtin:notes.edit', input: { path, expectedSha256: sha256, edits: [
+      { oldText: first, newText: '周二开始灰度。' }, { oldText: secondMatch, newText: '周六全量发布。' },
+    ] },
+  })
+  return { faux, read, save, edit, send, inputs, references, sha256, idle: () => kernel.conversations.waitForIdle(id) }
+}
+
+test('选区和引用行以外的修改也会使整条批注在发送时被拒绝', async t => {
+  const h = await fixture(t)
+  await h.save()
+  await assert.rejects(h.send(), { status: 409, code: 'notes_stale_reference', details: { vault: 'default', path } })
+  await h.idle()
+  assert.equal(h.faux.state.callCount, 0)
+  assert.deepEqual(await h.inputs(), [])
+})
+
+test('两处批注随同一条用户要求送达，批量编辑第二处失败时保留原文，修正后一次写入', async t => {
+  const h = await fixture(t)
+  let prompt = '', initialMessages = '', afterFailure = '', failure = ''
+  let applied = false
+  h.faux.setResponses([
+    ({ messages }) => {
+      initialMessages = JSON.stringify(messages)
+      const body = messages.findLast(m => m.role === 'user')?.content
+      prompt = typeof body === 'string' ? body : body?.map(part => part.type === 'text' ? part.text : '').join('') ?? ''
+      return h.edit('不存在的原文')
+    },
+    async ({ messages }) => {
+      const result = messages.at(-1)
+      if (result?.role === 'toolResult' && result.isError) failure = JSON.stringify(result.content)
+      afterFailure = (await h.read()).content
+      return h.edit()
+    },
+    ({ messages }) => {
+      const result = messages.at(-1)
+      applied = result?.role === 'toolResult' && !result.isError
+      return fauxAssistantMessage('已修改')
+    },
+  ])
+  const admission = await h.send()
+  assert.ok(admission.status === 'accepted' && admission.submissionId > 0)
+  await h.idle()
+  assert.deepEqual((await h.inputs()).map(i => [i.origin, i.text, i.references]), [['human', text, h.references]])
+  assert.doesNotMatch(initialMessages, /内部代号青禾|值班人小陈|检查日志|保留中间段落/)
+  const [context, request] = prompt.split('</referenced_context>')
+  assert.equal(request?.trim(), text)
+  assert.ok(context)
+  assert.doesNotMatch(context, /改到周二|改到周六|其余内容不变/)
+  assert.deepEqual(Array.from(context.matchAll(/<quoted_text[^>]*><!\[CDATA\[([\s\S]*?)\]\]><\/quoted_text>/g), m => m[1]),
+    [first, second])
+  const locations = context.matchAll(/<context_reference provider="builtin:notes"[^>]*>\n([^\n]+)/g)
+  assert.deepEqual(Array.from(locations, m => JSON.parse(m[1]!)), [{ vault: 'default', path, sha256: h.sha256 }])
+  assert.match(failure, /not found/)
+  assert.equal(afterFailure, original)
+  assert.ok(applied)
+  assert.equal((await h.read()).content, original.replace('周一', '周二').replace('周五', '周六'))
+})
+
+test('模型收到批注后用户又保存，即使两处原文仍能匹配，旧批次也不能覆盖新版', async t => {
+  const h = await fixture(t)
+  let failure = ''
+  h.faux.setResponses([
+    async () => { await h.save(); return h.edit() },
+    ({ messages }) => {
+      const result = messages.at(-1)
+      if (result?.role === 'toolResult' && result.isError) failure = JSON.stringify(result.content)
+      return fauxAssistantMessage('请复核新版本')
+    },
+  ])
+  assert.equal((await h.send()).status, 'accepted')
+  await h.idle()
+  assert.match(failure, /CAS mismatch/)
+  assert.equal((await h.read()).content, userVersion)
+})
