@@ -6,7 +6,7 @@
 > - **核心速览**：
 >   - **统一 `ExecutionEnv` 抽象**：本机 `LocalHostEnv` 与远端 `RemoteExecutionEnv` 通过反向 WS 隧道对外暴露同一套文件系统与 `exec` 原语，同路径写入由串行修改队列消除竞态。
 >   - **节点无关工具解耦 + 30 分钟命令上限**：远端节点离线时 `ask_user` / `read_artifact` / `run_action` 仍可在 Hub 正常工作；`bash` 支持最长 30 分钟执行与 15 MiB 溢出转存。
->   - **确定性节点自升级**：Hub-pinned 版本对齐策略配合 `5s / 30s` 稳定窗口、忙碌退让、4 次退避重试（`1m -> 5m -> 15m`）、1 小时断连重连自愈探测与手动即时重试闭环。
+>   - **确定性节点自升级**：Hub-pinned 版本对齐策略配合 `45s / 60s` 稳定窗口、忙碌退让、4 次退避重试（`1m -> 5m -> 15m`）、1 小时断连重连自愈探测与手动即时重试闭环。
 
 ---
 
@@ -31,6 +31,25 @@
 - **节点凭据归 platform**：节点 token 摘要表（原 `NodeTokenRegistry`）已迁入 `@helmx/platform`，内核只持 `NodeCredentialPort`（签发 / 移除在串行临界区内对锁内最新 `config.json.nodes` 做单节点增删 / 轮换并先落盘再提交内存、回调断连，明文仅经宿主 `addRedaction` 端口进入 SecretStash 脱敏）。
 
 ---
+
+### 1.2 节点注册与协议协商
+
+每条 `/ws/node` 连接都单独注册。[注册契约](../../packages/protocol/src/env-rpc.ts)要求 `rpcRange`、`upgradeRange` 和完整的 `capabilities`。范围是闭区间 `{min, max}`，两端均为正安全整数，且 `min ≤ max`。不提供升级通道时显式传 `upgradeRange: null`。当前两套协议均为 v1。包版本 `version` 仅用于发行版本比较和升级。缺少协商字段、范围非法或能力类型错误时，Hub 拒绝注册并提示单独更新节点。
+
+1. [注册表](../../packages/envfabric/src/registry.ts)校验声明并验证节点令牌。Hub 分别取业务和升级范围的最高共同版本。业务能力取双方交集，涵盖目录扫描、监听、进程占用检查、TCP 隧道和管道进程。
+2. 双方声明 `upgrades` 且升级版本有交集时，Hub 在同一 WebSocket 上调用无副作用的 `nodeProbeUpgrade`。节点须在 3 秒内回送选定版本和本次随机 `nonce`。探测失败、超时或回执不匹配都会关闭本次连接的升级通道。探测验证协议往返，实际安装仍受安装方式、替换宿主、排空和冷却约束。
+3. Hub 复核连接和注册代次，冻结 `protocol`，先回送注册结果，再发出等待中的请求。[守护进程](../../packages/node/src/daemon/connection.ts)校验所选版本、能力子集和本连接探测记录。双方仅允许协商通过的调用。重连重新协商，旧连接的回执、心跳、事件和句柄无法授权新连接。
+
+`helmx nodes list --json`、`GET /api/nodes` 和 `node.changed` 返回 `protocol` 及必要的 `protocolDiagnostic`。`online` 表示可使用业务协议。控制面仍可看到仅维持心跳的连接。断开后节点不再携带本次协商结果。
+
+| `protocol.rpcVersion` | `protocol.upgradeVersion` | 派工与恢复 |
+| --- | --- | --- |
+| 有 | 有 | 按能力派工，可检查升级和发起受控升级 |
+| 有 | `null` | 按能力派工，升级请求返回 `501 node_upgrade_not_supported` 和手动升级提示 |
+| `null` | 有 | `online=false`，仅可管理连接、检查升级和升级 |
+| `null` | `null` | `online=false`，保留心跳和诊断。在远端主机手动升级 `@helmx/node` 并重启 `helmx-node` |
+
+无共同业务版本时，等待上线的调用拿不到业务 RPC，执行和目录浏览返回 `409 node_offline`，开启隧道或管道返回 `409 node_protocol_incompatible`。启动恢复屏障继续等待可派工连接。任何路径均禁止回退到本地执行。
 
 ## 2. 节点工具分工与离线可用性
 
@@ -136,20 +155,22 @@
 
 ## 7. 节点自动升级状态机
 
-组合根通过 [node-auto-upgrade.ts](../../packages/hub/src/node-auto-upgrade.ts) 与内核升级控制面协作，使释放版远端节点与当前 Hub 版本自动保持对齐：
+组合根通过 [node-auto-upgrade.ts](../../packages/hub/src/node-auto-upgrade.ts) 与内核升级控制面协作，使发行版远端节点与当前 Hub 版本自动保持对齐。自动升级、手动升级和强制重试共享已验证的升级通道。检查版本期间如果连接代次变化，Hub 终止本次升级，调用方需重新检查。
+
+等待激活的候选进程携带 `pendingActivation: true` 和 `upgradeAttemptId` 注册。候选连接必须同时取得业务版本和已验证的升级版本，才能接替原连接。Hub 仍等待当前连接的 `upgradeCommit` 心跳，核对尝试 ID、升级前后版本并校验进程号。已激活的进程重连时可重送提交心跳，无需再次等待激活。
 
 ```mermaid
 flowchart LR
   Check["评估节点与版本 (nodeVersion < hubVersion)"]
   Skip["标记跳过 (source_skipped / unknown_mode / not_supported)"]
-  Dwell["等待 Hub 就绪与稳定窗口 (首次 5s / 重连 30s)"]
+  Dwell["等待 Hub 就绪与稳定窗口 (首次 45s / 重连 60s)"]
   BusyWait["忙碌检测轮询 (每 5s 复检, 不计入失败次数)"]
   Upgrading["执行升级 (upgrading)"]
   Done["升级成功并重连对齐"]
   Backoff["失败退避 (1m -> 5m -> 15m, 上限 4 次)"]
   Exhausted["耗尽态 (发一次 warning + 等待重连)"]
-  SelfHeal["断连重连 + 1h 冷却 + 30s 稳定后静默探测 1 次"]
-  Manual["手动重试 (helmx nodes retry-upgrade --force)"]
+  SelfHeal["断连重连 + 1h 冷却 + 60s 稳定后静默探测 1 次"]
+  Manual["手动重试 (helmx nodes retry-upgrade NODE_ID)"]
 
   Check -->|"installMode != release 或不支持"| Skip
   Check -->|"满足升级条件"| Dwell
@@ -174,8 +195,8 @@ flowchart LR
 | 策略项 | 源码常量 / 规则 | 行为细节 |
 | :--- | :--- | :--- |
 | **目标版本与跳过语义** | 严格对标 `hubVersion()`（不降级） | 仅 `installMode === 'release'` 自动升级；`source` 标为 **`source_skipped`**，未知安装模式标为 **`unknown_mode`**，节点无升级能力返回 **`not_supported`**。 |
-| **稳定窗口（Dwell）** | 首次 `5_000 ms`；重连 `30_000 ms` | Hub 必须先进入 `isHubReady()`；节点在线满窗口且期间未断连才进入下一步。 |
+| **稳定窗口（Dwell）** | 首次 `45_000 ms`，重连 `60_000 ms` | Hub 必须先进入 `isHubReady()`；节点在线满窗口且期间未断连才进入下一步。 |
 | **忙碌退让** | `DEFAULT_AUTO_UPGRADE_BUSY_POLL_MS = 5_000` | 通过 `describeNodeBusy` 确认无进行中任务才执行重启升级；忙碌期间只轮询等待，**不消耗重试计数**。 |
 | **有界连续失败退避** | `MAX_ATTEMPTS = 4`；`60_000 ms` -> `15 * 60_000 ms` | 仅当节点连续保持在线且升级尝试本身失败时递增 `attempts`，按 `1m -> 5m -> 15m` 退避；离线、断连或冷却被取消不扣次数。 |
-| **耗尽告警与静默自愈** | `EXHAUSTED_PROBE_COOLDOWN_MS = 60 * 60_000` | 第 4 次失败后以 `nodes:<nodeId>` 发出一次 `warning` 通知并停发定时重试；当节点**先断开再重连**、距耗尽时刻满 1 小时冷却且通过 30s 稳定窗后，自动执行**1 次静默自愈探测**。 |
+| **耗尽告警与静默自愈** | `EXHAUSTED_PROBE_COOLDOWN_MS = 60 * 60_000` | 第 4 次失败后以 `nodes:<nodeId>` 发出一次 `warning` 通知并停发定时重试；当节点**先断开再重连**、距耗尽时刻满 1 小时冷却且通过 60s 稳定窗后，自动执行**1 次静默自愈探测**。 |
 | **手动即时重试** | `POST /api/nodes/:id/auto-upgrade/retry` / `helmx nodes retry-upgrade` | 清零 `attempts` 与失败状态，以 `{ force: true }` 跳过冷却直接进入稳定与忙碌门控队列。 |

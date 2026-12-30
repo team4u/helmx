@@ -17,7 +17,7 @@ import { createBirpc } from 'birpc'
 import * as ts from 'typescript'
 import { WebSocket, WebSocketServer } from 'ws'
 import { normalizeTargetPath } from '@helmx/protocol/browser'
-import type { NodeEnvRpcFunctions, NodeHeartbeatInput, NodeRegisterInput, NodeRegisterResult, NodeUpgradeRpcInput } from '@helmx/protocol'
+import { NODE_RPC_OFFER, negotiateNodeProtocol, type NodeEnvRpcFunctions, type NodeHeartbeatInput, type NodeRegisterInput, type NodeRegisterResult, type NodeUpgradeRpcInput } from '@helmx/protocol'
 import {
   assertRejectsCode,
   createMemoryDoc,
@@ -847,7 +847,7 @@ async function startFakeGateway(t: TestContext): Promise<FakeGateway> {
     const rpc = createHubSideRpc(socket, {
       register: async (input) => {
         gateway.registers.push(input)
-        return { ok: true, heartbeatMs: 60_000 }
+        return { ok: true, heartbeatMs: 60_000, protocol: negotiateNodeProtocol(NODE_RPC_OFFER) }
       },
       heartbeat: async (nodeId, input) => {
         gateway.heartbeats.push({ nodeId, input })
@@ -883,9 +883,9 @@ test('openNodeWsConnection: JSON birpc round-trips both ways, drops non-JSON fra
   // node -> Hub: the fixture daemon identity, then a heartbeat commit.
   assert.deepEqual(
     await connection.rpc.register(
-      fixtureNodeRegisterInput({ nodeId: 'fx-node', nodeToken: 'fx-node:secret', version: '1.2.3', installMode: 'release' }),
+      fixtureNodeRegisterInput(NODE_RPC_OFFER, { nodeId: 'fx-node', nodeToken: 'fx-node:secret', version: '1.2.3', installMode: 'release' }),
     ),
-    { ok: true, heartbeatMs: 60_000 },
+    { ok: true, heartbeatMs: 60_000, protocol: negotiateNodeProtocol(NODE_RPC_OFFER) },
   )
   assert.deepEqual(gateway.registers, [
     {
@@ -894,7 +894,7 @@ test('openNodeWsConnection: JSON birpc round-trips both ways, drops non-JSON fra
       hostname: 'upgrade-fixture',
       platform: process.platform,
       version: '1.2.3',
-      capabilities: { upgrades: true },
+      ...NODE_RPC_OFFER,
       installMode: 'release',
     },
   ])

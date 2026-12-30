@@ -5,7 +5,7 @@ import process from 'node:process';
 import { test, type TestContext } from 'vitest';
 import { deferred, sleep as delay, withTimeout } from '@helmx/test-kit';
 import { useTempDir as makeDir } from '@helmx/test-kit/node';
-import type { NodeHeartbeatInput, NodeInstallMode } from '@helmx/protocol';
+import { negotiateNodeProtocol, type NodeHeartbeatInput, type NodeInstallMode } from '@helmx/protocol';
 import {
   writeBlockedRelease,
   UpgradeCommitUnconfirmedError,
@@ -235,6 +235,7 @@ test('pendingActivation rejects commands until confirmUpgrade reconciles identit
   const rpc = hub.nodeRpc()!;
 
   assertRpcErr(await rpc.envExec({ execId: 'pend-1', command: 'echo hi', timeout: 10 }), 'node_draining');
+  assert.equal(initialHub.registrations[0]?.pendingActivation, true);
   const candidate = { attemptId: 'att-pend-1', version: getNodeVersion(), previousVersion: '6.6.5', pid: process.pid };
   for (const patch of [{ attemptId: 'wrong-att' }, { version: '0.0.0' }, { pid: 12345 }]) {
     await assert.rejects(stub.daemon.confirmUpgrade({ ...candidate, ...patch }), /does not match this candidate/);
@@ -251,6 +252,7 @@ test('pendingActivation rejects commands until confirmUpgrade reconciles identit
   await hub.close();
   hub = await startHub(t, { heartbeatMs: 60, port });
   await waitFor(() => hub.registrations.length === 1 && stub.daemon.isConnected(), 15_000, 'reconnect');
+  assert.equal(hub.registrations[0]?.pendingActivation, undefined);
   await waitFor(() => hub.heartbeatInputs().some((i) => i.upgradeCommit?.attemptId === 'att-pend-1'), 10_000, 'commit retried');
 });
 
@@ -260,7 +262,7 @@ test('upgrade commit heartbeat waits for in-flight heartbeat and stops sending a
   let inFlight = 0, maxConcurrent = 0;
   const firstEntered = deferred<void>(), releaseFirst = deferred<void>();
   const hub = await openTokenHub(t, {
-    register: () => ({ ok: true, heartbeatMs: 40 }),
+    register: input => ({ ok: true, heartbeatMs: 40, protocol: negotiateNodeProtocol(input) }),
     heartbeat: async (_id, input) => {
       inFlight += 1;
       maxConcurrent = Math.max(maxConcurrent, inFlight);

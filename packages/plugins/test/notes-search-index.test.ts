@@ -296,11 +296,12 @@ test('markdown sections and @note#section completion: nested ranges end before t
   assert.deepEqual(buildMarkdownSections('no headings\n'), [])
 
   const hit = { vault: 'work-docs', path: 'specs/api.md', title: 'api', excerpt: '', snippet: '', modifiedAt: 1, score: 900, line: 6 }
-  const vaultMap = new Map([['work-docs', { id: 'work-docs', label: 'Handbook', nodeId: 'local', path: '/x', isDefault: false, exists: true, online: true }]])
+  const bindingId = '1'.repeat(32)
+  const vaultMap = new Map([['work-docs', { bindingId, id: 'work-docs', label: 'Handbook', nodeId: 'local', path: '/x', isDefault: false, exists: true, online: true }]])
   const items = toSectionCompletionItems(hit, buildMarkdownSections(md).filter((s) => s.text.toLowerCase().includes('sub')), vaultMap, (s) => s, 50)
   assert.deepEqual(items.map((i) => [i.label, i.id, i.reference?.label, i.reference?.target]), [
-    ['Sub', 'work-docs:specs/api.md#L8-L10', 'api#Sub', 'screen:builtin:notes/library?vault=work-docs&path=specs%2Fapi.md&anchor=L8-L10'],
-    ['Sub2', 'work-docs:specs/api.md#L12-L16', 'api#Sub2', 'screen:builtin:notes/library?vault=work-docs&path=specs%2Fapi.md&anchor=L12-L16'],
+    ['Sub', 'work-docs:specs/api.md#L8-L10', 'api#Sub', 'screen:builtin:notes/library?vault=work-docs&path=specs%2Fapi.md&anchor=L8-L10&binding=' + bindingId],
+    ['Sub2', 'work-docs:specs/api.md#L12-L16', 'api#Sub2', 'screen:builtin:notes/library?vault=work-docs&path=specs%2Fapi.md&anchor=L12-L16&binding=' + bindingId],
   ])
   assert.deepEqual(items.map((i) => i.reference?.hint), ['Handbook · specs/api.md#L8-L10', 'Handbook · specs/api.md#L12-L16'])
   assert.equal(items[0]!.insertText, '')
@@ -310,7 +311,7 @@ test('markdown sections and @note#section completion: nested ranges end before t
   assert.equal(buildNoteDeepLinkTarget('topics/a.md', 'default', { line: 3, endLine: 9 }, sha256Hex('x')), `screen:builtin:notes/library?path=topics%2Fa.md&anchor=L3-L9&revision=${sha256Hex('x')}`)
   assert.equal(buildNoteDeepLinkTarget('topics/a.md', 'default', { line: 3 }, 'not-a-sha'), 'screen:builtin:notes/library?path=topics%2Fa.md&anchor=L3')
   const withRevision = toSectionCompletionItems(hit, buildMarkdownSections(md).slice(0, 1), vaultMap, (s) => s, 5, sha256Hex('x'))[0]!
-  assert.equal(withRevision.reference?.target, 'screen:builtin:notes/library?vault=work-docs&path=specs%2Fapi.md&anchor=L6-L16&revision=' + sha256Hex('x'))
+  assert.equal(withRevision.reference?.target, 'screen:builtin:notes/library?vault=work-docs&path=specs%2Fapi.md&anchor=L6-L16&revision=' + sha256Hex('x') + '&binding=' + bindingId)
   assert.equal(toSectionCompletionItems(hit, buildMarkdownSections(md), vaultMap, (s) => s, 1).length, 1)
 })
 
@@ -338,7 +339,7 @@ test('vault sync reconciles explicit paths, empty directories, equal metadata, p
     dataDir, host: { scopedFs: () => fs, isClosing: false },
     resolveDefaultVaultCoordinates: async () => ({ nodeId: 'local', vaultDir: root }),
     listAllVaults: async () => [{
-      id: 'default', label: 'Notes', path: root, nodeId: 'local', online: true, exists: true, isDefault: true,
+      id: 'default', bindingId: '1'.repeat(32), label: 'Notes', path: root, nodeId: 'local', online: true, exists: true, isDefault: true,
     }],
   })
   t.onTestFinished(() => index.stop())
@@ -421,7 +422,7 @@ test('incomplete single and forced scans discard a previously fresh remote TTL',
   const dataDir = await openNotesTestDir(t)
   const root = await openNotesTestDir(t, 'notes-ttl-', { 'a.md': '# Alpha' })
   const fs = (await openNotesFsHost(t)).fsFor(root)
-  const vault = { id: 'default', label: 'Notes', path: root, nodeId: 'remote', online: true, exists: true, isDefault: true }
+  const vault = { id: 'default', bindingId: '1'.repeat(32), label: 'Notes', path: root, nodeId: 'remote', online: true, exists: true, isDefault: true }
   const index = createNotesIndexSync({
     dataDir, host: { scopedFs: () => fs, isClosing: false },
     resolveDefaultVaultCoordinates: async () => ({ nodeId: vault.nodeId, vaultDir: root }),

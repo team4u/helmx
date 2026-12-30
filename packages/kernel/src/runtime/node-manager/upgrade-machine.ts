@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { errorMessageOf, HelmxError, type NodeUpgradeCheckInput, type NodeUpgradeCheckResult, type NodeUpgradeResult } from '@helmx/protocol'
+import { errorMessageOf, HelmxError, MANUAL_NODE_UPGRADE, type NodeUpgradeCheckInput, type NodeUpgradeCheckResult, type NodeUpgradeResult } from '@helmx/protocol'
 import { HelmxUpgradeBusyError, type NodeControlPort, type NodeMetadata } from '@helmx/envfabric'
 import type { NodeCredentialPort } from '../../platform-ports.js'
 import { isStrictSemVer, normalizeExplicitVersion, rpcFailureToHelmxError, safeJson, unwrapUpgradeCheckRpc, validateUpgradeResult } from '../semver.js'
@@ -16,12 +16,12 @@ function requireUpgradableNode(host: NodeUpgradeHost, nodeId: string): NodeMetad
   if (!host.nodeCredentials.has(nodeId)) throw new HelmxError('not_found', `node not found: ${nodeId}`, 404, { nodeId })
   const node = host.nodeControl.get(nodeId)
   if (!node) throw new HelmxError('node_offline', `node offline: ${nodeId}`, 409, { nodeId })
+  if (node.protocol.upgradeVersion === null) throw new HelmxError('node_upgrade_not_supported', `node ${nodeId} has no verified upgrade channel. ${MANUAL_NODE_UPGRADE}`, 501, { nodeId })
   return node
 }
 
 export async function checkNodeUpgrade(host: NodeUpgradeHost, nodeId: string, input: NodeUpgradeCheckInput = {}): Promise<NodeUpgradeCheckResult> {
-  const node = requireUpgradableNode(host, nodeId)
-  if (!node.upgradeSupport.check) throw new HelmxError('node_upgrade_not_supported', `node ${nodeId} does not support upgrades (outdated @helmx/node)`, 501, { nodeId })
+  requireUpgradableNode(host, nodeId)
   try {
     return unwrapUpgradeCheckRpc(nodeId, await host.nodeControl.checkUpgrade(nodeId, input))
   } catch (error) {
@@ -38,12 +38,14 @@ export async function upgradeNode(
   if (node.installMode === 'source') {
     throw new HelmxError('node_upgrade_source_mode', `node ${nodeId} is running in source/link mode (source_mode); npm self-upgrade is not supported — update the source repository and restart helmx-node manually`, 501, { nodeId, installMode: 'source', reason: 'source_mode' })
   }
-  if (!node.upgradeSupport.upgrade) throw new HelmxError('node_upgrade_not_supported', `node ${nodeId} does not support upgrades (outdated @helmx/node)`, 501, { nodeId })
 
   let targetVersion = input.targetVersion ? normalizeExplicitVersion(input.targetVersion) : undefined
   let previousVersion = node.version !== undefined && isStrictSemVer(node.version) ? node.version : undefined
   if (targetVersion === undefined || previousVersion === undefined) {
     const check = await checkNodeUpgrade(host, nodeId, input.registryUrl !== undefined ? { registryUrl: input.registryUrl } : {})
+    if (requireUpgradableNode(host, nodeId).connectionEpoch !== node.connectionEpoch) {
+      throw new HelmxError('node_connection_changed', `node ${nodeId} reconnected during upgrade check. Retry the upgrade.`, 409, { nodeId })
+    }
     targetVersion ??= normalizeExplicitVersion(check.latestVersion)
     previousVersion ??= normalizeExplicitVersion(check.currentVersion)
   }

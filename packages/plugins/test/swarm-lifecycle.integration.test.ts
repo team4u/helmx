@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { describe, test } from 'vitest'
 
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
+import { NODE_RPC_OFFER } from '@helmx/protocol'
 import { testRegistryOf } from '@helmx/envfabric/testing'
 import { compilePluginClientModule } from '@helmx/plugin-build'
 import { HelmxError, validateOrThrow, type ToolViewSpec } from '@helmx/protocol'
@@ -75,7 +76,7 @@ async function registerFakeRemoteNode(kernel: Kernel, fabric: Fabric, nodeId: st
   }
   const { token } = await kernel.nodes.issueNodeToken(nodeId)
   const notFound = async () => ({ ok: false as const, error: { code: 'not_found' as const, message: 'ENOENT' } })
-  const reg = await testRegistryOf(fabric).register(fakeSocket as never, { nodeId, token, hostname: `${nodeId}.test`, platform: 'linux' }, () => ({
+  const reg = await testRegistryOf(fabric).register(fakeSocket as never, { ...NODE_RPC_OFFER, nodeId, token, hostname: `${nodeId}.test`, platform: 'linux' }, () => ({
     nodeHostEnv: async () => ({ ok: true, value: { platform: 'linux', homeDir: dirs.homeDir, tempDir: dirs.tmpDir, env: {} } }),
     envCanonicalPath: async (r: { path: string }) => (r.path === dirs.workDir ? ({ ok: true, value: dirs.workDir } as const) : notFound()),
     envFileInfo: async (r: { path: string }) => r.path === dirs.workDir

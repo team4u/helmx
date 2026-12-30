@@ -16,7 +16,7 @@ import { createHubHandler } from '@helmx/hub-http'
 import { KernelRuntime } from '@helmx/kernel'
 import { createPlatform } from '@helmx/platform'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { HelmxError, type HelmxHostReadOnlyGitHistoryApi, type PluginChannelConnection, type ScopedFsTarget, type ScopedNodeFs } from '@helmx/protocol'
+import { HelmxError, NODE_RPC_OFFER, negotiateNodeProtocol, type HelmxHostReadOnlyGitHistoryApi, type PluginChannelConnection, type ScopedFsTarget, type ScopedNodeFs } from '@helmx/protocol'
 import { canonicalPathForCompare } from '@helmx/test-kit/node'
 import type { NoteAction, ActionOutput } from '../../src/notes/actions.js'
 import { createNotesPlugin } from '../../src/notes.js'
@@ -193,7 +193,7 @@ export function createSimulatedRemoteFabricFactory(specs: SimulatedRemoteNodeSpe
     return remotePath
   }
   const makeMeta = (s: SimulatedRemoteNodeSpec): NodeMetadata =>
-    Object.freeze({ nodeId: s.nodeId, platform: s.platform, hostname: `${s.nodeId}.test`, connectedAt: s.connectedAt ??= Date.now(), lastSeenAt: Date.now(), upgradeSupport: Object.freeze({ check: false, upgrade: false }) })
+    Object.freeze({ nodeId: s.nodeId, platform: s.platform, hostname: `${s.nodeId}.test`, connectedAt: s.connectedAt ??= Date.now(), lastSeenAt: Date.now(), connectionEpoch: 1, protocol: negotiateNodeProtocol({ ...NODE_RPC_OFFER, upgradeRange: null }) })
 
   const factory = (opts: Parameters<typeof createEnvFabric>[0]): EnvFabric => {
     const base = createEnvFabric(opts)

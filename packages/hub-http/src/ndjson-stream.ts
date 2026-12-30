@@ -9,7 +9,7 @@ type NdjsonWriter = (frame: unknown) => void
 type NdjsonProducer = (write: NdjsonWriter, signal: AbortSignal, finish: () => void) => void | (() => void) | Promise<void>
 
 /** Close the producer and the response separately: queued output still holds its admission until drained. */
-export function ndjsonStreamResponse(request: Request, options: SseTransportOptions, produce: NdjsonProducer): Response {
+export function ndjsonStreamResponse(request: Request, options: SseTransportOptions, produce: NdjsonProducer, beforeDelivery?: () => void): Response {
   const budget = resolveMaxPendingBytes(options.maxPendingBytes)
   const release = options.admit?.()
   const producer = new AbortController()
@@ -42,7 +42,7 @@ export function ndjsonStreamResponse(request: Request, options: SseTransportOpti
     const json = `${JSON.stringify(frame)}\n`
     const exceeds = frameCost(Buffer.byteLength(json)) + reserved > output.remaining
     if (reserved > output.remaining) return output.close(new Error('Stream output exceeded the unread byte budget'))
-    output.write(exceeds ? overflow : encoder.encode(json))
+    if (!output.write(exceeds ? overflow : encoder.encode(json), undefined, beforeDelivery)) return
     if (output.unread && timer === undefined) armStall()
     if (exceeds) finish()
   }

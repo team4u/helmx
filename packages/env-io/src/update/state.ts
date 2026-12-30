@@ -11,6 +11,7 @@ import { atomicWriteJson } from '../atomic-write.js';
 export const DEFAULT_BLOCKED_COOLDOWN_MS = 30 * 60_000;
 
 export interface CurrentReleaseRecord {
+  hubSwitchId?: string;
   version: string;
   updatedAt: string;
   entries: Record<string, string>;
@@ -39,13 +40,13 @@ export async function readStateJson<T>(filePath: string, validate: (raw: unknown
   }
 }
 
-function validateCurrentRecord(raw: unknown): CurrentReleaseRecord {
+export function validateCurrentRecord(raw: unknown): CurrentReleaseRecord {
   const rec = stateObject(raw);
   const version = requiredText(rec, 'version', true);
   const updatedAt = requiredText(rec, 'updatedAt', true);
   const entries = releaseEntries(rec.entries);
   if (Object.keys(entries).length === 0) throw new Error('field entries must contain at least one entry path');
-  return { version, updatedAt, entries };
+  return { version, updatedAt, entries, ...(rec.hubSwitchId === undefined ? {} : { hubSwitchId: requiredText(rec, 'hubSwitchId') }) };
 }
 
 function validateBlockedRecord(raw: unknown): BlockedReleaseRecord {

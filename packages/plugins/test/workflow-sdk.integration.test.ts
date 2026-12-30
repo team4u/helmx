@@ -7,7 +7,7 @@ import { HelmxError } from '@helmx/protocol'
 import type { WorkflowRunSummary } from '../src/contracts.js'
 import { createMemoryKvStore, WorkflowService } from '../src/workflow/runs/index.js'
 import { assertRejectsCode, openMinimalRuntime, waitFor } from './helpers/plugin-test-env.js'
-import { openWorkflowRuntime } from './helpers/workflow-plugin-host-harness.js'
+import { openWorkflowRuntime, testRunContext } from './helpers/workflow-plugin-host-harness.js'
 
 const META = (name: string) => `export const meta = { name: "${name}", description: "test" }\n`
 const isProcessAlive = (pid: number): boolean => {
@@ -20,6 +20,7 @@ async function openSdkService(t: TestContext, prefix: string, wireExec = false) 
     dataDir,
     kv: createMemoryKvStore(),
     host: {
+      ...testRunContext,
       spawnAgent: (req) => kernel.agentSpawn.spawnAgent(req),
       invokeAction: wireExec
         ? (p, a, input, ctx) => kernel.plugins.invokeAction(p, a, input, ctx)

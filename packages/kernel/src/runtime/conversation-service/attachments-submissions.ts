@@ -119,6 +119,7 @@ export async function readAuthorizedArtifact(
       maxBytes: options.maxBytes,
     })
   }
+  const assertReader = ctx.guardConversationAccess(conversationId, ['read'])
   const metadata = await ctx.artifactsSvc.get(artifactId).catch((error: unknown) => {
     if (error instanceof FileNotFoundError) throw new HelmxError('not_found', `artifact not found: ${artifactId}`, 404, { artifactId })
     throw error
@@ -131,7 +132,14 @@ export async function readAuthorizedArtifact(
       { conversationId, artifactId, artifactConversationId: metadata.conversationId },
     )
   }
-  return { metadata: { ...metadata }, bytes: await ctx.artifactsSvc.readBufferForMetadata(metadata, options) }
+  // Live sources have their own scope. A deleted ancestor's retained files belong to the surviving fork history.
+  const assertSource = metadata.conversationId !== conversationId && !ctx.store.isDeleted(metadata.conversationId)
+    ? ctx.guardConversationAccess(metadata.conversationId, ['read']) : undefined
+  assertReader()
+  const bytes = await ctx.artifactsSvc.readBufferForMetadata(metadata, options)
+  assertSource?.()
+  assertReader()
+  return { metadata: { ...metadata }, bytes }
 }
 
 export function buildAttachmentBlock(resolved: ReadonlyArray<ResolvedAttachmentItem>): string {
@@ -279,6 +287,7 @@ export async function waitForInput(
     throw new HelmxError('not_found', `submission ${submissionId} does not belong to conversation ${id}`, 404, { conversationId: id, submissionId })
   }
   const settled = await runWaitOp(() => submission.wait(waitContext))
+  assertRead()
   if (settled.status === 'unanswered') {
     const reason = settled.reason ?? 'unknown'
     const aborted = reason === 'aborted' || reason === 'interrupted' || reason === 'reset'

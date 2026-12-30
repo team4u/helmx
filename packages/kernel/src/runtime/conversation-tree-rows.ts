@@ -15,7 +15,7 @@ export function extendRevision(previous: string, part: string) {
   return value.length < 4096 ? value : hash('sha256', value, 'base64url')
 }
 
-// Roots arrive in descending (createdAt, id) order, with their matching children already sorted.
+// Roots arrive in descending (touchedAt, createdAt, id) order, with their matching children already sorted.
 // Partitioning by bucket and pin preserves that order. Only search pages need child columns.
 export class ConversationTreeRows {
   readonly group: Group

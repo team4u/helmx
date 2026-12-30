@@ -56,6 +56,7 @@ export {
 } from './capability-registry/action-registry.js';
 
 export interface CapabilityDescriptor extends PluginManifestTool {
+  readonly contract?: ActionManifest['contract'];
   projectPresentationMeta?: (input: unknown, output: unknown) => Record<string, unknown> | undefined;
   formatOutput?: (input: unknown, output: unknown) => string | PluginToolTextBlock[];
   sourcePluginId: string;
@@ -76,6 +77,7 @@ export interface CapabilityExecutionOptions {
   getConversation: (id: number) => ConversationSummary;
   tracker: PluginTaskTracker;
   isPluginRegistered: (pluginId: string) => boolean;
+  isCoreOperation?: (pluginId: string) => boolean;
   caller?: ActionCallerIdentity;
   assertResourceAccess?: (chain: readonly ResourceRef[], tick: ResourceTick) => void;
   toolPolicy?: (conversationId: number) => ConversationToolPolicy | undefined;
@@ -102,7 +104,7 @@ function toolDescriptor(pluginId: string, { spec }: ToolEntry): CapabilityDescri
 
 function actionDescriptor({ manifest, tool, projectPresentationMeta }: ActionEntry, name: string): CapabilityDescriptor {
   return {
-    name, description: tool?.description ?? manifest.description,
+    name, description: tool?.description ?? manifest.description, contract: manifest.contract,
     inputSchema: manifest.inputSchema, structuredOutputSchema: manifest.outputSchema,
     ...pickDefinedFields(manifest, 'presentationMetaSchema'),
     ...(projectPresentationMeta ? { projectPresentationMeta } : {}),
@@ -328,7 +330,7 @@ export class CapabilityRegistry {
     const caller: ActionCallerIdentity = options.caller ?? { surface: 'http' };
     this.actions.assertInvocableBy(entry, caller);
     if (context.expectedContract !== undefined) assertPin(context.expectedContract, entry.manifest.contract!);
-    if (entry.manifest.stable && caller.surface === 'http' && caller.authKind && context.expectedContract === undefined) {
+    if (entry.manifest.stable && (caller.authKind || caller.surface === 'run_action' || caller.surface === 'tool') && context.expectedContract === undefined) {
       throw new HelmxError('contract_required', 'A stable action requires a bound version and fingerprint', 409);
     }
     if (context.files?.length && entry.manifest.acceptsFiles !== true) {
@@ -348,6 +350,9 @@ export class CapabilityRegistry {
         403,
         { pluginId, actionId, intent: 'query' },
       );
+    }
+    if (caller.surface === 'plugin' && caller.originConversationId !== undefined && caller.originConversationId !== context.conversationId) {
+      options.assertConversationActionGuard?.({ conversationId: caller.originConversationId, pluginId, actionId, idempotent: flags.idempotent, surface: 'plugin' });
     }
     if ((caller.surface === 'plugin' || caller.authKind === 'process') && context.conversationId !== undefined && options.assertConversationActionGuard !== undefined) {
       options.assertConversationActionGuard({
@@ -401,9 +406,12 @@ export class CapabilityRegistry {
   private async executeAction(entry: ActionEntry, caller: ActionCallerIdentity, input: unknown, context: PluginActionContext, options: ActionExecution, recheck?: () => void): Promise<unknown> {
     const { pluginId, id: actionId } = entry.manifest;
     const nonBlank = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
+    // Core commands take their target from input. Their caller id drives self-mutation and self-approval guards.
+    const originalCaller = caller.surface === 'plugin' && caller.originConversationId !== undefined && options.isCoreOperation?.(pluginId);
     const effectiveContext: PluginActionContext = {
       ...(options.assertResourceAccess && { assertResourceAccess: options.assertResourceAccess }),
       ...pickDefinedFields(context, 'conversationId', 'signal', 'files', 'turnInputs', 'turnReferences', 'publishTurnReply'),
+      ...(originalCaller && { conversationId: caller.originConversationId }),
       ...(caller.authKind !== undefined ? { authKind: caller.authKind } : {}),
       ...(nonBlank(caller.callerPrincipal) ? { callerPrincipal: caller.callerPrincipal } : {}),
       ...(caller.surface === 'plugin' && nonBlank(caller.callerPluginId) ? { callerPluginId: caller.callerPluginId } : {}),
@@ -420,10 +428,11 @@ export class CapabilityRegistry {
     });
   }
 
-  async executeTool(name: string, input: unknown, context: PluginToolContext, options: CapabilityExecutionOptions): Promise<unknown> {
+  async executeTool(name: string, input: unknown, context: PluginToolContext & Pick<PluginActionContext, 'expectedContract'>, options: CapabilityExecutionOptions): Promise<unknown> {
     const found = this.resolveTool(name, options);
     if (!found) throw new HelmxError('unknown_tool', `Tool is not registered: ${name}`, 404, { name });
     if ('spec' in found) {
+      if (context.expectedContract) throw new HelmxError('contract_mismatch', 'The bound action tool has been replaced', 409);
       const { pluginId, spec } = found;
       options.assertActive(pluginId);
       assertScopeAllows(pluginId, `Tool ${name}`, spec.scope, context.conversationId, options.getConversation);

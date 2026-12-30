@@ -13,8 +13,7 @@ export const CONVERSATION_MEMBERSHIP_CAPABILITY_ID = 'helmx.conversation-members
 
 /** Only the root initializer's provider can supply an inherited resource owner. */
 export interface ConversationMembershipCapability {
-  resolveMembership(conversationId: number): {
-    readonly rootConversationId: number
+  resolveRootMembership(rootConversationId: number): {
     readonly generation: number
     readonly owner: ResourceRef
   }

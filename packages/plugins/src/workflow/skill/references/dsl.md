@@ -181,7 +181,7 @@ Runs every item through the stages in order. Stages for different items can run 
 
 ### `action(actionId, input?, options?)` and `action.withMeta(actionId, input?, options?)`
 
-Calls the host action bus with schema validation and produces a deterministic ledger node. Use a fully qualified ID such as `builtin:workflow.list` or an unambiguous short ID. Options include `idempotent`, `label`, and `phase`.
+Calls the host action bus with schema validation and produces a deterministic ledger node. Use a fully qualified ID such as `builtin:workflow.list` or an unambiguous short ID. Options include `idempotent`, `label`, and `phase`. Set `idempotent: false` to disable retries. Only the provider or nested Node script can declare idempotence. `env.exec` always counts as non-idempotent. An unresolved intent blocks replay even for idempotent calls. Completed actions require current read access and the pinned target and contract before delivery. `workflow_delivery_failed` preserves the receipt and stops the run, including `action.withMeta`.
 
 - `action(...)` **throws on failure** (with the real error message / exit diagnostics); `parallel()` and `pipeline()` absorb non-fatal branch errors into `null`.
 - `action.withMeta(...)` never throws on business failure and returns `{ ok: boolean, output: T | null, error?: string }` (symmetric with `agent.withMeta`).
@@ -198,7 +198,7 @@ const check = await action("env.exec", {
   cwd: args.cwd,
   timeoutMs: 120000,
   allowFailure: true,
-}, { idempotent: true, label: "git-status" })
+}, { label: "git-status" })
 ```
 
 Use the host action catalog or `run_action({ actionId, describe: true })` to inspect an action's full schema before calling it.

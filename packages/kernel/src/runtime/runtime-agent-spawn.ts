@@ -22,6 +22,7 @@ import {
 } from '@helmx/protocol'
 import { assertSchemaCompilable } from '../plugins/schema.js'
 import type { SecretStash } from '../services/index.js'
+import { spawnCallerOf } from '../shared/node-resource.js'
 import type { ConversationService } from './conversation-service.js'
 import type { ResolvedAttachmentItem } from './conversation-service/attachments-submissions.js'
 import type { ConversationTracker } from './conversations.js'
@@ -73,6 +74,7 @@ interface RuntimeAgentSpawnDeps {
   readonly envFabric: ExecutionTargetPort
   readonly models: ModelRegistry
   readonly hookBridge: HookBridge
+  withParentInvocation<T>(parentId: number, operation: () => T, callerPluginId?: string): T
   readonly stashService: SecretStash
   readonly assertWritable?: () => void
   updateConversation(id: number, patch: ConversationPatch): Promise<ConversationSummary>
@@ -147,7 +149,9 @@ export class RuntimeAgentSpawn {
           request.onGateResult?.(gate)
         },
       }
-      const result = await this.spawnAgentObserved(observed, preResolvedForkAnchor)
+      // Keep the initiating plugin and parent in scope through hook calls, retargeting and gates.
+      const result = await this.deps.withParentInvocation(request.parentConversationId,
+        () => this.spawnAgentObserved(observed, preResolvedForkAnchor), spawnCallerOf(request))
       if (request.schema !== undefined) {
         const validation = validateJsonSchema(result, request.schema)
         if (!validation.ok) {
@@ -229,10 +233,20 @@ export class RuntimeAgentSpawn {
     return resolveCleanForkAnchor(this.deps.harness, request.parentConversationId)
   }
 
-  async spawnAgentObserved(request: AgentSpawnRequest, preResolvedForkAnchor?: number): Promise<unknown> {
+  private async spawnAgentObserved(request: AgentSpawnRequest, preResolvedForkAnchor?: number): Promise<unknown> {
+    // Hooks may handle the spawn without invoking the native continuation. A resumed
+    // child keeps its own node even when the parent has since moved.
+    const parentId = request.parentConversationId
+    const childId = request.resume !== undefined
+      ? resolveSpawnResumeId(this.agentSessions.forParent(parentId), request.resume)
+      : request.reattach?.conversationId
+    const child = childId === undefined ? undefined : this.deps.store.getConv(childId)
+    const nodeId = child?.parentConversationId === parentId
+      ? child.nodeId : request.nodeId ?? this.deps.store.getConv(parentId)?.nodeId
     if (request.attachments?.length) {
       await this.deps.conversations.resolveAuthorizedAttachments(request.parentConversationId, request.attachments)
     }
+    this.deps.toolDeps.assertNodeAccess(nodeId ?? 'local', 'run', parentId)
     return this.deps.hookBridge.runHookAround('agent_spawn', request, async (finalRequest) => {
       validateSpawnRequest(finalRequest, request.agentId)
       if (finalRequest.cwd !== request.cwd || finalRequest.nodeId !== request.nodeId || finalRequest.parentConversationId !== request.parentConversationId) {
@@ -256,7 +270,8 @@ export class RuntimeAgentSpawn {
         ? await this.deps.conversations.resolveAuthorizedAttachments(finalRequest.parentConversationId, finalRequest.attachments)
         : undefined
       using bindings = new DisposableStack()
-      return await runNativeSpawn(this.nativeDeps(finalRequest, resolvedAttachments, resolvedAnchor, bindings), finalRequest)
+      return await this.deps.withParentInvocation(finalRequest.parentConversationId, () =>
+        runNativeSpawn(this.nativeDeps(finalRequest, resolvedAttachments, resolvedAnchor, bindings), finalRequest))
     })
   }
 
@@ -431,6 +446,7 @@ export class RuntimeAgentSpawn {
     if (typeof input.path !== 'string' || input.path === '' || input.path.includes('\u0000')) {
       throw new HelmxError('validation_error', 'inspectNodePathUsage requires a non-empty path without NUL bytes', 400)
     }
+    this.deps.toolDeps.assertNodeAccess(input.nodeId, 'read')
     return this.deps.envFabric.inspectPathUsage(input.nodeId, input.path, input.signal)
   }
 }

@@ -4,6 +4,7 @@ import { strict as assert } from 'node:assert'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, it } from 'vitest'
+import { prepareTestAction } from './helpers/workflow-dsl-harness.js'
 import { precheckScriptSyntax, runWorkflow, type WorkflowHost, type WorkflowSpawnRequest, type WorkflowSpawnResult } from '../src/workflow/dsl/index.js'
 
 const examplesDir = fileURLToPath(new URL('../../../docs/workflows/examples', import.meta.url))
@@ -42,12 +43,13 @@ function makeHost(opts: {
       },
     } : {}),
     runGate: async () => { throw new Error('fake host：gate 应随 spawn/resume 结果回传，不得触发 runGate fallback') },
-    async invokeAction(actionId, input) {
+    prepareAction: prepareTestAction('test'),
+    async invokeAction(actionId, input, ctx) {
       const rec: ActionCall = { actionId, input: (input ?? {}) as Record<string, unknown> }
       actionCalls.push(rec)
       const fn = opts.actions?.[actionId]
       if (!fn) throw new Error(`fake host：未注册的动作 "${actionId}"`)
-      return { pluginId: actionId, actionId, result: fn(rec.input) }
+      await ctx.onCommitted(fn(rec.input))
     },
     ...(opts.workflows ? {
       loadWorkflow: async (ref) => {

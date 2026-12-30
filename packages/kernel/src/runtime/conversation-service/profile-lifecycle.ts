@@ -340,7 +340,8 @@ export function updateConversationConfiguration(
       entry: 'conversation.update',
     })
     const conversation = await requireSdkConversation(ctx.harness, id)
-    const previous = profile?.managedByPlugin ? await ctx.harness.snapshot(AgentDoc, conversation.id, BACKGROUND_CONTEXT) : undefined
+    const previous = assertBeforeCommit || profile?.managedByPlugin
+      ? await ctx.harness.snapshot(AgentDoc, conversation.id, BACKGROUND_CONTEXT) : undefined
     ctx.checkGuards(id, guard, assertBeforeCommit)
     if (profile) ctx.assertProfileActive(profile)
     await conversation.configure(
@@ -352,7 +353,7 @@ export function updateConversationConfiguration(
       checkRead()
       if (profile) ctx.assertProfileActive(profile)
     } catch (error) {
-      // The owner can stop while configure is committing. Restore only the fields this switch wrote.
+      // Authorization or the profile owner can change during configure. Restore only the fields this switch wrote.
       if (previous) await conversation.configure({
         ...(effectivePatchCwd !== undefined ? { cwd: previous.cwd ?? null } : {}),
         model: previous.model ?? null, thinkingLevel: previous.thinkingLevel ?? null,

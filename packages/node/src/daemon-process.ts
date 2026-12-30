@@ -210,7 +210,7 @@ export async function runDaemonProcess(options: {
     } else if (!json) {
       io.out(
         registered
-          ? `registered and ready (${hubUrl})\n`
+          ? (handle.currentProtocol()?.rpcVersion ? `registered and ready (${hubUrl})\n` : `registered for control only (${hubUrl})\n`)
           : 'registration pending (daemon will keep reconnecting with backoff if Hub is unreachable); see stderr logs\n',
       );
     }

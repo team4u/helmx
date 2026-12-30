@@ -5,7 +5,7 @@ import net from 'node:net'
 import { createBirpc } from 'birpc'
 import { WebSocket, type WebSocket as WsSocket } from 'ws'
 import { FileError, err, ok, type BinaryReader, type ExecutionEnv, type FileInfo, type Result } from '@earendil-works/pi-durable/env'
-import { HelmxError, pickDefinedFields, type NodeRegisterInput, type NodeRegisterResult } from '@helmx/protocol'
+import { HelmxError, NODE_RPC_OFFER, pickDefinedFields, type NodeCapabilities, type NodeRegisterInput, type NodeRegisterResult } from '@helmx/protocol'
 import { createNodeDaemon, type NodeDaemon } from '@helmx/node'
 import { useTempDir as makeDir, type CleanupRegistrar } from '@helmx/test-kit/node'
 import {
@@ -46,7 +46,7 @@ export function createTestFabric(t: CleanupRegistrar, options: FabricOpts = {}):
 export async function registerFakeNode(
   registry: NodeRegistry,
   nodeId: string,
-  options: Partial<Pick<NodeRegisterInput, 'hostname' | 'platform' | 'version' | 'installMode' | 'health' | 'capabilities'>> & { rpc?: Record<string, unknown> } = {},
+  options: Partial<Pick<NodeRegisterInput, 'hostname' | 'platform' | 'version' | 'installMode' | 'health'>> & { capabilities?: Partial<NodeCapabilities>; rpc?: Record<string, unknown> } = {},
 ): Promise<FakeSocket> {
   const socket = new FakeSocket()
   const rpc: Record<string, unknown> = { $close() {}, ...(options.rpc ?? {}) }
@@ -54,7 +54,8 @@ export async function registerFakeNode(
     socket as unknown as WsSocket,
     {
       nodeId, token: `${nodeId}:secret`, hostname: options.hostname ?? 'h', platform: options.platform ?? 'linux',
-      ...pickDefinedFields(options, 'version', 'installMode', 'health', 'capabilities'),
+      ...NODE_RPC_OFFER, capabilities: { ...NODE_RPC_OFFER.capabilities, upgrades: false, ...options.capabilities },
+      ...pickDefinedFields(options, 'version', 'installMode', 'health'),
     },
     () => rpc as never,
   )
@@ -142,7 +143,7 @@ export async function sendWsFrame(url: string, payload: string | ArrayBuffer | B
 export async function connectRawBirpcNode(
   t: CleanupRegistrar,
   wsUrl: string,
-  opts: { nodeId: string; secret?: string; platform?: string; version?: string; capabilities?: NodeRegisterInput['capabilities']; handlers?: Record<string, (...args: never[]) => unknown> },
+  opts: { nodeId: string; secret?: string; platform?: string; version?: string; capabilities?: Partial<NodeCapabilities>; handlers?: Record<string, (...args: never[]) => unknown> },
 ) {
   const ws = await openWs(`${wsUrl}?nodeId=${encodeURIComponent(opts.nodeId)}`)
   const receivedFrames: unknown[] = []
@@ -165,7 +166,7 @@ export async function connectRawBirpcNode(
     nodeId: opts.nodeId, token: `${opts.nodeId}:${opts.secret ?? 'secret'}`, hostname: 'fake-node',
     platform: 'platform' in opts ? (opts.platform ?? '') : 'linux',
     ...(opts.version !== undefined ? { version: opts.version } : {}),
-    ...(opts.capabilities !== undefined ? { capabilities: opts.capabilities } : {}),
+    ...NODE_RPC_OFFER, capabilities: { ...NODE_RPC_OFFER.capabilities, upgrades: false, envScanTree: false, envWatch: false, ...opts.capabilities },
   })
   return { ws, rpc, reg, receivedFrames, close }
 }

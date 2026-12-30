@@ -191,7 +191,7 @@ test('进行中分组的卡片更新保留空闲组续页和跨页选择', async
   }))
 })
 
-test.each([false, true])('同组刷新后只复用已重新核实的选择（选中行变化 %s）', async changed => {
+test.each(['sibling', 'selected', 'reordered'])('归档刷新后只复用已重新核实的选择（%s）', async change => {
   const roots = archived(2)
   const store = overviewStore({ conversations: roots, primaryTarget: { kind: 'overview', params: { bucket: 'archived' } } })
   const writes: unknown[] = []
@@ -202,11 +202,16 @@ test.each([false, true])('同组刷新后只复用已重新核实的选择（选
     await setOverviewBatchMode(container, true)
     await actClick(container.querySelector('.overview-card[data-conversation-id="2"]'))
     await act(async () => store.updateLive(live => ({ ...live, seq: live.seq + 1,
-      conversations: live.conversations.map(c => c.id === 1 ? { ...c, touchedAt: c.touchedAt + 1 }
-        : changed ? { ...c, stateChangeSeq: c.stateChangeSeq + 1 } : c),
+      conversations: live.conversations.map(c => {
+        if (c.id === 1) return change === 'reordered' ? { ...c, touchedAt: roots[1]!.touchedAt + 1 } : { ...c, pinned: true }
+        return change === 'selected' ? { ...c, stateChangeSeq: c.stateChangeSeq + 1 } : c
+      }),
     })))
-    await actClick(buttonByText(container, 'Pin (1)'))
-    assert.deepEqual(writes, changed ? [] : [{ pinned: true, expectedStateSeq: roots[1]!.stateChangeSeq }])
+    if (change === 'reordered') {
+      assert.deepEqual(cards(container), ['#1', '#2'])
+      assert.ok(buttonByText(container, 'Restore (0)').disabled)
+    } else await actClick(buttonByText(container, 'Pin (1)'))
+    assert.deepEqual(writes, change === 'sibling' ? [{ pinned: true, expectedStateSeq: roots[1]!.stateChangeSeq }] : [])
   }))
 })
 

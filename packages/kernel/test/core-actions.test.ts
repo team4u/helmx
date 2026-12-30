@@ -8,7 +8,7 @@ import { isHelmxError } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import fsp from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { describe, it, vi } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
@@ -46,6 +46,10 @@ import { assertThinking, harnessOf, pauseInput, pauseLookup, trackerOf } from '.
 import { apiCall, expectApi } from './helpers/http-api.js'
 import { submitAndWait, openTestRuntime } from './helpers/runtime-fixture.js'
 import { makeTestPlugin } from './helpers/plugin-fixture.js'
+
+// 会话 cwd 必须是目标平台的原生绝对路径（win32 节点拒绝不可映射的 POSIX 根），且不能沿用进程默认 cwd：
+// Windows CI 的 C:\Users\runneradmin\… 会命中 'ra' 之类的子串搜索，让标题搜索用例随环境漂移。
+const fixtureDir = resolve('/fixture')
 
 const useCoreRuntime = (t: CleanupRegistrar) =>
   openTestRuntime(t, { pluginManagementProvider: createPluginManagement, prefix: 'helmx-core-actions-' })
@@ -88,6 +92,35 @@ async function assertSearchResolvesEntry(
 }
 
 describe('Core actions (core:*) parity, discovery, and security invariants', () => {
+  it('binds the same process subject to dedicated HTTP and core Action point reads', async t => {
+    const k = await useCoreRuntime(t)
+    const caller = await k.conversations.createConversation()
+    const { id } = await k.conversations.createConversation()
+    const token = k.processTokenForScope({ nodeId: 'local', conversationId: caller.id })
+    const handle = createHubHandler(k)
+    const dir = join(k.dataDir, 'resource-access')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'policy.json'), JSON.stringify({ version: 1, groups: [], subjects: [
+      { id: `agent:${caller.id}`, groups: [], grants: [] },
+    ] }))
+    for (const [action, suffix, extra] of [
+      ['get', '?view=summary', { view: 'summary' }], ['entry', '/entries/1', { entryId: 1 }],
+      ['queued_input', '/queued-input/1', { submissionId: 1 }], ['artifacts_list', '/artifacts', {}],
+    ] as const) {
+      const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' }
+      for (const request of [
+        new Request(`http://hub/api/conversations/${id}${suffix}`, { headers }),
+        new Request(`http://hub${actionPath('conversations', action)}`, {
+          method: 'POST', headers, body: JSON.stringify({ conversationId: id, input: { conversationId: id, ...extra } }),
+        }),
+      ]) {
+        const response = await handle(request)
+        assert.equal(response.status, 403, request.url)
+        assert.equal((await response.json() as { error: { code: string } }).error.code, 'resource_forbidden')
+      }
+    }
+  })
+
   it('filters pinned and unpinned conversation list pages on HTTP', async (t) => {
     const k = await useCoreRuntime(t)
     const tag = 'pin-filter'
@@ -103,9 +136,9 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
   it('opts into archive and child title search by Pinyin, initials and compact subsequence on list pages', async (t) => {
     const k = await useCoreRuntime(t)
     const tag = 'fuzzy-list'
-    const archived = await k.conversations.createConversation({ title: '重构归档报告', tags: [tag, ARCHIVED_TAG, 'release audit'] })
+    const archived = await k.conversations.createConversation({ title: '重构归档报告', cwd: fixtureDir, tags: [tag, ARCHIVED_TAG, 'release audit'] })
     const child = await k.conversations.createConversation({ title: '重构工作记录', parentConversationId: archived.id, tags: [tag] })
-    const english = await k.conversations.createConversation({ title: 'API Design Review', tags: [tag] })
+    const english = await k.conversations.createConversation({ title: 'API Design Review', cwd: fixtureDir, tags: [tag] })
     const params = (q: string) => `/api/conversations?tag=${tag}&q=${encodeURIComponent(q)}`
     const list = async (input: ConversationListQuery): Promise<ConversationListPage> => postOk(k, 'conversations', 'list', { tag, ...input })
     const ids = (page: ConversationListPage) => page.conversations.map(c => c.id)
@@ -194,7 +227,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
 
   it('queries one group in both directions and anchors to exact root or child rows', async (t) => {
     const k = await useCoreRuntime(t)
-    const create = (title: string, parentConversationId?: number) => k.conversations.createConversation({ title, parentConversationId, cwd: parentConversationId === undefined ? '/fixture' : undefined })
+    const create = (title: string, parentConversationId?: number) => k.conversations.createConversation({ title, parentConversationId, cwd: parentConversationId === undefined ? fixtureDir : undefined })
     const snapshot = k.events.currentSnapshot()
     const root = await create('query-fixture root')
     const child = await create('query-fixture child', root.id)
@@ -244,7 +277,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.equal(row?.childMatch?.id, leaf.id)
     assert.deepEqual(row?.ancestorPath.map(a => a.id), [root.id, child.id])
     assert.equal(row?.targetStateChangeSeq, leaf.stateChangeSeq)
-    const numeric = { q: String(leaf.id), project: '/fixture' }
+    const numeric = { q: String(leaf.id), project: fixtureDir }
     const matches = await query(numeric)
     assert.deepEqual(matches.groups.map(group => [group.key, group.count]), [['pinned', 1], ['bucket:idle', 1]])
     assert.deepEqual(ids(matches), [leaf.id])
@@ -253,7 +286,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.deepEqual(childSelection.page?.selection?.map(row => [row.rowId, row.root]), [[leaf.id, undefined]])
     assert.equal(snapshot.conversations.some(c => c.id === root.id), false)
     assert.deepEqual(ids(await query({ q: `#${root.id}`, rootsOnly: true, source: 'human' })), [root.id])
-    assert.deepEqual(ids(await query({ q: String(leaf.id), project: '/fixture', rootsOnly: true })), [unrelated.id])
+    assert.deepEqual(ids(await query({ q: String(leaf.id), project: fixtureDir, rootsOnly: true })), [unrelated.id])
     for (const invalid of [
       { ...filters, groupKey: 'node:other', after: first.page.nextCursor },
       { ...filters, q: 'different', groupKey, after: first.page.nextCursor },
@@ -319,7 +352,16 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.deepEqual(allQuiet.page?.rows.map(row => row.root.id), [latest.id, olderCreation.id, newerTie.id, olderTie.id])
     const idle = await query({ bucket: 'idle', scope: request.scope })
     assert.equal(idle.counts.idle, 5)
-    assert.deepEqual(idle.page?.rows.map(row => row.root.id), [pinned.id, latest.id, newerTie.id, olderTie.id, olderCreation.id])
+    assert.deepEqual(idle.page?.rows.map(row => row.root.id), [pinned.id, latest.id, olderCreation.id, newerTie.id, olderTie.id])
+    const input = { bucket: 'idle', scope: request.scope, groupKey: 'flat', limit: 2 } as const
+    const page = await query(input)
+    const next = { ...input, after: page.page!.nextCursor! }
+    assert.deepEqual((await query(next)).page?.rows.map(row => row.rowId), [olderCreation.id, newerTie.id])
+    k['store'].setConversationTouch(olderTie.id, baseTime + 500, 1)
+    await apiErr(k, 'POST', '/api/conversations/query', 409, 'conversation_query_rows_changed', next)
+    assert.deepEqual((await query(input)).page?.rows.map(row => row.rowId), [pinned.id, olderTie.id])
+    k['store'].setConversationTouch(olderTie.id, baseTime + 100, 2)
+    assert.deepEqual((await query({ ...next, selectionOnly: true })).page?.selection?.map(row => row.rowId), [olderCreation.id, newerTie.id])
     assert.equal((await query({ ...request, scope: `groups:${pluginId}/directory/` })).page?.rows[0]?.root.id, independent.id)
     await apiErr(k, 'POST', '/api/conversations/query', 400, 'validation_error', { ...request, q: 'latest' })
   })
@@ -398,15 +440,15 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const root = await k.conversations.createConversation({ title: 'Root' })
     const child = await k.conversations.createConversation({ parentConversationId: root.id })
     const filters = { q: `#${root.id}`, rootsOnly: true }
-    const scan = vi.spyOn(k['store'], 'scanConvs')
+    const scan = vi.spyOn(k['store'], 'scanConvsByRecency')
     t.onTestFinished(() => scan.mockRestore())
     const sidebar = await k.queryConversationTrees({ ...filters, includeOptions: false })
     assert.equal(sidebar.page?.rows[0]?.descendantCount, 1)
     assert.equal(sidebar.options, undefined)
     assert.equal((await k.queryConversationTrees({ ...filters, q: `#${child.id}`, includeOptions: false })).page, null)
-    assert.equal(scan.mock.calls.some(([sort]) => sort === 'createdAt'), false)
+    assert.equal(scan.mock.calls.length, 0)
     const overview = await k.queryConversationTrees(filters)
-    assert.equal(scan.mock.calls.filter(([sort]) => sort === 'createdAt').length, 1)
+    assert.equal(scan.mock.calls.length, 1)
     assert.equal(overview.rowsRevision, sidebar.rowsRevision)
     assert.ok(overview.options?.profiles.some(profile => profile.id === root.profileId))
     assert.deepEqual(overview.page, sidebar.page)
@@ -664,7 +706,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.equal(scoped.counts.all, 2)
     assert.equal(scoped.groups[0]?.count, 2)
     assert.deepEqual(scoped.options?.sources, { human: 1, automated: 0, archived: 0 })
-    assert.deepEqual(scoped.options?.projects, [{ id: k.dataDir, label: k.dataDir.split('/').at(-1) }])
+    assert.deepEqual(scoped.options?.projects, [{ id: k.dataDir, label: basename(k.dataDir) }])
     assert.equal(scoped.page?.rows.length, 1)
     assert.deepEqual((await query({ q: 'linked workspace', groupBy: directoryKey })).groups.map(g => g.key), [`${directoryKey}/nested/group`])
     assert.equal((await query({ q: 'linked workspace', rootsOnly: true, includeDirectoryMatches: false })).page, null)
@@ -795,7 +837,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     move(root.id, 'a')
     const response = await handleApi(new Request(`http://hub${path}${encodeURIComponent(scope)}&name=photo.bin`, {
       method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: new Uint8Array([255, 0, 1]),
-    }), k)
+    }), k, undefined, { authKind: 'user' })
     assert.equal(response.status, 201)
     const uploaded = await response.json() as { id: string }
     assert.deepEqual([...await k.artifacts.readBuffer(uploaded.id)], [255, 0, 1])
@@ -1025,7 +1067,8 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.equal(query({ viewedConversationIds: [12] }).counts.unread_done, 0)
     const first = query({ bucket: 'running', limit: 1 })
     const next = query({ bucket: 'running', groupKey: first.page!.groupKey, after: first.page!.nextCursor, limit: 1 })
-    const live = [...first.page!.rows, ...next.page!.rows].find(row => row.root.id === 10)!
+    const live = first.page!.rows[0]!
+    assert.equal(live.root.id, 10)
     assert.equal(live.runningSince, now - 5000)
     assert.equal(live.activeSourceId, 11)
     assert.equal(live.root.unread, true)
@@ -1045,11 +1088,12 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       directories: { directories: new Map(), unavailableDirectories: new Set() }, redact: text => text,
     })
     assert.deepEqual(projectIndex.metadata.groups.map(group => [group.key, group.count]), [['project', 1], ['project:none', 1]])
-    const compacting = query({ bucket: 'running' }).page?.rows[0]
+    const compacting = next.page?.rows[0]
     assert.equal(compacting?.root.id, 30)
     assert.equal(compacting?.compacting, true)
     const dates = query({ groupBy: 'date', timeZone: 'America/Los_Angeles', anchorRowId: 40 })
     assert.deepEqual(dates.groups.map(group => [group.key, group.count]), [['date:today', 2], ['date:yesterday', 3]])
+    assert.deepEqual(query({ q: 'shared' }).page?.rows.map(row => row.rowId), [20, 21, 23])
     const search = { groupBy: 'date', timeZone: 'America/Los_Angeles', q: 'shared' }
     assert.deepEqual(query({ ...search, groupKey: 'date:today' }).page?.rows.map(row => row.rowId), [21])
     assert.deepEqual(query({ ...search, groupKey: 'date:yesterday' }).page?.rows.map(row => row.rowId), [20, 23])
@@ -1087,7 +1131,9 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     t.onTestFinished(() => { restricted.dispose(); allowed.dispose() })
     assert.equal((await call(path, input, allowed.token)).status, 403)
     assert.equal((await call(action, { input }, restricted.token)).status, 403)
-    for (const response of [await call(path, input, token), await call(path, input, k.processToken), await call(action, { input }, allowed.token)]) {
+    assert.equal((await call(path, input, k.processToken)).status, 403)
+    const agent = k.processTokenForScope({ nodeId: 'local', conversationId: 1 })
+    for (const response of [await call(path, input, token), await call(path, input, agent), await call(action, { input }, allowed.token)]) {
       const result = await response.json() as ConversationTreeQueryResult
       assert.equal(response.status, 200, JSON.stringify(result))
       assert.deepEqual(result.page, direct.page)
@@ -1728,7 +1774,13 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.deepEqual(((await expectApi(k, 'GET', '/api/asks?conversationId=1&status=pending')) as Array<{ id: string }>).map((a) => a.id), ['ask-answer-test', 'ask-cancel-test'])
     assert.deepEqual(await expectApi(k, 'GET', `/api/asks?conversationId=${subConv.id}&status=pending`), [])
 
-    await postErr(k, 'asks', 'answer', { id: 'ask-answer-test', answers: { ok: 'yes' } }, 409, 'self_mutation_forbidden', 1)
+    const agentToken = k.processTokenForScope({ nodeId: 'local', conversationId: 1 })
+    const self = await createHubHandler(k)(new Request(`http://hub${actionPath('asks', 'answer')}`, {
+      method: 'POST', headers: { authorization: `Bearer ${agentToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ input: { id: 'ask-answer-test', answers: { ok: 'yes' } } }),
+    }))
+    assert.equal(self.status, 409)
+    assert.equal((await self.json() as { error: { code: string } }).error.code, 'self_mutation_forbidden')
     const selfTool = await runActionTool(k, { actionId: 'core:asks.answer', input: { id: 'ask-answer-test', answers: { ok: 'yes' } } }, 1)
     assert.equal(selfTool.isError, true); assert.match(selfTool.text, /cannot invoke core:asks\.answer on itself/i)
 

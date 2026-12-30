@@ -74,7 +74,7 @@ export async function waitForNodesOnline(options: NodeJoinGraceOptions): Promise
     }
     const timer = setTimeout(finish, Math.max(0, deadline - now()))
     const unsubscribe = onNodeChanged((nodeId, online) => {
-      if (!online || !pending.has(nodeId)) return
+      if (!online || !pending.has(nodeId) || !isOnline(nodeId)) return
       pending.delete(nodeId)
       if (pending.size === 0) finish()
     })

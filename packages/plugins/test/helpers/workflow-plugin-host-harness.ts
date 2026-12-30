@@ -7,6 +7,8 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import {
   HelmxError,
+  pinAction,
+  type ActionManifest,
   type AgentSpawnRequest,
   type ConversationInit,
   type ConversationSummary,
@@ -135,14 +137,29 @@ export class WorkflowPluginBackendStub extends PluginHostBackendFixtureBase {
   }
 }
 
+export const withTestContract = (manifest: ActionManifest) => ({ ...manifest, contract: pinAction(manifest) })
+
+export const testRunContext = {
+  assertResourceAccess() {},
+  captureDelegation: () => ({ subjects: ['plugin:builtin:workflow'], query: false }),
+}
+export const testDslSnapshot = { dslVersion: 1, delegation: testRunContext.captureDelegation() }
+
 export function makeWorkflowServiceHost(
   overrides: Partial<WorkflowServiceHost> & { cwd?: string } = {},
 ): WorkflowServiceHost {
-  const { cwd, ...rest } = overrides
+  const { cwd, invokeAction, listActions, ...rest } = overrides
   return {
+    ...testRunContext,
     async spawnAgent() { throw new Error('unexpected spawnAgent in test host') },
-    async invokeAction() { throw new Error('unexpected invokeAction in test host') },
-    listActions: () => [],
+    async invokeAction(p, a, input, context) {
+      if (!invokeAction) throw new Error('unexpected invokeAction in test host')
+      const result = await invokeAction(p, a, input, context)
+      await context?.onCommitted?.(result)
+      return result
+    },
+    listActions: () => listActions?.().map(withTestContract) ?? [],
+    prepareAction: () => ({ idempotent: false }),
     getConversation: (id) => makeConversationSummary({ id, ...(cwd !== undefined ? { cwd } : {}) }),
     async abortConversationGuarded() {},
     emitEvent() {},

@@ -16,7 +16,7 @@ test('local and real daemon report filesystem changes, stop and disconnect', asy
   const cwd = useTempDir(t, 'helmx-watch-')
   const hub = await startTestHub(t, 'watcher')
   const daemon = await hub.startDaemon()
-  assert.equal(hub.registry.get('watcher')?.capabilities?.envWatch, true)
+  assert.equal(hub.registry.get('watcher')?.protocol.capabilities.envWatch, true)
   for (const id of ['local', 'watcher']) {
     const env = hub.fabric.execution.envFor(id, cwd)
     const changed = deferred<void>()
@@ -48,7 +48,7 @@ test('birpc queues early changes, collapses overflow, validates events and isola
   let count = 2
   let id = ''
   const connect = () => connectRawBirpcNode(t, hub.wsUrl, {
-    nodeId: 'peer', capabilities: { upgrades: true, envWatch: true }, handlers: {
+    nodeId: 'peer', capabilities: { envWatch: true }, handlers: {
       envWatchOpen({ watchId }: EnvWatchOpen) {
         id = watchId
         for (let i = 0; i < count; i++) {
@@ -62,7 +62,7 @@ test('birpc queues early changes, collapses overflow, validates events and isola
       },
     },
   })
-  const legacy = await connectRawBirpcNode(t, hub.wsUrl, { nodeId: 'peer', capabilities: { upgrades: true } })
+  const legacy = await connectRawBirpcNode(t, hub.wsUrl, { nodeId: 'peer', capabilities: { envWatch: false } })
   const unsupported = await env.watch(target, () => undefined, ctx)
   assert.ok(!unsupported.ok && unsupported.error.code === 'not_supported')
   assert.equal(legacy.receivedFrames.some(frame => (frame as { m?: string }).m === 'envWatchOpen'), false)

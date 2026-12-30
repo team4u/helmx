@@ -611,6 +611,12 @@ export async function deactivatePlugin(
   // No await between the last occupancy check and closing admission.
   assertPluginIdle(state, ctx.tracker, ctx.providers);
   state.phase = 'deactivating';
+  if (!remove && options.force === true) {
+    markDependentsBroken(ctx.plugins, pluginId, dep => {
+      notifyProvided(dep, ctx);
+      ctx.emitPluginChanged(dep);
+    });
+  }
   let stopError: { err: unknown } | undefined;
   let persistError: { err: unknown } | undefined;
   try { await teardownPluginState(state, ctx); } catch (err) { stopError = { err }; }
@@ -620,12 +626,6 @@ export async function deactivatePlugin(
     state.epoch += 1;
     state.phase = 'idle';
     state.lastError = undefined;
-    if (options.force === true) {
-      markDependentsBroken(ctx.plugins, pluginId, dep => {
-        notifyProvided(dep, ctx);
-        ctx.emitPluginChanged(dep);
-      });
-    }
     try { await persistEnabled(ctx.configStore, state, false); } catch (err) { persistError = { err }; }
   }
   settleLifecycleChanged(state, stopError, persistError, () => ctx.emitPluginChanged(state));

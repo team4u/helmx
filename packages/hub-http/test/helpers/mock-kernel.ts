@@ -48,7 +48,23 @@ export type HttpTestPorts = {
 }
 
 export function createHttpTestKernel(ports: HttpTestPorts): NodeServerKernelTarget {
-  return ports as NodeServerKernelTarget
+  const host = ports.plugins instanceof PluginHost ? ports.plugins
+    : new PluginHost({ dataDir: ports.dataDir ?? '.', docs: new MemoryDocStore(), host: createPluginHostBackendFixture() })
+  const plugins = ports.plugins === host ? host : {
+    withInvocation: host.withInvocation.bind(host),
+    assertResourceAccess: host.assertResourceAccess.bind(host),
+    assertConversationAccess: host.assertConversationAccess.bind(host),
+    ...ports.plugins,
+  }
+  const conversations = {
+    guardConversationRead(id: number) {
+      const check = () => plugins.assertConversationAccess(id, 'read')
+      check()
+      return check
+    },
+    ...ports.conversations,
+  }
+  return { ...ports, plugins, conversations } as NodeServerKernelTarget
 }
 
 export function createHttpServices(dataDir: string) {
@@ -271,7 +287,7 @@ export async function callMockApi(
 ): Promise<{ status: number; code?: string; json: Record<string, unknown> }> {
   try {
     const options = typeof body === 'string' ? { raw: body } : { body }
-    const response = await handleApi(hubRequest(method, path, { baseUrl: 'http://hub', ...options }), kernel)
+    const response = await handleApi(hubRequest(method, path, { baseUrl: 'http://hub', ...options }), kernel, undefined, { authKind: 'user' })
     const json = (await response.json().catch(() => undefined)) as Record<string, unknown> & { error?: { code?: string } }
     return { status: response.status, code: json?.error?.code, json }
   } catch (error) {

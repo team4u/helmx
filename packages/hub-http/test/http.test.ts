@@ -763,7 +763,7 @@ test('artifacts: list/content, UTF-8 disposition, raw binary, forged metadata/sy
   assert.ok((await call<{ id: string }[]>('GET', `/api/conversations/${ROOT_ID}/artifacts`)).body.some((a) => a.id === meta.id))
   const content = await call('GET', `/api/artifacts/${meta.id}/content?inline=1`)
   assert.equal(content.headers.get('content-type'), 'text/markdown')
-  assert.equal(content.headers.get('cache-control'), 'private, max-age=31536000, immutable')
+  assert.equal(content.headers.get('cache-control'), 'private, no-store')
   assert.equal(content.headers.get('content-disposition'), 'inline; filename="note.md"; filename*=UTF-8\'\'note.md')
   await check('GET', '/api/artifacts/no-such-id/content', 404)
 

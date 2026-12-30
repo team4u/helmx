@@ -1,7 +1,7 @@
 /**
  * dsl/types.ts — Pure deterministic DSL engine contracts (zero kernel/storage dependencies).
  */
-import type { AgentExecutionInfo, AgentGateResult, AgentSpawnRequest } from '@helmx/protocol'
+import type { ActionManifest, ActionPin, AgentExecutionInfo, AgentGateResult, AgentSpawnRequest } from '@helmx/protocol'
 import type {
   WorkflowNodeState,
   WorkflowProgressEntry,
@@ -61,6 +61,19 @@ export interface AgentWithMetaResult<T = unknown> {
   gate?: WorkflowGateResult
 }
 
+export interface ActionBinding {
+  runId: string
+  pin: ActionPin
+  manifest: ActionManifest
+  request: string
+  target?: string
+}
+
+export interface PreparedAction {
+  binding: ActionBinding
+  idempotent: boolean
+}
+
 type EntryBase = { index: number; key: string }
 
 type JournalEntryBody =
@@ -78,8 +91,8 @@ type JournalEntryBody =
       timedOut?: boolean
     })
   | (EntryBase & { type: 'agent_started'; attempt?: number; requestId: string; execution: JournalAgentExecution })
-  | (EntryBase & { type: 'action_started'; idempotent?: true })
-  | (EntryBase & { type: 'action'; ok: boolean; result?: unknown; error?: string; idempotent?: true })
+  | (EntryBase & { type: 'action_started'; binding: ActionBinding | 'node-script'; idempotent?: true })
+  | (EntryBase & { type: 'action'; binding: ActionBinding | 'node-script' | 'preflight'; ok: boolean; result?: unknown; error?: string; idempotent?: true })
   | (EntryBase & { type: 'sleep_started'; startedAt: number; durationMs: number })
   | (EntryBase & { type: 'sleep'; ok: true; durationMs: number })
 
@@ -157,13 +170,13 @@ export interface WorkflowHost {
   prepareAction?(
     actionId: string,
     input: unknown,
-    context: { index: number; signal?: AbortSignal },
-  ): Promise<{ pluginId: string; actionId: string; idempotent?: boolean }>
+    context: { index: number; signal?: AbortSignal; expected?: ActionBinding; readResult?: boolean },
+  ): PreparedAction
   invokeAction(
     actionId: string,
     input: unknown,
-    context: { index: number; signal?: AbortSignal; depth: number },
-  ): Promise<{ pluginId: string; actionId: string; result: unknown }>
+    context: { index: number; signal?: AbortSignal; depth: number; binding: ActionBinding; onCommitted(result: unknown): Promise<void> },
+  ): Promise<void>
   runNodeScript?(
     request: WorkflowNodeScriptCallRequest,
   ): Promise<{ result: unknown; output?: string; nodeId?: string; effectiveCwd?: string }>

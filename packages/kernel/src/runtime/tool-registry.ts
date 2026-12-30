@@ -167,7 +167,7 @@ export class RuntimeToolRegistry {
                 catch (err) { if (!(err instanceof Error && err.message.includes('has settled'))) throw err }
               }
             }
-            const result = await host.executeTool(spec.name, args, call)
+            const result = await host.executeTool(spec.name, args, spec.contract ? { ...call, expectedContract: spec.contract } : call)
             const schemaOpts = { ...schemas, toolName: spec.name, callId }
             return (spec.sourceKind === 'action'
               ? actionToolResult(result, args, redact, { ...schemaOpts, projectPresentationMeta: spec.projectPresentationMeta, formatOutput: spec.formatOutput })

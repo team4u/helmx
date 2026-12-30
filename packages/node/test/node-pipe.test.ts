@@ -5,7 +5,7 @@ import path from 'node:path';
 import { PassThrough, type Duplex } from 'node:stream';
 import { test } from 'vitest';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { NODE_PIPE_FRAME } from '@helmx/protocol';
+import { NODE_PIPE_FRAME, NODE_RPC_OFFER } from '@helmx/protocol';
 import { deferred, waitFor } from '@helmx/test-kit';
 import { useTempDir } from '@helmx/test-kit/node';
 import { createDaemonConnectionManager, type HubSideFunctions } from '../src/daemon/connection.js';
@@ -203,18 +203,18 @@ test('DaemonConnectionManager advertises capabilities, separates detachable/bloc
 
   conn.connect();
   assert.equal(await conn.waitUntilRegistered(10_000), true);
-  assert.deepEqual(hub.registrations[0]?.capabilities, { upgrades: true, pipeProcess: true, envScanTree: true, envWatch: true });
+  assert.deepEqual(hub.registrations[0]?.capabilities, NODE_RPC_OFFER.capabilities);
 
   type DaemonRegisterArg = Parameters<HubSideFunctions['register']>[0];
-  const _valid: DaemonRegisterArg = { nodeId: 'n', token: 'n:s', hostname: 'h', platform: 'linux', capabilities: { upgrades: true, pipeProcess: true, envScanTree: true, envWatch: true } };
+  const _valid: DaemonRegisterArg = { ...NODE_RPC_OFFER, nodeId: 'n', token: 'n:s', hostname: 'h', platform: 'linux' };
   assert.equal(_valid.capabilities.envWatch, true);
   // @ts-expect-error omitting capabilities.envScanTree must fail compilation on daemon registration
-  const _missingEnvScanTree: DaemonRegisterArg = { nodeId: 'n', token: 'n:s', hostname: 'h', platform: 'linux', capabilities: { upgrades: true, pipeProcess: true, envWatch: true } };
+  const _missingEnvScanTree: DaemonRegisterArg = { ..._valid, capabilities: { ..._valid.capabilities, envScanTree: undefined } };
   // @ts-expect-error daemon registrations must declare envWatch
-  const _missingWatch: DaemonRegisterArg = { ..._valid, capabilities: { upgrades: true, pipeProcess: true, envScanTree: true } };
+  const _missingWatch: DaemonRegisterArg = { ..._valid, capabilities: { ..._valid.capabilities, envWatch: undefined } };
   void _missingWatch;
   // @ts-expect-error omitting capabilities altogether must fail compilation on daemon registration
-  const _missingCapabilities: DaemonRegisterArg = { nodeId: 'n', token: 'n:s', hostname: 'h', platform: 'linux' };
+  const _missingCapabilities: DaemonRegisterArg = { ..._valid, capabilities: undefined };
   void _missingEnvScanTree;
   void _missingCapabilities;
 

@@ -223,7 +223,7 @@ export class HubClient {
     const headers = this.authHeaders()
     const { pluginId, id, contract } = action
     try {
-      if (contract) assertPin(contract, pinAction(action, 1))
+      if (contract) assertPin(contract, pinAction(action))
       return await this.rpc.invokeAction(pluginId, id, input, conversationId, {
         headers, signal: this.signalFor(timeoutMs), expectedContract: contract,
       })

@@ -178,7 +178,11 @@ export async function assertNoVaultOverlapOnNode(
 }
 
 export function readVaultSources(doc: NotesSourcesDoc | undefined): NotesVaultSource[] {
-  return readSources(doc, (value) => targetPathShape(value) !== undefined)
+  const sources = readSources(doc, (value) => targetPathShape(value) !== undefined)
+  if (doc && (!Array.isArray(doc.vaults) || sources.length !== doc.vaults.length)) {
+    throw new HelmxError('invalid_vault_sources', 'Invalid or ambiguous Notes Vault registration', 409)
+  }
+  return sources
 }
 
 export function parseNoteReferenceId(rawRefId: string): { vaultId: string; relPath: string } {

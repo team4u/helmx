@@ -8,10 +8,10 @@ import { assertPin, type ActionPin } from './resource-contract.js'
 export const ACTION_VERSION_HEADER = 'x-helmx-action-version'
 export const ACTION_FINGERPRINT_HEADER = 'x-helmx-action-fingerprint'
 // SHA-256 of the frozen bootstrap description (UTF-8, no newline):
-// GET /api/actions v1 -> ActionManifest[] {pluginId:string,id:string,stable?:true,contract?:{pluginId:string,actionId:string,version:1,fingerprint:sha256}}
+// GET /api/actions v1 -> ActionManifest[] {pluginId:string,id:string,stable?:true,contract?:{pluginId:string,actionId:string,version:positiveSafeInteger,fingerprint:sha256}}
 export const ACTION_CATALOG_HEADERS = Object.freeze({
   [ACTION_VERSION_HEADER]: '1',
-  [ACTION_FINGERPRINT_HEADER]: 'd75d569b9b8d8e3725f2ba6e7db5d1379f9e17c3cef2f5a8172858d359edb81f',
+  [ACTION_FINGERPRINT_HEADER]: 'c4a614f705e6babfbc2d1745f15979dacdb22be82fb08dbf9edd5b1a69229dd6',
 })
 
 export class CoreRpcError extends Error {
@@ -135,7 +135,7 @@ async function parseError(res: Response): Promise<CoreRpcError> {
 }
 
 function checkedActionPin(pluginId: string, actionId: string, pin: ActionPin, previous?: ActionPin): ActionPin {
-  const current = { pluginId, actionId, version: 1, fingerprint: pin?.fingerprint }
+  const current = { pluginId, actionId, version: pin?.version, fingerprint: pin?.fingerprint }
   try {
     assertPin(pin, current)
     if (previous) assertPin(previous, current)
@@ -217,12 +217,14 @@ export function createCoreRpcClient<TSnapshot extends CoreRpcAuthSnapshot = Core
         const { pluginId, id, contract, stable } = action ?? {}
         const key = actionKey(pluginId, id)
         const previous = bindings.get(key)
-        if (contract === undefined && stable === undefined && !previous && !next.get(key)) {
+        if (typeof pluginId !== 'string' || !pluginId.trim() || typeof id !== 'string' || !id.trim() || next.has(key)) {
+          throw new CoreRpcError('contract_mismatch', 'Invalid or duplicate Action identity', 409)
+        }
+        if (contract === undefined && stable === undefined && !previous) {
           next.set(key, undefined)
           continue
         }
-        if (typeof pluginId !== 'string' || !pluginId || typeof id !== 'string' || !id || !contract ||
-            (stable !== undefined && stable !== true) || next.has(key)) {
+        if (!contract || (stable !== undefined && stable !== true)) {
           throw new CoreRpcError('contract_mismatch', 'Invalid or duplicate Action contract', 409, { pluginId, actionId: id })
         }
         next.set(key, checkedActionPin(pluginId, id, contract, previous))

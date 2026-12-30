@@ -1,10 +1,12 @@
+import { HelmxError } from '@helmx/protocol'
+
 /** Charge even tiny frames for the space held by their queue entries. */
 export const frameCost = (bytes: number) => Math.max(128, bytes)
 
 /** A single demand-driven FIFO owns unread bytes and cancellation. Replay is pulled
  * separately so a snapshot larger than the live budget can precede buffered events. */
 export class StreamOutput {
-  private readonly pending = new Map<string | symbol, Uint8Array>()
+  private readonly pending = new Map<string | symbol, { chunk: Uint8Array; beforeDelivery?: () => void }>()
   private controller?: ReadableStreamDefaultController<Uint8Array>
   private waiting = false
   private cost = 0
@@ -22,8 +24,9 @@ export class StreamOutput {
   get unread() { return this.pending.size > 0 }
   get remaining() { return this.budget - this.cost }
 
-  write(chunk: Uint8Array, key: string | symbol = Symbol()): boolean {
+  write(chunk: Uint8Array, key: string | symbol = Symbol(), beforeDelivery?: () => void): boolean {
     if (this.done) return false
+    try { beforeDelivery?.() } catch (error) { this.close(error); return false }
     if (this.waiting) {
       this.waiting = false
       this.controller!.enqueue(chunk)
@@ -31,9 +34,9 @@ export class StreamOutput {
     }
     // Replacement preserves the original FIFO slot. Unkeyed writes never coalesce.
     const previous = this.pending.get(key)
-    const delta = frameCost(chunk.byteLength) - (previous ? frameCost(previous.byteLength) : 0)
+    const delta = frameCost(chunk.byteLength) - (previous ? frameCost(previous.chunk.byteLength) : 0)
     if (delta > this.remaining) return false
-    this.pending.set(key, chunk)
+    this.pending.set(key, { chunk, beforeDelivery })
     this.cost += delta
     return true
   }
@@ -47,7 +50,8 @@ export class StreamOutput {
     this.controller = undefined
     try { this.onClose(error) } finally {
       try {
-        if (error === undefined) output?.close()
+        // Shutdown can publish final events after the policy host closes. Discard them and end the subscription.
+        if (error === undefined || (error instanceof HelmxError && error.code === 'plugin_host_disposed')) output?.close()
         else output?.error(error)
       } catch { /* Already cancelled. */ }
     }
@@ -70,7 +74,9 @@ export class StreamOutput {
           if (this.done || initial?.(output)) return
           const entry = this.pending.entries().next().value
           if (!entry) { this.waiting = true; return }
-          const [key, chunk] = entry
+          const [key, { chunk, beforeDelivery }] = entry
+          // Revocation can happen after publication, while the reader is backpressured.
+          beforeDelivery?.()
           this.pending.delete(key)
           this.cost -= frameCost(chunk.byteLength)
           output.enqueue(chunk)

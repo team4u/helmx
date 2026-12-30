@@ -304,6 +304,8 @@ export function createWorkflowPlugin(): PluginDefinition {
         host: createWorkflowEngineHost({
           host: {
             spawnAgent: (r) => ctx.host.spawnAgent(r),
+            assertResourceAccess: (...args) => ctx.host.assertResourceAccess(...args),
+            captureDelegation: () => ctx.host.captureDelegation(),
             invokeAction: (p, a, i, c) => ctx.host.invokeAction(p, a, i, c),
             prepareAction: (p, a, i, c) => ctx.host.prepareAction(p, a, i, c),
             execEnv: (r, o) => ctx.host.execEnv(r, o),

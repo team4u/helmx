@@ -98,7 +98,7 @@ return { summary, aOk: a?.ok ?? false, bOk: b?.ok ?? false }
 | `pipeline(items, ...stages)` | 多元素并发按阶段串行处理 | 每个 `stage(val, item, index)` 顺序推进；单条分支普通失败返回 `null` |
 | `phase(title)` | 切换当前作用域的环境阶段标题 | 向事件流与详情页发送 `workflow_phase` 进度更新 |
 | `workflow(nameOrRef, args?, opts?)` | 调用已保存工作流、内联脚本、跨节点文件或 Skill 伴生脚本 | 四源互斥（`name` / `script` / `scriptPath` / `skill`），最大嵌套深度 `2` 层；若目标脚本为 `runtime: 'node'`，以单条原子账本步骤派发至目标节点并支持 `opts: { nodeId?, cwd?, timeoutMs?, idempotent?, label?, phase? }` |
-| `action(actionId, input?, opts?)` | 调用 Helmx 插件或核心受控动作 | 失败默认抛错（`parallel`/`pipeline` 自动吸收为 `null`）；`action.withMeta()` 不抛错并返回 `{ ok, output, error }`；默认非幂等（需 `{ idempotent: true }` 显式标注） |
+| `action(actionId, input?, opts?)` | 调用 Helmx 插件或核心受控动作 | 失败默认抛错（`parallel`/`pipeline` 自动吸收为 `null`）；`action.withMeta()` 对业务失败返回 `{ ok, output, error }`。幂等性由提供方声明，脚本只能收紧 |
 | `sleep(ms, opts?)` | 确定性持久化计时器（`0 .. 3_600_000` ms） | 返回 `undefined`（零墙钟泄漏）；Hub 重启 `inPlaceResume` 按剩余时间续等，断点重放 `resumeFromRunId` 已完成行 `0ms` 跳过，中止立即唤醒 |
 | `log(msg)` / `console` | 写入运行实时日志 | 支持 `console.log` / `info` / `warn` / `error` / `debug`（带层级作用域前缀） |
 
@@ -209,18 +209,18 @@ await action('builtin:worktree.cleanup_worktree', {
   deleteBranch: true,
 })
 
-// 只读/确定性幂等动作：显式传 { idempotent: true }
+// env.exec 按非幂等操作记账
 const execRes = await action(
   'env.exec',
   { command: 'pnpm typecheck:only', nodeId: 'local', cwd: repoRoot, timeoutMs: 300_000 },
-  { idempotent: true, label: 'typecheck' },
+  { label: 'typecheck' },
 )
 ```
 
 - `input` 省略或为 `undefined` 时规范化为 `{}`；必须为纯 JSON 对象且通过边界校验。
 - `opts` 仅允许 `{ idempotent?: boolean; label?: string; phase?: string }`。
 - **跨节点命令超时口径**：无论在 DSL 内部通过 `action('env.exec', { timeoutMs })` 还是使用模型 `bash` 工具或 `agent({ gate, gateTimeoutMs })`，命令执行的超时配置统一受 `ENV_EXEC_MAX_TIMEOUT_MS` 约束：**默认 `120_000` ms（2 分钟），上限 `1_800_000` ms（30 分钟）**。
-- **重要恢复语义**：未标记 `idempotent: true` 的动作在运行中途失败、失联或断点续跑发生分叉时**不会自动重新执行**，详见 [运行记录、断点续跑与重启恢复](journaling-recovery.md)。
+- `idempotent: false` 可以禁止重试，`true` 无法提升提供方或嵌套 Node 脚本自身的声明。结果不明时一律禁止重发。已完成步骤按原契约和当前读取权交付。交付失败会终止运行，`action.withMeta()` 也无法绕过。详见[账本与恢复](journaling-recovery.md)。
 
 ---
 

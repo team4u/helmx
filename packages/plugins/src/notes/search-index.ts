@@ -32,6 +32,7 @@ import { extractNoteLinkOccurrences } from './link-occurrences.js'
 import { normalizeNoteSourceText, parseNoteMarkdown } from './note-markdown.js'
 import { countLineBreaks } from './text-primitives.js'
 import { buildNoteDeepLinkTarget, formatNoteReferenceId, normalizeVaultIdParam } from './sources.js'
+import { withNoteBinding } from './navigation.js'
 import type { VaultRegistry } from './vault-registry.js'
 import {
   mapVaultFiles, readScannedNote, scanVaultTreeEntriesWithFs, type ScannedVaultTreeSnapshot, type RawNoteSaveResult,
@@ -59,7 +60,10 @@ interface SyncTarget {
   verifyContent?: true | ReadonlySet<string>
 }
 export type UpsertSingleNoteInput = Omit<RawNoteSaveResult, 'sha256'> & { title?: string; sha256?: string }
-export interface NotesSearchQuery extends SearchNotesInput { vaultIds?: readonly string[] }
+export interface NotesSearchQuery extends SearchNotesInput {
+  vaultIds?: readonly string[]
+  visible?: (vault: string, path: string) => boolean
+}
 export type NotesSearchHit = Omit<SearchNoteHit, 'target' | 'nodeId'>
 export interface NotesSearchPageResult { hits: NotesSearchHit[]; hasMore: boolean }
 export interface NotesIndexStats { fileCount: number; linkCount: number; vaultCount: number }
@@ -497,10 +501,21 @@ export class NotesSearchIndex {
     }
     const filterSql = filterClauses.join(' ')
 
+    // Filter before offset and candidate caps so inaccessible hits neither fill pages nor affect hasMore.
+    const visibleRows = <T extends HitFields>(sql: string, args: (string | number)[], count: number, skip = 0): T[] => {
+      if (!options.visible) return this.db.prepare(`${sql} LIMIT ? OFFSET ?`).all(...args, count, skip) as T[]
+      const result: T[] = []
+      for (const row of this.db.prepare(sql).iterate(...args) as Iterable<T>) {
+        if (!options.visible(row.vault, row.path)) continue
+        if (skip > 0) { skip--; continue }
+        result.push(row)
+        if (result.length === count) break
+      }
+      return result
+    }
     if (terms.length === 0) {
-      const rows = this.db.prepare(`SELECT ${HIT_FIELDS} FROM note_files nf WHERE 1 = 1 ${filterSql}
-        ORDER BY nf.modified_at DESC, nf.rel_path ASC, nf.vault_id ASC LIMIT ? OFFSET ?`)
-        .all(...filterParams, limit + 1, offset) as HitFields[]
+      const rows = visibleRows<HitFields>(`SELECT ${HIT_FIELDS} FROM note_files nf WHERE 1 = 1 ${filterSql}
+        ORDER BY nf.modified_at DESC, nf.rel_path ASC, nf.vault_id ASC`, filterParams, limit + 1, offset)
       return {
         hits: rows.slice(0, limit).map((row, idx) => ({
           ...row, snippet: clipPlainText(row.excerpt, SNIPPET_MAX_CHARS), score: Math.max(1, 100 - (offset + idx)),
@@ -529,10 +544,10 @@ export class NotesSearchIndex {
         params.push(pattern, pattern, pattern)
       }
       const rank = fts ? 'bm25(note_fts, 0.0, 0.0, 4.0, 1.0)' : 'NULL'
-      const rows = this.db.prepare(`SELECT ${HIT_FIELDS}, f.body, ${rank} AS fts_rank
+      const rows = visibleRows<SearchCandidateRow>(`SELECT ${HIT_FIELDS}, f.body, ${rank} AS fts_rank
         FROM note_files nf JOIN note_fts f ON f.vault_id = nf.vault_id AND f.rel_path = nf.rel_path
-        WHERE ${where.join(' AND ')} ${filterSql} ORDER BY ${fts ? 'fts_rank ASC, ' : ''}nf.modified_at DESC LIMIT ?`)
-        .all(...params, ...filterParams, fetchCap) as SearchCandidateRow[]
+        WHERE ${where.join(' AND ')} ${filterSql} ORDER BY ${fts ? 'fts_rank ASC, ' : ''}nf.modified_at DESC`,
+      [...params, ...filterParams], fetchCap)
       for (const row of rows) {
         const key = `${row.vault}\0${row.path}`
         if (fts || !candidates.has(key)) candidates.set(key, row)
@@ -748,12 +763,13 @@ export function toCompletionItemFromHit(
   redact: (text: string) => string,
 ): NoteCompletionItem {
   const v = vaultMap.get(hit.vault)
-  const isDefault = v?.isDefault ?? hit.vault === NOTES_DEFAULT_VAULT_ID
+  if (!v) throw new HelmxError('resource_changed', 'Notes Vault is no longer available', 409)
+  const isDefault = v.isDefault
   const id = formatNoteReferenceId(hit.vault, hit.path)
   const label = compactOneLine(redact(hit.title), 256) ?? compactOneLine(redact(hit.path), 256) ?? hit.path
-  const hint = compactOneLine(redact(isDefault ? hit.path : `${v?.label ?? hit.vault} · ${hit.path}`), 512) ?? hit.path
+  const hint = compactOneLine(redact(isDefault ? hit.path : `${v.label} · ${hit.path}`), 512) ?? hit.path
   // A whole-note chip references the entire note (no anchor): only search hits and section chips are line-located.
-  const target = buildNoteDeepLinkTarget(hit.path, hit.vault)
+  const target = withNoteBinding(buildNoteDeepLinkTarget(hit.path, hit.vault), v.bindingId)
   const reference: ContextReference = { provider: NOTES_PLUGIN_ID, id, label, hint, icon: 'file-text', target }
   return { id, label, insertText: '', hint, icon: 'file-text', reference }
 }
@@ -774,10 +790,11 @@ export function toSectionCompletionItems(
   revision?: string,
 ): NoteCompletionItem[] {
   const v = vaultMap.get(hit.vault)
-  const isDefault = v?.isDefault ?? hit.vault === NOTES_DEFAULT_VAULT_ID
+  if (!v) throw new HelmxError('resource_changed', 'Notes Vault is no longer available', 409)
+  const isDefault = v.isDefault
   const baseRefId = formatNoteReferenceId(hit.vault, hit.path)
   const noteTitle = compactOneLine(redact(hit.title), 256) ?? redact(hit.path)
-  const pathHint = compactOneLine(redact(isDefault ? hit.path : `${v?.label ?? hit.vault} · ${hit.path}`), 256) ?? hit.path
+  const pathHint = compactOneLine(redact(isDefault ? hit.path : `${v.label} · ${hit.path}`), 256) ?? hit.path
   const out: NoteCompletionItem[] = []
   for (const section of sections) {
     if (out.length >= limit) break
@@ -788,7 +805,7 @@ export function toSectionCompletionItems(
       label: compactOneLine(`${noteTitle}#${heading}`, SECTION_COMPLETION_LABEL_MAX_CHARS) ?? heading,
       hint: compactOneLine(`${pathHint}#${rangeTag}`, SECTION_COMPLETION_HINT_MAX_CHARS),
       icon: 'file-text',
-      target: buildNoteDeepLinkTarget(hit.path, hit.vault, { line: section.line, endLine: section.endLine }, revision),
+      target: withNoteBinding(buildNoteDeepLinkTarget(hit.path, hit.vault, { line: section.line, endLine: section.endLine }, revision), v.bindingId),
     }
     out.push({ id: reference.id, label: heading, insertText: '', hint: reference.hint ?? pathHint, icon: 'file-text', reference })
   }

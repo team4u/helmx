@@ -6,7 +6,7 @@ import os from 'node:os'
 import { mkdtemp } from 'node:fs/promises'
 import { join } from 'node:path'
 import { openNodeWsConnection } from '@helmx/test-kit/node-ws'
-import { type NodeHealthSnapshot, type NodeHeartbeatInput } from '@helmx/protocol'
+import { NODE_RPC_OFFER, type NodeHealthSnapshot, type NodeHeartbeatInput } from '@helmx/protocol'
 import { createEnvFabric, NodeRegistry, sanitizeNodeHealth, tokenAuthenticator } from '@helmx/envfabric'
 import { createPlatform, NodeTokenService, type NodeTokenConfigPort } from '@helmx/platform'
 import { NodeManager } from '../src/runtime/node-manager.js'
@@ -27,7 +27,7 @@ async function registerFake(registry: NodeRegistry, nodeId: string, health?: unk
   const socket = new RegistrySocket()
   const result = await registry.register(
     socket.connection,
-    { nodeId, token: `${nodeId}:secret`, hostname: 'probe', platform: 'test', ...(health !== undefined ? { health: health as NodeHealthSnapshot } : {}) },
+    { ...NODE_RPC_OFFER, nodeId, token: `${nodeId}:secret`, hostname: 'probe', platform: 'test', ...(health !== undefined ? { health: health as NodeHealthSnapshot } : {}) },
     () => ({ $close() {} }) as never,
   )
   return { socket, accepted: result.accepted }
@@ -36,7 +36,7 @@ async function registerFake(registry: NodeRegistry, nodeId: string, health?: unk
 async function connectNode(url: string, nodeId: string, token = `${nodeId}:secret`) {
   const { rpc, close } = await openNodeWsConnection(url, nodeId, { onEnvExecOutput: () => undefined })
   return {
-    register: (health: NodeHealthSnapshot) => rpc.register({ nodeId, token, hostname: 'health-probe', platform: process.platform, health }),
+    register: (health: NodeHealthSnapshot) => rpc.register({ ...NODE_RPC_OFFER, nodeId, token, hostname: 'health-probe', platform: process.platform, health }),
     heartbeat: (input?: NodeHeartbeatInput) => rpc.heartbeat(nodeId, input),
     close,
   }
@@ -76,7 +76,7 @@ function makeNodeManagerFixture(dir: string, opts: { authenticate?: boolean; hea
     envFabric: envFabric.execution,
     nodeControl: envFabric.control,
     nodeCredentials,
-    toolDeps: { envFabric: envFabric.execution, dataDir: dir, defaultCwd: dir, hubUrl: 'http://127.0.0.1:3202', redact: (t) => stash.redact(t), artifacts: {} as never },
+    toolDeps: { assertNodeAccess() {}, envFabric: envFabric.execution, dataDir: dir, defaultCwd: dir, hubUrl: 'http://127.0.0.1:3202', redact: (t) => stash.redact(t), artifacts: {} as never },
     events: { publish: (type, payload) => { published.push({ type, payload }) } },
     nodeUpgradeTimeoutMs: 10_000,
     convOf: () => ({ cwd: dir }),
@@ -304,7 +304,7 @@ test('NodeManager: token persistence atomicity, concurrent serialization, fail-c
   const auth = makeNodeManagerFixture(d2, { authenticate: true, heartbeatTimeoutMs: 60_000 })
   const { nodes: nodes2, envFabric: fabric2, stash: stash2 } = auth
   const regWith = (token: string) => testRegistryOf(fabric2).register(
-    new RegistrySocket().connection, { nodeId: 'gpu-box', token, hostname: 'probe', platform: 'test' }, () => ({ $close() {} }) as never,
+    new RegistrySocket().connection, { ...NODE_RPC_OFFER, nodeId: 'gpu-box', token, hostname: 'probe', platform: 'test' }, () => ({ $close() {} }) as never,
   )
   try {
     assert.deepEqual(await regWith('gpu-box:secret'), { accepted: false, reason: 'invalid token' })

@@ -58,10 +58,11 @@ import { WORKFLOW_PLUGIN_ID } from '../reference-model.js'
 import type { WorkflowLaunchConfirmation } from '../references.js'
 import { createSafeParentLookup, isAncestorOrSelf } from '../lineage.js'
 import { safeRedactDiagnostic, writeRedactedStderr } from './diagnostics.js'
+import { assertRunAccess, canReadRun, DSL_VERSION, resumeDelegation } from './access.js'
 import { DslRunDriver } from './dsl-driver.js'
 import { hasLaunchTarget, prepareLaunchArgs, resolveLaunchOrigin, resolveLaunchTarget, resolveReplay, resolveWorkflowLocation } from './launch.js'
 import { PresetStore, WorkflowLibrary } from './library-store.js'
-import { applyTerminalResumability, inspectRunResumability, pendingSettlement, StartupRecoveryCoordinator, type ResumabilityContext } from './recovery.js'
+import { applyTerminalResumability, inspectRunResumability, pendingSettlement, recoveredNode, StartupRecoveryCoordinator, type ResumabilityContext } from './recovery.js'
 import {
   assertValidAbsoluteCwd,
   assertValidNodeIdOption,
@@ -433,10 +434,10 @@ export class RunCoordinatorCore {
     })
   }
 
-  resumabilityContext(): ResumabilityContext {
+  resumabilityContext(detail?: RunDetail): ResumabilityContext {
     return {
       getTakenOverBy: (runId) => this.repo.getTakenOverBy(runId),
-      readScriptFile: (scriptPath) => this.library.readScriptFile(scriptPath),
+      assertRead: detail && ((id) => assertRunAccess(this.host, id, 'read', undefined, detail.delegation)),
       getHeader: (runId) => this.repo.tryGetHeader(runId),
     }
   }
@@ -487,7 +488,7 @@ export class RunCoordinatorCore {
       done,
       resolveDone,
       phase: 'active',
-      progress: new RunProgress(this.caps.timelineCap, { ...progress, nodes: progress.nodes?.map((node) => ({ ...node })) }),
+      progress: new RunProgress(this.caps.timelineCap, { ...progress, nodes: progress.nodes?.map(recoveredNode) }),
       pendingAborts: new PendingTasks(),
       pendingExecs: new PendingTasks(),
       childConversations: new Set(childIdsOfHeader(header)),
@@ -972,12 +973,15 @@ export class WorkflowService {
   }
 
   private latestRunMapByPresetId(): Map<string, WorkflowPresetLastRun> {
-    return this.core.repo.latestRunByPresetId(this.core.activeRuns())
+    const latest = this.core.repo.latestRunByPresetId(this.core.activeRuns())
+    for (const [presetId, run] of latest) if (!canReadRun(this.core.host, run.id)) latest.delete(presetId)
+    return latest
   }
 
   async savePreset(request: WorkflowPresetSaveRequest): Promise<WorkflowPresetSaveResult> {
     let { workflowName, nodeId, cwd, profileId, args, notify } = request
     if (request.fromRunId !== undefined) {
+      assertRunAccess(this.core.host, request.fromRunId, 'read')
       const { header, detail } = this.loadRunHeaderAndDetail(request.fromRunId)
       if (header.kind !== 'workflow') {
         throw new HelmxError('validation_error', '仅多步骤工作流运行支持克隆为快捷预设（单子代理运行不支持）', 400, { runId: request.fromRunId })
@@ -1170,7 +1174,7 @@ export class WorkflowService {
     for (const header of this.core.repo.listHeaders()) {
       if (!this.core.activeRun(header.id)) out.push(this.core.repo.summaryOfHeader(header))
     }
-    return out.sort((a, b) => b.createdAt - a.createdAt)
+    return out.filter(item => canReadRun(this.core.host, item.id)).sort((a, b) => b.createdAt - a.createdAt)
   }
 
   taskNodes(run: WorkflowRunSummary): WorkflowRunSummary['nodes'] {
@@ -1183,6 +1187,7 @@ export class WorkflowService {
   }
 
   getRun(runId: string): WorkflowRunSummary {
+    assertRunAccess(this.core.host, runId, 'read')
     const active = this.core.live.get(runId)
     if (active !== undefined) return this.core.liveSummaryOf(active, true)
     return this.core.repo.fullSummaryOf(this.core.repo.getHeader(runId))
@@ -1364,7 +1369,10 @@ export class WorkflowService {
     )
 
     const requested = { nodeId: request.nodeId, cwd: normalizedCwd, profileId: normalizedProfileId }
-    const origin = resolveLaunchOrigin(request, this.presets, id => this.loadRunHeaderAndDetail(id))
+    const origin = resolveLaunchOrigin(request, this.presets, id => {
+      assertRunAccess(this.core.host, id, 'read', context?.callerConversationId)
+      return this.loadRunHeaderAndDetail(id)
+    })
     if (origin.kind === 'resume' || origin.kind === 'subagent') this.core.assertResumeAvailable(origin.header.id)
     if (origin.kind === 'subagent') {
       if (hasLaunchTarget(requested) || requestedNotify !== undefined) {
@@ -1409,7 +1417,8 @@ export class WorkflowService {
     }
 
     loading.check(conversationId ?? carrierConversationId)
-    const callerConversationId = context?.callerConversationId === conversationId ? undefined : context?.callerConversationId
+    const callerConversationId = replayHeader ? replayHeader.callerConversationId
+      : context?.callerConversationId === conversationId ? undefined : context?.callerConversationId
     const parent = conversationId !== undefined ? this.requireConversation(conversationId, `会话 ${conversationId} 不存在，无法在其下运行工作流`) : undefined
     const parentEnvironment = parent && conversationEnvironment(parent)
     const sourceTarget = parentEnvironment ?? target
@@ -1448,7 +1457,7 @@ export class WorkflowService {
     }
     loading.check()
     const reusedSource = origin.kind === 'resume' && source === undefined
-    const replay = origin.kind === 'resume' ? resolveReplay(origin, source, this.core.resumabilityContext()) : undefined
+    const replay = origin.kind === 'resume' ? resolveReplay(origin, source, this.core.resumabilityContext(origin.detail)) : undefined
     source = replay?.source ?? source
     if (!source) throw new HelmxError('validation_error', '必须提供 name、script、scriptPath、skill、preset 或 rerunFromRunId 之一', 400)
     const { script, scriptPath, savedName, skillSource } = source
@@ -1544,6 +1553,9 @@ export class WorkflowService {
     }
     encodeBoundedJson(args, MAX_WORKER_MESSAGE_BYTES, 'workflow args')
     const runId = newRunId()
+    const captured = this.core.host.captureDelegation()
+    const delegation = origin.kind === 'resume' ? resumeDelegation(origin.detail.delegation!, captured) : captured
+    assertRunAccess(this.core.host, runId, 'run', callerConversationId ?? conversationId, delegation)
     const journalPath = this.core.repo.journalPathFor(runId)
     const scriptBase = scriptPath !== undefined ? deriveScriptPathLabel(scriptPath) : undefined
     const skillDisplayName = skillSource !== undefined ? `${skillSource.skillId}/${skillSource.path}` : undefined
@@ -1587,8 +1599,10 @@ export class WorkflowService {
     })
     const detail: RunDetail = compactObj({
       id: runId,
-      // Recovery of an approved launch must use the same bytes, even after a library edit.
-      script: savedName === undefined || approvalRequired || automation !== undefined || hasSourceSnapshot ? script : undefined,
+      // A library edit may affect a fresh rerun, never an interrupted run.
+      script,
+      dslVersion: DSL_VERSION,
+      delegation,
       description: header.description,
       phases: header.phases,
       ...redactRunArgs(args, this.core.redact),

@@ -104,7 +104,8 @@ export class RemoteExecutionEnv implements ExecutionEnv {
     if (this.#resolver.waitForNodeOnline !== undefined) {
       const restored = await this.#resolver.waitForNodeOnline(this.#nodeId, context)
       if (restored !== undefined) return restored
-      throw new Error(`cancelled while waiting for node ${this.#nodeId} to come online`)
+      if (context.abortSignal?.aborted) throw new Error(`cancelled while waiting for node ${this.#nodeId} to come online`)
+      throw new HelmxError('node_offline', `node ${this.#nodeId} has no available business RPC connection`, 409, { nodeId: this.#nodeId })
     }
     throw new Error(`node ${this.#nodeId} is offline`)
   }

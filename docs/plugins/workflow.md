@@ -122,8 +122,8 @@ sequenceDiagram
 ```
 
 - **非幂等步骤在恢复时不重跑**：
-  - DSL 中的 `action()` 在执行前先完成 Pre-flight 校验与 `action_started` 意图写盘（含 `idempotent` 标记，取自 `PluginActionSpec.idempotent` 或脚本 `opts.idempotent`；内建 `env.exec` 恒定非幂等），执行完成后再写入 `action` 终态行才 resolve；
-  - `resumeFromRunId` 与 Hub 重启原位恢复通过 `resolveMergedWorkflowJournal` 合并前驱 `replayedFrom` 链：已成功完成的步骤通过前缀校验（v5 canonical SHA-256 Key）零重跑直接复用历史结果；若遇到未确认完成或失败的非幂等记录、非幂等调用参数失配、坐标重复或断链后后缀仍包含未复用的非幂等动作，引擎直接拒绝恢复并返回 `workflow_action_uncertain`，绝不重放不确定副作用。
+  - `action()` 预检后固定全限定 ID、契约、请求和目标，再写入 `action_started`。脚本只可收紧服务端的幂等声明，内建 `env.exec` 恒定非幂等。宿主通过 `onCommitted` 把脱敏回执写入 `action`，交付失败保留成功终态。
+  - `resumeFromRunId` 与重启恢复沿 `replayedFrom` 合并前缀。首次交付与重放在节点和脚本接收结果前复核原委托、运行读取权、资源目标与输出契约。撤写保读时可读取已完成步骤。交付受阻报 `workflow_delivery_failed`，任何缺少终态的调用都以 `workflow_action_uncertain` 阻断重发。详见[账本与恢复](../workflows/journaling-recovery.md)。
 - **恢复期间 `cleanup_worktree` 会等待**：
   - 启动三阶段恢复中，`builtin:worktree` 声明 `reconcileAfter: ['builtin:workflow']`，等工作流引擎放行 `runtimeReadyGate` 并确认待清理遗留子会话收敛至空闲后，才执行 `reconcileStoppedNativeLeases()`（同时跳过内存 `liveLeaseTokens` 保护的在途挂起与重挂租约）；
   - 对于绑定了隔离工作树的运行，[`builtin:worktree`](worktree.md) 在 `resumeWithWorktree`、`reattachWithWorktree` 与 `cleanupWorktree` 三条路径上共享同一把按 `worktreeId` 加锁的 `withWorktreeLock`（固定顺序：先 `worktreeLock` 后 `repoLock`）。因此恢复验证或重挂持有锁期间，`cleanup_worktree` 会阻塞等待，不会一边恢复一边删除目录。

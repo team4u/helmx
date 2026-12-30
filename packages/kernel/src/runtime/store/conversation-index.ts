@@ -38,7 +38,9 @@ const enum Field {
   Width,
 }
 
-const SORT_COLUMNS: Record<ConversationListSort, Column> = { id: Column.Id, createdAt: Column.CreatedAt, updatedAt: Column.UpdatedAt }
+const INDEX_SORTS = [...CONVERSATION_LIST_SORTS, 'touchedAt'] as const
+type IndexSort = typeof INDEX_SORTS[number]
+const SORT_COLUMNS: Record<IndexSort, Column> = { id: Column.Id, createdAt: Column.CreatedAt, updatedAt: Column.UpdatedAt, touchedAt: Column.TouchedAt }
 const NUMBER_TO_FIELD_STRIDE = Column.Width / Field.Width
 const NO_ENTRY = -1
 
@@ -51,7 +53,7 @@ export class ConversationIndex {
   private readonly fields: (string | SharedFields | ExtraFields | undefined)[] = []
   private readonly free: number[] = []
   private children?: Map<number, number[]>
-  private readonly ordered: Record<ConversationListSort, number[]> = { id: [], createdAt: [], updatedAt: [] }
+  private readonly ordered: Record<IndexSort, number[]> = { id: [], createdAt: [], updatedAt: [], touchedAt: [] }
 
   private allocate(id: number): number {
     const offset = this.free.pop() ?? this.fields.length * NUMBER_TO_FIELD_STRIDE
@@ -92,38 +94,60 @@ export class ConversationIndex {
 
   finishLoading(): void {
     const n = this.numbers
-    this.ordered.createdAt = this.ordered.id.slice().sort((a, b) => n[a + Column.CreatedAt]! - n[b + Column.CreatedAt]! || n[a]! - n[b]!)
-    this.ordered.updatedAt = this.ordered.id.slice().sort((a, b) => n[a + Column.UpdatedAt]! - n[b + Column.UpdatedAt]! || n[a]! - n[b]!)
+    for (const sort of INDEX_SORTS) {
+      if (sort === 'id') continue
+      const column = SORT_COLUMNS[sort]
+      this.ordered[sort] = this.ordered.id.slice().sort((a, b) => this.compare(a, sort, n[b + column]!, n[b]!, n[b + Column.CreatedAt]!))
+    }
   }
 
-  private lowerBound(sort: ConversationListSort, value: number, id: number): number {
-    const offsets = this.ordered[sort]
-    const column = SORT_COLUMNS[sort]
+  // Only tree queries use the three-part exchange order. List cursors carry a single value and ID.
+  private compare(offset: number, sort: IndexSort, value: number, id: number, createdAt: number): number {
     const n = this.numbers
+    return n[offset + SORT_COLUMNS[sort]]! - value ||
+      (sort === 'touchedAt' ? n[offset + Column.CreatedAt]! - createdAt : 0) || n[offset]! - id
+  }
+
+  private lowerBound(sort: IndexSort, value: number, id: number, createdAt: number): number {
+    const offsets = this.ordered[sort]
     let start = 0
     let end = offsets.length
     while (start < end) {
       const mid = Math.floor((start + end) / 2)
-      const offset = offsets[mid]!
-      if ((n[offset + column]! - value || n[offset]! - id) < 0) start = mid + 1
+      if (this.compare(offsets[mid]!, sort, value, id, createdAt) < 0) start = mid + 1
       else end = mid
     }
     return start
   }
 
+  private removeOffset(sort: IndexSort, offset: number) {
+    const n = this.numbers
+    const index = this.lowerBound(sort, n[offset + SORT_COLUMNS[sort]]!, n[offset]!, n[offset + Column.CreatedAt]!)
+    this.ordered[sort].splice(index, 1)
+  }
+
+  private updateTime(offset: number, sort: 'updatedAt' | 'touchedAt', value: number): boolean {
+    const n = this.numbers
+    const column = SORT_COLUMNS[sort]
+    if (n[offset + column] === value) return false
+    this.removeOffset(sort, offset)
+    const index = this.lowerBound(sort, value, n[offset]!, n[offset + Column.CreatedAt]!)
+    this.ordered[sort].splice(index, 0, offset)
+    n[offset + column] = value
+    return true
+  }
+
   upsert(id: number, row: StoredFields): void {
     const previous = this.offsets.get(id)
     const offset = previous ?? this.allocate(id)
-    const n = this.numbers
-    for (const sort of CONVERSATION_LIST_SORTS) {
+    for (const sort of INDEX_SORTS) {
       const value = sort === 'id' ? id : row[sort]
       const offsets = this.ordered[sort]
       if (previous !== undefined) {
-        const oldValue = n[previous + SORT_COLUMNS[sort]]!
-        if (oldValue === value) continue
-        offsets.splice(this.lowerBound(sort, oldValue, id), 1)
+        if (this.compare(previous, sort, value, id, row.createdAt) === 0) continue
+        this.removeOffset(sort, previous)
       }
-      offsets.splice(this.lowerBound(sort, value, id), 0, offset)
+      offsets.splice(this.lowerBound(sort, value, id, row.createdAt), 0, offset)
     }
     this.write(offset, row)
   }
@@ -142,13 +166,7 @@ export class ConversationIndex {
     if (offset === undefined) return undefined
     const n = this.numbers
     const previous = n[offset + Column.StateChangeSeq]!
-    const oldUpdatedAt = n[offset + Column.UpdatedAt]!
-    if (oldUpdatedAt !== updatedAt) {
-      const offsets = this.ordered.updatedAt
-      offsets.splice(this.lowerBound('updatedAt', oldUpdatedAt, id), 1)
-      offsets.splice(this.lowerBound('updatedAt', updatedAt, id), 0, offset)
-      n[offset + Column.UpdatedAt] = updatedAt
-    }
+    this.updateTime(offset, 'updatedAt', updatedAt)
     n[offset + Column.StateChangeSeq] = previous + 1
     return previous
   }
@@ -163,10 +181,8 @@ export class ConversationIndex {
   setTouch(id: number, touchedAt: number, through: number): boolean | undefined {
     const offset = this.offsets.get(id)
     if (offset === undefined) return
-    const changed = this.numbers[offset + Column.TouchedAt] !== touchedAt
-    this.numbers[offset + Column.TouchedAt] = touchedAt
     this.numbers[offset + Column.TouchThrough] = through
-    return changed
+    return this.updateTime(offset, 'touchedAt', touchedAt)
   }
 
   setLastEntryId(id: number, lastEntryId: number): void {
@@ -177,9 +193,7 @@ export class ConversationIndex {
   delete(id: number): boolean {
     const offset = this.offsets.get(id)
     if (offset === undefined) return false
-    for (const sort of CONVERSATION_LIST_SORTS) {
-      this.ordered[sort].splice(this.lowerBound(sort, this.numbers[offset + SORT_COLUMNS[sort]]!, id), 1)
-    }
+    for (const sort of INDEX_SORTS) this.removeOffset(sort, offset)
     this.offsets.delete(id)
     const i = offset / NUMBER_TO_FIELD_STRIDE
     if ((this.fields[i + Field.Extra] as ExtraFields | undefined)?.parentConversationId !== undefined) this.children = undefined
@@ -271,7 +285,13 @@ export class ConversationIndex {
       return
     }
     const offsets = this.ordered[sort]
-    const start = after === undefined ? offsets.length : this.lowerBound(sort, after.value, after.id)
+    const start = after === undefined ? offsets.length : this.lowerBound(sort, after.value, after.id, 0)
+    yield* this.descending(offsets, start)
+  }
+
+  scanByRecency() { return this.descending(this.ordered.touchedAt) }
+
+  private *descending(offsets: number[], start = offsets.length): IterableIterator<ReadonlyConvMeta> {
     for (let i = start - 1; i >= 0; i--) {
       const offset = offsets[i]
       if (offset !== undefined) yield this.project(offset, false)

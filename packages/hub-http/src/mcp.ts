@@ -100,7 +100,7 @@ async function invokeMcpAction(ctx: RouteContext, kernel: McpRoutesTarget, m: Ac
       if (!ctx.assertProcessAuth) checkConversationGuard(ctx, kernel, action)
     }
     const projection = m.presentationMetaSchema && kernel.plugins.getActionPresentation(pluginId, actionId)
-    const res = await invokeHttpAction(ctx, kernel.plugins, pluginId, actionId, input)
+    const res = await invokeHttpAction(ctx, kernel.plugins, pluginId, actionId, input, undefined, undefined, undefined, m.contract)
     const raw = projection?.sharePresentationMetaWithMcp ? projection.projectPresentationMeta(input, res) : undefined
     const content = [{ type: 'text' as const, text: safeResultText(res, redact) }]
     if (raw === undefined) return { content }

@@ -11,6 +11,7 @@ import {
   ConversationActivityLine, MarkdownView, truncateText, useComposerCommand, useConversation, useConversationPreview, useConversationSummaries, usePluginAction, usePluginContext,
   usePluginLocale, usePluginSessionDocState, usePluginTranslator, useSharedNowMs,
 } from '@helmx/plugin-client'
+import { useBtwNavigation } from './use-btw-navigation.ts'
 import { BTW_COPY, btwActionFailedNotice, btwJoinSelectedCountLabel, btwTrayOpenAria, btwTurnLabel, type BtwActionVerb } from './copy.ts'
 import {
   btwInterruptionHint, btwParentTrayStatusLabel, btwParentTrayStatusLight, deriveBtwTraySnippet, extractBtwConversationId,
@@ -32,13 +33,14 @@ function useBtwAction(verb: BtwActionVerb) {
 function useBtwCommand(conversationId: number, resumeId?: number, replacing = false) {
   const ctx = usePluginContext()
   const zh = usePluginLocale() === 'zh-CN'
+  const open = useBtwNavigation(ctx.openConversationInSplit)
   const active = useRef(false)
   useEffect(() => { active.current = true; return () => { active.current = false } }, [conversationId])
   useComposerCommand(BTW_COMMAND_ID, meta => {
     const args = meta?.args?.trim()
     if (!args) {
       if (resumeId === undefined) return false
-      ctx.openConversationInSplit(resumeId)
+      open(resumeId)
       return
     }
     // Only an explicit slash command interprets a leading @profile as a role change.
@@ -48,7 +50,7 @@ function useBtwCommand(conversationId: number, resumeId?: number, replacing = fa
       const nextId = extractBtwConversationId(result)
       if (!nextId || nextId === conversationId) throw new Error(zh ? '未收到临时会话编号。' : 'Missing side conversation ID.')
       // Replacing a temporary conversation deletes this very pane before the response can arrive.
-      if (active.current || replacing) ctx.openConversationInSplit(nextId)
+      if (active.current || replacing) open(nextId)
     })
   })
 }

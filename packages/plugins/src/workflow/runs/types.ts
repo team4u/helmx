@@ -12,6 +12,8 @@ import type {
   EnvExecRequest,
   EnvExecResponse,
   HostSkillReadOptions,
+  PluginActionContext,
+  ResourceDelegation,
 } from '@helmx/protocol'
 import type { SpawnParent, WorkflowNesting } from '../action-origin.js'
 import type { WorkflowRunSummary } from '../../contracts.js'
@@ -26,20 +28,20 @@ export interface BackgroundReportInfo {
 }
 
 /** Test-injectable host seam for WorkflowService (shared leaf breaking spawn-bridge <-> action-bridge cycle). */
-export interface WorkflowServiceHost extends Pick<HelmxHostApi, 'spawnAgent' | 'listActions' | 'getConversation'> {
+export interface WorkflowServiceHost extends Pick<HelmxHostApi, 'spawnAgent' | 'listActions' | 'getConversation' | 'assertResourceAccess' | 'captureDelegation'> {
   abortConversationGuarded(id: number, lateChild?: { parentConversationId: number }, runId?: string): Promise<void>
   invokeAction(
     pluginId: string,
     actionId: string,
     input: unknown,
-    context?: { conversationId?: number; signal?: AbortSignal },
+    context?: Omit<PluginActionContext, 'readResult'>,
   ): Promise<unknown>
   prepareAction?(
     pluginId: string,
     actionId: string,
     input: unknown,
-    context?: { conversationId?: number },
-  ): { idempotent?: boolean }
+    context?: PluginActionContext,
+  ): { idempotent?: boolean; target?: string }
   execEnv?(req: Omit<EnvExecRequest, 'stream'>, signal?: AbortSignal): Promise<EnvExecResponse>
   executionEnv?(nodeId: string, cwd: string): ExecutionEnv
   isNodeOnline?(nodeId: string): boolean
@@ -140,6 +142,8 @@ export interface RunDetail extends RunProgressSnapshot, Pick<WorkflowRunSummary,
 > {
   snapshotSeq?: number
   script?: string
+  dslVersion?: number
+  delegation?: ResourceDelegation
   args?: unknown
   /** True when `args` contained registered secrets replaced with `[REDACTED]` during persistence. */
   argsRedacted?: boolean

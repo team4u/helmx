@@ -157,6 +157,7 @@ describe('runShell and runGate real process behavior', () => {
 
   it('buildToolEnv & managed/scoped HELMX_TOKEN injection, redaction, and disposal', async () => {
     const base: HelmxToolDeps = {
+      assertNodeAccess() {},
       envFabric: createEnvFabric({}).execution, dataDir: '/d', defaultCwd: '/base',
       hubUrl: 'http://127.0.0.1:3202', redact: (t) => t, artifacts: null as never,
     }
@@ -722,7 +723,7 @@ describe('acquireNodeFileEnv: env selection without ownership', () => {
       isOnline: (n: string) => n === 'local' || online,
       envFor: (n: string, c: string) => { calls.push([n, c]); return n === 'local' ? localEnv : remoteEnv },
     } as unknown as ExecutionTargetPort
-    return { deps: { dataDir: '/data', defaultCwd: '/cwd', hubUrl: 'http://127.0.0.1:3202', redact: (t: string) => t, artifacts: {} as HelmxToolDeps['artifacts'], envFabric }, calls }
+    return { deps: { assertNodeAccess() {}, dataDir: '/data', defaultCwd: '/cwd', hubUrl: 'http://127.0.0.1:3202', redact: (t: string) => t, artifacts: {} as HelmxToolDeps['artifacts'], envFabric }, calls }
   }
 
   it('rejects offline remote nodes before envFor, and prefers api.env over fabric env when online/local', () => {

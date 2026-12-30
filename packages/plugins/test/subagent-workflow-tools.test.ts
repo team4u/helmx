@@ -242,7 +242,7 @@ describe('buildManagedEnv 与 runGate/runShell options.env 注入', () => {
   it('buildManagedEnv 与 runShell 无 provider 时剥除 HELMX_TOKEN；runGate 三级合并（process.env < options.env < 受管变量）', async (t) => {
     const dir = createTempDir(t, 'helmx-sa-env-')
     const stash = new SecretStash()
-    const deps: HelmxToolDeps = { envFabric: createEnvFabric({}).execution, dataDir: dir, defaultCwd: dir, hubUrl: 'http://127.0.0.1:3202', redact: (s) => stash.redact(s), artifacts: null as never }
+    const deps: HelmxToolDeps = { assertNodeAccess() {}, envFabric: createEnvFabric({}).execution, dataDir: dir, defaultCwd: dir, hubUrl: 'http://127.0.0.1:3202', redact: (s) => stash.redact(s), artifacts: null as never }
     assert.equal(buildManagedEnv(deps, '/work', 3)['HELMX_TOKEN'], undefined)
     assert.equal(buildManagedEnv({ ...deps, processToken: () => 'managed-tok' }, '/work', 3)['HELMX_TOKEN'], 'managed-tok')
 

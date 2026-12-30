@@ -9,7 +9,8 @@ import process from 'node:process';
 import {
   commitAndSwitchHubRelease,
   hubLifecycleLockPath,
-  hubLogPath,
+  compareSemver,
+  withUpdateLock,
   isStrictSemver,
   killChildProcessTree,
   readCurrentRelease,
@@ -20,7 +21,7 @@ import {
   withCrossProcessFileLock,
   writeHubPidRecord,
 } from '@helmx/env-io';
-import { clearUpdateReady, readUpdateReady } from '@helmx/env-io/hub-payload';
+import { assertInstallIsolation, clearUpdateReady, readUpdateReady } from '@helmx/env-io/hub-payload';
 
 const env = process.env;
 const ROOT = env.HELMX_HANDOFF_ROOT ?? '';
@@ -45,15 +46,10 @@ const fail = (message) => {
   process.exit(1);
 };
 
-async function startRelease({ version, entryPath }, config, target, entry) {
-  if (version === target) entryPath = path.resolve(entry);
-  else {
-    if (!path.isAbsolute(entryPath)) entryPath = path.join(ROOT, 'releases', version, entryPath);
-    try { await fsp.access(entryPath); } catch { throw new Error(`release entry missing: ${entryPath}`); }
-  }
+async function startRelease({ version, entryPath, phase }, config) {
   const spawned = await spawnDetachedHubRelease({
     root: ROOT, entryPath, config, env,
-    launchId: version === target ? env.HELMX_HANDOFF_LAUNCH_ID : undefined,
+    launchId: phase === 'target' ? env.HELMX_HANDOFF_LAUNCH_ID : undefined,
     timeoutMs: READY_TIMEOUT_MS,
     pollMs: 250,
   });
@@ -75,9 +71,9 @@ async function startRelease({ version, entryPath }, config, target, entry) {
     const exited = await killChildProcessTree(spawned.child, 5_000);
     const unconfirmed = `still alive 5000ms after its kill was issued (it may still hold port ${config.port})`;
     log(exited
-      ? `writeHubPidRecord failed for ${version}; killed spawned hub pid ${spawned.pid} (exit confirmed) before rollback`
-      : `writeHubPidRecord failed for ${version}; spawned hub pid ${spawned.pid} is ${unconfirmed}; rolling back anyway`);
-    if (!exited && error instanceof Error) error.message += `; spawned hub pid ${spawned.pid} could not be confirmed dead before rollback (${unconfirmed})`;
+      ? `writeHubPidRecord failed for ${version}; killed spawned hub pid ${spawned.pid} (exit confirmed)`
+      : `writeHubPidRecord failed for ${version}; spawned hub pid ${spawned.pid} is ${unconfirmed}. Check process state manually`);
+    if (!exited && error instanceof Error) error.message += `; spawned hub pid ${spawned.pid} could not be confirmed dead (${unconfirmed})`;
     throw error;
   }
   return spawned;
@@ -91,6 +87,8 @@ function required(name) {
 
 async function main() {
   required('ROOT');
+  required('DATA_DIR');
+  assertInstallIsolation(ROOT, DATA_DIR, env);
   const TARGET = required('TARGET');
   const ENTRY = required('ENTRY');
   const RELEASE_DIR = required('RELEASE_DIR');
@@ -101,45 +99,45 @@ async function main() {
   await fsp.mkdir(path.dirname(LOG), { recursive: true });
   log(`handoff started: target ${TARGET} (root ${ROOT})`);
 
-  const ready = await readUpdateReady(ROOT).catch(() => null);
-  if (ready === null || ready.version !== TARGET) {
-    fail(`update-ready.json does not describe target ${TARGET} (found: ${ready === null ? 'none' : ready.version}); refusing to switch`);
-  }
   if (GRACE_MS > 0) await delay(GRACE_MS);
 
-  await withCrossProcessFileLock(
+  await withUpdateLock(ROOT, () => withCrossProcessFileLock(
     hubLifecycleLockPath(ROOT),
     async () => {
       const previous = await readCurrentRelease(ROOT);
       if (previous === null) throw new Error('no current release to roll back to; the CLI owns bootstrap installs');
 
-      const stop = await stopHubViaControlChannel({
-        dataDir: DATA_DIR,
-        expectedControl: { endpoint: CONTROL_ENDPOINT, instanceId: CONTROL_INSTANCE_ID },
-        stopTimeoutMs: STOP_TIMEOUT_MS,
-        escalateOnTimeout: false,
-      });
-      if (!stop.stopped) throw new Error(`control-channel stop was not accepted (${stop.detail}); nothing was committed`);
-      log(`stopped hub pid ${stop.pid} over the control channel`);
+      const ready = await readUpdateReady(ROOT);
+      if (!ready || ready.version !== TARGET || ready.releaseDir !== RELEASE_DIR || compareSemver(TARGET, previous.version) <= 0 ||
+          path.resolve(RELEASE_DIR, ready.entryPath) !== ENTRY || ENTRY !== path.resolve(RELEASE_DIR, 'start.mjs')) {
+        throw new Error(`update-ready.json does not describe a newer matching target ${TARGET}. Refusing to switch.`);
+      }
 
       const config = resolveEffectiveLaunchConfig({
         env,
         saved: await readLaunchConfig(ROOT),
-        ...(DATA_DIR !== '' ? { flags: { dataDir: DATA_DIR } } : {}),
+        flags: { dataDir: DATA_DIR },
       });
 
       const { started } = await commitAndSwitchHubRelease({
         root: ROOT,
         targetVersion: TARGET,
-        targetEntryPath: path.resolve(RELEASE_DIR, ready.entryPath),
+        targetEntryPath: ENTRY,
+        dataDir: DATA_DIR, env,
         previousRecord: previous,
         shouldStart: true,
-        restartPreviousOnRollback: true,
-        blockedReasonPrefix: 'handoff',
-        logPathHint: hubLogPath(ROOT),
+        stopPrevious: async () => {
+          const stop = await stopHubViaControlChannel({
+            dataDir: DATA_DIR,
+            expectedControl: { endpoint: CONTROL_ENDPOINT, instanceId: CONTROL_INSTANCE_ID },
+            stopTimeoutMs: STOP_TIMEOUT_MS,
+            escalateOnTimeout: false,
+          });
+          if (!stop.stopped) throw new Error(`control-channel stop was not accepted (${stop.detail}); nothing was committed`);
+          log(`stopped hub pid ${stop.pid} over the control channel`);
+        },
         onLog: log,
-        formatRestored: (restored, prev) => `rolled back to ${prev.version} (pid ${restored.pid})`,
-        startRelease: release => startRelease(release, config, TARGET, ENTRY),
+        startRelease: release => startRelease(release, config),
       });
 
       await clearUpdateReady(ROOT);
@@ -152,7 +150,7 @@ async function main() {
           `concurrent lifecycle operation conflict: ${lockPath} is held${ownerPid !== undefined ? ` by pid ${ownerPid}` : ''}; aborting handoff without modifying state`,
         ),
     },
-  );
+  ));
   process.exit(0);
 }
 

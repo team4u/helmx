@@ -90,6 +90,7 @@ export async function useNativeSpawnEnv(t: CleanupRegistrar, options: NativeSpaw
 
   const sessions = new Map<string, number>()
   const deps: NativeSpawnDeps = {
+    assertNodeAccess() {},
     dataDir,
     defaultCwd,
     hubUrl: 'http://127.0.0.1:3200',
@@ -178,6 +179,7 @@ export function createSpawnTargetStub(options: {
     } as never,
     envFabric: platformHostOf(options.platforms ?? {}, options.hubPlatform ?? 'linux') as unknown as ExecutionTargetPort,
     toolDeps: {
+      assertNodeAccess() {},
       defaultCwd: options.defaultCwd ?? '/tmp/helmx-fallback',
       ...(options.restricted !== undefined ? { restrictToCwdOf: async () => options.restricted! } : {}),
     } as never,
@@ -186,6 +188,7 @@ export function createSpawnTargetStub(options: {
     tracker: {} as never,
     events: {} as never,
     models: {} as never,
+    withParentInvocation: (_id, run) => run(),
     hookBridge: options.hookSentinel
       ? ({ runHookAround: async () => { throw new Error('past-guard') } } as never)
       : ({} as never),

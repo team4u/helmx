@@ -4,12 +4,12 @@ import path from 'node:path';
 import { test } from 'vitest';
 import { sleep as delay, waitFor, withTimeout } from '@helmx/test-kit';
 import { sanitizedHostEnv, useTempDir as makeDir, type CleanupRegistrar } from '@helmx/test-kit/node';
-import type { NodeRegisterInput, NodeRegisterResult } from '@helmx/protocol';
+import { negotiateNodeProtocol, type NodeRegisterInput, type NodeRegisterResult } from '@helmx/protocol';
 import { bindIdentityFromJoinToken, createNodeDaemon, parseJoinToken, readNodeIdentity, writeNodeIdentity } from '../src/index.js';
 import { cliFail, openDaemon, openTokenHub, reservePort, runCli } from './helpers/node-cli-helpers.js';
 
 type RegisterAck = (input: NodeRegisterInput) => NodeRegisterResult;
-const ACCEPT_ALL: RegisterAck = () => ({ ok: true, heartbeatMs: 15_000 });
+const ACCEPT_ALL: RegisterAck = input => ({ ok: true, heartbeatMs: 15_000, protocol: negotiateNodeProtocol(input) });
 
 async function waitUntilReconnected(daemon: { waitUntilRegistered(ms?: number): Promise<boolean> }, timeoutMs = 15_000): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
@@ -63,6 +63,38 @@ test('waitUntilRegistered returns false after disconnect and flips true on recon
   ack = ACCEPT_ALL;
   assert.equal(await waitUntilReconnected(daemon), true);
   assert.ok(daemon.isConnected() && hub.registrations.length > before);
+});
+
+test('daemon rejects invalid selections and enforces different capabilities on each generation', async t => {
+  let mode: 'invalid' | 'upgrade' | 'business' = 'invalid';
+  const logs: string[] = [];
+  const { hub, daemon } = await openConnectedDaemon(t, {
+    prefix: 'helmx-dlc-protocol-', nodeId: 'negotiation', reconnectBaseDelayMs: 50, log: line => logs.push(line),
+    ack(input) {
+      const protocol = negotiateNodeProtocol(input, mode === 'upgrade'
+        ? { ...input, rpcRange: { min: 2, max: 2 } }
+        : { ...input, upgradeRange: null, capabilities: { ...input.capabilities, envScanTree: false } });
+      return { ok: true, heartbeatMs: 100, protocol: mode === 'invalid' ? { ...protocol, rpcVersion: 2 } : protocol };
+    },
+  });
+  assert.equal(await daemon.waitUntilRegistered(), false);
+  assert.match(daemon.lastRejectReason()!, /invalid negotiated/);
+  mode = 'upgrade';
+  assert.equal(await waitUntilReconnected(daemon), true);
+  assert.ok(logs.some(line => line.includes('Only the verified upgrade channel')));
+  assert.equal(daemon.currentProtocol()?.rpcVersion, null);
+  const upgrade = hub.nodeRpc()!;
+  await assert.rejects(upgrade.envFileInfo({ path: '.' }));
+  assert.equal((await upgrade.nodeUpgrade!({})).ok, false);
+  mode = 'business';
+  hub.disconnectAll();
+  await waitFor(() => hub.nodeRpc() !== upgrade && daemon.isConnected(), { timeoutMs: 5_000 });
+  assert.equal(daemon.currentProtocol()?.upgradeVersion, null);
+  const business = hub.nodeRpc()!;
+  assert.equal((await business.envFileInfo({ path: '.' })).ok, true);
+  await assert.rejects(business.envScanTree({ path: '.' }));
+  await assert.rejects(business.nodeUpgrade!({}));
+  assert.ok(logs.some(line => line.includes('manually')));
 });
 
 test('keeps at most one connection during repeated register rejections and recovers', async (t) => {

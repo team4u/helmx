@@ -114,6 +114,7 @@
 - 显式传 `groupKey` 时返回指定组的卡片和组计数。省略 `groupKey` 时返回目录首片和首组卡片，传 `anchorRowId` 则返回锚点所在组的卡片。锚点必须匹配当前条件，否则返回 `404 not_found`。`counts` 忽略当前标签选择，按其余条件统计各标签，`all` 统计未归档行。归档只收录人类归属的顶层树，归档计数忽略 `source`。
 - `options` 以当前目录范围内的根为基数，包含活跃和归档的 Profile、节点、工作目录及来源数量，供切换筛选。工作目录分组用 `groupBy: "project"`，未指定工作目录的组键为 `project`。插件目录分组用公开注册的 `groupBy: "groups:<pluginId>/<doc>"`。`query --project <path>` 按工作目录筛选。按项目筛选用 `--scope groups:builtin:projects/directory/<项目 ID>`，省略范围可跨项目查询。所需公开目录不可读时返回 `409 conversation_directory_unavailable`。
 - 批选时传 `selectionOnly: true` 和 `groupKey`。可配合 `after`、`before`、`limit`、`rowsRevision`，不能同时传 `groupsOnly`、`recentIdle` 或 `anchorRowId`（含 CLI `--current`）。`page.rows` 为空数组，`page.selection` 按卡片顺序保留每个命中位置，返回 `rowId`、`bucket`、`descendantCount` 和可用的 `subtreeRevision`。仅直接命中且没有父会话的根含 `root`，其中有 `id`、`ownedBy`、`status`、`pinned`、`unread`、`tags` 和 `stateChangeSeq`。子会话命中仍占一个位置，批量写入时只取含 `root` 的项。全程使用 `rootsOnly: true` 可排除子命中。
+- 同组根会话按状态排列，同状态下置顶优先，再按 `touchedAt`、`createdAt`、`id` 依次降序排列。归档忽略置顶标记。搜索命中的子会话按根会话聚集，同一根下活动中的子会话优先，再按最近交流时间排序。
 - 卡片与批选页共用 `startIndex` 和不透明游标。保持 `groupKey` 和筛选条件，将 `page.nextCursor` 传给 `after`，或将 `page.previousCursor` 传给 `before`。游标自动校验全局 `rowsRevision`。读取各组首屏或批量校验时可显式传 `rowsRevision`（CLI `--rows-revision`）。任何组的成员、排序键或 Hub 启动代次变化都会返回 `409 conversation_query_rows_changed`，请重新读取目录和所需页。仅卡片内容变化时可继续翻页。日期分组请传浏览器的 `timeZone`，默认使用 UTC，跨日时重新读取。读取期间 Profile 或插件目录持续变更会返回 `409 conversation_query_catalog_changed`，客户端可重试。
 - `coverage.activity` 为 `native`，按 `needs_attention`、`unread_done`、`running`、`idle` 的顺序聚合整棵执行树。`running` 包含静默运行、原生压缩和公开工作台徽标声明的后台活动。`archived` 单独查询。只可标记已完成的结果为已读，执行树已变化且无法标记时返回 `409 conversation_result_not_ready`。`viewedConversationIds` 可传当前打开的会话 ID。`coverage.unavailableDirectories` 列出不可用的目录。
 - 首次查询遍历候选并计算分组计数。会话总览查询在预算内复用分组索引，滚动续页只读取当前页涉及的摘要。会话、角色和声明的公开文档发生相关变化时重新计算。`bootId` 与 `seq` 标记返回时的事件水位。
@@ -280,8 +281,8 @@ helmx env exec --node gpu-1 --cwd /srv/project --timeout 300000 --stream -- pnpm
 
 v1 适用于 `POST /api/actions/:pluginId/:actionId`，包括通过该路径调用的 `core:*`。专用 Core HTTP 路由、静态 CLI 和 `CoreRpcClient.call` 尚未声明稳定契约。专用 Core 操作收到 Action 契约头会拒绝请求。需要绑定时，请使用目录中提供的通用 Action 入口。
 
-- 直接使用 HTTP 时，先用 `@helmx/protocol/browser` 导出的 `ACTION_CATALOG_HEADERS` 请求 `GET /api/actions`，核对响应中同名的两个头。该引导契约固定为版本 `1`、指纹 `d75d569b9b8d8e3725f2ba6e7db5d1379f9e17c3cef2f5a8172858d359edb81f`。
-- 调用时用目标动作的 `contract` 设置 `X-Helmx-Action-Version` 和 `X-Helmx-Action-Fingerprint`。版本为 `1`，指纹为 64 位小写十六进制字符串。JSON、multipart 和 `?intent=query` 都使用这两个头。开发期未标为稳定的动作仍可省略两个头。
+- 直接使用 HTTP 时，先用 `@helmx/protocol/browser` 导出的 `ACTION_CATALOG_HEADERS` 请求 `GET /api/actions`，核对响应中同名的两个头。该引导契约固定为版本 `1`、指纹 `c4a614f705e6babfbc2d1745f15979dacdb22be82fb08dbf9edd5b1a69229dd6`。
+- 调用时用目标动作的 `contract` 设置 `X-Helmx-Action-Version` 和 `X-Helmx-Action-Fingerprint`。动作版本为目录声明的正安全整数，独立于目录版本。指纹为 64 位小写十六进制字符串。JSON、multipart 和 `?intent=query` 都使用这两个头。开发期未标为稳定的动作仍可省略两个头。
 - 只传一个头、重复传头或格式错误返回 `400 validation_error`。稳定动作缺少绑定返回 `409 contract_required`。版本或指纹不匹配返回 `409 contract_mismatch`。受限进程转调白名单外的动作返回 `403 process_token_action_forbidden`。
 
 SDK 用 `listActions()` 核对引导契约，在客户端实例中固定目录公布的契约。后续刷新不能覆盖已有指纹。已有独立保存的 `ActionPin` 时，可在 `invokeAction` 第五个参数传 `{ expectedContract: pin }`。以下示例使用同一个实例发现并调用动作。

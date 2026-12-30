@@ -12,7 +12,7 @@ import { useHelmxStore } from '../src/lib/store-context.js'
 import { ScreenSidebarSlotProvider } from '../src/shell/ScreenSidebarSlotProvider.js'
 import { SidebarConversationList } from '../src/shell/SidebarConversationList.js'
 import { actClick, actEvent, actKey, buttonByText, mockMatchMedia, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
-import { actPointerDown, clickMenuItem, getByRole, queryByRole } from './helpers/dom-interactions.js'
+import { actPointerDown, clickMenuItem, escapeMenu, getByRole, queryByRole } from './helpers/dom-interactions.js'
 import { deferred, makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
 import { withStoreRoot } from './helpers/host-store.js'
 import { archiveQueryFixture, withOverviewStoreRoot } from './helpers/overview-harness.js'
@@ -128,7 +128,7 @@ test('查询领先时按每张卡片水位补充用量，菜单和运行来源�
     await publish(other, 50)
     assert.equal(menu.length, caughtUp)
     assert.equal(progress(), 'Page worker 40')
-    await actKey(document.querySelector('[role="menu"]'), 'Escape')
+    await escapeMenu(document.querySelector('[role="menu"]'))
     await actPointerDown(more(1))
     assert.equal(label(menu.at(-1)!), 'Live root 30')
     await publish(root, 60)
@@ -200,7 +200,7 @@ test('mobile project picker stays in the drawer, navigation dismisses it and dis
       assert.equal(h.navigations(), 0)
       await rightClick(row(2))
       assert.ok(!item('View all conversations'))
-      await actKey(document.querySelector('[role="menu"]'), 'Escape')
+      await escapeMenu(document.querySelector('[role="menu"]'))
       await actPointerDown(more(3))
       await choose('Move to another project')
       await actClick(buttonByText(mustQuery(document.body, '.helmx-mobile-sheet'), 'New project'))

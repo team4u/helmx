@@ -47,7 +47,7 @@ const reviewedSha = 'a'.repeat(64)
 const currentSha = 'b'.repeat(64)
 const markdown: PluginClientHostPort['markdown'] = { view: ({ text }) => <pre>{text}</pre>, codeBlock: () => null }
 const referenceNote = (location: Pick<NoteReadResult, 'vault' | 'path' | 'startLine' | 'endLine'>, content: string): NoteReadResult => ({
-  ...location, content, totalLines: 5, sha256: reviewedSha, hasMore: location.endLine < 5,
+  ...location, content, bindingId: '1'.repeat(32), totalLines: 5, sha256: reviewedSha, hasMore: location.endLine < 5,
   nodeId: 'local', target: buildNoteTarget(location.path, location.vault), title: 'Review', modifiedAt: 0, size: content.length,
 })
 
@@ -73,7 +73,7 @@ test('A section reference reads its exact range from the selected vault and offe
   const note = referenceNote({ vault: 'work', path: 'docs/Project review.md', startLine: 2, endLine: 4 }, '## Decisions\n\nKeep this section')
   const reference: ContextReference = {
     provider: NOTES_PLUGIN_ID, id: `${note.vault}:${note.path}#L2-L4`, label: 'Decisions',
-    target: buildNoteTarget(note.path, note.vault, 'L2-L4', reviewedSha),
+    target: `${buildNoteTarget(note.path, note.vault, 'L2-L4', reviewedSha)}&binding=${note.bindingId}`,
   }
   const events: unknown[] = []
   const host = createNotesDialogHost({ markdown }, {
@@ -83,10 +83,10 @@ test('A section reference reads its exact range from the selected vault and offe
   await dom.withMountedRoot(host.wrap(<NoteReferencePreview reference={reference}
     onClose={navigate => { events.push('close'); navigate?.() }} onOpenInWorkbench={() => { events.push('close', 'workbench') }} />), async ({ container }) => {
     await dom.waitForCondition(() => container.querySelector('pre')?.textContent === note.content)
-    assert.deepEqual(events, [['read_text', { vault: note.vault, path: note.path, offset: 2, limit: 3 }]])
+    assert.deepEqual(events, [['read_text', { vault: note.vault, path: note.path, expectedBindingId: note.bindingId, offset: 2, limit: 3 }]])
     await dom.actClick(button(container, 'Open note'))
     await dom.actClick(button(container, 'Open in workbench'))
-    assert.deepEqual(events.slice(1), ['close', `${reference.target}&sourceConversationId=73`, 'close', 'workbench'])
+    assert.deepEqual(events.slice(1), ['close', `${buildNoteTarget(note.path, note.vault, 'L2-L4', reviewedSha)}&sourceConversationId=73`, 'close', 'workbench'])
   })
 })
 

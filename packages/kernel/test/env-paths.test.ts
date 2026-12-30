@@ -190,6 +190,7 @@ describe('remote & local file tools cross-platform path semantics', () => {
 describe('env composition, Windows Path preservation, anti-WSL shell probe, and tolerant dir readers', () => {
   it('buildToolEnv / buildManagedEnv remote semantics and composeExecutionEnv(win32) Path casing', () => {
     const makeEnvDeps = (hubUrl?: string): HelmxToolDeps => ({
+      assertNodeAccess() {},
       dataDir: '/hub-data', defaultCwd: '/hub', hubUrl: 'http://127.0.0.1:3202', redact: (t) => t, artifacts: null as never,
       envFabric: remoteFileFabric(makeRecordingEnv({ canonical: (p) => p }).env, hubUrl),
     })

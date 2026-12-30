@@ -142,20 +142,36 @@ describe('update-flow', { concurrent: true }, () => {
     await stopStartedFixtureHub(h.root, h.io, outcome.pid!);
   });
 
-  test('failed candidate readiness rolls the pointer back, restarts the old hub, and blocks the version', async (t) => {
+  test('failed readiness after commit keeps the candidate and never restarts the previous Hub', async (t) => {
     if (process.platform !== 'linux') t.skip(LINUX_ONLY);
     const h = await setupRunningHub(t, 'helmx-launcher-flow-', { nextMode: 'never-ready' });
-    await assert.rejects(h.updateRunning({ healthTimeoutMs: 400, rollbackHealthTimeoutMs: 10_000 }), /rolled back to 1\.0\.0/);
-    assert.equal((await readCurrentRelease(h.root))?.version, '1.0.0');
-    const restarted = await readHubPidRecord(h.root);
-    assert.ok(restarted !== null && restarted.pid !== h.started.pid);
-    t.onTestFinished(() => cleanupPid(restarted.pid));
+    await assert.rejects(h.updateRunning({ healthTimeoutMs: 400 }), /committed, startup failed/);
+    assert.equal((await readCurrentRelease(h.root))?.version, '1.1.0');
+    assert.equal(await readHubPidRecord(h.root), null);
     await waitUntilDead(h.started.pid);
-    assert.deepEqual(await getJson(h.port, '/__version'), { version: '1.0.0' });
+    const journal = JSON.parse(await fsp.readFile(path.join(h.root, 'hub-switch.json'), 'utf8'));
+    assert.equal(journal.phase, 'start_failed');
     const blocked = await readBlockedRelease(h.root);
     assert.ok(blocked?.version === '1.1.0' && /readiness/.test(blocked.reason));
     await assertUsageError(h.update(), 'update_blocked_cooldown');
-    await stopStartedFixtureHub(h.root, h.io, restarted.pid);
+    await fsp.writeFile(path.join(h.root, 'hub-switch.json'), JSON.stringify({ ...journal, phase: 'switching' }));
+    await assert.rejects(startHub(h.root, h.io, {}), /unresolved hub-switch/);
+    await assert.rejects(h.updateRunning({ force: true }), /unresolved hub-switch/);
+  });
+
+  test('force cannot bypass missing check-data capability or a cross-format payload, even before stopping', async t => {
+    const h = await setupRunningHub(t, 'helmx-launcher-formats-');
+    const dir = await h.addPayload('1.2.0');
+    const manifestPath = path.join(dir, 'manifest.json');
+    const manifest = JSON.parse(await fsp.readFile(manifestPath, 'utf8'));
+    await fsp.writeFile(manifestPath, JSON.stringify({ ...manifest, entries: { launcher: 'start.mjs' } }));
+    await assert.rejects(h.updateRunning({ targetVersion: '1.2.0', force: true }), /no independent read-only data check/);
+    const foreign = await h.addPayload('1.3.0');
+    await fsp.writeFile(path.join(foreign, 'manifest.json'), JSON.stringify({ ...manifest, version: '1.3.0', dataFormats: { ...manifest.dataFormats, core: { version: 2 } } }));
+    await assert.rejects(h.updateRunning({ targetVersion: '1.3.0', force: true }), /unsupported Hub data formats/);
+    assert.equal((await readHubPidRecord(h.root))?.pid, h.started.pid);
+    assert.equal((await readCurrentRelease(h.root))?.version, '1.0.0');
+    assert.deepEqual(await getJson(h.port, '/__version'), { version: '1.0.0' });
   });
 
   test('an unverifiable activity signal leaves the active release and process alone', async (t) => {

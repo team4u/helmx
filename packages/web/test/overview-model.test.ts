@@ -64,31 +64,32 @@ test('conversation grouping validates public documents and keeps same-named grou
   assert.deepEqual(overviewFilterParamsRepair({ group: directory.key, scope: key }), null)
 })
 
-test('关联卡片按状态和创建时间排序，来源单列且保留折叠状态', () => {
+test('关联卡片按状态和最近交流时间排序，来源单列且保留折叠状态', () => {
   const ordered = localCards([
     conv({ id: 1, status: 'blocked' }), conv({ id: 2, status: 'working' }), conv({ id: 3, status: 'done', unread: true }),
     conv({ id: 4, status: 'idle', touchedAt: 12_000 }), conv({ id: 5, status: 'done', unread: false }),
   ])
-  assert.deepEqual(ordered.map(c => [c.root.id, c.bucket]), [[1, 'needs_attention'], [3, 'unread_done'], [2, 'running'], [5, 'idle'], [4, 'idle']])
+  assert.deepEqual(ordered.map(c => [c.root.id, c.bucket]), [[1, 'needs_attention'], [3, 'unread_done'], [2, 'running'], [4, 'idle'], [5, 'idle']])
   const sections = conversationSections(ordered, enT, {
     sources: new Set([2]), collapsed: new Set(['bucket:idle']),
   })
   assert.deepEqual(sections.map(s => [s.key, s.items.map(c => c.root.id), s.collapsed]), [
     ['source', [2], false], ['bucket:needs_attention', [1], false], ['bucket:unread_done', [3], false],
-    ['bucket:idle', [5, 4], true],
+    ['bucket:idle', [4, 5], true],
   ])
 })
 
 test('关联卡片保留整树，优先展示活动后代并定位待处理会话', () => {
   const members = [
-    conv({ id: 1, createdAt: 9000, updatedAt: 9000 }), conv({ id: 11, parentConversationId: 1, createdAt: 9100 }),
+    conv({ id: 1, createdAt: 9000, updatedAt: 9000 }), conv({ id: 11, parentConversationId: 1, createdAt: 9100, touchedAt: 10_000 }),
     conv({ id: 12, parentConversationId: 1, status: 'blocked', createdAt: 9200 }), conv({ id: 13, parentConversationId: 1, status: 'working', createdAt: 9300 }),
     ...[14, 15, 16, 17].map((id, i) => conv({ id, parentConversationId: 1, createdAt: 9400 + i * 100 })),
   ]
   const card = localCards(members)[0]!
   const descendants = overviewDescendantRows(card).all
   assert.equal(descendants.length, members.length - 1)
-  assert.deepEqual(descendants.slice(0, OVERVIEW_DESCENDANT_LIMIT).map(d => d.conv.id), [13, 12, 17, 16, 15])
+  assert.deepEqual(descendants.slice(0, OVERVIEW_DESCENDANT_LIMIT).map(d => d.conv.id), [13, 12, 11, 17, 16])
+  assert.deepEqual(overviewDescendantRows(card).direct.map(d => d.conv.id), [12, 13, 11, 17, 16, 15, 14])
   assert.deepEqual([overviewRowId(card), card.targetConversationId, card.summaryText], [1, 12, '2 sub-conversations active'])
   assert.equal(overviewRowId({ root: card.root, childMatch: descendants[0] }), 13)
 })
@@ -343,8 +344,8 @@ test('overviewDescendantRows 展示宽树分支和后代状态', () => {
   const { all, direct } = overviewDescendantRows(card!)
   assert.equal(direct.length, 18)
   assert.equal(all.length, 38)
-  assert.deepEqual([direct[0]!.conv.id, direct[0]!.subtreeDescendantCount, direct[0]!.subtreeErrorCount], [200, 1, 1])
-  const waiting = direct[5]!
+  const waiting = direct[0]!, failed = direct[5]!
+  assert.deepEqual([failed.conv.id, failed.subtreeDescendantCount, failed.subtreeErrorCount], [200, 1, 1])
   assert.deepEqual([waiting.conv.id, waiting.subtreeDescendantCount, waiting.subtreeWaitingCount, waiting.subtreeActiveCount], [217, 3, 1, 3])
   assert.equal(all.find(row => row.conv.id === 500)?.backgroundActive, true)
 })

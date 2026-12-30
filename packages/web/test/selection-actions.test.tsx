@@ -6,7 +6,7 @@ import { afterEach, beforeAll, beforeEach, test } from 'vitest'
 import { selectionReference, type ConversationTreeQuery } from '@helmx/protocol/browser'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, MobilePreviewBar, MobilePreviewProvider } from '@helmx/ui'
 import { useComposerAttachments } from '../src/conversation/use-composer-attachments.js'
-import { createPluginClientContext, PluginClientContext } from '@helmx/plugin-client'
+import { ConversationPreview, createPluginClientContext, PluginClientContext } from '@helmx/plugin-client'
 import { installStandbyFetch, resetStandbyHarness, standbyState } from './helpers/standby-app-harness.js'
 import {
   getStandbyDraft, standbyDirtyDraftKeys, standbyDraftKey, updateStandbyDraft,
@@ -688,6 +688,41 @@ test('oversized selections report the limit in the bar without opening a partial
     assert.match(mustQuery(container, '[role="alert"]').textContent!, /24 KiB/)
     assert.ok(!container.querySelector('[data-selection-action]'))
     assert.deepEqual(h.logs.actions, [])
+  })
+})
+
+test('quick questions from a preview open one level deeper and can be asked again after returning', async () => {
+  const h = fixture()
+  h.port.conversationPane = ({ conversationId }) => conversationId === 1
+    ? <Composer conversation={conversation} prefill={null} /> : <div data-peer={conversationId} />
+  await h.withMount(<ConversationPreview conversationId={1} view="chat" title="Source" onClose={() => assert.fail('lost preview')} />, async () => {
+    const source = textarea()
+    for (const question of ['First', 'Second']) {
+      await actType(source, question)
+      await openMenuAndClick(mustQuery(dialog(), '.composer-plus-trigger'), /临时问/)
+      assert.deepEqual(h.logs.splitScreens, [])
+      assert.ok(dialog().querySelector('[data-peer="53"]'))
+      await actClick(mustQuery(dialog(), '[aria-label="返回上一层"]'))
+      assert.ok(textarea() === source)
+      assert.equal(source.value, '')
+    }
+    assert.deepEqual(h.logs.actions.map(a => a.input.question), ['First', 'Second'])
+  })
+})
+
+test('asking about selected text returns from the question editor into the same preview', async () => {
+  const h = fixture()
+  h.port.conversationPane = ({ conversationId }) => conversationId === 1
+    ? <ConversationSelectionBar conversationId={1} isSplit={false} text="Excerpt" placement="bottom-dock" clear={() => {}} anchorRect={null} />
+    : <div data-peer={conversationId} />
+  await h.withMount(<ConversationPreview conversationId={1} view="chat" title="Source" onClose={() => assert.fail('lost preview')} />, async () => {
+    await click('临时问')
+    await actType(mustQuery(document.body, '.agent-standby-embedded textarea'), 'Explain')
+    await click('提问')
+    assert.ok(dialog().querySelector('[data-peer="53"]'))
+    assert.deepEqual(h.logs.splitScreens, [])
+    await actClick(mustQuery(dialog(), '[aria-label="返回上一层"]'))
+    assert.ok(dialog().querySelector('[data-selection-action]'))
   })
 })
 
