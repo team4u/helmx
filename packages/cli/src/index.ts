@@ -168,8 +168,9 @@ export async function runCli(argv: readonly string[] = [], options: RunCliOption
 
   let registry: DynamicRegistry
   try {
-    registry = await loadDynamicCommands(await hubFromEnv(env, dataDir, io), table)
+    registry = await loadDynamicCommands(await hub(), table)
   } catch (err) {
+    if (err instanceof CliError && (err.code === 'contract_mismatch' || err.code === 'contract_required')) return emitError(err, fallbackJson)
     if (fallbackHelp) { printHelp(io, core, [], [`dynamic plugin commands unavailable: ${describeError(err).message}`]); return 0 }
     return emitError(coreGroupMembers.length > 0 ? missingSubcommandErr(nonOptionTokens, coreGroupMembers) : err, fallbackJson)
   }

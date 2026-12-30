@@ -4,6 +4,7 @@
  * visibility, enum/const typing, core:* exclusion, ctx.cwd resolution, and fault isolation.
  */
 import { test } from 'vitest'
+import { ACTION_CATALOG_HEADERS, ACTION_VERSION_HEADER, ACTION_FINGERPRINT_HEADER, pinAction } from '@helmx/protocol'
 import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
@@ -39,9 +40,34 @@ function openActionsCli(t: CleanupRegistrar, manifests: readonly unknown[], extr
   }, { hub: { defaultActions: manifests } })
 }
 
+test('dynamic CLI verifies the v1 catalog and sends its pinned contract once with the original JSON input', async t => {
+  const action = makeActionManifest({ stable: true, inputSchema: { type: 'object', properties: { tag: { type: 'string' } } } })
+  const contract = pinAction(action)
+  const entry = { ...action, contract }
+  const args = ['gadget', 'deploy', '--tag', 'a', '--current']
+  const opts = { extraEnv: { HELMX_CONVERSATION_ID: '42' } }
+  const cli = await openActionsCli(t, [entry])
+  assert.deepEqual(await cli.json(args, opts), { received: { input: { tag: 'a' }, conversationId: 42 } })
+  assert.deepEqual(cli.hits.map(h => h.method), ['GET', 'POST'])
+  for (const [name, value] of Object.entries(ACTION_CATALOG_HEADERS)) assert.equal(cli.hits[0]!.headers[name], value)
+  assert.equal(cli.lastHit()?.headers[ACTION_VERSION_HEADER], '1')
+  assert.equal(cli.lastHit()?.headers[ACTION_FINGERPRINT_HEADER], contract.fingerprint)
+  const stale = await openActionsCli(t, [{ ...entry, stable: undefined }], {
+    'POST /api/actions/builtin%3Agadget/deploy': () => ({ status: 409, body: { error: { code: 'contract_mismatch', message: 'changed' } } }),
+  })
+  await stale.fail(args, 'contract_mismatch', opts)
+  assert.deepEqual(stale.hits.map(h => h.method), ['GET', 'POST'])
+  assert.equal(stale.lastHit()?.headers[ACTION_FINGERPRINT_HEADER], contract.fingerprint)
+  for (const bad of [action, { ...entry, idempotent: true }, { ...entry, contract: pinAction(action, 2) }]) {
+    const invalid = await openActionsCli(t, [bad])
+    await invalid.fail(args, 'contract_mismatch', opts)
+    assert.deepEqual(invalid.hits.map(h => h.method), ['GET'])
+  }
+})
+
 test('manifest validation: positional existence, readFileInto, duplicates, ordering, timeoutMs, reserved & prototype keys', async (t) => {
   let manifests: unknown[] = []
-  const { fail, json } = await openActionsCli(t, [], { 'GET /api/actions': () => ({ body: manifests }) })
+  const { fail, json } = await openActionsCli(t, [], { 'GET /api/actions': () => ({ body: manifests, headers: ACTION_CATALOG_HEADERS }) })
 
   const invalidCases: Array<[Record<string, unknown>, Record<string, unknown>, RegExp]> = [
     [{ summaryFields: ['result.__proto__'] }, {}, /summaryFields/],

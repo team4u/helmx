@@ -4,9 +4,12 @@
  * and proof that a refused call never reaches a write handler. Plan Mode is not involved.
  */
 import assert from 'node:assert/strict'
-import type { ActionManifest, ApiErrorBody } from '@helmx/protocol'
+import {
+  ACTION_CATALOG_HEADERS, ACTION_FINGERPRINT_HEADER, ACTION_VERSION_HEADER, createCoreRpcClient,
+  type ActionManifest, type ApiErrorBody,
+} from '@helmx/protocol'
 import { test, type TestContext } from 'vitest'
-import { createPluginHostHarness } from './helpers/mock-kernel.js'
+import { createPluginHostHarness, expectHttpError } from './helpers/mock-kernel.js'
 
 const ECHO_INPUT = { type: 'object', properties: { value: { type: 'number' } }, required: ['value'], additionalProperties: false }
 const ECHO_OUTPUT = { type: 'object', properties: { value: { type: 'number' }, by: { type: 'string' } }, required: ['value', 'by'] }
@@ -48,6 +51,54 @@ async function openActions(t: TestContext) {
   }
   return { env, executed, invoke, reject }
 }
+
+test('v1 catalog, CORS, strict headers and handler admission for plugin and core Actions', async t => {
+  const executed: string[] = []
+  const spec = (id: string) => ({
+    id, description: id, inputSchema: ECHO_INPUT, outputSchema: ECHO_OUTPUT,
+    stable: true as const, idempotent: true, readOnly: true,
+    handler: ({ value }: { value: number }) => { executed.push(id); return { value, by: id } },
+  })
+  const env = await createPluginHostHarness(t, [{
+    id: RO_PLUGIN_ID,
+    definePlugin(ctx) { ctx.action({ ...spec('read'), acceptsFiles: true }) },
+  }], { extraCoreActions: host => host.registerCoreAction('core:nodes', { ...spec('list'), cli: { hidden: true } }) })
+  const origin = 'https://example.test'
+  const preflight = await env.req('/api/actions', { method: 'OPTIONS', headers: { origin } })
+  const catalog = await env.req('/api/actions', { headers: { origin, ...ACTION_CATALOG_HEADERS } })
+  for (const [name, value] of Object.entries(ACTION_CATALOG_HEADERS)) {
+    assert.ok(preflight.headers.get('access-control-allow-headers')?.includes(name))
+    assert.ok(catalog.headers.get('access-control-expose-headers')?.includes(name))
+    assert.equal(catalog.headers.get(name), value)
+  }
+  const wrong = { ...ACTION_CATALOG_HEADERS, [ACTION_FINGERPRINT_HEADER]: 'f'.repeat(64) }
+  await expectHttpError(await env.req('/api/actions', { headers: wrong }), 409, 'contract_mismatch')
+  await expectHttpError(await env.req('/api/nodes', { headers: wrong }), 409, 'contract_mismatch')
+  const rpc = createCoreRpcClient({ fetch: async (url, init) => env.req(String(url), init) })
+  const actions = await rpc.listActions()
+  for (const [owner, id] of [[RO_PLUGIN_ID, 'read'], ['core:nodes', 'list']] as const) {
+    const entry = actions.find(a => a.pluginId === owner && a.id === id)
+    assert.ok(entry?.stable && entry.contract)
+    const { fingerprint } = entry.contract
+    const path = `/api/actions/${encodeURIComponent(owner)}/${id}?intent=query`
+    const send = (headers: Record<string, string>) => env.req(path, {
+      method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify({ input: { value: 1 } }),
+    })
+    await expectHttpError(await send({}), 409, 'contract_required')
+    await expectHttpError(await send(wrong), 409, 'contract_mismatch')
+    await expectHttpError(await send({ [ACTION_VERSION_HEADER]: '2', [ACTION_FINGERPRINT_HEADER]: fingerprint }), 409, 'contract_mismatch')
+    const invalid: Record<string, string>[] = [
+      { [ACTION_VERSION_HEADER]: '1' }, { [ACTION_FINGERPRINT_HEADER]: fingerprint },
+      ...['', '01', '1.0', '1, 1', '9007199254740992'].map(v => ({ [ACTION_VERSION_HEADER]: v, [ACTION_FINGERPRINT_HEADER]: fingerprint })),
+      ...['', 'bad', `${fingerprint}, ${fingerprint}`].map(f => ({ [ACTION_VERSION_HEADER]: '1', [ACTION_FINGERPRINT_HEADER]: f })),
+    ]
+    for (const headers of invalid) await expectHttpError(await send(headers), 400, 'validation_error')
+    assert.deepEqual(executed, [])
+    const files = owner === RO_PLUGIN_ID ? [new File(['data'], 'a.txt')] : undefined
+    assert.deepEqual(await rpc.invokeAction(owner, id, { value: 2 }, undefined, { intent: 'query', files }), { value: 2, by: id })
+    assert.deepEqual(executed.splice(0), [id])
+  }
+})
 
 test('intent=query rejects malformed intent and invalid input before dispatch, defaults only on absence', async (t) => {
   const { env, executed, invoke, reject } = await openActions(t)
@@ -92,9 +143,18 @@ test.for(['user', 'scoped process'] as const)('intent=query enforces scope and r
   if (token) t.onTestFinished(() => token.dispose())
   const auth = token ? { authorization: `Bearer ${token.token}` } : undefined
   const value = token ? 1 : 2
+  const rpc = createCoreRpcClient({ fetch: async (path, init) => env.req(String(path), init), getToken: () => token?.token ?? null })
+  const catalog = await rpc.listActions()
+  const read = catalog.find(action => action.id === 'pure_read')
+  assert.ok(read?.contract && !read.stable)
+  assert.equal(catalog.some(action => action.id === 'plain'), !token)
+  await reject('pure_read', value, 409, 'contract_mismatch', {
+    ...auth, [ACTION_VERSION_HEADER]: '1', [ACTION_FINGERPRINT_HEADER]: '0'.repeat(64),
+  })
+  assert.deepEqual(executed, [])
   assert.deepEqual(await invoke('idempotent_write', 1, auth), { status: 200, body: { value: 1, by: 'plugin' } })
   assert.deepEqual(executed, ['idempotent_write'])
-  assert.deepEqual(await invoke('pure_read?intent=query', value, auth), { status: 200, body: { value, by: 'plugin' } })
+  assert.deepEqual(await rpc.invokeAction(RO_PLUGIN_ID, 'pure_read', { value }, undefined, { intent: 'query' }), { value, by: 'plugin' })
   // Scope must win over readOnly for an action outside allowActions.
   for (const [id, code] of [
     ['idempotent_write', 'action_not_read_only'],

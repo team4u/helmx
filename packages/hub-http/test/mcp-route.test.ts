@@ -98,6 +98,49 @@ test('/api/mcp: GET 405, auth required, Origin guard, and JSON-RPC 2.0 handshake
   assert.equal((await env.postMcp(null, { rawBody: `{"jsonrpc":"2.0","id":1,"method":"ping","pad":"${'a'.repeat(1024 * 1024 + 128)}"}` })).status, 413)
 })
 
+test('HTTP and MCP retain the process allowlist and principal across nested ctx.host.invokeAction', async t => {
+  const calls: string[] = []
+  const owner = 'ext:relay'
+  const env = await makeMcpHarness(t, [{
+    id: owner,
+    definePlugin(ctx) {
+      ctx.action({
+        id: 'forward', description: 'Forward', inputSchema: EMPTY_OBJ, outputSchema: ANY_OBJ,
+        handler: async () => ctx.host.invokeAction(owner, 'target', {}, { conversationId: 999 }),
+      })
+      ctx.action({
+        id: 'target', description: 'Target', inputSchema: EMPTY_OBJ, outputSchema: ANY_OBJ,
+        handler: (_input, caller) => {
+          calls.push('target')
+          return { principal: caller.callerPrincipal, conversationId: caller.conversationId }
+        },
+      })
+    },
+  }])
+  for (const permitted of [false, true]) {
+    const grant = env.processTokens.createScopedProcessToken({
+      nodeId: 'local', principal: 'worker', conversationId: 7,
+      allowActions: permitted ? ['ext:relay.forward', 'ext:relay.target'] : ['ext:relay.forward'],
+    })
+    t.onTestFinished(() => grant.dispose())
+    const response = await env.req('/api/actions/ext%3Arelay/forward', {
+      method: 'POST', headers: { authorization: `Bearer ${grant.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ input: {}, conversationId: 888 }),
+    })
+    const result = await callTool(env, 'ext_relay_forward', {}, grant.token)
+    if (!permitted) {
+      await expectHttpError(response, 403, 'process_token_action_forbidden')
+      assert.equal(result.isError, true)
+      assert.match(result.content[0]!.text, /process_token_action_forbidden/)
+      assert.deepEqual(calls, [])
+    } else {
+      assert.deepEqual(await response.json(), { principal: 'worker', conversationId: 7 })
+      assert.equal(result.isError, undefined)
+      assert.deepEqual(calls, ['target', 'target'])
+    }
+  }
+})
+
 test('/api/mcp & /api/actions: scoped hxr~ enforcement, direct tools (<=12), permanent exclusions, callerPrincipal, and SecretStash redaction', async (t) => {
   const capturedContexts: PluginActionContext[] = []
   const secretValue = 'sk-super-secret-token-value-9999'

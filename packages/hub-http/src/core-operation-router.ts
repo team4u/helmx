@@ -26,6 +26,7 @@ import {
   jsonOk,
   methodNotAllowed,
   parseOptionalBooleanFlag,
+  readActionContractHeaders,
   readOptionalJsonBody,
   readJsonBody,
   type JsonRedactor,
@@ -185,6 +186,11 @@ export function createCoreOperationRouter<const TOps extends readonly CoreOperat
         actionId: spec.id,
         idempotent: coreIsIdempotent(spec),
       })
+
+      // Dedicated Core HTTP operations have their own wire schemas. An Action pin cannot attest to those.
+      if (readActionContractHeaders(ctx.request.headers)) {
+        throw new HelmxError('contract_mismatch', `Use /api/actions for pinned calls to core:${spec.domain}.${spec.id}`, 409)
+      }
 
       const pathObj: Record<string, string | number> = {}
       for (const [index, part] of parts.entries()) {
