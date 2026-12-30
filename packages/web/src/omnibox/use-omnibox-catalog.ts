@@ -18,7 +18,7 @@ import { commandsForConversation, executePluginSlashAction, type QualifiedComman
 import { openConversationLink } from '../lib/workbench-navigation.js'
 import { useCommandFocus } from '../lib/command-focus.js'
 import {
-  useAuthConnection, useCatalogActions, useConversationBackgroundSlice, useConversationWorkingSet, useConversationSummaryState,
+  useAuthConnection, useCatalogActions, useConversationBackgroundSlice, useConversationList, useConversationSummaryState,
   useCredentials, useGroupedUi, useHelmxExternalStore, useHelmxSelector, useLocationTargets, useModels,
   useNodes, usePluginConfigCatalog, usePlugins, useProfilesSlice, useProviders,
   useRightStage, useSidebarCollapsed, useSkills, useStoreActions, useTemplates,
@@ -59,7 +59,7 @@ type OmniboxFeedback = Parameters<HelmxStoreActions['pushNotice']>[0]
 export function useOmniboxContext() {
   const { target: activeTarget, panel: activePanel } = useCommandFocus()
   const activeConversationId = activeTarget.kind === 'conversation' ? activeTarget.conversationId : undefined
-  const activeConversation = useConversationSummaryState(activeConversationId)?.summary
+  const activeConversation = useConversationSummaryState(activeConversationId, 'list')?.summary
   const activeSurface = useMemo(() => resolveOmniboxSurfaceContext(activeTarget, activeConversation), [activeTarget, activeConversation])
   return { activeTarget, activePanel, activeConversationId, activeConversation, activeSurface }
 }
@@ -82,7 +82,7 @@ export function useOmniboxCatalog({
   inputEl, searchDebounceMs, suggestNow, onClose, scope, contextOnly, expanded = false, locateConversation,
 }: UseOmniboxCatalogOptions) {
   const { activeTarget, activePanel, activeConversation, activeConversationId, activeSurface } = useOmniboxContext()
-  const workingSet = useConversationWorkingSet()
+  const workingSet = useConversationList()
   const { authenticated, kernelBootId } = useAuthConnection()
   const { primaryTarget, rightOpen, rightLocked } = useLocationTargets()
   const rightStage = useRightStage()
@@ -125,7 +125,7 @@ export function useOmniboxCatalog({
   const { query, parsed, messages, pluginItems, workspaceFiles, suggestItems, conversationMatches } = search
   const directId = authenticated && !search.isComposing && (parsed.effectiveScope === 'all' || parsed.effectiveScope === 'conversations')
     ? parsed.exactConversationId ?? parsed.numericId : null
-  const directResult = useConversationSummaryState(directId ?? undefined)
+  const directResult = useConversationSummaryState(directId ?? undefined, 'list')
   const directSummary = directResult?.summary
   const tabConversationIds = useMemo(() => {
     const ids = collectOpenWorkspaceConversationIds(workspaceTabs)
@@ -135,7 +135,7 @@ export function useOmniboxCatalog({
     }
     return ids
   }, [workspaceTabs])
-  const tabSummaries = useRetainedConversationSummaries(tabConversationIds)
+  const tabSummaries = useRetainedConversationSummaries(tabConversationIds, 'none', 'list')
   const knownConversations = useMemo(() => {
     const byId = new Map(workingSet.map(summary => [summary.id, summary]))
     for (const id of tabSummaries.missing) byId.delete(id)
@@ -164,7 +164,7 @@ export function useOmniboxCatalog({
     const resolved = new Set(historyMatches.map(summary => summary.id))
     return new Set(messages.map(hit => hit.conversationId).filter(id => Number.isSafeInteger(id) && id > 0 && !resolved.has(id)))
   }, [historyMatches, messages])
-  const messageSummaries = useRetainedConversationSummaries(messageConversationIds)
+  const messageSummaries = useRetainedConversationSummaries(messageConversationIds, 'none', 'list')
 
   const [previewCmd, setPreviewCmd] = useState<OmniboxPreviewCommand | null>(null)
   const [pendingConfirmAction, setPendingConfirmAction] = useState<OmniboxPluginActionIntent | null>(null)

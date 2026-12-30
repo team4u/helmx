@@ -51,12 +51,12 @@ test('isConversationPinnable, isConversationRenamable, and pinning in quick acce
   assert.equal(statusWs.groups[1]?.cards.length, 8)
 })
 
-test('sidebar promotes pinned and active trees and orders idle roots by last update', () => {
+test('sidebar promotes pinned and active trees and orders idle roots by last interaction', () => {
   const cards = liveCards([
     conv({ id: 1, pinned: true }), conv({ id: 2, pinned: true, status: 'working' }),
     conv({ id: 3, status: 'blocked' }), conv({ id: 4, status: 'done', unread: true }),
     conv({ id: 5 }), conv({ id: 50, parentConversationId: 5, status: 'working' }),
-    conv({ id: 6, updatedAt: 50_000 }), conv({ id: 7 }), conv({ id: 8 }),
+    conv({ id: 6, touchedAt: 50_000 }), conv({ id: 7, updatedAt: 60_000 }), conv({ id: 8 }),
     conv({ id: 9 }), conv({ id: 10 }), conv({ id: 11 }), conv({ id: 90, parentConversationId: 9 }),
   ])
   const ws = buildSidebarGroupedWorkingSet({ cards, t: enT })
@@ -67,6 +67,33 @@ test('sidebar promotes pinned and active trees and orders idle roots by last upd
   assert.equal(ws.groups.at(-1)?.label, 'Recent')
   assert.equal(ws.totalRootCount, 11)
   assert.equal(ws.singleMatchId, undefined)
+})
+
+test('最近八条和同状态置顶按交流、创建、编号降序，搜索合并沿用同一顺序，总览顺序不变', () => {
+  const roots = Array.from({ length: 10 }, (_, i) => conv({ id: i + 1, createdAt: 100 + i, touchedAt: 200 - i, updatedAt: 300 + i }))
+  const pinned = [
+    conv({ id: 11, pinned: true, touchedAt: 30_000, updatedAt: 30_000 }),
+    conv({ id: 12, pinned: true, touchedAt: 25_000, updatedAt: 50_000 }),
+    conv({ id: 13, pinned: true, touchedAt: 25_000, updatedAt: 40_000 }),
+    conv({ id: 14, pinned: true, touchedAt: 25_000, createdAt: 13_000, updatedAt: 35_000 }),
+    conv({ id: 15, pinned: true, status: 'working', touchedAt: 20_000 }),
+  ]
+  const conversations = [...roots, ...pinned]
+  const ids = (cards: ReturnType<typeof liveCards>, query?: string) => buildSidebarGroupedWorkingSet({ cards, query, t: enT })
+    .groups.map(group => group.cards.map(card => card.root.id))
+  const pinnedOrder = [15, 11, 14, 13, 12]
+  assert.deepEqual(ids(liveCards(conversations)), [pinnedOrder, [1, 2, 3, 4, 5, 6, 7, 8]])
+  const { page, seq } = archiveQueryResponse({ bucket: 'idle', rootsOnly: true }, { conversations: roots })
+  assert.deepEqual(page!.rows.map(row => row.rowId), [10, 9, 8, 7, 6, 5, 4, 3, 2, 1])
+  const recent = archiveQueryResponse({ recentIdle: true, limit: 8 }, { conversations })
+  assert.deepEqual(recent.page!.rows.map(row => row.rowId), [1, 2, 3, 4, 5, 6, 7, 8])
+  const latest = { ...roots[9]!, touchedAt: 250, stateChangeSeq: 2 }
+  const retained = new Map([[latest.id, latest]])
+  const merged = mergeSidebarSearchCards({ liveCards: liveCards([latest]), retained, background: new Map(), t: enT,
+    result: { rows: page!.rows.map(row => ({ row, seq })), total: 10, latest: querySummaries(retained, seq + 1) } })
+  assert.deepEqual(merged.map(card => card.root.id), [10, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+  assert.deepEqual(ids(merged), [[10, 1, 2, 3, 4, 5, 6, 7]])
+  assert.deepEqual(ids(merged, '会话'), [[10, 1, 2, 3, 4, 5, 6, 7, 8, 9]])
 })
 
 test('sidebar keeps server root matches while refreshing live display fields and tree activity', () => {
@@ -204,7 +231,7 @@ test('project keys preserve drive roots and labels distinguish duplicate basenam
 })
 
 test('hover preview, cached snippet extraction, resolveLocateConversationTarget, and resolveShiftRangeIds', () => {
-  const targetConv = conv({ id: 42, title: 'Build Auth Flow', profileId: 'coder', nodeId: 'gpu-1', cwd: '/repo/auth', model: 'anthropic/claude-sonnet-4', thinkingLevel: 'medium', completionSeq: 4, pinned: true, updatedAt: 1700000000000 })
+  const targetConv = conv({ id: 42, title: 'Build Auth Flow', profileId: 'coder', nodeId: 'gpu-1', cwd: '/repo/auth', model: 'anthropic/claude-sonnet-4', thinkingLevel: 'medium', completionSeq: 4, pinned: true, touchedAt: new Date(2026, 10, 10, 14, 5).getTime(), updatedAt: new Date(2026, 10, 10, 15).getTime() })
   const cards = liveCards([targetConv, conv({ id: 43, parentConversationId: 42, title: 'Worker', status: 'working' })])
   const detail = {
     ...targetConv,
@@ -217,6 +244,7 @@ test('hover preview, cached snippet extraction, resolveLocateConversationTarget,
   assert.equal(extractCachedConversationSnippet(detail, undefined), 'Checked signature verification and expiry checks.')
   assert.equal(extractCachedConversationSnippet(detail, live), 'Streaming latest token...')
   const preview = buildConversationHoverPreview({ card: cards[0]!, statusText: 'Running', detail, live: undefined, t: enT })
+  assert.equal(preview.interactionText, '2026-11-10 14:05:00')
   assert.ok(preview.idText === '#42' && preview.pinned && preview.nodeLabel === '@gpu-1' && preview.modelText === 'anthropic/claude-sonnet-4 (medium)' &&
     preview.cwd === '/repo/auth' && preview.turnsText === '4 turns' && preview.snippetText === 'Checked signature verification and expiry checks.')
 

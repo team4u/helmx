@@ -73,6 +73,32 @@ test('10k summaries share the ID index, isolate streaming frames and only replac
   } finally { store.dispose() }
 })
 
+test('用量只更新完整摘要，后续树变更保留独立卡片，压缩、版本和删除仍同步', () => {
+  const store = makeTestStore({ conversations: catalog(3) })
+  try {
+    store.updateLive(s => ({ ...s, seq: 0 }))
+    const initial = store.getState()
+    const trees = selectAttentionTrees(initial)
+    const upsert = (conversation: ConversationSummary) => store.updateLive(s => applyEventFrame(s, {
+      seq: s.seq + 1, event: { type: 'conversation.upsert', conversation },
+    }))
+    upsert(summary(2, { contextUsage: { tokens: 10 } }))
+    store.updateLive(s => ({ ...s, conversations: s.conversations.map(c => ({ ...c, contextUsage: { tokens: 20, compacting: false } })) }))
+    assert.equal(store.getConversationSummary(2)?.contextUsage?.tokens, 20)
+    assert.equal(store.getState().conversationList, initial.conversationList)
+    assert.equal(selectAttentionTrees(store.getState()), trees)
+    upsert(summary(1, { stateChangeSeq: 2, touchedAt: 42 }))
+    const changed = selectAttentionTrees(store.getState())
+    assert.equal(changed[1], trees[1])
+    assert.equal(changed[2]?.root.touchedAt, 42)
+    upsert(summary(2, { contextUsage: { tokens: 20, compacting: true } }))
+    assert.equal(selectAttentionTrees(store.getState())[1]?.bucket, 'running')
+    store.updateLive(s => applyEventFrame(s, { seq: s.seq + 1, event: { type: 'conversation.deleted', conversationId: 3 } }))
+    assert.deepEqual(store.getState().conversationList.map(c => c.id), [2, 1])
+    assert.equal(store.getState().conversationQueryVersion, initial.conversationQueryVersion + 3)
+  } finally { store.dispose() }
+})
+
 test('ordered immutable event updates, no-op snapshots, additions, removals and reparenting preserve unaffected cards', () => {
   const first = [summary(1), summary(2), summary(3, { parentConversationId: 1 }), summary(4, { pinned: true })]
   const snapshot = { seq: 0, bootId: 'boot', conversations: first, pendingAsks: [], plugins: [], ui: [] }

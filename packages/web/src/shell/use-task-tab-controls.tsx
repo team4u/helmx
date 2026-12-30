@@ -24,7 +24,7 @@ export function useTaskTabControls(onClose: () => void) {
   const primaryTarget = usePrimaryTarget()
   const workspaceTabs = useWorkspaceTabs()
   const conversationIds = useMemo(() => collectOpenWorkspaceConversationIds(workspaceTabs), [workspaceTabs])
-  const { summaries: conversations } = useRetainedConversationSummaries(conversationIds)
+  const { summaries: conversations } = useRetainedConversationSummaries(conversationIds, 'none', 'list')
   const plugins = usePlugins()
   const groupedUi = useGroupedUi()
   const { profiles } = useProfilesSlice()

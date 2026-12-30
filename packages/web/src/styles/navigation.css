@@ -112,7 +112,7 @@
 }
 /* 空闲且无补充信息的会话单行：去掉第二行元信息后收紧行高 */
 .helmx-working-set-row.sidebar-overview-item-single { min-height: 32px; padding-top: 3px; padding-bottom: 3px; }
-.conversation-updated-time { flex-shrink: 0; margin-left: auto; font-size: 11px; color: var(--fg-muted); }
+.conversation-interaction-time { flex-shrink: 0; margin-left: auto; font-size: 11px; color: var(--fg-muted); }
 .sidebar-overview-meta-profile:only-child { max-width: 100%; }
 .sidebar-overview-meta-profile, .sidebar-overview-meta-node { flex-shrink: 0; min-width: 0; overflow-x: clip; text-overflow: ellipsis; }
 .sidebar-overview-meta-profile { max-width: 48%; }

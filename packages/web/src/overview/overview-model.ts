@@ -1,5 +1,5 @@
 import {
-  CONVERSATION_TREE_BUCKETS, CONVERSATION_TREE_MAX_QUERY_LENGTH, isConversationRunning,
+  CONVERSATION_TREE_BUCKETS, CONVERSATION_TREE_MAX_QUERY_LENGTH, compareConversationRecency, isConversationRunning,
   type ConversationSummary, type ConversationTreeBucket, type ConversationTreeQueryResult, type ConversationTreeRow,
 } from '@helmx/protocol/browser'
 import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
@@ -208,14 +208,14 @@ export const compareOverviewCards = (a: OverviewCard, b: OverviewCard): number =
 const viewedCards = new WeakMap<OverviewCard, OverviewCard>()
 const cardsByTree = new WeakMap<AttentionTreeAggregate, { t: WebMessageTranslator; card: OverviewCard }>()
 
-export function projectViewedOverviewCards(cards: OverviewCard[], viewed: ReadonlySet<number>): OverviewCard[] {
+export function projectViewedOverviewCards(cards: OverviewCard[], viewed: ReadonlySet<number>, compare = compareOverviewCards): OverviewCard[] {
   if (!viewed.size || !cards.some((card) => card.bucket === 'unread_done' && viewed.has(card.root.id))) return cards
   return cards.map((card): OverviewCard => {
     if (card.bucket !== 'unread_done' || !viewed.has(card.root.id)) return card
     let idle = viewedCards.get(card)
     if (!idle) viewedCards.set(card, idle = { ...card, bucket: 'idle' })
     return idle
-  }).sort(compareOverviewCards)
+  }).sort(compare)
 }
 
 export function conversationCardState(tree: AttentionTreeAggregate, viewed?: ReadonlySet<number>) {
@@ -429,8 +429,12 @@ export function overviewFilterParamsRepair(params: Record<string, string> | unde
   return Object.keys(repair).length ? repair : null
 }
 
-const sidebarRecency = (a: OverviewCard, b: OverviewCard) =>
-  b.root.updatedAt - a.root.updatedAt || b.root.createdAt - a.root.createdAt || b.root.id - a.root.id
+export function compareSidebarCards(a: OverviewCard, b: OverviewCard) {
+  if (a.bucket === b.bucket && !!a.root.pinned === !!b.root.pinned && (a.root.pinned || a.bucket === 'idle')) {
+    return compareConversationRecency(a.root, b.root)
+  }
+  return compareOverviewCards(a, b)
+}
 
 export function buildSidebarGroupedWorkingSet(input: {
   retainedIds?: ReadonlySet<number>
@@ -453,13 +457,13 @@ export function buildSidebarGroupedWorkingSet(input: {
   const totalRootCount = pinned.length + unpinned.length
   const single = searchActive && totalRootCount === 1 ? pinned[0] ?? unpinned[0] : undefined
   if (pinned.length) {
-    pinned.sort((a, b) => compareBuckets(a, b) || sidebarRecency(a, b))
+    pinned.sort(compareSidebarCards)
     groups.push({ key: 'pinned', kind: 'pinned', label: t('shell.sidebar.pinnedGroup'), cards: pinned })
   }
   for (const group of groupByStatus(unpinned, t)) {
     const recent = group.bucket === 'idle'
     if (recent) {
-      group.cards.sort(sidebarRecency)
+      group.cards.sort(compareSidebarCards)
       group.label = t('shell.sidebar.recent')
     }
     if (!searchActive && recent && group.cards.length > SIDEBAR_RECENT_LIMIT) {

@@ -10,13 +10,13 @@ import { formatModShortcut } from '../shell/shortcuts-model.js'
 import { ConversationStatusLight } from './ConversationStatusLight.js'
 import { ConversationRowActionsMenu, type RowMenuPrependItem } from './ConversationRowActionsMenu.js'
 
-export function ConversationUpdatedTime({ updatedAt }: { updatedAt: number }): ReactNode {
+export function ConversationInteractionTime({ touchedAt }: { touchedAt: number }): ReactNode {
   const { t } = useWebLocale()
-  const time = formatMessageTime(updatedAt)
+  const time = formatMessageTime(touchedAt)
   if (!time) return null
-  const label = t('shell.overview.updatedAt', { time: formatFullTimestamp(updatedAt) })
+  const label = t('shell.overview.touchedAt', { time: formatFullTimestamp(touchedAt) })
   return (
-    <time className="conversation-updated-time tabular-nums" dateTime={new Date(updatedAt).toISOString()} title={label} aria-label={label}>
+    <time className="conversation-interaction-time tabular-nums" dateTime={new Date(touchedAt).toISOString()} title={label} aria-label={label}>
       {time}
     </time>
   )

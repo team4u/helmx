@@ -107,8 +107,8 @@ export function useTaskSections(
     for (const id of collectRightStageConversationFrameIds(rightStage)) ids.add(id)
     return ids
   }, [scope, workspace, rightStage])
-  const { summaries: retained } = useRetainedConversationSummaries(ids, 'parents')
-  const live = useHelmxSelector(s => scope === 'open' ? s.live.conversations : EMPTY_CONVERSATIONS)
+  const { summaries: retained } = useRetainedConversationSummaries(ids, 'parents', 'list')
+  const live = useHelmxSelector(s => scope === 'open' ? s.conversationList : EMPTY_CONVERSATIONS)
   const { snapshot } = useConversationBackgroundSlice()
   const dynamicMetaByKey = useRightTabMeta()
   const groupedUi = useGroupedUi()

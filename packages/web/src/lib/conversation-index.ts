@@ -83,6 +83,25 @@ export function changeSummary(list: ConversationSummary[], id: number, after?: C
   return next
 }
 
+// Token counts belong to the composer. Lists need compaction, every version field and all other summary facts.
+function sameListSummary(a: ConversationSummary, b: ConversationSummary) {
+  if (a === b) return true
+  if ((a.contextUsage?.compacting === true) !== (b.contextUsage?.compacting === true)) return false
+  return sameJsonValue(a, { ...b, contextUsage: a.contextUsage })
+}
+
+export function projectConversationList(previous: ConversationSummary[], next: ConversationSummary[], change?: SummaryChange) {
+  if (change) {
+    const { before, after } = change
+    if (before && after && sameListSummary(before, after)) return previous
+    if (change.from.deref() === previous) return next
+    // An earlier usage update split the two snapshots. Keep the incremental tree index on the list branch.
+    return changeSummary(previous, (after ?? before)!.id, after)
+  }
+  if (previous.length === next.length && next.every((item, i) => item.id === previous[i]!.id && sameListSummary(previous[i]!, item))) return previous
+  return next
+}
+
 const components = new WeakMap<SummaryChange, readonly ConversationSummary[]>()
 
 // Only tree components connected to the old or new parent can change.

@@ -9,7 +9,7 @@ function summaryChanged(a: ConversationSummary | undefined, b: ConversationSumma
   if (!a || !b) return true
   // Projection revisions include each member's sequence. Pending approvals can preserve it
   // across flag edits, and recency independently selects representatives and idle roots.
-  return a.stateChangeSeq !== b.stateChangeSeq || a.updatedAt !== b.updatedAt || a.createdAt !== b.createdAt ||
+  return a.stateChangeSeq !== b.stateChangeSeq || a.touchedAt !== b.touchedAt || a.updatedAt !== b.updatedAt || a.createdAt !== b.createdAt ||
     a.parentConversationId !== b.parentConversationId || a.ownedBy !== b.ownedBy || a.hasGroupMembership !== b.hasGroupMembership ||
     a.inDefaultGroup !== b.inDefaultGroup ||
     a.title !== b.title || a.profileId !== b.profileId || a.nodeId !== b.nodeId || a.cwd !== b.cwd || a.model !== b.model ||

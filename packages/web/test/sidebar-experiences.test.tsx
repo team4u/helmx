@@ -530,7 +530,7 @@ test('稀疏快照按项目读取最近八个空闲根，保留置顶和定位�
   const fixture = groupDirectoryFixture()
   const directory = fixture.pluginDocs['demo:teams/roster']
   const outside = Array.from({ length: 8 }, (_, index) => conv({ id: index + 1, updatedAt: 1_000 + index }))
-  const scoped = Array.from({ length: 10 }, (_, index) => conv({ id: index + 20, createdAt: index + 1, updatedAt: 100 - index }))
+  const scoped = Array.from({ length: 10 }, (_, index) => conv({ id: index + 20, createdAt: index + 1, touchedAt: 100 - index, updatedAt: 200 + index }))
   const pinned = conv({ id: 40, pinned: true })
   const child = conv({ id: 42, parentConversationId: 29, title: 'Cold child' })
   const archived = conv({ id: 43, tags: [ARCHIVED_TAG], updatedAt: 700 })
@@ -693,7 +693,7 @@ test('pinning via row menu and trimmed duplicate meta + honest running status', 
   const store = makeTestStore({
     locale: 'zh-CN', profiles: DEFAULT_PROFILES, primaryTarget: { kind: 'conversation', conversationId: 1 },
     conversations: [
-      conv({ id: 1, title: '个人助理', cwd: '/work/app', updatedAt: now - 1000, createdAt: now - 1000 }),
+      conv({ id: 1, title: '个人助理', cwd: '/work/app', updatedAt: now, touchedAt: now - 1000, createdAt: now - 5000 }),
       conv({ id: 2, title: '后台构建', profileId: 'coder', cwd: '/personal/app', status: 'working', quiet: true, unread: true,
         doing: 'Internal build', runStartedAt: now - 2000, pinned: true, updatedAt: now - 2000, createdAt: now - 2000 }),
       conv({ id: 3, title: '昨日调研', profileId: 'coder', cwd: '/solo/docs', updatedAt: now - 86_400_000, createdAt: now - 86_400_000 }),
@@ -709,8 +709,10 @@ test('pinning via row menu and trimmed duplicate meta + honest running status', 
     assert.match(pinnedRow.querySelector('.sidebar-overview-meta-time')?.textContent ?? '', /^\d+s$/)
     assert.doesNotMatch(pinnedRow.textContent!, /Internal build/)
 
-    // 空闲且无补充信息的会话单行：标题行内直接带更新时间，不再有第二行元信息
+    // 空闲且无补充信息的会话单行：标题行内直接带最近交流时间，不再有第二行元信息
     const dupRow = findRowByTitle(container, '个人助理')
+    assert.equal(dupRow.querySelector('time')?.getAttribute('datetime'), new Date(now - 1000).toISOString())
+    assert.match(dupRow.querySelector('time')!.title, /^最近交流 /)
     assert.ok(dupRow.querySelector('.sidebar-overview-meta-profile') === null && dupRow.querySelector('.helmx-working-set-row-head time') !== null && dupRow.querySelector('.helmx-working-set-row-meta') === null)
     // 空闲行的角色与时间都在标题行。
     const idleRole = findRowByTitle(container, '昨日调研')

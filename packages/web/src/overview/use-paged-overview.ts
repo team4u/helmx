@@ -3,7 +3,8 @@ import {
   CONVERSATION_TREE_DEFAULT_LIMIT, hasUnreadConversationResult, resolveConversationTreeRootId,
   type ConversationSummary, type ConversationTreeQuery, type ConversationTreeQueryResult, type ConversationTreeRow, type Profile,
 } from '@helmx/protocol/browser'
-import { useHelmxExternalStore, useHelmxSelector } from '../lib/store-context.js'
+import { conversationIndex } from '../lib/conversation-index.js'
+import { useConversationList, useHelmxExternalStore, useHelmxSelector } from '../lib/store-context.js'
 import { useRetainedConversationSummaries } from '../lib/store/use-retained-conversation-summaries.js'
 import { canMarkResultRead, conversationSubtreeStatus } from '../shell/background-activity-model.js'
 import { conversationSubtreeIds, type ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
@@ -58,8 +59,8 @@ function activityChanged(row: ConversationTreeRow, seq: number, read: ReadLatest
 
 export function usePagedOverview({ filters, enabled, scope, active, day, collapsed, locale, t, profiles, background, viewed }: OverviewInput) {
   const store = useHelmxExternalStore()
-  const conversations = useHelmxSelector(state => state.live.conversations)
-  const byId = useHelmxSelector(state => state.summaryById)
+  const conversations = useConversationList()
+  const byId = conversationIndex(conversations)
   const asks = useHelmxSelector(state => state.pendingAsksByConv)
   const { bucket, profileId, nodeId, project, groupBy, source } = filters
   const text = filters.query.trim()

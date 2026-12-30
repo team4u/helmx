@@ -2,6 +2,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
 import { RECENT_CONVERSATION_ROOTS, type ConversationSummary, type HelmxEvent } from '@helmx/protocol/browser'
+import { recentAssistantId } from '../src/assistant/personal.js'
 import { applyEventFrame, applySnapshot, applyTransientLiveDeltaFrame, applyTransientLiveFrame } from '../src/lib/live-state.js'
 import { makeAsk, makeConversation, makeEntry, makeProfile, makeSnapshot } from './helpers/fixtures.js'
 import { groupDirectoryFixture } from './helpers/overview-harness.js'
@@ -46,7 +47,7 @@ test('单条增量与整表替换均识别排序、分组、检索和子树活�
   let child = makeConversation(2, { parentConversationId: 1 })
   const { store, send, version } = setup({ conversations: [child, root] })
   for (const patch of [
-    { updatedAt: 20 }, { stateChangeSeq: 2 }, { title: 'Renamed' }, { profileId: 'reviewer' }, { cwd: '/workspace' },
+    { touchedAt: 15 }, { updatedAt: 20 }, { stateChangeSeq: 2 }, { title: 'Renamed' }, { profileId: 'reviewer' }, { cwd: '/workspace' },
     { nodeId: 'remote' }, { hasGroupMembership: true }, { inDefaultGroup: true }, { status: 'working' }, { doing: 'read: running' },
     { quiet: true }, { contextUsage: { tokens: 10, compacting: true } }, { status: 'blocked' }, { pendingAskCount: 1 },
     { pendingAskSince: 15 }, { pinned: true }, { unread: true }, { status: 'error' }, { lastError: 'new failure' },
@@ -78,6 +79,28 @@ test('流式文本、工具输出、条目和用量变化不推进查询版本',
   send({ type: 'conversation.upsert', conversation: { ...root, tags: [], contextUsage: { tokens: 123 }, lastEntryId: 10 } })
   assert.equal(store.getConversationLive(1)?.text, 'ab')
   assert.equal(version(), before)
+})
+
+test('稀疏工作集按最近交流保留 64 个普通根，同时保留运行子树和按更新时间解析的助手入口', () => {
+  const { store, send } = setup({ primaryTarget: { kind: 'overview' } })
+  const roots = Array.from({ length: RECENT_CONVERSATION_ROOTS }, (_, i) =>
+    makeConversation(i + 1, { touchedAt: 2000 - i, updatedAt: 3000 + i, inDefaultGroup: true }))
+  const shortcut = makeConversation(101, { touchedAt: 10, updatedAt: 9000, inDefaultGroup: true })
+  const evicted = makeConversation(102, { touchedAt: 11, updatedAt: 8000 })
+  const parent = makeConversation(103)
+  const child = makeConversation(104, { status: 'working', parentConversationId: parent.id })
+  const snapshot = makeSnapshot({ conversationCoverage: 'sparse', conversations: [shortcut, evicted, parent, child, ...roots] })
+  store.observeConversationSnapshot(snapshot, snapshot.conversations)
+  store.updateLive(s => applySnapshot(s, snapshot))
+  const expected = new Set([...roots, shortcut, parent, child].map(c => c.id))
+  assert.deepEqual(new Set(store.getState().summaryById.keys()), expected)
+  assert.equal(recentAssistantId(store.getState()), shortcut.id)
+  assert.equal(store.isConversationKnownDeleted(evicted.id), false)
+  send({ type: 'conversation.upsert', conversation: { ...evicted, touchedAt: 4000 } })
+  expected.delete(roots.at(-1)!.id)
+  expected.add(evicted.id)
+  assert.deepEqual(new Set(store.getState().conversationList.map(c => c.id)), expected)
+  assert.equal(recentAssistantId(store.getState()), shortcut.id)
 })
 
 test('稀疏快照、工作集外的删除与恢复及无回放重连均可推进版本', () => {

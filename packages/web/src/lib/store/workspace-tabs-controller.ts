@@ -635,7 +635,7 @@ export class StoreWorkspaceTabsController {
 
   reconcileFromStates(prev: HelmxZustandState, current: HelmxZustandState): void {
     if (this.reconciling) return
-    const conversationsChanged = prev.live.conversations !== current.live.conversations
+    const conversationsChanged = prev.conversationList !== current.conversationList
     const pluginsChanged = prev.live.plugins !== current.live.plugins || prev.groupedUi !== current.groupedUi || prev.auth !== current.auth
     const rightStageChanged = prev.nav.rightStage !== current.nav.rightStage || prev.nav.rightCollapsed !== current.nav.rightCollapsed
     const rightLockedChanged = prev.nav.rightLocked !== current.nav.rightLocked

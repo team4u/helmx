@@ -2,7 +2,7 @@ import { useMemo, type ReactNode } from 'react'
 import type { ConversationActivityLineProps } from '@helmx/plugin-client'
 import { HelmxIcon, resolveLocalizedText } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { useConversationSummary, useHelmxSelector, useLoadError } from '../lib/store-context.js'
+import { useConversationListSummary, useHelmxSelector, useLoadError } from '../lib/store-context.js'
 import { TimedTurnIndicator, TurnLiveIndicator } from './TurnLiveIndicator.js'
 import { useConversationPaneTimeline } from './conversation-pane/pane-hooks.js'
 import { isConversationTailTrimmed } from './entry-window-model.js'
@@ -13,7 +13,7 @@ import { ToolElapsed } from './ToolElapsed.js'
 type ActivityLineProps = ConversationActivityLineProps & { compact?: boolean }
 
 export function ConversationActivityLine({ conversationId, status, className, maxLines, compact }: ActivityLineProps) {
-  const summary = useConversationSummary(conversationId)
+  const summary = useConversationListSummary(conversationId)
   const ask = useHelmxSelector((state) => state.pendingAsksByConv.get(conversationId)?.[0])
   const awaitingApproval = summary?.status === 'blocked' || ask !== undefined || (summary?.pendingAskCount ?? 0) > 0 || status === 'blocked'
   const { locale } = useWebLocale()
