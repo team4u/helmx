@@ -50,7 +50,7 @@
   position: absolute;
   inset-inline-start: var(--outline-indent);
   inset-block-start: 50%;
-  transform: translateY(-50%);
+  translate: 0 -50%;
   color: var(--fg-muted);
   z-index: 1;
 }
