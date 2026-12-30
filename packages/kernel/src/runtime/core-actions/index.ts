@@ -2,6 +2,7 @@
  * Core kernel actions (`core:*`) and the shared command tables behind both `core:*` actions
  * and `@helmx/hub-http` JSON routes.
  */
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { readResourcePage, type ResourceReader } from '@helmx/env-io'
 import {
   HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
@@ -337,9 +338,10 @@ export function createPluginCommands(
     const catalog = { provider: 'core:plugins', kind: 'catalog', id: 'all' }
     plugins.assertResourceAccess(id === undefined ? [catalog] : [{ provider: catalog.provider, kind: 'plugin', id }, catalog], tick)
   }
-  const manage = <T>(id: string | undefined, operation: () => T) => {
+  const manage = <T>(id: string | undefined, operation: (assertBeforeCommit: () => void) => T) => {
     check(id, 'manage')
-    return operation()
+    // Keep the original invocation across provider queues, but resolve its grants at commit time.
+    return operation(AsyncLocalStorage.bind(() => check(id, 'manage')))
   }
   return {
     'plugins.list': () => plugins.list(),
@@ -362,28 +364,25 @@ export function createPluginCommands(
       else check(undefined, 'manage')
       return requirePluginManagement(deps).doctor(target)
     },
-    'plugins.config_set': async (input) => {
-      check(input.id, 'manage')
-      await plugins.setConfig(input.id, input.values)
+    'plugins.config_set': ({ id, values }) => manage(id, async assertBeforeCommit => {
+      await plugins.setConfig(id, values, { assertBeforeCommit })
       return { ok: true }
-    },
-    'plugins.enable': async (input) => {
-      check(input.id, 'manage')
-      await plugins.enable(input.id)
+    }),
+    'plugins.enable': ({ id }) => manage(id, async assertBeforeCommit => {
+      await plugins.enable(id, { assertBeforeCommit })
       return plugins.list()
-    },
-    'plugins.disable': async (input) => {
-      check(input.id, 'manage')
-      await plugins.disable(input.id, input.force === true ? { force: true } : undefined)
+    }),
+    'plugins.disable': ({ id, force }) => manage(id, async assertBeforeCommit => {
+      await plugins.disable(id, { force, assertBeforeCommit })
       return plugins.list()
-    },
-    'plugins.reload': (input) => manage(input.id, () => requirePluginManagement(deps).reload(input.id)),
-    'plugins.rescan': () => manage(undefined, () => requirePluginManagement(deps).rescan()),
-    'plugins.install': (input) => manage(undefined, () => requirePluginManagement(deps).install(input.source, pickDefinedFields(input, 'enable'))),
-    'plugins.update': (input) => manage(input.id, () => requirePluginManagement(deps).update(input.id, pickDefinedFields(input, 'source'))),
-    'plugins.remove': (input) => manage(input.id, () => {
-      assertPluginOptional(input.id, plugins.get(input.id), 'unregister')
-      return requirePluginManagement(deps).remove(input.id)
+    }),
+    'plugins.reload': ({ id }) => manage(id, assertBeforeCommit => requirePluginManagement(deps).reload(id, { assertBeforeCommit })),
+    'plugins.rescan': () => manage(undefined, assertBeforeCommit => requirePluginManagement(deps).rescan({ assertBeforeCommit })),
+    'plugins.install': ({ source, enable }) => manage(undefined, assertBeforeCommit => requirePluginManagement(deps).install(source, { enable, assertBeforeCommit })),
+    'plugins.update': ({ id, source }) => manage(id, assertBeforeCommit => requirePluginManagement(deps).update(id, { source, assertBeforeCommit })),
+    'plugins.remove': ({ id }) => manage(id, assertBeforeCommit => {
+      assertPluginOptional(id, plugins.get(id), 'unregister')
+      return requirePluginManagement(deps).remove(id, { assertBeforeCommit })
     }),
   }
 }

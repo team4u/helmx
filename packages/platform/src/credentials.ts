@@ -181,9 +181,10 @@ export class CredentialService {
     return bucket && Object.hasOwn(bucket, key) ? bucket[key] : undefined
   }
 
-  async setPluginSecret(pluginId: string, key: string, value: string): Promise<void> {
+  async setPluginSecret(pluginId: string, key: string, value: string, assertBeforeCommit?: () => void): Promise<void> {
     this.store.check(); assertId('pluginId', pluginId); assertNonEmpty('secret key name', key); assertNonEmpty('secret value', value)
     await this.mutate((store) => {
+      assertBeforeCommit?.()
       const bucket = store.pluginSecrets[pluginId] ??= Object.create(null)
       bucket[key] = this.encryption.seal(value, pluginBinding(pluginId, key))
     })
@@ -194,9 +195,10 @@ export class CredentialService {
     await this.mutate((store) => { delete store.pluginSecrets[pluginId] })
   }
 
-  async deletePluginSecret(pluginId: string, key: string): Promise<void> {
+  async deletePluginSecret(pluginId: string, key: string, assertBeforeCommit?: () => void): Promise<void> {
     this.store.check(); assertId('pluginId', pluginId); assertNonEmpty('secret key name', key)
     await this.mutate((store) => {
+      assertBeforeCommit?.()
       const bucket = store.pluginSecrets[pluginId]
       if (!bucket || bucket[key] === undefined) return false
       delete bucket[key]

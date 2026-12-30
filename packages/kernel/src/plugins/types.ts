@@ -48,9 +48,9 @@ export type { PluginKvStore } from './kv-registry.js';
 
 export interface PluginConfigStore {
   get(pluginId: string, schema?: JsonSchema): Record<string, unknown>;
-  set(pluginId: string, value: Record<string, unknown>, schema: JsonSchema): Promise<void> | void;
+  set(pluginId: string, value: Record<string, unknown>, schema: JsonSchema, assertBeforeCommit?: () => void): Promise<void> | void;
   getEnabled?(pluginId: string): boolean | undefined;
-  setEnabled?(pluginId: string, enabled: boolean): Promise<void> | void;
+  setEnabled?(pluginId: string, enabled: boolean, assertBeforeCommit?: () => void): Promise<void> | void;
 }
 
 export interface PluginProviderPort {
