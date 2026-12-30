@@ -75,6 +75,7 @@ const TOOL_VIEW_RULES: readonly PathRule[] = [
   ['/replaceRow', (s) => ` replaceRow must be boolean value (actual:${typeof s['replaceRow']})`],
   ['/line', 'line requires 1-8 sources mapping public top-level fields from input or meta'],
   ['/placement', `placement must be one of ${TOOL_VIEW_PLACEMENTS.join(' | ')}`],
+  ['/change', "change must be 'create' or 'edit'"],
   ['/toolNames', ' toolNames must be non-empty string array'],
   ['/actionId', 'actionId must be a valid action identifier'],
 ];
@@ -307,9 +308,12 @@ export class UiSpecValidation {
     for (const key of Object.keys(spec)) {
       if (!Object.hasOwn(fields, key) && !['id', 'title', 'client', 'scope', 'priority'].includes(key)) this.fail(`unknown tool view field '${key}'`);
     }
+    const step = (spec.placement ?? 'step') === 'step';
+    if (spec.change && !step) this.fail('change requires step placement');
     for (const row of (spec.line ?? []) as Spec[]) {
       if (row.thinkingLevel && !row.model) this.fail('line thinkingLevel requires a model in the same source');
-      if (row.outcome && (row.source !== 'meta' || (spec.placement ?? 'step') !== 'step')) this.fail('line outcome requires a step and a meta source');
+      if (row.outcome && spec.change) this.fail('change does not allow a line outcome');
+      if (row.outcome && (row.source !== 'meta' || !step)) this.fail('line outcome requires a step and a meta source');
     }
     if (spec.placement === 'answer' || spec.placement === 'after-answer') {
       if (!spec.client) this.fail(`placement '${spec.placement}' requires a client`);

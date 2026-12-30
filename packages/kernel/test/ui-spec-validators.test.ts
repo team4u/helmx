@@ -47,6 +47,8 @@ test('valid specs pass across all early and late UI surfaces', () => {
     ['markdown.codeBlock', { id: 'm1', languages: ['mermaid'], client: VALID_CLIENT }],
     ['tool.view', { id: 'v1', toolNames: ['bash'], placement: 'log', line: [{source: 'meta', summary: 'line'}] }],
     ['tool.view', { id: 'v2', toolNames: ['chart'], placement: 'answer', client: VALID_CLIENT }],
+    ['tool.view', { id: 'create', toolNames: ['add_doc'], change: 'create' }],
+    ['tool.view', { id: 'edit', toolNames: ['edit_doc'], change: 'edit', placement: 'step', line: [{ source: 'meta', summary: 'path' }] }],
     ['tool.view', { id: 'v4', toolNames: ['job'], line: [{ source: 'input', titleBy: [
       { field: 'mode', equals: 'run', title: { en: 'Run', 'zh-CN': '运行' } }, { field: 'send', equals: false, title: 'Draft' },
     ] }] }],
@@ -116,6 +118,10 @@ test('table-driven invalid specs reject with exact codes and path diagnostics ac
     ['markdown.codeBlock', { id: 'm1', languages: ['mermaid', 'mermaid'], client: VALID_CLIENT }, 'languages contains duplicate items'],
     ['markdown.codeBlock', { id: 'm1', languages: ['mermaid'] }, 'must declare a client component reference'],
     ['tool.view', { id: 'v1', toolNames: ['bash'], placement: 'pinned' }, 'placement must be'],
+    ['tool.view', { id: 'v', toolNames: ['doc'], change: 'write' }, 'change must be'],
+    ...mapBad(['log', 'record', 'answer', 'after-answer'], placement =>
+      ['tool.view', { id: 'v', toolNames: ['doc'], placement, change: 'create', client: VALID_CLIENT }, 'change requires step placement']),
+    ['tool.view', { id: 'v', toolNames: ['doc'], change: 'edit', line: [{ source: 'meta', summary: 'path' }, { source: 'meta', outcome: 'label' }] }, 'change does not allow a line outcome'],
     ...mapBad(['', 'not a key', 'nested.title', '__proto__', 42, null], summary => ['tool.view', { id: 'v1', toolNames: ['job'], line: [{ source: 'meta', summary }] }, 'line requires']),
     ...mapBad([[], [{}], [{ source: 'input' }], [{ source: 'result', summary: 'label' }], [{ source: 'input', model: 'prototype' }], [{ source: 'input', unknown: 'field' }]], line => ['tool.view', { id: 'v1', toolNames: ['job'], line }, 'line requires']),
     ...mapBad([[], [{ field: '__proto__', equals: 'run', title: 'Run' }], [{ field: 'mode', equals: {}, title: 'Run' }],
