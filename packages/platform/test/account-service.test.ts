@@ -12,7 +12,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, test, vi } from 'vitest'
 import { JsonConfigFile, readJsonFileOptional } from '@helmx/env-io'
-import { waitFor } from '@helmx/test-kit'
+import { deferred, waitFor } from '@helmx/test-kit'
 import { sanitizedHostEnv, snapshotFiles, useTempDir as makeTempDir } from '@helmx/test-kit/node'
 import { AccountService } from '../src/index.js'
 import type { ChildOutcome } from './helpers/account-child.js'
@@ -221,7 +221,9 @@ test('conflict, corrupt lock, snapshot cache/invalidation, ABA guard, and missin
     assert.equal(cfgReads, 5)
     await fsp.writeFile(join(d3, 'config.json'), '{}\n', 'utf8'); await kw.invalidateCache()
     assert.deepEqual(await aA.status(), { configured: false })
-    await fsp.writeFile(join(d3, 'config.json'), JSON.stringify({ auth: 'corrupt' }), 'utf8'); await kw.invalidateCache()
+    await fsp.writeFile(join(d3, 'config.json'), JSON.stringify({ auth: 'corrupt' }), 'utf8')
+    await assert.rejects(() => AccountService.validateConfig(link3), /invalid auth field structure/)
+    await kw.invalidateCache()
     await assert.rejects(() => aA.verifyToken(tk1), /invalid auth field structure/)
     await assert.rejects(() => aB.status(), /invalid auth field structure/)
   } finally { s3.mockRestore() }
@@ -247,6 +249,71 @@ test('conflict, corrupt lock, snapshot cache/invalidation, ABA guard, and missin
   assert.deepEqual(await snapshotFiles(d5Root), {})
   const { token: tk5 } = await a5.setup('late-directory-pw-123')
   assert.equal(await a5.verifyToken(tk5), true)
+})
+
+test('concurrent account readers share a read only within one config generation', async (t) => {
+  const dir = makeTempDir(t, 'helmx-account-inflight-')
+  const a = new AccountService(dir)
+  const peer = new AccountService(dir)
+  t.onTestFinished(() => { a.dispose(); peer.dispose() })
+  const config = new JsonConfigFile(join(dir, 'config.json'))
+  const { token } = await a.setup('inflight-account-123')
+  const captured = deferred<void>(), release = deferred<void>()
+  const read = JsonConfigFile.prototype.getWithGeneration
+  const spy = vi.spyOn(JsonConfigFile.prototype, 'getWithGeneration').mockImplementationOnce(async function (this: JsonConfigFile) {
+    const snapshot = await read.call(this)
+    captured.resolve()
+    await release.promise
+    return snapshot
+  })
+  try {
+    const first = a.verifyToken(token)
+    await captured.promise
+    const sameGeneration = peer.verifyToken(token)
+    await config.update(current => ({ ...current, auth: { ...current['auth'] as object, tokens: {} } }))
+    const afterRevocation = peer.verifyToken(token)
+    release.resolve()
+    assert.deepEqual(await Promise.all([first, sameGeneration, afterRevocation]), [true, true, false])
+    assert.equal(await a.verifyToken(token), false)
+    assert.equal(spy.mock.calls.length, 2)
+  } finally { release.resolve(); spy.mockRestore() }
+})
+
+test('the last account service detaches pending reads and releases the shared snapshot', async (t) => {
+  const dir = makeTempDir(t, 'helmx-account-release-')
+  const first = new AccountService(dir)
+  const { token } = await first.setup('account-release-123')
+  const config = new JsonConfigFile(join(dir, 'config.json'))
+  const snapshot = await config.getWithGeneration()
+  const release = deferred<typeof snapshot>()
+  const captured = deferred<void>()
+  const spy = vi.spyOn(JsonConfigFile.prototype, 'getWithGeneration').mockImplementationOnce(() => {
+    captured.resolve()
+    return release.promise
+  })
+  const second = new AccountService(dir), peer = new AccountService(dir)
+  try {
+    const pending = first.verifyToken(token)
+    await captured.promise
+    first.dispose()
+    await fsp.writeFile(config.path, '{}')
+    release.resolve(snapshot)
+    assert.equal(await pending, false)
+    assert.deepEqual(await second.status(), { configured: false })
+    assert.deepEqual(await peer.status(), { configured: false })
+    second.dispose(); second.dispose()
+    assert.deepEqual(await peer.status(), { configured: false })
+    assert.equal(spy.mock.calls.length, 2)
+    peer.dispose()
+    await fsp.writeFile(config.path, JSON.stringify(snapshot.config))
+    const reopened = new AccountService(dir)
+    try { assert.equal(await reopened.verifyToken(token), true) } finally { reopened.dispose() }
+    assert.equal(spy.mock.calls.length, 3)
+  } finally {
+    release.resolve(snapshot)
+    spy.mockRestore()
+    first.dispose(); second.dispose(); peer.dispose()
+  }
 })
 
 // The setup/login guard call counts are covered by the platform-wide final-write matrix.

@@ -18,8 +18,16 @@ const AUTH_HEADER_VALIDATOR = compileValidator(
 interface TokenRecord { digest: string; createdAt: string }
 interface AuthPersistedState { passwordSalt: string; passwordHash: string; tokens: Record<string, TokenRecord> }
 
-const snapshots = new Map<string, { generation: number; state: AuthPersistedState | undefined }>()
-const inflightReads = new Map<string, Promise<AuthPersistedState | undefined>>()
+type AuthState = AuthPersistedState | undefined
+interface AccountCache {
+  readonly key: string
+  users: number
+  read?: { generation: number; value: AuthState | Promise<AuthState> }
+}
+
+// Aliases share one read until the last service releases the canonical path.
+const caches = new Map<string, AccountCache>()
+const accountConfig = (dataDir: string) => new JsonConfigFile(join(dataDir, 'config.json'))
 
 function safeEqualHex(a: string, b: string): boolean {
   const [bufA, bufB] = [Buffer.from(a, 'hex'), Buffer.from(b, 'hex')]
@@ -65,10 +73,43 @@ function parseAuthState(config: JsonConfigData): AuthPersistedState | undefined 
 export class AccountService {
   private readonly config: JsonConfigFile
   private readonly guard: WriteGuard
+  private cache: AccountCache | undefined
+  private disposed = false
+
+  // Preflight must inspect the current file even if a running Hub has cached the former symlink target.
+  static async validateConfig(dataDir: string): Promise<void> {
+    parseAuthState(await accountConfig(dataDir).get())
+  }
 
   constructor(dataDir: string, options: PlatformWriteOptions = {}) {
-    this.config = new JsonConfigFile(join(dataDir, 'config.json'))
-    this.guard = new WriteGuard(options)
+    this.config = accountConfig(dataDir)
+    this.guard = new WriteGuard({ assertWritable: () => { this.assertOpen(); options.assertWritable?.() } })
+  }
+
+  private assertOpen(): void {
+    if (this.disposed) throw new HelmxError('runtime_closed', 'account service has been disposed', 503)
+  }
+
+  dispose(): void {
+    this.disposed = true
+    this.releaseCache()
+  }
+
+  private releaseCache(): void {
+    if (!this.cache) return
+    this.cache.users -= 1
+    if (this.cache.users === 0) caches.delete(this.cache.key)
+    this.cache = undefined
+  }
+
+  private cacheFor(key: string): AccountCache {
+    if (this.cache?.key === key) return this.cache
+    this.releaseCache()
+    const cache = caches.get(key) ?? { key, users: 0 }
+    cache.users += 1
+    caches.set(key, cache)
+    this.cache = cache
+    return cache
   }
 
   async status(): Promise<{ configured: boolean }> {
@@ -117,27 +158,37 @@ export class AccountService {
   }
 
   async verifyToken(token: string): Promise<boolean> {
-    if (typeof token !== 'string' || !token) return false
+    if (this.disposed || typeof token !== 'string' || !token) return false
     const state = await this.readStateCached()
-    if (!state) return false
+    if (!state || this.disposed) return false
     const digest = sha256Hex(token)
     return Object.values(state.tokens).some((record) => safeEqualHex(digest, record.digest))
   }
 
-  private async readStateCached(): Promise<AuthPersistedState | undefined> {
+  private async readStateCached(): Promise<AuthState> {
     const key = await this.config.getCanonicalPath()
-    if (!key) return parseAuthState(await this.config.get())
-    const cached = snapshots.get(key)
-    if (cached && cached.generation === getJsonConfigGeneration(key)) return cached.state
-    const existing = inflightReads.get(key)
-    if (existing) return existing
-    const load = (async () => {
-      const { config, generation, canonicalPath } = await this.config.getWithGeneration()
+    this.assertOpen()
+    if (!key) {
+      this.releaseCache()
+      return parseAuthState(await this.config.get())
+    }
+    const cache = this.cacheFor(key)
+    const generation = getJsonConfigGeneration(key)
+    if (cache.read?.generation === generation) return cache.read.value
+
+    // A late completion can update only its original slot, never a reopened service or newer read.
+    const load = this.config.getWithGeneration().then(({ config, canonicalPath, generation: observed }) => {
       const state = parseAuthState(config)
-      if (canonicalPath && getJsonConfigGeneration(canonicalPath) === generation) snapshots.set(canonicalPath, { generation, state })
+      if (cache.read?.value === load) {
+        cache.read = canonicalPath === key && observed === getJsonConfigGeneration(key)
+          ? { generation: observed, value: state } : undefined
+      }
       return state
-    })()
-    inflightReads.set(key, load)
-    try { return await load } finally { if (inflightReads.get(key) === load) inflightReads.delete(key) }
+    })
+    cache.read = { generation, value: load }
+    try { return await load } catch (error) {
+      if (cache.read?.value === load) cache.read = undefined
+      throw error
+    }
   }
 }

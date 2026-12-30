@@ -241,6 +241,8 @@ export class KernelRuntime {
   }
 
   private async initialize(registerPlugins?: (plugins: PluginHost) => Promise<void>): Promise<void> {
+    // Config edits and symlink changes while stopped are invisible to in-process write generations.
+    await this.svc.configSvc.invalidateCache()
     await this.nodes.initialize()
     await this.svc.profilesSvc.ensureDefault()
     await bootstrapCoreSkills(this.svc.skillsSvc)
@@ -647,8 +649,8 @@ export class KernelRuntime {
     this.closeListeners.clear()
     this.startedListeners.clear()
     if (this.startPromise) await this.startPromise.catch(() => {})
-    await this.conversations.drainCreations()
     try {
+      await this.conversations.drainCreations()
       await teardownKernelRuntime({
         models: this.models,
         assetReloader: this.svc.assetReloader,
@@ -669,8 +671,10 @@ export class KernelRuntime {
         emitDiagnostic: (input) => this.emitDiagnostic(input),
       })
     } finally {
-      clearRegistryToolAbortFallbacks(this.registry)
+      this.svc.processTokens.dispose()
       this.processTokenHandle = undefined
+      clearRegistryToolAbortFallbacks(this.registry)
+      this.svc.accounts.dispose()
     }
   }
 }

@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it } from 'vitest'
 import { HelmxError } from '@helmx/protocol'
+import { ProcessTokenAuthority } from '../src/shared/process-token-authority.js'
 import { createEnvFabric } from '@helmx/envfabric'
 import { assertRejectsCode, createBarrier, sleep, useTempDir } from './helpers.js'
 import { openRuntime, openTestRuntime } from './helpers/runtime-fixture.js'
@@ -135,6 +136,10 @@ describe('KernelRuntime.close single-flight semantics (B3)', () => {
       }))
       await kernel.start()
 
+      const peer = new ProcessTokenAuthority(kernel.dataDir)
+      const outstanding = kernel.processTokens.createProcessToken()
+      t.onTestFinished(() => outstanding.dispose())
+      assert.equal(peer.verify(outstanding.token).kind, 'process')
       const first = kernel.close()
       const second = kernel.close()
       assert.strictEqual(first, second)
@@ -157,6 +162,7 @@ describe('KernelRuntime.close single-flight semantics (B3)', () => {
         await assert.rejects(() => kernel.close(), (err: unknown) => err === r1.reason)
       }
       assert.equal(stopCalls, 1)
+      assert.equal(peer.verify(outstanding.token).kind, 'not_process')
     })
   }
 })

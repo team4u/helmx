@@ -1,7 +1,8 @@
-import { isHelmxError } from './helpers/errors.js'
+import { isHelmxError, throwsCode } from './helpers/errors.js'
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
+import { mkdir, symlink, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, it } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
@@ -170,6 +171,73 @@ describe('platform ports', () => {
     const files = Object.keys(await snapshotFiles(preDir))
     assert.ok(files.includes('profiles/assistant/profile.json') && files.includes('skills/helmx-cli/SKILL.md'))
     assert.ok(!files.includes('providers.json') && !files.includes('credentials.json') && !files.includes('templates.json'))
+  })
+
+  it('closing a runtime revokes only its own process tokens, including outstanding handles', async (t) => {
+    const a = await openTestRuntime(t)
+    const b = await openTestRuntime(t)
+    const peer = new ProcessTokenAuthority(a.dataDir)
+    const scope = { nodeId: 'local', conversationId: 1, principal: 'plugin:ext:test', allowActions: ['ext:test.read'] }
+    const owned = a.processTokens.createProcessToken()
+    const restricted = a.processTokens.createScopedProcessToken(scope)
+    const sibling = peer.createProcessToken()
+    const grant = peer.createScopedProcessToken(scope)
+    t.onTestFinished(() => { owned.dispose(); restricted.dispose(); sibling.dispose(); grant.dispose() })
+    const tokens = [a.processToken!, owned.token, owned.tokenForScope(scope), restricted.token]
+    const kinds = (authority: ProcessTokenAuthority) => tokens.map(token => authority.verify(token).kind)
+    const revoked = ['not_process', 'not_process', 'invalid', 'invalid']
+    assert.deepEqual(kinds(peer), tokens.map(() => 'process'))
+    assert.deepEqual(kinds(b.processTokens), revoked)
+    await a.close()
+    assert.deepEqual(kinds(peer), revoked)
+    assert.deepEqual(kinds(a.processTokens), revoked)
+    assert.deepEqual(kinds(new ProcessTokenAuthority(a.dataDir)), revoked)
+    assert.equal(await verifyBearerToken(a, sibling.token), null)
+    assert.equal(await verifyBearerToken(a, grant.token), null)
+    assert.equal(peer.verify(sibling.token).kind, 'process')
+    assert.equal(peer.verify(grant.token).kind, 'process')
+    assert.equal(b.processTokens.verify(b.processToken!).kind, 'process')
+    throwsCode(() => owned.tokenForScope(scope), 'unauthorized', 401)
+    throwsCode(() => a.processTokens.createProcessToken(), 'runtime_closed', 503)
+    throwsCode(() => a.processTokens.createScopedProcessToken(scope), 'runtime_closed', 503)
+  })
+
+  it('reopening a runtime reads account revocations made while the Hub was stopped', async (t) => {
+    const dir = useTempDir(t, 'helmx-account-reopen-')
+    const a = await openTestRuntime(t, { dir })
+    const b = await openTestRuntime(t)
+    const { token } = await a.auth.setup('account-reopen-123')
+    const other = await b.auth.setup('account-other-123')
+    assert.equal(await a.auth.verifyToken(token), true)
+    assert.equal(await b.auth.verifyToken(token), false)
+    await a.close()
+    const config = new JsonConfigFile(join(dir, 'config.json'))
+    const data = await config.get()
+    await writeFile(config.path, JSON.stringify({ ...data, auth: { ...data['auth'] as object, tokens: {} } }))
+    const reopened = await openTestRuntime(t, { dir })
+    assert.equal(await reopened.auth.verifyToken(token), false)
+    assert.equal(await b.auth.verifyToken(other.token), true)
+  })
+
+  it('reopening a retargeted data directory does not reuse the old account cache key', async (t) => {
+    const root = useTempDir(t, 'helmx-account-alias-')
+    const original = join(root, 'original'), next = join(root, 'next'), alias = join(root, 'current')
+    await Promise.all([mkdir(original), mkdir(next)])
+    await symlink(original, alias, 'junction')
+    const a = await openTestRuntime(t, { dir: alias })
+    const { token } = await a.auth.setup('alias-original-123')
+    assert.ok(await a.auth.verifyToken(token))
+    await a.close()
+    await unlink(alias)
+    await symlink(next, alias, 'junction')
+    const live = await openTestRuntime(t, { dir: original })
+    assert.ok(await live.auth.verifyToken(token))
+    const b = await openTestRuntime(t, { dir: alias })
+    assert.equal(await b.auth.verifyToken(token), false)
+    const replacement = await b.auth.setup('alias-next-123')
+    assert.equal(await live.auth.verifyToken(replacement.token), false)
+    assert.ok(await live.auth.verifyToken(token))
+    assert.ok(await b.auth.verifyToken(replacement.token))
   })
 
   it('closed lock/queue races never land after close, and bound guard is consulted once per write entry', async (t) => {
