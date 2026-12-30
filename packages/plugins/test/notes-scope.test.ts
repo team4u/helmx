@@ -22,8 +22,14 @@ const localScope = (vaultPath: string, folder = ''): NotesScope => ({ vault: 'de
 
 function localReader(root: string, fsFor: (path: string) => ScopedNodeFs) {
   return createNotesScopeReader({
-    async resolveVaultTarget() { return { id: 'default', nodeId: 'local', vaultDir: root, label: 'Vault', isDefault: true, fs: fsFor(root) } },
-  }, { scopedFs: t => fsFor(t.rootPath), redact: s => s })
+    async resolveVaultTarget() { return { id: 'default', bindingId: '1'.repeat(32), nodeId: 'local', vaultDir: root, label: 'Vault', isDefault: true, fs: fsFor(root) } },
+  }, {
+    scopedFs: t => fsFor(t.rootPath), redact: s => s,
+    assertResourceAccess(chain, tick) {
+      assert.deepEqual(chain.map(ref => ref.kind), ['note', 'vault'])
+      assert.equal(tick, 'read')
+    },
+  })
 }
 
 async function openScope(t: TestContext, folder: string, files: Record<string, string>) {
@@ -224,7 +230,7 @@ test('unmount and same-ID remount during canonicalRoot invalidate in-flight read
   const fabric = h.kernel.envFabric
   const spy = vi.spyOn(fabric, 'scopedFs')
   t.onTestFinished(() => spy.mockRestore())
-  for (const mode of ['remove', 'remount', 'check']) {
+  for (const mode of ['remove', 'remount', 'same-root', 'check']) {
     await h.invoke('add_vault', { id: scope.vault, path: root })
     const fs = fabric.scopedFs({ nodeId: 'local', rootPath: root })
     const entered = deferred(), resume = deferred()
@@ -239,10 +245,11 @@ test('unmount and same-ID remount during canonicalRoot invalidate in-flight read
     const pending = mode === 'check' ? reader.check(scope) : reader.read(scope, { path: 'item.md' })
     await entered.promise
     await h.invoke('remove_vault', { id: scope.vault })
-    if (mode === 'remount') await h.invoke('add_vault', { id: scope.vault, path: replacement })
+    const remounted = mode === 'remount' || mode === 'same-root'
+    if (remounted) await h.invoke('add_vault', { id: scope.vault, path: mode === 'same-root' ? root : replacement })
     resume.resolve()
-    await assertRejectsCode(() => pending, mode === 'remount' ? 'vault_changed' : 'not_found')
-    if (mode === 'remount') await h.invoke('remove_vault', { id: scope.vault })
+    await assertRejectsCode(() => pending, remounted ? 'vault_changed' : 'not_found')
+    if (remounted) await h.invoke('remove_vault', { id: scope.vault })
   }
 })
 

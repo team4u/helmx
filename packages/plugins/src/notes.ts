@@ -17,6 +17,7 @@ import {
   parseNavigationTarget,
   type CommandSpec,
   type ConversationEntry,
+  type ContextReference,
   type ModelCatalog,
   type NodeInfo,
   type PluginActionContext, type PluginActionSpec,
@@ -47,7 +48,8 @@ import { buildMarkdownSections, extractRawMarkdownHeadings, formatRemainingSecti
 import { createNotesScopeReader } from './notes/scope.js'
 import { NOTES_SCOPE_CAPABILITY_ID, type NotesScopeReader } from './notes/scope-contract.js'
 import { registerVaultWatches } from './notes/vault-watch.js'
-import { bootstrapNotes, createVaultRegistry, type ResolvedVaultTarget } from './notes/vault-registry.js'
+import { bootstrapNotes, createVaultRegistry, newBindingId, type DefaultVaultBinding, type ResolvedVaultTarget } from './notes/vault-registry.js'
+import { assertCurrentBinding, canReadNote, noteAccessGuard, noteResourceChain } from './notes/resources.js'
 
 const NOTES_SCREEN_TARGET = `screen:${C.NOTES_PLUGIN_ID}/${C.NOTES_SCREEN_ID}`
 /** Upper bound of timeline entries `/capture` walks back from the newest turn (reached only by very long post-`/clear` histories). */
@@ -141,6 +143,8 @@ export function createNotesPlugin(): PluginDefinition {
     version: '0.3.0',
     ...assets,
     definePlugin(ctx) {
+      ctx.resourceInterface({ id: 'helmx.document-text', version: 1, methods: { read: 'read_text' } })
+      ctx.resourceInterface({ id: 'helmx.document-edit', version: 1, methods: { save: 'save' } })
       ctx.configSchema(s.object({
         vaultNodeId: s.optional(s.string({
           default: 'local', pattern: NODE_ID_PATTERN, format: 'node',
@@ -175,7 +179,8 @@ export function createNotesPlugin(): PluginDefinition {
       const withTargetLock = <T>(ref: TargetPathRef, fn: () => Promise<T>, opts?: { signal?: AbortSignal }) =>
         ctx.host.withTargetLock(ref, fn, opts)
 
-      const registry = createVaultRegistry({ dataDir: ctx.dataDir, host: ctx.host, sourcesDoc, getConfig })
+      const defaultBinding = ctx.doc<DefaultVaultBinding | null>('default-binding', null, { durable: true })
+      const registry = createVaultRegistry({ dataDir: ctx.dataDir, host: ctx.host, sourcesDoc, defaultBinding, getConfig })
       const indexSync = Idx.createNotesIndexSync({
         dataDir: ctx.dataDir,
         host: ctx.host,
@@ -212,6 +217,17 @@ export function createNotesPlugin(): PluginDefinition {
         bumpMetaRev()
       }
 
+      const publishDocumentWrite = async (target: ResolvedVaultTarget, note: Idx.UpsertSingleNoteInput) => {
+        // The write is committed. Never update a new mount's index or lose the receipt to a derived index failure.
+        try {
+          assertCurrentBinding(registry, target)
+          await publishVaultChanges(target.id, { upserted: [note] })
+        } catch (error) {
+          indexSync.invalidateSyncTtl([target.id])
+          console.warn(`[builtin:notes] Failed to publish a committed note: ${redact(String(error))}`)
+        }
+      }
+
       const makeDeleteDeps = (target: ResolvedVaultTarget, signal?: AbortSignal): V.DeleteVaultNoteWithFsDeps => ({
         withTargetLock,
         deleteAsset: (assetRelPath) => A.deleteVaultAssetWithinVaultLockWithFs(target.fs, assetRelPath, signal),
@@ -219,7 +235,7 @@ export function createNotesPlugin(): PluginDefinition {
         signal,
       })
 
-      type NotesAction<K extends NoteAction> = Pick<PluginActionSpec<ActionInput<K>, ActionOutput<K>>, 'presentationMetaSchema' | 'projectPresentationMeta' | 'sharePresentationMetaWithMcp'> & {
+      type NotesAction<K extends NoteAction> = Pick<PluginActionSpec<ActionInput<K>, ActionOutput<K>>, 'resource' | 'presentationMetaSchema' | 'projectPresentationMeta' | 'sharePresentationMetaWithMcp'> & {
         id: K
         description: string
         idempotent: boolean
@@ -246,6 +262,31 @@ export function createNotesPlugin(): PluginDefinition {
           ensureDefaultSubdirs, signal: context.signal,
         }),
       })
+
+      type DocumentAction = 'read_text' | 'read' | 'grep' | 'history' | 'revision' | 'save' | 'edit'
+      const registerDocumentAction = <K extends DocumentAction>({ tick, method, handler, ...spec }: Omit<NotesAction<K>, 'resource'> & {
+        tick: 'read' | 'write'
+        method?: 'read' | 'save'
+        handler: (input: ActionInput<K>, target: ResolvedVaultTarget, context: PluginActionContext, assertWrite: () => void) => Promise<NoInfer<ActionOutput<K>>>
+      }) => {
+        const expectedBinding = (input: ActionInput<K>) => 'expectedBindingId' in input ? input.expectedBindingId : undefined
+        registerNotesAction<K>({
+          ...spec,
+          resource: {
+            kind: 'note', tick,
+            ...(method && { interface: { id: method === 'read' ? 'helmx.document-text' : 'helmx.document-edit', version: 1, method } }),
+            resolve: input => noteResourceChain(registry.resolveVaultBinding(input.vault, expectedBinding(input)), input.path),
+          },
+          async handler(raw, context) {
+            const input = { ...raw }
+            const target = await registry.resolveVaultTarget(input.vault, expectedBinding(input))
+            const check = noteAccessGuard(registry, target, input.path, context)
+            check(tick)
+            // The host journals committed writes before rechecking permission to disclose the result.
+            return handler(input, target, context, () => check('write'))
+          },
+        })
+      }
 
       const assertStatelessLlmModel = async (requestedModel: string | undefined, conversationId: number | undefined): Promise<void> => {
         if (typeof ctx.host.listModels !== 'function') return
@@ -276,6 +317,16 @@ export function createNotesPlugin(): PluginDefinition {
             409,
             { model: candidate },
           )
+        }
+      }
+
+      // One synchronous projection can reuse a vault lookup. Never reuse its authorization across requests.
+      const visibleNotes = (conversationId?: number) => {
+        const bindings = new Map<string, ReturnType<typeof registry.resolveVaultBinding>>()
+        return (vault: string, path: string) => {
+          const binding = bindings.get(vault) ?? registry.resolveVaultBinding(vault)
+          bindings.set(vault, binding)
+          return canReadNote(ctx.host, binding, path, conversationId)
         }
       }
 
@@ -392,6 +443,7 @@ export function createNotesPlugin(): PluginDefinition {
 
       ctx.service({
         id: 'notes-bootstrap',
+        prepare: registry.refreshDefaultBinding,
         async start() {
           serviceController = new AbortController()
           const { signal } = serviceController
@@ -402,11 +454,13 @@ export function createNotesPlugin(): PluginDefinition {
             await ctx.host.skills.ensureSkill(readNotesSkillAsset())
             if (stopping(signal)) return
             let previous = getConfig()
+            registry.refreshDefaultBinding()
             unsubConfigChanged = ctx.host.onEvent('plugin.changed', ({ plugin }) => {
               if (stopping(signal) || plugin.id !== C.NOTES_PLUGIN_ID) return
               const current = getConfig()
               if (previous.vaultNodeId === current.vaultNodeId && previous.vaultDir === current.vaultDir) return
               previous = current
+              registry.refreshDefaultBinding()
               return refreshDefaultVault(signal, 'config')
             })
             bootstrapTask = bootstrapNotes(ctx.host, registry, signal)
@@ -490,7 +544,7 @@ export function createNotesPlugin(): PluginDefinition {
           }
 
           const overlapTargets = existingSources.map((v) => ({ id: v.id, nodeId: v.nodeId, path: v.path }))
-          const target = await registry.resolveDefaultVaultCoordinates()
+          const target = registry.resolveVaultBinding()
           overlapTargets.unshift({ id: C.NOTES_DEFAULT_VAULT_ID, nodeId: target.nodeId, path: target.vaultDir })
 
           await Src.assertNoVaultOverlapOnNode(
@@ -503,12 +557,19 @@ export function createNotesPlugin(): PluginDefinition {
             },
           )
 
+          registry.resolveVaultBinding(target.id, target.bindingId)
           const id = requestedId ?? Src.deriveVaultIdFromPath(normalizedPath, existingIds)
-          const newSource: C.NotesVaultSource = { id, label, nodeId, path: canonDir }
-          sourcesDoc.update((prev) => ({ vaults: [...Src.readVaultSources(prev), newSource] }))
+          const newSource: C.NotesVaultSource = { id, label, nodeId, path: canonDir, bindingId: newBindingId() }
+          sourcesDoc.update(prev => {
+            const vaults = Src.readVaultSources(prev)
+            if (vaults.length !== existingSources.length || vaults.some((v, i) => v.bindingId !== existingSources[i]?.bindingId)) {
+              throw new HelmxError('conflict', 'Vault registrations changed during the overlap check. Retry mounting.', 409)
+            }
+            return { vaults: [...vaults, newSource] }
+          })
           await indexSync.syncVault(newSource, context.signal)
           bumpMetaRev()
-          return { id, label, nodeId, path: canonDir, isDefault: false, exists: true, online: true }
+          return { ...newSource, isDefault: false, exists: true, online: true }
         },
       })
 
@@ -525,7 +586,7 @@ export function createNotesPlugin(): PluginDefinition {
           }))
           bumpMetaRev()
           const probe = await registry.probeVaultExistsWhenOnline(target.nodeId, target.path, context.signal)
-          return { id, label: finalLabel, nodeId: target.nodeId, path: target.path, isDefault: false, exists: probe.exists, online: probe.online }
+          return { ...target, label: finalLabel, isDefault: false, ...probe }
         },
       })
 
@@ -552,7 +613,10 @@ export function createNotesPlugin(): PluginDefinition {
         cli: cli('index', 'Scan a Notes Vault (all visible notes and directory tree)'),
         async handler(input, target, context) {
           const folderFilter = input?.folder?.trim() ? normalizeNoteFolderRelPath(input.folder) : undefined
-          return watches.index(target, folderFilter, input.live === true, context.signal)
+          const index = await watches.index(target, folderFilter, input.live === true, context.signal)
+          assertCurrentBinding(registry, target)
+          const notes = index.notes.filter(note => canReadNote(ctx.host, target, note.path, context.conversationId))
+          return notes.length === index.notes.length ? index : { ...index, notes, tree: V.buildVaultTree(notes) }
         },
       })
 
@@ -575,7 +639,7 @@ export function createNotesPlugin(): PluginDefinition {
           if (context.signal?.aborted) return { hits: [], hasMore: false }
           const vaultNodeMap = new Map(vaults.map((v) => [v.id, v.nodeId]))
           const page = indexSync.get().searchPage({
-            query: rawQuery,
+            query: rawQuery, visible: visibleNotes(context.conversationId),
             ...pickDefinedFields(input, 'vault', 'folder', 'limit', 'offset'),
           })
           return { hits: page.hits.map((h) => Idx.redactSearchHit(h, redact, vaultNodeMap.get(h.vault) ?? 'local')), hasMore: page.hasMore }
@@ -587,21 +651,25 @@ export function createNotesPlugin(): PluginDefinition {
           ...(input.editable ? { editable: true as const, redact } : { editable: false as const }),
           offset: input.offset, limit: input.limit, signal: context.signal,
         })
-        return { vault: target.id, nodeId: target.nodeId, ...note, target: Src.buildNoteDeepLinkTarget(note.path, target.id) }
+        if (input.expectedSha256 !== undefined && input.expectedSha256 !== note.sha256) {
+          throw new HelmxError('notes_stale_reference', 'The note changed. Read the current revision before continuing.', 409)
+        }
+        return { vault: target.id, nodeId: target.nodeId, bindingId: target.bindingId, ...note, target: Src.buildNoteDeepLinkTarget(note.path, target.id) }
       }
       // Reference continuations must not refresh the persistent backlinks index.
-      registerVaultAction({
-        id: 'read_text', idempotent: true, readOnly: true,
+      registerDocumentAction({
+        id: 'read_text', tick: 'read', method: 'read', idempotent: true, readOnly: true,
         description: 'Read Markdown or a line range without refreshing the backlinks index',
         cli: cli('read-text', 'Read Markdown without backlinks', 'path'),
         handler: readText,
       })
-      registerVaultAction({
-        id: 'read', idempotent: true,
+      registerDocumentAction({
+        id: 'read', tick: 'read', idempotent: true,
         description: 'Read Markdown with backlinks and optional 1-based offset/limit. Use editable:true for a bounded page of numbered lines and a revision for line-based edits.',
         cli: cli('read', 'Read a Markdown note with optional --offset, --limit and --editable', 'path'),
         async handler(input, target, context) {
           const note = await readText(input, target, context)
+          assertCurrentBinding(registry, target)
           let backlinks: C.NoteBacklink[] = []
           try {
             if (!input.live || !watches.isLive(target)) await indexSync.syncAllVaults(context.signal)
@@ -610,26 +678,27 @@ export function createNotesPlugin(): PluginDefinition {
               ...(item.heading !== undefined ? { heading: compactOneLine(redact(item.heading)) } : {}),
             }))
           } catch {}
-          return { ...note, backlinks }
+          const visible = visibleNotes(context.conversationId)
+          return { ...note, backlinks: backlinks.filter(b => visible(b.vault, b.path)) }
         },
       })
 
-      registerVaultAction({
-        id: 'grep', idempotent: true, readOnly: true,
+      registerDocumentAction({
+        id: 'grep', tick: 'read', idempotent: true, readOnly: true,
         description: 'Search literal keyword(s) inside a single Markdown note and return exact 1-based line numbers with optional context lines',
         cli: { command: ['notes', 'grep'], description: 'Search literal keyword(s) inside a single Markdown note with 1-based line numbers', positional: [{ field: 'path', required: true }, { field: 'query', required: false }] },
         handler: (input, target, context) => grepVaultNoteWithFs(target.fs, input, { redact, ...(context.signal !== undefined ? { signal: context.signal } : {}) }),
       })
 
-      registerVaultAction({
-        id: 'edit', idempotent: false,
+      registerDocumentAction({
+        id: 'edit', tick: 'write', idempotent: false,
         presentationMetaSchema: C.EDIT_PRESENTATION_SCHEMA, sharePresentationMetaWithMcp: true,
         projectPresentationMeta: (_, result) => pickDefinedFields(result, 'vault', 'nodeId', 'path', 'replaced', 'diff', 'hints'),
         description: 'Apply requested Markdown changes. For questions, discuss without editing. Batch related non-overlapping replacements, insertions and deletions in edits against one snapshot. Line operations require a revision from notes.read(editable:true). Use append separately.',
         cli: cli('edit', 'Apply exact or versioned line edits, a batch, or a Markdown append', 'path'),
-        async handler(input, target, context) {
-          const { content, ...result } = await editVaultNoteWithFs(target.fs, input, { redact, signal: context.signal })
-          if (result.replaced) await publishVaultChanges(target.id, { upserted: [{ ...result, content }] })
+        async handler(input, target, context, assertBeforeCommit) {
+          const { content, ...result } = await editVaultNoteWithFs(target.fs, input, { redact, signal: context.signal, assertBeforeCommit })
+          if (result.replaced) await publishDocumentWrite(target, { ...result, content })
           return { ...result, vault: target.id, nodeId: target.nodeId, target: Src.buildNoteDeepLinkTarget(result.path, target.id) }
         },
       })
@@ -642,8 +711,8 @@ export function createNotesPlugin(): PluginDefinition {
         cli: cli('create', 'Create a new Markdown note inside a Notes Vault'),
         async handler(input, target, context) {
           const r = await V.createVaultNoteWithFs(target.fs, input, { redact, defaultToRoot: !target.isDefault, signal: context.signal })
-          await publishVaultChanges(target.id, { upserted: [r] })
-          return { vault: target.id, nodeId: target.nodeId, ...r, target: Src.buildNoteDeepLinkTarget(r.path, target.id), backlinks: [] }
+          await publishDocumentWrite(target, r)
+          return { vault: target.id, nodeId: target.nodeId, bindingId: target.bindingId, ...r, target: Src.buildNoteDeepLinkTarget(r.path, target.id), backlinks: [] }
         },
       })
 
@@ -665,13 +734,13 @@ export function createNotesPlugin(): PluginDefinition {
         },
       })
 
-      registerVaultAction({
-        id: 'save', idempotent: false, ensureDefaultSubdirs: true,
-        description: 'Atomically save a Markdown note inside a local or remote Notes Vault with optional CAS digest check',
-        cli: cli('save', 'Atomically save a Markdown note inside a Notes Vault with optional CAS digest check', 'path'),
-        async handler(input, target, context) {
-          const r = await V.saveVaultNoteWithFs(target.fs, input, { redact, signal: context.signal })
-          await publishVaultChanges(target.id, { upserted: [r] })
+      registerDocumentAction({
+        id: 'save', tick: 'write', method: 'save', idempotent: false,
+        description: 'Save an existing Markdown note only if its full SHA-256 matches expectedSha256',
+        cli: cli('save', 'Save an existing note with its expected SHA-256 digest', 'path'),
+        async handler(input, target, context, assertBeforeCommit) {
+          const r = await V.saveVaultNoteWithFs(target.fs, input, { redact, signal: context.signal, assertBeforeCommit })
+          await publishDocumentWrite(target, r)
           return { vault: target.id, nodeId: target.nodeId, ...r, target: Src.buildNoteDeepLinkTarget(r.path, target.id) }
         },
       })
@@ -792,8 +861,8 @@ export function createNotesPlugin(): PluginDefinition {
         },
       })
 
-      registerVaultAction({
-        id: 'history', idempotent: true,
+      registerDocumentAction({
+        id: 'history', tick: 'read', idempotent: true,
         description: 'List read-only Git commit history for a single Markdown note inside a Vault',
         cli: cli('history', 'List read-only Git version history for a note', 'path'),
         async handler(input, target, context) {
@@ -806,8 +875,8 @@ export function createNotesPlugin(): PluginDefinition {
         },
       })
 
-      registerVaultAction({
-        id: 'revision', idempotent: true,
+      registerDocumentAction({
+        id: 'revision', tick: 'read', idempotent: true,
         description: 'Read a historical Git revision of a Markdown note via read-only git show',
         cli: cli('revision', 'Read a historical Git revision of a note without modifying disk', 'path'),
         handler: (input, target, context) =>
@@ -915,7 +984,7 @@ export function createNotesPlugin(): PluginDefinition {
           const online = await syncOnlineVaults(signal)
           if (!online) return []
           const { effectiveQuery, isKeywordOnly } = Idx.splitOmniboxQuery(rawQuery)
-          const rawHits = indexSync.get().search({ query: effectiveQuery, vaultIds: online.onlineVaultIds, limit: Math.min(100, Math.max(maxResults * 4, 40)) })
+          const rawHits = indexSync.get().search({ query: effectiveQuery, visible: visibleNotes(input.conversationId), vaultIds: online.onlineVaultIds, limit: Math.min(100, Math.max(maxResults * 4, 40)) })
           if (signal.aborted) return []
           return Idx.rankNoteSearchHits(rawHits, isKeywordOnly, input.surface?.params)
             .slice(0, maxResults)
@@ -926,7 +995,7 @@ export function createNotesPlugin(): PluginDefinition {
           if (signal.aborted || maxResults === 0) return []
           const online = await syncOnlineVaults(signal)
           if (!online) return []
-          const allHits = indexSync.get().search({ query: '', vaultIds: online.onlineVaultIds, limit: 100 })
+          const allHits = indexSync.get().search({ query: '', visible: visibleNotes(input.conversationId), vaultIds: online.onlineVaultIds, limit: 100 })
           if (signal.aborted) return []
           return Idx.orderNoteSearchHitsForSuggest(allHits, input.surface.params)
             .slice(0, maxResults)
@@ -944,42 +1013,61 @@ export function createNotesPlugin(): PluginDefinition {
           if (query && redact(query) !== query) return { items: [] }
           const online = await syncOnlineVaults(context.signal)
           if (!online) return { items: [] }
+          const visible = visibleNotes(context.conversationId)
           const hashIdx = query.lastIndexOf('#')
           if (hashIdx === -1) {
-            return { items: indexSync.get().search({ query, vaultIds: online.onlineVaultIds, limit }).map((h) => Idx.toCompletionItemFromHit(h, online.vaultMap, redact)) }
+            return { items: indexSync.get().search({ query, visible, vaultIds: online.onlineVaultIds, limit }).map((h) => Idx.toCompletionItemFromHit(h, online.vaultMap, redact)) }
           }
           // `<note>#<section>`: the best matching note only (one bounded read), sections filtered by the suffix text.
           const noteQuery = query.slice(0, hashIdx).trim()
           const sectionQuery = query.slice(hashIdx + 1).trim().toLowerCase()
           if (!noteQuery) return { items: [] }
-          const hit = indexSync.get().search({ query: noteQuery, vaultIds: online.onlineVaultIds, limit: 1 })[0]
+          const hit = indexSync.get().search({ query: noteQuery, visible, vaultIds: online.onlineVaultIds, limit: 1 })[0]
           if (!hit || context.signal?.aborted) return { items: [] }
-          const target = await registry.resolveVaultTarget(hit.vault)
+          const vault = online.vaultMap.get(hit.vault)
+          if (!vault) throw new HelmxError('resource_changed', 'Notes Vault is no longer available', 409)
+          const target = await registry.resolveVaultTarget(hit.vault, vault.bindingId)
+          const chain = noteResourceChain(target, hit.path)
+          ctx.host.assertResourceAccess(chain, 'read', context.conversationId)
           const note = await V.readVaultNoteWithFs(target.fs, hit.path, { signal: context.signal }).catch((err: unknown) => {
             if (err instanceof HelmxError && err.code === 'not_found') return null
             throw err
           })
           if (note === null) return { items: [] }
+          assertCurrentBinding(registry, target)
+          ctx.host.assertResourceAccess(chain, 'read', context.conversationId)
           const sections = buildMarkdownSections(note.content).filter((s) => s.text.toLowerCase().includes(sectionQuery))
           return { items: Idx.toSectionCompletionItems(hit, sections, online.vaultMap, redact, limit, note.sha256) }
         },
       })
 
+      const checkReference = (reference: ContextReference, conversationId: number) => {
+        const { vaultId, relPath, lineRange } = Src.parseNoteReferenceIdWithLines(reference.id)
+        const link = parseNavigationTarget(reference.target)
+        const params = link?.kind === 'screen' && link.pluginId === C.NOTES_PLUGIN_ID && link.screenId === C.NOTES_SCREEN_ID ? link.params : undefined
+        const matches = params?.['path'] === relPath && (params['vault'] ?? C.NOTES_DEFAULT_VAULT_ID) === vaultId
+        const locationOnly = params?.['context'] === 'location'
+        const reviewedRevision = validateNoteRevision(params?.['revision'])
+        if ((reference.target !== undefined && !matches) || (params?.['revision'] !== undefined && !reviewedRevision) ||
+            (locationOnly && (!lineRange || !reviewedRevision))) {
+          throw new HelmxError('validation_error', 'A matching note location and valid revision are required.', 400)
+        }
+        const binding = registry.resolveVaultBinding(vaultId, params?.['binding'])
+        registry.assertNodeOnline(binding.nodeId)
+        ctx.host.assertResourceAccess(noteResourceChain(binding, relPath), 'read', conversationId)
+        return { vaultId, relPath, lineRange, locationOnly, reviewedRevision, binding }
+      }
+
       ctx.provide<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
-        async resolve({ reference, maxBytes, signal }) {
+        assertBeforeCommit({ reference, conversationId }) { checkReference(reference, conversationId) },
+        async resolve({ reference, conversation, maxBytes, signal }) {
           if (signal?.aborted) throw new HelmxError('aborted', 'Context reference resolution aborted', 499)
-          const { vaultId, relPath, lineRange } = Src.parseNoteReferenceIdWithLines(reference.id)
-          const link = parseNavigationTarget(reference.target)
-          const params = link?.kind === 'screen' && link.pluginId === C.NOTES_PLUGIN_ID && link.screenId === 'library' ? link.params : undefined
-          const matches = lineRange && params?.['path'] === relPath && (params['vault'] ?? C.NOTES_DEFAULT_VAULT_ID) === vaultId
-          const locationOnly = params?.['context'] === 'location'
-          const reviewedRevision = validateNoteRevision(params?.['revision'])
-          if (locationOnly && (!matches || !reviewedRevision)) {
-            throw new HelmxError('validation_error', 'A matching versioned note location is required.', 400)
-          }
-          const target = await registry.resolveVaultTarget(vaultId)
+          const { vaultId, relPath, lineRange, locationOnly, reviewedRevision, binding } = checkReference(reference, conversation.id)
+          const target = await registry.resolveVaultTarget(vaultId, binding.bindingId)
           const note = await V.readVaultNoteWithFs(target.fs, relPath, { signal })
-          if (matches) {
+          assertCurrentBinding(registry, target)
+          ctx.host.assertResourceAccess(noteResourceChain(target, relPath), 'read', conversation.id)
+          if (lineRange) {
             if (reviewedRevision && reviewedRevision !== note.sha256) {
               throw new HelmxError('notes_stale_reference', 'The note changed after this section was referenced. Select the section again to attach its current contents.', 409, { vault: vaultId, path: relPath })
             }
@@ -994,10 +1082,11 @@ export function createNotesPlugin(): PluginDefinition {
           }
           const rawLines = V.splitNoteLines(note.content)
           const totalLines = rawLines.length
-          const readCmdOf = (offset: number) => JSON.stringify({ vault: vaultId, path: relPath, offset, limit: 200 })
+          const readTarget = { vault: vaultId, path: relPath, expectedBindingId: target.bindingId, expectedSha256: note.sha256 }
+          const readCmdOf = (offset: number) => JSON.stringify({ ...readTarget, offset, limit: 200 })
 
           if (!lineRange) {
-            const fallbackHint = `Use run_action with builtin:notes.read_text ${JSON.stringify({ vault: vaultId, path: relPath })} to read the full note.`
+            const fallbackHint = `Use run_action with builtin:notes.read_text ${JSON.stringify(readTarget)} to read the full note.`
             if (Buffer.byteLength(note.content, 'utf-8') <= maxBytes) return { content: note.content, totalBytes: note.size, readMoreHint: fallbackHint }
             const truncated = truncateLinesToUtf8Budget(rawLines, maxBytes, 1)
             if (truncated.fittedAll && !truncated.partialFirstLine) {

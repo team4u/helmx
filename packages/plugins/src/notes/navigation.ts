@@ -22,6 +22,8 @@ export function buildNoteTarget(path: string, vaultId: string = NOTES_DEFAULT_VA
   return `${vault}${vaultId === NOTES_DEFAULT_VAULT_ID ? '?' : '&'}path=${encodeURIComponent(path)}${anchor ? `&anchor=${encodeURIComponent(anchor)}` : ''}${revision ? `&revision=${encodeURIComponent(revision)}` : ''}`
 }
 
+export const withNoteBinding = (target: string, bindingId: string): string => `${target}&binding=${bindingId}`
+
 /** Attach provenance to a freshly built document link without changing its vault/path identity. */
 export function withNoteSource(target: string, conversationId?: number): string {
   return conversationId !== undefined && Number.isSafeInteger(conversationId) && conversationId > 0
@@ -59,11 +61,13 @@ export function readVaultSources(doc: unknown, acceptsPath: (path: string) => bo
     const { id: sourceId, label: sourceLabel, nodeId: sourceNode, path: sourcePath } = raw as Partial<NotesVaultSource>
     const id = trimmed(sourceId)
     const label = trimmed(sourceLabel)
-    const nodeId = trimmed(sourceNode) || 'local'
+    const nodeId = trimmed(sourceNode)
+    const bindingId = trimmed(raw.bindingId)
+    if (!nodeId || !/^[0-9a-f]{32}$/.test(bindingId)) continue
     const path = trimmed(sourcePath)
     if (id === NOTES_DEFAULT_VAULT_ID || !NOTES_VAULT_ID_RE.test(id) || seen.has(id) || !label || !path || /[\s\x00-\x1f\x7f]/.test(nodeId) || /[\x00-\x1f\x7f]/.test(path) || !acceptsPath(path)) continue
     seen.add(id)
-    sources.push({ id, label, nodeId, path })
+    sources.push({ id, label, nodeId, path, bindingId })
   }
   return sources
 }

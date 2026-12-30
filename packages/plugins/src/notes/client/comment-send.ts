@@ -4,7 +4,7 @@ import {
   newConversationRequestId, selectionReference, selectionSizeIssue, utf8ByteLength,
 } from '@helmx/plugin-client'
 import { indexCommentSource, type NoteCommentAnchor } from './comment-anchor.ts'
-import { noteLocationContent } from '../navigation.js'
+import { noteLocationContent, withNoteBinding } from '../navigation.js'
 import {
   buildClientNoteDeepLinkTarget, formatNoteReferenceId, NOTES_PLUGIN_ID, NOTES_PROFILE_ID,
   noteLineAnchor, validateNoteRevision, type NoteReadResult,
@@ -41,7 +41,7 @@ export async function sendNoteComments(ctx: Pick<PluginClientContext, 'callActio
     if (!range) throw new Error(zh ? '批注位置无效。' : 'Invalid selection location.')
     const source = {
       provider: NOTES_PLUGIN_ID, id: `${formatNoteReferenceId(vault, path)}#${range}`, icon: 'file-text',
-      target: buildClientNoteDeepLinkTarget(path, vault, range, note.sha256),
+      target: withNoteBinding(buildClientNoteDeepLinkTarget(path, vault, range, note.sha256), note.bindingId),
     }
     // Frozen selections bypass provider resolution. A single live location checks the
     // shared disk revision inside conversation admission, including on remote nodes.

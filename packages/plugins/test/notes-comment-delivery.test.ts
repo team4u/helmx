@@ -33,7 +33,7 @@ async function fixture(t: TestContext) {
   assert.equal(content, original)
   const source = (anchor: string, label: string) => ({
     provider: NOTES_PLUGIN_ID, id: `${path}#${anchor}`, label, icon: 'file-text',
-    target: buildNoteTarget(path, undefined, anchor, sha256),
+    target: `${buildNoteTarget(path, undefined, anchor, sha256)}&binding=${note.bindingId}`,
   })
   // Frozen selections never read the file. One live range checks the full note's SHA at admission.
   const range = source('L2', title)
@@ -42,11 +42,11 @@ async function fixture(t: TestContext) {
     selectionReference(first, source('L2', '1 · L2')), selectionReference(second, source('L5', '2 · L5')),
   ]
   const anchor = (quote: string) => ({ quote, prefix: '', suffix: '', repeated: false })
-  const send = (destination: { requestId?: string; conversationId?: number; onCreated?: (id: number) => void } = { conversationId: id }) => sendNoteComments({
+  const send = (destination: { requestId?: string; conversationId?: number; onCreated?: (id: number) => void } = { conversationId: id }, reviewed = note) => sendNoteComments({
     locale: 'zh-CN',
     callAction: (action, input, opts) => rpc.invokeAction(opts?.pluginId ?? NOTES_PLUGIN_ID, action, input, opts?.conversationId),
   }, {
-    ...destination, note, vault: note.vault, path, summary: '其余内容不变。',
+    ...destination, note: reviewed, vault: note.vault, path, summary: '其余内容不变。',
     comments: [{ anchor: anchor(first), comment: '改到周二。' }, { anchor: anchor(second), comment: '改到周六。' }],
   })
   const inputs = async () => (await kernel.conversations.getConversationDetail(id)).entries
@@ -94,18 +94,19 @@ test('远端库的批注使用原节点和路径，同名本地文件不会被�
   } finally { await kernel.close() }
 })
 
-test('新会话创建后笔记库离线时拒绝发送，恢复后可以沿用该会话', async t => {
+test('新会话创建后笔记库改绑时拒绝发送，重新读取后可以沿用该会话', async t => {
   const h = await fixture(t)
   const { conversations, plugins } = h.kernel
   const before = conversations.listConversations().length
   await plugins.setConfig(NOTES_PLUGIN_ID, { vaultNodeId: 'offline-node', vaultDir: '/srv/remote-notes' })
   let target: number | undefined
-  await assert.rejects(h.send({ onCreated: id => { target = id } }), { status: 409, code: 'node_offline' })
+  await assert.rejects(h.send({ onCreated: id => { target = id } }), { status: 409, code: 'resource_changed' })
   assert.ok(target && target !== h.id)
   assert.equal(h.faux.state.callCount, 0)
   await plugins.setConfig(NOTES_PLUGIN_ID, { vaultNodeId: 'local', vaultDir: null })
   h.faux.setResponses([fauxAssistantMessage('已收到')])
-  assert.equal(await h.send({ conversationId: target }), target)
+  await assert.rejects(h.send({ conversationId: target }), { status: 409, code: 'resource_changed' })
+  assert.equal(await h.send({ conversationId: target }, await h.read()), target)
   await conversations.waitForIdle(target)
   assert.equal(conversations.listConversations().length, before + 1)
   assert.equal(h.faux.state.callCount, 1)

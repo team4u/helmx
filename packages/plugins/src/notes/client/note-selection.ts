@@ -1,6 +1,6 @@
 import type { TreeSelectNode } from '@helmx/ui'
 import type { NoteScopeChoice, NoteSelection, NotesVaultInfo, NoteTreeNode } from '../contracts.js'
-import { buildNoteTarget, formatNoteReferenceId, NOTE_LINE_FRAGMENT_RE, NOTES_DEFAULT_VAULT_ID, NOTES_PLUGIN_ID } from '../navigation.js'
+import { buildNoteTarget, withNoteBinding, formatNoteReferenceId, NOTE_LINE_FRAGMENT_RE, NOTES_DEFAULT_VAULT_ID, NOTES_PLUGIN_ID } from '../navigation.js'
 
 export function choiceVaultId(choice: NoteSelection) {
   if ('kind' in choice) return choice.vault
@@ -88,7 +88,7 @@ export function noteBranches(vault: NotesVaultInfo, nodes: NoteTreeNode[], optio
     const id = formatNoteReferenceId(vault.id, path)
     const label = compact(node.title ?? '', 256) || compact(node.name, 256)
     const hint = compact(vault.isDefault ? path : `${vault.label} · ${path}`, 512)
-    const link = buildNoteTarget(path, vault.id)
+    const link = withNoteBinding(buildNoteTarget(path, vault.id), vault.bindingId)
     const reference = { provider: NOTES_PLUGIN_ID, id, label, hint, icon: 'file-text', target: link }
     const invalidPath = link.length > 512 || /[\x00-\x1f\x7f#]/.test(path) || (vault.isDefault && path.includes(':'))
     const file = path.split('/').at(-1)!
