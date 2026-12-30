@@ -46,7 +46,8 @@ export async function startHubControlServer(options: {
   const server = createControlServer({
     endpoint,
     instanceId,
-    onStatus: () => ({ pid: process.pid, state: 'serving' satisfies HubControlState, version: options.version }),
+    // start.mjs is the recorded launcher process; naming its pid lets `helmx stop` verify the relation without /proc.
+    onStatus: () => ({ pid: process.pid, ppid: process.ppid, state: 'serving' satisfies HubControlState, version: options.version }),
     onStop: async () => { await options.requestStop(); await removeRecord() },
   })
   try {
