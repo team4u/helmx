@@ -3,13 +3,8 @@
  * Resolves `(nodeId, cwd)` strictly from conversation or registered terminal; never runs full-repo `git diff`.
  */
 import { HelmxError, s, type HelmxPluginContext, type Infer, type PluginActionContext } from '@helmx/protocol'
-import {
-  TERMINAL_WORKSPACE_RESOLVER_CAPABILITY_ID,
-  type GitDiffFileResult,
-  type TerminalWorkspaceResolverCapability,
-  type WorkspaceDiffScope,
-  type WorkspaceInspectResult,
-} from '../contracts.js'
+import type { GitDiffFileResult, WorkspaceDiffScope, WorkspaceInspectResult } from '../contracts.js'
+import { guardGitProbe, guardWorkspace } from './access.js'
 import { GIT_DIFF_COMMIT_ENTRY_SCHEMA, GIT_DIFF_FILE_ENTRY_SCHEMA, GIT_DIFF_FILE_RESULT_SCHEMA, GIT_DIFF_SUMMARY_SCHEMA } from '../git-diff/git-diff-schemas.js'
 import { validateGitCommitSha } from '../git-diff/git-diff-parser.js'
 import { probeGitFileDiff, probeGitSummary, probeRepoRoot, type GitDiffNodePorts } from '../git-diff/git-diff-probe.js'
@@ -63,7 +58,7 @@ type InspectWorkspaceFileInput = Infer<typeof INSPECT_WORKSPACE_FILE_INPUT_SCHEM
 async function resolveAndProbeWorkspace(
   ctx: HelmxPluginContext,
   ports: GitDiffNodePorts,
-  input: InspectWorkspaceInput,
+  input: InspectWorkspaceInput | InspectWorkspaceFileInput,
   context: PluginActionContext,
 ) {
   const scope: WorkspaceDiffScope = input.scope ?? 'working'
@@ -73,37 +68,14 @@ async function resolveAndProbeWorkspace(
     throw new HelmxError('validation_error', 'baseCommit is required when scope is "since"', 400)
   }
 
-  let nodeId: string
-  let cwd: string
-  const rawTerminalId = input.terminalId?.trim() ?? ''
-  if (rawTerminalId !== '') {
-    let resolved: { id: string; nodeId?: string; cwd: string } | undefined
-    for (const provider of ctx.consume<TerminalWorkspaceResolverCapability>(TERMINAL_WORKSPACE_RESOLVER_CAPABILITY_ID)) {
-      resolved = provider.impl?.resolveWorkspace?.(rawTerminalId)
-      if (resolved !== undefined) break
-    }
-    if (resolved === undefined) {
-      throw new HelmxError('not_found', `Terminal '${rawTerminalId}' was not found or has no working directory configured`, 404, { terminalId: rawTerminalId })
-    }
-    nodeId = resolved.nodeId || 'local'
-    cwd = resolved.cwd
-  } else {
-    const rawConvId = input.conversationId ?? context.conversationId
-    if (rawConvId === undefined || !Number.isSafeInteger(rawConvId) || rawConvId <= 0) {
-      throw new HelmxError('validation_error', 'conversationId or terminalId is required (pass a positive conversationId, a terminalId, or invoke with --current / inside a conversation)', 400)
-    }
-    const conv = ctx.host.getConversation(rawConvId)
-    if (typeof conv.cwd !== 'string' || conv.cwd.trim() === '') {
-      throw new HelmxError('validation_error', `Conversation ${rawConvId} has no working directory configured`, 400, { conversationId: rawConvId })
-    }
-    nodeId = conv.nodeId || 'local'
-    cwd = conv.cwd
-  }
-
+  const source = guardWorkspace(ctx, input.terminalId, input.conversationId ?? context.conversationId)
+  const { nodeId, cwd } = source
   const repoProbe = await probeRepoRoot(ports, nodeId, cwd, context.signal)
+  source.check()
   if (!repoProbe.isGitRepo) return { ...repoProbe, nodeId, cwd }
   const target = { mode: 'workspace' as const, nodeId, repoRoot: repoProbe.repoRoot, scope, commit, baseCommit, signal: context.signal }
-  return { isGitRepo: true as const, nodeId, cwd, target }
+  const access = guardGitProbe(ctx, ports, source, repoProbe.repoRoot, 'filePath' in input ? input : undefined)
+  return { isGitRepo: true as const, nodeId, cwd, target, access }
 }
 
 export function registerChangesActions(ctx: HelmxPluginContext): void {
@@ -131,7 +103,8 @@ export function registerChangesActions(ctx: HelmxPluginContext): void {
       if (!repoProbe.isGitRepo) {
         return { isGitRepo: false, nodeId, cwd: ctx.host.redact(cwd), nonGitReason: repoProbe.nonGitReason }
       }
-      const { commitsAhead: _worktreeOnly, ...summary } = await probeGitSummary(ports, repoProbe.target)
+      const { commitsAhead: _worktreeOnly, ...summary } = await probeGitSummary(repoProbe.access.ports, repoProbe.target)
+      await repoProbe.access.finish()
       return {
         isGitRepo: true, nodeId, cwd: ctx.host.redact(cwd), repoRoot: ctx.host.redact(repoProbe.target.repoRoot),
         scope: repoProbe.target.scope, ...summary,
@@ -156,7 +129,9 @@ export function registerChangesActions(ctx: HelmxPluginContext): void {
         })
       }
       const { filePath, oldPath, contextLines } = input
-      return probeGitFileDiff(ports, { ...repoProbe.target, filePath, oldPath, contextLines })
+      const result = await probeGitFileDiff(repoProbe.access.ports, { ...repoProbe.target, filePath, oldPath, contextLines })
+      await repoProbe.access.finish()
+      return result
     },
   })
 }

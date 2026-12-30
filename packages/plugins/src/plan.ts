@@ -121,7 +121,13 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
           ...publicAction, id, description: `${description} (--conversation-id or --current)`,
           inputSchema, outputSchema: PLAN_SESSION_VIEW_SCHEMA,
           ...(id === 'get' ? { idempotent: true, readOnly: true } : {}),
-          handler: (input, context) => run(resolveConversationTarget(input.conversationId, context), input),
+          async handler(input, context) {
+            const target = resolveConversationTarget(input.conversationId, context)
+            const assertRead = ctx.host.guardConversationAccess(target, 'read')
+            const result = await run(target, input)
+            assertRead()
+            return state.projectView(result)
+          },
         })
       }
       sessionAction('toggle', 'Toggle planning mode for a top-level conversation', selectorSchema, state.toggleMode)
@@ -141,7 +147,12 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         cli: { timeoutMs: 0 },
         inputSchema: handoffDraftSchema,
         outputSchema: PLAN_HANDOFF_DRAFT_OUTPUT_SCHEMA,
-        handler: async (input, context) => buildHandoffDraft(await resolveHandoff(input, context)),
+        handler: async (input, context) => {
+          const request = await resolveHandoff(input, context)
+          const draft = await buildHandoffDraft(request)
+          request.resolved.assertCurrent()
+          return draft
+        },
       })
       ctx.action<Infer<typeof handoffSchema>, PlanHandoffResult>({
         id: PLAN_ACTION_HANDOFF,
@@ -154,7 +165,8 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         cli: { command: ['plan', 'handoff'], description: 'Hand off the current plan or conversation context to a target profile', timeoutMs: 0, jsonFileFields: ['draft'] },
         inputSchema: handoffSchema,
         outputSchema: PLAN_HANDOFF_OUTPUT_SCHEMA,
-        handler: async (input, context) => executeStandaloneHandoff(await resolveHandoff(input, context)),
+        handler: (input, context) => ctx.host.withDelegation(ctx.host.captureDelegation(), async () =>
+          executeStandaloneHandoff(await resolveHandoff(input, context))),
       })
 
       ctx.ui.command({
